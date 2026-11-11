@@ -215,9 +215,9 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # The Linux unit suite deliberately skips Win32 command-shim and application-data cases.
-  # The Windows Playwright matrix does not run Vitest, so exercise those platform branches
-  # in a separate required job instead of leaving them green only by being skipped.
+  # The Linux unit suite skips Win32-only cases and cannot exercise Windows path/process
+  # branches in the script tests or E2E helpers. Run both full helper suites on Windows so
+  # platform behavior is covered by the required gate rather than only skipped on Linux.
   windows-platform-tests:
     name: Windows platform tests
     needs: validate-dispatch
@@ -239,8 +239,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run Windows platform-specific tests
-        run: npm run test -- scripts/__tests__/free-model-pool.test.mjs scripts/__tests__/quiet-command.test.mjs scripts/__tests__/windows-command-shim.test.mjs scripts/__tests__/worktree-inventory.test.mjs
+      - name: Run script unit tests on Windows
+        run: npm run test -- scripts/__tests__
+
+      - name: Run E2E helper unit tests on Windows
+        run: npm run test:e2e:unit
 
   # Dependency licence terms are not checked by CI. The `npm audit` job below
   # checks vulnerability advisories only; see the README's dependency licensing note.

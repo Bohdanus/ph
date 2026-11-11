@@ -106,9 +106,8 @@ function readPlaywrightRunCommands(jobBlock) {
     .filter((command) => /(?:npx playwright test|scripts\/e2e-run\.mjs|test:e2e)/.test(command));
 }
 
-function readWindowsOnlyUnitSkipCounts() {
+function readWindowsOnlyUnitSkipCounts(testRoots) {
   const repositoryRoot = join(testDirectory, '../..');
-  const testRoots = ['src', 'scripts/__tests__'];
   const testFilePattern = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
   const windowsOnlySkipPattern =
     /\b(?:it|test)\s*\.\s*skipIf\s*\(\s*process\s*\.\s*platform\s*!==\s*(['"])win32\1\s*\)/g;
@@ -154,17 +153,15 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs Windows-only tooling tests on the source SHA and requires them for CI', () => {
+  it('runs script and E2E helper unit tests on Windows source SHA and requires them for CI', () => {
     const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
     const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
     expect(job).toContain('runs-on: windows-latest');
     expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
     expect(job).toContain('persist-credentials: false');
-    expect(runCommands).toEqual([
-      'npm ci',
-      'npm run test -- scripts/__tests__/free-model-pool.test.mjs scripts/__tests__/quiet-command.test.mjs scripts/__tests__/windows-command-shim.test.mjs scripts/__tests__/worktree-inventory.test.mjs',
-    ]);
-    expect(readWindowsOnlyUnitSkipCounts()).toEqual({
+    expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
+    expect(readWindowsOnlyUnitSkipCounts(['src'])).toEqual({});
+    expect(readWindowsOnlyUnitSkipCounts(['scripts/__tests__'])).toEqual({
       'scripts/__tests__/free-model-pool.test.mjs': 1,
       'scripts/__tests__/quiet-command.test.mjs': 2,
       'scripts/__tests__/windows-command-shim.test.mjs': 9,
