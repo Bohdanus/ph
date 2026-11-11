@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -106,6 +106,32 @@ function readPlaywrightRunCommands(jobBlock) {
     .filter((command) => /(?:npx playwright test|scripts\/e2e-run\.mjs|test:e2e)/.test(command));
 }
 
+function readWindowsOnlyUnitSkipCounts() {
+  const repositoryRoot = join(testDirectory, '../..');
+  const testRoots = ['src', 'scripts/__tests__'];
+  const testFilePattern = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/;
+  const windowsOnlySkipPattern =
+    /\b(?:it|test)\s*\.\s*skipIf\s*\(\s*process\s*\.\s*platform\s*!==\s*(['"])win32\1\s*\)/g;
+  const files = [];
+
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile() && testFilePattern.test(entry.name)) files.push(path);
+    }
+  };
+
+  for (const root of testRoots) visit(join(repositoryRoot, root));
+
+  const counts = Object.create(null);
+  for (const file of files) {
+    const count = readFileSync(file, 'utf8').match(windowsOnlySkipPattern)?.length ?? 0;
+    if (count > 0) counts[relative(repositoryRoot, file).split(sep).join('/')] = count;
+  }
+  return Object.fromEntries(Object.entries(counts).sort(([left], [right]) => left.localeCompare(right)));
+}
+
 describe('E2E timeout contract', () => {
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
@@ -126,6 +152,29 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(declaredMinimum, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
     expect(lockedCoreVersion).toMatch(/^[0-9]+\.[0-9]+\.[0-9]+$/);
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('runs Windows-only tooling tests on the source SHA and requires them for CI', () => {
+    const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
+    const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
+    expect(job).toContain('runs-on: windows-latest');
+    expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(job).toContain('persist-credentials: false');
+    expect(runCommands).toEqual([
+      'npm ci',
+      'npm run test -- scripts/__tests__/free-model-pool.test.mjs scripts/__tests__/quiet-command.test.mjs scripts/__tests__/windows-command-shim.test.mjs scripts/__tests__/worktree-inventory.test.mjs',
+    ]);
+    expect(readWindowsOnlyUnitSkipCounts()).toEqual({
+      'scripts/__tests__/free-model-pool.test.mjs': 1,
+      'scripts/__tests__/quiet-command.test.mjs': 2,
+      'scripts/__tests__/windows-command-shim.test.mjs': 9,
+      'scripts/__tests__/worktree-inventory.test.mjs': 1,
+    });
+
+    const gate = readJobBlock(ciWorkflow, 'ci');
+    expect(gate).toContain('windows-platform-tests');
+    expect(gate).toContain('WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}');
+    expect(gate).toContain('[[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]]');
   });
 
   it('keeps ten minutes of nominal job headroom for every CI shard', () => {
