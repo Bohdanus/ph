@@ -37,7 +37,7 @@
     "test:e2e:unit:coverage": "vitest --run --coverage --config vitest.e2e.config.ts",
     "test:e2e:update-baselines": "node scripts/e2e-run.mjs e2e/export/visual-regression.spec.ts --update-snapshots=all",
     "test:e2e:report": "playwright show-report",
-    "test:e2e:clean": "rm -rf test-results/*/ test-results/.last-run.json playwright-report",
+    "test:e2e:clean": "node -e \"import('node:fs/promises').then(fs => Promise.all(['test-results', 'playwright-report'].map(d => fs.rm(d, { recursive: true, force: true })))).catch(() => {})\"",
     "test:e2e:install": "playwright install chrome",
     "probe:console": "node scripts/probe-console.mjs",
     "free:models": "node scripts/free-model-pool.mjs",
