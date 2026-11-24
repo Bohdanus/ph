@@ -6,6 +6,7 @@ import { format, resolveConfig } from 'prettier';
 
 import { toolbarMap } from '../toolbar-mapping.ts';
 import { eyedropperDrawDescriptions } from '../src/tools/descriptions/eyedropper-draw.ts';
+import { filterDescriptions } from '../src/tools/descriptions/filter.ts';
 import { focusDescriptions } from '../src/tools/descriptions/focus.ts';
 import { paintDescriptions } from '../src/tools/descriptions/paint.ts';
 import { penDescriptions } from '../src/tools/descriptions/pen.ts';
@@ -39,6 +40,7 @@ const FAMILIES = [
   { title: 'Selection', record: selectionDescriptions, notes: 'selection.notes.md' },
   { title: 'Painting and erasing', record: paintDescriptions, notes: 'paint.notes.md' },
   { title: 'Focus and tone', record: focusDescriptions, notes: 'focus.notes.md' },
+  { title: 'Filters', record: filterDescriptions, notes: 'filter.notes.md' },
   { title: 'Shapes', record: shapeDescriptions, notes: 'shape.notes.md' },
   { title: 'Pen and path', record: penDescriptions, notes: 'pen.notes.md' },
   { title: 'Type and crop', record: typeCropDescriptions, notes: 'type-crop.notes.md' },

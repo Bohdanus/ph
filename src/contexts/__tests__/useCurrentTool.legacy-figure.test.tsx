@@ -114,6 +114,10 @@ describe('useCurrentTool legacy figure boundary', () => {
     Object.assign(lastSavedSettings, cloneDeep(defaultSettings));
     baseline = cloneDeep(defaultSettings);
     // Filter tool requires layerId which is missing from defaultSettings
+    lastSavedSettings.filter = {
+      ...lastSavedSettings.filter,
+      layerId: 'test-layer-id',
+    } as typeof lastSavedSettings.filter;
     baseline.filter = { ...baseline.filter, layerId: 'test-layer-id' } as typeof baseline.filter;
   });
 

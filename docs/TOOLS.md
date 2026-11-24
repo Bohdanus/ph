@@ -1565,6 +1565,46 @@ Sources:
 
 ---
 
+## Filters
+
+Long-form research, provenance and unverified claims: [`src/tools/descriptions/filter.notes.md`](../src/tools/descriptions/filter.notes.md).
+
+### Filter Gallery
+
+`filter`
+
+Apply and stack non-destructive smart filters with live preview
+
+The Filter Gallery and smart filters system allows applying multiple filters non-destructively. Each filter is a re-editable node in a filter graph with its own parameters, blend mode, opacity, and mask. Filters execute on the GPU via WebGL/WebGPU for real-time 60fps preview at full resolution, with proxy rendering for interactive adjustment.
+
+**Options bar**
+
+| Control           | Photoshop                                                                                                    | In this app                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| Filter Category   | Categories: Blend Modes, Adjustments, Blur, Sharpen, Noise, Distort, AI Filters                              | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:14`  |
+| Add Filter        | Click any filter to add it to the active layer's filter stack                                                | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:292` |
+| Filter Parameters | Each filter exposes Photoshop-compatible sliders, checkboxes, dropdowns, curve editors, and gradient editors | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:68`  |
+| Enabled           | Toggle filter on/off without removing it from the stack                                                      | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:184` |
+| Opacity           | Blend filter result with source (0-100%)                                                                     | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:193` |
+| Blend Mode        | 27+ Photoshop blend modes (Normal, Multiply, Screen, Overlay, Soft Light, etc.)                              | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:208` |
+| Move Up/Down      | Reorder filters in the stack to change processing order                                                      | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:247` |
+| Remove            | Delete a filter from the stack                                                                               | `present` — `src/components/ToolbarsRight/FilterOptionsBar.tsx:238` |
+
+**In this app:** `partial` — Filter graph DAG implementation is complete with WebGL shader pipeline. AI filters (MobileSAM, MediaPipe, Real-ESRGAN, DDColor, LaMa) are templated but require ONNX Runtime Web integration. All 27+ blend modes implemented in shaders. Proxy rendering and mipmap pyramid for zoom-independent quality are implemented. Non-destructive smart filter stack per layer is functional.
+
+Implementation:
+
+- `src/filters/graph/FilterGraph.ts:1`
+- `src/filters/webgl/FilterPipeline.ts:1`
+- `src/components/ToolbarsRight/FilterOptionsBar.tsx:1`
+
+Sources:
+
+- <https://helpx.adobe.com/photoshop/using/filter-gallery.html>
+- <https://helpx.adobe.com/photoshop/using/smart-filters.html>
+
+---
+
 ## Shapes
 
 Long-form research, provenance and unverified claims: [`src/tools/descriptions/shape.notes.md`](../src/tools/descriptions/shape.notes.md).

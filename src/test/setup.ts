@@ -262,6 +262,21 @@ if (!globalThis.URL.createObjectURL) {
   }) as typeof URL;
 }
 
+if (!globalThis.ImageData) {
+  globalThis.ImageData = class MockImageData {
+    data: Uint8ClampedArray;
+    width: number;
+    height: number;
+    colorSpace: 'srgb';
+    constructor(data: Uint8ClampedArray, width: number, height?: number) {
+      this.data = data;
+      this.width = width;
+      this.height = height ?? data.length / (width * 4);
+      this.colorSpace = 'srgb';
+    }
+  } as unknown as typeof ImageData;
+}
+
 export function createMockCanvasContext(canvas?: { width: number; height: number }): CanvasRenderingContext2D {
   return {
     canvas: canvas ?? { width: 0, height: 0 },

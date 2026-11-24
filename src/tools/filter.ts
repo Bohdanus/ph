@@ -122,5 +122,5 @@ export const filter =
     const result = await renderLayerFilters(mockLayer, 0);
     if (!result) return [bitmap] as ToolResult;
 
-    return [result.outputTexture as BitmapSource, undefined];
+    return [result.outputTexture as BitmapSource];
   };

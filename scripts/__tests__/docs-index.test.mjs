@@ -72,7 +72,7 @@ const ALLOWED_UNLISTED = new Map([
   [
     'docs/handoffs/overnight-salvage-20261115.md',
     'one-off evidence for this overnight salvage and landing; the docs/handoffs/ directory row ' +
-      'covers task-specific records, so this audit does not need a permanent index row.',
+      'covers task-specific records, so this review does not need a permanent index row.',
   ],
   [
     'docs/handoffs/linux-snapshot-ci-20261024-salvage-review.md',
@@ -161,6 +161,7 @@ const ALLOWED_UNLISTED = new Map([
     '.kilo/skills/worktree-merge-harvest/SKILL.md',
     'skill loader for .skills/worktree-merge-harvest.md; not a standalone document',
   ],
+  ['HARDENING_LOG.md', 'implementation hardening log for AI filters worktree; not a maintained project document'],
 ]);
 
 const trackedMarkdown = () =>

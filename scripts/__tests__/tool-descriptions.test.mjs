@@ -22,6 +22,7 @@ const FAMILIES = [
   'eyedropper-draw',
   'view',
   'patch',
+  'filter',
 ];
 
 // Module scope, not inside a `describe`: the dynamic imports need top-level `await`, and

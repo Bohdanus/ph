@@ -67,6 +67,7 @@ const toolIconNames = [
   'blur',
   'levels',
   'transform',
+  'filter',
   'brush',
   'pencil',
   'color-replacement',

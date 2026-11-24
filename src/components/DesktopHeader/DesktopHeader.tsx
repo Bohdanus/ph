@@ -86,6 +86,7 @@ const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string }> = [
   { toolName: 'zoom', label: 'Zoom Tool' },
   { toolName: 'rotate-view', label: 'Rotate View Tool' },
   { toolName: 'blur', label: 'Blur' },
+  { toolName: 'filter', label: 'Filter Gallery' },
   { toolName: 'crop', label: 'Crop' },
   { toolName: 'draw', label: 'Draw' },
   { toolName: 'shape', label: 'Shape' },

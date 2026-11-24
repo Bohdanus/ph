@@ -246,4 +246,4 @@ export const availableTools: readonly ToolName[] = [
  * values of the `shape` tile's `figure`. The test carves those five out by name, so adding
  * a sixth alias means adding it to that exemption too.
  */
-export const extraTools = ['color', 'levels', 'invert', 'transform', 'filter'] as const satisfies readonly ToolName[];
+export const extraTools = ['color', 'levels', 'invert', 'transform'] as const satisfies readonly ToolName[];

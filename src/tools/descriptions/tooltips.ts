@@ -154,6 +154,7 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
       'Fills a selection or layer with a gradient you define by dragging: the click sets the first colour stop, the release the second.',
     implementation: 'partial',
   },
+  filter: { summary: 'Apply and stack non-destructive smart filters with live preview', implementation: 'partial' },
   shape: {
     summary: 'Draws a vector shape, a path, or a filled pixel region, and stamps it onto its own shape layer.',
     implementation: 'partial',
@@ -293,11 +294,6 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
   patch: {
     summary:
       'Repairs a selection with texture dragged from a donor. This app implements Source only; Destination, Content-Aware, Pattern and Transparent are unavailable.',
-    implementation: 'partial',
-  },
-  filter: {
-    summary:
-      'Opens the Filter Gallery and smart filter stack. Add multiple non-destructive filters (adjustments, blurs, distortions, AI filters) as re-editable nodes with blend modes, opacity, and masks. GPU-accelerated WebGL/WebGPU pipeline for real-time 60fps preview.',
     implementation: 'partial',
   },
 };
