@@ -1,0 +1,1061 @@
+export const VERTEX_SHADER = `#version 300 es
+precision highp float;
+
+in vec2 a_position;
+in vec2 a_texCoord;
+
+out vec2 v_texCoord;
+
+uniform vec2 u_resolution;
+
+void main() {
+  vec2 clipSpace = (a_position / u_resolution) * 2.0 - 1.0;
+  gl_Position = vec4(clipSpace * vec2(1, -1), 0, 1);
+  v_texCoord = a_texCoord;
+}
+`;
+
+export const BLEND_MODE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_base;
+uniform sampler2D u_blend;
+uniform int u_mode;
+uniform float u_opacity;
+
+vec3 blendNormal(vec3 base, vec3 blend) { return blend; }
+vec3 blendDissolve(vec3 base, vec3 blend) { return blend; }
+
+vec3 blendDarken(vec3 base, vec3 blend) { return min(base, blend); }
+vec3 blendMultiply(vec3 base, vec3 blend) { return base * blend; }
+vec3 blendColorBurn(vec3 base, vec3 blend) {
+  return blend == vec3(0.0) ? vec3(0.0) : max(1.0 - (1.0 - base) / blend, 0.0);
+}
+vec3 blendLinearBurn(vec3 base, vec3 blend) { return max(base + blend - 1.0, 0.0); }
+vec3 blendDarkerColor(vec3 base, vec3 blend) {
+  float lb = dot(base, vec3(0.3, 0.59, 0.11));
+  float ll = dot(blend, vec3(0.3, 0.59, 0.11));
+  return ll < lb ? blend : base;
+}
+
+vec3 blendLighten(vec3 base, vec3 blend) { return max(base, blend); }
+vec3 blendScreen(vec3 base, vec3 blend) { return 1.0 - (1.0 - base) * (1.0 - blend); }
+vec3 blendColorDodge(vec3 base, vec3 blend) {
+  return blend == vec3(1.0) ? vec3(1.0) : min(base / (1.0 - blend), 1.0);
+}
+vec3 blendLinearDodge(vec3 base, vec3 blend) { return min(base + blend, 1.0); }
+vec3 blendLighterColor(vec3 base, vec3 blend) {
+  float lb = dot(base, vec3(0.3, 0.59, 0.11));
+  float ll = dot(blend, vec3(0.3, 0.59, 0.11));
+  return ll > lb ? blend : base;
+}
+
+vec3 blendOverlay(vec3 base, vec3 blend) {
+  return base < vec3(0.5) ? 2.0 * base * blend : 1.0 - 2.0 * (1.0 - base) * (1.0 - blend);
+}
+vec3 blendSoftLight(vec3 base, vec3 blend) {
+  vec3 result = vec3(0.0);
+  result.x = blend.x < 0.5
+    ? base.x - (1.0 - 2.0 * blend.x) * base.x * (1.0 - base.x)
+    : base.x + (2.0 * blend.x - 1.0) * (sqrt(base.x) - base.x);
+  result.y = blend.y < 0.5
+    ? base.y - (1.0 - 2.0 * blend.y) * base.y * (1.0 - base.y)
+    : base.y + (2.0 * blend.y - 1.0) * (sqrt(base.y) - base.y);
+  result.z = blend.z < 0.5
+    ? base.z - (1.0 - 2.0 * blend.z) * base.z * (1.0 - base.z)
+    : base.z + (2.0 * blend.z - 1.0) * (sqrt(base.z) - base.z);
+  return result;
+}
+vec3 blendHardLight(vec3 base, vec3 blend) {
+  return blendOverlay(blend, base);
+}
+vec3 blendVividLight(vec3 base, vec3 blend) {
+  return blend < vec3(0.5)
+    ? blendColorBurn(base, 2.0 * blend)
+    : blendColorDodge(base, 2.0 * (blend - 0.5));
+}
+vec3 blendLinearLight(vec3 base, vec3 blend) {
+  return blend < vec3(0.5)
+    ? blendLinearBurn(base, 2.0 * blend)
+    : blendLinearDodge(base, 2.0 * (blend - 0.5));
+}
+vec3 blendPinLight(vec3 base, vec3 blend) {
+  return blend < vec3(0.5)
+    ? min(base, 2.0 * blend)
+    : max(base, 2.0 * blend - 1.0);
+}
+vec3 blendHardMix(vec3 base, vec3 blend) {
+  return (base + blend >= vec3(1.0)) ? vec3(1.0) : vec3(0.0);
+}
+
+vec3 blendDifference(vec3 base, vec3 blend) { return abs(base - blend); }
+vec3 blendExclusion(vec3 base, vec3 blend) { return base + blend - 2.0 * base * blend; }
+vec3 blendSubtract(vec3 base, vec3 blend) { return max(base - blend, 0.0); }
+vec3 blendDivide(vec3 base, vec3 blend) {
+  return blend > vec3(0.0) ? min(vec3(1.0), base / blend) : vec3(1.0);
+}
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+vec3 setLuminosity(vec3 c, float lum) {
+  float d = lum - luminance(c);
+  vec3 result = c + vec3(d);
+  float l = luminance(result);
+  float cMin = min(min(result.x, result.y), result.z);
+  float cMax = max(max(result.x, result.y), result.z);
+  if (cMin < 0.0) result = mix(vec3(l), result, l / (l - cMin));
+  if (cMax > 1.0) result = mix(vec3(l), result, (1.0 - l) / (cMax - l));
+  return result;
+}
+
+vec3 setSaturation(vec3 c, float s) {
+  float l = luminance(c);
+  float cMax = max(max(c.x, c.y), c.z);
+  float cMin = min(min(c.x, c.y), c.z);
+  if (cMax == cMin) return vec3(l);
+  float cMid = c.x + c.y + c.z - cMax - cMin;
+  float scale = (cMax - l) / (cMax - cMid);
+  return mix(vec3(l), c, s * scale);
+}
+
+vec3 blendHue(vec3 base, vec3 blend) {
+  return setLuminosity(setSaturation(blend, max(max(blend.x, blend.y), blend.z) - min(min(blend.x, blend.y), blend.z)), luminance(base));
+}
+vec3 blendSaturation(vec3 base, vec3 blend) {
+  return setLuminosity(setSaturation(base, max(max(blend.x, blend.y), blend.z) - min(min(blend.x, blend.y), blend.z)), luminance(base));
+}
+vec3 blendColor(vec3 base, vec3 blend) {
+  return setLuminosity(blend, luminance(base));
+}
+vec3 blendLuminosity(vec3 base, vec3 blend) {
+  return setLuminosity(base, luminance(blend));
+}
+
+vec3 blendReflect(vec3 base, vec3 blend) {
+  return blend == vec3(1.0) ? vec3(1.0) : min(base * base / (1.0 - blend), 1.0);
+}
+vec3 blendGlow(vec3 base, vec3 blend) {
+  return blendReflect(blend, base);
+}
+vec3 blendPhoenix(vec3 base, vec3 blend) {
+  return min(base, blend) - max(base, blend) + 1.0;
+}
+
+vec3 sRGBToLinear(vec3 c) {
+  vec3 low = c / 12.92;
+  vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+  return mix(low, high, step(vec3(0.04045), c));
+}
+vec3 linearToSRGB(vec3 c) {
+  vec3 low = c * 12.92;
+  vec3 high = 1.055 * pow(c, vec3(1.0/2.4)) - 0.055;
+  return mix(low, high, step(vec3(0.0031308), c));
+}
+
+vec3 applyBlendMode(vec3 base, vec3 blend, int mode, float opacity) {
+  vec3 result;
+  bool isSeparable = mode != 24 && mode != 25 && mode != 26 && mode != 27 &&
+                     mode != 28 && mode != 29 && mode != 30;
+
+  vec3 baseSRGB = isSeparable ? base : sRGBToLinear(base);
+  vec3 blendSRGB = isSeparable ? blend : sRGBToLinear(blend);
+
+  switch (mode) {
+    case 0: result = blendNormal(baseSRGB, blendSRGB); break;
+    case 1: result = blendDissolve(baseSRGB, blendSRGB); break;
+    case 2: result = blendDarken(baseSRGB, blendSRGB); break;
+    case 3: result = blendMultiply(baseSRGB, blendSRGB); break;
+    case 4: result = blendColorBurn(baseSRGB, blendSRGB); break;
+    case 5: result = blendLinearBurn(baseSRGB, blendSRGB); break;
+    case 6: result = blendDarkerColor(baseSRGB, blendSRGB); break;
+    case 7: result = blendLighten(baseSRGB, blendSRGB); break;
+    case 8: result = blendScreen(baseSRGB, blendSRGB); break;
+    case 9: result = blendColorDodge(baseSRGB, blendSRGB); break;
+    case 10: result = blendLinearDodge(baseSRGB, blendSRGB); break;
+    case 11: result = blendLighterColor(baseSRGB, blendSRGB); break;
+    case 12: result = blendOverlay(baseSRGB, blendSRGB); break;
+    case 13: result = blendSoftLight(baseSRGB, blendSRGB); break;
+    case 14: result = blendHardLight(baseSRGB, blendSRGB); break;
+    case 15: result = blendVividLight(baseSRGB, blendSRGB); break;
+    case 16: result = blendLinearLight(baseSRGB, blendSRGB); break;
+    case 17: result = blendPinLight(baseSRGB, blendSRGB); break;
+    case 18: result = blendHardMix(baseSRGB, blendSRGB); break;
+    case 19: result = blendDifference(baseSRGB, blendSRGB); break;
+    case 20: result = blendExclusion(baseSRGB, blendSRGB); break;
+    case 21: result = blendSubtract(baseSRGB, blendSRGB); break;
+    case 22: result = blendDivide(baseSRGB, blendSRGB); break;
+    case 23: result = blendHue(baseSRGB, blendSRGB); break;
+    case 24: result = blendSaturation(baseSRGB, blendSRGB); break;
+    case 25: result = blendColor(baseSRGB, blendSRGB); break;
+    case 26: result = blendLuminosity(baseSRGB, blendSRGB); break;
+    case 27: result = blendReflect(baseSRGB, blendSRGB); break;
+    case 28: result = blendGlow(baseSRGB, blendSRGB); break;
+    case 29: result = blendPhoenix(baseSRGB, blendSRGB); break;
+    default: result = blendNormal(baseSRGB, blendSRGB);
+  }
+
+  if (!isSeparable) {
+    result = linearToSRGB(result);
+  }
+
+  return mix(base, result, opacity);
+}
+
+void main() {
+  vec4 base = texture(u_base, v_texCoord);
+  vec4 blend = texture(u_blend, v_texCoord);
+  vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity);
+  fragColor = vec4(blended, base.a);
+}
+`;
+
+export const LEVELS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec4 u_minima;
+uniform vec4 u_maxima;
+uniform vec4 u_gamma;
+uniform vec4 u_outMinima;
+uniform vec4 u_outMaxima;
+uniform int u_channel;
+
+vec4 applyLevels(vec4 color) {
+  vec4 range = max(abs(u_maxima - u_minima), vec4(1.0/255.0));
+  vec4 col = (color - u_minima) / range;
+  vec4 gamma = u_gamma;
+  col = pow(max(col, vec4(0.0)), 1.0 / gamma);
+  col = col * (u_outMaxima - u_outMinima) + u_outMinima;
+  return clamp(col, 0.0, 1.0);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec4 result = applyLevels(color);
+
+  if (u_channel == 1) result.gb = color.gb;
+  else if (u_channel == 2) result.rb = color.rb;
+  else if (u_channel == 3) result.rg = color.rg;
+
+  fragColor = result;
+}
+`;
+
+export const CURVES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_curveR;
+uniform sampler2D u_curveG;
+uniform sampler2D u_curveB;
+uniform sampler2D u_curveRGB;
+uniform int u_channel;
+
+float sampleCurve(sampler2D curve, float x) {
+  return texture(curve, vec2(x, 0.5)).r;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec4 result = color;
+
+  if (u_channel == 0) {
+    result.r = sampleCurve(u_curveRGB, color.r);
+    result.g = sampleCurve(u_curveRGB, color.g);
+    result.b = sampleCurve(u_curveRGB, color.b);
+  } else if (u_channel == 1) {
+    result.r = sampleCurve(u_curveR, color.r);
+  } else if (u_channel == 2) {
+    result.g = sampleCurve(u_curveG, color.g);
+  } else if (u_channel == 3) {
+    result.b = sampleCurve(u_curveB, color.b);
+  }
+
+  fragColor = result;
+}
+`;
+
+export const HUE_SATURATION_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_hue;
+uniform float u_saturation;
+uniform float u_lightness;
+uniform bool u_colorize;
+uniform float u_colorizeHue;
+uniform float u_colorizeSaturation;
+uniform int u_range;
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+vec3 hsv2rgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+float hueToRange(float h, int range) {
+  if (range == 0) return 1.0;
+  float hDeg = h * 360.0;
+  if (range == 1) return smoothstep(345.0, 15.0, hDeg) * smoothstep(15.0, 345.0, hDeg);
+  if (range == 2) return smoothstep(15.0, 45.0, hDeg) * smoothstep(75.0, 45.0, hDeg);
+  if (range == 3) return smoothstep(45.0, 75.0, hDeg) * smoothstep(105.0, 75.0, hDeg);
+  if (range == 4) return smoothstep(105.0, 135.0, hDeg) * smoothstep(165.0, 135.0, hDeg);
+  if (range == 5) return smoothstep(135.0, 165.0, hDeg) * smoothstep(195.0, 165.0, hDeg);
+  if (range == 6) return smoothstep(165.0, 195.0, hDeg) * smoothstep(225.0, 195.0, hDeg);
+  if (range == 7) return smoothstep(195.0, 225.0, hDeg) * smoothstep(255.0, 225.0, hDeg);
+  if (range == 8) return smoothstep(225.0, 255.0, hDeg) * smoothstep(285.0, 255.0, hDeg);
+  if (range == 9) return smoothstep(255.0, 285.0, hDeg) * smoothstep(315.0, 285.0, hDeg);
+  if (range == 10) return smoothstep(285.0, 315.0, hDeg) * smoothstep(345.0, 315.0, hDeg);
+  if (range == 11) return smoothstep(315.0, 345.0, hDeg);
+  return 1.0;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 hsv = rgb2hsv(color.rgb);
+
+  if (u_colorize) {
+    hsv.x = u_colorizeHue / 360.0;
+    hsv.y = u_colorizeSaturation / 100.0;
+  } else {
+    float rangeMask = hueToRange(hsv.x, u_range);
+    hsv.x = mod(hsv.x + u_hue / 360.0, 1.0);
+    hsv.y = clamp(hsv.y * (1.0 + u_saturation / 100.0 * rangeMask), 0.0, 1.0);
+    hsv.z = clamp(hsv.z + u_lightness / 100.0 * rangeMask, 0.0, 1.0);
+  }
+
+  vec3 rgb = hsv2rgb(hsv);
+  fragColor = vec4(rgb, color.a);
+}
+`;
+
+export const COLOR_BALANCE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec3 u_shadows;
+uniform vec3 u_midtones;
+uniform vec3 u_highlights;
+uniform bool u_preserveLuminosity;
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+vec3 applyColorBalance(vec3 color) {
+  float lum = luminance(color);
+  vec3 adj = vec3(0.0);
+
+  float shadowWeight = smoothstep(0.0, 0.5, 1.0 - lum);
+  float midtoneWeight = 1.0 - abs(lum - 0.5) * 2.0;
+  float highlightWeight = smoothstep(0.5, 1.0, lum);
+
+  adj += u_shadows * shadowWeight;
+  adj += u_midtones * midtoneWeight;
+  adj += u_highlights * highlightWeight;
+
+  vec3 result = color + adj / 100.0;
+
+  if (u_preserveLuminosity) {
+    float newLum = luminance(result);
+    if (newLum > 0.0) {
+      result *= lum / newLum;
+    }
+  }
+
+  return clamp(result, 0.0, 1.0);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 balanced = applyColorBalance(color.rgb);
+  fragColor = vec4(balanced, color.a);
+}
+`;
+
+export const VIBRANCE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_vibrance;
+uniform float u_saturation;
+
+float saturation(vec3 c) {
+  float maxC = max(max(c.x, c.y), c.z);
+  float minC = min(min(c.x, c.y), c.z);
+  return maxC - minC;
+}
+
+vec3 hsv2rgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 hsv = rgb2hsv(color.rgb);
+
+  float sat = saturation(color.rgb);
+  float vibranceFactor = 1.0 + (u_vibrance / 100.0) * (1.0 - sat);
+  hsv.y = clamp(hsv.y * vibranceFactor, 0.0, 1.0);
+  hsv.y = clamp(hsv.y * (1.0 + u_saturation / 100.0), 0.0, 1.0);
+
+  vec3 rgb = hsv2rgb(hsv);
+  fragColor = vec4(rgb, color.a);
+}
+`;
+
+export const INVERT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  fragColor = vec4(1.0 - color.rgb, color.a);
+}
+`;
+
+export const POSTERIZE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_levels;
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float levels = float(u_levels);
+  fragColor = vec4(floor(color.rgb * levels) / levels, color.a);
+}
+`;
+
+export const THRESHOLD_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_threshold;
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float lum = dot(color.rgb, vec3(0.3, 0.59, 0.11));
+  float result = lum > u_threshold / 255.0 ? 1.0 : 0.0;
+  fragColor = vec4(vec3(result), color.a);
+}
+`;
+
+export const BLACK_WHITE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec6 u_channelWeights;
+uniform bool u_tint;
+uniform float u_tintHue;
+uniform float u_tintSaturation;
+
+vec3 rgb2hsv(vec3 c) {
+  vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0);
+  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+  float d = q.x - min(q.w, q.y);
+  float e = 1.0e-10;
+  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+vec3 hsv2rgb(vec3 c) {
+  vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+  vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+  return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float lum = dot(color.rgb, vec3(u_channelWeights.x, u_channelWeights.y, u_channelWeights.z) / 300.0);
+  vec3 gray = vec3(lum);
+
+  if (u_tint) {
+    vec3 hsv = vec3(u_tintHue / 360.0, u_tintSaturation / 100.0, lum);
+    gray = hsv2rgb(hsv);
+  }
+
+  fragColor = vec4(gray, color.a);
+}
+`;
+
+export const GAUSSIAN_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_texelSize;
+uniform vec2 u_direction;
+uniform float u_kernel[21];
+uniform int u_kernelRadius;
+uniform bool u_useLinearFilter;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec3 color = texture(u_input, uv).rgb * u_kernel[0];
+
+  if (u_useLinearFilter) {
+    for (int i = 1; i < 21; i += 2) {
+      if (i > u_kernelRadius) break;
+      float k = u_kernel[i] + u_kernel[i+1];
+      float t = u_kernel[i+1] / k;
+      vec2 offset = u_direction * (float(i) + t) * u_texelSize;
+      color += texture(u_input, uv + offset).rgb * k;
+      color += texture(u_input, uv - offset).rgb * k;
+    }
+  } else {
+    for (int i = 1; i < 21; i++) {
+      if (i > u_kernelRadius) break;
+      vec2 offset = u_direction * float(i) * u_texelSize;
+      color += texture(u_input, uv + offset).rgb * u_kernel[i];
+      color += texture(u_input, uv - offset).rgb * u_kernel[i];
+    }
+  }
+
+  fragColor = vec4(color, 1.0);
+}
+`;
+
+export const BOX_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_texelSize;
+uniform vec2 u_direction;
+uniform int u_radius;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec3 color = vec3(0.0);
+  float count = 0.0;
+
+  for (int i = -10; i <= 10; i++) {
+    if (i > u_radius || i < -u_radius) continue;
+    vec2 offset = u_direction * float(i) * u_texelSize;
+    color += texture(u_input, uv + offset).rgb;
+    count += 1.0;
+  }
+
+  fragColor = vec4(color / count, 1.0);
+}
+`;
+
+export const MOTION_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_texelSize;
+uniform float u_angle;
+uniform float u_distance;
+uniform int u_samples;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec3 color = vec3(0.0);
+  vec2 dir = vec2(cos(u_angle), sin(u_angle)) * u_distance * u_texelSize;
+
+  for (int i = 0; i < 64; i++) {
+    if (i >= u_samples) break;
+    float t = (float(i) / float(u_samples - 1) - 0.5);
+    color += texture(u_input, uv + dir * t).rgb;
+  }
+
+  fragColor = vec4(color / float(u_samples), 1.0);
+}
+`;
+
+export const RADIAL_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_center;
+uniform float u_amount;
+uniform int u_method;
+uniform int u_quality;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 toCenter = uv - u_center;
+  vec3 color = vec3(0.0);
+  int samples = u_quality == 0 ? 8 : (u_quality == 1 ? 16 : 32);
+
+  for (int i = 0; i < 32; i++) {
+    if (i >= samples) break;
+    float t = float(i) / float(samples - 1);
+    vec2 sampleUV;
+    if (u_method == 0) {
+      float angle = t * u_amount * 0.1;
+      float c = cos(angle);
+      float s = sin(angle);
+      sampleUV = u_center + vec2(c * toCenter.x - s * toCenter.y, s * toCenter.x + c * toCenter.y);
+    } else {
+      sampleUV = u_center + toCenter * (1.0 + t * u_amount * 0.01);
+    }
+    color += texture(u_input, sampleUV).rgb;
+  }
+
+  fragColor = vec4(color / float(samples), 1.0);
+}
+`;
+
+export const LENS_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_texelSize;
+uniform float u_radius;
+uniform float u_brightness;
+uniform float u_threshold;
+uniform int u_bladeCount;
+uniform float u_rotation;
+
+float hexagon(vec2 uv, float radius) {
+  float angle = atan(uv.y, uv.x) + u_rotation;
+  float r = radius / max(abs(cos(angle * 0.5 * float(u_bladeCount))), abs(sin(angle * 0.5 * float(u_bladeCount))));
+  return length(uv) / r;
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 center = texture(u_input, uv);
+  float maxDist = u_radius * max(u_texelSize.x, u_texelSize.y);
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+
+  for (int y = -8; y <= 8; y++) {
+    for (int x = -8; x <= 8; x++) {
+      vec2 offset = vec2(float(x), float(y)) * u_texelSize;
+      float dist = length(offset);
+      if (dist > maxDist) continue;
+
+      float w = 1.0 - dist / maxDist;
+      w = w * w * w * w;
+      vec4 sample = texture(u_input, uv + offset);
+      float brightness = dot(sample.rgb, vec3(0.3, 0.59, 0.11));
+      if (brightness > u_threshold / 255.0) {
+        w *= 1.0 + u_brightness / 100.0;
+      }
+      color += sample.rgb * w;
+      weightSum += w;
+    }
+  }
+
+  fragColor = weightSum > 0.0 ? vec4(color / weightSum, center.a) : center;
+}
+`;
+
+export const TILT_SHIFT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_texelSize;
+uniform vec2 u_start;
+uniform vec2 u_end;
+uniform float u_blurRadius;
+uniform float u_gradientRadius;
+
+float lineDistance(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+  vec2 closest = a + ab * t;
+  return length(p - closest);
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  float dist = lineDistance(uv, u_start, u_end);
+  float blurAmount = smoothstep(0.0, u_gradientRadius, dist) * u_blurRadius;
+
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+
+  for (int i = -8; i <= 8; i++) {
+    for (int j = -8; j <= 8; j++) {
+      vec2 offset = vec2(float(i), float(j)) * u_texelSize * blurAmount;
+      float w = 1.0 - length(offset) / (blurAmount * max(u_texelSize.x, u_texelSize.y) * 8.0);
+      w = max(w, 0.0);
+      w = w * w * w;
+      color += texture(u_input, uv + offset).rgb * w;
+      weightSum += w;
+    }
+  }
+
+  fragColor = weightSum > 0.0 ? vec4(color / weightSum, 1.0) : texture(u_input, uv);
+}
+`;
+
+export const UNSHARP_MASK_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_blurred;
+uniform float u_amount;
+uniform float u_threshold;
+
+void main() {
+  vec4 original = texture(u_input, v_texCoord);
+  vec4 blurred = texture(u_blurred, v_texCoord);
+  vec3 diff = original.rgb - blurred.rgb;
+  float magnitude = length(diff);
+  float mask = magnitude > u_threshold / 255.0 ? 1.0 : 0.0;
+  vec3 result = original.rgb + diff * (u_amount / 100.0) * mask;
+  fragColor = vec4(clamp(result, 0.0, 1.0), original.a);
+}
+`;
+
+export const HIGH_PASS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_blurred;
+
+void main() {
+  vec4 original = texture(u_input, v_texCoord);
+  vec4 lowFreq = texture(u_blurred, v_texCoord);
+  vec3 highFreq = original.rgb - lowFreq.rgb + 0.5;
+  fragColor = vec4(highFreq, original.a);
+}
+`;
+
+export const ADD_NOISE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_amount;
+uniform int u_distribution;
+uniform bool u_monochromatic;
+uniform float u_seed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float gaussianRand(vec2 p) {
+  float u1 = hash(p);
+  float u2 = hash(p + vec2(1.0, 1.0));
+  return sqrt(-2.0 * log(u1)) * cos(6.28318530718 * u2);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec2 noiseCoord = v_texCoord * u_seed;
+
+  float noise;
+  if (u_distribution == 0) {
+    noise = (hash(noiseCoord) - 0.5) * 2.0;
+  } else {
+    noise = gaussianRand(noiseCoord);
+  }
+
+  vec3 result;
+  if (u_monochromatic) {
+    float n = noise * u_amount / 100.0;
+    result = color.rgb + vec3(n);
+  } else {
+    vec3 n = vec3(
+      hash(noiseCoord) - 0.5,
+      hash(noiseCoord + vec2(1.0, 0.0)) - 0.5,
+      hash(noiseCoord + vec2(0.0, 1.0)) - 0.5
+    ) * 2.0 * u_amount / 100.0;
+    result = color.rgb + n;
+  }
+
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const PINCH_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_center;
+uniform float u_amount;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 dir = uv - u_center;
+  float dist = length(dir);
+  float factor = 1.0 - u_amount * 0.01 * smoothstep(0.0, 1.0, dist);
+  vec2 newUV = u_center + dir * factor;
+  fragColor = texture(u_input, clamp(newUV, 0.0, 1.0));
+}
+`;
+
+export const TWIRL_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_center;
+uniform float u_angle;
+uniform float u_radius;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 dir = uv - u_center;
+  float dist = length(dir);
+
+  if (dist < u_radius) {
+    float angle = u_angle * (1.0 - dist / u_radius) * 3.14159 / 180.0;
+    float c = cos(angle);
+    float s = sin(angle);
+    vec2 newDir = vec2(c * dir.x - s * dir.y, s * dir.x + c * dir.y);
+    uv = u_center + newDir;
+  }
+
+  fragColor = texture(u_input, clamp(uv, 0.0, 1.0));
+}
+`;
+
+export const RIPPLE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_amount;
+uniform int u_size;
+uniform int u_waveCount;
+
+void main() {
+  vec2 uv = v_texCoord;
+  float freq = float(u_waveCount) * 6.28318530718;
+  float amplitude = u_amount / 100.0 * (u_size == 0 ? 0.01 : (u_size == 1 ? 0.02 : 0.04));
+  float wave = sin(uv.y * freq + uv.x * freq * 0.5) * amplitude;
+  uv.x += wave;
+  fragColor = texture(u_input, clamp(uv, 0.0, 1.0));
+}
+`;
+
+export const DISPLACE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_map;
+uniform float u_horizontalScale;
+uniform float u_verticalScale;
+uniform int u_undefinedAreas;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 mapColor = texture(u_map, uv);
+  float hDisp = (mapColor.r - 0.5) * 2.0 * u_horizontalScale / 100.0;
+  float vDisp = (mapColor.g - 0.5) * 2.0 * u_verticalScale / 100.0;
+  uv += vec2(hDisp, vDisp);
+
+  if (u_undefinedAreas == 0) {
+    uv = fract(uv);
+  } else {
+    uv = clamp(uv, 0.0, 1.0);
+  }
+
+  fragColor = texture(u_input, uv);
+}
+`;
+
+export const PERSPECTIVE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform mat3 u_matrix;
+
+void main() {
+  vec3 uv = vec3(v_texCoord, 1.0);
+  vec3 transformed = u_matrix * uv;
+  vec2 newUV = transformed.xy / transformed.z;
+  fragColor = texture(u_input, clamp(newUV, 0.0, 1.0));
+}
+`;
+
+export const LENS_CORRECTION_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_geometricDistortion;
+uniform float u_horizontalPerspective;
+uniform float u_verticalPerspective;
+uniform float u_angle;
+uniform float u_scale;
+uniform float u_vignetteAmount;
+uniform float u_vignetteMidpoint;
+
+void main() {
+  vec2 uv = (v_texCoord - 0.5) * 2.0;
+  float r = length(uv);
+  float theta = atan(uv.y, uv.x) + u_angle * 3.14159 / 180.0;
+
+  float distortion = 1.0 + u_geometricDistortion / 100.0 * (r * r);
+  uv /= distortion;
+
+  uv.x += u_horizontalPerspective / 100.0 * uv.y;
+  uv.y += u_verticalPerspective / 100.0 * uv.x;
+
+  uv *= u_scale / 100.0;
+  uv = uv * 0.5 + 0.5;
+
+  vec4 color = texture(u_input, clamp(uv, 0.0, 1.0));
+
+  float vignette = 1.0 - u_vignetteAmount / 100.0 * smoothstep(u_vignetteMidpoint / 100.0, 1.0, r);
+  fragColor = vec4(color.rgb * vignette, color.a);
+}
+`;
+
+export const GRADIENT_MAP_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_gradient;
+uniform bool u_dither;
+uniform bool u_reverse;
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float lum = luminance(color.rgb);
+  
+  if (u_reverse) {
+    lum = 1.0 - lum;
+  }
+  
+  vec4 gradientColor = texture(u_gradient, vec2(lum, 0.5));
+  
+  if (u_dither) {
+    // Simple Bayer dithering
+    float dither = (fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453) - 0.5) / 255.0;
+    gradientColor.rgb += dither;
+  }
+  
+  fragColor = gradientColor;
+}
+`;
+
+export const SHADER_MAP: Record<string, string> = {
+  'blend-mode': BLEND_MODE_FRAGMENT,
+  levels: LEVELS_FRAGMENT,
+  curves: CURVES_FRAGMENT,
+  'hue-saturation': HUE_SATURATION_FRAGMENT,
+  'color-balance': COLOR_BALANCE_FRAGMENT,
+  vibrance: VIBRANCE_FRAGMENT,
+  invert: INVERT_FRAGMENT,
+  posterize: POSTERIZE_FRAGMENT,
+  threshold: THRESHOLD_FRAGMENT,
+  'black-white': BLACK_WHITE_FRAGMENT,
+  'gaussian-blur': GAUSSIAN_BLUR_FRAGMENT,
+  'box-blur': BOX_BLUR_FRAGMENT,
+  'motion-blur': MOTION_BLUR_FRAGMENT,
+  'radial-blur': RADIAL_BLUR_FRAGMENT,
+  'lens-blur': LENS_BLUR_FRAGMENT,
+  'tilt-shift': TILT_SHIFT_FRAGMENT,
+  'unsharp-mask': UNSHARP_MASK_FRAGMENT,
+  'high-pass': HIGH_PASS_FRAGMENT,
+  'add-noise': ADD_NOISE_FRAGMENT,
+  pinch: PINCH_FRAGMENT,
+  twirl: TWIRL_FRAGMENT,
+  ripple: RIPPLE_FRAGMENT,
+  displace: DISPLACE_FRAGMENT,
+  perspective: PERSPECTIVE_FRAGMENT,
+  'lens-correction': LENS_CORRECTION_FRAGMENT,
+  'gradient-map': GRADIENT_MAP_FRAGMENT,
+};
+
+export function getShader(key: string): string | undefined {
+  return SHADER_MAP[key];
+}
+
+export function getVertexShader(): string {
+  return VERTEX_SHADER;
+}

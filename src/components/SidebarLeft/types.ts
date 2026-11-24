@@ -45,6 +45,7 @@ export type ToolIconName =
   | 'levels'
   | 'invert'
   | 'transform'
+  | 'filter'
   | 'brush'
   | 'pencil'
   | 'color-replacement'

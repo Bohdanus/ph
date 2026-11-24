@@ -39,6 +39,7 @@ import { PlaceholderTool } from '../components/ToolbarsRight/ToolbarPlaceholder.
 import { placeholderToolGroups } from '../components/ToolbarsRight/toolbarPlaceholderConfig.ts';
 import Transform from '../components/ToolbarsRight/Transform/Transform.tsx';
 import { Hand, RotateView, Zoom } from '../components/ToolbarsRight/View/View.tsx';
+import FilterOptionsBar from '../components/ToolbarsRight/FilterOptionsBar.tsx';
 import type { ToolbarRightComponent } from '../components/ToolbarsRight/types.ts';
 import type { ToolName } from '../contexts/tool-types.ts';
 import { toolProcessors, type ToolProcessorDefinition } from './toolProcessors.ts';
@@ -143,6 +144,7 @@ export const toolsMap: ToolsMap = {
   // count, so sharing would mean the Sponge shipped a Range and an Exposure it does not
   // have — two dead controls, which is worse than two absent ones.
   sponge: { ...toolProcessors.sponge, icon: 'sponge', toolboxComponent: Sponge },
+  filter: { ...toolProcessors.filter, icon: 'filter', toolboxComponent: FilterOptionsBar },
   brush: {
     ...toolProcessors.brush,
     icon: 'brush',

@@ -30,6 +30,7 @@ import type { SpotHealingToolArgs } from '../tools/spotHealing.ts';
 import type { HealingBrushToolArgs } from '../tools/healingBrush.ts';
 import type { PatchToolArgs } from '../tools/patch.ts';
 import type { InvertToolArgs } from '../tools/invert.ts';
+import type { FilterToolArgs } from '../filters/integration/FilterTool.ts';
 
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 
@@ -77,6 +78,7 @@ export type ToolArgsByName = {
   'magic-eraser': FillToolArgs;
   'paint-bucket': FillToolArgs;
   eyedropper: EyedropperToolArgs;
+  filter: FilterToolArgs;
   /**
    * The Color Sampler shares the Eyedropper's Sample Size and has no other setting.
    *

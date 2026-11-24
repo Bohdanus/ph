@@ -37,12 +37,14 @@ import { smudge } from '../smudge.ts';
 import { sponge } from '../sponge.ts';
 import { clearTextRasterCache, text } from '../text.ts';
 import { transform } from '../transform.ts';
+import { filter } from '../filter.ts';
 import { createMockCanvasContext, createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import { placeholderToolGroups } from '../../components/ToolbarsRight/toolbarPlaceholderConfig.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
 import type { PaintToolArgs, PaintToolName } from '../draw.ts';
 import type { BitmapSource, Point } from '../../contexts/general-types.ts';
+import type { FilterType } from '../../filters/graph/FilterTemplates.ts';
 
 const toolNames = Object.keys(defaultSettings) as ToolName[];
 
@@ -146,6 +148,7 @@ const replayKinds = {
   polygon: 'source',
   line: 'source',
   'custom-shape': 'unimplemented',
+  filter: 'raster-processor',
 } satisfies Record<PixelToolName, ToolReplayKind>;
 
 type MockCtx = ReturnType<typeof createMockCanvasContext>;
@@ -311,6 +314,7 @@ describe('toolProcessors registry', () => {
         'eraser',
         'feather-magnetic-lasso',
         'freehand-lasso',
+        'filter',
         'gradient',
         'invert',
         'magic-eraser',
@@ -375,6 +379,7 @@ describe('toolProcessors registry', () => {
         'color-replacement',
         'dodge',
         'eraser',
+        'filter',
         'gradient',
         'invert',
         'magic-eraser',
@@ -472,6 +477,7 @@ describe('toolProcessors registry', () => {
       'spot-healing': 'raster',
       'healing-brush': 'raster',
       patch: 'raster',
+      filter: 'raster',
       pen: 'unimplemented',
       'freeform-pen': 'unimplemented',
       'curvature-pen': 'unimplemented',
@@ -943,6 +949,7 @@ const directProcessorSources: readonly [ToolName, unknown][] = [
   ['burn', burn],
   ['sponge', sponge],
   ['clone-stamp', cloneStamp],
+  ['filter', filter],
   ['rectangle', shape],
   ['ellipse', shape],
   ['triangle', shape],
@@ -1067,6 +1074,7 @@ describe('toolProcessors dispatch for every tool name', () => {
     crop: { rect: { x1: 4, y1: 6, x2: 20, y2: 18 } },
     'polygonal-lasso': { points: lassoTriangle },
     'freehand-lasso': { points: lassoTriangle },
+    filter: { layerId: 'test-layer-id', filterType: 'adjustment.levels' as FilterType },
   };
 
   type Outcome = 'canvas' | 'canvas-with-pos-patch' | 'source-bitmap' | 'bitmap-and-move' | 'null' | 'no-processor';
@@ -1076,6 +1084,7 @@ describe('toolProcessors dispatch for every tool name', () => {
     ['blur', 'canvas', 40, 24],
     ['color', 'canvas', 40, 24],
     ['levels', 'canvas', 40, 24],
+    ['filter', 'canvas', 40, 24],
     ['invert', 'canvas', 40, 24],
     ['transform', 'canvas', 40, 24],
     ['crop', 'canvas-with-pos-patch', 16, 12],
@@ -1162,6 +1171,7 @@ describe('toolProcessors dispatch for every tool name', () => {
     ['blur', 'canvas', 40, 24],
     ['color', 'canvas', 40, 24],
     ['levels', 'canvas', 40, 24],
+    ['filter', 'canvas', 40, 24],
     ['invert', 'canvas', 40, 24],
     ['transform', 'canvas', 40, 24],
     ['draw', 'canvas', 40, 24],
@@ -1222,7 +1232,7 @@ describe('toolProcessors dispatch for every tool name', () => {
 
   it.each(dispatchTable)(
     'runs %s on its own default settings and returns the declared outcome',
-    (toolName, outcome, expectedWidth, expectedHeight) => {
+    async (toolName, outcome, expectedWidth, expectedHeight) => {
       if (outcome === 'no-processor') {
         // The eyedropper rasterizes nothing, so it is not dispatchable at all. Reaching for its
         // processor must fail, not resolve to a stub that returns a blank canvas.
@@ -1232,7 +1242,7 @@ describe('toolProcessors dispatch for every tool name', () => {
       }
 
       const args = { ...defaultSettings[toolName], ...argOverrides[toolName] } as never;
-      const result = findToolProcessor(toolName)!.imageProcessor({ size, bitmap })(args);
+      const result = await findToolProcessor(toolName)!.imageProcessor({ size, bitmap })(args);
 
       if (outcome === 'null') {
         expect(result, toolName).toEqual([null]);
@@ -1270,7 +1280,7 @@ describe('toolProcessors dispatch for every tool name', () => {
     }
   );
 
-  it('consumes the unmodified seeded defaults for every tool except crop', () => {
+  it('consumes the unmodified seeded defaults for every tool except crop', async () => {
     // The claim is that the SEEDED ARGS ALONE drive every processor, so the table below is a
     // second, independent reading of the registry: `dispatchTable` above may inject a rect and a
     // lasso path, which is what makes it a weaker statement about the defaults. What each row
@@ -1280,8 +1290,9 @@ describe('toolProcessors dispatch for every tool name', () => {
     for (const [toolName, outcome, expectedWidth, expectedHeight] of defaultsOutcomeTable) {
       RecordingOffscreenCanvas.instances = [];
       if (toolName === 'text') clearTextRasterCache();
-      const result = findToolProcessor(toolName)!.imageProcessor({ size, bitmap })({
+      const result = await findToolProcessor(toolName)!.imageProcessor({ size, bitmap })({
         ...defaultSettings[toolName],
+        ...argOverrides[toolName],
       } as never);
       const allocated = RecordingOffscreenCanvas.instances;
 
@@ -1415,6 +1426,7 @@ describe('toolsMap exhaustiveness', () => {
     ['blur', 'blur'],
     ['color', 'color'],
     ['levels', 'levels'],
+    ['filter', 'filter'],
     ['invert', 'invert'],
     ['transform', 'transform'],
     ['crop', 'crop'],
@@ -1559,6 +1571,7 @@ describe('processor input sanitisation and error paths', () => {
 
     const unsanitisedBitmapProcessors: readonly [string, ProcessorFn, keyof typeof defaultSettings][] = [
       ['blur', blur as unknown as ProcessorFn, 'blur'],
+      ['filter', filter as unknown as ProcessorFn, 'filter'],
       ['levels', levels as unknown as ProcessorFn, 'levels'],
       ['colors', colors as unknown as ProcessorFn, 'color'],
       ['smudge', smudge as unknown as ProcessorFn, 'smudge'],

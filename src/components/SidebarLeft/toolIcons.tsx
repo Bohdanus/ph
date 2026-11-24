@@ -13,6 +13,7 @@ import { EllipseShapeIcon } from './icons/EllipseShapeIcon';
 import { EllipticalSelectionIcon } from './icons/EllipticalSelectionIcon';
 import { EraserIcon } from './icons/EraserIcon';
 import { EyedropperIcon } from './icons/EyedropperIcon';
+import { FilterIcon } from './icons/FilterIcon';
 import { ColorSamplerIcon } from './icons/ColorSamplerIcon';
 import { RulerIcon } from './icons/RulerIcon';
 import { RedEyeIcon } from './icons/RedEyeIcon';
@@ -58,6 +59,7 @@ export const toolIcons: Record<ToolIconName, SvgIconFactory> & Record<'shape-sta
   levels: LevelsIcon,
   invert: InvertIcon,
   transform: TransformIcon,
+  filter: FilterIcon,
   crop: CropIcon,
   draw: DrawIcon,
   shape: ShapeIcon,

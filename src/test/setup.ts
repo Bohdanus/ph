@@ -8,25 +8,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const testGlobal = globalThis as typeof globalThis & {
-  ResizeObserver?: typeof ResizeObserver;
-  Path2D?: typeof Path2D;
-  matchMedia?: typeof window.matchMedia;
-};
-
-if (!testGlobal.requestAnimationFrame) {
-  testGlobal.requestAnimationFrame = (callback: FrameRequestCallback) =>
+if (!globalThis.requestAnimationFrame) {
+  globalThis.requestAnimationFrame = (callback: FrameRequestCallback) =>
     setTimeout(() => callback(performance.now()), 16) as unknown as number;
 }
 
-if (!testGlobal.cancelAnimationFrame) {
-  testGlobal.cancelAnimationFrame = (id: number) => {
+if (!globalThis.cancelAnimationFrame) {
+  globalThis.cancelAnimationFrame = (id: number) => {
     clearTimeout(id);
   };
 }
 
-if (!testGlobal.ResizeObserver) {
-  testGlobal.ResizeObserver = class ResizeObserver {
+if (!globalThis.ResizeObserver) {
+  globalThis.ResizeObserver = class ResizeObserver {
     observe() {}
     unobserve() {}
     disconnect() {}
@@ -113,8 +107,8 @@ interface TrackedQuery {
 
 const trackedQueries: TrackedQuery[] = [];
 
-if (!testGlobal.matchMedia) {
-  testGlobal.matchMedia = (query: string): MediaQueryList => {
+if (!globalThis.matchMedia) {
+  globalThis.matchMedia = (query: string): MediaQueryList => {
     // Seed `last` with the query's actual value. Starting it at `false` swallows the first
     // notification for any list created while the query already matches: a `useMediaQuery`
     // that mounted inside the tablet band would never be told it had left it.
@@ -174,8 +168,8 @@ export function setViewportWidth(width: number, height = window.innerHeight): vo
   }
 }
 
-if (!testGlobal.Path2D) {
-  testGlobal.Path2D = vi.fn().mockImplementation(function MockPath2D() {
+if (!globalThis.Path2D) {
+  globalThis.Path2D = vi.fn().mockImplementation(function MockPath2D() {
     return {
       moveTo: vi.fn(),
       lineTo: vi.fn(),
@@ -192,8 +186,8 @@ if (!testGlobal.Path2D) {
   }) as unknown as typeof Path2D;
 }
 
-if (!testGlobal.OffscreenCanvas) {
-  testGlobal.OffscreenCanvas = class MockOffscreenCanvas {
+if (!globalThis.OffscreenCanvas) {
+  globalThis.OffscreenCanvas = class MockOffscreenCanvas {
     width = 0;
     height = 0;
     private context: OffscreenCanvasRenderingContext2D | null = null;
@@ -224,8 +218,8 @@ if (!testGlobal.OffscreenCanvas) {
   } as unknown as typeof OffscreenCanvas;
 }
 
-if (!testGlobal.createImageBitmap) {
-  testGlobal.createImageBitmap = vi.fn(async (source: CanvasImageSource) => {
+if (!globalThis.createImageBitmap) {
+  globalThis.createImageBitmap = vi.fn(async (source: CanvasImageSource) => {
     if (source instanceof OffscreenCanvas) {
       return {
         width: source.width,
@@ -248,9 +242,9 @@ if (!testGlobal.createImageBitmap) {
   }) as typeof createImageBitmap;
 }
 
-if (!testGlobal.URL.createObjectURL) {
+if (!globalThis.URL.createObjectURL) {
   const originalURL = globalThis.URL;
-  testGlobal.URL = Object.assign(class extends originalURL {}, {
+  globalThis.URL = Object.assign(class extends originalURL {}, {
     createObjectURL: vi.fn(() => 'blob:mock-url'),
     revokeObjectURL: vi.fn(() => {}),
   }) as typeof URL;
@@ -364,6 +358,195 @@ const installCanvasContextStub = () => {
 };
 
 installCanvasContextStub();
+
+/**
+ * Mock WebGL filter renderer for tests.
+ * Provides a minimal implementation that satisfies the FilterPipeline interface
+ * without requiring actual WebGL context.
+ */
+class MockWebGLFilterRenderer {
+  useFloatTextures = false;
+  private texturePool = new Map<string, { width: number; height: number; format: number }[]>();
+
+  // WebGL context mock - deduplicated constants
+  gl = {
+    // Constants
+    RGBA: 0x1908,
+    RGBA16F: 0x881a,
+    HALF_FLOAT: 0x140b,
+    UNSIGNED_BYTE: 0x1401,
+    FRAMEBUFFER: 0x8d40,
+    COLOR_ATTACHMENT0: 0x8ce0,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_3D: 0x806f,
+    RGB: 0x1907,
+    RGB16F: 0x881b,
+    RED: 0x1903,
+    CLAMP_TO_EDGE: 0x812f,
+    LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    TEXTURE_WRAP_R: 0x8072,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    COLOR_BUFFER_BIT: 0x4000,
+    TRIANGLES: 0x0004,
+    UNSIGNED_SHORT: 0x1403,
+    FLOAT: 0x1406,
+    STATIC_DRAW: 0x88e4,
+    ARRAY_BUFFER: 0x8892,
+    ELEMENT_ARRAY_BUFFER: 0x8893,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    VERTEX_ATTRIB_ARRAY_ENABLED: 0x8622,
+
+    // Methods
+    bindTexture: vi.fn(),
+    texImage2D: vi.fn(),
+    bindFramebuffer: vi.fn(),
+    framebufferTexture2D: vi.fn(),
+    checkFramebufferStatus: vi.fn(() => 0x8cd5),
+    viewport: vi.fn(),
+    useProgram: vi.fn(),
+    activeTexture: vi.fn(),
+    uniform1i: vi.fn(),
+    uniform1f: vi.fn(),
+    uniform1fv: vi.fn(),
+    uniform2fv: vi.fn(),
+    uniform3fv: vi.fn(),
+    uniform4fv: vi.fn(),
+    drawElements: vi.fn(),
+    clear: vi.fn(),
+    clearColor: vi.fn(),
+    readPixels: vi.fn(),
+    texParameteri: vi.fn(),
+    texParameterf: vi.fn(),
+    generateMipmap: vi.fn(),
+    createTexture: vi.fn(() => ({ mock: true })),
+    createFramebuffer: vi.fn(() => ({ mock: true })),
+    createBuffer: vi.fn(() => ({ mock: true })),
+    createVertexArray: vi.fn(() => ({ mock: true })),
+    bindVertexArray: vi.fn(),
+    enableVertexAttribArray: vi.fn(),
+    vertexAttribPointer: vi.fn(),
+    createShader: vi.fn(() => ({ mock: true })),
+    shaderSource: vi.fn(),
+    compileShader: vi.fn(),
+    getShaderParameter: vi.fn(() => true),
+    getShaderInfoLog: vi.fn(() => ''),
+    createProgram: vi.fn(() => ({ mock: true })),
+    attachShader: vi.fn(),
+    linkProgram: vi.fn(),
+    getProgramParameter: vi.fn(() => true),
+    getProgramInfoLog: vi.fn(() => ''),
+    getUniformLocation: vi.fn(() => ({ mock: true })),
+    deleteProgram: vi.fn(),
+    deleteShader: vi.fn(),
+    deleteTexture: vi.fn(),
+    deleteFramebuffer: vi.fn(),
+    deleteBuffer: vi.fn(),
+    deleteVertexArray: vi.fn(),
+  };
+
+  setUseFloatTextures(value: boolean): void {
+    this.useFloatTextures = value;
+  }
+
+  getTexturePool() {
+    return {
+      acquire: (_width: number, _height: number, _format: number) => ({ mock: true }),
+      release: (_texture: any, _width: number, _height: number, _format: number) => {},
+      clear: () => {
+        this.texturePool.clear();
+      },
+    };
+  }
+
+  getShaderProgram(_key: string): WebGLProgram | null {
+    return null;
+  }
+
+  getUniformLocation(_program: WebGLProgram | null, _name: string): WebGLUniformLocation | null {
+    return null;
+  }
+
+  drawFullScreenQuad(): void {}
+
+  createTexture(width: number, height: number, format: number = 0x1908, type: number = 0x1401): any {
+    return { width, height, format, type };
+  }
+
+  createFloatTexture(width: number, height: number, internalFormat: number = 0x881a): any {
+    return { width, height, internalFormat };
+  }
+
+  createFramebuffer(texture: any): any {
+    return { texture };
+  }
+
+  renderFilter(
+    _node: any,
+    _sourceTexture: any,
+    _targetTexture: any | null,
+    width: number,
+    height: number,
+    _textureMap?: Map<string, any>
+  ): any {
+    return { width, height, mock: true };
+  }
+
+  destroy(): void {}
+}
+
+// Install mock WebGL filter renderer globally for tests
+if (typeof globalThis !== 'undefined') {
+  (globalThis as any).__filterRenderer = new MockWebGLFilterRenderer();
+}
+
+// Also expose WebGL constants on globalThis for any code that expects them
+if (typeof globalThis !== 'undefined') {
+  const mockRenderer = (globalThis as any).__filterRenderer;
+  Object.assign(globalThis, {
+    WebGL2RenderingContext: {
+      RGBA: mockRenderer.gl.RGBA,
+      RGBA16F: mockRenderer.gl.RGBA16F,
+      HALF_FLOAT: mockRenderer.gl.HALF_FLOAT,
+      UNSIGNED_BYTE: mockRenderer.gl.UNSIGNED_BYTE,
+      FRAMEBUFFER: mockRenderer.gl.FRAMEBUFFER,
+      COLOR_ATTACHMENT0: mockRenderer.gl.COLOR_ATTACHMENT0,
+      TEXTURE_2D: mockRenderer.gl.TEXTURE_2D,
+      TEXTURE_3D: mockRenderer.gl.TEXTURE_3D,
+      RGB: mockRenderer.gl.RGB,
+      RGB16F: mockRenderer.gl.RGB16F,
+      RED: mockRenderer.gl.RED,
+      CLAMP_TO_EDGE: mockRenderer.gl.CLAMP_TO_EDGE,
+      LINEAR: mockRenderer.gl.LINEAR,
+      LINEAR_MIPMAP_LINEAR: mockRenderer.gl.LINEAR_MIPMAP_LINEAR,
+      TEXTURE_MIN_FILTER: mockRenderer.gl.TEXTURE_MIN_FILTER,
+      TEXTURE_MAG_FILTER: mockRenderer.gl.TEXTURE_MAG_FILTER,
+      TEXTURE_WRAP_S: mockRenderer.gl.TEXTURE_WRAP_S,
+      TEXTURE_WRAP_T: mockRenderer.gl.TEXTURE_WRAP_T,
+      TEXTURE_WRAP_R: mockRenderer.gl.TEXTURE_WRAP_R,
+      FRAMEBUFFER_COMPLETE: mockRenderer.gl.FRAMEBUFFER_COMPLETE,
+      COLOR_BUFFER_BIT: mockRenderer.gl.COLOR_BUFFER_BIT,
+      TRIANGLES: mockRenderer.gl.TRIANGLES,
+      UNSIGNED_SHORT: mockRenderer.gl.UNSIGNED_SHORT,
+      FLOAT: mockRenderer.gl.FLOAT,
+      STATIC_DRAW: mockRenderer.gl.STATIC_DRAW,
+      ARRAY_BUFFER: mockRenderer.gl.ARRAY_BUFFER,
+      ELEMENT_ARRAY_BUFFER: mockRenderer.gl.ELEMENT_ARRAY_BUFFER,
+      VERTEX_SHADER: mockRenderer.gl.VERTEX_SHADER,
+      FRAGMENT_SHADER: mockRenderer.gl.FRAGMENT_SHADER,
+      COMPILE_STATUS: mockRenderer.gl.COMPILE_STATUS,
+      LINK_STATUS: mockRenderer.gl.LINK_STATUS,
+      VERTEX_ATTRIB_ARRAY_ENABLED: mockRenderer.gl.VERTEX_ATTRIB_ARRAY_ENABLED,
+    },
+  });
+}
 
 beforeEach(() => {
   installCanvasContextStub();

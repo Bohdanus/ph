@@ -2,6 +2,7 @@ import type { BitmapSource, Pos } from './general-types.ts';
 import type { NewLayerData, ToolArgs } from './tool-types.ts';
 import type { AffineTransform } from './affine-transform.ts';
 
+export type { BitmapSource } from './general-types.ts';
 export type LayerId = string;
 
 export const LAYER_BLEND_MODES = [

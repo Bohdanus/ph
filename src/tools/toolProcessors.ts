@@ -26,6 +26,7 @@ import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
 import { smudge } from './smudge.ts';
+import { filter } from './filter.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
@@ -325,6 +326,13 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     replay: replay('raster-processor', true),
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: sponge,
+  },
+  filter: {
+    commit: 'raster',
+    replay: replay('raster-processor', true),
+    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
+    imageProcessor: filter,
   },
   'clone-stamp': {
     commit: 'raster',

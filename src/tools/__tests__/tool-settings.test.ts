@@ -88,6 +88,7 @@ describe('defaultSettings', () => {
     expect(defaultSettings.blur.radius).toBe(0);
     expect(defaultSettings.color).toMatchObject({ grayscale: 0, sepia: 0, saturation: 0 });
     expect(defaultSettings.levels).toMatchObject({ brightness: 0, contrast: 0 });
+    expect(defaultSettings.filter).toMatchObject({ toolName: 'filter' });
     expect(defaultSettings.transform).toMatchObject({
       rotate: 0,
       mirrorH: false,

@@ -162,7 +162,8 @@ export function saveLastSettings(args: ToolArgs) {
     toolName === 'quick-selection' ||
     toolName === 'gradient' ||
     toolName === 'sharpen' ||
-    toolName === 'patch'
+    toolName === 'patch' ||
+    toolName === 'filter'
   ) {
     // None of these carry stroke geometry, so the whole args object is the
     // settings — the same treatment the magic wand gets above.

@@ -295,6 +295,11 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
       'Repairs a selection with texture dragged from a donor. This app implements Source only; Destination, Content-Aware, Pattern and Transparent are unavailable.',
     implementation: 'partial',
   },
+  filter: {
+    summary:
+      'Opens the Filter Gallery and smart filter stack. Add multiple non-destructive filters (adjustments, blurs, distortions, AI filters) as re-editable nodes with blend modes, opacity, and masks. GPU-accelerated WebGL/WebGPU pipeline for real-time 60fps preview.',
+    implementation: 'partial',
+  },
 };
 
 /**
