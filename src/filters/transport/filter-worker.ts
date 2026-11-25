@@ -122,6 +122,9 @@ class FilterWorkerRenderer {
       'colored-pencil': COLORED_PENCIL_FRAGMENT,
       cutout: CUTOUT_FRAGMENT,
       'film-grain': FILM_GRAIN_FRAGMENT,
+      'dry-brush': DRY_BRUSH_FRAGMENT,
+      fresco: FRESCO_FRAGMENT,
+      'neon-glow': NEON_GLOW_FRAGMENT,
       invert: INVERT_FRAGMENT,
       posterize: POSTERIZE_FRAGMENT,
       threshold: THRESHOLD_FRAGMENT,
@@ -519,6 +522,12 @@ class FilterWorkerRenderer {
       'adjustment.posterize': 'posterize',
       'adjustment.threshold': 'threshold',
       'adjustment.black-white': 'black-white',
+      'artistic.colored-pencil': 'colored-pencil',
+      'artistic.cutout': 'cutout',
+      'artistic.film-grain': 'film-grain',
+      'artistic.dry-brush': 'dry-brush',
+      'artistic.fresco': 'fresco',
+      'artistic.neon-glow': 'neon-glow',
       'blur.gaussian': 'gaussian-blur',
       'blur.box': 'box-blur',
       'blur.motion': 'motion-blur',
@@ -1206,6 +1215,190 @@ void main() {
   if (newLum > 0.0) {
     result *= originalLum / newLum;
   }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const DRY_BRUSH_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_brushDetail;
+uniform int u_texture;
+
+vec3 posterize(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+vec3 directionalBlur(sampler2D tex, vec2 uv, float size, float angle) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 result = texture(tex, uv).rgb;
+  float weightSum = 1.0;
+  
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float maxSize = float(size) + 1.0;
+  
+  for (int i = 1; i <= 10; i++) {
+    if (float(i) > maxSize) break;
+    vec2 offset = dir * float(i) * texelSize * 2.0;
+    vec3 sample = texture(tex, uv + offset).rgb;
+    float w = exp(-float(i) * 0.3);
+    result += sample * w;
+    weightSum += w;
+    sample = texture(tex, uv - offset).rgb;
+    result += sample * w;
+    weightSum += w;
+  }
+  
+  return result / weightSum;
+}
+
+float textureOverlay(vec2 uv, int textureLevel) {
+  float noise = fract(sin(dot(uv * float(textureLevel) * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  return noise;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  int levels = max(2, 10 - u_brushDetail);
+  vec3 posterized = posterize(inputColor, levels);
+  
+  float brushAngle = 0.785398;
+  float blurSize = float(u_brushSize) + 1.0;
+  vec3 blurred = directionalBlur(u_input, v_texCoord, blurSize, brushAngle);
+  
+  vec3 result = mix(posterized, blurred, 0.5);
+  
+  float tex = textureOverlay(v_texCoord, u_texture);
+  result = result + (tex - 0.5) * 0.1 * float(u_texture) / 3.0;
+  
+  result = (result - 0.5) * 1.2 + 0.5;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const FRESCO_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_brushDetail;
+uniform int u_texture;
+
+float frescoDaub(vec2 uv, float size) {
+  vec2 grid = fract(uv * size);
+  float daub = length(grid - 0.5);
+  return smoothstep(0.3, 0.5, daub);
+}
+
+vec3 applyContrast(vec3 color, float amount) {
+  return (color - 0.5) * (1.0 + amount) + 0.5;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  vec3 contrasted = applyContrast(inputColor, 0.3);
+  
+  float daubSize = float(u_brushSize) + 1.0;
+  float daubDetail = float(u_brushDetail) / 10.0;
+  
+  float daub = frescoDaub(v_texCoord, daubSize * 50.0);
+  daub = mix(1.0, daub, daubDetail);
+  
+  float lum = luminance(inputColor);
+  vec3 result = mix(inputColor, contrasted, daub * 0.5);
+  
+  float tex = fract(sin(dot(v_texCoord * float(u_texture) * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  result = result + (tex - 0.5) * 0.05 * float(u_texture) / 3.0;
+  
+  float sat = max(max(result.r, result.g), result.b) - min(min(result.r, result.g), result.b);
+  vec3 gray = vec3(luminance(result));
+  result = mix(gray, result, 1.0 + sat * 0.5);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const NEON_GLOW_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_glowSize;
+uniform float u_glowBrightness;
+uniform vec3 u_glowColor;
+uniform vec3 u_foregroundColor;
+uniform vec3 u_backgroundColor;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hEdge = abs(right - left);
+  float vEdge = abs(up - down);
+  return max(hEdge, vEdge);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  float glowSpread = abs(u_glowSize) / 24.0 * 0.1 + 0.01;
+  
+  float glowMask = 0.0;
+  if (u_glowSize > 0.0) {
+    glowMask = (1.0 - lum) * edge * glowSpread;
+  } else {
+    glowMask = lum * edge * glowSpread;
+  }
+  
+  float brightness = u_glowBrightness / 50.0;
+  
+  vec3 fg = u_foregroundColor;
+  vec3 bg = u_backgroundColor;
+  vec3 glow = u_glowColor * brightness;
+  
+  vec3 baseColor = mix(bg, fg, smoothstep(0.3, 0.7, lum));
+  
+  vec3 result = mix(baseColor, glow, glowMask);
+  
+  float softGlow = smoothstep(0.0, 0.5, edge) * brightness * 0.5;
+  result = mix(result, glow, softGlow);
   
   fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
 }

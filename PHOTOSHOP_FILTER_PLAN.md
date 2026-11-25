@@ -6,13 +6,13 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 ## Current State (Phase 1 Complete ✅, Phase 2 Partially Complete ✅)
 
-**Implemented (~43 filters):**
+**Implemented (~46 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
 - Noise: Add Noise
 - Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
-- Artistic: Colored Pencil, Cutout, Film Grain
+- Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -26,10 +26,10 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 | -------------- | ------------------------- | ---------- | ------- | --------------------------------- |
 | Colored Pencil | `artistic.colored-pencil` | Medium     | ✅ DONE | Pencil stroke simulation          |
 | Cutout         | `artistic.cutout`         | Medium     | ✅ DONE | Posterization with edge detection |
-| Dry Brush      | `artistic.dry-brush`      | Medium     |         | Oil/watercolor hybrid             |
+| Dry Brush      | `artistic.dry-brush`      | Medium     | ✅ DONE | Oil/watercolor hybrid             |
 | Film Grain     | `artistic.film-grain`     | Low        | ✅ DONE | Luminance-aware grain             |
-| Fresco         | `artistic.fresco`         | Medium     |         | Short rounded daubs               |
-| Neon Glow      | `artistic.neon-glow`      | Medium     |         | Glow + softening                  |
+| Fresco         | `artistic.fresco`         | Medium     | ✅ DONE | Short rounded daubs               |
+| Neon Glow      | `artistic.neon-glow`      | Medium     | ✅ DONE | Glow + softening                  |
 | Paint Daubs    | `artistic.paint-daubs`    | High       |         | Brush size/types variants         |
 | Palette Knife  | `artistic.palette-knife`  | Medium     |         | Thin paint texture                |
 | Plastic Wrap   | `artistic.plastic-wrap`   | Medium     |         | Shiny plastic coating             |

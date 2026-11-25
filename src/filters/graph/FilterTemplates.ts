@@ -1742,6 +1742,124 @@ register({
 });
 
 register({
+  type: 'artistic.dry-brush',
+  label: 'Dry Brush',
+  category: 'artistic',
+  icon: 'dry-brush',
+  params: [
+    {
+      name: 'brushSize',
+      label: 'Brush Size',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'brushDetail',
+      label: 'Brush Detail',
+      type: 'slider',
+      defaultValue: 8,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'texture',
+      label: 'Texture',
+      type: 'select',
+      defaultValue: '1',
+      options: [
+        { label: 'Smooth (1)', value: '1' },
+        { label: 'Medium (2)', value: '2' },
+        { label: 'Rough (3)', value: '3' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'dry-brush',
+});
+
+register({
+  type: 'artistic.fresco',
+  label: 'Fresco',
+  category: 'artistic',
+  icon: 'fresco',
+  params: [
+    {
+      name: 'brushSize',
+      label: 'Brush Size',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'brushDetail',
+      label: 'Brush Detail',
+      type: 'slider',
+      defaultValue: 8,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'texture',
+      label: 'Texture',
+      type: 'select',
+      defaultValue: '1',
+      options: [
+        { label: 'Smooth (1)', value: '1' },
+        { label: 'Medium (2)', value: '2' },
+        { label: 'Rough (3)', value: '3' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'fresco',
+});
+
+register({
+  type: 'artistic.neon-glow',
+  label: 'Neon Glow',
+  category: 'artistic',
+  icon: 'neon-glow',
+  params: [
+    {
+      name: 'glowSize',
+      label: 'Glow Size',
+      type: 'slider',
+      defaultValue: 5,
+      min: -24,
+      max: 24,
+      step: 1,
+    },
+    {
+      name: 'glowBrightness',
+      label: 'Glow Brightness',
+      type: 'slider',
+      defaultValue: 15,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'glowColor',
+      label: 'Glow Color',
+      type: 'color',
+      defaultValue: [0.0, 0.62, 1.0, 1.0],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'neon-glow',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

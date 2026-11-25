@@ -831,6 +831,225 @@ void main() {
 }
 `;
 
+export const DRY_BRUSH_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_brushDetail;
+uniform int u_texture;
+
+// Posterize color to reduce color range
+vec3 posterize(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+// Simple directional blur for brush strokes
+vec3 directionalBlur(sampler2D tex, vec2 uv, float size, float angle) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 result = texture(tex, uv).rgb;
+  float weightSum = 1.0;
+  
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float maxSize = float(size) + 1.0;
+  
+  for (int i = 1; i <= 10; i++) {
+    if (float(i) > maxSize) break;
+    vec2 offset = dir * float(i) * texelSize * 2.0;
+    vec3 sample = texture(tex, uv + offset).rgb;
+    float w = exp(-float(i) * 0.3);
+    result += sample * w;
+    weightSum += w;
+    sample = texture(tex, uv - offset).rgb;
+    result += sample * w;
+    weightSum += w;
+  }
+  
+  return result / weightSum;
+}
+
+// Texture overlay for canvas/paper effect
+float textureOverlay(vec2 uv, int textureLevel) {
+  float noise = fract(sin(dot(uv * float(textureLevel) * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  return noise;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Posterize based on brush detail (lower detail = more posterization)
+  int levels = max(2, 10 - u_brushDetail);
+  vec3 posterized = posterize(inputColor, levels);
+  
+  // Directional blur for brush stroke effect
+  float brushAngle = 0.785398; // 45 degrees
+  float blurSize = float(u_brushSize) + 1.0;
+  vec3 blurred = directionalBlur(u_input, v_texCoord, blurSize, brushAngle);
+  
+  // Combine posterized with blurred strokes
+  vec3 result = mix(posterized, blurred, 0.5);
+  
+  // Apply texture overlay
+  float tex = textureOverlay(v_texCoord, u_texture);
+  result = result + (tex - 0.5) * 0.1 * float(u_texture) / 3.0;
+  
+  // Contrast boost for dry brush look
+  result = (result - 0.5) * 1.2 + 0.5;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const FRESCO_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_brushDetail;
+uniform int u_texture;
+
+// Rounded daub pattern generator
+float daubPattern(vec2 uv, float size, float angle) {
+  vec2 center = vec2(0.5);
+  float dist = length(uv - center);
+  float daub = smoothstep(size, size - 0.1, dist);
+  return daub;
+}
+
+// Daub pattern for fresco effect
+float frescoDaub(vec2 uv, float size) {
+  vec2 grid = fract(uv * size);
+  float daub = length(grid - 0.5);
+  return smoothstep(0.3, 0.5, daub);
+}
+
+vec3 applyContrast(vec3 color, float amount) {
+  return (color - 0.5) * (1.0 + amount) + 0.5;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Amplify contrast - fresco pushes darks darker and lights lighter
+  vec3 contrasted = applyContrast(inputColor, 0.3);
+  
+  // Daub pattern based on brush size and detail
+  float daubSize = float(u_brushSize) + 1.0;
+  float daubDetail = float(u_brushDetail) / 10.0;
+  
+  // Create daub pattern
+  float daub = frescoDaub(v_texCoord, daubSize * 50.0);
+  daub = mix(1.0, daub, daubDetail);
+  
+  // Apply daub pattern - darker daubs on light areas, lighter on dark
+  float lum = luminance(inputColor);
+  vec3 result = mix(inputColor, contrasted, daub * 0.5);
+  
+  // Texture overlay
+  float tex = fract(sin(dot(v_texCoord * float(u_texture) * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  result = result + (tex - 0.5) * 0.05 * float(u_texture) / 3.0;
+  
+  // Saturation boost for fresco look
+  float sat = max(max(result.r, result.g), result.b) - min(min(result.r, result.g), result.b);
+  vec3 gray = vec3(luminance(result));
+  result = mix(gray, result, 1.0 + sat * 0.5);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const NEON_GLOW_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_glowSize;
+uniform float u_glowBrightness;
+uniform vec3 u_glowColor;
+uniform vec3 u_foregroundColor;
+uniform vec3 u_backgroundColor;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Edge detection for glow placement
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hEdge = abs(right - left);
+  float vEdge = abs(up - down);
+  return max(hEdge, vEdge);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Edge detection
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  // Glow size affects spread
+  float glowSpread = abs(u_glowSize) / 24.0 * 0.1 + 0.01;
+  
+  // Glow based on luminance and edge
+  float glowMask = 0.0;
+  if (u_glowSize > 0.0) {
+    // Positive glow: outside dark, inside light
+    glowMask = (1.0 - lum) * edge * glowSpread;
+  } else {
+    // Negative glow: inside dark, outside light
+    glowMask = lum * edge * glowSpread;
+  }
+  
+  // Brightness control
+  float brightness = u_glowBrightness / 50.0;
+  
+  // Neon glow effect: uses foreground/background + glow color
+  // Dark areas get glow color, bright areas get foreground/background mix
+  vec3 fg = u_foregroundColor;
+  vec3 bg = u_backgroundColor;
+  vec3 glow = u_glowColor * brightness;
+  
+  // Base color from luminance (simplified posterization)
+  vec3 baseColor = mix(bg, fg, smoothstep(0.3, 0.7, lum));
+  
+  // Apply glow
+  vec3 result = mix(baseColor, glow, glowMask);
+  
+  // Add soft glow around edges
+  float softGlow = smoothstep(0.0, 0.5, edge) * brightness * 0.5;
+  result = mix(result, glow, softGlow);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1468,6 +1687,9 @@ export const SHADER_MAP: Record<string, string> = {
   'colored-pencil': COLORED_PENCIL_FRAGMENT,
   cutout: CUTOUT_FRAGMENT,
   'film-grain': FILM_GRAIN_FRAGMENT,
+  'dry-brush': DRY_BRUSH_FRAGMENT,
+  fresco: FRESCO_FRAGMENT,
+  'neon-glow': NEON_GLOW_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,
