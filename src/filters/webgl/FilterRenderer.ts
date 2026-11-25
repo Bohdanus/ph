@@ -1,5 +1,7 @@
 import type { TexturePool, FilterNode, FilterType } from '../types';
 import { getShader, getVertexShader } from '../shaders/FilterShaders';
+import { runAIFilter, type AIFilterResult } from '../ai/AIFilters';
+import type { BitmapSource } from '../../contexts/layer-types';
 
 export class WebGLFilterRenderer {
   private gl: WebGL2RenderingContext;
@@ -163,6 +165,23 @@ export class WebGLFilterRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.framebuffers.push(fb);
     return fb;
+  }
+
+  isAIFilter(type: FilterType): boolean {
+    return type.startsWith('ai.');
+  }
+
+  async renderFilterAsync(
+    node: FilterNode,
+    sourceBitmap: BitmapSource,
+    _width: number,
+    _height: number,
+    onProgress?: (stage: string, progress: number) => void
+  ): Promise<AIFilterResult> {
+    if (!this.isAIFilter(node.type)) {
+      throw new Error(`Not an AI filter: ${node.type}`);
+    }
+    return runAIFilter(node, sourceBitmap, onProgress);
   }
 
   renderFilter(

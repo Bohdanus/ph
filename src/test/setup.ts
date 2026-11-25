@@ -526,6 +526,10 @@ class MockWebGLFilterRenderer {
     return { width, height, mock: true };
   }
 
+  isAIFilter(_type: string): boolean {
+    return false;
+  }
+
   destroy(): void {}
 }
 

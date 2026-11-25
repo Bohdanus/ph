@@ -2,6 +2,8 @@ import { FilterGraphImpl } from '../graph/FilterGraph';
 import { filterTemplates } from '../graph/FilterTemplates';
 import { WebGLFilterRenderer } from './FilterRenderer';
 import type { RenderStats, FilterPipelineResult } from '../types';
+import type { BitmapSource } from '../../contexts/layer-types';
+import type { AIFilterResult } from '../ai/AIFilters';
 
 export interface FilterPipelineOptions {
   width: number;
@@ -109,6 +111,7 @@ export class FilterPipeline {
     };
 
     let currentTexture = sourceTexture;
+    let currentBitmap: BitmapSource | null = null;
     const currentWidth = this.width >> this.proxyLevel;
     const currentHeight = this.height >> this.proxyLevel;
 
@@ -117,6 +120,17 @@ export class FilterPipeline {
     const inputNodeId = this.graph.getGraph().inputNodeId;
     if (inputNodeId) {
       this.textureMap.set(`${inputNodeId}-out`, sourceTexture);
+    }
+
+    // Check if any node is an AI filter
+    const hasAIFilters = executionOrder.some((node) => this.renderer.isAIFilter(node.type));
+
+    if (hasAIFilters) {
+      // For AI filters, we need to work with bitmaps
+      currentBitmap = await this.getSourceBitmap();
+      if (!currentBitmap) {
+        throw new Error('No source bitmap available for AI filters');
+      }
     }
 
     for (let i = 0; i < executionOrder.length; i++) {
@@ -128,40 +142,96 @@ export class FilterPipeline {
       }
 
       const nodeStartTime = performance.now();
-      const outputTexture = this.renderer.renderFilter(
-        node,
-        currentTexture,
-        null,
-        currentWidth,
-        currentHeight,
-        this.textureMap
-      );
-      stats.gpuTimeMs += performance.now() - nodeStartTime;
-      stats.nodesProcessed++;
 
-      // Store output texture for downstream nodes
-      for (const output of node.outputs) {
-        this.textureMap.set(`${node.id}->${output.id}`, outputTexture);
+      if (this.renderer.isAIFilter(node.type)) {
+        // AI filter path - works with bitmaps
+        if (!currentBitmap) {
+          currentBitmap = await this.getSourceBitmap();
+          if (!currentBitmap) {
+            throw new Error('No source bitmap available for AI filters');
+          }
+        }
+
+        const aiResult: AIFilterResult = await this.renderer.renderFilterAsync(
+          node,
+          currentBitmap,
+          currentWidth,
+          currentHeight,
+          this.onProgress
+        );
+
+        stats.gpuTimeMs += performance.now() - nodeStartTime;
+        stats.nodesProcessed++;
+
+        currentBitmap = aiResult.outputBitmap;
+
+        // Create a texture from the AI result for downstream WebGL filters
+        if (i < executionOrder.length - 1) {
+          const gl = this.renderer['gl'] as WebGL2RenderingContext;
+          currentTexture = this.renderer.createTexture(
+            currentBitmap.width,
+            currentBitmap.height,
+            this.useFloatTextures ? gl.RGBA16F : gl.RGBA,
+            this.useFloatTextures ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE
+          );
+          gl.bindTexture(gl.TEXTURE_2D, currentTexture);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            this.useFloatTextures ? gl.RGBA16F : gl.RGBA,
+            gl.RGBA,
+            this.useFloatTextures ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE,
+            currentBitmap
+          );
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+
+        // Store output for downstream nodes
+        for (const output of node.outputs) {
+          if (currentTexture) {
+            this.textureMap.set(`${node.id}->${output.id}`, currentTexture);
+          }
+        }
+      } else {
+        // Regular WebGL filter path
+        const outputTexture = this.renderer.renderFilter(
+          node,
+          currentTexture,
+          null,
+          currentWidth,
+          currentHeight,
+          this.textureMap
+        );
+        stats.gpuTimeMs += performance.now() - nodeStartTime;
+        stats.nodesProcessed++;
+
+        // Store output texture for downstream nodes
+        for (const output of node.outputs) {
+          this.textureMap.set(`${node.id}->${output.id}`, outputTexture);
+        }
+
+        if (currentTexture !== sourceTexture) {
+          this.renderer
+            .getTexturePool()
+            .release(currentTexture, currentWidth, currentHeight, this.useFloatTextures ? 0x881a : 0x1908);
+        }
+
+        currentTexture = outputTexture;
       }
-
-      if (currentTexture !== sourceTexture) {
-        this.renderer
-          .getTexturePool()
-          .release(currentTexture, currentWidth, currentHeight, this.useFloatTextures ? 0x881a : 0x1908);
-      }
-
-      currentTexture = outputTexture;
     }
 
     // Release final texture if not the source texture
-    if (currentTexture !== sourceTexture) {
+    if (currentTexture && currentTexture !== sourceTexture) {
       this.renderer
         .getTexturePool()
         .release(currentTexture, currentWidth, currentHeight, this.useFloatTextures ? 0x881a : 0x1908);
     }
 
     let output: WebGLTexture | ImageBitmap | OffscreenCanvas = currentTexture;
-    if (!proxyOnly) {
+    if (currentBitmap && !proxyOnly) {
+      this.onProgress?.('Reading back result', 1.0);
+      output = currentBitmap;
+    } else if (!proxyOnly) {
       this.onProgress?.('Reading back result', 1.0);
       output = this.readbackTextureSync(currentTexture, currentWidth, currentHeight);
     }
@@ -170,6 +240,47 @@ export class FilterPipeline {
       outputTexture: output,
       stats,
     };
+  }
+
+  private async getSourceBitmap(): Promise<BitmapSource | null> {
+    if (!this.sourceBitmap) return null;
+
+    const proxyWidth = this.width >> this.proxyLevel;
+    const proxyHeight = this.height >> this.proxyLevel;
+
+    if (this.sourceBitmap instanceof ImageBitmap) {
+      if (this.proxyLevel > 0) {
+        return createImageBitmap(this.sourceBitmap, {
+          resizeWidth: proxyWidth,
+          resizeHeight: proxyHeight,
+          resizeQuality: 'high',
+        });
+      }
+      return this.sourceBitmap;
+    }
+
+    if (this.sourceBitmap instanceof HTMLCanvasElement) {
+      if (this.proxyLevel > 0) {
+        return createImageBitmap(this.sourceBitmap, {
+          resizeWidth: proxyWidth,
+          resizeHeight: proxyHeight,
+          resizeQuality: 'high',
+        });
+      }
+      return createImageBitmap(this.sourceBitmap);
+    }
+
+    if (this.sourceBitmap instanceof OffscreenCanvas) {
+      if (this.proxyLevel > 0) {
+        const canvas = new OffscreenCanvas(proxyWidth, proxyHeight);
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(this.sourceBitmap, 0, 0, proxyWidth, proxyHeight);
+        return canvas.transferToImageBitmap();
+      }
+      return this.sourceBitmap.transferToImageBitmap();
+    }
+
+    return createImageBitmap(this.sourceBitmap as any);
   }
 
   async renderToCanvas(canvas: HTMLCanvasElement): Promise<FilterPipelineResult> {
