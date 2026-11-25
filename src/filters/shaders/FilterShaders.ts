@@ -2410,6 +2410,362 @@ void main() {
 }
 `;
 
+export const FIELD_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_resolution;
+uniform int u_numPins;
+uniform vec2 u_pinPos[16];
+uniform float u_pinBlur[16];
+uniform float u_maxBlur;
+uniform float u_falloff;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float fieldBlur(vec2 uv) {
+  if (u_numPins == 0) return 0.0;
+  
+  float field = 0.0;
+  float normalization = 0.0;
+  float maxBlur = u_maxBlur / u_resolution.y;
+  
+  for (int i = 0; i < 16; i++) {
+    if (i >= u_numPins) break;
+    
+    vec2 pinPos = u_pinPos[i];
+    float pinBlur = u_pinBlur[i] / u_maxBlur;
+    
+    vec2 diff = uv - pinPos;
+    float distSq = dot(diff, diff);
+    
+    // Inverse fourth power falloff
+    float f = 1.0 / (distSq * distSq + 0.0001);
+    f = pow(f, u_falloff);
+    
+    field += f * pinBlur;
+    normalization += f;
+  }
+  
+  if (normalization > 0.0) {
+    field /= normalization;
+  }
+  
+  return clamp(field * maxBlur, 0.0, maxBlur);
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  float blurRadius = fieldBlur(uv);
+  
+  // Simple box blur for demonstration
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+  
+  int samples = 8;
+  for (int i = -samples; i <= samples; i++) {
+    for (int j = -samples; j <= samples; j++) {
+      vec2 offset = vec2(float(i), float(j)) * blurRadius / vec2(1.0, 1.0);
+      vec2 sampleUV = uv + offset / u_resolution;
+      float w = 1.0 - length(vec2(float(i), float(j))) / float(samples);
+      w = max(w, 0.0);
+      color += texture(u_input, sampleUV).rgb * w;
+      weightSum += w;
+    }
+  }
+  
+  vec3 result = weightSum > 0.0 ? color / weightSum : texture(u_input, uv).rgb;
+  fragColor = vec4(result, texture(u_input, uv).a);
+}
+`;
+
+export const IRIS_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_resolution;
+uniform vec2 u_center;
+uniform float u_rotation;
+uniform float u_blurRadius;
+uniform float u_outerRadiusX;
+uniform float u_outerRadiusY;
+uniform float u_innerRadiusX;
+uniform float u_innerRadiusY;
+uniform float u_squareness;
+uniform float u_focus;
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+float superEllipse(vec2 p, float a, float b, float s) {
+  return pow(abs(p.x / a), s) + pow(abs(p.y / b), s);
+}
+
+float flexibleSuperEllipse(vec2 p, float a1, float a2, float b1, float b2, float s) {
+  float ax = p.x >= 0.0 ? a1 : a2;
+  float by = p.y >= 0.0 ? b1 : b2;
+  return pow(abs(p.x / ax), s) + pow(abs(p.y / by), s);
+}
+
+float findInterpolation(vec2 p, float aIn1, float aIn2, float bIn1, float bIn2, float aOut, float bOut, float s) {
+  float f = 0.3;
+  
+  for (int i = 0; i < 2; i++) {
+    float a = (1.0 - f) * (p.x >= 0.0 ? aIn1 : aIn2) + f * aOut;
+    float b = (1.0 - f) * (p.y >= 0.0 ? aIn1 : aIn2) + f * bOut;
+    float G = pow(abs(p.x / a), s) + pow(abs(p.y / b), s) - 1.0;
+    float Gp = s * (pow(abs(p.x / a), s - 1.0) * abs(p.x) / (a * a) + pow(abs(p.y / b), s - 1.0) * abs(p.y) / (b * b));
+    if (abs(Gp) > 0.0001) {
+      f = f - G / Gp;
+    }
+  }
+  
+  for (int i = 0; i < 6; i++) {
+    float a = (1.0 - f) * (p.x >= 0.0 ? aIn1 : aIn2) + f * aOut;
+    float b = (1.0 - f) * (p.y >= 0.0 ? aIn1 : aIn2) + f * bOut;
+    float G = pow(abs(p.x / a), s) + pow(abs(p.y / b), s) - 1.0;
+    float Gp = s * (pow(abs(p.x / a), s - 1.0) * abs(p.x) / (a * a) + pow(abs(p.y / b), s - 1.0) * abs(p.y) / (b * b));
+    if (abs(Gp) > 0.0001) {
+      f = f - G / Gp;
+    }
+  }
+  
+  // Fifth order modulation
+  float c0 = 5.0;
+  float c1 = 10.0 - 4.0 * c0;
+  float c2 = 5.0 * (c0 - 3.0);
+  float c3 = 6.0 - 2.0 * c0;
+  f = f * f * (c0 + f * (c1 + f * (c2 + f * c3)));
+  
+  return f;
+}
+
+void main() {
+  vec2 uv = v_texCoord - u_center;
+  
+  // Rotate
+  float cosR = cos(u_rotation * 3.14159 / 180.0);
+  float sinR = sin(u_rotation * 3.14159 / 180.0);
+  uv = vec2(cosR * uv.x - sinR * uv.y, sinR * uv.x + cosR * uv.y);
+  
+  // Inner flexible super-ellipse
+  float aIn1 = u_innerRadiusX;
+  float aIn2 = u_innerRadiusX;
+  float bIn1 = u_innerRadiusY;
+  float bIn2 = u_innerRadiusY;
+  
+  // Outer regular super-ellipse
+  float aOut = u_outerRadiusX;
+  float bOut = u_outerRadiusY;
+  float s = u_squareness;
+  
+  vec2 p = uv;
+  
+  float f = findInterpolation(p, aIn1, aIn2, bIn1, bIn2, aOut, bOut, s);
+  
+  // Focus: blur inside inner region if focus < 100
+  float focusFactor = u_focus / 100.0;
+  if (focusFactor < 1.0) {
+    float innerDist = flexibleSuperEllipse(p / vec2(aIn1, bIn1), 1.0, 1.0, 1.0, 1.0, 2.0);
+    if (innerDist < 1.0) {
+      f = f * focusFactor;
+    }
+  }
+  
+  f = clamp(f, 0.0, 1.0);
+  
+  float maxBlur = u_blurRadius / u_resolution.y;
+  float blurRadius = f * maxBlur;
+  
+  // Apply blur
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+  
+  int samples = 8;
+  for (int i = -samples; i <= samples; i++) {
+    for (int j = -samples; j <= samples; j++) {
+      vec2 offset = vec2(float(i), float(j)) * blurRadius / u_resolution;
+      vec2 sampleUV = v_texCoord + offset;
+      float w = 1.0 - length(vec2(float(i), float(j))) / float(samples);
+      w = max(w, 0.0);
+      color += texture(u_input, sampleUV).rgb * w;
+      weightSum += w;
+    }
+  }
+  
+  vec3 result = weightSum > 0.0 ? color / weightSum : texture(u_input, v_texCoord).rgb;
+  fragColor = vec4(result, texture(u_input, v_texCoord).a);
+}
+`;
+
+export const PATH_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_resolution;
+uniform int u_numPaths;
+uniform int u_numPoints[4];
+uniform vec2 u_pathPoints[4][32];
+uniform float u_pointSpeed[4][32];
+uniform float u_speed;
+uniform float u_taper;
+uniform bool u_centeredBlur;
+uniform float u_endPointSpeed;
+uniform float u_strobeStrength;
+uniform int u_strobeFlashes;
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+vec2 closestPointOnPath(vec2 p, int pathIdx) {
+  float minDist = 1e10;
+  vec2 closest = vec2(0.0);
+  
+  for (int i = 0; i < 32; i++) {
+    if (i >= u_numPoints[pathIdx]) break;
+    vec2 pt = u_pathPoints[pathIdx][i];
+    float d = distance(p, pt);
+    if (d < minDist) {
+      minDist = d;
+      closest = pt;
+    }
+  }
+  return closest;
+}
+
+void main() {
+  vec2 uv = v_texCoord * u_resolution;
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+  
+  for (int pathIdx = 0; pathIdx < 4; pathIdx++) {
+    if (pathIdx >= u_numPaths) break;
+    
+    vec2 closest = closestPointOnPath(uv, pathIdx);
+    vec2 toClosest = uv - closest;
+    float dist = length(toClosest);
+    
+    // Simple blur along path direction
+    vec2 dir = normalize(u_pathPoints[pathIdx][1] - u_pathPoints[pathIdx][0]);
+    
+    float blurRadius = u_speed / 100.0 * 0.5;
+    float taper = u_taper / 100.0;
+    
+    vec3 color = vec3(0.0);
+    float weightSum = 0.0;
+    
+    int samples = 16;
+    for (int i = -samples; i <= samples; i++) {
+      float t = float(i) / float(samples);
+      float speedAtT = mix(u_endPointSpeed / 100.0, 1.0, abs(t));
+      vec2 offset = dir * t * u_speed / 100.0 * speedAtT;
+      
+      // Taper
+      float tWeight = 1.0 - abs(t) * u_taper / 100.0;
+      
+      if (!u_centeredBlur) {
+        // Rear sync - only one direction
+        if (t < 0.0) continue;
+      }
+      
+      vec2 sampleUV = v_texCoord + offset / u_resolution;
+      float w = tWeight * (1.0 - abs(t));
+      w = max(w, 0.0);
+      color += texture(u_input, v_texCoord + offset).rgb * w;
+      weightSum += w;
+    }
+  }
+  
+  vec3 result = weightSum > 0.0 ? color / weightSum : texture(u_input, v_texCoord).rgb;
+  fragColor = vec4(result, texture(u_input, v_texCoord).a);
+}
+`;
+
+export const SPIN_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform vec2 u_resolution;
+uniform vec2 u_center;
+uniform float u_spinAngleDeg;
+uniform float u_outerRadiusX;
+uniform float u_outerRadiusY;
+uniform float u_innerRadiusX;
+uniform float u_innerRadiusY;
+uniform float u_rotation;
+uniform float u_feather;
+uniform float u_strobeStrength;
+uniform int u_strobeFlashes;
+
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+
+void main() {
+  vec2 uv = v_texCoord - u_center;
+  
+  // Rotate
+  float cosR = cos(u_rotation * 3.14159 / 180.0);
+  float sinR = sin(u_rotation * 3.14159 / 180.0);
+  uv = vec2(cosR * uv.x - sinR * uv.y, sinR * uv.x + cosR * uv.y);
+  
+  // Elliptical coordinates
+  vec2 scaledUV = uv / vec2(u_outerRadiusX, u_outerRadiusY);
+  float dist = length(scaledUV);
+  
+  // Inner radius (no blur region)
+  vec2 innerScaled = uv / vec2(u_innerRadiusX, u_innerRadiusY);
+  float innerDist = length(innerScaled);
+  
+  // Feather region
+  float featherStart = 1.0 - u_feather;
+  float featherAmount = smoothstep(featherStart, 1.0, dist);
+  
+  // Inside inner radius: no blur
+  float blurAmount = 0.0;
+  if (dist > 1.0) {
+    blurAmount = 1.0;
+  } else if (dist > innerDist) {
+    blurAmount = featherAmount;
+  }
+  
+  float spinAngle = u_spinAngleDeg * 3.14159 / 180.0;
+  float maxBlur = spinAngle * blurAmount;
+  
+  // Sample along circular arc
+  vec3 color = vec3(0.0);
+  float weightSum = 0.0;
+  
+  int samples = 16;
+  for (int i = 0; i <= samples; i++) {
+    float t = float(i) / float(samples);
+    float offset = (t - 0.5) * maxBlur;
+    float angle = atan(uv.y, uv.x) + offset;
+    float r = dist * max(u_outerRadiusX, u_outerRadiusY);
+    
+    vec2 sampleUV = u_center + vec2(cos(angle), sin(angle)) * r;
+    float w = 1.0 - abs(t - 0.5) * 2.0;
+    w = max(w, 0.0);
+    
+    color += texture(u_input, sampleUV).rgb * w;
+    weightSum += w;
+  }
+  
+  vec3 result = weightSum > 0.0 ? color / weightSum : texture(u_input, v_texCoord).rgb;
+  fragColor = vec4(result, texture(u_input, v_texCoord).a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -2445,6 +2801,10 @@ export const SHADER_MAP: Record<string, string> = {
   'radial-blur': RADIAL_BLUR_FRAGMENT,
   'lens-blur': LENS_BLUR_FRAGMENT,
   'tilt-shift': TILT_SHIFT_FRAGMENT,
+  'field-blur': FIELD_BLUR_FRAGMENT,
+  'iris-blur': IRIS_BLUR_FRAGMENT,
+  'path-blur': PATH_BLUR_FRAGMENT,
+  'spin-blur': SPIN_BLUR_FRAGMENT,
   'smart-sharpen': SMART_SHARPEN_FRAGMENT,
   'unsharp-mask': UNSHARP_MASK_FRAGMENT,
   'high-pass': HIGH_PASS_FRAGMENT,

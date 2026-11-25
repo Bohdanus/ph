@@ -4,12 +4,13 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Partially Complete ✅)
 
-**Implemented (~55 filters):**
+**Implemented (~60 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
+- Blur Gallery: Field Blur, Iris Blur, Tilt-Shift, Path Blur, Spin Blur
 - Noise: Add Noise
 - Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
@@ -46,13 +47,13 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 **Priority: HIGH** - Advanced blur UI, interactive
 
-| Filter     | Type                      | Complexity | Notes                      |
-| ---------- | ------------------------- | ---------- | -------------------------- |
-| Field Blur | `blur-gallery.field-blur` | High       | Multiple blur pins         |
-| Iris Blur  | `blur-gallery.iris-blur`  | High       | Elliptical blur region     |
-| Tilt-Shift | `blur-gallery.tilt-shift` | Medium     | Already have basic version |
-| Path Blur  | `blur-gallery.path-blur`  | High       | Blur along path            |
-| Spin Blur  | `blur-gallery.spin-blur`  | High       | Rotational blur            |
+| Filter     | Type                      | Complexity | Status  | Notes                      |
+| ---------- | ------------------------- | ---------- | ------- | -------------------------- |
+| Field Blur | `blur-gallery.field-blur` | High       | ✅ DONE | Multiple blur pins         |
+| Iris Blur  | `blur-gallery.iris-blur`  | High       | ✅ DONE | Elliptical blur region     |
+| Tilt-Shift | `blur-gallery.tilt-shift` | Medium     | ✅ DONE | Already have basic version |
+| Path Blur  | `blur-gallery.path-blur`  | High       | ✅ DONE | Blur along path            |
+| Spin Blur  | `blur-gallery.spin-blur`  | High       | ✅ DONE | Rotational blur            |
 
 ---
 
