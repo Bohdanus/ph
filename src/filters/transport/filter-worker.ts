@@ -127,6 +127,8 @@ class FilterWorkerRenderer {
       'box-blur': BOX_BLUR_FRAGMENT,
       'motion-blur': MOTION_BLUR_FRAGMENT,
       'radial-blur': RADIAL_BLUR_FRAGMENT,
+      'lens-blur': LENS_BLUR_FRAGMENT,
+      'smart-sharpen': SMART_SHARPEN_FRAGMENT,
       'unsharp-mask': UNSHARP_MASK_FRAGMENT,
       'high-pass': HIGH_PASS_FRAGMENT,
       'add-noise': ADD_NOISE_FRAGMENT,
@@ -495,7 +497,10 @@ class FilterWorkerRenderer {
       'blur.box': 'box-blur',
       'blur.motion': 'motion-blur',
       'blur.radial': 'radial-blur',
+      'blur.lens': 'lens-blur',
+      'blur.tilt-shift': 'tilt-shift',
       'sharpen.unsharp-mask': 'unsharp-mask',
+      'sharpen.smart-sharpen': 'smart-sharpen',
       'sharpen.high-pass': 'high-pass',
       'noise.add': 'add-noise',
       'distort.pinch': 'pinch',
@@ -887,6 +892,22 @@ precision highp float;
 in vec2 v_texCoord; out vec4 fragColor;
 uniform sampler2D u_input; uniform vec2 u_texelSize; uniform vec2 u_direction; uniform int u_radius;
 void main() { vec2 uv = v_texCoord; vec3 color = vec3(0.0); float count = 0.0; for (int i = -10; i <= 10; i++) { if (i > u_radius || i < -u_radius) continue; vec2 offset = u_direction * float(i) * u_texelSize; color += texture(u_input, uv + offset).rgb; count += 1.0; } fragColor = vec4(color / count, 1.0); }
+`;
+
+const LENS_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_texelSize; uniform float u_radius; uniform float u_brightness; uniform float u_threshold; uniform int u_bladeCount; uniform float u_rotation;
+float hexagon(vec2 uv, float radius) { float angle = atan(uv.y, uv.x) + u_rotation; float r = radius / max(abs(cos(angle * 0.5 * float(u_bladeCount))), abs(sin(angle * 0.5 * float(u_bladeCount)))); return length(uv) / r; }
+void main() { vec2 uv = v_texCoord; vec4 center = texture(u_input, uv); float maxDist = u_radius * max(u_texelSize.x, u_texelSize.y); vec3 color = vec3(0.0); float weightSum = 0.0; for (int y = -8; y <= 8; y++) { for (int x = -8; x <= 8; x++) { vec2 offset = vec2(float(x), float(y)) * u_texelSize; float dist = length(offset); if (dist > maxDist) continue; float w = 1.0 - dist / maxDist; w = w * w * w * w; vec4 sample = texture(u_input, uv + offset); float brightness = dot(sample.rgb, vec3(0.3, 0.59, 0.11)); if (brightness > u_threshold / 255.0) { w *= 1.0 + u_brightness / 100.0; } color += sample.rgb * w; weightSum += w; } } fragColor = weightSum > 0.0 ? vec4(color / weightSum, center.a) : center; }
+`;
+
+const SMART_SHARPEN_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_blurred; uniform float u_amount; uniform float u_radius; uniform float u_reduceNoise; uniform int u_remove;
+vec3 applySmartSharpen(vec3 original, vec3 blurred, float amount, float radius, float reduceNoise, int removeType) { vec3 diff = original - blurred; float magnitude = length(diff); float noiseThreshold = reduceNoise / 100.0; float mask = magnitude > noiseThreshold ? 1.0 : 0.0; float radiusFactor = radius / 10.0; float sharpenStrength = amount / 100.0 * radiusFactor; if (removeType == 1) { sharpenStrength *= 1.5; } else if (removeType == 2) { sharpenStrength *= 1.2; } vec3 result = original + diff * sharpenStrength * mask; return clamp(result, 0.0, 1.0); }
+void main() { vec4 original = texture(u_input, v_texCoord); vec4 blurred = texture(u_blurred, v_texCoord); vec3 sharpened = applySmartSharpen(original.rgb, blurred.rgb, u_amount, u_radius, u_reduceNoise, u_remove); fragColor = vec4(sharpened, original.a); }
 `;
 
 const UNSHARP_MASK_FRAGMENT = `#version 300 es

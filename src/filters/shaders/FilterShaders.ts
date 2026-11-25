@@ -868,6 +868,47 @@ void main() {
 }
 `;
 
+export const SMART_SHARPEN_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_blurred;
+uniform float u_amount;
+uniform float u_radius;
+uniform float u_reduceNoise;
+uniform int u_remove;
+
+vec3 applySmartSharpen(vec3 original, vec3 blurred, float amount, float radius, float reduceNoise, int removeType) {
+  vec3 diff = original - blurred;
+  float magnitude = length(diff);
+  
+  float noiseThreshold = reduceNoise / 100.0;
+  float mask = magnitude > noiseThreshold ? 1.0 : 0.0;
+  
+  float radiusFactor = radius / 10.0;
+  float sharpenStrength = amount / 100.0 * radiusFactor;
+  
+  if (removeType == 1) {
+    sharpenStrength *= 1.5;
+  } else if (removeType == 2) {
+    sharpenStrength *= 1.2;
+  }
+  
+  vec3 result = original + diff * sharpenStrength * mask;
+  return clamp(result, 0.0, 1.0);
+}
+
+void main() {
+  vec4 original = texture(u_input, v_texCoord);
+  vec4 blurred = texture(u_blurred, v_texCoord);
+  vec3 sharpened = applySmartSharpen(original.rgb, blurred.rgb, u_amount, u_radius, u_reduceNoise, u_remove);
+  fragColor = vec4(sharpened, original.a);
+}
+`;
+
 export const TILT_SHIFT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1204,6 +1245,7 @@ export const SHADER_MAP: Record<string, string> = {
   'radial-blur': RADIAL_BLUR_FRAGMENT,
   'lens-blur': LENS_BLUR_FRAGMENT,
   'tilt-shift': TILT_SHIFT_FRAGMENT,
+  'smart-sharpen': SMART_SHARPEN_FRAGMENT,
   'unsharp-mask': UNSHARP_MASK_FRAGMENT,
   'high-pass': HIGH_PASS_FRAGMENT,
   'add-noise': ADD_NOISE_FRAGMENT,

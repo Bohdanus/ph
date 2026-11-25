@@ -330,6 +330,7 @@ export class WebGLFilterRenderer {
       'blur.lens': 'lens-blur',
       'blur.tilt-shift': 'tilt-shift',
       'sharpen.unsharp-mask': 'unsharp-mask',
+      'sharpen.smart-sharpen': 'smart-sharpen',
       'sharpen.high-pass': 'high-pass',
       'noise.add': 'add-noise',
       'distort.pinch': 'pinch',
