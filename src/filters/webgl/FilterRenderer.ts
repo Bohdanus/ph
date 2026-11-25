@@ -317,6 +317,8 @@ export class WebGLFilterRenderer {
       'adjustment.hue-saturation': 'hue-saturation',
       'adjustment.color-balance': 'color-balance',
       'adjustment.vibrance': 'vibrance',
+      'adjustment.selective-color': 'selective-color',
+      'adjustment.channel-mixer': 'channel-mixer',
       'adjustment.invert': 'invert',
       'adjustment.posterize': 'posterize',
       'adjustment.threshold': 'threshold',

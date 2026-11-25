@@ -117,6 +117,8 @@ class FilterWorkerRenderer {
       'hue-saturation': HUE_SATURATION_FRAGMENT,
       'color-balance': COLOR_BALANCE_FRAGMENT,
       vibrance: VIBRANCE_FRAGMENT,
+      'selective-color': SELECTIVE_COLOR_FRAGMENT,
+      'channel-mixer': CHANNEL_MIXER_FRAGMENT,
       invert: INVERT_FRAGMENT,
       posterize: POSTERIZE_FRAGMENT,
       threshold: THRESHOLD_FRAGMENT,
@@ -483,6 +485,8 @@ class FilterWorkerRenderer {
       'adjustment.hue-saturation': 'hue-saturation',
       'adjustment.color-balance': 'color-balance',
       'adjustment.vibrance': 'vibrance',
+      'adjustment.selective-color': 'selective-color',
+      'adjustment.channel-mixer': 'channel-mixer',
       'adjustment.invert': 'invert',
       'adjustment.posterize': 'posterize',
       'adjustment.threshold': 'threshold',
@@ -716,6 +720,129 @@ float saturation(vec3 c) { float maxC = max(max(c.x, c.y), c.z); float minC = mi
 vec3 hsv2rgb(vec3 c) { vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0); vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www); return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y); }
 vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
 void main() { vec4 color = texture(u_input, v_texCoord); vec3 hsv = rgb2hsv(color.rgb); float sat = saturation(color.rgb); float vibranceFactor = 1.0 + (u_vibrance / 100.0) * (1.0 - sat); hsv.y = clamp(hsv.y * vibranceFactor, 0.0, 1.0); hsv.y = clamp(hsv.y * (1.0 + u_saturation / 100.0), 0.0, 1.0); vec3 rgb = hsv2rgb(hsv); fragColor = vec4(rgb, color.a); }
+`;
+
+const SELECTIVE_COLOR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_method;
+uniform int u_color;
+uniform float u_cyan;
+uniform float u_magenta;
+uniform float u_yellow;
+uniform float u_black;
+
+vec3 rgb2cmyk(vec3 c) {
+  float k = 1.0 - max(max(c.r, c.g), c.b);
+  float c = (1.0 - c.r - k) / (1.0 - k + 1e-10);
+  float m = (1.0 - c.g - k) / (1.0 - k + 1e-10);
+  float y = (1.0 - c.b - k) / (1.0 - k + 1e-10);
+  return vec3(c, m, y);
+}
+
+vec3 cmyk2rgb(vec3 cmyk) {
+  float k = 1.0 - max(max(cmyk.x, cmyk.y), cmyk.z);
+  vec3 rgb = vec3(
+    1.0 - min(1.0, cmyk.x * (1.0 - k) + k),
+    1.0 - min(1.0, cmyk.y * (1.0 - k) + k),
+    1.0 - min(1.0, cmyk.z * (1.0 - k) + k)
+  );
+  return rgb;
+}
+
+float getComponentWeight(vec3 color, int colorIndex) {
+  float h = atan(color.g - color.b, 2.0 * color.r - color.g - color.b) / 3.14159265;
+  float s = 1.0 - 3.0 * min(min(color.r, color.g), color.b) / (color.r + color.g + color.b + 1e-10);
+  float v = max(max(color.r, color.g), color.b);
+  
+  if (colorIndex == 0) return smoothstep(0.08, 0.0, abs(h - 0.0)) * v;
+  if (colorIndex == 1) return smoothstep(0.08, 0.0, abs(h - 0.167)) * v;
+  if (colorIndex == 2) return smoothstep(0.08, 0.0, abs(h - 0.333)) * v;
+  if (colorIndex == 3) return smoothstep(0.08, 0.0, abs(h - 0.5)) * v;
+  if (colorIndex == 4) return smoothstep(0.08, 0.0, abs(h - 0.667)) * v;
+  if (colorIndex == 5) return smoothstep(0.08, 0.0, abs(h - 0.833)) * v;
+  if (colorIndex == 6) return v * (1.0 - s);
+  if (colorIndex == 7) return v * (1.0 - s) * (1.0 - abs(h - 0.5) * 2.0);
+  return 1.0 - v;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 cmyk = rgb2cmyk(color.rgb);
+  
+  float weight = getComponentWeight(color.rgb, u_color);
+  
+  float cyanAdj = u_cyan / 100.0 * weight;
+  float magentaAdj = u_magenta / 100.0 * weight;
+  float yellowAdj = u_yellow / 100.0 * weight;
+  float blackAdj = u_black / 100.0 * weight;
+  
+  if (u_method == 0) {
+    cmyk.x = clamp(cmyk.x + cyanAdj * (1.0 - cmyk.x), 0.0, 1.0);
+    cmyk.y = clamp(cmyk.y + magentaAdj * (1.0 - cmyk.y), 0.0, 1.0);
+    cmyk.z = clamp(cmyk.z + yellowAdj * (1.0 - cmyk.z), 0.0, 1.0);
+  } else {
+    cmyk.x = clamp(cmyk.x + cyanAdj, 0.0, 1.0);
+    cmyk.y = clamp(cmyk.y + magentaAdj, 0.0, 1.0);
+    cmyk.z = clamp(cmyk.z + yellowAdj, 0.0, 1.0);
+  }
+  cmyk = clamp(cmyk + vec3(0.0, 0.0, blackAdj), 0.0, 1.0);
+  
+  vec3 rgb = cmyk2rgb(cmyk);
+  fragColor = vec4(rgb, color.a);
+}
+`;
+
+const CHANNEL_MIXER_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_outputChannel;
+uniform float u_redSourceRed;
+uniform float u_redSourceGreen;
+uniform float u_redSourceBlue;
+uniform float u_redConstant;
+uniform float u_greenSourceRed;
+uniform float u_greenSourceGreen;
+uniform float u_greenSourceBlue;
+uniform float u_greenConstant;
+uniform float u_blueSourceRed;
+uniform float u_blueSourceGreen;
+uniform float u_blueSourceBlue;
+uniform float u_blueConstant;
+uniform bool u_monochrome;
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 rgb = color.rgb;
+  vec3 result = rgb;
+  
+  if (u_monochrome) {
+    float gray = dot(rgb, vec3(0.3, 0.59, 0.11));
+    result = vec3(
+      gray * (u_redSourceRed + u_greenSourceRed + u_blueSourceRed) / 300.0 + u_redConstant / 100.0,
+      gray * (u_redSourceGreen + u_greenSourceGreen + u_blueSourceGreen) / 300.0 + u_greenConstant / 100.0,
+      gray * (u_redSourceBlue + u_greenSourceBlue + u_blueSourceBlue) / 300.0 + u_blueConstant / 100.0
+    );
+  } else {
+    if (u_outputChannel == 0) {
+      result.r = rgb.r * u_redSourceRed / 100.0 + rgb.g * u_redSourceGreen / 100.0 + rgb.b * u_redSourceBlue / 100.0 + u_redConstant / 100.0;
+    } else if (u_outputChannel == 1) {
+      result.g = rgb.r * u_greenSourceRed / 100.0 + rgb.g * u_greenSourceGreen / 100.0 + rgb.b * u_greenSourceBlue / 100.0 + u_greenConstant / 100.0;
+    } else if (u_outputChannel == 2) {
+      result.b = rgb.r * u_blueSourceRed / 100.0 + rgb.g * u_blueSourceGreen / 100.0 + rgb.b * u_blueSourceBlue / 100.0 + u_blueConstant / 100.0;
+    }
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
 `;
 
 const INVERT_FRAGMENT = `#version 300 es
