@@ -1982,6 +1982,126 @@ register({
 });
 
 register({
+  type: 'artistic.poster-edges',
+  label: 'Poster Edges',
+  category: 'artistic',
+  icon: 'poster-edges',
+  params: [
+    {
+      name: 'edgeThickness',
+      label: 'Edge Thickness',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'edgeIntensity',
+      label: 'Edge Intensity',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'posterization',
+      label: 'Posterization',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 6,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'poster-edges',
+});
+
+register({
+  type: 'artistic.rough-pastels',
+  label: 'Rough Pastels',
+  category: 'artistic',
+  icon: 'rough-pastels',
+  params: [
+    {
+      name: 'strokeLength',
+      label: 'Stroke Length',
+      type: 'slider',
+      defaultValue: 6,
+      min: 0,
+      max: 40,
+      step: 1,
+    },
+    {
+      name: 'strokeDetail',
+      label: 'Stroke Detail',
+      type: 'slider',
+      defaultValue: 4,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'texture',
+      label: 'Texture',
+      type: 'select',
+      defaultValue: 'canvas',
+      options: [
+        { label: 'Canvas', value: 'canvas' },
+        { label: 'Brick', value: 'brick' },
+        { label: 'Burlap', value: 'burlap' },
+        { label: 'Sandstone', value: 'sandstone' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'rough-pastels',
+});
+
+register({
+  type: 'artistic.smudge-stick',
+  label: 'Smudge Stick',
+  category: 'artistic',
+  icon: 'smudge-stick',
+  params: [
+    {
+      name: 'strokeLength',
+      label: 'Stroke Length',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'highlightArea',
+      label: 'Highlight Area',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'intensity',
+      label: 'Intensity',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'smudge-stick',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

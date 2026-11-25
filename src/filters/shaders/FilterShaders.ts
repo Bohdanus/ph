@@ -1272,6 +1272,268 @@ void main() {
 }
 `;
 
+export const POSTER_EDGES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_edgeThickness;
+uniform int u_edgeIntensity;
+uniform int u_posterization;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Bilateral-style edge-preserving smoothing
+vec3 bilateralSmooth(sampler2D tex, vec2 uv, float sigmaSpatial, float sigmaColor) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 result = vec3(0.0);
+  float weightSum = 0.0;
+  
+  vec3 centerColor = texture(tex, uv).rgb;
+  
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      vec2 offset = vec2(float(x), float(y)) * texelSize;
+      vec3 sampleColor = texture(tex, uv + offset).rgb;
+      
+      float spatialWeight = exp(-float(x*x + y*y) / (2.0 * sigmaSpatial * sigmaSpatial));
+      float colorDiff = length(sampleColor - centerColor);
+      float colorWeight = exp(-colorDiff * colorDiff / (2.0 * sigmaColor * sigmaColor));
+      
+      float weight = spatialWeight * colorWeight;
+      result += sampleColor * weight;
+      weightSum += weight;
+    }
+  }
+  
+  return result / weightSum;
+}
+
+// Edge detection using Canny-like approach
+float edgeStrength(sampler2D tex, vec2 uv) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 center = texture(tex, uv).rgb;
+  vec3 right = texture(tex, uv + vec2(texelSize.x, 0.0)).rgb;
+  vec3 left = texture(tex, uv - vec2(texelSize.x, 0.0)).rgb;
+  vec3 up = texture(tex, uv + vec2(0.0, texelSize.y)).rgb;
+  vec3 down = texture(tex, uv - vec2(0.0, texelSize.y)).rgb;
+  
+  float hGrad = length(right - left);
+  float vGrad = length(up - down);
+  
+  return max(hGrad, vGrad);
+}
+
+// Posterization with limited levels
+vec3 posterize(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Posterization level (0-6 maps to 2-8 levels)
+  int posterLevels = 2 + u_posterization;
+  vec3 posterized = posterize(inputColor, posterLevels);
+  
+  // Bilateral smoothing for edge-preserving color reduction
+  float sigmaS = 2.0 + float(u_posterization) * 0.5;
+  float sigmaC = 0.1 + float(u_posterization) * 0.05;
+  vec3 smoothed = bilateralSmooth(u_input, v_texCoord, sigmaS, sigmaC);
+  vec3 posterizedSmoothed = posterize(smoothed, posterLevels);
+  
+  // Edge detection
+  float edge = edgeStrength(u_input, v_texCoord);
+  
+  // Edge thickness affects edge width
+  float thickness = float(u_edgeThickness) / 10.0 * 0.05 + 0.01;
+  
+  // Edge intensity affects how strong the black lines are
+  float intensity = float(u_edgeIntensity) / 10.0;
+  
+  // Create edge mask
+  float edgeMask = smoothstep(0.0, thickness, edge) * intensity;
+  
+  // Combine posterized with edges
+  vec3 result = posterizedSmoothed;
+  
+  // Draw black edges
+  result = mix(result, vec3(0.0, 0.0, 0.0), edgeMask);
+  
+  // Blend with original posterized for subtle edges
+  result = mix(posterized, result, 0.7);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const ROUGH_PASTELS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_strokeLength;
+uniform int u_strokeDetail;
+uniform int u_texture;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Texture patterns
+float texturePattern(vec2 uv, int textureType) {
+  float scale = 50.0;
+  if (textureType == 1) { // brick
+    return fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453);
+  } else if (textureType == 2) { // burlap
+    return fract(sin(dot(uv * scale * 0.5, vec2(127.1, 311.7))) * 43758.5453) * 
+           fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453);
+  } else if (textureType == 3) { // sandstone
+    float noise = 0.0;
+    noise += fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453) * 0.5;
+    noise += fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453) * 0.25;
+    noise += fract(sin(dot(uv * scale * 4.0, vec2(127.1, 311.7))) * 43758.5453) * 0.125;
+    return noise;
+  }
+  return fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453); // canvas
+}
+
+// Pastel stroke pattern
+float pastelStroke(vec2 uv, float length, float detail) {
+  float angle = 0.785398; // 45 degrees
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float dist = abs(dot(uv * 100.0, dir));
+  float stroke = smoothstep(0.0, length * 0.01, fract(dist * detail));
+  return stroke;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Texture overlay
+  float tex = texturePattern(v_texCoord, u_texture);
+  
+  // Stroke pattern
+  float stroke = pastelStroke(v_texCoord, float(u_strokeLength), float(u_strokeDetail));
+  
+  // Pastel effect: bright areas have thick chalk, dark areas show texture
+  float chalkThickness = 1.0 - lum * 0.5;
+  float textureVisibility = (1.0 - lum) * 0.7;
+  
+  vec3 result = inputColor;
+  
+  // Apply texture in dark areas
+  result = mix(result, inputColor + vec3(textureVisibility * (tex - 0.5) * 0.2), 0.5);
+  
+  // Apply pastel stroke texture
+  float strokeEffect = stroke * (1.0 - lum) * 0.3;
+  result = mix(result, result + vec3(strokeEffect * 0.1), 0.5);
+  
+  // Contrast boost for chalky look
+  result = (result - 0.5) * 1.15 + 0.5;
+  
+  // Saturation boost
+  float sat = max(max(result.r, result.g), result.b) - min(min(result.r, result.g), result.b);
+  vec3 gray = vec3(luminance(result));
+  result = mix(gray, result, 1.0 + sat * 0.2);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const SMUDGE_STICK_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_strokeLength;
+uniform int u_highlightArea;
+uniform int u_intensity;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Diagonal smudge pattern
+float smudgePattern(vec2 uv, float length) {
+  vec2 dir = normalize(vec2(1.0, 1.0)); // 45 degree diagonal
+  float proj = dot(uv * 100.0, dir);
+  float pattern = abs(sin(proj * 0.1));
+  return smoothstep(0.0, length * 0.1, pattern);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Smudge pattern (diagonal strokes)
+  float smudge = smudgePattern(v_texCoord, float(u_strokeLength));
+  
+  // Luminance-based blending
+  // Dark areas get smudged more
+  float darkMask = 1.0 - lum;
+  float smudgeAmount = smudge * darkMask * 0.5;
+  
+  // Highlight area: brightens the image
+  float highlight = float(u_highlightArea) / 20.0;
+  vec3 brightened = inputColor + vec3(highlight * 0.3);
+  
+  // Intensity controls overall effect strength
+  float intensity = float(u_intensity) / 10.0;
+  
+  // Apply smudge: blend neighboring pixels along diagonal
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  vec3 smudgedColor = inputColor;
+  
+  for (int i = 1; i <= 5; i++) {
+    vec2 offset = vec2(float(i), float(i)) * texelSize * float(u_strokeLength) * 0.5;
+    vec3 sample = texture(u_input, v_texCoord - offset).rgb;
+    smudgedColor += sample * (1.0 / float(i));
+  }
+  smudgedColor /= 6.0;
+  
+  // Combine original with smudged
+  vec3 result = mix(inputColor, smudgedColor, smudgeAmount * intensity);
+  
+  // Apply highlight brightening
+  result = mix(result, brightened, highlight * intensity * 0.5);
+  
+  // Preserve overall luminance
+  float originalLum = lum;
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1915,6 +2177,9 @@ export const SHADER_MAP: Record<string, string> = {
   'paint-daubs': PAINT_DAUBS_FRAGMENT,
   'palette-knife': PALETTE_KNIFE_FRAGMENT,
   'plastic-wrap': PLASTIC_WRAP_FRAGMENT,
+  'poster-edges': POSTER_EDGES_FRAGMENT,
+  'rough-pastels': ROUGH_PASTELS_FRAGMENT,
+  'smudge-stick': SMUDGE_STICK_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,
