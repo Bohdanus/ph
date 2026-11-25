@@ -119,6 +119,9 @@ class FilterWorkerRenderer {
       vibrance: VIBRANCE_FRAGMENT,
       'selective-color': SELECTIVE_COLOR_FRAGMENT,
       'channel-mixer': CHANNEL_MIXER_FRAGMENT,
+      'colored-pencil': COLORED_PENCIL_FRAGMENT,
+      cutout: CUTOUT_FRAGMENT,
+      'film-grain': FILM_GRAIN_FRAGMENT,
       invert: INVERT_FRAGMENT,
       posterize: POSTERIZE_FRAGMENT,
       threshold: THRESHOLD_FRAGMENT,
@@ -1014,6 +1017,198 @@ in vec2 v_texCoord; out vec4 fragColor;
 uniform sampler2D u_input; uniform sampler2D u_gradient; uniform bool u_dither; uniform bool u_reverse;
 float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
 void main() { vec4 color = texture(u_input, v_texCoord); float lum = luminance(color.rgb); if (u_reverse) { lum = 1.0 - lum; } vec4 gradientColor = texture(u_gradient, vec2(lum, 0.5)); if (u_dither) { float dither = (fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453) - 0.5) / 255.0; gradientColor.rgb += dither; } fragColor = gradientColor; }
+`;
+
+// Colored Pencil Filter - Simulates colored pencil drawing with crosshatch strokes
+const COLORED_PENCIL_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_pencilWidth;
+uniform float u_strokePressure;
+uniform float u_paperBrightness;
+uniform vec3 u_paperColor;
+uniform vec3 u_pencilColor;
+
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hEdge = abs(right - left);
+  float vEdge = abs(up - down);
+  return max(hEdge, vEdge);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+float crosshatch(vec2 uv, float width, float angle) {
+  float pattern = sin(uv.x * width * 50.0 + angle) * sin(uv.y * width * 50.0 + angle);
+  return smoothstep(0.3, 0.7, pattern);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  float paperBright = u_paperBrightness / 50.0;
+  vec3 paper = u_paperColor * (0.5 + paperBright * 0.5);
+  
+  vec3 pencil = u_pencilColor * (0.3 + u_strokePressure / 15.0 * 0.7);
+  
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  float hatchScale = u_pencilWidth / 24.0;
+  float hatch1 = crosshatch(v_texCoord, hatchScale, 0.0);
+  float hatch2 = crosshatch(v_texCoord, hatchScale, 1.5708);
+  
+  float hatch = max(hatch1, hatch2) * (0.5 + u_strokePressure / 15.0 * 0.5);
+  
+  float stroke = hatch * edge * (1.0 + u_strokePressure / 15.0);
+  
+  vec3 result = mix(inputColor, paper, 0.3);
+  result = mix(result, pencil, stroke * 0.5);
+  result = mix(result, inputColor * 0.7, 1.0 - edge * 0.5);
+  
+  result = mix(paper * 0.2, result, 0.8);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const CUTOUT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_numberOfLevels;
+uniform float u_edgeSimplicity;
+uniform int u_edgeFidelity;
+
+vec3 posterize(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+vec3 bilateralBlur(sampler2D tex, vec2 uv, float radius) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 result = texture(tex, uv).rgb;
+  float weightSum = 1.0;
+  
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      vec2 offset = vec2(float(x), float(y)) * texelSize * radius;
+      vec3 sample = texture(tex, uv + offset).rgb;
+      float w = exp(-float(x*x + y*y) / (2.0 * radius * radius));
+      result += sample * w;
+      weightSum += w;
+    }
+  }
+  
+  return result / weightSum;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  float blurRadius = 1.0 + u_edgeSimplicity / 10.0 * 3.0;
+  vec3 smoothed = bilateralBlur(u_input, v_texCoord, blurRadius);
+  
+  vec3 posterized = posterize(smoothed, u_numberOfLevels);
+  
+  float fidelity = float(u_edgeFidelity) / 3.0;
+  
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float center = luminance(texture(u_input, v_texCoord).rgb);
+  float right = luminance(texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb);
+  
+  float edgeStrength = max(abs(right - left), abs(up - down));
+  
+  vec3 result = mix(posterized, inputColor, edgeStrength * (1.0 - fidelity) * 0.5);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const FILM_GRAIN_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_grain;
+uniform float u_highlightArea;
+uniform float u_intensity;
+uniform float u_time;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float filmGrain(vec2 uv, float luminance) {
+  vec2 grainUV = uv * (100.0 + luminance * 50.0);
+  
+  float grain = 0.0;
+  grain += hash(grainUV) * 1.0;
+  grain += hash(grainUV * 2.0) * 0.5;
+  grain += hash(grainUV * 4.0) * 0.25;
+  
+  float highlightMask = smoothstep(0.7, 1.0, luminance);
+  float shadowMask = smoothstep(0.0, 0.3, luminance);
+  float midtoneMask = 1.0 - highlightMask - shadowMask;
+  
+  float highlightReduction = 1.0 - u_highlightArea / 20.0 * highlightMask;
+  
+  float grainMask = (shadowMask * 1.2 + midtoneMask * 1.0 + highlightMask * 0.3) * highlightReduction;
+  
+  return (grain - 0.5) * 2.0 * grainMask;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  float grain = filmGrain(v_texCoord + u_time * 0.01, lum);
+  
+  float grainAmount = u_grain / 20.0 * 0.1;
+  float intensity = u_intensity / 10.0;
+  
+  vec3 grainColor = vec3(grain * grainAmount * intensity);
+  
+  vec3 result = inputColor + grainColor;
+  
+  float originalLum = lum;
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
 `;
 
 // Worker message handler

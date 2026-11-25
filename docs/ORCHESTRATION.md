@@ -288,6 +288,12 @@ the common Git directory and remains when a failed wrapper leaves Git state behi
 refreshes shared hook dispatchers before it commits. A pinned landing commit without a current
 lease is refused by the commit helper and message guard.
 
+Pass the exact host-native chat ID described by [`CHAT-ID.md`](CHAT-ID.md) to both `land` and
+`takeover`. The wrapper validates the Kilo, Codex, and Copilot ID shapes before acquiring or
+transferring a lease, so timestamps and descriptive labels cannot be recorded as owners. Shape
+validation does not identify the session; resolve the current chat through its host before running
+the command.
+
 A detached watcher posts a shared swarm note when the lease reaches 15 minutes and four hours.
 At 15 minutes, every other agent should mention the blocker in its own current chat and continue
 unrelated work. It must not wait for the landing owner or modify the occupied worktree.
@@ -372,12 +378,25 @@ an unrelated process and the full landing process tree is stopped. The model and
 are assertions, not host authentication; the agent launcher must actually
 use Luna xhigh. Create and verify a dedicated recovery task worktree before launching Luna, and
 give it the absolute path, old lease token, and a recovery-only write set. Resolve the new chat ID
-with the current host's instructions in `CHAT-ID.md`.
+with the current host's instructions in `docs/CHAT-ID.md`.
 
-From Luna's recovery task worktree, claim the lease with the command below, using the token shown
-by `main:landing status` and Luna's verified branch and chat ID:
+Before takeover, run `npm run repo:state` and `npm run main:landing -- status --json`. Confirm the
+same lease and owner are still reported, main has only the exact orphan `AUTO_MERGE` marker with no
+unmerged paths, the owner chat is dead, and the full landing-holder process tree is stopped. Preserve
+unrelated repository findings; use the scoped landing report before the eventual landing.
+
+From Luna's recovery task worktree, set `OLD_LEASE` to the exact `leaseId` from status,
+`RECOVERY_BRANCH` to the branch checked out in that task worktree, and `RECOVERY_CHAT_ID` to Luna's
+verified host-native ID from `docs/CHAT-ID.md`. If a recorded owner/child PID exists but is proven to
+belong to an unrelated process, add only the matching PID-reuse confirmation flag after verifying
+the holder tree stopped. Replace the two quoted placeholders with the verified values; do not run
+them literally. Then claim the lease with:
 
 ```sh
+OLD_LEASE='<verified leaseId from status>'
+RECOVERY_BRANCH="$(git branch --show-current)"
+RECOVERY_CHAT_ID='<verified native session ID from docs/CHAT-ID.md>'
+export RECOVERY_BRANCH RECOVERY_CHAT_ID
 npm run main:landing -- takeover \
   --token "$OLD_LEASE" \
   --branch "$RECOVERY_BRANCH" \
@@ -388,32 +407,57 @@ npm run main:landing -- takeover \
   --confirm-chat-dead
 ```
 
-The takeover changes no Git files, refs, index, or operation markers. First run `repo:state`, inspect
-`main:landing status`, and preserve the old worktree and its administrative Git directory. The
+The takeover changes no Git files, refs, index, or operation markers. Verify that status now names
+Luna, its recovery branch, and the native chat ID. Preserve the old worktree and its administrative
+Git directory. Do not reuse `OLD_LEASE` as the new lease token. The
 preferred recovery is to establish a new clean main landing worktree while leaving the occupied
 worktree untouched:
 
 ```sh
-# From the verified recovery task worktree, with NEW_MAIN under .kilo/worktrees/.
+# Continue in the same shell from the verified recovery task worktree. This derives a unique absolute path.
 # If the registered main path is C:/..., use Git for Windows and Windows Node even when the task
 # worktree is opened through /mnt/c. For native Linux clones, use WSL Git and Node.
+set -e
+git worktree list --porcelain
+pwd -P
+git rev-parse --show-toplevel
+git rev-parse --git-dir --git-common-dir
+RECOVERY_TASK="$(pwd -P)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+RECOVERY_BRANCH="$(git branch --show-current)"
+export RECOVERY_BRANCH RECOVERY_CHAT_ID
+NEW_MAIN="$REPO_ROOT/.kilo/worktrees/landing-main-recovery-$(node -e 'process.stdout.write(require("node:crypto").randomUUID())')"
+test ! -e "$NEW_MAIN" || { echo "choose a unique NEW_MAIN path" >&2; exit 1; }
 git worktree add --force "$NEW_MAIN" main
+test "$(git -C "$NEW_MAIN" symbolic-ref --short HEAD)" = main
 cd "$NEW_MAIN"
-node scripts/install-git-hooks.js
+export KILO_MAIN_LANDING_RECOVERY_PATH="$NEW_MAIN"
+node "$RECOVERY_TASK/scripts/install-git-hooks.js"
 git rev-parse --show-toplevel
 git rev-parse --git-dir --git-common-dir
 git status --short
+npm run main:landing -- status --json
+NEW_LEASE="$(npm run --silent main:landing -- status --json | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!s.occupied || !s.leaseId || s.owner?.script !== "Luna recovery agent" || s.owner?.branch !== process.env.RECOVERY_BRANCH || s.owner?.chatId !== process.env.RECOVERY_CHAT_ID) process.exit(1); process.stdout.write(s.leaseId);')"
+test -n "$NEW_LEASE"
 ```
 
 `--force` deliberately allows the same `main` branch to remain checked out in the old worktree
 ([Git worktree documentation](https://git-scm.com/docs/git-worktree)).
 Use it only after confirming the old holder is stopped and preserving its dirty files, index, and
-Git admin directory; keep that old worktree untouched as the recovery source. Installing hooks
-from the new checkout updates the designated-main registration. The new lease invalidates the
-old token in both the commit helper and final message guard. Verify that `main:landing status`
-reports this path, `main` and a clean Git state before releasing the new lease with
-`npm run main:landing -- release --token "$NEW_LEASE"`. Do not remove or prune the old worktree as
-part of this takeover. If a clean replacement is not viable, copy every dirty and untracked file
+Git admin directory; keep that old worktree untouched as the recovery source. Run the recovery task
+worktree's hook installer with `KILO_MAIN_LANDING_RECOVERY_PATH` set to the replacement path.
+Without this explicit selection, hook installation preserves the saved designation when duplicate
+`main` worktrees exist. Verify that `main:landing status` reports the replacement path, `main`, and
+a clean Git state before releasing the new lease with
+`npm run main:landing -- release --token "$NEW_LEASE"`. If a command fails before release succeeds,
+leave the recovery lease and both worktrees intact; rerun status and continue from its recorded state.
+Do not reset, dispose, or release before the replacement is verified clean. The new lease invalidates
+the old token in both the commit helper and final message guard. Releasing the recovery lease does not approve the
+old candidate pins: if `main` or the candidate moved, fetch current `origin/main`, sync it into the
+candidate worktree, review and rerun the required gates against the new base, then begin a new pinned
+landing with the refreshed main SHA, candidate SHA, and merge-tree SHA. Do not retry stale pins. Do
+not remove or prune the old worktree as part of this takeover. If a clean replacement is not viable,
+copy every dirty and untracked file
 plus the exact operation metadata into a dedicated recovery worktree before any cleaning or
 resolution, then resume through the normal reviewed landing flow. Never use `git stash` or
 reset/abort an operation whose owner or state is unclear.
@@ -838,8 +882,13 @@ its remedy is nothing rather than a plausible-looking command that fatals.
 **An orphan `AUTO_MERGE` has guarded recovery paths, not a guessed abort.** When it is
 the only operation marker, the worktree is clean, the index has no unresolved paths,
 and the marker names exactly `HEAD^{tree}`, the remaining file can be a stale artifact from a completed
-rebase. First identify the current designated main checkout from `git worktree list
---porcelain`; select the unique worktree block whose `branch` is `refs/heads/main`.
+rebase. First identify the current designated main checkout with
+`npm run main:landing -- status --json`. Verify its reported `mainPath` is present in
+`git worktree list --porcelain`, then verify the checkout's shared Git directory and
+designated-main identity. Recovery can intentionally leave a damaged `refs/heads/main`
+worktree beside its registered replacement, so selecting the unique branch entry is
+not safe. If status cannot name and verify one designated checkout, stop and follow
+the Git metadata recovery procedure; do not guess.
 Invoke that checkout's `scripts/recover-stale-auto-merge.mjs` by
 absolute path, while keeping the process working directory at the target task
 worktree root:
@@ -922,6 +971,9 @@ sessions ran there, and which of those are unfinished, blocked or dead. **It is
 regenerated, never hand-edited**, and it is the first thing to read before
 deleting a worktree or starting one that may already exist. The list does not
 belong in prose; regenerate it.
+
+An inventory schema mismatch is a refusal, not a prompt to continue with stale
+data. Regenerate `WORKTREES.json` before disposal after an inventory schema change.
 
 **It is UNTRACKED and gitignored, and that is a hard rule, not a convenience.**
 Everything in it describes the machine that generated it — session ids, chat
@@ -1491,8 +1543,14 @@ on `agent_id`, which is the **git branch** — `resolveIdentity` prefers
 that variable. Two sessions on one branch are one agent to the board and cannot
 deny each other a file.
 
-**Liveness is recency only.** `agents.last_pid` and `session_id` are written and
-never read — the one process-level signal the schema carries is consulted nowhere.
+**Liveness is recency only.** `agents.last_pid` and `session_id` do not affect the
+liveness verdict. Inventory exposes the first stored `KILO_RUN_ID` as
+`firstKiloRunId`, solely as a history correlation clue. Do not assume it is a direct
+key in Kilo's `session` table; the run ID can be shared by child agents. The board
+keeps only the first Kilo run per branch, so this optional field is not an exhaustive
+owner list and never proves a chat family dead. A missing or unresolved ID means
+history is unknown and never justifies reclamation. The lookup supplements the full
+family walk; re-run the live-session overlay immediately before reclamation.
 
 **Unreadable lease deadlines fail closed.** The claim and lock checks use
 `isLiveDeadline`: a parseable future deadline is live, and an unparseable value
@@ -1587,8 +1645,10 @@ own work, not a sweep that could not have leaked.
 
 The database is global and **nothing in it is scoped to a session**: identity is
 the git branch, and the `agents` table's `session_id` column records only the
-first Kilo run to touch a branch and is never read back. So a `swarm note` from
-one worktree is in the same log every other session's `swarm watch --follow`
+first Kilo run ID to touch a branch. The generated inventory exposes that value as
+`firstKiloRunId` so it can lead to a history lookup, but it is not exhaustive and
+does not replace the full family walk or live overlay. A `swarm note` from one
+worktree is in the same log every other session's `swarm watch --follow`
 tails. That is why these are not optional politeness:
 
 - **Claim before the first edit**, not after: `npm run swarm -- claim <id> --files

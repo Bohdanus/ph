@@ -1625,6 +1625,123 @@ register({
 });
 
 register({
+  type: 'artistic.colored-pencil',
+  label: 'Colored Pencil',
+  category: 'artistic',
+  icon: 'colored-pencil',
+  params: [
+    {
+      name: 'pencilWidth',
+      label: 'Pencil Width',
+      type: 'slider',
+      defaultValue: 4,
+      min: 1,
+      max: 24,
+      step: 1,
+    },
+    {
+      name: 'strokePressure',
+      label: 'Stroke Pressure',
+      type: 'slider',
+      defaultValue: 8,
+      min: 0,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'paperBrightness',
+      label: 'Paper Brightness',
+      type: 'slider',
+      defaultValue: 25,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'colored-pencil',
+});
+
+register({
+  type: 'artistic.cutout',
+  label: 'Cutout',
+  category: 'artistic',
+  icon: 'cutout',
+  params: [
+    {
+      name: 'numberOfLevels',
+      label: 'Number of Levels',
+      type: 'slider',
+      defaultValue: 4,
+      min: 2,
+      max: 8,
+      step: 1,
+    },
+    {
+      name: 'edgeSimplicity',
+      label: 'Edge Simplicity',
+      type: 'slider',
+      defaultValue: 4,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'edgeFidelity',
+      label: 'Edge Fidelity',
+      type: 'slider',
+      defaultValue: 2,
+      min: 1,
+      max: 3,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'cutout',
+});
+
+register({
+  type: 'artistic.film-grain',
+  label: 'Film Grain',
+  category: 'artistic',
+  icon: 'film-grain',
+  params: [
+    {
+      name: 'grain',
+      label: 'Grain',
+      type: 'slider',
+      defaultValue: 4,
+      min: 0,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'highlightArea',
+      label: 'Highlight Area',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'intensity',
+      label: 'Intensity',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'film-grain',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

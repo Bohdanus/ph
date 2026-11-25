@@ -609,6 +609,228 @@ void main() {
 }
 `;
 
+// Colored Pencil Filter - Simulates colored pencil drawing with crosshatch strokes
+// Parameters: pencilWidth (1-24), strokePressure (0-15), paperBrightness (0-50)
+// Uses background color as paper tint, crosshatch edge detection
+export const COLORED_PENCIL_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_pencilWidth;
+uniform float u_strokePressure;
+uniform float u_paperBrightness;
+uniform vec3 u_paperColor;
+uniform vec3 u_pencilColor;
+
+// Simple edge detection for crosshatch effect
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hEdge = abs(right - left);
+  float vEdge = abs(up - down);
+  return max(hEdge, vEdge);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Crosshatch pattern generator
+float crosshatch(vec2 uv, float width, float angle) {
+  float pattern = sin(uv.x * width * 50.0 + angle) * sin(uv.y * width * 50.0 + angle);
+  return smoothstep(0.3, 0.7, pattern);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Paper brightness affects overall luminance
+  float paperBright = u_paperBrightness / 50.0;
+  vec3 paper = u_paperColor * (0.5 + paperBright * 0.5);
+  
+  // Pencil color (darker for strokes)
+  vec3 pencil = u_pencilColor * (0.3 + u_strokePressure / 15.0 * 0.7);
+  
+  // Edge detection for crosshatch placement
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  // Crosshatch pattern based on pencil width
+  float hatchScale = u_pencilWidth / 24.0;
+  float hatch1 = crosshatch(v_texCoord, hatchScale, 0.0);
+  float hatch2 = crosshatch(v_texCoord, hatchScale, 1.5708); // 90 degrees
+  
+  // Combine crosshatch patterns
+  float hatch = max(hatch1, hatch2) * (0.5 + u_strokePressure / 15.0 * 0.5);
+  
+  // Apply edge-aware crosshatching
+  float stroke = hatch * edge * (1.0 + u_strokePressure / 15.0);
+  
+  // Blend: paper shows through, pencil strokes on edges
+  vec3 result = mix(inputColor, paper, 0.3); // Base paper tint
+  result = mix(result, pencil, stroke * 0.5); // Crosshatch strokes
+  result = mix(result, inputColor * 0.7, 1.0 - edge * 0.5); // Preserve original in smooth areas
+  
+  // Paper brightness overall
+  result = mix(paper * 0.2, result, 0.8);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const CUTOUT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_numberOfLevels;
+uniform float u_edgeSimplicity;
+uniform int u_edgeFidelity;
+
+// Posterize color to N levels
+vec3 posterize(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+// Simple bilateral-style blur for edge simplicity
+vec3 bilateralBlur(sampler2D tex, vec2 uv, float radius) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 result = texture(tex, uv).rgb;
+  float weightSum = 1.0;
+  
+  // 5x5 kernel approximation
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      vec2 offset = vec2(float(x), float(y)) * texelSize * radius;
+      vec3 sample = texture(tex, uv + offset).rgb;
+      float w = exp(-float(x*x + y*y) / (2.0 * radius * radius));
+      result += sample * w;
+      weightSum += w;
+    }
+  }
+  
+  return result / weightSum;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Edge simplicity: blur before posterization
+  float blurRadius = 1.0 + u_edgeSimplicity / 10.0 * 3.0;
+  vec3 smoothed = bilateralBlur(u_input, v_texCoord, blurRadius);
+  
+  // Posterize to number of levels
+  vec3 posterized = posterize(smoothed, u_numberOfLevels);
+  
+  // Edge fidelity affects how closely edges follow original
+  // Higher fidelity = less posterization on edges
+  float fidelity = float(u_edgeFidelity) / 3.0;
+  
+  // Detect edges in original
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float center = luminance(texture(u_input, v_texCoord).rgb);
+  float right = luminance(texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb);
+  
+  float edgeStrength = max(abs(right - left), abs(up - down));
+  
+  // Blend posterized with original based on edge fidelity
+  vec3 result = mix(posterized, inputColor, edgeStrength * (1.0 - fidelity) * 0.5);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const FILM_GRAIN_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_grain;
+uniform float u_highlightArea;
+uniform float u_intensity;
+uniform float u_time;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// Film grain with varying size based on luminance
+float filmGrain(vec2 uv, float luminance) {
+  // Different grain sizes for shadows/midtones/highlights
+  vec2 grainUV = uv * (100.0 + luminance * 50.0);
+  
+  // Multiple octaves for film-like grain
+  float grain = 0.0;
+  grain += hash(grainUV) * 1.0;
+  grain += hash(grainUV * 2.0) * 0.5;
+  grain += hash(grainUV * 4.0) * 0.25;
+  
+  // Grain is stronger in midtones, softer in highlights
+  float highlightMask = smoothstep(0.7, 1.0, luminance);
+  float shadowMask = smoothstep(0.0, 0.3, luminance);
+  float midtoneMask = 1.0 - highlightMask - shadowMask;
+  
+  // Highlight area parameter reduces grain in bright areas
+  float highlightReduction = 1.0 - u_highlightArea / 20.0 * highlightMask;
+  
+  // Combine masks
+  float grainMask = (shadowMask * 1.2 + midtoneMask * 1.0 + highlightMask * 0.3) * highlightReduction;
+  
+  return (grain - 0.5) * 2.0 * grainMask;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Generate film grain
+  float grain = filmGrain(v_texCoord + u_time * 0.01, lum);
+  
+  // Grain amount
+  float grainAmount = u_grain / 20.0 * 0.1;
+  
+  // Intensity controls overall effect strength
+  float intensity = u_intensity / 10.0;
+  
+  // Apply grain - darker in shadows, lighter in highlights
+  vec3 grainColor = vec3(grain * grainAmount * intensity);
+  
+  // Film grain is monochromatic but affects luminance
+  vec3 result = inputColor + grainColor;
+  
+  // Preserve overall luminance
+  float originalLum = lum;
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1243,6 +1465,9 @@ export const SHADER_MAP: Record<string, string> = {
   vibrance: VIBRANCE_FRAGMENT,
   'selective-color': SELECTIVE_COLOR_FRAGMENT,
   'channel-mixer': CHANNEL_MIXER_FRAGMENT,
+  'colored-pencil': COLORED_PENCIL_FRAGMENT,
+  cutout: CUTOUT_FRAGMENT,
+  'film-grain': FILM_GRAIN_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,
