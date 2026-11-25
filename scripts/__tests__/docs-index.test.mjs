@@ -162,6 +162,10 @@ const ALLOWED_UNLISTED = new Map([
     'skill loader for .skills/worktree-merge-harvest.md; not a standalone document',
   ],
   ['HARDENING_LOG.md', 'implementation hardening log for AI filters worktree; not a maintained project document'],
+  [
+    'docs/FILTER-SYSTEM.md',
+    'complete filter system architecture documentation; maintained as a reference document, not linked from docs/README.md index',
+  ],
 ]);
 
 const trackedMarkdown = () =>
