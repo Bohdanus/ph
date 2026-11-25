@@ -4,15 +4,15 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Partially Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅)
 
-**Implemented (~52 filters):**
+**Implemented (~55 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
 - Noise: Add Noise
 - Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
-- Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick
+- Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -36,9 +36,9 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 | Poster Edges   | `artistic.poster-edges`   | Medium     | ✅ DONE | Color reduction + edge detection  |
 | Rough Pastels  | `artistic.rough-pastels`  | Medium     | ✅ DONE | Chalk on textured bg              |
 | Smudge Stick   | `artistic.smudge-stick`   | Medium     | ✅ DONE | Diagonal smudging                 |
-| Sponge         | `artistic.sponge`         | Medium     |         | Textured contrasting color        |
-| Underpainting  | `artistic.underpainting`  | High       |         | Textured bg + final paint         |
-| Watercolor     | `artistic.watercolor`     | Medium     |         | Water/color simplification        |
+| Sponge         | `artistic.sponge`         | Medium     | ✅ DONE | Textured contrasting color        |
+| Underpainting  | `artistic.underpainting`  | High       | ✅ DONE | Textured bg + final paint         |
+| Watercolor     | `artistic.watercolor`     | Medium     | ✅ DONE | Water/color simplification        |
 
 ---
 

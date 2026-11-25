@@ -1534,6 +1534,258 @@ void main() {
 }
 `;
 
+export const SPONGE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_definition;
+uniform int u_smoothness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Sponge daub pattern
+float spongeDaub(vec2 uv, float size, float definition) {
+  float scale = 50.0 + float(u_brushSize) * 5.0;
+  float pattern = 0.0;
+  
+  // Multiple octaves for sponge texture
+  for (int i = 0; i < 4; i++) {
+    float freq = scale * pow(2.0, float(i));
+    float amp = 1.0 / pow(2.0, float(i));
+    float n = fract(sin(dot(uv * freq, vec2(127.1, 311.7))) * 43758.5453);
+    pattern += n * amp;
+  }
+  
+  // Definition controls color blending
+  float def = float(u_definition) / 25.0;
+  pattern = mix(pattern, step(0.5, pattern), def);
+  
+  // Smoothness
+  float smooth = float(u_smoothness) / 15.0;
+  pattern = smoothstep(0.5 - smooth * 0.2, 0.5 + smooth * 0.2, pattern);
+  
+  return pattern;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Sponge daub pattern
+  float daub = spongeDaub(v_texCoord, float(u_brushSize), float(u_definition));
+  
+  // Apply sponge effect: alternating brightness globs
+  float spongeEffect = (daub - 0.5) * 0.4;
+  vec3 result = inputColor + vec3(spongeEffect);
+  
+  // Preserve overall luminance
+  float originalLum = lum;
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const UNDERPAINTING_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_textureCoverage;
+uniform int u_texture;
+uniform int u_scaling;
+uniform int u_relief;
+uniform int u_light;
+uniform bool u_invert;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Texture pattern generator
+float texturePattern(vec2 uv, int textureType, float scaling) {
+  float scale = 50.0 * (scaling / 100.0);
+  if (textureType == 1) { // brick
+    return fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453);
+  } else if (textureType == 2) { // burlap
+    return fract(sin(dot(uv * scale * 0.5, vec2(127.1, 311.7))) * 43758.5453) * 
+           fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453);
+  } else if (textureType == 3) { // sandstone
+    float noise = 0.0;
+    noise += fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453) * 0.5;
+    noise += fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453) * 0.25;
+    noise += fract(sin(dot(uv * scale * 4.0, vec2(127.1, 311.7))) * 43758.5453) * 0.125;
+    return noise;
+  }
+  return fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453); // canvas
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Light direction vector
+vec3 lightDir(int light) {
+  if (light == 0) return vec3(0.0, -1.0, 1.0); // top
+  if (light == 1) return vec3(1.0, -1.0, 1.0); // topRight
+  if (light == 2) return vec3(1.0, 0.0, 1.0); // right
+  if (light == 3) return vec3(1.0, 1.0, 1.0); // bottomRight
+  if (light == 4) return vec3(0.0, 1.0, 1.0); // bottom
+  if (light == 5) return vec3(-1.0, 1.0, 1.0); // bottomLeft
+  if (light == 6) return vec3(-1.0, 0.0, 1.0); // left
+  return vec3(-1.0, -1.0, 1.0); // topLeft
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Brush stroke posterization
+  int levels = max(2, 10 - u_brushSize / 4);
+  float l = float(levels);
+  vec3 posterized = floor(inputColor * l) / l;
+  
+  // Texture overlay based on coverage
+  float coverage = float(u_textureCoverage) / 40.0;
+  float tex = texturePattern(v_texCoord, u_texture, float(u_scaling));
+  
+  // Relief lighting
+  float relief = float(u_relief) / 50.0;
+  vec3 lightDir = normalize(lightDir(u_light));
+  vec3 normal = vec3(0.0, 0.0, 1.0); // simplified
+  
+  // Combine posterized with texture
+  vec3 result = posterized;
+  
+  // Texture coverage
+  result = mix(posterized, posterized + vec3(texture(u_input, v_texCoord).rgb - 0.5) * 0.3, coverage * 0.5);
+  
+  // Relief shading
+  float shading = relief * 0.5;
+  result = result + vec3(shading * 0.1);
+  
+  // Invert option
+  if (u_invert) {
+    result = 1.0 - result;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const WATERCOLOR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushDetail;
+uniform int u_shadowIntensity;
+uniform int u_texture;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Watercolor edge detection and color saturation
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hGrad = abs(right - left);
+  float vGrad = abs(up - down);
+  return max(hGrad, vGrad);
+}
+
+// Watercolor paper texture
+float paperTexture(vec2 uv, float textureLevel) {
+  float scale = 100.0;
+  float noise = 0.0;
+  noise += fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453) * 0.5;
+  noise += fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453) * 0.25;
+  noise += fract(sin(dot(uv * scale * 4.0, vec2(127.1, 311.7))) * 43758.5453) * 0.125;
+  return noise * textureLevel / 3.0;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Edge detection
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  // Brush detail controls detail preservation
+  float detailPreservation = float(u_brushDetail) / 14.0;
+  
+  // Shadow intensity
+  float shadowIntensity = float(u_shadowIntensity) / 10.0;
+  
+  // Texture
+  float textureLevel = float(u_texture) / 3.0;
+  
+  // Watercolor effect: simplify colors, saturate edges
+  vec3 simplified = inputColor;
+  
+  // Posterize based on brush detail
+  int levels = max(2, 14 - u_brushDetail);
+  float l = float(levels);
+  simplified = floor(inputColor * l) / l;
+  
+  // Saturate edges (water pushes paint to edges)
+  float edgeSaturation = edge * (1.0 - detailPreservation) * 0.5;
+  vec3 edgeColor = simplified + edgeSaturation * (simplified - 0.5);
+  
+  // Blend based on detail preservation
+  vec3 result = mix(simplified, edgeColor, 0.5 + edge * 0.3);
+  
+  // Shadow intensity
+  if (shadowIntensity > 0.0) {
+    result = mix(result, vec3(0.0), shadowIntensity * (1.0 - lum) * 0.3);
+  }
+  
+  // Paper texture
+  float paper = paperTexture(v_texCoord, textureLevel);
+  result = result + (paper - 0.5) * 0.1;
+  
+  // Preserve overall luminance
+  float originalLum = lum;
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -2180,6 +2432,9 @@ export const SHADER_MAP: Record<string, string> = {
   'poster-edges': POSTER_EDGES_FRAGMENT,
   'rough-pastels': ROUGH_PASTELS_FRAGMENT,
   'smudge-stick': SMUDGE_STICK_FRAGMENT,
+  sponge: SPONGE_FRAGMENT,
+  underpainting: UNDERPAINTING_FRAGMENT,
+  watercolor: WATERCOLOR_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,
