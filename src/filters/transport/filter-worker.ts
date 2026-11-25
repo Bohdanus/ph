@@ -125,6 +125,9 @@ class FilterWorkerRenderer {
       'dry-brush': DRY_BRUSH_FRAGMENT,
       fresco: FRESCO_FRAGMENT,
       'neon-glow': NEON_GLOW_FRAGMENT,
+      'paint-daubs': PAINT_DAUBS_FRAGMENT,
+      'palette-knife': PALETTE_KNIFE_FRAGMENT,
+      'plastic-wrap': PLASTIC_WRAP_FRAGMENT,
       invert: INVERT_FRAGMENT,
       posterize: POSTERIZE_FRAGMENT,
       threshold: THRESHOLD_FRAGMENT,
@@ -528,6 +531,9 @@ class FilterWorkerRenderer {
       'artistic.dry-brush': 'dry-brush',
       'artistic.fresco': 'fresco',
       'artistic.neon-glow': 'neon-glow',
+      'artistic.paint-daubs': 'paint-daubs',
+      'artistic.palette-knife': 'palette-knife',
+      'artistic.plastic-wrap': 'plastic-wrap',
       'blur.gaussian': 'gaussian-blur',
       'blur.box': 'box-blur',
       'blur.motion': 'motion-blur',
@@ -1399,6 +1405,190 @@ void main() {
   
   float softGlow = smoothstep(0.0, 0.5, edge) * brightness * 0.5;
   result = mix(result, glow, softGlow);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const PAINT_DAUBS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_sharpness;
+uniform int u_brushType;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+float noise(vec2 uv) {
+  return fract(sin(dot(uv, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+vec3 paintDaub(vec3 color, float size, float sharpness, int brushType, vec2 uv) {
+  int levels = max(2, 10 - u_brushSize / 5);
+  float l = float(levels);
+  vec3 posterized = floor(color * l) / l;
+  
+  float roughness = 0.0;
+  float width = float(u_brushSize) * 0.02;
+  
+  if (brushType == 0) {
+    roughness = 0.1;
+  } else if (brushType == 1) {
+    roughness = 0.3;
+  } else if (brushType == 2) {
+    roughness = 0.5;
+  } else if (brushType == 3) {
+    roughness = 0.2;
+  } else if (brushType == 4) {
+    roughness = 0.1;
+  } else if (brushType == 5) {
+    roughness = 0.4;
+  }
+  
+  float n = noise(uv * 50.0 + float(u_sharpness) * 10.0);
+  vec3 result = posterized + vec3(roughness * (noise(uv * 50.0) - 0.5) * 0.1);
+  
+  float sharp = float(u_sharpness) / 40.0;
+  result = (result - 0.5) * (1.0 + sharp * 2.0) + 0.5;
+  
+  return clamp(result, 0.0, 1.0);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 result = paintDaub(color.rgb, float(u_brushSize), float(u_sharpness), 0, v_texCoord);
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const PALETTE_KNIFE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_strokeSize;
+uniform int u_strokeDetail;
+uniform int u_softness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+vec3 quantizeColor(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+vec3 smoothEdge(vec3 color, float softness) {
+  return mix(color, vec3(luminance(color)), softness * 0.1);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  int levels = max(2, 10 - u_strokeDetail * 3);
+  vec3 quantized = quantizeColor(inputColor, levels);
+  
+  float strokeScale = float(u_strokeSize) / 50.0;
+  float soft = float(u_softness) / 10.0;
+  vec3 result = mix(quantized, inputColor, soft * 0.5);
+  
+  float noise = fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  result += (noise - 0.5) * 0.02 * strokeScale;
+  
+  float sat = max(max(result.r, result.g), result.b) - min(min(result.r, result.g), result.b);
+  vec3 gray = vec3(luminance(result));
+  result = mix(gray, result, 1.0 + sat * 0.3);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const PLASTIC_WRAP_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_highlightStrength;
+uniform int u_detail;
+uniform int u_smoothness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+float heightMap(vec2 uv, int detail) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float scale = float(u_detail) * 0.1 + 0.5;
+  float h = luminance(texture(u_input, uv * scale).rgb);
+  return h;
+}
+
+vec3 normalFromHeight(vec2 uv, int detail) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float scale = float(u_detail) * 0.1 + 0.5;
+  vec2 offset = texelSize * scale;
+  
+  float hL = luminance(texture(u_input, uv - vec2(offset.x, 0.0)).rgb);
+  float hR = luminance(texture(u_input, uv + vec2(offset.x, 0.0)).rgb);
+  float hU = luminance(texture(u_input, uv - vec2(0.0, offset.y)).rgb);
+  float hD = luminance(texture(u_input, uv + vec2(0.0, offset.y)).rgb);
+  
+  vec3 normal = normalize(vec3(hL - hR, hU - hD, 1.0 / float(u_detail)));
+  return normal;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  vec3 normal = normalFromHeight(v_texCoord, u_detail);
+  
+  vec3 lightDir = normalize(vec3(-0.5, -0.5, 1.0));
+  
+  float NdotL = max(dot(normal, lightDir), 0.0);
+  float specular = pow(NdotL, float(u_smoothness) * 2.0 + 10.0);
+  
+  float highlight = float(u_highlightStrength) / 20.0;
+  
+  vec3 highlightColor = vec3(1.0, 1.0, 1.0);
+  vec3 shadowColor = vec3(0.0, 0.0, 0.0);
+  
+  vec3 result = inputColor;
+  
+  result += highlightColor * specular * highlight * 0.5;
+  
+  float valley = 1.0 - smoothstep(0.3, 0.7, luminance(texture(u_input, v_texCoord).rgb));
+  result -= shadowColor * valley * (1.0 - specular) * highlight * 0.3;
+  
+  float smooth = float(u_smoothness) / 15.0;
+  result = mix(inputColor, result, smooth * 0.8 + 0.2);
+  
+  float originalLum = luminance(inputColor);
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
   
   fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
 }

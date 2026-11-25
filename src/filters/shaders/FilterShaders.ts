@@ -1050,6 +1050,228 @@ void main() {
 }
 `;
 
+export const PAINT_DAUBS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_brushSize;
+uniform int u_sharpness;
+uniform int u_brushType;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Simple noise for brush texture
+float noise(vec2 uv) {
+  return fract(sin(dot(uv, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// Paint daub pattern based on brush type
+vec3 paintDaub(vec3 color, float size, float sharpness, int brushType, vec2 uv) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  
+  // Base posterization based on brush size
+  int levels = max(2, 10 - int(float(u_brushSize) / 5.0));
+  float l = float(levels);
+  vec3 posterized = floor(color * l) / l;
+  
+  // Brush type effects
+  float roughness = 0.0;
+  float width = float(u_brushSize) * 0.02;
+  
+  if (brushType == 0) { // simple
+    roughness = 0.1;
+  } else if (brushType == 1) { // lightRough
+    roughness = 0.3;
+  } else if (brushType == 2) { // darkRough
+    roughness = 0.5;
+  } else if (brushType == 3) { // wideSharp
+    width *= 2.0;
+    roughness = 0.2;
+  } else if (brushType == 4) { // wideBlurry
+    width *= 3.0;
+    roughness = 0.1;
+  } else if (brushType == 5) { // sparkle
+    roughness = 0.4;
+  }
+  
+  // Add noise for brush texture
+  float n = noise(uv * 50.0 + sharpness * 10.0);
+  vec3 result = posterized + vec3(roughness * (n - 0.5) * 0.1);
+  
+  // Sharpness increases contrast
+  float sharp = float(u_sharpness) / 40.0;
+  result = (result - 0.5) * (1.0 + sharp * 2.0) + 0.5;
+  
+  return clamp(result, 0.0, 1.0);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+int hashBrushType() {
+  // Map brushType string to int
+  // simple=0, lightRough=1, darkRough=2, wideSharp=3, wideBlurry=4, sparkle=5
+  // This is a placeholder - actual mapping done in JS
+  return 0;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 result = paintDaub(color.rgb, float(u_brushSize), float(u_sharpness), hashBrushType(), v_texCoord);
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const PALETTE_KNIFE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_strokeSize;
+uniform int u_strokeDetail;
+uniform int u_softness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Color quantization for palette knife effect
+vec3 quantizeColor(vec3 color, int levels) {
+  float l = float(levels);
+  return floor(color * l) / l;
+}
+
+// Edge-aware smoothing
+vec3 smoothEdge(vec3 color, float softness) {
+  return mix(color, vec3(luminance(color)), softness * 0.1);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Posterize based on stroke detail
+  int levels = max(2, 10 - u_strokeDetail * 3);
+  vec3 quantized = quantizeColor(inputColor, levels);
+  
+  // Stroke size affects the "brush stroke" appearance
+  // Larger strokes = more blending
+  float strokeScale = float(u_strokeSize) / 50.0;
+  
+  // Softness blends the quantized result with original
+  float soft = float(u_softness) / 10.0;
+  vec3 result = mix(quantized, inputColor, soft * 0.5);
+  
+  // Add slight color variation for knife stroke effect
+  float noise = fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  result += (noise - 0.5) * 0.02 * strokeScale;
+  
+  // Saturation boost for palette knife look
+  float sat = max(max(result.r, result.g), result.b) - min(min(result.r, result.g), result.b);
+  vec3 gray = vec3(luminance(result));
+  result = mix(gray, result, 1.0 + sat * 0.3);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const PLASTIC_WRAP_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_highlightStrength;
+uniform int u_detail;
+uniform int u_smoothness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Height map from luminance
+float heightMap(vec2 uv, int detail) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float scale = float(u_detail) * 0.1 + 0.5;
+  float h = luminance(texture(u_input, uv * scale).rgb);
+  return h;
+}
+
+// Normal calculation for lighting
+vec3 normalFromHeight(vec2 uv, int detail) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float scale = float(u_detail) * 0.1 + 0.5;
+  vec2 offset = texelSize * scale;
+  
+  float hL = luminance(texture(u_input, uv - vec2(offset.x, 0.0)).rgb);
+  float hR = luminance(texture(u_input, uv + vec2(offset.x, 0.0)).rgb);
+  float hU = luminance(texture(u_input, uv - vec2(0.0, offset.y)).rgb);
+  float hD = luminance(texture(u_input, uv + vec2(0.0, offset.y)).rgb);
+  
+  vec3 normal = normalize(vec3(hL - hR, hU - hD, 1.0 / float(u_detail)));
+  return normal;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Calculate surface normals for plastic highlight simulation
+  vec3 normal = normalFromHeight(v_texCoord, u_detail);
+  
+  // Light direction (from upper left)
+  vec3 lightDir = normalize(vec3(-0.5, -0.5, 1.0));
+  
+  // Specular highlight (Phong reflection)
+  float NdotL = max(dot(normal, lightDir), 0.0);
+  float specular = pow(NdotL, float(u_smoothness) * 2.0 + 10.0);
+  
+  // Highlight strength
+  float highlight = float(u_highlightStrength) / 20.0;
+  
+  // Plastic wrap effect: highlights on raised areas, shadows in valleys
+  vec3 highlightColor = vec3(1.0, 1.0, 1.0);
+  vec3 shadowColor = vec3(0.0, 0.0, 0.0);
+  
+  // Base color with plastic wrap highlights
+  vec3 result = inputColor;
+  
+  // Add highlights
+  result += highlightColor * specular * highlight * 0.5;
+  
+  // Add shadows in valleys
+  float valley = 1.0 - smoothstep(0.3, 0.7, luminance(texture(u_input, v_texCoord).rgb));
+  result -= shadowColor * valley * (1.0 - specular) * highlight * 0.3;
+  
+  // Smoothness affects the transition sharpness
+  float smooth = float(u_smoothness) / 15.0;
+  result = mix(inputColor, result, smooth * 0.8 + 0.2);
+  
+  // Preserve overall luminance
+  float originalLum = luminance(inputColor);
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1690,6 +1912,9 @@ export const SHADER_MAP: Record<string, string> = {
   'dry-brush': DRY_BRUSH_FRAGMENT,
   fresco: FRESCO_FRAGMENT,
   'neon-glow': NEON_GLOW_FRAGMENT,
+  'paint-daubs': PAINT_DAUBS_FRAGMENT,
+  'palette-knife': PALETTE_KNIFE_FRAGMENT,
+  'plastic-wrap': PLASTIC_WRAP_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,

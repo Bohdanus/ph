@@ -1860,6 +1860,128 @@ register({
 });
 
 register({
+  type: 'artistic.paint-daubs',
+  label: 'Paint Daubs',
+  category: 'artistic',
+  icon: 'paint-daubs',
+  params: [
+    {
+      name: 'brushSize',
+      label: 'Brush Size',
+      type: 'slider',
+      defaultValue: 8,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'sharpness',
+      label: 'Sharpness',
+      type: 'slider',
+      defaultValue: 7,
+      min: 0,
+      max: 40,
+      step: 1,
+    },
+    {
+      name: 'brushType',
+      label: 'Brush Type',
+      type: 'select',
+      defaultValue: 'simple',
+      options: [
+        { label: 'Simple', value: 'simple' },
+        { label: 'Light Rough', value: 'lightRough' },
+        { label: 'Dark Rough', value: 'darkRough' },
+        { label: 'Wide Sharp', value: 'wideSharp' },
+        { label: 'Wide Blurry', value: 'wideBlurry' },
+        { label: 'Sparkle', value: 'sparkle' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'paint-daubs',
+});
+
+register({
+  type: 'artistic.palette-knife',
+  label: 'Palette Knife',
+  category: 'artistic',
+  icon: 'palette-knife',
+  params: [
+    {
+      name: 'strokeSize',
+      label: 'Stroke Size',
+      type: 'slider',
+      defaultValue: 25,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'strokeDetail',
+      label: 'Stroke Detail',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 3,
+      step: 1,
+    },
+    {
+      name: 'softness',
+      label: 'Softness',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'palette-knife',
+});
+
+register({
+  type: 'artistic.plastic-wrap',
+  label: 'Plastic Wrap',
+  category: 'artistic',
+  icon: 'plastic-wrap',
+  params: [
+    {
+      name: 'highlightStrength',
+      label: 'Highlight Strength',
+      type: 'slider',
+      defaultValue: 15,
+      min: 0,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'detail',
+      label: 'Detail',
+      type: 'slider',
+      defaultValue: 9,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 7,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'plastic-wrap',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',
