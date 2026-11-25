@@ -2,6 +2,8 @@ export type FilterType =
   | 'blend-mode'
   | 'adjustment.levels'
   | 'adjustment.curves'
+  | 'adjustment.brightness-contrast'
+  | 'adjustment.brightness-contrast-basic'
   | 'adjustment.hue-saturation'
   | 'adjustment.color-balance'
   | 'adjustment.vibrance'

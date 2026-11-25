@@ -22,6 +22,11 @@ import {
   TEXT_PADDING,
   TOOL_ACTION,
   UNLOCK_LAYER_ACTION,
+  ADD_FILTER_ACTION,
+  REMOVE_FILTER_ACTION,
+  UPDATE_FILTER_ACTION,
+  REORDER_FILTERS_ACTION,
+  TOGGLE_FILTER_ACTION,
   type ActionType,
 } from '../constants.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -47,13 +52,18 @@ const LEGAL_ACTION_VALUES: Record<ActionType, true> = {
   [REPLACE_LAYER_SOURCE_ACTION]: true,
   [REMOVE_ACTION]: true,
   [SET_DOCUMENT_FRAME_ACTION]: true,
+  [ADD_FILTER_ACTION]: true,
+  [REMOVE_FILTER_ACTION]: true,
+  [UPDATE_FILTER_ACTION]: true,
+  [REORDER_FILTERS_ACTION]: true,
+  [TOGGLE_FILTER_ACTION]: true,
 };
 const LEGAL_ACTION_NAMES = Object.keys(LEGAL_ACTION_VALUES);
 
 describe('action type constants', () => {
   it('exhaustively mirrors every member of the ActionType union', () => {
     // The typed record provides compile-time exhaustiveness and this pins its runtime inventory.
-    expect(LEGAL_ACTION_NAMES).toHaveLength(17);
+    expect(LEGAL_ACTION_NAMES).toHaveLength(22);
     expect(LEGAL_ACTION_NAMES).toEqual(
       expect.arrayContaining([
         OPEN_DOCUMENT_ACTION,
@@ -72,6 +82,11 @@ describe('action type constants', () => {
         REPLACE_LAYER_SOURCE_ACTION,
         REMOVE_ACTION,
         SET_DOCUMENT_FRAME_ACTION,
+        ADD_FILTER_ACTION,
+        REMOVE_FILTER_ACTION,
+        UPDATE_FILTER_ACTION,
+        REORDER_FILTERS_ACTION,
+        TOGGLE_FILTER_ACTION,
       ])
     );
   });
@@ -102,6 +117,11 @@ describe('action type constants', () => {
     expect(REPLACE_LAYER_SOURCE_ACTION).toBe('edit layer source');
     expect(REMOVE_ACTION).toBe('remove layer');
     expect(SET_DOCUMENT_FRAME_ACTION).toBe('set document frame');
+    expect(ADD_FILTER_ACTION).toBe('add filter');
+    expect(REMOVE_FILTER_ACTION).toBe('remove filter');
+    expect(UPDATE_FILTER_ACTION).toBe('update filter');
+    expect(REORDER_FILTERS_ACTION).toBe('reorder filters');
+    expect(TOGGLE_FILTER_ACTION).toBe('toggle filter');
   });
 
   it('does not reuse one action name for two different constants', () => {

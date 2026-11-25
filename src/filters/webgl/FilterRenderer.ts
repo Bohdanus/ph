@@ -312,6 +312,8 @@ export class WebGLFilterRenderer {
     const shaderMap: Record<string, string> = {
       'adjustment.levels': 'levels',
       'adjustment.curves': 'curves',
+      'adjustment.brightness-contrast': 'brightness-contrast',
+      'adjustment.brightness-contrast-basic': 'brightness-contrast',
       'adjustment.hue-saturation': 'hue-saturation',
       'adjustment.color-balance': 'color-balance',
       'adjustment.vibrance': 'vibrance',

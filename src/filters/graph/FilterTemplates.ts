@@ -188,6 +188,72 @@ register({
 });
 
 register({
+  type: 'adjustment.brightness-contrast',
+  label: 'Brightness/Contrast',
+  category: 'adjustment',
+  icon: 'brightness-contrast',
+  params: [
+    {
+      name: 'brightness',
+      label: 'Brightness',
+      type: 'slider',
+      defaultValue: 0,
+      min: -100,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'contrast',
+      label: 'Contrast',
+      type: 'slider',
+      defaultValue: 0,
+      min: -100,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'legacy',
+      label: 'Use Legacy',
+      type: 'checkbox',
+      defaultValue: false,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'brightness-contrast',
+});
+
+register({
+  type: 'adjustment.brightness-contrast-basic',
+  label: 'Brightness/Contrast (Basic)',
+  category: 'adjustment',
+  icon: 'brightness-contrast',
+  params: [
+    {
+      name: 'brightness',
+      label: 'Brightness',
+      type: 'slider',
+      defaultValue: 0,
+      min: -100,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'contrast',
+      label: 'Contrast',
+      type: 'slider',
+      defaultValue: 0,
+      min: -100,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'brightness-contrast',
+});
+
+register({
   type: 'adjustment.hue-saturation',
   label: 'Hue/Saturation',
   category: 'adjustment',

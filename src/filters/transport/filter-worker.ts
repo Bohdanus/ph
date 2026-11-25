@@ -1,0 +1,956 @@
+import type { FilterGraphData, WorkerCapabilities, RenderStats } from './protocol';
+
+interface FilterNodeData {
+  id: string;
+  type: string;
+  label: string;
+  enabled: boolean;
+  opacity: number;
+  blendMode: string;
+  params: Record<string, FilterParamData>;
+  inputs: FilterNodeInputData[];
+  outputs: FilterNodeOutputData[];
+  position: { x: number; y: number };
+}
+
+interface FilterNodeInputData {
+  id: string;
+  name: string;
+  type: 'source' | 'mask' | 'aux';
+  connectedNodeId: string | null;
+  connectedOutputId: string | null;
+}
+
+interface FilterNodeOutputData {
+  id: string;
+  name: string;
+  type: 'bitmap' | 'mask' | 'data';
+}
+
+interface FilterParamData {
+  value: number | boolean | string | number[];
+  min?: number;
+  max?: number;
+  step?: number;
+  label: string;
+  type: 'slider' | 'checkbox' | 'color' | 'curve' | 'select' | 'gradient';
+  options?: { label: string; value: string }[];
+}
+
+class FilterWorkerRenderer {
+  private canvas!: OffscreenCanvas;
+  private gl!: WebGL2RenderingContext;
+  private textures: Map<string, WebGLTexture> = new Map();
+  private framebuffers: Map<string, WebGLFramebuffer> = new Map();
+  private programs: Map<string, WebGLProgram> = new Map();
+  private vao: WebGLVertexArrayObject | null = null;
+  private sourceImages: Map<string, ImageBitmap> = new Map();
+  private abortController: AbortController | null = null;
+
+  async initialize(options: {
+    width: number;
+    height: number;
+    proxyLevel?: number;
+    useFloatTextures?: boolean;
+  }): Promise<WorkerCapabilities> {
+    this.canvas = new OffscreenCanvas(options.width, options.height);
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+    });
+
+    if (!gl) {
+      throw new Error('WebGL2 not supported in worker');
+    }
+
+    this.gl = gl;
+
+    const floatExt = gl.getExtension('EXT_color_buffer_float');
+    const halfExt = gl.getExtension('EXT_color_buffer_half_float');
+
+    const capabilities: WorkerCapabilities = {
+      webgl2: true,
+      floatTextures: !!floatExt,
+      halfFloatTextures: !!halfExt,
+      maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+      maxRenderbufferSize: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+    };
+
+    this.initGeometry();
+    return capabilities;
+  }
+
+  private initGeometry(): void {
+    const gl = this.gl;
+
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+
+    const vertexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    const vertices = new Float32Array([-1, -1, 0, 0, 1, -1, 1, 0, 1, 1, 1, 1, -1, 1, 0, 1]);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+    const indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+
+    const posLoc = 0;
+    const texLoc = 1;
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(texLoc);
+    gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, 16, 8);
+
+    gl.bindVertexArray(null);
+  }
+
+  private getShader(type: string): string {
+    const shaders: Record<string, string> = {
+      'blend-mode': BLEND_MODE_FRAGMENT,
+      levels: LEVELS_FRAGMENT,
+      curves: CURVES_FRAGMENT,
+      'brightness-contrast': BRIGHTNESS_CONTRAST_FRAGMENT,
+      'hue-saturation': HUE_SATURATION_FRAGMENT,
+      'color-balance': COLOR_BALANCE_FRAGMENT,
+      vibrance: VIBRANCE_FRAGMENT,
+      invert: INVERT_FRAGMENT,
+      posterize: POSTERIZE_FRAGMENT,
+      threshold: THRESHOLD_FRAGMENT,
+      'black-white': BLACK_WHITE_FRAGMENT,
+      'gaussian-blur': GAUSSIAN_BLUR_FRAGMENT,
+      'box-blur': BOX_BLUR_FRAGMENT,
+      'motion-blur': MOTION_BLUR_FRAGMENT,
+      'radial-blur': RADIAL_BLUR_FRAGMENT,
+      'unsharp-mask': UNSHARP_MASK_FRAGMENT,
+      'high-pass': HIGH_PASS_FRAGMENT,
+      'add-noise': ADD_NOISE_FRAGMENT,
+      pinch: PINCH_FRAGMENT,
+      twirl: TWIRL_FRAGMENT,
+      displace: DISPLACE_FRAGMENT,
+      perspective: PERSPECTIVE_FRAGMENT,
+      'lens-correction': LENS_CORRECTION_FRAGMENT,
+      'gradient-map': GRADIENT_MAP_FRAGMENT,
+    };
+    return shaders[type] || '';
+  }
+
+  private createProgram(vsSource: string, fsSource: string): WebGLProgram | null {
+    const gl = this.gl;
+
+    const vs = gl.createShader(gl.VERTEX_SHADER)!;
+    gl.shaderSource(vs, vsSource);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+      console.error('Vertex shader error:', gl.getShaderInfoLog(vs));
+      return null;
+    }
+
+    const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+    gl.shaderSource(fs, fsSource);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+      console.error('Fragment shader error:', gl.getShaderInfoLog(fs));
+      return null;
+    }
+
+    const program = gl.createProgram()!;
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('Program link error:', gl.getProgramInfoLog(program));
+      return null;
+    }
+
+    return program;
+  }
+
+  private getProgram(key: string): WebGLProgram | null {
+    if (this.programs.has(key)) {
+      return this.programs.get(key)!;
+    }
+
+    const fragmentSource = this.getShader(key);
+    if (!fragmentSource) {
+      console.error(`Shader not found: ${key}`);
+      return null;
+    }
+
+    const program = this.createProgram(VERTEX_SHADER, fragmentSource);
+    if (program) {
+      this.programs.set(key, program);
+    }
+    return program;
+  }
+
+  private drawFullScreenQuad(): void {
+    const gl = this.gl;
+    gl.bindVertexArray(this.vao);
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    gl.bindVertexArray(null);
+  }
+
+  private createTexture(
+    width: number,
+    height: number,
+    format: number = this.gl.RGBA,
+    type: number = this.gl.UNSIGNED_BYTE
+  ): WebGLTexture {
+    const gl = this.gl;
+    const texture = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, format, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return texture;
+  }
+
+  private createFramebuffer(texture: WebGLTexture): WebGLFramebuffer {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      console.error('Framebuffer incomplete:', status);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return fb;
+  }
+
+  async openSource(sourceId: string, imageBitmap: ImageBitmap): Promise<void> {
+    this.sourceImages.set(sourceId, imageBitmap);
+  }
+
+  async render(
+    graph: FilterGraphData,
+    options: {
+      quality: 'interactive' | 'settled' | 'final';
+      roi?: { x: number; y: number; width: number; height: number };
+      previewExtent?: { width: number; height: number };
+      seed?: number;
+    },
+    onProgress?: (stage: string, fraction: number) => void
+  ): Promise<{ imageBitmap: ImageBitmap; stats: RenderStats }> {
+    const gl = this.gl;
+
+    this.abortController = new AbortController();
+
+    const textureMap = new Map<string, WebGLTexture>();
+
+    for (const node of graph.nodes) {
+      if (node.type === 'source' && node.inputs.length > 0) {
+        const sourceId = node.id;
+        const bitmap = this.sourceImages.get(sourceId);
+        if (bitmap) {
+          const texture = this.createTexture(bitmap.width, bitmap.height);
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+          textureMap.set(`${node.id}-out`, texture);
+        }
+      }
+    }
+
+    const executionOrder = this.getExecutionOrder(graph);
+    let currentTexture: WebGLTexture | null = null;
+    const stats: RenderStats = {
+      nodesProcessed: 0,
+      gpuTimeMs: 0,
+      memoryUsedMB: 0,
+      proxyLevel: 0,
+    };
+
+    for (let i = 0; i < executionOrder.length; i++) {
+      if (this.abortController?.signal.aborted) {
+        throw new Error('Cancelled');
+      }
+
+      const node = executionOrder[i];
+      if (!node.enabled) continue;
+
+      onProgress?.(`Rendering ${node.label}`, i / executionOrder.length);
+
+      const nodeStartTime = performance.now();
+      currentTexture = this.renderNode(node, currentTexture, graph, textureMap, options);
+      stats.gpuTimeMs += performance.now() - nodeStartTime;
+      stats.nodesProcessed++;
+
+      for (const output of node.outputs) {
+        textureMap.set(`${node.id}->${output.id}`, currentTexture!);
+      }
+    }
+
+    onProgress?.('Reading back result', 1.0);
+
+    const outputBitmap = await this.readbackTexture(currentTexture!, options);
+
+    return {
+      imageBitmap: outputBitmap,
+      stats,
+    };
+  }
+
+  private getExecutionOrder(graph: FilterGraphData): FilterNodeData[] {
+    const visited = new Set<string>();
+    const temp = new Set<string>();
+    const order: string[] = [];
+
+    const visit = (nodeId: string): void => {
+      if (temp.has(nodeId)) {
+        throw new Error('Cycle detected in filter graph');
+      }
+      if (visited.has(nodeId)) return;
+
+      temp.add(nodeId);
+      const node = graph.nodes.find((n) => n.id === nodeId);
+      if (node) {
+        for (const input of node.inputs) {
+          if (input.connectedNodeId) {
+            visit(input.connectedNodeId);
+          }
+        }
+      }
+      temp.delete(nodeId);
+      visited.add(nodeId);
+      order.push(nodeId);
+    };
+
+    for (const node of graph.nodes) {
+      if (!visited.has(node.id)) {
+        visit(node.id);
+      }
+    }
+
+    return order
+      .reverse()
+      .map((id) => graph.nodes.find((n) => n.id === id)!)
+      .filter(Boolean);
+  }
+
+  private renderNode(
+    node: FilterNodeData,
+    sourceTexture: WebGLTexture | null,
+    _graph: FilterGraphData,
+    textureMap: Map<string, WebGLTexture>,
+    options: {
+      quality: 'interactive' | 'settled' | 'final';
+      roi?: { x: number; y: number; width: number; height: number };
+      previewExtent?: { width: number; height: number };
+      seed?: number;
+    }
+  ): WebGLTexture {
+    const gl = this.gl;
+
+    if (node.type === 'blend-mode') {
+      return this.renderBlendMode(node, sourceTexture!, textureMap, options);
+    }
+
+    const shaderKey = this.getShaderKey(node.type);
+    if (!shaderKey) {
+      console.warn(`No shader for filter type: ${node.type}`);
+      return sourceTexture!;
+    }
+
+    const program = this.getProgram(shaderKey);
+    if (!program) return sourceTexture!;
+
+    const width = options.previewExtent?.width || 512;
+    const height = options.previewExtent?.height || 512;
+
+    const outputTexture = this.createTexture(width, height);
+    const fb = this.createFramebuffer(outputTexture);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(program);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+    this.setUniform(program, 'u_input', 0);
+    this.setUniform(program, 'u_texelSize', [1.0 / width, 1.0 / height]);
+    this.setUniform(program, 'u_resolution', [width, height]);
+
+    this.bindNodeUniforms(program, node);
+
+    this.drawFullScreenQuad();
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return outputTexture;
+  }
+
+  private renderBlendMode(
+    node: FilterNodeData,
+    baseTexture: WebGLTexture,
+    textureMap: Map<string, WebGLTexture>,
+    options: any
+  ): WebGLTexture {
+    const gl = this.gl;
+    const program = this.getProgram('blend-mode');
+    if (!program) return baseTexture;
+
+    const blendInput = node.inputs.find((input) => input.type === 'source' && input.id !== 'base');
+    let blendTexture: WebGLTexture | null = null;
+    if (blendInput && blendInput.connectedNodeId && blendInput.connectedOutputId) {
+      const key = `${blendInput.connectedNodeId}->${blendInput.connectedOutputId}`;
+      blendTexture = textureMap.get(key) || null;
+    }
+    if (!blendTexture) {
+      console.warn(`Blend mode filter "${node.label}" missing blend input texture`);
+      return baseTexture;
+    }
+
+    const width = options.previewExtent?.width || 512;
+    const height = options.previewExtent?.height || 512;
+
+    const outputTexture = this.createTexture(width, height);
+    const fb = this.createFramebuffer(outputTexture);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(program);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, baseTexture);
+    this.setUniform(program, 'u_base', 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, blendTexture);
+    this.setUniform(program, 'u_blend', 1);
+
+    this.setUniform(program, 'u_mode', this.getBlendModeIndex((node.params.mode?.value as string) || 'normal'));
+    this.setUniform(program, 'u_opacity', ((node.params.opacity?.value as number) || 100) / 100);
+    this.setUniform(program, 'u_resolution', [width, height]);
+
+    this.drawFullScreenQuad();
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return outputTexture;
+  }
+
+  private getBlendModeIndex(mode: string): number {
+    const modes = [
+      'normal',
+      'dissolve',
+      'darken',
+      'multiply',
+      'color-burn',
+      'linear-burn',
+      'darker-color',
+      'lighten',
+      'screen',
+      'color-dodge',
+      'linear-dodge',
+      'lighter-color',
+      'overlay',
+      'soft-light',
+      'hard-light',
+      'vivid-light',
+      'linear-light',
+      'pin-light',
+      'hard-mix',
+      'difference',
+      'exclusion',
+      'subtract',
+      'divide',
+      'hue',
+      'saturation',
+      'color',
+      'luminosity',
+      'reflect',
+      'glow',
+      'phoenix',
+    ];
+    return modes.indexOf(mode);
+  }
+
+  private getShaderKey(type: string): string | null {
+    const shaderMap: Record<string, string> = {
+      'adjustment.levels': 'levels',
+      'adjustment.curves': 'curves',
+      'adjustment.brightness-contrast': 'brightness-contrast',
+      'adjustment.brightness-contrast-basic': 'brightness-contrast',
+      'adjustment.hue-saturation': 'hue-saturation',
+      'adjustment.color-balance': 'color-balance',
+      'adjustment.vibrance': 'vibrance',
+      'adjustment.invert': 'invert',
+      'adjustment.posterize': 'posterize',
+      'adjustment.threshold': 'threshold',
+      'adjustment.black-white': 'black-white',
+      'blur.gaussian': 'gaussian-blur',
+      'blur.box': 'box-blur',
+      'blur.motion': 'motion-blur',
+      'blur.radial': 'radial-blur',
+      'sharpen.unsharp-mask': 'unsharp-mask',
+      'sharpen.high-pass': 'high-pass',
+      'noise.add': 'add-noise',
+      'distort.pinch': 'pinch',
+      'distort.twirl': 'twirl',
+      'distort.displace': 'displace',
+      'distort.perspective': 'perspective',
+      'distort.lens-correction': 'lens-correction',
+    };
+    return shaderMap[type] || null;
+  }
+
+  private bindNodeUniforms(program: WebGLProgram, node: FilterNodeData): void {
+    for (const [name, param] of Object.entries(node.params)) {
+      const uniformName = `u_${name}`;
+      const location = this.gl.getUniformLocation(program, uniformName);
+      if (!location) continue;
+
+      const gl = this.gl;
+      const value = param.value;
+
+      switch (param.type) {
+        case 'slider':
+          if (typeof value === 'number') gl.uniform1f(location, value);
+          break;
+        case 'select':
+          if (typeof value === 'string' && param.options) {
+            const idx = param.options.findIndex((o) => o.value === value);
+            if (idx >= 0) gl.uniform1i(location, idx);
+          } else if (typeof value === 'number') {
+            gl.uniform1i(location, value);
+          }
+          break;
+        case 'checkbox':
+          if (typeof value === 'boolean') gl.uniform1i(location, value ? 1 : 0);
+          break;
+        case 'color':
+          if (Array.isArray(value) && value.length >= 3) {
+            gl.uniform3fv(location, value.slice(0, 3));
+          } else if (Array.isArray(value) && value.length === 4) {
+            gl.uniform4fv(location, value);
+          }
+          break;
+        case 'curve':
+        case 'gradient':
+          break;
+      }
+    }
+  }
+
+  private setUniform(program: WebGLProgram, name: string, value: number | number[]): void {
+    const gl = this.gl;
+    const location = this.gl.getUniformLocation(program, name);
+    if (!location) return;
+
+    if (typeof value === 'number') {
+      gl.uniform1f(location, value);
+    } else if (Array.isArray(value)) {
+      if (value.length === 2) gl.uniform2fv(location, value);
+      else if (value.length === 3) gl.uniform3fv(location, value);
+      else if (value.length === 4) gl.uniform4fv(location, value);
+      else if (value.length > 4) gl.uniform1fv(location, value);
+    }
+  }
+
+  private async readbackTexture(texture: WebGLTexture, options: any): Promise<ImageBitmap> {
+    const gl = this.gl;
+    const width = options.previewExtent?.width || 512;
+    const height = options.previewExtent?.height || 512;
+
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d')!;
+    const imageData = new ImageData(new Uint8ClampedArray(pixels), width, height);
+    ctx.putImageData(imageData, 0, 0);
+
+    return canvas.transferToImageBitmap();
+  }
+
+  cancel(): void {
+    this.abortController?.abort();
+  }
+
+  releaseSource(sourceId: string): void {
+    this.sourceImages.delete(sourceId);
+  }
+
+  shutdown(): void {
+    const gl = this.gl;
+    this.programs.forEach((program) => gl.deleteProgram(program));
+    this.programs.clear();
+    this.textures.forEach((texture) => gl.deleteTexture(texture));
+    this.textures.clear();
+    this.framebuffers.forEach((fb) => gl.deleteFramebuffer(fb));
+    this.framebuffers.clear();
+    if (this.vao) gl.deleteVertexArray(this.vao);
+  }
+}
+
+// Shader sources (inlined for worker)
+const VERTEX_SHADER = `#version 300 es
+precision highp float;
+
+in vec2 a_position;
+in vec2 a_texCoord;
+
+out vec2 v_texCoord;
+
+uniform vec2 u_resolution;
+
+void main() {
+  vec2 clipSpace = (a_position / u_resolution) * 2.0 - 1.0;
+  gl_Position = vec4(clipSpace * vec2(1, -1), 0, 1);
+  v_texCoord = a_texCoord;
+}
+`;
+
+const BLEND_MODE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_base;
+uniform sampler2D u_blend;
+uniform int u_mode;
+uniform float u_opacity;
+
+vec3 blendNormal(vec3 base, vec3 blend) { return blend; }
+vec3 blendDissolve(vec3 base, vec3 blend) { return blend; }
+vec3 blendDarken(vec3 base, vec3 blend) { return min(base, blend); }
+vec3 blendMultiply(vec3 base, vec3 blend) { return base * blend; }
+vec3 blendColorBurn(vec3 base, vec3 blend) { return blend == vec3(0.0) ? vec3(0.0) : max(1.0 - (1.0 - base) / blend, 0.0); }
+vec3 blendLinearBurn(vec3 base, vec3 blend) { return max(base + blend - 1.0, 0.0); }
+vec3 blendDarkerColor(vec3 base, vec3 blend) { float lb = dot(base, vec3(0.3, 0.59, 0.11)); float ll = dot(blend, vec3(0.3, 0.59, 0.11)); return ll < lb ? blend : base; }
+vec3 blendLighten(vec3 base, vec3 blend) { return max(base, blend); }
+vec3 blendScreen(vec3 base, vec3 blend) { return 1.0 - (1.0 - base) * (1.0 - blend); }
+vec3 blendColorDodge(vec3 base, vec3 blend) { return blend == vec3(1.0) ? vec3(1.0) : min(base / (1.0 - blend), 1.0); }
+vec3 blendLinearDodge(vec3 base, vec3 blend) { return min(base + blend, 1.0); }
+vec3 blendLighterColor(vec3 base, vec3 blend) { float lb = dot(base, vec3(0.3, 0.59, 0.11)); float ll = dot(blend, vec3(0.3, 0.59, 0.11)); return ll > lb ? blend : base; }
+vec3 blendOverlay(vec3 base, vec3 blend) { return base < vec3(0.5) ? 2.0 * base * blend : 1.0 - 2.0 * (1.0 - base) * (1.0 - blend); }
+vec3 blendSoftLight(vec3 base, vec3 blend) { vec3 result = vec3(0.0); result.x = blend.x < 0.5 ? base.x - (1.0 - 2.0 * blend.x) * base.x * (1.0 - base.x) : base.x + (2.0 * blend.x - 1.0) * (sqrt(base.x) - base.x); result.y = blend.y < 0.5 ? base.y - (1.0 - 2.0 * blend.y) * base.y * (1.0 - base.y) : base.y + (2.0 * blend.y - 1.0) * (sqrt(base.y) - base.y); result.z = blend.z < 0.5 ? base.z - (1.0 - 2.0 * blend.z) * base.z * (1.0 - base.z) : base.z + (2.0 * blend.z - 1.0) * (sqrt(base.z) - base.z); return result; }
+vec3 blendHardLight(vec3 base, vec3 blend) { return blendOverlay(blend, base); }
+vec3 blendVividLight(vec3 base, vec3 blend) { return blend < vec3(0.5) ? blendColorBurn(base, 2.0 * blend) : blendColorDodge(base, 2.0 * (blend - 0.5)); }
+vec3 blendLinearLight(vec3 base, vec3 blend) { return blend < vec3(0.5) ? blendLinearBurn(base, 2.0 * blend) : blendLinearDodge(base, 2.0 * (blend - 0.5)); }
+vec3 blendPinLight(vec3 base, vec3 blend) { return blend < vec3(0.5) ? min(base, 2.0 * blend) : max(base, 2.0 * blend - 1.0); }
+vec3 blendHardMix(vec3 base, vec3 blend) { return (base + blend >= vec3(1.0)) ? vec3(1.0) : vec3(0.0); }
+vec3 blendDifference(vec3 base, vec3 blend) { return abs(base - blend); }
+vec3 blendExclusion(vec3 base, vec3 blend) { return base + blend - 2.0 * base * blend; }
+vec3 blendSubtract(vec3 base, vec3 blend) { return max(base - blend, 0.0); }
+vec3 blendDivide(vec3 base, vec3 blend) { return blend > vec3(0.0) ? min(vec3(1.0), base / blend) : vec3(1.0); }
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 setLuminosity(vec3 c, float lum) { float d = lum - luminance(c); vec3 result = c + vec3(d); float l = luminance(result); float cMin = min(min(result.x, result.y), result.z); float cMax = max(max(result.x, result.y), result.z); if (cMin < 0.0) result = mix(vec3(l), result, l / (l - cMin)); if (cMax > 1.0) result = mix(vec3(l), result, (1.0 - l) / (cMax - l)); return result; }
+vec3 setSaturation(vec3 c, float s) { float l = luminance(c); float cMax = max(max(c.x, c.y), c.z); float cMin = min(min(c.x, c.y), c.z); if (cMax == cMin) return vec3(l); float cMid = c.x + c.y + c.z - cMax - cMin; float scale = (cMax - l) / (cMax - cMid); return mix(vec3(l), c, s * scale); }
+vec3 blendHue(vec3 base, vec3 blend) { return setLuminosity(setSaturation(blend, max(max(blend.x, blend.y), blend.z) - min(min(blend.x, blend.y), blend.z)), luminance(base)); }
+vec3 blendSaturation(vec3 base, vec3 blend) { return setLuminosity(setSaturation(base, max(max(blend.x, blend.y), blend.z) - min(min(blend.x, blend.y), blend.z)), luminance(base)); }
+vec3 blendColor(vec3 base, vec3 blend) { return setLuminosity(blend, luminance(base)); }
+vec3 blendLuminosity(vec3 base, vec3 blend) { return setLuminosity(base, luminance(blend)); }
+vec3 blendReflect(vec3 base, vec3 blend) { return blend == vec3(1.0) ? vec3(1.0) : min(base * base / (1.0 - blend), 1.0); }
+vec3 blendGlow(vec3 base, vec3 blend) { return blendReflect(blend, base); }
+vec3 blendPhoenix(vec3 base, vec3 blend) { return min(base, blend) - max(base, blend) + 1.0; }
+vec3 sRGBToLinear(vec3 c) { vec3 low = c / 12.92; vec3 high = pow((c + 0.055) / 1.055, vec3(2.4)); return mix(low, high, step(vec3(0.04045), c)); }
+vec3 linearToSRGB(vec3 c) { vec3 low = c * 12.92; vec3 high = 1.055 * pow(c, vec3(1.0/2.4)) - 0.055; return mix(low, high, step(vec3(0.0031308), c)); }
+vec3 applyBlendMode(vec3 base, vec3 blend, int mode, float opacity) { vec3 result; bool isSeparable = mode != 24 && mode != 25 && mode != 26 && mode != 27 && mode != 28 && mode != 29 && mode != 30; vec3 baseSRGB = isSeparable ? base : sRGBToLinear(base); vec3 blendSRGB = isSeparable ? blend : sRGBToLinear(blend); switch (mode) { case 0: result = blendNormal(baseSRGB, blendSRGB); break; case 1: result = blendDissolve(baseSRGB, blendSRGB); break; case 2: result = blendDarken(baseSRGB, blendSRGB); break; case 3: result = blendMultiply(baseSRGB, blendSRGB); break; case 4: result = blendColorBurn(baseSRGB, blendSRGB); break; case 5: result = blendLinearBurn(baseSRGB, blendSRGB); break; case 6: result = blendDarkerColor(baseSRGB, blendSRGB); break; case 7: result = blendLighten(baseSRGB, blendSRGB); break; case 8: result = blendScreen(baseSRGB, blendSRGB); break; case 9: result = blendColorDodge(baseSRGB, blendSRGB); break; case 10: result = blendLinearDodge(baseSRGB, blendSRGB); break; case 11: result = blendLighterColor(baseSRGB, blendSRGB); break; case 12: result = blendOverlay(baseSRGB, blendSRGB); break; case 13: result = blendSoftLight(baseSRGB, blendSRGB); break; case 14: result = blendHardLight(baseSRGB, blendSRGB); break; case 15: result = blendVividLight(baseSRGB, blendSRGB); break; case 16: result = blendLinearLight(baseSRGB, blendSRGB); break; case 17: result = blendPinLight(baseSRGB, blendSRGB); break; case 18: result = blendHardMix(baseSRGB, blendSRGB); break; case 19: result = blendDifference(baseSRGB, blendSRGB); break; case 20: result = blendExclusion(baseSRGB, blendSRGB); break; case 21: result = blendSubtract(baseSRGB, blendSRGB); break; case 22: result = blendDivide(baseSRGB, blendSRGB); break; case 23: result = blendHue(baseSRGB, blendSRGB); break; case 24: result = blendSaturation(baseSRGB, blendSRGB); break; case 25: result = blendColor(baseSRGB, blendSRGB); break; case 26: result = blendLuminosity(baseSRGB, blendSRGB); break; case 27: result = blendReflect(baseSRGB, blendSRGB); break; case 28: result = blendGlow(baseSRGB, blendSRGB); break; case 29: result = blendPhoenix(baseSRGB, blendSRGB); break; default: result = blendNormal(baseSRGB, blendSRGB); } if (!isSeparable) { result = linearToSRGB(result); } return mix(base, result, opacity); }
+void main() { vec4 base = texture(u_base, v_texCoord); vec4 blend = texture(u_blend, v_texCoord); vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity); fragColor = vec4(blended, base.a); }
+`;
+
+const LEVELS_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec4 u_minima; uniform vec4 u_maxima; uniform vec4 u_gamma; uniform vec4 u_outMinima; uniform vec4 u_outMaxima; uniform int u_channel;
+vec4 applyLevels(vec4 color) { vec4 range = max(abs(u_maxima - u_minima), vec4(1.0/255.0)); vec4 col = (color - u_minima) / range; vec4 gamma = u_gamma; col = pow(max(col, vec4(0.0)), 1.0 / gamma); col = col * (u_outMaxima - u_outMinima) + u_outMinima; return clamp(col, 0.0, 1.0); }
+void main() { vec4 color = texture(u_input, v_texCoord); vec4 result = applyLevels(color); if (u_channel == 1) result.gb = color.gb; else if (u_channel == 2) result.rb = color.rb; else if (u_channel == 3) result.rg = color.rg; fragColor = result; }
+`;
+
+const CURVES_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_curveR; uniform sampler2D u_curveG; uniform sampler2D u_curveB; uniform sampler2D u_curveRGB; uniform int u_channel;
+float sampleCurve(sampler2D curve, float x) { return texture(curve, vec2(x, 0.5)).r; }
+void main() { vec4 color = texture(u_input, v_texCoord); vec4 result = color; if (u_channel == 0) { result.r = sampleCurve(u_curveRGB, color.r); result.g = sampleCurve(u_curveRGB, color.g); result.b = sampleCurve(u_curveRGB, color.b); } else if (u_channel == 1) { result.r = sampleCurve(u_curveR, color.r); } else if (u_channel == 2) { result.g = sampleCurve(u_curveG, color.g); } else if (u_channel == 3) { result.b = sampleCurve(u_curveB, color.b); } fragColor = result; }
+`;
+
+const BRIGHTNESS_CONTRAST_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_brightness; uniform float u_contrast; uniform bool u_legacy;
+vec3 applyBrightnessContrast(vec3 color, float brightness, float contrast, bool legacy) { vec3 result = color; if (legacy) { result += vec3(brightness / 100.0); result = (result - 0.5) * (1.0 + contrast / 100.0) + 0.5; } else { result = clamp(result + vec3(brightness / 100.0), 0.0, 1.0); float contrastFactor = pow(2.0, contrast / 50.0); result = clamp((result - 0.5) * contrastFactor + 0.5, 0.0, 1.0); } return result; }
+void main() { vec4 color = texture(u_input, v_texCoord); vec3 adjusted = applyBrightnessContrast(color.rgb, u_brightness, u_contrast, u_legacy); fragColor = vec4(adjusted, color.a); }
+`;
+
+const HUE_SATURATION_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_hue; uniform float u_saturation; uniform float u_lightness; uniform bool u_colorize; uniform float u_colorizeHue; uniform float u_colorizeSaturation; uniform int u_range;
+vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
+vec3 hsv2rgb(vec3 c) { vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0); vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www); return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y); }
+float hueToRange(float h, int range) { if (range == 0) return 1.0; float hDeg = h * 360.0; if (range == 1) return smoothstep(345.0, 15.0, hDeg) * smoothstep(15.0, 345.0, hDeg); if (range == 2) return smoothstep(15.0, 45.0, hDeg) * smoothstep(75.0, 45.0, hDeg); if (range == 3) return smoothstep(45.0, 75.0, hDeg) * smoothstep(105.0, 75.0, hDeg); if (range == 4) return smoothstep(105.0, 135.0, hDeg) * smoothstep(165.0, 135.0, hDeg); if (range == 5) return smoothstep(135.0, 165.0, hDeg) * smoothstep(195.0, 165.0, hDeg); if (range == 6) return smoothstep(165.0, 195.0, hDeg) * smoothstep(225.0, 195.0, hDeg); if (range == 7) return smoothstep(195.0, 225.0, hDeg) * smoothstep(255.0, 225.0, hDeg); if (range == 8) return smoothstep(225.0, 255.0, hDeg) * smoothstep(285.0, 255.0, hDeg); if (range == 9) return smoothstep(255.0, 285.0, hDeg) * smoothstep(315.0, 285.0, hDeg); if (range == 10) return smoothstep(285.0, 315.0, hDeg) * smoothstep(345.0, 315.0, hDeg); if (range == 11) return smoothstep(315.0, 345.0, hDeg); return 1.0; }
+void main() { vec4 color = texture(u_input, v_texCoord); vec3 hsv = rgb2hsv(color.rgb); if (u_colorize) { hsv.x = u_colorizeHue / 360.0; hsv.y = u_colorizeSaturation / 100.0; } else { float rangeMask = hueToRange(hsv.x, u_range); hsv.x = mod(hsv.x + u_hue / 360.0, 1.0); hsv.y = clamp(hsv.y * (1.0 + u_saturation / 100.0 * rangeMask), 0.0, 1.0); hsv.z = clamp(hsv.z + u_lightness / 100.0 * rangeMask, 0.0, 1.0); } vec3 rgb = hsv2rgb(hsv); fragColor = vec4(rgb, color.a); }
+`;
+
+const COLOR_BALANCE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec3 u_shadows; uniform vec3 u_midtones; uniform vec3 u_highlights; uniform bool u_preserveLuminosity;
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 applyColorBalance(vec3 color) { float lum = luminance(color); vec3 adj = vec3(0.0); float shadowWeight = smoothstep(0.0, 0.5, 1.0 - lum); float midtoneWeight = 1.0 - abs(lum - 0.5) * 2.0; float highlightWeight = smoothstep(0.5, 1.0, lum); adj += u_shadows * shadowWeight; adj += u_midtones * midtoneWeight; adj += u_highlights * highlightWeight; vec3 result = color + adj / 100.0; if (u_preserveLuminosity) { float newLum = luminance(result); if (newLum > 0.0) { result *= lum / newLum; } } return clamp(result, 0.0, 1.0); }
+void main() { vec4 color = texture(u_input, v_texCoord); vec3 balanced = applyColorBalance(color.rgb); fragColor = vec4(balanced, color.a); }
+`;
+
+const VIBRANCE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_vibrance; uniform float u_saturation;
+float saturation(vec3 c) { float maxC = max(max(c.x, c.y), c.z); float minC = min(min(c.x, c.y), c.z); return maxC - minC; }
+vec3 hsv2rgb(vec3 c) { vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0); vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www); return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y); }
+vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
+void main() { vec4 color = texture(u_input, v_texCoord); vec3 hsv = rgb2hsv(color.rgb); float sat = saturation(color.rgb); float vibranceFactor = 1.0 + (u_vibrance / 100.0) * (1.0 - sat); hsv.y = clamp(hsv.y * vibranceFactor, 0.0, 1.0); hsv.y = clamp(hsv.y * (1.0 + u_saturation / 100.0), 0.0, 1.0); vec3 rgb = hsv2rgb(hsv); fragColor = vec4(rgb, color.a); }
+`;
+
+const INVERT_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input;
+void main() { vec4 color = texture(u_input, v_texCoord); fragColor = vec4(1.0 - color.rgb, color.a); }
+`;
+
+const POSTERIZE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform int u_levels;
+void main() { vec4 color = texture(u_input, v_texCoord); float levels = float(u_levels); fragColor = vec4(floor(color.rgb * levels) / levels, color.a); }
+`;
+
+const THRESHOLD_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_threshold;
+void main() { vec4 color = texture(u_input, v_texCoord); float lum = dot(color.rgb, vec3(0.3, 0.59, 0.11)); float result = lum > u_threshold / 255.0 ? 1.0 : 0.0; fragColor = vec4(vec3(result), color.a); }
+`;
+
+const BLACK_WHITE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec3 u_channelWeights; uniform bool u_tint; uniform float u_tintHue; uniform float u_tintSaturation;
+vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0/3.0, 2.0/3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
+vec3 hsv2rgb(vec3 c) { vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0); vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www); return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y); }
+void main() { vec4 color = texture(u_input, v_texCoord); float lum = dot(color.rgb, u_channelWeights / 300.0); vec3 gray = vec3(lum); if (u_tint) { vec3 hsv = vec3(u_tintHue / 360.0, u_tintSaturation / 100.0, lum); gray = hsv2rgb(hsv); } fragColor = vec4(gray, color.a); }
+`;
+
+const GAUSSIAN_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_texelSize; uniform vec2 u_direction; uniform float u_kernel[21]; uniform int u_kernelRadius; uniform bool u_useLinearFilter;
+void main() { vec2 uv = v_texCoord; vec3 color = texture(u_input, uv).rgb * u_kernel[0]; if (u_useLinearFilter) { for (int i = 1; i < 21; i += 2) { if (i > u_kernelRadius) break; float k = u_kernel[i] + u_kernel[i+1]; float t = u_kernel[i+1] / k; vec2 offset = u_direction * (float(i) + t) * u_texelSize; color += texture(u_input, uv + offset).rgb * k; color += texture(u_input, uv - offset).rgb * k; } } else { for (int i = 1; i < 21; i++) { if (i > u_kernelRadius) break; vec2 offset = u_direction * float(i) * u_texelSize; color += texture(u_input, uv + offset).rgb * u_kernel[i]; color += texture(u_input, uv - offset).rgb * u_kernel[i]; } } fragColor = vec4(color, 1.0); }
+`;
+
+const BOX_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_texelSize; uniform vec2 u_direction; uniform int u_radius;
+void main() { vec2 uv = v_texCoord; vec3 color = vec3(0.0); float count = 0.0; for (int i = -10; i <= 10; i++) { if (i > u_radius || i < -u_radius) continue; vec2 offset = u_direction * float(i) * u_texelSize; color += texture(u_input, uv + offset).rgb; count += 1.0; } fragColor = vec4(color / count, 1.0); }
+`;
+
+const UNSHARP_MASK_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_blurred; uniform float u_amount; uniform float u_threshold;
+void main() { vec4 original = texture(u_input, v_texCoord); vec4 blurred = texture(u_blurred, v_texCoord); vec3 diff = original.rgb - blurred.rgb; float magnitude = length(diff); float mask = magnitude > u_threshold / 255.0 ? 1.0 : 0.0; vec3 result = original.rgb + diff * (u_amount / 100.0) * mask; fragColor = vec4(clamp(result, 0.0, 1.0), original.a); }
+`;
+
+const HIGH_PASS_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_blurred;
+void main() { vec4 original = texture(u_input, v_texCoord); vec4 lowFreq = texture(u_blurred, v_texCoord); vec3 highFreq = original.rgb - lowFreq.rgb + 0.5; fragColor = vec4(highFreq, original.a); }
+`;
+
+const ADD_NOISE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_amount; uniform int u_distribution; uniform bool u_monochromatic; uniform float u_seed;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float gaussianRand(vec2 p) { float u1 = hash(p); float u2 = hash(p + vec2(1.0, 1.0)); return sqrt(-2.0 * log(u1)) * cos(6.28318530718 * u2); }
+void main() { vec4 color = texture(u_input, v_texCoord); vec2 noiseCoord = v_texCoord * u_seed; float noise; if (u_distribution == 0) { noise = (hash(noiseCoord) - 0.5) * 2.0; } else { noise = gaussianRand(noiseCoord); } vec3 result; if (u_monochromatic) { float n = noise * u_amount / 100.0; result = color.rgb + vec3(n); } else { vec3 n = vec3(hash(noiseCoord) - 0.5, hash(noiseCoord + vec2(1.0, 0.0)) - 0.5, hash(noiseCoord + vec2(0.0, 1.0)) - 0.5) * 2.0 * u_amount / 100.0; result = color.rgb + n; } fragColor = vec4(clamp(result, 0.0, 1.0), color.a); }
+`;
+
+const PINCH_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_center; uniform float u_amount;
+void main() { vec2 uv = v_texCoord; vec2 dir = uv - u_center; float dist = length(dir); float factor = 1.0 - u_amount * 0.01 * smoothstep(0.0, 1.0, dist); vec2 newUV = u_center + dir * factor; fragColor = texture(u_input, clamp(newUV, 0.0, 1.0)); }
+`;
+
+const TWIRL_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_center; uniform float u_angle; uniform float u_radius;
+void main() { vec2 uv = v_texCoord; vec2 dir = uv - u_center; float dist = length(dir); if (dist < u_radius) { float angle = u_angle * (1.0 - dist / u_radius) * 3.14159 / 180.0; float c = cos(angle); float s = sin(angle); vec2 newDir = vec2(c * dir.x - s * dir.y, s * dir.x + c * dir.y); uv = u_center + newDir; } fragColor = texture(u_input, clamp(uv, 0.0, 1.0)); }
+`;
+
+const MOTION_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_texelSize; uniform float u_angle; uniform float u_distance; uniform int u_samples;
+void main() { vec2 uv = v_texCoord; vec3 color = vec3(0.0); vec2 dir = vec2(cos(u_angle), sin(u_angle)) * u_distance * u_texelSize; for (int i = 0; i < 64; i++) { if (i >= u_samples) break; float t = (float(i) / float(u_samples - 1) - 0.5); color += texture(u_input, uv + dir * t).rgb; } fragColor = vec4(color / float(u_samples), 1.0); }
+`;
+
+const RADIAL_BLUR_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform vec2 u_center; uniform float u_amount; uniform int u_method; uniform int u_quality;
+void main() { vec2 uv = v_texCoord; vec2 toCenter = uv - u_center; vec3 color = vec3(0.0); int samples = u_quality == 0 ? 8 : (u_quality == 1 ? 16 : 32); for (int i = 0; i < 32; i++) { if (i >= samples) break; float t = float(i) / float(samples - 1); vec2 sampleUV; if (u_method == 0) { float angle = t * u_amount * 0.1; float c = cos(angle); float s = sin(angle); sampleUV = u_center + vec2(c * toCenter.x - s * toCenter.y, s * toCenter.x + c * toCenter.y); } else { sampleUV = u_center + toCenter * (1.0 + t * u_amount * 0.01); } color += texture(u_input, sampleUV).rgb; } fragColor = vec4(color / float(samples), 1.0); }
+`;
+
+const DISPLACE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_map; uniform float u_horizontalScale; uniform float u_verticalScale; uniform int u_undefinedAreas;
+void main() { vec2 uv = v_texCoord; vec4 mapColor = texture(u_map, uv); float hDisp = (mapColor.r - 0.5) * 2.0 * u_horizontalScale / 100.0; float vDisp = (mapColor.g - 0.5) * 2.0 * u_verticalScale / 100.0; uv += vec2(hDisp, vDisp); if (u_undefinedAreas == 0) { uv = fract(uv); } else { uv = clamp(uv, 0.0, 1.0); } fragColor = texture(u_input, uv); }
+`;
+
+const PERSPECTIVE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform mat3 u_matrix;
+void main() { vec3 uv = vec3(v_texCoord, 1.0); vec3 transformed = u_matrix * uv; vec2 newUV = transformed.xy / transformed.z; fragColor = texture(u_input, clamp(newUV, 0.0, 1.0)); }
+`;
+
+const LENS_CORRECTION_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_geometricDistortion; uniform float u_horizontalPerspective; uniform float u_verticalPerspective; uniform float u_angle; uniform float u_scale; uniform float u_vignetteAmount; uniform float u_vignetteMidpoint;
+void main() { vec2 uv = (v_texCoord - 0.5) * 2.0; float r = length(uv); float theta = atan(uv.y, uv.x) + u_angle * 3.14159 / 180.0; float distortion = 1.0 + u_geometricDistortion / 100.0 * (r * r); uv /= distortion; uv.x += u_horizontalPerspective / 100.0 * uv.y; uv.y += u_verticalPerspective / 100.0 * uv.x; uv *= u_scale / 100.0; uv = uv * 0.5 + 0.5; vec4 color = texture(u_input, clamp(uv, 0.0, 1.0)); float vignette = 1.0 - u_vignetteAmount / 100.0 * smoothstep(u_vignetteMidpoint / 100.0, 1.0, r); fragColor = vec4(color.rgb * vignette, color.a); }
+`;
+
+const GRADIENT_MAP_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform sampler2D u_gradient; uniform bool u_dither; uniform bool u_reverse;
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+void main() { vec4 color = texture(u_input, v_texCoord); float lum = luminance(color.rgb); if (u_reverse) { lum = 1.0 - lum; } vec4 gradientColor = texture(u_gradient, vec2(lum, 0.5)); if (u_dither) { float dither = (fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453) - 0.5) / 255.0; gradientColor.rgb += dither; } fragColor = gradientColor; }
+`;
+
+// Worker message handler
+const renderer = new FilterWorkerRenderer();
+
+self.onmessage = async (event: MessageEvent) => {
+  const message = event.data;
+
+  try {
+    switch (message.type) {
+      case 'init': {
+        const capabilities = await renderer.initialize(message.payload);
+        self.postMessage({
+          type: 'capabilities',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          generation: message.generation,
+          payload: capabilities,
+        });
+        break;
+      }
+      case 'open-source': {
+        await renderer.openSource(message.payload.sourceId, message.payload.imageBitmap);
+        self.postMessage({
+          type: 'result',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          generation: message.generation,
+          payload: { success: true },
+        });
+        break;
+      }
+      case 'preview': {
+        const result = await renderer.render(
+          message.payload.graph,
+          {
+            quality: message.payload.quality,
+            roi: message.payload.roi,
+            previewExtent: message.payload.previewExtent,
+            seed: message.payload.seed,
+          },
+          (stage, fraction) => {
+            self.postMessage({
+              type: 'progress',
+              sessionId: message.sessionId,
+              requestId: message.requestId,
+              generation: message.generation,
+              payload: { stage, fraction },
+            });
+          }
+        );
+        self.postMessage({
+          type: 'result',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          generation: message.generation,
+          payload: result,
+        });
+        break;
+      }
+      case 'final': {
+        const result = await renderer.render(
+          message.payload.graph,
+          {
+            quality: 'final',
+            seed: message.payload.seed,
+          },
+          (stage, fraction) => {
+            self.postMessage({
+              type: 'progress',
+              sessionId: message.sessionId,
+              requestId: message.requestId,
+              generation: message.generation,
+              payload: { stage, fraction },
+            });
+          }
+        );
+        self.postMessage({
+          type: 'result',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          generation: message.generation,
+          payload: result,
+        });
+        break;
+      }
+      case 'cancel': {
+        renderer.cancel();
+        break;
+      }
+      case 'release-source': {
+        renderer.releaseSource(message.payload.sourceId);
+        break;
+      }
+      case 'shutdown': {
+        renderer.shutdown();
+        self.close();
+        break;
+      }
+    }
+  } catch (error) {
+    self.postMessage({
+      type: 'error',
+      sessionId: message.sessionId,
+      requestId: message.requestId,
+      generation: message.generation,
+      payload: {
+        code: error instanceof Error ? error.name : 'UNKNOWN_ERROR',
+        message: error instanceof Error ? error.message : String(error),
+        recoverable: true,
+      },
+    });
+  }
+};

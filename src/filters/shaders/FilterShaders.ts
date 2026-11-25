@@ -284,6 +284,43 @@ void main() {
 }
 `;
 
+export const BRIGHTNESS_CONTRAST_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_brightness;
+uniform float u_contrast;
+uniform bool u_legacy;
+
+vec3 applyBrightnessContrast(vec3 color, float brightness, float contrast, bool legacy) {
+  vec3 result = color;
+
+  if (legacy) {
+    // Legacy Photoshop behavior: simple additive brightness, multiplicative contrast
+    result += vec3(brightness / 100.0);
+    result = (result - 0.5) * (1.0 + contrast / 100.0) + 0.5;
+  } else {
+    // Modern Photoshop behavior: brightness shifts midtones, contrast pivots around 0.5
+    // Brightness: uniform shift in display-referred space
+    result = clamp(result + vec3(brightness / 100.0), 0.0, 1.0);
+    // Contrast: pivot around 0.5 in display-referred space
+    float contrastFactor = pow(2.0, contrast / 50.0);
+    result = clamp((result - 0.5) * contrastFactor + 0.5, 0.0, 1.0);
+  }
+
+  return result;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 adjusted = applyBrightnessContrast(color.rgb, u_brightness, u_contrast, u_legacy);
+  fragColor = vec4(adjusted, color.a);
+}
+`;
+
 export const HUE_SATURATION_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -1027,6 +1064,7 @@ export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
   curves: CURVES_FRAGMENT,
+  'brightness-contrast': BRIGHTNESS_CONTRAST_FRAGMENT,
   'hue-saturation': HUE_SATURATION_FRAGMENT,
   'color-balance': COLOR_BALANCE_FRAGMENT,
   vibrance: VIBRANCE_FRAGMENT,

@@ -39,6 +39,12 @@ export const REPLACE_LAYER_SOURCE_ACTION = 'edit layer source';
 export const REMOVE_ACTION = 'remove layer';
 export const SET_DOCUMENT_FRAME_ACTION = 'set document frame';
 
+export const ADD_FILTER_ACTION = 'add filter';
+export const REMOVE_FILTER_ACTION = 'remove filter';
+export const UPDATE_FILTER_ACTION = 'update filter';
+export const REORDER_FILTERS_ACTION = 'reorder filters';
+export const TOGGLE_FILTER_ACTION = 'toggle filter';
+
 export type ActionType =
   | typeof OPEN_DOCUMENT_ACTION
   | typeof NEW_LAYER_ACTION
@@ -57,4 +63,9 @@ export type ActionType =
   | typeof MERGE_ACTION
   | typeof REPLACE_LAYER_SOURCE_ACTION
   | typeof REMOVE_ACTION
-  | typeof SET_DOCUMENT_FRAME_ACTION;
+  | typeof SET_DOCUMENT_FRAME_ACTION
+  | typeof ADD_FILTER_ACTION
+  | typeof REMOVE_FILTER_ACTION
+  | typeof UPDATE_FILTER_ACTION
+  | typeof REORDER_FILTERS_ACTION
+  | typeof TOGGLE_FILTER_ACTION;
