@@ -208,10 +208,16 @@ class FilterWorkerRenderer {
     const texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, format, type, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+
+    // Generate mipmaps for zoom-independent quality
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    // Generate mipmap chain
+    gl.generateMipmap(gl.TEXTURE_2D);
+
     gl.bindTexture(gl.TEXTURE_2D, null);
     return texture;
   }
@@ -412,6 +418,14 @@ class FilterWorkerRenderer {
       return baseTexture;
     }
 
+    // Find mask input
+    const maskInput = node.inputs.find((input) => input.type === 'mask' && input.connectedNodeId);
+    let maskTexture: WebGLTexture | null = null;
+    if (maskInput && textureMap) {
+      const maskKey = `${maskInput.connectedNodeId}->${maskInput.connectedOutputId || 'mask'}`;
+      maskTexture = textureMap.get(maskKey) || null;
+    }
+
     const width = options.previewExtent?.width || 512;
     const height = options.previewExtent?.height || 512;
 
@@ -429,6 +443,15 @@ class FilterWorkerRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, blendTexture);
     this.setUniform(program, 'u_blend', 1);
+
+    if (maskTexture) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+      this.setUniform(program, 'u_mask', 2);
+      this.setUniform(program, 'u_hasMask', 1);
+    } else {
+      this.setUniform(program, 'u_hasMask', 0);
+    }
 
     this.setUniform(program, 'u_mode', this.getBlendModeIndex((node.params.mode?.value as string) || 'normal'));
     this.setUniform(program, 'u_opacity', ((node.params.opacity?.value as number) || 100) / 100);
@@ -632,8 +655,10 @@ out vec4 fragColor;
 
 uniform sampler2D u_base;
 uniform sampler2D u_blend;
+uniform sampler2D u_mask;
 uniform int u_mode;
 uniform float u_opacity;
+uniform bool u_hasMask;
 
 vec3 blendNormal(vec3 base, vec3 blend) { return blend; }
 vec3 blendDissolve(vec3 base, vec3 blend) { return blend; }
@@ -671,7 +696,8 @@ vec3 blendPhoenix(vec3 base, vec3 blend) { return min(base, blend) - max(base, b
 vec3 sRGBToLinear(vec3 c) { vec3 low = c / 12.92; vec3 high = pow((c + 0.055) / 1.055, vec3(2.4)); return mix(low, high, step(vec3(0.04045), c)); }
 vec3 linearToSRGB(vec3 c) { vec3 low = c * 12.92; vec3 high = 1.055 * pow(c, vec3(1.0/2.4)) - 0.055; return mix(low, high, step(vec3(0.0031308), c)); }
 vec3 applyBlendMode(vec3 base, vec3 blend, int mode, float opacity) { vec3 result; bool isSeparable = mode != 24 && mode != 25 && mode != 26 && mode != 27 && mode != 28 && mode != 29 && mode != 30; vec3 baseSRGB = isSeparable ? base : sRGBToLinear(base); vec3 blendSRGB = isSeparable ? blend : sRGBToLinear(blend); switch (mode) { case 0: result = blendNormal(baseSRGB, blendSRGB); break; case 1: result = blendDissolve(baseSRGB, blendSRGB); break; case 2: result = blendDarken(baseSRGB, blendSRGB); break; case 3: result = blendMultiply(baseSRGB, blendSRGB); break; case 4: result = blendColorBurn(baseSRGB, blendSRGB); break; case 5: result = blendLinearBurn(baseSRGB, blendSRGB); break; case 6: result = blendDarkerColor(baseSRGB, blendSRGB); break; case 7: result = blendLighten(baseSRGB, blendSRGB); break; case 8: result = blendScreen(baseSRGB, blendSRGB); break; case 9: result = blendColorDodge(baseSRGB, blendSRGB); break; case 10: result = blendLinearDodge(baseSRGB, blendSRGB); break; case 11: result = blendLighterColor(baseSRGB, blendSRGB); break; case 12: result = blendOverlay(baseSRGB, blendSRGB); break; case 13: result = blendSoftLight(baseSRGB, blendSRGB); break; case 14: result = blendHardLight(baseSRGB, blendSRGB); break; case 15: result = blendVividLight(baseSRGB, blendSRGB); break; case 16: result = blendLinearLight(baseSRGB, blendSRGB); break; case 17: result = blendPinLight(baseSRGB, blendSRGB); break; case 18: result = blendHardMix(baseSRGB, blendSRGB); break; case 19: result = blendDifference(baseSRGB, blendSRGB); break; case 20: result = blendExclusion(baseSRGB, blendSRGB); break; case 21: result = blendSubtract(baseSRGB, blendSRGB); break; case 22: result = blendDivide(baseSRGB, blendSRGB); break; case 23: result = blendHue(baseSRGB, blendSRGB); break; case 24: result = blendSaturation(baseSRGB, blendSRGB); break; case 25: result = blendColor(baseSRGB, blendSRGB); break; case 26: result = blendLuminosity(baseSRGB, blendSRGB); break; case 27: result = blendReflect(baseSRGB, blendSRGB); break; case 28: result = blendGlow(baseSRGB, blendSRGB); break; case 29: result = blendPhoenix(baseSRGB, blendSRGB); break; default: result = blendNormal(baseSRGB, blendSRGB); } if (!isSeparable) { result = linearToSRGB(result); } return mix(base, result, opacity); }
-void main() { vec4 base = texture(u_base, v_texCoord); vec4 blend = texture(u_blend, v_texCoord); vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity); fragColor = vec4(blended, base.a); }
+
+void main() { vec4 base = texture(u_base, v_texCoord); vec4 blend = texture(u_blend, v_texCoord); vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity); if (u_hasMask) { float mask = texture(u_mask, v_texCoord).r; blended = mix(base.rgb, blended, mask); } fragColor = vec4(blended, base.a); }
 `;
 
 const LEVELS_FRAGMENT = `#version 300 es

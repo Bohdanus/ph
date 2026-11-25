@@ -4,6 +4,7 @@ import { WebGLFilterRenderer } from './FilterRenderer';
 import type { RenderStats, FilterPipelineResult } from '../types';
 import type { BitmapSource } from '../../contexts/layer-types';
 import type { AIFilterResult } from '../ai/AIFilters';
+import { performanceMonitor } from '../performance/PerformanceMonitor';
 
 export interface FilterPipelineOptions {
   width: number;
@@ -11,6 +12,7 @@ export interface FilterPipelineOptions {
   proxyLevel?: number;
   useFloatTextures?: boolean;
   onProgress?: (stage: string, progress: number) => void;
+  enablePerformanceMonitoring?: boolean;
 }
 
 export class FilterPipeline {
@@ -21,8 +23,11 @@ export class FilterPipeline {
   private proxyLevel: number;
   private useFloatTextures: boolean;
   private onProgress?: (stage: string, progress: number) => void;
+  private enablePerformanceMonitoring: boolean;
   private sourceBitmap: TexImageSource | null = null;
   private sourceTexture: WebGLTexture | null = null;
+  private maskBitmap: BitmapSource | null = null;
+  private maskTexture: WebGLTexture | null = null;
   private textureMap: Map<string, WebGLTexture> = new Map();
   private tempFramebuffers: WebGLFramebuffer[] = [];
 
@@ -34,6 +39,7 @@ export class FilterPipeline {
     this.proxyLevel = options.proxyLevel ?? 0;
     this.useFloatTextures = options.useFloatTextures ?? false;
     this.onProgress = options.onProgress;
+    this.enablePerformanceMonitoring = options.enablePerformanceMonitoring ?? false;
     // Sync useFloatTextures to renderer
     (this.renderer as any).useFloatTextures = this.useFloatTextures;
   }
@@ -51,9 +57,19 @@ export class FilterPipeline {
     this.sourceTexture = null;
   }
 
+  setMask(mask: BitmapSource | null): void {
+    this.maskBitmap = mask;
+    this.maskTexture = null;
+  }
+
   async setSourceFromCanvas(canvas: HTMLCanvasElement): Promise<void> {
     const bitmap = await createImageBitmap(canvas);
     this.setSource(bitmap);
+  }
+
+  async setMaskFromCanvas(canvas: HTMLCanvasElement): Promise<void> {
+    const bitmap = await createImageBitmap(canvas);
+    this.setMask(bitmap);
   }
 
   private async ensureSourceTexture(): Promise<WebGLTexture | null> {
@@ -96,10 +112,47 @@ export class FilterPipeline {
     return this.sourceTexture;
   }
 
+  private async ensureMaskTexture(): Promise<WebGLTexture | null> {
+    if (this.maskTexture) return this.maskTexture;
+    if (!this.maskBitmap) return null;
+
+    const gl = this.renderer['gl'] as WebGL2RenderingContext;
+    const proxyWidth = this.width >> this.proxyLevel;
+    const proxyHeight = this.height >> this.proxyLevel;
+
+    let bitmap: ImageBitmap;
+    if (this.proxyLevel > 0) {
+      bitmap = await createImageBitmap(this.maskBitmap, {
+        resizeWidth: proxyWidth,
+        resizeHeight: proxyHeight,
+        resizeQuality: 'high',
+      });
+    } else {
+      bitmap = await createImageBitmap(this.maskBitmap);
+    }
+
+    // Mask uses single channel (R) format
+    this.maskTexture = this.renderer.createTexture(bitmap.width, bitmap.height, gl.R8, gl.UNSIGNED_BYTE);
+
+    gl.bindTexture(gl.TEXTURE_2D, this.maskTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, bitmap);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return this.maskTexture;
+  }
+
   async render(proxyOnly = false): Promise<FilterPipelineResult> {
     const sourceTexture = await this.ensureSourceTexture();
     if (!sourceTexture) {
       throw new Error('No source texture available');
+    }
+
+    // Ensure mask texture if any node needs it
+    const needsMask = this.graph
+      .getNodes()
+      .some((node) => node.inputs.some((input) => input.type === 'mask' && input.connectedNodeId));
+    if (needsMask) {
+      await this.ensureMaskTexture();
     }
 
     const executionOrder = this.graph.getExecutionOrder();
@@ -109,6 +162,12 @@ export class FilterPipeline {
       memoryUsedMB: 0,
       proxyLevel: this.proxyLevel,
     };
+
+    // Start performance monitoring
+    const renderStartTime = performance.now();
+    if (this.enablePerformanceMonitoring) {
+      performanceMonitor.reset();
+    }
 
     let currentTexture = sourceTexture;
     let currentBitmap: BitmapSource | null = null;
@@ -120,6 +179,13 @@ export class FilterPipeline {
     const inputNodeId = this.graph.getGraph().inputNodeId;
     if (inputNodeId) {
       this.textureMap.set(`${inputNodeId}-out`, sourceTexture);
+    }
+
+    // Store mask texture if available
+    if (this.maskTexture) {
+      if (inputNodeId) {
+        this.textureMap.set(`${inputNodeId}-mask`, this.maskTexture);
+      }
     }
 
     // Check if any node is an AI filter
@@ -234,6 +300,16 @@ export class FilterPipeline {
     } else if (!proxyOnly) {
       this.onProgress?.('Reading back result', 1.0);
       output = this.readbackTextureSync(currentTexture, currentWidth, currentHeight);
+    }
+
+    // Record performance metrics
+    const totalRenderTime = performance.now() - renderStartTime;
+    if (this.enablePerformanceMonitoring) {
+      const perfMetrics = performanceMonitor.getMetrics();
+      stats.gpuTimeMs = perfMetrics.gpuTimeMs || totalRenderTime;
+      stats.memoryUsedMB = perfMetrics.memoryUsedMB;
+    } else {
+      stats.gpuTimeMs = totalRenderTime;
     }
 
     return {
@@ -481,6 +557,26 @@ export class FilterPipeline {
   setProxyLevel(level: number): void {
     this.proxyLevel = Math.max(0, Math.min(3, level));
     this.sourceTexture = null;
+  }
+
+  /**
+   * Calculate optimal proxy level based on zoom scale.
+   * Level 0 = full resolution (1:1)
+   * Level 1 = 1/2 resolution
+   * Level 2 = 1/4 resolution
+   * Level 3 = 1/8 resolution
+   */
+  calculateProxyLevelForZoom(zoomScale: number): number {
+    // zoomScale: 1.0 = 100% zoom, 0.5 = 50% zoom, 2.0 = 200% zoom
+    if (zoomScale >= 1.0) return 0;
+    if (zoomScale >= 0.5) return 1;
+    if (zoomScale >= 0.25) return 2;
+    return 3;
+  }
+
+  setProxyLevelForZoom(zoomScale: number): void {
+    const level = this.calculateProxyLevelForZoom(zoomScale);
+    this.setProxyLevel(level);
   }
 
   getProxyLevel(): number {

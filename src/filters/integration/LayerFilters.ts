@@ -31,6 +31,8 @@ export interface SmartFilter {
   enabled: boolean;
   opacity: number;
   blendMode: string;
+  maskSource: 'none' | 'layer' | 'selection' | 'custom';
+  maskBitmap: BitmapSource | null;
   params: Record<string, FilterParam>;
   graphNodeId: string;
 }
@@ -110,6 +112,8 @@ export function createSmartFilter(type: string, params: Record<string, unknown> 
     enabled: true,
     opacity: 1,
     blendMode: 'normal',
+    maskSource: 'none' as const,
+    maskBitmap: null,
     params: filterParams,
     graphNodeId: '',
   };

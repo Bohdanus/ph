@@ -222,6 +222,23 @@ export class WebGLFilterRenderer {
     this.setUniform(program, 'u_texelSize', [1.0 / width, 1.0 / height]);
     this.setUniform(program, 'u_resolution', [width, height]);
 
+    // Bind mask texture if node has mask input
+    const maskInput = node.inputs.find((input) => input.type === 'mask' && input.connectedNodeId);
+    if (maskInput && textureMap) {
+      const maskKey = `${maskInput.connectedNodeId}->${maskInput.connectedOutputId || 'mask'}`;
+      const maskTexture = textureMap.get(maskKey);
+      if (maskTexture) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+        this.setUniform(program, 'u_mask', 1);
+        this.setUniform(program, 'u_hasMask', 1);
+      } else {
+        this.setUniform(program, 'u_hasMask', 0);
+      }
+    } else {
+      this.setUniform(program, 'u_hasMask', 0);
+    }
+
     this.bindNodeUniforms(program, node);
 
     // Handle curve/gradient texture uploads for specific filter types
@@ -263,6 +280,14 @@ export class WebGLFilterRenderer {
       return baseTexture;
     }
 
+    // Find mask input
+    const maskInput = node.inputs.find((input) => input.type === 'mask' && input.connectedNodeId);
+    let maskTexture: WebGLTexture | null = null;
+    if (maskInput && textureMap) {
+      const maskKey = `${maskInput.connectedNodeId}->${maskInput.connectedOutputId || 'mask'}`;
+      maskTexture = textureMap.get(maskKey) || null;
+    }
+
     const outputTexture =
       targetTexture || this.texturePool.acquire(width, height, this.useFloatTextures ? 0x881a : 0x1908);
     const fb = this.createFramebuffer(outputTexture);
@@ -278,6 +303,15 @@ export class WebGLFilterRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, blendTexture);
     this.setUniform(program, 'u_blend', 1);
+
+    if (maskTexture) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, maskTexture);
+      this.setUniform(program, 'u_mask', 2);
+      this.setUniform(program, 'u_hasMask', 1);
+    } else {
+      this.setUniform(program, 'u_hasMask', 0);
+    }
 
     this.setUniform(program, 'u_mode', this.getBlendModeIndex((node.params.mode?.value as string) || 'normal'));
     this.setUniform(program, 'u_opacity', ((node.params.opacity?.value as number) || 100) / 100);
@@ -594,10 +628,16 @@ class TexturePoolImpl implements TexturePool {
     const texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, format, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+
+    // Generate mipmaps for zoom-independent quality
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    // Generate mipmap chain
+    gl.generateMipmap(gl.TEXTURE_2D);
+
     gl.bindTexture(gl.TEXTURE_2D, null);
     return texture;
   }

@@ -232,6 +232,27 @@ const ActiveFiltersList: React.FC<{
             />
           ))}
 
+          <div className="flex items-center gap-2 mb-2 pt-2 border-t border-gray-700">
+            <label className="text-xs text-gray-400">Mask</label>
+            <select
+              value={filter.maskSource || 'none'}
+              onChange={(e) => onUpdateParams(filter.id, { maskSource: e.target.value })}
+              className="flex-1 px-2 py-1 bg-gray-700 border border-gray-600 rounded text-sm text-white"
+            >
+              <option value="none">None</option>
+              <option value="layer">Layer Mask</option>
+              <option value="selection">Selection</option>
+              <option value="custom">Custom</option>
+            </select>
+            <button
+              onClick={() => onUpdateParams(filter.id, { editMask: true })}
+              className="text-xs text-blue-400 hover:text-blue-300"
+              disabled={filter.maskSource === 'none'}
+            >
+              Edit Mask
+            </button>
+          </div>
+
           <div className="flex items-center gap-2 pt-2 border-t border-gray-700">
             <button
               onClick={() => onRemove(filter.id)}
@@ -295,6 +316,8 @@ export const FilterOptionsBar: React.FC<FilterOptionsBarProps> = ({ onClose }) =
       enabled: true,
       opacity: 1,
       blendMode: 'normal',
+      maskSource: 'none' as const,
+      maskBitmap: null,
       params: {},
       graphNodeId: '',
     };

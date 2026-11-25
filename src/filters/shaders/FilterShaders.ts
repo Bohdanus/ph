@@ -23,8 +23,10 @@ out vec4 fragColor;
 
 uniform sampler2D u_base;
 uniform sampler2D u_blend;
+uniform sampler2D u_mask;
 uniform int u_mode;
 uniform float u_opacity;
+uniform bool u_hasMask;
 
 vec3 blendNormal(vec3 base, vec3 blend) { return blend; }
 vec3 blendDissolve(vec3 base, vec3 blend) { return blend; }
@@ -208,6 +210,12 @@ void main() {
   vec4 base = texture(u_base, v_texCoord);
   vec4 blend = texture(u_blend, v_texCoord);
   vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity);
+  
+  if (u_hasMask) {
+    float mask = texture(u_mask, v_texCoord).r;
+    blended = mix(base.rgb, blended, mask);
+  }
+  
   fragColor = vec4(blended, base.a);
 }
 `;

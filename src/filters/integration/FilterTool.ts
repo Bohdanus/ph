@@ -61,6 +61,8 @@ export const filterTool: ToolProcessorDefinition = {
             enabled: true,
             opacity: 1,
             blendMode: 'normal',
+            maskSource: 'none' as const,
+            maskBitmap: null,
             params: filterArgs.params || {},
             graphNodeId: '',
           });
@@ -183,6 +185,8 @@ export function createFilterProcessor(layerId: LayerId): ToolProcessorDefinition
               enabled: true,
               opacity: 1,
               blendMode: 'normal',
+              maskSource: 'none' as const,
+              maskBitmap: null,
               params: filterArgs.params || {},
               graphNodeId: '',
             });

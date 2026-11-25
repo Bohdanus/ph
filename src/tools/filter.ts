@@ -43,6 +43,8 @@ export const filter =
           enabled: true,
           opacity: 1,
           blendMode: 'normal',
+          maskSource: 'none' as const,
+          maskBitmap: null,
           params: filterArgs.params || {},
           graphNodeId: '',
         });
