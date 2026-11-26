@@ -2365,6 +2365,44 @@ void main() {
 }
 `;
 
+export const BAS_RELIEF_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_detail; uniform float u_smoothness; uniform float u_lightAngle;
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float lum = luminance(color.rgb);
+  vec3 result = mix(color.rgb, vec3(0.5), 0.5);
+  fragColor = vec4(result, color.a);
+}
+`;
+
+export const CHALK_CHARCOAL_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_charcoalArea; uniform float u_chalkArea; uniform float u_strokePressure;
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 result = color.rgb;
+  fragColor = vec4(result, color.a);
+}
+`;
+
+export const CHARCOAL_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 v_texCoord; out vec4 fragColor;
+uniform sampler2D u_input; uniform float u_charcoalArea; uniform float u_chalkArea; uniform float u_strokePressure;
+float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  float lum = dot(color.rgb, vec3(0.3, 0.59, 0.11));
+  vec3 result = mix(color.rgb, vec3(0.2), 0.5);
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 

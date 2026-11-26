@@ -2900,6 +2900,123 @@ register({
 });
 
 register({
+  type: 'sketch.bas-relief',
+  label: 'Bas Relief',
+  category: 'sketch',
+  icon: 'bas-relief',
+  params: [
+    {
+      name: 'detail',
+      label: 'Detail',
+      type: 'slider',
+      defaultValue: 15,
+      min: 1,
+      max: 40,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'lightAngle',
+      label: 'Light Angle',
+      type: 'slider',
+      defaultValue: 45,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'bas-relief',
+});
+
+register({
+  type: 'sketch.chalk-charcoal',
+  label: 'Chalk & Charcoal',
+  category: 'sketch',
+  icon: 'chalk-charcoal',
+  params: [
+    {
+      name: 'charcoalArea',
+      label: 'Charcoal Area',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'chalkArea',
+      label: 'Chalk Area',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'strokePressure',
+      label: 'Stroke Pressure',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'chalk-charcoal',
+});
+
+register({
+  type: 'sketch.charcoal',
+  label: 'Charcoal',
+  category: 'sketch',
+  icon: 'charcoal',
+  params: [
+    {
+      name: 'charcoalArea',
+      label: 'Charcoal Area',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'chalkArea',
+      label: 'Chalk Area',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'strokePressure',
+      label: 'Stroke Pressure',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'charcoal',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

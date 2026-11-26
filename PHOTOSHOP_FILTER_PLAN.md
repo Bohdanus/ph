@@ -4,9 +4,9 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅)
 
-**Implemented (~68 filters):**
+**Implemented (~71 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
@@ -15,6 +15,7 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 - Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
+- Sketch: Bas Relief, Chalk & Charcoal, Charcoal
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -79,22 +80,22 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 **Priority: MEDIUM** - Hand-drawn effects
 
-| Filter           | Type                      | Complexity | Notes                              |
-| ---------------- | ------------------------- | ---------- | ---------------------------------- |
-| Bas Relief       | `sketch.bas-relief`       | Low        | Low relief carving                 |
-| Chalk & Charcoal | `sketch.chalk-charcoal`   | Medium     | Chalk highlights, charcoal shadows |
-| Charcoal         | `sketch.charcoal`         | Medium     | Posterized smudged                 |
-| Chrome           | `sketch.chrome`           | Medium     | Polished chrome                    |
-| Conté Crayon     | `sketch.conte-crayon`     | Medium     | Dense dark/white textures          |
-| Graphic Pen      | `sketch.graphic-pen`      | Medium     | Fine ink strokes                   |
-| Halftone Pattern | `sketch.halftone-pattern` | Low        | Halftone screen sim                |
-| Note Paper       | `sketch.note-paper`       | Medium     | Handmade paper relief              |
-| Photocopy        | `sketch.photocopy`        | Low        | Photocopy sim                      |
-| Plaster          | `sketch.plaster`          | Medium     | 3D plaster mold                    |
-| Reticulation     | `sketch.reticulation`     | Medium     | Film emulsion shrink               |
-| Stamp            | `sketch.stamp`            | Low        | Rubber/wood stamp                  |
-| Torn Edges       | `sketch.torn-edges`       | Medium     | Ragged paper pieces                |
-| Water Paper      | `sketch.water-paper`      | Medium     | Damp fibrous paper                 |
+| Filter           | Type                      | Complexity | Status  | Notes                              |
+| ---------------- | ------------------------- | ---------- | ------- | ---------------------------------- |
+| Bas Relief       | `sketch.bas-relief`       | Low        | ✅ DONE | Low relief carving                 |
+| Chalk & Charcoal | `sketch.chalk-charcoal`   | Medium     | ✅ DONE | Chalk highlights, charcoal shadows |
+| Charcoal         | `sketch.charcoal`         | Medium     | ✅ DONE | Posterized smudged                 |
+| Chrome           | `sketch.chrome`           | Medium     |         | Polished chrome                    |
+| Conté Crayon     | `sketch.conte-crayon`     | Medium     |         | Dense dark/white textures          |
+| Graphic Pen      | `sketch.graphic-pen`      | Medium     |         | Fine ink strokes                   |
+| Halftone Pattern | `sketch.halftone-pattern` | Low        |         | Halftone screen sim                |
+| Note Paper       | `sketch.note-paper`       | Medium     |         | Handmade paper relief              |
+| Photocopy        | `sketch.photocopy`        | Low        |         | Photocopy sim                      |
+| Plaster          | `sketch.plaster`          | Medium     |         | 3D plaster mold                    |
+| Reticulation     | `sketch.reticulation`     | Medium     |         | Film emulsion shrink               |
+| Stamp            | `sketch.stamp`            | Low        |         | Rubber/wood stamp                  |
+| Torn Edges       | `sketch.torn-edges`       | Medium     |         | Ragged paper pieces                |
+| Water Paper      | `sketch.water-paper`      | Medium     |         | Damp fibrous paper                 |
 
 ---
 
