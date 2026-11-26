@@ -2706,6 +2706,123 @@ register({
 });
 
 register({
+  type: 'artistic.dark-strokes',
+  label: 'Dark Strokes',
+  category: 'artistic',
+  icon: 'dark-strokes',
+  params: [
+    {
+      name: 'darkIntensity',
+      label: 'Dark Intensity',
+      type: 'slider',
+      defaultValue: 3,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'lightIntensity',
+      label: 'Light Intensity',
+      type: 'slider',
+      defaultValue: 3,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'strokeBalance',
+      label: 'Stroke Balance',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'dark-strokes',
+});
+
+register({
+  type: 'artistic.ink-outlines',
+  label: 'Ink Outlines',
+  category: 'artistic',
+  icon: 'ink-outlines',
+  params: [
+    {
+      name: 'strokeLength',
+      label: 'Stroke Length',
+      type: 'slider',
+      defaultValue: 25,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'darkIntensity',
+      label: 'Dark Intensity',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'lightIntensity',
+      label: 'Light Intensity',
+      type: 'slider',
+      defaultValue: 5,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'ink-outlines',
+});
+
+register({
+  type: 'artistic.spatter',
+  label: 'Spatter',
+  category: 'artistic',
+  icon: 'spatter',
+  params: [
+    {
+      name: 'sprayRadius',
+      label: 'Spray Radius',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'spatterDensity',
+      label: 'Spatter Density',
+      type: 'slider',
+      defaultValue: 8,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'spatter',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

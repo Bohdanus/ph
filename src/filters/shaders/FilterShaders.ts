@@ -1964,6 +1964,240 @@ void main() {
 }
 `;
 
+export const DARK_STROKES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_darkIntensity;
+uniform float u_lightIntensity;
+uniform float u_strokeBalance;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Diagonal stroke pattern for dark strokes
+float darkStrokePattern(vec2 uv, float length, float angle) {
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float proj = dot(uv * 100.0, vec2(cos(angle), sin(angle)));
+  float pattern = fract(proj * length * 0.01);
+  return smoothstep(0.0, 1.0 / length, pattern);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Dark strokes: apply to dark areas
+  float darkMask = 1.0 - lum;
+  float darkAmount = u_darkIntensity / 10.0 * 0.3;
+  
+  // Light strokes: apply to light areas  
+  float lightMask = lum;
+  float lightAmount = u_lightIntensity / 10.0 * 0.3;
+  
+  // Stroke balance controls mix of dark vs light strokes
+  float balance = u_strokeBalance / 100.0;
+  
+  // Dark strokes at 45 degrees
+  float angle1 = 0.785398; // 45 degrees
+  vec2 dir1 = vec2(cos(0.785398), sin(0.785398));
+  float proj1 = dot(v_texCoord * 100.0, vec2(cos(0.785398), sin(0.785398)));
+  float stroke1 = fract(proj1 * 10.0 * 0.01);
+  stroke1 = smoothstep(0.0, 0.05, stroke1);
+  
+  // Perpendicular strokes
+  float angle2 = 0.785398 + 1.5708;
+  vec2 dir2 = vec2(cos(angle2), sin(angle2));
+  float proj2 = dot(v_texCoord * 100.0, vec2(cos(angle2), sin(angle2)));
+  float stroke2 = fract(proj2 * 10.0 * 0.01);
+  stroke2 = smoothstep(0.0, 0.05, stroke2);
+  
+  float combinedStroke = max(stroke1, stroke2);
+  
+  // Apply dark strokes to dark areas
+  vec3 darkStrokes = vec3(0.0);
+  darkStrokes = darkStrokes + combinedStroke * darkAmount * darkMask * balance;
+  
+  // Light strokes at 135 degrees (perpendicular)
+  float angle3 = 0.785398 + 1.5708;
+  vec2 dir3 = vec2(cos(angle3), sin(angle3));
+  float proj3 = dot(v_texCoord * 100.0, vec2(cos(angle3), sin(angle3)));
+  float stroke3 = fract(proj3 * 10.0 * 0.01);
+  stroke3 = smoothstep(0.0, 0.05, stroke3);
+  
+  float lightStrokes = stroke3 * u_lightIntensity / 10.0 * 0.3;
+  
+  // Combine based on balance
+  float darkWeight = balance;
+  float lightWeight = 1.0 - balance;
+  
+  vec3 result = inputColor;
+  
+  // Apply dark strokes to dark areas
+  result = mix(result, inputColor - vec3(darkAmount * combinedStroke), darkWeight * darkMask);
+  
+  // Apply light strokes to light areas
+  result = mix(result, inputColor + vec3(lightAmount), lightWeight * lightMask);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const INK_OUTLINES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_strokeLength;
+uniform float u_darkIntensity;
+uniform float u_lightIntensity;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Ink stroke pattern
+float inkStroke(vec2 uv, float length, float angle) {
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float proj = dot(uv * 100.0, vec2(cos(angle), sin(angle)));
+  float pattern = fract(proj * length * 0.01);
+  return smoothstep(0.0, 1.0 / length, pattern);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Ink outline: dark strokes on edges, lighter strokes on highlights
+  float edge = 0.0;
+  {
+    vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+    float center = luminance(texture(u_input, v_texCoord).rgb);
+    float right = luminance(texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb);
+    float left = luminance(texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb);
+    float up = luminance(texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb);
+    float down = luminance(texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb);
+    float hGrad = abs(right - left);
+    float vGrad = abs(up - down);
+    edge = max(hGrad, vGrad);
+  }
+  
+  float strokeLen = u_strokeLength / 50.0 * 0.1;
+  
+  // Dark ink strokes on edges
+  float darkAmount = u_darkIntensity / 10.0 * 0.4;
+  float darkStrokes = smoothstep(0.0, 0.02, edge) * u_darkIntensity / 10.0 * 0.5;
+  
+  // Light ink strokes in highlights
+  float lightAmount = u_lightIntensity / 10.0 * 0.3;
+  float lightStrokes = smoothstep(0.5, 1.0, luminance(inputColor)) * u_lightIntensity / 10.0 * 0.3;
+  
+  // Stroke pattern along edges
+  float strokePattern = sin(v_texCoord.x * 100.0) * sin(v_texCoord.y * 100.0);
+  strokePattern = smoothstep(0.0, 0.5, strokePattern);
+  
+  vec3 result = inputColor;
+  
+  // Dark ink lines on edges
+  result = mix(inputColor, vec3(0.0), darkStrokes * strokeLen * 5.0);
+  
+  // Light highlights
+  result = result + vec3(lightAmount) * smoothstep(0.7, 1.0, lum);
+  
+  // Simulate pen pressure variation
+  float pressure = fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  result = result * (0.8 + pressure * 0.2);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const SPATTER_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_sprayRadius;
+uniform float u_smoothness;
+uniform float u_spatterDensity;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+  float n = hash(p);
+  return n;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Spatter pattern: random spray dots
+  vec2 sprayUV = v_texCoord * float(u_sprayRadius) * 5.0;
+  float spatter = 0.0;
+  
+  // Multiple octaves of noise for spatter
+  float density = u_spatterDensity / 15.0;
+  float sprayPattern = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float freq = float(u_sprayRadius) * 2.0 + float(i) * 50.0;
+    sprayPattern += noise(v_texCoord * freq) / float(i + 1);
+  }
+  sprayPattern *= 0.5;
+  
+  // Spatter density controls how many dots
+  float spatterMask = step(1.0 - density, sprayPattern);
+  
+  // Smoothness affects edge feathering
+  float smooth = float(u_smoothness) / 15.0;
+  float spatterEdge = smoothstep(0.5 - smooth * 0.3, 0.5 + smooth * 0.3, sprayPattern);
+  
+  // Spatter color: light dots on dark, dark dots on light (airbrush effect)
+  vec3 spatterColor = mix(vec3(1.0), vec3(0.0), step(0.5, luminance(inputColor)));
+  
+  // Apply spatter
+  vec3 result = inputColor;
+  result = mix(inputColor, spatterColor, spatterMask * float(u_spatterDensity) / 15.0 * 0.4);
+  
+  // Smooth the transition
+  result = mix(inputColor, result, spatterEdge);
+  
+  // Preserve luminance
+  float originalLum = luminance(inputColor);
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -2972,6 +3206,9 @@ export const SHADER_MAP: Record<string, string> = {
   'accented-edges': ACCENTED_EDGES_FRAGMENT,
   'angled-strokes': ANGLED_STROKES_FRAGMENT,
   crosshatch: CROSSHATCH_FRAGMENT,
+  'dark-strokes': DARK_STROKES_FRAGMENT,
+  'ink-outlines': INK_OUTLINES_FRAGMENT,
+  spatter: SPATTER_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,
