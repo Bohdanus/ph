@@ -2823,6 +2823,83 @@ register({
 });
 
 register({
+  type: 'artistic.sprayed-strokes',
+  label: 'Sprayed Strokes',
+  category: 'artistic',
+  icon: 'sprayed-strokes',
+  params: [
+    {
+      name: 'sprayRadius',
+      label: 'Spray Radius',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'dominantColor',
+      label: 'Dominant Color',
+      type: 'checkbox',
+      defaultValue: true,
+    },
+    {
+      name: 'sprayDensity',
+      label: 'Spray Density',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'sprayed-strokes',
+});
+
+register({
+  type: 'artistic.sumie',
+  label: 'Sumi-e',
+  category: 'artistic',
+  icon: 'sumie',
+  params: [
+    {
+      name: 'strokeWidth',
+      label: 'Stroke Width',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'inkDensity',
+      label: 'Ink Density',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'paperTexture',
+      label: 'Paper Texture',
+      type: 'select',
+      defaultValue: 'rice-paper',
+      options: [
+        { label: 'Rice Paper', value: 'rice-paper' },
+        { label: 'Silk', value: 'silk' },
+        { label: 'Plain', value: 'plain' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'sumie',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

@@ -397,6 +397,8 @@ export class WebGLFilterRenderer {
       'artistic.dark-strokes': 'dark-strokes',
       'artistic.ink-outlines': 'ink-outlines',
       'artistic.spatter': 'spatter',
+      'artistic.sprayed-strokes': 'sprayed-strokes',
+      'artistic.sumie': 'sumie',
       'blur.gaussian': 'gaussian-blur',
       'blur.box': 'box-blur',
       'blur.motion': 'motion-blur',

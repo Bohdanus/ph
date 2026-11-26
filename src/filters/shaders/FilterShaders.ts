@@ -2198,6 +2198,173 @@ void main() {
 }
 `;
 
+export const SPRAYED_STROKES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_sprayRadius;
+uniform bool u_dominantColor;
+uniform float u_sprayDensity;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Dominant color extraction
+vec3 getDominantColor(sampler2D tex, vec2 uv) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  vec3 sum = vec3(0.0);
+  float count = 0.0;
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      vec2 offset = vec2(float(x), float(y)) * (1.0 / vec2(textureSize(u_input, 0)));
+      sum += texture(u_input, uv + offset).rgb;
+      count += 1.0;
+    }
+  }
+  return sum / count;
+}
+
+// Spray pattern
+float sprayPattern(vec2 uv, float radius, float density) {
+  float pattern = 0.0;
+  float scale = 100.0 + radius * 5.0;
+  for (int i = 0; i < 4; i++) {
+    float freq = 50.0 + float(i) * 25.0;
+    float n = noise(uv * freq);
+    float amp = 1.0 / pow(2.0, float(i));
+    pattern += n * amp;
+  }
+  return pattern;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Get dominant color for spraying
+  vec3 dominant = u_dominantColor ? getDominantColor(u_input, v_texCoord) : inputColor;
+  
+  // Spray pattern
+  float sprayScale = 100.0 + u_sprayRadius * 5.0;
+  float spray = sprayPattern(v_texCoord, u_sprayRadius, u_sprayDensity);
+  
+  // Spray density
+  float density = u_sprayDensity / 15.0;
+  float sprayMask = step(1.0 - density / 2.0, spray);
+  
+  // Apply sprayed strokes
+  vec3 sprayColor = u_dominantColor ? dominant : vec3(1.0);
+  vec3 result = mix(inputColor, sprayColor, sprayMask * float(u_sprayDensity) / 15.0 * 0.3);
+  
+  // Preserve luminance
+  float originalLum = luminance(inputColor);
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const SUMIE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_strokeWidth;
+uniform float u_inkDensity;
+uniform int u_paperTexture;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Sumi-e ink stroke pattern
+float sumieStroke(vec2 uv, float width, float density) {
+  float angle = 0.785398; // 45 degrees
+  vec2 dir = vec2(cos(0.785398), sin(0.785398));
+  float proj = dot(v_texCoord * 100.0, vec2(0.70710678, 0.70710678));
+  float pattern = fract(proj * u_strokeWidth * 0.01);
+  pattern = smoothstep(0.0, 1.0 / u_strokeWidth, pattern);
+  
+  // Add ink density variation
+  float inkVar = fract(sin(dot(v_texCoord * 50.0, vec2(127.1, 311.7))) * 43758.5453);
+  pattern *= (0.5 + inkVar * 0.5) * density / 10.0;
+  
+  return pattern;
+}
+
+// Rice paper texture
+float ricePaperTexture(vec2 uv) {
+  float scale = 100.0;
+  float noise = 0.0;
+  noise += fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453) * 0.5;
+  noise += fract(sin(dot(uv * scale * 2.0, vec2(311.7, 127.1))) * 43758.5453) * 0.25;
+  noise += fract(sin(dot(uv * scale * 4.0, vec2(127.1, 311.7))) * 43758.5453) * 0.125;
+  return noise;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Convert to ink-like grayscale
+  vec3 inkColor = vec3(lum);
+  
+  // Apply sumi-e strokes
+  float stroke = sumieStroke(v_texCoord, u_strokeWidth, u_inkDensity);
+  
+  // Apply strokes: darker where strokes are
+  vec3 result = mix(inputColor, inkColor, stroke * 0.5);
+  
+  // Add paper texture
+  float paper = 0.0;
+  float tex = 0.0;
+  if (u_paperTexture == 0) { // rice-paper
+    tex = ricePaperTexture(v_texCoord);
+  } else if (u_paperTexture == 1) { // silk
+    tex = fract(sin(dot(v_texCoord * 100.0, vec2(127.1, 311.7))) * 43758.5453);
+  }
+  // plain = no texture
+  
+  result = result + (tex - 0.5) * 0.05;
+  
+  // Preserve overall luminance
+  float originalLum = luminance(inputColor);
+  float newLum = luminance(result);
+  if (newLum > 0.0) {
+    result *= originalLum / newLum;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -3209,6 +3376,8 @@ export const SHADER_MAP: Record<string, string> = {
   'dark-strokes': DARK_STROKES_FRAGMENT,
   'ink-outlines': INK_OUTLINES_FRAGMENT,
   spatter: SPATTER_FRAGMENT,
+  'sprayed-strokes': SPRAYED_STROKES_FRAGMENT,
+  sumie: SUMIE_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,

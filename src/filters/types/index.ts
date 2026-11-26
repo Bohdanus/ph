@@ -57,6 +57,8 @@ export type FilterType =
   | 'artistic.dark-strokes'
   | 'artistic.ink-outlines'
   | 'artistic.spatter'
+  | 'artistic.sprayed-strokes'
+  | 'artistic.sumie'
   | 'ai.segmentation'
   | 'ai.super-resolution'
   | 'ai.denoise'
