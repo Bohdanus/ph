@@ -4,9 +4,9 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Partially Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Partially Complete ✅)
 
-**Implemented (~60 filters):**
+**Implemented (~63 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
@@ -14,6 +14,7 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 - Noise: Add Noise
 - Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
+- Brush Strokes: Accented Edges, Angled Strokes, Crosshatch
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -61,16 +62,16 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 **Priority: MEDIUM** - Filter Gallery
 
-| Filter          | Type                            | Complexity | Notes                        |
-| --------------- | ------------------------------- | ---------- | ---------------------------- |
-| Accented Edges  | `brush-strokes.accented-edges`  | Medium     | Brightness-controlled edges  |
-| Angled Strokes  | `brush-strokes.angled-strokes`  | Medium     | Diagonal strokes             |
-| Crosshatch      | `brush-strokes.crosshatch`      | Medium     | Pencil hatching              |
-| Dark Strokes    | `brush-strokes.dark-strokes`    | Medium     | Dark/light stroke separation |
-| Ink Outlines    | `brush-strokes.ink-outlines`    | Medium     | Pen-and-ink style            |
-| Spatter         | `brush-strokes.spatter`         | Medium     | Airbrush spatter             |
-| Sprayed Strokes | `brush-strokes.sprayed-strokes` | Medium     | Dominant color spraying      |
-| Sumi-e          | `brush-strokes.sumie`           | Medium     | Japanese ink style           |
+| Filter          | Type                            | Complexity | Status  | Notes                        |
+| --------------- | ------------------------------- | ---------- | ------- | ---------------------------- |
+| Accented Edges  | `brush-strokes.accented-edges`  | Medium     | ✅ DONE | Brightness-controlled edges  |
+| Angled Strokes  | `brush-strokes.angled-strokes`  | Medium     | ✅ DONE | Diagonal strokes             |
+| Crosshatch      | `brush-strokes.crosshatch`      | Medium     | ✅ DONE | Pencil hatching              |
+| Dark Strokes    | `brush-strokes.dark-strokes`    | Medium     |         | Dark/light stroke separation |
+| Ink Outlines    | `brush-strokes.ink-outlines`    | Medium     |         | Pen-and-ink style            |
+| Spatter         | `brush-strokes.spatter`         | Medium     |         | Airbrush spatter             |
+| Sprayed Strokes | `brush-strokes.sprayed-strokes` | Medium     |         | Dominant color spraying      |
+| Sumi-e          | `brush-strokes.sumie`           | Medium     |         | Japanese ink style           |
 
 ---
 

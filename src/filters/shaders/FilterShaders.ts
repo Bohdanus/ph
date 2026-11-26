@@ -1786,6 +1786,184 @@ void main() {
 }
 `;
 
+export const ACCENTED_EDGES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_edgeBrightness;
+uniform float u_edgeWidth;
+uniform float u_smoothness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Edge detection using Sobel operator
+float edgeStrength(vec2 uv, sampler2D tex) {
+  vec2 texelSize = 1.0 / vec2(textureSize(tex, 0));
+  float center = luminance(texture(tex, uv).rgb);
+  float right = luminance(texture(tex, uv + vec2(texelSize.x, 0.0)).rgb);
+  float left = luminance(texture(tex, uv - vec2(texelSize.x, 0.0)).rgb);
+  float up = luminance(texture(tex, uv + vec2(0.0, texelSize.y)).rgb);
+  float down = luminance(texture(tex, uv - vec2(0.0, texelSize.y)).rgb);
+  
+  float hGrad = abs(right - left);
+  float vGrad = abs(up - down);
+  
+  return max(hGrad, vGrad);
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  
+  // Detect edges
+  float edge = edgeStrength(v_texCoord, u_input);
+  
+  // Edge width controls edge thickness
+  float edgeWidth = u_edgeWidth / 10.0 * 0.02;
+  float edgeMask = smoothstep(0.0, u_edgeWidth / 10.0 * 0.05, edge);
+  
+  // Edge brightness: adds white lines on edges
+  float brightness = u_edgeBrightness / 50.0;
+  vec3 edgeColor = vec3(1.0) * brightness;
+  
+  // Smoothness affects edge feathering
+  float smooth = u_smoothness / 15.0;
+  edgeMask = smoothstep(0.0, u_smoothness / 15.0 * 0.05, edge);
+  
+  // Combine: original image with brightened edges
+  vec3 result = inputColor + edgeColor * edgeMask;
+  
+  // Apply smoothness to soften the transition
+  result = mix(inputColor, result, smoothstep(0.0, 1.0, edgeMask));
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const ANGLED_STROKES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_directionBalance;
+uniform float u_strokeLength;
+uniform float u_sharpness;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Angled stroke pattern
+float strokePattern(vec2 uv, float length, float angle) {
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float proj = dot(uv * 100.0, dir);
+  float pattern = fract(proj * length * 0.01);
+  return smoothstep(0.0, 1.0 / length, pattern);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Direction balance: 0-100, maps to angle
+  float angle = radians(u_directionBalance * 1.8); // 0-180 degrees
+  
+  // Stroke length
+  float strokeLen = u_strokeLength / 50.0 * 0.1;
+  
+  // Sharpness
+  float sharp = u_sharpness / 10.0;
+  
+  // Generate angled stroke pattern
+  float stroke = strokePattern(v_texCoord, u_strokeLength, angle);
+  
+  // Apply strokes: darken in stroke direction
+  float strokeEffect = stroke * (1.0 - luminance(inputColor)) * 0.3;
+  vec3 result = inputColor - vec3(strokeEffect);
+  
+  // Sharpness increases contrast
+  float sharpFactor = 1.0 + u_sharpness / 10.0 * 0.5;
+  result = (result - 0.5) * sharpFactor + 0.5;
+  
+  // Direction balance affects stroke direction
+  // Mix with perpendicular strokes
+  float perpBalance = 1.0 - u_directionBalance / 100.0;
+  float perpAngle = angle + 1.5708; // 90 degrees
+  float perpStroke = strokePattern(v_texCoord, u_strokeLength, perpAngle);
+  float perpEffect = perpStroke * (1.0 - luminance(inputColor)) * 0.2 * perpBalance;
+  result = result - vec3(perpEffect);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const CROSSHATCH_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_strokeLength;
+uniform float u_sharpness;
+uniform float u_strength;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Crosshatch pattern (two perpendicular stroke directions)
+float crosshatchPattern(vec2 uv, float length, float angle) {
+  vec2 dir = vec2(cos(angle), sin(angle));
+  float proj = dot(uv * 100.0, vec2(cos(angle), sin(angle)));
+  float pattern = fract(proj * length * 0.01);
+  return smoothstep(0.0, 1.0 / length, pattern);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 inputColor = color.rgb;
+  float lum = luminance(inputColor);
+  
+  // Two perpendicular stroke directions for crosshatch
+  float stroke1 = crosshatchPattern(v_texCoord, u_strokeLength, 0.0); // horizontal
+  float stroke2 = crosshatchPattern(v_texCoord, u_strokeLength, 1.5708); // vertical
+  
+  // Combine strokes with strength
+  float strength = u_strength / 5.0;
+  float combinedStroke = (stroke1 + stroke2) * u_strength / 5.0 * 0.3;
+  
+  // Apply crosshatch: darker in stroke areas, more in dark areas
+  float hatchEffect = combinedStroke * (1.0 - luminance(inputColor)) * 0.5;
+  vec3 result = inputColor - vec3(hatchEffect);
+  
+  // Sharpness
+  float sharp = 1.0 + u_sharpness / 10.0 * 0.5;
+  result = (result - 0.5) * (1.0 + u_sharpness / 10.0 * 0.3) + 0.5;
+  
+  // Strength overall
+  result = mix(inputColor, result, u_strength / 5.0 * 0.7);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -2791,6 +2969,9 @@ export const SHADER_MAP: Record<string, string> = {
   sponge: SPONGE_FRAGMENT,
   underpainting: UNDERPAINTING_FRAGMENT,
   watercolor: WATERCOLOR_FRAGMENT,
+  'accented-edges': ACCENTED_EDGES_FRAGMENT,
+  'angled-strokes': ANGLED_STROKES_FRAGMENT,
+  crosshatch: CROSSHATCH_FRAGMENT,
   invert: INVERT_FRAGMENT,
   posterize: POSTERIZE_FRAGMENT,
   threshold: THRESHOLD_FRAGMENT,

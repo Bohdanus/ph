@@ -2589,6 +2589,123 @@ register({
 });
 
 register({
+  type: 'artistic.accented-edges',
+  label: 'Accented Edges',
+  category: 'artistic',
+  icon: 'accented-edges',
+  params: [
+    {
+      name: 'edgeBrightness',
+      label: 'Edge Brightness',
+      type: 'slider',
+      defaultValue: 25,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'edgeWidth',
+      label: 'Edge Width',
+      type: 'slider',
+      defaultValue: 2,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'accented-edges',
+});
+
+register({
+  type: 'artistic.angled-strokes',
+  label: 'Angled Strokes',
+  category: 'artistic',
+  icon: 'angled-strokes',
+  params: [
+    {
+      name: 'directionBalance',
+      label: 'Direction Balance',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'strokeLength',
+      label: 'Stroke Length',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'sharpness',
+      label: 'Sharpness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'angled-strokes',
+});
+
+register({
+  type: 'artistic.crosshatch',
+  label: 'Crosshatch',
+  category: 'artistic',
+  icon: 'crosshatch',
+  params: [
+    {
+      name: 'strokeLength',
+      label: 'Stroke Length',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'sharpness',
+      label: 'Sharpness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'strength',
+      label: 'Strength',
+      type: 'slider',
+      defaultValue: 2,
+      min: 0,
+      max: 5,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'crosshatch',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',
