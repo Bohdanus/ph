@@ -12,7 +12,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -21,14 +21,141 @@ const MAX_TAIL_BYTES = 16 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 const READ_BLOCK_BYTES = 64 * 1024;
 const FILE_SNAPSHOT_FIELDS = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
-const NUMERIC_EXEC_SESSION_ID_FIELD = /\bsession_id\\?["']?\s*:\s*(?:"[+-]?\d+"|'[+-]?\d+'|[+-]?\d+)/i;
-const INCOMPLETE_EXEC_SESSION_ID_FIELD = /\bsession_id\\?["']?\s*:\s*(?:(?:["']|[+-])?\s*\d*\s*(?=$|[,}\r\n\]]))/im;
-const INCOMPLETE_EXEC_SESSION_ID_KEY = /(?:^|[,{])\s*\\?["']?session_id\\?["']?\s*(?=$|[},\]])/im;
-const INCOMPLETE_UNSTRUCTURED_EXEC_SESSION_ID_FIELD =
-  /\bsession_id\\?["']?\s*:\s*(?:(?:["'][+-]?\d*|[+-])\s*)?(?=$|[\r\n])/im;
 
-function hasMalformedExecSessionIdField(text) {
-  return NUMERIC_EXEC_SESSION_ID_FIELD.test(text) || INCOMPLETE_EXEC_SESSION_ID_FIELD.test(text);
+const WSL_CODEX_SNAPSHOT_SCRIPT = [
+  'import base64, json, sqlite3, sys',
+  'from pathlib import Path',
+  'db_path = base64.b64decode(sys.argv[1]).decode("utf-8")',
+  'uri = Path(db_path).as_uri() + "?mode=ro"',
+  'db = sqlite3.connect(uri, uri=True, timeout=15)',
+  'db.row_factory = sqlite3.Row',
+  'db.execute("PRAGMA query_only = ON")',
+  'db.execute("BEGIN")',
+  'backfill = db.execute("SELECT status FROM backfill_state WHERE id = 1").fetchone()',
+  'threads = [dict(row) for row in db.execute("SELECT id, rollout_path, attached_thread_parent_id FROM threads")]',
+  'edges = [dict(row) for row in db.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges")]',
+  'print(json.dumps({"backfill": dict(backfill) if backfill else None, "threads": threads, "edges": edges}))',
+  'db.close()',
+].join(';');
+
+function snapshotDatabase(snapshot) {
+  return {
+    prepare(sql) {
+      if (sql === 'SELECT status FROM backfill_state WHERE id = 1') {
+        return { get: () => snapshot.backfill ?? undefined };
+      }
+      if (sql === 'SELECT id, rollout_path, attached_thread_parent_id FROM threads') {
+        return { all: () => snapshot.threads };
+      }
+      if (sql === 'SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges') {
+        return { all: () => snapshot.edges };
+      }
+      throw new Error('unsupported query against read-only Codex snapshot');
+    },
+    close() {},
+  };
+}
+
+function defaultWslPathToWindows(path) {
+  const result = spawnSync('wslpath', ['-w', path], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the mounted Codex database (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!win32.isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Windows database path');
+  return mapped;
+}
+
+export function openWslCodexDatabase(
+  dbPath,
+  { run = spawnSync, wslPathToWindows = defaultWslPathToWindows, windowsPathToWsl = defaultWindowsPathToWsl } = {}
+) {
+  const windowsDbPath = wslPathToWindows(dbPath);
+  const commandPath = windowsPathToWsl('C:\\Windows\\System32\\cmd.exe');
+  const pathBase64 = Buffer.from(windowsDbPath, 'utf8').toString('base64');
+  const result = run(commandPath, ['/c', 'python', '-c', WSL_CODEX_SNAPSHOT_SCRIPT, pathBase64], {
+    encoding: 'utf8',
+    timeout: 25_000,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error)
+    throw new Error('Windows Python could not read the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error(
+      'Windows Python could not read the mounted Codex database (exit ' +
+        (result.status ?? 'unknown') +
+        (result.stderr ? ': ' + String(result.stderr).trim().slice(0, 200) : '') +
+        ')'
+    );
+  }
+  let snapshot;
+  try {
+    snapshot = JSON.parse(String(result.stdout ?? ''));
+  } catch (error) {
+    throw new Error('Windows Python returned an invalid Codex database snapshot: ' + error.message);
+  }
+  if (!Array.isArray(snapshot?.threads) || !Array.isArray(snapshot?.edges)) {
+    throw new Error('Windows Python returned an incomplete Codex database snapshot');
+  }
+  return snapshotDatabase(snapshot);
+}
+
+function openCodexDatabase(dbPath) {
+  if (
+    process.platform === 'linux' &&
+    (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) &&
+    /^\/mnt\//i.test(dbPath)
+  ) {
+    return openWslCodexDatabase(dbPath);
+  }
+  return new DatabaseSync(dbPath, { readOnly: true });
+}
+
+function defaultWindowsPathToWsl(rolloutPath) {
+  const result = spawnSync('wslpath', ['-u', rolloutPath], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the Windows Codex rollout path: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the Windows Codex rollout path (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Linux rollout path');
+  return mapped;
+}
+
+/**
+ * Resolve Codex rollout paths stored by a Windows host when the repository tools
+ * run inside WSL. CODEX_HOME must point at the Windows .codex directory mounted
+ * in WSL; readCodexRollout still checks that the mapped file stays inside it.
+ */
+export function resolveCodexRolloutPath(
+  rolloutPath,
+  baseDirectory,
+  { platform = process.platform, env = process.env, convertWindowsPath = defaultWindowsPathToWsl } = {}
+) {
+  if (typeof rolloutPath !== 'string' || rolloutPath.length === 0) {
+    throw new Error('Codex rollout path is empty or invalid');
+  }
+  if (isAbsolute(rolloutPath)) return rolloutPath;
+  if (win32.isAbsolute(rolloutPath)) {
+    if (platform !== 'linux' || !(env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
+      throw new Error('Windows-absolute Codex rollout paths require WSL');
+    }
+    return convertWindowsPath(rolloutPath);
+  }
+  return resolve(baseDirectory, rolloutPath);
 }
 
 function sameFileSnapshot(before, after) {
@@ -39,136 +166,16 @@ export function isCodexThreadId(value) {
   return typeof value === 'string' && UUID.test(value.trim());
 }
 
-function appendOutputText(value, chunks) {
-  if (typeof value === 'string') chunks.push(value);
-  else if (Array.isArray(value)) value.forEach((entry) => appendOutputText(entry, chunks));
-  else if (value && typeof value === 'object') {
-    if (typeof value.text === 'string') chunks.push(value.text);
-    Object.entries(value)
-      .filter(([key]) => key !== 'text')
-      .forEach(([, entry]) => appendOutputText(entry, chunks));
+function normalizeCommandProcessId(value) {
+  if (Number.isSafeInteger(value)) return value > 0 ? String(value) : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^-?\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    return Number.isSafeInteger(numeric) && numeric > 0 ? String(numeric) : null;
   }
-}
-
-function collectExecSessionIds(value, pendingProcesses, allowUnmarked = true) {
-  let recognized = false;
-  let malformed = false;
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      const result = collectExecSessionIds(entry, pendingProcesses, allowUnmarked);
-      recognized ||= result.recognized;
-      malformed ||= result.malformed;
-    }
-  } else if (value && typeof value === 'object') {
-    if (Object.hasOwn(value, 'session_id')) {
-      const hasChunkId =
-        (typeof value.chunk_id === 'string' && value.chunk_id.length > 0) || Number.isSafeInteger(value.chunk_id);
-      const numericSessionIdValue =
-        Number.isSafeInteger(value.session_id) ||
-        (typeof value.session_id === 'string' && /^-?\d+$/.test(value.session_id));
-      const numericSessionId = numericSessionIdValue && Number(value.session_id) > 0;
-      if (numericSessionId) {
-        if (hasChunkId || allowUnmarked) {
-          recognized = true;
-          pendingProcesses.add(String(value.session_id));
-        } else {
-          malformed = true;
-        }
-      } else if (numericSessionIdValue) {
-        malformed = true;
-      } else if (value.session_id === null && hasChunkId) {
-        recognized = true;
-      } else if (value.session_id !== null && value.session_id !== undefined && hasChunkId) {
-        malformed = true;
-      }
-    }
-    for (const [key, entry] of Object.entries(value)) {
-      if (key === 'output') continue;
-      const result = collectExecSessionIds(entry, pendingProcesses, false);
-      recognized ||= result.recognized;
-      malformed ||= result.malformed;
-    }
-  } else if (typeof value === 'string') {
-    const candidate = value.trim();
-    if (candidate.startsWith('{') || candidate.startsWith('[')) {
-      try {
-        return collectExecSessionIds(JSON.parse(candidate), pendingProcesses, allowUnmarked);
-      } catch {
-        malformed = hasMalformedExecSessionIdField(candidate);
-      }
-    } else {
-      malformed = hasMalformedExecSessionIdField(candidate);
-    }
-  }
-  return { recognized, malformed };
-}
-
-function visitJsonValues(text, visit) {
-  let start = -1;
-  let segmentStart = 0;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let count = 0;
-  let unparsedSessionField = false;
-  const unstructuredSegments = [];
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    if (start < 0) {
-      if (character === '{' || character === '[') {
-        unstructuredSegments.push(text.slice(segmentStart, index));
-        start = index;
-        depth = 1;
-        inString = false;
-        escaped = false;
-      }
-      continue;
-    }
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (character === '\\') escaped = true;
-      else if (character === '"') inString = false;
-      continue;
-    }
-    if (character === '"') inString = true;
-    else if (character === '{' || character === '[') depth += 1;
-    else if (character === '}' || character === ']') depth -= 1;
-    if (depth === 0) {
-      const candidate = text.slice(start, index + 1);
-      try {
-        visit(JSON.parse(candidate));
-        count += 1;
-      } catch {
-        unparsedSessionField ||=
-          hasMalformedExecSessionIdField(candidate) || INCOMPLETE_EXEC_SESSION_ID_KEY.test(candidate);
-      }
-      start = -1;
-      segmentStart = index + 1;
-    }
-  }
-  const incomplete = start >= 0 ? text.slice(start) : '';
-  unparsedSessionField ||=
-    hasMalformedExecSessionIdField(incomplete) || INCOMPLETE_EXEC_SESSION_ID_KEY.test(incomplete);
-  if (start < 0) unstructuredSegments.push(text.slice(segmentStart));
-  unparsedSessionField ||= INCOMPLETE_UNSTRUCTURED_EXEC_SESSION_ID_FIELD.test(unstructuredSegments.join(''));
-  return { count, unparsedSessionField };
-}
-
-function trackPendingExecProcesses(payload, pendingProcesses) {
-  const chunks = [];
-  appendOutputText(payload.output, chunks);
-  const output = chunks.join('\n');
-  const outputMarker = output.indexOf('Output:');
-  const resultText = outputMarker >= 0 ? output.slice(outputMarker + 'Output:'.length) : output;
-  let recognized = false;
-  let malformed = false;
-  const scan = visitJsonValues(resultText, (value) => {
-    const result = collectExecSessionIds(value, pendingProcesses);
-    recognized ||= result.recognized;
-    malformed ||= result.malformed;
-  });
-  const mentionsMalformedSessionId = hasMalformedExecSessionIdField(resultText);
-  return malformed || scan.unparsedSessionField || (mentionsMalformedSessionId && !recognized && scan.count === 0);
+  return trimmed;
 }
 
 /** Select the most recently modified indexed Codex state database without reading its contents. */
@@ -203,9 +210,11 @@ export function resolveCodexStateDb({ env = process.env, home = homedir(), list 
 /**
  * Determine whether the newest task in one Codex rollout is terminal.
  * Task completion is only trusted if no later user turn, task start, turn
- * context, assistant response, or tool call followed it. An exec result with a
- * session ID remains outstanding until its matching CommandExecution event;
- * this prevents a task-complete marker from hiding a still-running process.
+ * context, assistant response, or tool call followed it. Only explicit
+ * CommandExecution lifecycle events establish outstanding processes: nested
+ * custom-tool output may contain session IDs belonging to another runtime.
+ * A native command start remains outstanding until its matching completion,
+ * even when it occurs after the task-complete marker.
  * Once terminal, only explicitly recognized bookkeeping may follow; a new or
  * unknown event shape makes completion unproven until another recognized
  * terminal marker appears.
@@ -216,27 +225,29 @@ export function codexRolloutState(text) {
   let terminalInvalidated = false;
   let parsedLines = 0;
   const pendingProcesses = new Set();
-  let execProcessStateUnproven = false;
+  let commandProcessStateUnproven = false;
   try {
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
       const event = JSON.parse(line);
       parsedLines += 1;
       const payload = event?.payload ?? {};
-      if (event?.type === 'response_item' && payload.type === 'custom_tool_call_output') {
-        execProcessStateUnproven ||= trackPendingExecProcesses(payload, pendingProcesses);
-      }
-      const completedProcessId =
+      const commandEvent =
         event?.type === 'event_msg' &&
-        payload.type === 'item_completed' &&
-        payload.item?.type === 'CommandExecution' &&
-        payload.item.process_id !== undefined
-          ? String(payload.item.process_id)
-          : null;
-      if (completedProcessId && pendingProcesses.delete(completedProcessId)) {
-        // A command started before the terminal marker can finish after it. The
-        // late event proves that process stopped; it does not reopen the chat.
-        continue;
+        ['item_started', 'item_completed'].includes(payload.type) &&
+        payload.item?.type === 'CommandExecution';
+      if (commandEvent) {
+        const processId = normalizeCommandProcessId(payload.item.process_id);
+        if (!processId) commandProcessStateUnproven = true;
+        else if (payload.type === 'item_started') {
+          pendingProcesses.add(processId);
+          if (latest === 'complete') latest = 'active';
+          continue;
+        } else if (pendingProcesses.delete(processId)) {
+          // A command started before the terminal marker can finish after it.
+          // The late event proves that process stopped; it does not reopen the chat.
+          continue;
+        }
       }
       if (
         event?.type === 'task_complete' ||
@@ -285,7 +296,7 @@ export function codexRolloutState(text) {
     return { status: 'unproven', reason: `rollout JSON is invalid: ${error.message}` };
   }
   if (parsedLines === 0) return { status: 'unproven', reason: 'rollout has no events' };
-  if (latest === 'complete' && (pendingProcesses.size > 0 || execProcessStateUnproven)) {
+  if (latest === 'complete' && (pendingProcesses.size > 0 || commandProcessStateUnproven)) {
     return {
       status: 'unproven',
       reason:
@@ -384,8 +395,10 @@ export function inspectCodexFamily(
   chatId,
   {
     dbPath = resolveCodexStateDb().path,
-    open = (path) => new DatabaseSync(path, { readOnly: true }),
+    open = openCodexDatabase,
     read = readCodexRollout,
+    resolveRolloutPath = resolveCodexRolloutPath,
+    rolloutPathOptions = {},
   } = {}
 ) {
   if (!isCodexThreadId(chatId)) return failure('not-applicable', chatId, 'Chat trailer is not a Codex UUID');
@@ -462,9 +475,7 @@ export function inspectCodexFamily(
       }
       let transcript;
       try {
-        const rolloutPath = isAbsolute(row.rollout_path)
-          ? row.rollout_path
-          : resolve(dirname(dbPath), row.rollout_path);
+        const rolloutPath = resolveRolloutPath(row.rollout_path, dirname(dbPath), rolloutPathOptions);
         transcript = read(rolloutPath, dirname(dbPath));
       } catch (error) {
         family.push({ id, status: 'unproven', reason: error.message });
