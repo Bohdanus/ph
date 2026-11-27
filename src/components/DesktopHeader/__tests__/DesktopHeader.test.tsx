@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import React from 'react';
 import DesktopHeader from '../DesktopHeader.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { createMockLayers } from '../../../__tests__/fixtures/layer.ts';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
 import { DEFAULT_VIEW_STATE } from '../../../contexts/view-state.ts';
-import { CurrentToolContext } from '../../../contexts/useCurrentTool.tsx';
 
 const committedLayers = createMockLayers(1);
 
@@ -58,24 +58,47 @@ const patchToolArgsMock = vi.hoisted(() => vi.fn());
 
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
 
-// Create a mock CurrentToolContext
-const MockCurrentToolContext = React.createContext(undefined);
+const MockCurrentToolContext = React.createContext<
+  | {
+      patchToolArgs: () => void;
+      toolArgs: ToolArgs;
+      setToolArgs: () => void;
+      textEditFocusRequest: null;
+      requestTextEditFocus: () => void;
+      consumeTextEditFocusRequest: () => void;
+      isDocumentBacked: boolean;
+      getToolArgs: () => void;
+    }
+  | undefined
+>(undefined);
 
-vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
-  useCurrentTool: () => ({
-    patchToolArgs: patchToolArgsMock,
-    toolArgs: { toolName: 'draw' } as any,
-    setToolArgs: vi.fn(),
-    textEditFocusRequest: null,
-    requestTextEditFocus: vi.fn(),
-    consumeTextEditFocusRequest: vi.fn(),
-    isDocumentBacked: true,
-    getToolArgs: vi.fn(),
-  }),
-  CurrentToolContext: MockCurrentToolContext,
+vi.mock('../../../contexts/useCurrentTool.tsx', () => {
+  return {
+    useCurrentTool: () => ({
+      patchToolArgs: patchToolArgsMock,
+      toolArgs: { toolName: 'draw' } as any,
+      setToolArgs: vi.fn(),
+      textEditFocusRequest: null,
+      requestTextEditFocus: vi.fn(),
+      consumeTextEditFocusRequest: vi.fn(),
+      isDocumentBacked: true,
+      getToolArgs: vi.fn(),
+    }),
+    CurrentToolContext: React.createContext(undefined),
+  };
+});
+
+vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
+vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => app }));
+vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => file }));
+vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => history }));
+vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => layers }));
+vi.mock('../../../hooks/useInvertLayer.ts', () => ({ useInvertLayer: () => ({ invertActiveLayer }) }));
+vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
+vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 0.25 }));
+vi.mock('../../../contexts/ThemeContext.tsx', () => ({
+  useTheme: () => themeState,
 }));
-
-const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
 
 const NEW_CONFIRM_MESSAGE = 'Discard unsaved changes and start a new image?';
 const OPEN_CONFIRM_MESSAGE = 'Discard unsaved changes and open another file?';
@@ -100,7 +123,7 @@ const defaultStore = {
  */
 function renderHeader() {
   return render(
-    <CurrentToolContext.Provider
+    <MockCurrentToolContext.Provider
       value={{
         patchToolArgs: vi.fn(),
         toolArgs: { toolName: 'draw' } as any,
@@ -115,7 +138,7 @@ function renderHeader() {
       <UnsavedChangesProvider>
         <DesktopHeader />
       </UnsavedChangesProvider>
-    </CurrentToolContext.Provider>
+    </MockCurrentToolContext.Provider>
   );
 }
 
@@ -278,10 +301,10 @@ describe('DesktopHeader', () => {
     expect(screen.queryByTestId('header-view-menu')).toBeNull();
   });
 
-  it('removes the Tools item from the horizontal menu', () => {
+  it('renders the Tools item in the horizontal menu', () => {
     renderHeader();
 
-    expect(screen.queryByTestId('header-tools-menu-button')).toBeNull();
+    expect(screen.getByTestId('header-tools-menu-button')).toBeInTheDocument();
   });
 
   it('toggles the file menu open and closed', () => {

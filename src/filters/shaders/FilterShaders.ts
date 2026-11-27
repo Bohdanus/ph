@@ -2403,6 +2403,15 @@ void main() {
 }
 `;
 
+export const CHROME_FRAGMENT =
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_detail;\nuniform float u_smoothness;\nuniform float u_lightAngle;\nuniform float u_highlightStrength;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 inputColor = color.rgb;\n  float lum = luminance(inputColor);\n  vec3 result = mix(color.rgb, vec3(0.5), 0.5);\n  fragColor = vec4(result, color.a);\n}\n';
+
+export const CONTE_CRAYON_FRAGMENT =
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_foregroundLevel;\nuniform float u_backgroundLevel;\nuniform int u_texture;\nuniform int u_scaling;\nuniform int u_relief;\nuniform int u_light;\nuniform bool u_invert;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
+
+export const GRAPHIC_PEN_FRAGMENT =
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_strokeLength;\nuniform float u_lightDarkBalance;\nuniform int u_strokeDirection;\nuniform vec4 u_inkColor;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
+
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
 
