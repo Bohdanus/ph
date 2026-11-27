@@ -332,13 +332,13 @@ jobs:
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            chrome-version: '156.0.8078.47'
           - platform: macos
             os: macos-latest
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            chrome-version: '156.0.8078.47'
           - platform: linux
             os: ubuntu-latest
             shard: 2
@@ -350,13 +350,13 @@ jobs:
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            chrome-version: '156.0.8078.47'
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            chrome-version: '156.0.8078.47'
     needs: validate-dispatch
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -366,6 +366,29 @@ jobs:
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
+
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -384,8 +407,19 @@ jobs:
           install-dependencies: ${{ matrix.platform == 'linux' }}
 
       - name: Verify pinned Chrome version
-        if: ${{ steps.setup-chrome.outputs.chrome-version != matrix.chrome-version }}
+        if: ${{ steps.setup-chrome.outputs.chrome-version != matrix.chrome-version || steps.setup-chrome.outputs.chrome-path == '' }}
         run: exit 1
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
@@ -408,7 +442,13 @@ jobs:
         # give.
         env:
           PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Upload Playwright report
         # `always()`, and NOT `!cancelled()`. `cancel-in-progress: true` at the top
