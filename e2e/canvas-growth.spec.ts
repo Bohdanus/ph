@@ -225,10 +225,12 @@ async function logicalDocumentSize(page: Page): Promise<Size> {
 
 async function expectBackingStoreMatchesDocument(page: Page, documentSize: Size): Promise<void> {
   const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
-  expect(await backingStore(page)).toEqual({
-    width: Math.round(documentSize.width * devicePixelRatio),
-    height: Math.round(documentSize.height * devicePixelRatio),
-  });
+  await expect
+    .poll(() => backingStore(page), 'workspace canvas backing store matches the document at device scale')
+    .toEqual({
+      width: Math.round(documentSize.width * devicePixelRatio),
+      height: Math.round(documentSize.height * devicePixelRatio),
+    });
 }
 
 async function readDocumentPixel(page: Page, point: { x: number; y: number }, documentSize: Size): Promise<number[]> {
