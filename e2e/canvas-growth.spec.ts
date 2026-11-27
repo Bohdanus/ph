@@ -329,10 +329,10 @@ test.describe('document size across many tool commits', () => {
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     // The app boots with one bedrock background layer, so the row count starts at 1 and
     // each shape commit adds one.
@@ -409,10 +409,10 @@ test.describe('document size across many tool commits', () => {
     await clickToolButton(page, 'draw');
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
@@ -440,10 +440,10 @@ test.describe('document size across many tool commits', () => {
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
     console.log(
@@ -462,12 +462,12 @@ test.describe('document size across many tool commits', () => {
     await page.keyboard.press('Enter');
     await expect.poll(() => logicalDocumentSize(page), 'the crop changes the document frame').not.toEqual(baseline);
     const afterCrop = await logicalDocumentSize(page);
-    const afterCropBackingStore = await backingStore(page);
     expect(afterCrop.width).toBeGreaterThan(0);
     expect(afterCrop.height).toBeGreaterThan(0);
     expect(afterCrop.width).toBeLessThan(baseline.width);
     expect(afterCrop.height).toBeLessThan(baseline.height);
     await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
@@ -579,10 +579,10 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
     await expect(page.getByTestId('layer-row')).toHaveCount(1);
     const baselineRows = await page.getByTestId('layer-row').count();
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     console.log(
       `[PW-OPEN] after-open document=${JSON.stringify(baseline)} backingStore=${JSON.stringify(baselineBackingStore)} footer="${baselineFooter}" layerRows=${baselineRows}`
     );
@@ -658,8 +658,8 @@ test.describe('tablet transparent blank-layer pixels', () => {
     await expect(getWorkspaceCanvas(page)).toBeVisible();
 
     const documentSize = { width: 800, height: 600 };
-    const baseline = await backingStore(page);
     await expectBackingStoreMatchesDocument(page, documentSize);
+    const baseline = await backingStore(page);
     const baseRows = await page.getByTestId('layer-row').count();
     await page.getByTestId('mobile-bottom-bar').getByRole('button', { name: 'Draw Tool' }).tap();
     await dragInDocument(page, { x: 280, y: 300 }, { x: 520, y: 300 }, documentSize);
@@ -723,18 +723,18 @@ test.describe('crop growth and negative document origin', () => {
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     // Keep 50px from the left while including 100px beyond the right edge, growing the frame by 50px.
     const afterCrop = await cropInDocument(page, { x: 50, y: 100 }, { x: 900, y: 500 });
     expect(afterCrop).toEqual({ width: 850, height: 400 });
-    const afterCropBackingStore = await backingStore(page);
     await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     // A commit after a growth must not re-derive the frame from the layer, which would silently
     // snap the document back to the layer's own size.
@@ -818,10 +818,10 @@ test.describe('crop growth and negative document origin', () => {
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
@@ -829,8 +829,8 @@ test.describe('crop growth and negative document origin', () => {
     // committed origin is negative on both axes.
     const afterCrop = await cropInDocument(page, { x: 500, y: 400 }, { x: -120, y: -80 });
     expect(afterCrop).toEqual({ width: 620, height: 480 });
-    const afterCropBackingStore = await backingStore(page);
     await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
@@ -911,18 +911,18 @@ test.describe('crop growth and negative document origin', () => {
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
     const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineDisplay = await displayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     // Growth crop: keep 50px from the left while including 100px beyond the right edge.
     const afterCrop = await cropInDocument(page, { x: 50, y: 100 }, { x: 900, y: 500 });
     expect(afterCrop).toEqual({ width: 850, height: 400 });
-    const afterCropBackingStore = await backingStore(page);
     await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
     const cropDisplay = await displayMetrics(page, afterCrop);
     const cropFooter = await footerDimensions(page);
     expect(cropFooter).toContain(`${afterCrop.width} × ${afterCrop.height} px`);

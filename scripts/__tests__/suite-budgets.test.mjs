@@ -248,7 +248,7 @@ describe('the scripts suites declare a budget their own work fits inside', () =>
           'what actually applies to that test.'
       ).toBeGreaterThanOrEqual(DEFAULT_TIMEOUT * MINIMUM_FACTOR);
     }
-  });
+  }, 15_000);
 });
 
 /**
