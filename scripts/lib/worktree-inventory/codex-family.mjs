@@ -10,7 +10,17 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -18,9 +28,66 @@ import { DatabaseSync } from 'node:sqlite';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TAIL_LINES = 500;
 const MAX_TAIL_BYTES = 16 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024;
+const MAX_COMPRESSED_BYTES = 512 * 1024 * 1024;
+const MAX_DECOMPRESS_STDERR_BYTES = 64 * 1024;
+const DECOMPRESS_TIMEOUT_MS = 15_000;
 const READ_BLOCK_BYTES = 64 * 1024;
 const FILE_SNAPSHOT_FIELDS = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
+const CODEX_ZSTD_TAIL_SCRIPT = `
+const fs = require('node:fs');
+const { createZstdDecompress } = require('node:zlib');
+const inputPath = process.argv[1];
+const maxOutputBytes = Number(process.argv[2]);
+const maxTailBytes = Number(process.argv[3]);
+const decoder = createZstdDecompress();
+let input;
+let decodedBytes = 0;
+let tailChunks = [];
+let tailLength = 0;
+let failed = false;
+function fail(error) {
+  if (failed) return;
+  failed = true;
+  process.exitCode = 1;
+  process.stderr.write(String(error?.message || error).slice(0, 1024));
+  input?.destroy();
+  decoder.destroy();
+}
+decoder.on('data', (chunk) => {
+  if (failed) return;
+  decodedBytes += chunk.length;
+  if (decodedBytes > maxOutputBytes) {
+    fail(new Error('Decompressed Codex rollout exceeds the safety limit'));
+    return;
+  }
+  if (chunk.length >= maxTailBytes) {
+    tailChunks = [chunk.subarray(chunk.length - maxTailBytes)];
+    tailLength = maxTailBytes;
+    return;
+  }
+  tailChunks.push(chunk);
+  tailLength += chunk.length;
+  while (tailLength > maxTailBytes) {
+    const excess = tailLength - maxTailBytes;
+    const first = tailChunks[0];
+    if (first.length <= excess) {
+      tailChunks.shift();
+      tailLength -= first.length;
+    } else {
+      tailChunks[0] = first.subarray(excess);
+      tailLength -= excess;
+    }
+  }
+});
+decoder.on('error', fail);
+decoder.on('end', () => {
+  if (!failed) process.stdout.write(Buffer.concat(tailChunks, tailLength));
+});
+input = fs.createReadStream(inputPath);
+input.on('error', fail);
+input.pipe(decoder);
+`;
 
 function sameFileSnapshot(before, after) {
   return FILE_SNAPSHOT_FIELDS.every((field) => before[field] === after[field]);
@@ -221,7 +288,15 @@ function tailText(buffer) {
 export function readCodexRollout(path, codexHome, { decompress = spawnSync, stat = statSync, fstat = fstatSync } = {}) {
   if (!isAbsolute(path)) throw new Error('Codex rollout path is not absolute');
   const root = realpathSync(codexHome);
-  const realPath = realpathSync(path);
+  // Codex can compact a rollout to `.jsonl.zst` without updating the state index.
+  let sourcePath = path;
+  try {
+    lstatSync(sourcePath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT' || !sourcePath.endsWith('.jsonl')) throw error;
+    sourcePath = `${sourcePath}.zst`;
+  }
+  const realPath = realpathSync(sourcePath);
   const pathFromRoot = relative(root, realPath);
   if (pathFromRoot === '..' || pathFromRoot.startsWith(`..${sep}`) || isAbsolute(pathFromRoot)) {
     throw new Error('Codex rollout resolves outside the state directory');
@@ -230,20 +305,30 @@ export function readCodexRollout(path, codexHome, { decompress = spawnSync, stat
   if (!initialSnapshot.isFile()) throw new Error('Codex rollout is not a regular file');
   path = realPath;
   if (!path.endsWith('.zst')) return readTail(path, initialSnapshot, fstat);
+  if (initialSnapshot.size > BigInt(MAX_COMPRESSED_BYTES)) {
+    throw new Error('Compressed Codex rollout exceeds the 512 MiB safety limit');
+  }
 
-  const result = decompress('zstd', ['-dc', path], {
-    maxBuffer: MAX_DECOMPRESSED_BYTES,
-    timeout: 15_000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = decompress(
+    process.execPath,
+    ['-e', CODEX_ZSTD_TAIL_SCRIPT, path, String(MAX_DECOMPRESSED_BYTES), String(MAX_TAIL_BYTES)],
+    {
+      maxBuffer: MAX_TAIL_BYTES + MAX_DECOMPRESS_STDERR_BYTES,
+      timeout: DECOMPRESS_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
   if (result?.error) throw result.error;
-  if (result?.status !== 0)
-    throw new Error(`zstd could not read the Codex rollout (exit ${result?.status ?? 'unknown'})`);
-  if (!Buffer.isBuffer(result.stdout)) throw new Error('zstd did not return rollout bytes');
+  if (result?.status !== 0) {
+    const detail = Buffer.isBuffer(result?.stderr) ? result.stderr.toString('utf8').trim().slice(0, 1024) : '';
+    throw new Error(`Node zstd decoder could not read the Codex rollout${detail ? `: ${detail}` : ''}`);
+  }
+  if (!Buffer.isBuffer(result.stdout)) throw new Error('Node zstd decoder did not return rollout bytes');
+  if (result.stdout.length > MAX_TAIL_BYTES) throw new Error('Codex rollout tail exceeds the 16 MiB safety limit');
   if (!sameFileSnapshot(initialSnapshot, stat(realPath, { bigint: true }))) {
     throw new Error('Codex rollout changed while it was being decompressed');
   }
-  return tailText(result.stdout.subarray(-MAX_TAIL_BYTES));
+  return tailText(result.stdout);
 }
 
 function failure(status, chatId, reason, extra = {}) {
