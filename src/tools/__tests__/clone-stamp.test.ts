@@ -229,6 +229,38 @@ describe('cloneStamp source isolation', () => {
     const p = at(canvas, 1, 1);
     expect(p).toEqual(src(1, 1));
   });
+
+  it('does not modify destination pixels outside the captured selection', () => {
+    const selection = {
+      points: [
+        [
+          { x: 0, y: 0 },
+          { x: 4, y: 0 },
+          { x: 4, y: 5 },
+          { x: 0, y: 5 },
+          { x: 0, y: 0 },
+        ],
+      ],
+      featherRadius: 0,
+      antiAlias: false,
+    };
+    const canvas = run(
+      FIXTURE,
+      args({
+        size: 30,
+        source: { x: 1, y: 1 },
+        points: [{ x: 4, y: 2 }],
+        selection,
+      })
+    );
+
+    expect(changedTexels(canvas).length).toBeGreaterThan(0);
+    for (let y = 0; y < DOCUMENT.height; y += 1) {
+      for (let x = 5; x < DOCUMENT.width; x += 1) {
+        expect(at(canvas, x, y), `pixel ${x},${y} outside selection`).toEqual(DEST);
+      }
+    }
+  });
 });
 
 describe('cloneStamp spacing and dab behavior', () => {
