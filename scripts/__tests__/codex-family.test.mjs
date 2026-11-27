@@ -2,14 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import {
   codexRolloutState,
   inspectCodexChatTrailers,
   inspectCodexFamily,
   isCodexThreadId,
+  openWslCodexDatabase,
   readCodexRollout,
+  resolveCodexRolloutPath,
   resolveCodexStateDb,
 } from '../lib/worktree-inventory/codex-family.mjs';
 
@@ -77,6 +79,95 @@ describe('Codex Chat trailer ownership', () => {
         run: () => ({ stdout: 'session:ses_e336c34a7ffeog4ekkAuKQy102\n' }),
       }).status
     ).toBe('not-applicable');
+  });
+
+  it('maps Windows-absolute Codex rollout paths through WSL and fails closed elsewhere', () => {
+    const windowsPath = '\\\\?\\C:\\Users\\2025\\.codex\\sessions\\rollout.jsonl';
+    const mappedPath = '/mnt/c/Users/2025/.codex/sessions/rollout.jsonl';
+    let receivedPath = null;
+
+    expect(
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', {
+        platform: 'linux',
+        env: { WSL_DISTRO_NAME: 'Ubuntu' },
+        convertWindowsPath: (value) => {
+          receivedPath = value;
+          return mappedPath;
+        },
+      })
+    ).toBe(mappedPath);
+    expect(receivedPath).toBe(windowsPath);
+    expect(() =>
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', { platform: 'linux', env: {} })
+    ).toThrow('Windows-absolute Codex rollout paths require WSL');
+    expect(resolveCodexRolloutPath('sessions/rollout.jsonl', '/mnt/c/Users/2025/.codex')).toBe(
+      resolve('/mnt/c/Users/2025/.codex', 'sessions/rollout.jsonl')
+    );
+  });
+
+  it('reads Windows Codex rollout records through the WSL mount and retains root containment', () => {
+    const directory = tempDir();
+    const mappedDirectory = join(directory, 'sessions');
+    mkdirSync(mappedDirectory);
+    const mappedRollout = join(mappedDirectory, ROOT + '.jsonl');
+    writeFileSync(mappedRollout, completeRollout());
+    const windowsRollout = '\\\\?\\C:\\Users\\2025\\.codex\\sessions\\' + ROOT + '.jsonl';
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, windowsRollout, null);
+    db.close();
+
+    const result = inspectCodexFamily(ROOT, {
+      dbPath: path,
+      rolloutPathOptions: {
+        platform: 'linux',
+        env: { WSL_DISTRO_NAME: 'Ubuntu' },
+        convertWindowsPath: (value) => {
+          expect(value).toBe(windowsRollout);
+          return mappedRollout;
+        },
+      },
+    });
+    expect(result.status).toBe('complete');
+    expect(result.family).toContainEqual(expect.objectContaining({ id: ROOT, status: 'complete' }));
+  });
+
+  it('reads a mounted WSL Codex database through a read-only Windows Python snapshot', () => {
+    const snapshot = {
+      backfill: { status: 'complete' },
+      threads: [{ id: ROOT, rollout_path: '/mnt/c/Users/2025/.codex/root.jsonl', attached_thread_parent_id: null }],
+      edges: [],
+    };
+    let invocation;
+    const db = openWslCodexDatabase('/mnt/c/Users/2025/.codex/state_5.sqlite', {
+      wslPathToWindows: (value) => {
+        expect(value).toBe('/mnt/c/Users/2025/.codex/state_5.sqlite');
+        return 'C:\\Users\\2025\\.codex\\state_5.sqlite';
+      },
+      windowsPathToWsl: (value) => {
+        expect(value).toBe('C:\\Windows\\System32\\cmd.exe');
+        return '/mnt/c/Windows/System32/cmd.exe';
+      },
+      run: (command, args, options) => {
+        invocation = { command, args, options };
+        return { status: 0, stdout: JSON.stringify(snapshot), stderr: '' };
+      },
+    });
+
+    expect(invocation.command).toBe('/mnt/c/Windows/System32/cmd.exe');
+    expect(invocation.args.slice(0, 4)).toMatchObject(['/c', 'python', '-c', expect.any(String)]);
+    expect(invocation.args[4]).toBe(Buffer.from('C:\\Users\\2025\\.codex\\state_5.sqlite').toString('base64'));
+    expect(invocation.args[3]).toContain('mode=ro');
+    expect(invocation.args[3]).toContain('query_only = ON');
+    expect(invocation.args[4]).not.toContain('C:\\Users\\2025');
+    expect(invocation.options).toMatchObject({ encoding: 'utf8', timeout: 25_000 });
+    expect(db.prepare('SELECT status FROM backfill_state WHERE id = 1').get()).toEqual({ status: 'complete' });
+    expect(db.prepare('SELECT id, rollout_path, attached_thread_parent_id FROM threads').all()).toEqual(
+      snapshot.threads
+    );
+    expect(db.prepare('SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges').all()).toEqual(
+      snapshot.edges
+    );
+    expect(() => db.prepare('DELETE FROM threads')).toThrow('unsupported query');
   });
 
   it('reads Chat trailers from the exact tip without relying on the thread git branch', () => {

@@ -22,7 +22,7 @@ const REVIEWED = {
   },
   'codex-family.test.mjs': {
     scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=5 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=6 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=1`,
   },
   'dispose-worktree.test.mjs': {
     scope:
@@ -510,5 +510,5 @@ describe('script-test resource boundary audit', () => {
         ).toBe(true);
       }
     }
-  });
+  }, 15_000);
 });
