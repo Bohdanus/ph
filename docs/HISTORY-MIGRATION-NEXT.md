@@ -5,6 +5,247 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
+## Latest continuation reconciliation — 2026-11-27 23:24 UTC
+
+### Current refs and ownership
+
+The PH-93 candidate worktree is
+`/Users/bkalynovskyi/ph/.kilo/worktrees/history-text-source-lifecycle-20261127` on
+`task/history-text-source-lifecycle-20261127`. Its reviewed source-and-review checkpoint is
+`6cb9baa5281351b97228d790303fc333bd894bac`, tree
+`a55e129acf3ee4d25e79ed57b4967b55ecc50e59`, based on local `main` pin
+`64f5d7d2a57faa02ee1425a092fb27c328396159`. The production fix is `0f42e474`; the preceding
+reviewed documentation checkpoint was `de29d8e`. Both feature remotes were at `6cb9baa` after
+successful pre-push gates. `origin/main` remained `73f43c07147eca4c16e22f363573adbeb332cc99` and
+`mirror/main` remained `df8a37f2a0abfa8bf2364d352b18a5d504256c8b`; neither main ref was pushed.
+The first local code landing is merge commit `38e8bcc56c9dd2655dfc33c8d33cb87274d0a354`, with
+parents `64f5d7d` and `6cb9baa` and tree `a55e129`. This follow-up only records the verified landing
+state. The exported text-cache clear helper still has test-only call sites in the current tree.
+
+`main:landing -- status --json` designates
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`; after landing it was clean and
+unoccupied at `38e8bcc`. The `ph-121` origin-main sync issue is resolved, and the PH-93 claim was
+released by the landing hook, then reacquired for this documentation follow-up. There are no
+conflicting file locks. The scoped repo-state check reported the candidate clear with 15 unrelated
+worktree findings; those findings were preserved and left untouched.
+
+The two earlier Codex history threads were rechecked: `01a17f24` (plan) and `01a1791a` (continuation
+audit). Their gate ordering, legacy-authority boundary and parity findings remain useful leads; older
+ref and worktree claims were not carried forward without live checks. A local Kilo sweep from Nov. 15
+returned review/audit child sessions rather than an implementation-owner chat. Its PH-93 review
+findings were rechecked against this tree: the point-text E2E now describes its shared same-browser
+Canvas reference precisely, and the source-edit conversion test now pins the no-raster-registration
+property. The Nov. 27 Sonnet architecture review says it relied on a supplied summary, the public
+repository page and one repository document, not the current branch or production source; its
+blank-first/D1/D2 sequencing recommendations are advisory, not verified constraints on this task.
+This pass rechecked the current implementation and tests. It preserves the known Nov. 23 mixed-source
+retained-affine result as a separate, unresolved diagnostic with no attributed root cause or Photoshop
+conclusion.
+
+### PH-93 proof and authority boundary
+
+The product producer path is `commitDirtyTool` in `useLayer.ts` → `replaceLayerSource` → typed
+`REPLACE_LAYER_SOURCE_ACTION`. StoreProvider coverage proves that a valid text source replacement
+appends to the logical `HistoryItem[]`, maps legacy `historyIndex` to the durable operation cursor
+without counting the opening baseline row, and leaves the render selector on legacy with
+`durablePresentation` unpublished and no composition. The action stores typed source arguments only;
+the replacement runtime layer retains its new `tmpCanvas` identity and has no `bitmap` payload in the
+history item. The adapter test pins the byte-for-byte converted entry and proves that source-edit
+derivation makes no `AssetRegistry.registerBaseline` call. A redo-branch replacement truncates the
+abandoned typed action. Disabled-row tests
+preserve the independent legacy/durable cursor mapping. An enabled typed replacement in the tested
+prefix returns `ownership-unproven`; disabled text-source operations are skipped, so a supported
+effective baseline may present durably while an unsupported one returns `renderer-incompatible`.
+
+The new `useHistory` freshness fence checks the logical replay timeline after navigation publication
+and before replay paint, preview cleanup, finalization, or rollback. The real StoreProvider test in
+`src/contexts/__tests__/resetHistoryTo.durable.test.tsx` reproduces a same-stack cursor reset followed
+by a typed replacement while unsupported history forces immediate legacy fallback; the stale replay
+must not draw over the replacement. Separate `useHistory` hook tests with a mocked store pin
+cancellation, no preview clear, and no late finalization. A rejected-publisher regression also proves
+that a newer text replacement is not rolled back or marked unavailable when the old replay fails.
+Another real StoreProvider test in `useLayer.text.test.tsx` forces producer planning, StoreContext
+source re-derivation, and whole-timeline shadow conversion to fail. The typed source replacement still
+appends to `HistoryItem[]`, keeps the replacement `tmpCanvas` identity, and leaves the durable
+sidecar unavailable behind legacy presentation.
+Existing Provider coverage continues to pin refused final draws and preview interleaving. This new
+fence is specific to document/history identity and cursor; it does not introduce a runtime-cache or
+preview-generation token.
+
+The product E2E reaches an in-place point-text edit, keeps the original layer identity and one typed
+history row, and requires exact 800×600 backing-pixel equality at 1× for the committed Canvas, PNG,
+PSD composite, and cropped PSD text layer against a fresh same-browser Canvas reference. The reference
+uses fresh Canvas contexts and captured browser geometry, but intentionally shares the fixture's
+64px Arial style, 1.2 line height, 5px padding, color, and current point-text bounds/baseline formula.
+It checks raster/export consistency, not independent layout semantics or Photoshop parity. The E2E
+also checks PSD layer bounds and exact undo/redo pixels. The same test passed in both configured
+Chrome projects, including the HiDPI project forced to a 1× document backing. This is one point-text
+fixture and does not establish every text style, affine/frame combination, or mixed-source case.
+
+This slice does not open the ownership gate. `HistoryItem[]` and `replayHistory()` remain logical
+authority. An enabled typed text-source replacement in the tested prefix remains behind
+`ownership-unproven`; disabled text operations are skipped, so the effective baseline determines
+whether the projection is durable or falls back with `renderer-incompatible`. The immutable typed
+text action registers no raster asset and carries no disposable raster lease. Its runtime `tmpCanvas`
+is also retained by the pre-existing module-level `textRasterCache` in `src/tools/text.ts`. An
+exported clear helper exists, but current-tree call sites are tests only; production cache lifetime
+and disposal remain unproven. Generic durable-projection lease tests are a separate lifetime contract
+and are not evidence that a text canvas should be closed. Whole-document teardown, broader frame parity,
+Photoshop comparison, and durable undo/redo authority cutover remain separate work.
+
+### Historical validation — 2026-11-27 17:49 UTC
+
+Against source/test commit `d432beced88af1c7bb24bab49089ab77f15d5e24` and tree
+`c3c72d28eb95caa57ffcb4e7c6f2d5953c7ed9c1`, the focused history/text suite passed 5 files / 145
+tests, `npm run tsc -- --pretty false` passed, targeted ESLint and Prettier passed, and
+`npm run build` passed. Product E2E run `2026-11-27T17-26-11-872Z-40507` passed both Google Chrome
+and Google Chrome HiDPI projects (2 tests). The rejected-publication regression is included in the
+145-test result. The first full push gate exposed stale synchronous-state mocks in the replay-diagnostic
+and pixel-parity suites, plus two unindexed ADRs. The mocks now model the StoreProvider state reader
+and synchronous replay dispatch; both ADRs are indexed. The focused rerun passed 3 files / 55 tests
+with 4 existing expected-failure pins. The subsequent feature push to `mirror` succeeded at
+`d07a4b7fe7ec993265e22ad8650a906673205eae`; success means the pre-push unit and performance gates
+both passed. Commit hooks, Prettier, and `git diff --check` also passed on this snapshot. These checks
+do not resolve the separate mixed-source affine parity diagnostic or prove Photoshop behavior.
+
+### Historical validation — 2026-11-27 21:14 UTC
+
+On the current working tree based on `e881100c6ab2c00726c58b081ae6f90d2127cd34`, the exact product
+E2E passed both Google Chrome projects in run `2026-11-27T21-02-52-134Z-99714` (2 tests). The six
+focused history/text test files passed 164 tests, including the added direct no-raster-registration
+assertion. `npm run tsc -- --pretty false`, Prettier on the four changed files, and `git diff --check`
+passed. These checks include uncommitted changes; full pre-push gates and independent review of the
+exact committed candidate are still required.
+
+### Historical validation after current-main sync — 2026-11-27 21:25 UTC
+
+On integrated source/test commit `c2aa94d2c80de2cbd1e168b4fe89b7496adb1126` and tree
+`aa632a997da882e9db03ccf8bffb6205d0fade7d`, the six focused history/text files passed 164 tests,
+`npm run tsc -- --pretty false` passed, and Prettier passed on the changed handoff, migration, E2E,
+README, and adapter-test files. The docs-index test passed 10 tests through Vitest. Product E2E run
+`2026-11-27T21-25-18-488Z-76271` passed in both Google Chrome projects (2 tests). The test still
+establishes exact same-browser Canvas/PNG/PSD raster consistency for one 1× point-text fixture; it is
+not independent text-layout or Photoshop proof. Full pre-push unit/performance gates and two
+independent free-route reviews remain pending on the exact final checkpoint.
+
+### Validation after source re-derivation failure containment — 2026-11-27 21:41 UTC
+
+On source/test commit `0f42e474f1bd37ed311c299eea691bfb8f2d8ee2` and tree
+`17b80273b34d83da38385591c2cd85640c2eaf7d`, the six focused history/text files passed 165 tests,
+
+including the new regression that failed before the StoreContext catch. Typecheck and Prettier
+passed. Product E2E run `2026-11-27T21-39-55-805Z-13520` passed in Google Chrome and Google Chrome
+HiDPI (2 tests) after the production change. The exact E2E remains one point-text raster/export
+consistency fixture, not independent layout or Photoshop proof.
+The docs-index test passed 10 tests through Vitest on this documentation checkpoint. Full pre-push
+unit/performance gates and two independent free-route reviews remain pending on the exact final
+checkpoint.
+
+### Independent review and current validation — 2026-11-27 23:24 UTC
+
+Three complete, exact-free Kilo reviews inspected the candidate at `de29d8e` (tree `e1638c3`):
+Nemotron 3 Ultra reviewed replay/failure handling; ERNIE 5.5 Flash reviewed text-source, export,
+runtime identity, and exact-pixel evidence; a focused ERNIE review adjudicated the replay freshness
+claims. Each response finished with `stop`, reported cost `$0`, and made no OpenRouter request. The
+text/export and focused replay reviews reported no actionable findings. Nemotron raised potential
+freshness and coverage defects; local source review and the focused review found its missing-test,
+stale-ref, and duplicate-implementation claims contradicted by existing coverage and the synchronous
+dispatcher. The real StoreProvider regressions are in `resetHistoryTo.durable.test.tsx` and
+`useLayer.text.test.tsx`. Timeline mutations advance cursor, length, branch revision, or document
+revision; the durable sidecar is produced from that timeline. Selection-only updates remain separate
+from durable inputs, and the post-await continuation does not rewrite them. Preview cleanup happens
+only after an accepted replay paint. The fence's entry comparison adds one linear scan; no measured performance regression was established.
+
+The committed source change remains `0f42e474` and no production code changed after it. On the current
+candidate, `npm run build` passed; `npm run lint:check` passed with the repository's existing warning
+count and no errors. The focused history/text suite passed 165 tests, `tsc` passed, the docs-index test
+passed 10 tests, and exact product E2E run `2026-11-27T21-39-55-805Z-13520` passed in Chrome and
+Chrome HiDPI. Feature pushes to `origin` and `mirror` at `6cb9baa` both completed their full unit and
+performance pre-push gates successfully. The pinned landing wrapper then created local merge
+`38e8bcc56c9dd2655dfc33c8d33cb87274d0a354`; post-landing verification confirmed its parents, tree,
+candidate ancestry, and clean main worktree. The remote main refs remain unchanged; only the feature
+branch was pushed.
+
+### Remaining migration work
+
+The PH-93 text-source lifecycle proof is pushed to both feature remotes and landed on local `main`.
+This does not complete durable-history migration or authorize a cutover. Keep `ownership-unproven`
+closed. The exact text raster/export evidence remains one same-browser point-text fixture, not
+independent layout semantics or Photoshop proof. Text-cache lifetime and disposal are still
+unproven, as are broader style/frame combinations and the separately recorded mixed-source
+blank-affine parity diagnostic. Start the next slice by rechecking live refs and ownership, then
+write a separate acceptance contract and proof plan for one of those gaps.
+
+## Historical continuation reconciliation — 2026-11-27 14:56 UTC
+
+### Current refs and bounded candidate
+
+The candidate worktree is
+`/Users/bkalynovskyi/ph/.kilo/worktrees/durable-export-cursor-safety-20261127` on
+`task/durable-export-cursor-safety-20261127`, based on local `main` pin
+`c6999be5c36af1857ff37f55f4c8b50fea0d4cac`. The canonical `mirror/main` live head matched this
+pin at 2026-11-27 14:47 UTC. The local `origin` remote is not the canonical `ph` remote; use
+`mirror` for current refs and any authorized push.
+
+This bounded production fix protects export while the Save dialog and PSD encoder cross async
+boundaries. `HistoryItem[]` and `replayHistory()` remain logical authority; durable replay remains a
+staged export/presentation path with legacy fallback. The durable cursor is the accepted
+`durablePresentation.cursor`, after checking the legacy render selector and durable projection; it
+is not inferred by equating that cursor with `historyIndex`.
+
+At dialog open, the provider captures document identity/revisions, history index, dimensions, frame,
+and the live layer map. Before export and before PSD rasterization, it rejects logical document
+changes and exact presentation-bound changes. When cache-only records change, it reads the current
+live layer records so it cannot rasterize a retired staged bitmap. This preserves the logical
+snapshot, not a byte-pinned cache snapshot: a cache-only publication with the same logical fields
+and bounds is exported from its current runtime records. Durable export is disabled when layer-map
+identity differs among the caller-supplied map, opening snapshot, and current map. Text source
+create/replace can supply a distinct but logically matching map and therefore stays on legacy
+export. After asynchronous composition and again after the PSD
+encoder import, the durable document, selector, presentation, projection, cursor, and layer-map
+identity are rechecked. PSD prepares logical geometry before its import and rebinds only the raster
+source records after the final freshness check.
+
+The export review does not change renderer admission, alpha tolerances, or the migration acceptance
+contract. The supplied 2026-11-23 direct/cached blank-affine observation still localizes a
+fixture-specific difference without identifying its cause or establishing Photoshop behavior. This
+candidate does not resolve that pixel-parity gap. The next separate source-ownership slice remains
+the open `ph-93` work described below; recheck its ownership and current `main` before starting it.
+
+### Validation and independent review
+
+At 2026-11-27 14:56 UTC, the focused export and StoreContext suite passed 5 files / 181 tests;
+`npm run tsc -- --pretty false`, `npm run build`, formatting, and `git diff --check` passed.
+`npm run lint:check` exited 0 with 132 warnings and no errors. The warnings are repository-wide;
+direct ESLint on the changed files exited 0 with four existing Fast Refresh warnings in
+`StoreContext.tsx`.
+
+Independent Sol and Terra reviews found and corrected three issues in earlier drafts: reversed
+promotion direction, assuming every promotion source has `getContext()` (durable `tmpCanvas` may be
+an `ImageBitmap`), and missing durable-presentation authority revalidation after the PSD import.
+Both re-reviewed the latest guards and found no remaining stale-bitmap or async authority race in
+the inspected paths. The review is scoped to source/cache lifetime and freshness; it does not prove
+real-browser pixel equality for every presentation cache or replace the pending export parity gates.
+
+### Ordered next steps
+
+1. Recheck the task diff, canonical `mirror/main`, file holds, and scoped landing state before commit,
+   push, or merge. Push only the reviewed branch through the repository gates; land through the
+   pinned `main:landing` wrapper only after revalidating its owner, parent/tree pins, and operation
+   scope.
+2. After this bounded export-snapshot fix lands, resume `ph-93` in a fresh worktree from the then
+   approved `main`. Recheck the issue and producer ownership. Trace `commitDirtyTool` →
+   `replaceLayerSource` → `REPLACE_LAYER_SOURCE_ACTION`; prove append and navigation fallback,
+   bitmap/tmpCanvas identity and resource lifetime, stale/refused work, draw failures and preview
+   interleaving, plus exact production canvas, PNG, and PSD pixels. Keep `ownership-unproven` closed
+   until the proof passes; do not infer disposable ownership for the immutable text action.
+3. Keep the fractional-frame matrix separate. Preserve exact-zero comparisons for runtime, PNG,
+   PSD layers, and PSD composite; do not promote refused adapter measurements or change frame
+   publication based on those diagnostics.
+4. Treat whole-document replacement teardown and durable logical undo/redo authority cutover as
+   later architectural work. Revisit cutover only after every surface has explicit identity,
+   coverage, freshness, lease, preview, failure, and fallback proofs.
+
 ## Latest continuation reconciliation — 2026-11-21 23:31 UTC
 
 ### Current refs, ownership, and landing state

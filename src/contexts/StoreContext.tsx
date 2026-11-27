@@ -479,6 +479,8 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
+type StoreContextState = StoreData & { getCurrentState: () => StoreData };
+type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
  * The action kinds `dispatchAction` handles itself, in the order the chain below
@@ -515,7 +517,7 @@ type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_
 export const DEFAULT_FOREGROUND_COLOR = '#000000';
 export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
 
-const StoreContext = createContext<[StoreData, StoreDispatch] | undefined>(undefined);
+const StoreContext = createContext<StoreContextValue | undefined>(undefined);
 
 const initialState: StoreData = {
   canvasRef: { current: null },
@@ -2012,7 +2014,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       let plannedEntry = action.payload.durableEntry;
       let plannerTransaction: DocumentAssetTransaction | undefined;
       if (plannedEntry == null && action.payload.historyItem.actionName === REPLACE_LAYER_SOURCE_ACTION) {
-        plannedEntry = deriveReplaceLayerSourceEntry(action.payload.historyItem);
+        try {
+          plannedEntry = deriveReplaceLayerSourceEntry(action.payload.historyItem);
+        } catch (error) {
+          // A typed source edit still belongs in the legacy timeline if its
+          // optional durable shadow cannot be re-derived. The whole-timeline
+          // fallback below either rebuilds that projection or contains its
+          // conversion failure without dropping the authoritative append.
+          plannedEntry = null;
+          console.error('Unable to derive a durable source replacement append plan', error);
+        }
       } else if (plannedEntry == null && sourceContext) {
         try {
           plannerTransaction = registry.beginDocumentAssetTransaction(currentState.documentId);
@@ -2397,6 +2408,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   const store = {
     ...storeState,
+    // Consumers that cross an async boundary can check freshness against the
+    // dispatcher's synchronous state, before React publishes the next render.
+    getCurrentState: () => latestStateRef.current,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,
@@ -2421,10 +2435,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <StoreContext.Provider value={[store, dispatch]}>{children}</StoreContext.Provider>;
 }
 
-export const useStore = (): [StoreData, StoreDispatch] => {
+export const useStore = (): StoreContextValue => {
   const ctx = useContext(StoreContext);
   if (!ctx) throw new Error('useStore must be used within StoreProvider');
   return ctx;
 };
 
-export const useOptionalStore = (): [StoreData, StoreDispatch] | null => useContext(StoreContext) ?? null;
+export const useOptionalStore = (): StoreContextValue | null => useContext(StoreContext) ?? null;
