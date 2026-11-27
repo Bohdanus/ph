@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Menu from './components/Menu/Menu';
 import Footer from './components/Footer/Footer';
 import SidebarLeft from './components/SidebarLeft/SidebarLeft';
@@ -18,21 +18,49 @@ import { SelectionShortcuts } from './components/Common/SelectionShortcuts.tsx';
 import { AdjustmentShortcuts } from './components/Common/AdjustmentShortcuts.tsx';
 import { ScreenModeShortcuts } from './components/Common/ScreenModeShortcuts.tsx';
 import { ErrorBoundary } from './components/Common/ErrorBoundary.tsx';
-import { FirstUseProvider } from './contexts/FirstUseContext.tsx';
-import { FirstUseTour, hasSeenFirstUseTour } from './components/Common/FirstUseTour.tsx';
-import { useApp } from './hooks/useApp.ts';
 import { useIsMobileViewport } from './hooks/useMediaQuery.ts';
 import { RightPanelVisibilityProvider, useRightPanelVisibility } from './contexts/RightPanelVisibility.tsx';
 import { PanelLayoutProvider, usePanelLayout } from './contexts/PanelLayout.tsx';
 import { ScreenModeProvider, useScreenMode, type ChromeRegion } from './contexts/ScreenMode.tsx';
 import { edgePlacement } from './util/edge-placement.ts';
+import { useApp } from './hooks/useApp.ts';
+import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from './testing/e2e-startup.ts';
 
-const DEFAULT_BLANK_IMAGE = {
+const E2E_DEFAULT_BLANK_IMAGE = {
   color: '#ffffff',
   opacity: 1,
   size: { width: 800, height: 600 },
   isBedrock: true,
 } as const;
+
+/**
+ * Most canvas E2Es use the former clean 800x600 startup document as their baseline.
+ * The production app now starts at the home screen; this opt-in restores that baseline
+ * only in Vite development when the shared Playwright fixture marks the tab. Keeping
+ * the marker in session storage also gives reload tests the same fresh document, while
+ * Playwright's per-test browser context prevents it from leaking into another test.
+ */
+function E2EDefaultDocument() {
+  const [{ hasImage }] = useStore();
+  const { isCheckingAutosave } = useAutoSave();
+  const { setBlankImage } = useApp();
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || isCheckingAutosave || hasImage || startedRef.current) return;
+
+    try {
+      if (window.sessionStorage.getItem(E2E_DEFAULT_DOCUMENT_STORAGE_KEY) !== '1') return;
+    } catch {
+      return;
+    }
+
+    startedRef.current = true;
+    setBlankImage(E2E_DEFAULT_BLANK_IMAGE, { hasUnsavedChanges: false });
+  }, [hasImage, isCheckingAutosave, setBlankImage]);
+
+  return null;
+}
 
 /**
  * Each region hides from the grid container rather than from inside its component, so the five
@@ -48,39 +76,12 @@ const HIDE_CHROME_CLASS: Readonly<Record<ChromeRegion, string>> = {
   footer: '[&>[data-chrome=footer]]:hidden',
 };
 
-function BlankImageStarter() {
-  const [{ hasImage }] = useStore();
-  const { setBlankImage } = useApp();
-  const startedRef = useRef(false);
-
-  useEffect(() => {
-    if (hasImage || startedRef.current) return;
-
-    startedRef.current = true;
-    setBlankImage(DEFAULT_BLANK_IMAGE, { hasUnsavedChanges: false });
-  }, [hasImage, setBlankImage]);
-
-  return null;
-}
-
 function AppContainer() {
   const [isLayersDrawerOpen, setIsLayersDrawerOpen] = useState(false);
   const [isToolSheetOpen, setIsToolSheetOpen] = useState(false);
   const [{ hasImage, toolName }] = useStore();
   const layout = usePanelLayout();
   const isMobile = useIsMobileViewport();
-  const { autosaveMetadata } = useAutoSave();
-
-  // Defer the first-use tour until the blank document is ready: SidebarLeft is
-  // intentionally absent before then, and the tour's steps point at its tiles.
-  // Keep eligibility separate from viewport visibility so crossing into the
-  // mobile band hides, but does not permanently dismiss, the desktop/tablet tour.
-  // Suppress the tour while an autosave recovery banner is mounted so the two
-  // modal surfaces never stack — they share a single document-level focus trap
-  // and an Escape key dismisses whichever trap loses capture.
-  const [shouldOfferFirstUseTour, setShouldOfferFirstUseTour] = useState(() => !hasImage && !hasSeenFirstUseTour());
-  const isFirstUseTourVisible = shouldOfferFirstUseTour && hasImage && !isMobile && !autosaveMetadata;
-  const completeFirstUseTour = useCallback(() => setShouldOfferFirstUseTour(false), []);
   const { isOpen: isRightPanelOpen } = useRightPanelVisibility();
   const { visibility } = useScreenMode();
   const hiddenChromeClasses = (Object.keys(HIDE_CHROME_CLASS) as ChromeRegion[])
@@ -128,15 +129,14 @@ function AppContainer() {
     // Re-docking swaps which component claims which area, which is a grid placement and not a
     // reorder, so the focus order the shell has always had is intact.
     <>
+      {import.meta.env.DEV && <E2EDefaultDocument />}
       <div
-        aria-hidden={isFirstUseTourVisible || undefined}
         className={`grid h-full grid-rows-[auto_auto_1fr_auto] grid-cols-[auto_1fr_auto] [grid-template-areas:'header_header_header''toolbar_toolbar_toolbar''left_main_right''footer_footer_footer'] max-md:grid-cols-1 max-md:grid-rows-[auto_1fr_auto] max-md:[grid-template-areas:'header''main''bottom'] dark:bg-gray-900 ${hiddenChromeClasses}`}
       >
         <AppKeyboardShortcuts />
         <SelectionShortcuts />
         <AdjustmentShortcuts />
         <ScreenModeShortcuts />
-        <BlankImageStarter />
         <Menu />
         <SidebarLeft />
 
@@ -186,7 +186,6 @@ function AppContainer() {
           onToggleLayers={() => setIsLayersDrawerOpen((open) => !open)}
         />
       </div>
-      {isFirstUseTourVisible && <FirstUseTour onComplete={completeFirstUseTour} />}
     </>
   );
 }
@@ -209,9 +208,7 @@ function App() {
                   <PanelLayoutProvider>
                     <ScreenModeProvider>
                       <RightPanelVisibilityProvider>
-                        <FirstUseProvider>
-                          <AppContainer />
-                        </FirstUseProvider>
+                        <AppContainer />
                       </RightPanelVisibilityProvider>
                     </ScreenModeProvider>
                   </PanelLayoutProvider>
