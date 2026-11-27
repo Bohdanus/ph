@@ -12,7 +12,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -148,7 +148,8 @@ export function resolveCodexRolloutPath(
   if (typeof rolloutPath !== 'string' || rolloutPath.length === 0) {
     throw new Error('Codex rollout path is empty or invalid');
   }
-  if (isAbsolute(rolloutPath)) return rolloutPath;
+  const isAbsoluteForPlatform = platform === 'win32' ? win32.isAbsolute(rolloutPath) : posix.isAbsolute(rolloutPath);
+  if (isAbsoluteForPlatform) return rolloutPath;
   if (win32.isAbsolute(rolloutPath)) {
     if (platform !== 'linux' || !(env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
       throw new Error('Windows-absolute Codex rollout paths require WSL');

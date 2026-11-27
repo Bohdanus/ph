@@ -56,6 +56,13 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`HISTORY-MIGRATION.md`](HISTORY-MIGRATION.md)                               | The durable-history migration contract and cutover sequence                   |
 | [`HISTORY-MIGRATION-AUDIT-20261107.md`](HISTORY-MIGRATION-AUDIT-20261107.md) | Dated audit of durable-history parity gates and open export findings          |
 
+## Architecture decision records
+
+| Document                                                                                                                   | Its one job                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequence and boundaries for multi-document, history, and rendering refactors |
+| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | Bounded independent review prompt for the multi-document/rendering ADR                |
+
 ## Working practice
 
 | Document                                                                                               | Its one job                                                                                          |

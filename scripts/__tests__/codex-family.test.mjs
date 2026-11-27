@@ -97,6 +97,12 @@ describe('Codex Chat trailer ownership', () => {
       })
     ).toBe(mappedPath);
     expect(receivedPath).toBe(windowsPath);
+    expect(
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', {
+        platform: 'win32',
+        env: {},
+      })
+    ).toBe(windowsPath);
     expect(() =>
       resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', { platform: 'linux', env: {} })
     ).toThrow('Windows-absolute Codex rollout paths require WSL');
