@@ -159,7 +159,7 @@ describe('tool icon factories', () => {
       const { container, unmount } = render(toolIcons[name as ToolIconName]({ title: `${name} icon` }));
       const svg = container.querySelector('svg');
 
-      expect(svg).toBeTruthy();
+      expect(svg).toBeInTheDocument();
       expect(svg).toHaveAttribute('aria-hidden', 'true');
       expect(svg).toHaveAttribute('viewBox', '0 0 32 32');
       expect(svg?.querySelector('title')?.textContent).toBe(`${name} icon`);
