@@ -4,15 +4,15 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅, Phase 6 Partially Complete ✅)
 
-**Implemented (~71 filters):**
+**Implemented (~74 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
 - Blur Gallery: Field Blur, Iris Blur, Tilt-Shift, Path Blur, Spin Blur
 - Noise: Add Noise
-- Distort: Pinch, Twirl, Displace, Perspective, Lens Correction
+- Distort: Pinch, Twirl, Displace, Perspective, Lens Correction, Glass, Ocean Ripple, Polar Coordinates
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
 - Sketch: Bas Relief, Chalk & Charcoal, Charcoal
@@ -106,10 +106,10 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 | Filter            | Type                   | Complexity | Notes                      |
 | ----------------- | ---------------------- | ---------- | -------------------------- |
 | Displace          | `distort.displace`     | Medium     | ✅ Done (displacement map) |
-| Glass             | `distort.glass`        | High       | Frosted glass effect       |
-| Ocean Ripple      | `distort.ocean-ripple` | Medium     | Ocean-like distortion      |
+| Glass             | `distort.glass`        | High       | ✅ Done (frosted glass effect) |
+| Ocean Ripple      | `distort.ocean-ripple` | Medium     | ✅ Done (ocean-like distortion) |
 | Pinch             | `distort.pinch`        | Low        | ✅ Done                    |
-| Polar Coordinates | `distort.polar-coords` | Medium     | Rect↔polar conversion      |
+| Polar Coordinates | `distort.polar-coords` | Medium     | ✅ Done (rect↔polar conversion) |
 | Ripple            | `distort.ripple`       | Low        | ✅ Template exists         |
 | Shear             | `distort.shear`        | Medium     | Curve-based distortion     |
 | Spherize          | `distort.spherize`     | Medium     | 3D sphere wrap             |
@@ -284,4 +284,4 @@ For each filter:
 
 Update this file with progress checkboxes as filters are completed.
 
-**Next Up:** Phase 2 Artistic Filters (start with Colored Pencil, Cutout, Film Grain as they're lower complexity)
+**Next Up:** Phase 6 Distort Filters (Shear, Spherize, Ripple, Wave, ZigZag)
