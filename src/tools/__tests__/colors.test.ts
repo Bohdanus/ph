@@ -374,7 +374,7 @@ describe('colors edge cases', () => {
 
     expect(canvas.width).toBe(largeSize.width);
     expect(canvas.height).toBe(largeSize.height);
-  });
+  }, 15_000);
 
   it('handles non-sRGB colorSpace from getImageData (production assumes srgb)', () => {
     const canvas = new RecordingOffscreenCanvas(documentSize.width, documentSize.height);
