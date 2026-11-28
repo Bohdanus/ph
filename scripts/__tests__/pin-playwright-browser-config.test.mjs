@@ -3,9 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { assertPinnedProjectExecutables, pinPlaywrightBrowserConfig } from '../pin-playwright-browser-config.mjs';
+
+vi.setConfig({ testTimeout: 15_000 });
 
 const legacyConfig = (newline = '\n', projectNames = ['Google Chrome', 'Google Chrome HiDPI']) => {
   const projects = projectNames.flatMap((name) => [

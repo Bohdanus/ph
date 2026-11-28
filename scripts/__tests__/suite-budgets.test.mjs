@@ -96,6 +96,7 @@ const BUDGETED = [
   'merge-takeover-guard-install.test.mjs',
   'orphan-branches.test.mjs',
   'path-identity.test.mjs',
+  'pin-playwright-browser-config.test.mjs',
   'quiet-command.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'repo-state-gate.test.mjs',

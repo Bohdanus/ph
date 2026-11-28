@@ -153,6 +153,11 @@ const REVIEWED = {
       'Git path identity is read from the current checkout; directory and symlink fixtures are created under unique OS temporary directories and removed after each test.',
     patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3`,
   },
+  'pin-playwright-browser-config.test.mjs': {
+    scope:
+      'The apply/restore regression uses an isolated OS temporary directory and runs the helper as a child process; its config and symlink-target fixtures are confined to that directory.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=2 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1`,
+  },
   'process-identity.test.mjs': {
     scope:
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
@@ -496,6 +501,7 @@ describe('script-test resource boundary audit', () => {
     }
   }, 15_000);
 
+  // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
   it('keeps process-wide environment mutation separate from filesystem writes', () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name, findings }) => [name, findings]));
     for (const { file, keys, evidence, rule } of PROCESS_ENV_WRITES) {
