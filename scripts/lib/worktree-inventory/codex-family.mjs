@@ -195,6 +195,7 @@ export function codexRolloutState(text) {
   let terminalInvalidated = false;
   let parsedLines = 0;
   const pendingProcesses = new Map();
+  const completedCommands = new Set();
   let commandProcessStateUnproven = false;
   try {
     for (const line of text.split(/\r?\n/)) {
@@ -211,20 +212,33 @@ export function codexRolloutState(text) {
         if (payload.type === 'item_started') {
           if (!identity) commandProcessStateUnproven = true;
           else {
+            completedCommands.delete(identity.key);
             pendingProcesses.set(identity.key, identity);
           }
           if (latest === 'complete') latest = 'active';
           continue;
+        } else if (payload.type === 'item_updated') {
+          if (identity && completedCommands.has(identity.key) && hasExplicitCommandCompletion(payload.item)) continue;
+          if (!identity) commandProcessStateUnproven = true;
+          else {
+            completedCommands.delete(identity.key);
+            pendingProcesses.set(identity.key, identity);
+          }
+          continue;
         } else if (hasExplicitCommandCompletion(payload.item)) {
-          if (identity) pendingProcesses.delete(identity.key);
+          if (identity) {
+            pendingProcesses.delete(identity.key);
+            completedCommands.add(identity.key);
+          }
           // Compaction can omit an item's start event. A terminal item status
           // plus its exit code recognizes that completion without clearing a
-          // different pending item. This also accepts a terminal item update.
+          // different pending item.
           continue;
         } else if (identity) {
           // Updates and malformed completions cannot prove that the process
           // stopped. Keep the item pending so a later terminal event for this
           // same ID can resolve it without allowing an unrelated completion to.
+          completedCommands.delete(identity.key);
           pendingProcesses.set(identity.key, identity);
           continue;
         } else {
@@ -251,7 +265,7 @@ export function codexRolloutState(text) {
           latest = 'active';
         else if (
           latest === 'complete' &&
-          ['item_started', 'item_completed'].includes(payload.type) &&
+          ['item_started', 'item_updated', 'item_completed'].includes(payload.type) &&
           payload.item?.type === 'AgentMessage'
         ) {
           latest = 'active';

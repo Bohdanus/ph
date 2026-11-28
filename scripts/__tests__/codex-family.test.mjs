@@ -351,6 +351,12 @@ describe('codexRolloutState', () => {
     ]
       .map((event) => JSON.stringify(event))
       .join('\n');
+    const updatedAfterTaskComplete = [
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      { type: 'event_msg', payload: { type: 'item_updated', item: { type: 'AgentMessage' } } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
     const assistantResponse = [
       { type: 'event_msg', payload: { type: 'task_complete' } },
       { type: 'response_item', payload: { role: 'assistant', type: 'message' } },
@@ -364,6 +370,7 @@ describe('codexRolloutState', () => {
       .map((event) => JSON.stringify(event))
       .join('\n');
     expect(codexRolloutState(afterTaskComplete).status).toBe('active');
+    expect(codexRolloutState(updatedAfterTaskComplete).status).toBe('active');
     expect(codexRolloutState(assistantResponse).status).toBe('active');
     expect(codexRolloutState(assistantResponseWithoutType).status).toBe('active');
   });
@@ -653,8 +660,15 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
   });
 
-  it('accepts a late terminal command update but keeps a late in-progress update blocking', () => {
-    const completedUpdate = [
+  it('ignores a terminal update only after a completion event and keeps other updates blocking', () => {
+    const completionThenUpdate = [
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', id: 'call-finished', status: 'completed', exit_code: 0 },
+        },
+      },
       { type: 'event_msg', payload: { type: 'task_complete' } },
       {
         type: 'event_msg',
@@ -666,7 +680,24 @@ describe('codexRolloutState', () => {
     ]
       .map((event) => JSON.stringify(event))
       .join('\n');
-    expect(codexRolloutState(completedUpdate)).toMatchObject({ status: 'complete', reason: null });
+    expect(codexRolloutState(completionThenUpdate)).toMatchObject({ status: 'complete', reason: null });
+
+    const orphanTerminalUpdate = [
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_updated',
+          item: { type: 'CommandExecution', id: 'call-unseen', status: 'completed', exit_code: 0 },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    expect(codexRolloutState(orphanTerminalUpdate)).toMatchObject({
+      status: 'unproven',
+      reason: 'Codex command execution completion is unverified for execution(s): item call-unseen',
+    });
 
     const runningUpdate = [
       { type: 'event_msg', payload: { type: 'task_complete' } },
