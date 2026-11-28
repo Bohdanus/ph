@@ -5130,6 +5130,447 @@ void main() {
 }
 `;
 
+export const COLOR_HALFTONE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_maxRadius;
+uniform float u_channel1Angle;
+uniform float u_channel2Angle;
+uniform float u_channel3Angle;
+uniform float u_channel4Angle;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Halftone pattern for a single channel
+float halftone(vec2 uv, float angle, float radius) {
+  float a = angle * 3.14159 / 180.0;
+  vec2 rotated = vec2(
+    cos(a) * uv.x - sin(a) * uv.y,
+    sin(a) * uv.x + cos(a) * uv.y
+  );
+  float dist = abs(rotated.y);
+  return smoothstep(radius * 0.5, radius, dist);
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float maxRadius = u_maxRadius * 0.01;
+  
+  // CMYK channels
+  vec3 cmyk = vec3(
+    1.0 - color.r,
+    1.0 - color.g,
+    1.0 - color.b
+  );
+  float k = min(min(cmyk.r, cmyk.g), cmyk.b);
+  cmyk = (cmyk - k) / (1.0 - k + 0.001);
+  
+  // Halftone for each channel
+  float r = halftone(uv, u_channel1Angle, maxRadius);
+  float g = halftone(uv, u_channel2Angle, maxRadius);
+  float b = halftone(uv, u_channel3Angle, maxRadius);
+  float kChan = halftone(uv, u_channel4Angle, maxRadius);
+  
+  // Threshold to create dots
+  float threshold = 0.5;
+  float dotR = step(threshold, r) * cmyk.r;
+  float dotG = step(threshold, g) * cmyk.g;
+  float dotB = step(threshold, b) * cmyk.b;
+  float dotK = step(threshold, kChan) * k;
+  
+  // Combine channels
+  float cyan = dotR;
+  float magenta = dotG;
+  float yellow = dotB;
+  float black = dotK;
+  
+  // Convert back to RGB
+  vec3 result = vec3(
+    1.0 - min(1.0, cyan + black),
+    1.0 - min(1.0, magenta + black),
+    1.0 - min(1.0, yellow + black)
+  );
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const CRYSTALLIZE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_cellSize;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Voronoi diagram for crystallize effect
+vec2 voronoi(vec2 uv, float cellSize) {
+  vec2 g = floor(uv * cellSize);
+  vec2 f = fract(uv * cellSize);
+  float minDist = 1.0;
+  vec2 nearest = vec2(0.0);
+  
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 point = hash(g + neighbor) * 2.0 - 1.0;
+      float dist = distance(f, point + neighbor);
+      if (dist < minDist) {
+        minDist = dist;
+        nearest = point + neighbor;
+      }
+    }
+  }
+  
+  return vec2(minDist, hash(g + nearest * 10.0));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float cellSize = max(3.0, u_cellSize) * 0.01;
+  
+  vec2 vor = voronoi(uv, cellSize);
+  float dist = vor.x;
+  float cellID = vor.y;
+  
+  // Sample color at cell center
+  vec2 cellCenter = (floor(uv * cellSize) + 0.5) / cellSize;
+  vec4 cellColor = texture(u_input, clamp(cellCenter, 0.0, 1.0));
+  
+  // Add slight variation per cell
+  float var = (cellID - 0.5) * 0.1;
+  vec3 result = cellColor.rgb + vec3(var * 0.05);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), cellColor.a);
+}
+`;
+
+export const FACET_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_cellSize;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float cellSize = max(3.0, u_cellSize) * 0.01;
+  
+  // Grid-based averaging (block clumping)
+  vec2 gridUV = uv / cellSize;
+  vec2 gridCoord = floor(gridUV);
+  vec2 gridFract = fract(gridUV);
+  
+  // Sample color at grid center
+  vec2 sampleUV = (gridCoord + 0.5) * cellSize;
+  vec4 color = texture(u_input, clamp(sampleUV, 0.0, 1.0));
+  
+  // Add subtle variation
+  float var = (hash(gridCoord) - 0.5) * 0.05;
+  vec3 result = color.rgb + vec3(var);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const FRAGMENT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_horizontalOffset;
+uniform float u_verticalOffset;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float hOffset = u_horizontalOffset / 100.0 * 0.5;
+  float vOffset = u_verticalOffset / 100.0 * 0.5;
+  
+  // 4 copies: original + 3 offsets
+  vec4 c1 = texture(u_input, clamp(uv + vec2(hOffset, vOffset), 0.0, 1.0));
+  vec4 c2 = texture(u_input, clamp(uv + vec2(-hOffset, vOffset), 0.0, 1.0));
+  vec4 c3 = texture(u_input, clamp(uv + vec2(hOffset, -vOffset), 0.0, 1.0));
+  vec4 c4 = texture(u_input, clamp(uv + vec2(-hOffset, -vOffset), 0.0, 1.0));
+  
+  // Average all 4 copies
+  vec3 result = (color.rgb + c1.rgb + c2.rgb + c3.rgb + c4.rgb) / 5.0;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const MEZZOTINT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_type;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for mezzotint patterns
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv);
+    amplitude *= 0.5;
+    uv *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  float lum = luminance(color.rgb);
+  
+  float pattern = 0.0;
+  
+  if (u_type == 0) {
+    // Fine dots
+    pattern = step(0.5 + lum * 0.3, noise(uv * 200.0));
+  } else if (u_type == 1) {
+    // Medium dots
+    pattern = step(0.5 + lum * 0.3, noise(uv * 100.0));
+  } else if (u_type == 2) {
+    // Grainy dots
+    pattern = step(0.5 + lum * 0.3, fbm(uv * 80.0, 3));
+  } else if (u_type == 3) {
+    // Coarse dots
+    pattern = step(0.5 + lum * 0.3, noise(uv * 40.0));
+  } else if (u_type == 4) {
+    // Short lines
+    float line = noise(vec2(uv.x * 100.0, uv.y * 10.0));
+    pattern = step(0.5 + lum * 0.3, line);
+  } else if (u_type == 5) {
+    // Medium lines
+    float line = noise(vec2(uv.x * 50.0, uv.y * 5.0));
+    pattern = step(0.5 + lum * 0.3, line);
+  } else if (u_type == 6) {
+    // Long lines
+    float line = noise(vec2(uv.x * 20.0, uv.y * 2.0));
+    pattern = step(0.5 + lum * 0.3, line);
+  } else {
+    // Short strokes
+    float stroke = noise(uv * 150.0);
+    pattern = step(0.5 + lum * 0.3, stroke);
+  }
+  
+  // Mezzotint: pattern controls B&W
+  vec3 result = mix(vec3(0.0), vec3(1.0), pattern);
+  
+  // Blend with original based on luminance
+  result = mix(result, color.rgb, 0.3);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const MOSAIC_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_cellSize;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float cellSize = max(2.0, u_cellSize) * 0.01;
+  
+  // Grid-based sampling
+  vec2 gridUV = uv / cellSize;
+  vec2 gridCoord = floor(gridUV);
+  
+  // Sample color at grid center
+  vec2 sampleUV = (gridCoord + 0.5) * cellSize;
+  vec4 color = texture(u_input, clamp(sampleUV, 0.0, 1.0));
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+export const POINTILLIZE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_cellSize;
+uniform vec3 u_backgroundColor;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float cellSize = max(3.0, u_cellSize) * 0.01;
+  vec3 bgColor = u_backgroundColor / 255.0;
+  
+  // Voronoi cells for pointillize
+  vec2 cellUV = uv / cellSize;
+  vec2 cellCoord = floor(cellUV);
+  vec2 cellFract = fract(cellUV);
+  
+  // Find nearest cell center
+  float minDist = 1.0;
+  vec2 nearestCenter = vec2(0.5);
+  
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 center = cellCoord + neighbor + 0.5;
+      float dist = distance(cellFract, neighbor + 0.5);
+      if (dist < minDist) {
+        minDist = dist;
+        nearestCenter = center;
+      }
+    }
+  }
+  
+  // Sample color at cell center
+  vec2 sampleUV = nearestCenter * cellSize;
+  vec4 cellColor = texture(u_input, clamp(sampleUV, 0.0, 1.0));
+  
+  // Create dot at cell center
+  float distToCenter = distance(cellFract, 0.5);
+  float dotRadius = 0.35;
+  float dot = smoothstep(dotRadius, dotRadius - 0.05, distToCenter);
+  
+  // Background with dots
+  vec3 result = mix(bgColor, cellColor.rgb, dot);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -5210,6 +5651,13 @@ export const SHADER_MAP: Record<string, string> = {
   tiles: TILES_FRAGMENT,
   'trace-contour': TRACE_CONTOUR_FRAGMENT,
   wind: WIND_FRAGMENT,
+  'color-halftone': COLOR_HALFTONE_FRAGMENT,
+  crystallize: CRYSTALLIZE_FRAGMENT,
+  facet: FACET_FRAGMENT,
+  fragment: FRAGMENT_FRAGMENT,
+  mezzotint: MEZZOTINT_FRAGMENT,
+  mosaic: MOSAIC_FRAGMENT,
+  pointillize: POINTILLIZE_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 

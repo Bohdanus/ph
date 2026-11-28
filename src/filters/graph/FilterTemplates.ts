@@ -2826,6 +2826,211 @@ register({
 });
 
 register({
+  type: 'pixelate.color-halftone',
+  label: 'Color Halftone',
+  category: 'pixelate',
+  icon: 'pixelate-color-halftone',
+  params: [
+    {
+      name: 'maxRadius',
+      label: 'Max Radius',
+      type: 'slider',
+      defaultValue: 8,
+      min: 1,
+      max: 200,
+      step: 1,
+    },
+    {
+      name: 'channel1Angle',
+      label: 'Channel 1 Angle',
+      type: 'slider',
+      defaultValue: 108,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+    {
+      name: 'channel2Angle',
+      label: 'Channel 2 Angle',
+      type: 'slider',
+      defaultValue: 162,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+    {
+      name: 'channel3Angle',
+      label: 'Channel 3 Angle',
+      type: 'slider',
+      defaultValue: 90,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+    {
+      name: 'channel4Angle',
+      label: 'Channel 4 Angle',
+      type: 'slider',
+      defaultValue: 45,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'color-halftone',
+});
+
+register({
+  type: 'pixelate.crystallize',
+  label: 'Crystallize',
+  category: 'pixelate',
+  icon: 'pixelate-crystallize',
+  params: [
+    {
+      name: 'cellSize',
+      label: 'Cell Size',
+      type: 'slider',
+      defaultValue: 15,
+      min: 3,
+      max: 300,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'crystallize',
+});
+
+register({
+  type: 'pixelate.facet',
+  label: 'Facet',
+  category: 'pixelate',
+  icon: 'pixelate-facet',
+  params: [
+    {
+      name: 'cellSize',
+      label: 'Cell Size',
+      type: 'slider',
+      defaultValue: 15,
+      min: 3,
+      max: 300,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'facet',
+});
+
+register({
+  type: 'pixelate.fragment',
+  label: 'Fragment',
+  category: 'pixelate',
+  icon: 'pixelate-fragment',
+  params: [
+    {
+      name: 'horizontalOffset',
+      label: 'Horizontal Offset',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'verticalOffset',
+      label: 'Vertical Offset',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'fragment',
+});
+
+register({
+  type: 'pixelate.mezzotint',
+  label: 'Mezzotint',
+  category: 'pixelate',
+  icon: 'pixelate-mezzotint',
+  params: [
+    {
+      name: 'type',
+      label: 'Type',
+      type: 'select',
+      defaultValue: 'fine-dots',
+      options: [
+        { label: 'Fine Dots', value: 'fine-dots' },
+        { label: 'Medium Dots', value: 'medium-dots' },
+        { label: 'Grainy Dots', value: 'grainy-dots' },
+        { label: 'Coarse Dots', value: 'coarse-dots' },
+        { label: 'Short Lines', value: 'short-lines' },
+        { label: 'Medium Lines', value: 'medium-lines' },
+        { label: 'Long Lines', value: 'long-lines' },
+        { label: 'Short Strokes', value: 'short-strokes' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'mezzotint',
+});
+
+register({
+  type: 'pixelate.mosaic',
+  label: 'Mosaic',
+  category: 'pixelate',
+  icon: 'pixelate-mosaic',
+  params: [
+    {
+      name: 'cellSize',
+      label: 'Cell Size',
+      type: 'slider',
+      defaultValue: 15,
+      min: 2,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'mosaic',
+});
+
+register({
+  type: 'pixelate.pointillize',
+  label: 'Pointillize',
+  category: 'pixelate',
+  icon: 'pixelate-pointillize',
+  params: [
+    {
+      name: 'cellSize',
+      label: 'Cell Size',
+      type: 'slider',
+      defaultValue: 15,
+      min: 3,
+      max: 300,
+      step: 1,
+    },
+    {
+      name: 'backgroundColor',
+      label: 'Background Color',
+      type: 'color',
+      defaultValue: [255, 255, 255],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'pointillize',
+});
+
+register({
   type: 'artistic.colored-pencil',
   label: 'Colored Pencil',
   category: 'artistic',
