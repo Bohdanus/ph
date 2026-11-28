@@ -233,6 +233,11 @@ const REVIEWED = {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',
     patterns: '',
   },
+  'vitest-worker-policy.test.mjs': {
+    scope:
+      'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
+    patterns: '',
+  },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
