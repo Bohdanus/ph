@@ -103,9 +103,13 @@ adapter resolves the caller environment's configured temporary directory (or the
 and refuses to run if that path is inside a Git or Kilo project boundary. The child gets an
 ephemeral `HOME`, XDG config/cache/data roots, and temporary directories. Repository and caller
 project config, per-user MCP servers, custom agents, session history, and other applications' data
-are therefore outside its project and user config paths. Only the caller's Kilo `auth.json` is
-linked under the temporary XDG data root, preserving Gateway authentication while the run writes
-any new session data under the temporary directory. `KILO_DB` and caller-supplied config variables
+are therefore outside its project and user config paths. Only the caller's Kilo `auth.json` is made
+available under the temporary XDG data root while the run writes new session data under the
+temporary directory. On Windows, the adapter prefers a verified hard link, preserving the source
+file identity and ACL without requiring symlink privilege; when a volume cannot create hard links,
+it falls back to a verified symlink. On POSIX, it copies the auth file with mode `0600`. Windows
+credentials are never copied into a temporary file with an unverified ACL. `KILO_DB` and caller-supplied
+config variables
 are not forwarded. Organization or system-managed Kilo policy is outside this isolation; verify its
 effective tool policy or skip the Kilo route in managed environments. The prompt is piped through stdin,
 keeping it out of process arguments and avoiding Kilo's file-attachment and
