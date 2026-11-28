@@ -22,7 +22,7 @@ const REVIEWED = {
   },
   'codex-family.test.mjs': {
     scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=8 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=2`,
+    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=11 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=2`,
   },
   'dispose-worktree.test.mjs': {
     scope:
