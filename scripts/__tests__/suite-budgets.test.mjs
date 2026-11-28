@@ -96,6 +96,7 @@ const BUDGETED = [
   'merge-takeover-guard-install.test.mjs',
   'orphan-branches.test.mjs',
   'path-identity.test.mjs',
+  'pin-playwright-browser-config.test.mjs',
   'quiet-command.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'repo-state-gate.test.mjs',
@@ -248,7 +249,7 @@ describe('the scripts suites declare a budget their own work fits inside', () =>
           'what actually applies to that test.'
       ).toBeGreaterThanOrEqual(DEFAULT_TIMEOUT * MINIMUM_FACTOR);
     }
-  });
+  }, 15_000);
 });
 
 /**

@@ -244,15 +244,15 @@ describe('cloneStamp source isolation', () => {
       featherRadius: 0,
       antiAlias: false,
     };
-    const canvas = run(
-      FIXTURE,
-      args({
-        size: 30,
-        source: { x: 1, y: 1 },
-        points: [{ x: 4, y: 2 }],
-        selection,
-      })
-    );
+    const stroke = {
+      size: 30,
+      source: { x: 0, y: 1 },
+      points: [{ x: 4, y: 2 }],
+    };
+    const withoutSelection = run(FIXTURE, args(stroke));
+    expect(at(withoutSelection, 5, 2)).not.toEqual(DEST);
+
+    const canvas = run(FIXTURE, args({ ...stroke, selection }));
 
     expect(changedTexels(canvas).length).toBeGreaterThan(0);
     for (let y = 0; y < DOCUMENT.height; y += 1) {

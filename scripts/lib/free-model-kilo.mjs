@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import {
   access,
+  chmod,
+  copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -143,6 +146,52 @@ async function prepareIsolatedKiloRuntime(environment, isolatedHome, platform, s
   return { projectRoot, environment: kiloRuntimeEnvironment(environment, isolatedHome, isolatedDataHome, safePath) };
 }
 
+function sameRegularFileIdentity(candidateStat, expectedStat) {
+  return (
+    candidateStat.isFile() &&
+    !candidateStat.isSymbolicLink() &&
+    candidateStat.dev === expectedStat.dev &&
+    candidateStat.ino === expectedStat.ino
+  );
+}
+
+async function createWindowsAuthLink(originalAuthFile, isolatedAuthFile, expectedAuthStat) {
+  let hardLinkError;
+  try {
+    await link(originalAuthFile, isolatedAuthFile);
+  } catch (error) {
+    hardLinkError = error;
+  }
+
+  if (!hardLinkError) {
+    const [sourceStat, isolatedStat] = await Promise.all([lstat(originalAuthFile), lstat(isolatedAuthFile)]);
+    if (!sameRegularFileIdentity(sourceStat, expectedAuthStat) || !sameRegularFileIdentity(isolatedStat, sourceStat)) {
+      throw new Error('Kilo auth hard link did not preserve the original file identity');
+    }
+    return;
+  }
+
+  // Some volumes do not support hard links; retain the previous no-copy symlink path where permitted.
+  try {
+    await symlink(originalAuthFile, isolatedAuthFile, 'file');
+  } catch (symlinkError) {
+    throw new Error('Kilo auth isolation link failed');
+  }
+
+  const [sourceStat, isolatedStat, target] = await Promise.all([
+    lstat(originalAuthFile),
+    lstat(isolatedAuthFile),
+    readlink(isolatedAuthFile),
+  ]);
+  if (
+    !sameRegularFileIdentity(sourceStat, expectedAuthStat) ||
+    !isolatedStat.isSymbolicLink() ||
+    path.resolve(path.dirname(isolatedAuthFile), target) !== path.resolve(originalAuthFile)
+  ) {
+    throw new Error('Kilo auth symlink did not preserve the original file target');
+  }
+}
+
 async function createIsolatedKiloDataHome(environment, isolatedHome, platform) {
   const userHome = environment.USERPROFILE || environment.HOME || homedir();
   const dataHome = environment.XDG_DATA_HOME || join(userHome, '.local', 'share');
@@ -184,8 +233,13 @@ async function createIsolatedKiloDataHome(environment, isolatedHome, platform) {
       if (!authStat.isFile() || authStat.isSymbolicLink()) {
         throw new Error('Kilo auth path must be a regular file');
       }
-      if (platform === 'win32') await symlink(originalAuthFile, join(isolatedKiloData, 'auth.json'), 'file');
-      else await symlink(originalAuthFile, join(isolatedKiloData, 'auth.json'));
+      const isolatedAuthFile = join(isolatedKiloData, 'auth.json');
+      if (platform === 'win32') {
+        await createWindowsAuthLink(originalAuthFile, isolatedAuthFile, authStat);
+      } else {
+        await copyFile(originalAuthFile, isolatedAuthFile, constants.COPYFILE_EXCL);
+        await chmod(isolatedAuthFile, 0o600);
+      }
     }
   }
   return isolatedDataHome;
@@ -1731,7 +1785,7 @@ export async function runKiloCompletion({
       try {
         await rm(isolatedHome, { recursive: true, force: true });
       } catch {
-        // Best-effort cleanup after child exit; removing the isolated auth symlink preserves its source file.
+        // Best-effort cleanup of isolated Kilo data after child exit.
       }
     }
   }

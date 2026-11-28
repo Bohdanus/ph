@@ -22,7 +22,7 @@ const REVIEWED = {
   },
   'codex-family.test.mjs': {
     scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=5 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=11 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=2`,
   },
   'dispose-worktree.test.mjs': {
     scope:
@@ -62,7 +62,7 @@ const REVIEWED = {
   'free-model-kilo.test.mjs': {
     scope:
       'Each fake Kilo CLI, auth-boundary, filtered PATH, caller-worktree, hard-link, protected-bin symlink-chain, descendant-symlink escape, relative command, symlinked XDG fixture, stderr quota, structured status-ordering, and status-text regressions use a unique OS temp directory with finally cleanup; project-local auth sentinels remain untouched and child processes use test-owned paths.',
-    patterns: `filesystem-write:link=1 filesystem-write:mkdir=25 filesystem-write:mkdtemp=39 filesystem-write:rm=39 filesystem-write:symlink=11 filesystem-write:writeFile=12 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:link=1 filesystem-write:mkdir=26 filesystem-write:mkdtemp=40 filesystem-write:rm=40 filesystem-write:symlink=11 filesystem-write:writeFile=12 subprocess:spawnSync=1`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
@@ -152,6 +152,11 @@ const REVIEWED = {
     scope:
       'Git path identity is read from the current checkout; directory and symlink fixtures are created under unique OS temporary directories and removed after each test.',
     patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3`,
+  },
+  'pin-playwright-browser-config.test.mjs': {
+    scope:
+      'The apply/restore regression uses an isolated OS temporary directory and runs the helper as a child process; its config and symlink-target fixtures are confined to that directory.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=2 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1`,
   },
   'process-identity.test.mjs': {
     scope:
@@ -496,6 +501,7 @@ describe('script-test resource boundary audit', () => {
     }
   }, 15_000);
 
+  // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
   it('keeps process-wide environment mutation separate from filesystem writes', () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name, findings }) => [name, findings]));
     for (const { file, keys, evidence, rule } of PROCESS_ENV_WRITES) {
@@ -510,5 +516,5 @@ describe('script-test resource boundary audit', () => {
         ).toBe(true);
       }
     }
-  });
+  }, 15_000);
 });

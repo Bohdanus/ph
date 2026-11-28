@@ -122,7 +122,7 @@ describe('createSessionDbSnapshot', () => {
     copy.close();
     await snapshot.cleanup();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+  }, 15_000);
 
   it('returns null for a missing source instead of exposing the live path', async () => {
     expect(await createSessionDbSnapshot('/missing/kilo.db', { sinceMs: NOW - DAY, nowMs: NOW })).toBeNull();

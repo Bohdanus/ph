@@ -326,39 +326,37 @@ jobs:
             shard: 1
             shards: 2
             timeout: 35
-            install-command: npx playwright install --with-deps chrome
+            chrome-version: '156.0.8078.47'
           - platform: windows
             os: windows-latest
             shard: 1
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            chrome-version: '156.0.8078.47'
           - platform: macos
             os: macos-latest
             shard: 1
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            chrome-version: '156.0.8078.47'
           - platform: linux
             os: ubuntu-latest
             shard: 2
             shards: 2
             timeout: 35
-            install-command: npx playwright install --with-deps chrome
+            chrome-version: '156.0.8078.47'
           - platform: windows
             os: windows-latest
             shard: 2
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            chrome-version: '156.0.8078.47'
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
-    env:
-      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.47'
+            chrome-version: '156.0.8078.47'
     needs: validate-dispatch
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -369,6 +367,29 @@ jobs:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -378,21 +399,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chrome
-        # `playwright.config.ts` sets `channel: 'chrome'` — the Chrome stable
-        # channel that Playwright installs, NOT the system browser. On Linux
-        # `--with-deps` pulls the apt packages Chrome needs; on Windows and
-        # macOS it is a bare `npx playwright install chrome` (the `--with-deps`
-        # flag is Linux-only; the matrix carries an explicit command for each
-        # runner so macOS and Windows never rely on shell semantics).
-        #
-        # No `actions/cache` step on purpose. That directory is where Playwright
-        # unpacks the browsers IT downloads, and this job installs none: the
-        # `chrome` channel goes through the OS package manager on Linux. A cache
-        # keyed on `~/.cache/ms-playwright` here would carry an absent directory,
-        # hit on every run, and save nothing. The install below is apt on Linux,
-        # which is not cacheable.
-        run: ${{ matrix.install-command }}
+      - name: Install pinned Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        with:
+          chrome-version: ${{ matrix.chrome-version }}
+          install-dependencies: ${{ matrix.platform == 'linux' }}
+
+      - name: Verify pinned Chrome version
+        if: ${{ steps.setup-chrome.outputs.chrome-version != matrix.chrome-version || steps.setup-chrome.outputs.chrome-path == '' }}
+        run: exit 1
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
@@ -413,7 +440,15 @@ jobs:
         # here is a new defect unless e2e/OPEN_PROBLEMS.md says otherwise, and
         # filtering failures out would hide the one signal this job now exists to
         # give.
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Upload Playwright report
         # `always()`, and NOT `!cancelled()`. `cancel-in-progress: true` at the top

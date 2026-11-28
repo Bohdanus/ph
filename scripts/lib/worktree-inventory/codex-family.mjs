@@ -10,17 +10,221 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TAIL_LINES = 500;
 const MAX_TAIL_BYTES = 16 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024;
+const MAX_COMPRESSED_BYTES = 512 * 1024 * 1024;
+const MAX_DECOMPRESS_STDERR_BYTES = 64 * 1024;
+const DECOMPRESS_TIMEOUT_MS = 15_000;
 const READ_BLOCK_BYTES = 64 * 1024;
 const FILE_SNAPSHOT_FIELDS = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'];
+const CODEX_ZSTD_TAIL_SCRIPT = `
+const fs = require('node:fs');
+const { createZstdDecompress } = require('node:zlib');
+const inputPath = process.argv[1];
+const maxOutputBytes = Number(process.argv[2]);
+const maxTailBytes = Number(process.argv[3]);
+const decoder = createZstdDecompress();
+let input;
+let decodedBytes = 0;
+let tailChunks = [];
+let tailLength = 0;
+let failed = false;
+function fail(error) {
+  if (failed) return;
+  failed = true;
+  process.exitCode = 1;
+  process.stderr.write(String(error?.message || error).slice(0, 1024));
+  input?.destroy();
+  decoder.destroy();
+}
+decoder.on('data', (chunk) => {
+  if (failed) return;
+  decodedBytes += chunk.length;
+  if (decodedBytes > maxOutputBytes) {
+    fail(new Error('Decompressed Codex rollout exceeds the safety limit'));
+    return;
+  }
+  if (chunk.length >= maxTailBytes) {
+    tailChunks = [chunk.subarray(chunk.length - maxTailBytes)];
+    tailLength = maxTailBytes;
+    return;
+  }
+  tailChunks.push(chunk);
+  tailLength += chunk.length;
+  while (tailLength > maxTailBytes) {
+    const excess = tailLength - maxTailBytes;
+    const first = tailChunks[0];
+    if (first.length <= excess) {
+      tailChunks.shift();
+      tailLength -= first.length;
+    } else {
+      tailChunks[0] = first.subarray(excess);
+      tailLength -= excess;
+    }
+  }
+});
+decoder.on('error', fail);
+decoder.on('end', () => {
+  if (!failed) process.stdout.write(Buffer.concat(tailChunks, tailLength));
+});
+input = fs.createReadStream(inputPath);
+input.on('error', fail);
+input.pipe(decoder);
+`;
+
+const WSL_CODEX_SNAPSHOT_SCRIPT = [
+  'import base64, json, sqlite3, sys',
+  'from pathlib import Path',
+  'db_path = base64.b64decode(sys.argv[1]).decode("utf-8")',
+  'uri = Path(db_path).as_uri() + "?mode=ro"',
+  'db = sqlite3.connect(uri, uri=True, timeout=15)',
+  'db.row_factory = sqlite3.Row',
+  'db.execute("PRAGMA query_only = ON")',
+  'db.execute("BEGIN")',
+  'backfill = db.execute("SELECT status FROM backfill_state WHERE id = 1").fetchone()',
+  'threads = [dict(row) for row in db.execute("SELECT id, rollout_path, attached_thread_parent_id FROM threads")]',
+  'edges = [dict(row) for row in db.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges")]',
+  'print(json.dumps({"backfill": dict(backfill) if backfill else None, "threads": threads, "edges": edges}))',
+  'db.close()',
+].join(';');
+
+function snapshotDatabase(snapshot) {
+  return {
+    prepare(sql) {
+      if (sql === 'SELECT status FROM backfill_state WHERE id = 1') {
+        return { get: () => snapshot.backfill ?? undefined };
+      }
+      if (sql === 'SELECT id, rollout_path, attached_thread_parent_id FROM threads') {
+        return { all: () => snapshot.threads };
+      }
+      if (sql === 'SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges') {
+        return { all: () => snapshot.edges };
+      }
+      throw new Error('unsupported query against read-only Codex snapshot');
+    },
+    close() {},
+  };
+}
+
+function defaultWslPathToWindows(path) {
+  const result = spawnSync('wslpath', ['-w', path], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the mounted Codex database (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!win32.isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Windows database path');
+  return mapped;
+}
+
+export function openWslCodexDatabase(
+  dbPath,
+  { run = spawnSync, wslPathToWindows = defaultWslPathToWindows, windowsPathToWsl = defaultWindowsPathToWsl } = {}
+) {
+  const windowsDbPath = wslPathToWindows(dbPath);
+  const commandPath = windowsPathToWsl('C:\\Windows\\System32\\cmd.exe');
+  const pathBase64 = Buffer.from(windowsDbPath, 'utf8').toString('base64');
+  const result = run(commandPath, ['/c', 'python', '-c', WSL_CODEX_SNAPSHOT_SCRIPT, pathBase64], {
+    encoding: 'utf8',
+    timeout: 25_000,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error)
+    throw new Error('Windows Python could not read the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error(
+      'Windows Python could not read the mounted Codex database (exit ' +
+        (result.status ?? 'unknown') +
+        (result.stderr ? ': ' + String(result.stderr).trim().slice(0, 200) : '') +
+        ')'
+    );
+  }
+  let snapshot;
+  try {
+    snapshot = JSON.parse(String(result.stdout ?? ''));
+  } catch (error) {
+    throw new Error('Windows Python returned an invalid Codex database snapshot: ' + error.message);
+  }
+  if (!Array.isArray(snapshot?.threads) || !Array.isArray(snapshot?.edges)) {
+    throw new Error('Windows Python returned an incomplete Codex database snapshot');
+  }
+  return snapshotDatabase(snapshot);
+}
+
+function openCodexDatabase(dbPath) {
+  if (
+    process.platform === 'linux' &&
+    (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) &&
+    /^\/mnt\//i.test(dbPath)
+  ) {
+    return openWslCodexDatabase(dbPath);
+  }
+  return new DatabaseSync(dbPath, { readOnly: true });
+}
+
+function defaultWindowsPathToWsl(rolloutPath) {
+  const result = spawnSync('wslpath', ['-u', rolloutPath], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the Windows Codex rollout path: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the Windows Codex rollout path (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Linux rollout path');
+  return mapped;
+}
+
+/**
+ * Resolve Codex rollout paths stored by a Windows host when the repository tools
+ * run inside WSL. CODEX_HOME must point at the Windows .codex directory mounted
+ * in WSL; readCodexRollout still checks that the mapped file stays inside it.
+ */
+export function resolveCodexRolloutPath(
+  rolloutPath,
+  baseDirectory,
+  { platform = process.platform, env = process.env, convertWindowsPath = defaultWindowsPathToWsl } = {}
+) {
+  if (typeof rolloutPath !== 'string' || rolloutPath.length === 0) {
+    throw new Error('Codex rollout path is empty or invalid');
+  }
+  const isAbsoluteForPlatform = platform === 'win32' ? win32.isAbsolute(rolloutPath) : posix.isAbsolute(rolloutPath);
+  if (isAbsoluteForPlatform) return rolloutPath;
+  if (win32.isAbsolute(rolloutPath)) {
+    if (platform !== 'linux' || !(env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
+      throw new Error('Windows-absolute Codex rollout paths require WSL');
+    }
+    return convertWindowsPath(rolloutPath);
+  }
+  return resolve(baseDirectory, rolloutPath);
+}
 
 function sameFileSnapshot(before, after) {
   return FILE_SNAPSHOT_FIELDS.every((field) => before[field] === after[field]);
@@ -221,7 +425,15 @@ function tailText(buffer) {
 export function readCodexRollout(path, codexHome, { decompress = spawnSync, stat = statSync, fstat = fstatSync } = {}) {
   if (!isAbsolute(path)) throw new Error('Codex rollout path is not absolute');
   const root = realpathSync(codexHome);
-  const realPath = realpathSync(path);
+  // Codex can compact a rollout to `.jsonl.zst` without updating the state index.
+  let sourcePath = path;
+  try {
+    lstatSync(sourcePath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT' || !sourcePath.endsWith('.jsonl')) throw error;
+    sourcePath = `${sourcePath}.zst`;
+  }
+  const realPath = realpathSync(sourcePath);
   const pathFromRoot = relative(root, realPath);
   if (pathFromRoot === '..' || pathFromRoot.startsWith(`..${sep}`) || isAbsolute(pathFromRoot)) {
     throw new Error('Codex rollout resolves outside the state directory');
@@ -230,20 +442,30 @@ export function readCodexRollout(path, codexHome, { decompress = spawnSync, stat
   if (!initialSnapshot.isFile()) throw new Error('Codex rollout is not a regular file');
   path = realPath;
   if (!path.endsWith('.zst')) return readTail(path, initialSnapshot, fstat);
+  if (initialSnapshot.size > BigInt(MAX_COMPRESSED_BYTES)) {
+    throw new Error('Compressed Codex rollout exceeds the 512 MiB safety limit');
+  }
 
-  const result = decompress('zstd', ['-dc', path], {
-    maxBuffer: MAX_DECOMPRESSED_BYTES,
-    timeout: 15_000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = decompress(
+    process.execPath,
+    ['-e', CODEX_ZSTD_TAIL_SCRIPT, path, String(MAX_DECOMPRESSED_BYTES), String(MAX_TAIL_BYTES)],
+    {
+      maxBuffer: MAX_TAIL_BYTES + MAX_DECOMPRESS_STDERR_BYTES,
+      timeout: DECOMPRESS_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
   if (result?.error) throw result.error;
-  if (result?.status !== 0)
-    throw new Error(`zstd could not read the Codex rollout (exit ${result?.status ?? 'unknown'})`);
-  if (!Buffer.isBuffer(result.stdout)) throw new Error('zstd did not return rollout bytes');
+  if (result?.status !== 0) {
+    const detail = Buffer.isBuffer(result?.stderr) ? result.stderr.toString('utf8').trim().slice(0, 1024) : '';
+    throw new Error(`Node zstd decoder could not read the Codex rollout${detail ? `: ${detail}` : ''}`);
+  }
+  if (!Buffer.isBuffer(result.stdout)) throw new Error('Node zstd decoder did not return rollout bytes');
+  if (result.stdout.length > MAX_TAIL_BYTES) throw new Error('Codex rollout tail exceeds the 16 MiB safety limit');
   if (!sameFileSnapshot(initialSnapshot, stat(realPath, { bigint: true }))) {
     throw new Error('Codex rollout changed while it was being decompressed');
   }
-  return tailText(result.stdout.subarray(-MAX_TAIL_BYTES));
+  return tailText(result.stdout);
 }
 
 function failure(status, chatId, reason, extra = {}) {
@@ -259,8 +481,10 @@ export function inspectCodexFamily(
   chatId,
   {
     dbPath = resolveCodexStateDb().path,
-    open = (path) => new DatabaseSync(path, { readOnly: true }),
+    open = openCodexDatabase,
     read = readCodexRollout,
+    resolveRolloutPath = resolveCodexRolloutPath,
+    rolloutPathOptions = {},
   } = {}
 ) {
   if (!isCodexThreadId(chatId)) return failure('not-applicable', chatId, 'Chat trailer is not a Codex UUID');
@@ -337,9 +561,7 @@ export function inspectCodexFamily(
       }
       let transcript;
       try {
-        const rolloutPath = isAbsolute(row.rollout_path)
-          ? row.rollout_path
-          : resolve(dirname(dbPath), row.rollout_path);
+        const rolloutPath = resolveRolloutPath(row.rollout_path, dirname(dbPath), rolloutPathOptions);
         transcript = read(rolloutPath, dirname(dbPath));
       } catch (error) {
         family.push({ id, status: 'unproven', reason: error.message });

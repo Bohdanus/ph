@@ -2,14 +2,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import {
   codexRolloutState,
   inspectCodexChatTrailers,
   inspectCodexFamily,
   isCodexThreadId,
+  openWslCodexDatabase,
   readCodexRollout,
+  resolveCodexRolloutPath,
   resolveCodexStateDb,
 } from '../lib/worktree-inventory/codex-family.mjs';
 
@@ -77,6 +80,101 @@ describe('Codex Chat trailer ownership', () => {
         run: () => ({ stdout: 'session:ses_e336c34a7ffeog4ekkAuKQy102\n' }),
       }).status
     ).toBe('not-applicable');
+  });
+
+  it('maps Windows-absolute Codex rollout paths through WSL and fails closed elsewhere', () => {
+    const windowsPath = '\\\\?\\C:\\Users\\2025\\.codex\\sessions\\rollout.jsonl';
+    const mappedPath = '/mnt/c/Users/2025/.codex/sessions/rollout.jsonl';
+    let receivedPath = null;
+
+    expect(
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', {
+        platform: 'linux',
+        env: { WSL_DISTRO_NAME: 'Ubuntu' },
+        convertWindowsPath: (value) => {
+          receivedPath = value;
+          return mappedPath;
+        },
+      })
+    ).toBe(mappedPath);
+    expect(receivedPath).toBe(windowsPath);
+    expect(
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', {
+        platform: 'win32',
+        env: {},
+      })
+    ).toBe(windowsPath);
+    expect(() =>
+      resolveCodexRolloutPath(windowsPath, '/mnt/c/Users/2025/.codex', { platform: 'linux', env: {} })
+    ).toThrow('Windows-absolute Codex rollout paths require WSL');
+    expect(resolveCodexRolloutPath('sessions/rollout.jsonl', '/mnt/c/Users/2025/.codex')).toBe(
+      resolve('/mnt/c/Users/2025/.codex', 'sessions/rollout.jsonl')
+    );
+  });
+
+  it('reads Windows Codex rollout records through the WSL mount and retains root containment', () => {
+    const directory = tempDir();
+    const mappedDirectory = join(directory, 'sessions');
+    mkdirSync(mappedDirectory);
+    const mappedRollout = join(mappedDirectory, ROOT + '.jsonl');
+    writeFileSync(mappedRollout, completeRollout());
+    const windowsRollout = '\\\\?\\C:\\Users\\2025\\.codex\\sessions\\' + ROOT + '.jsonl';
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, windowsRollout, null);
+    db.close();
+
+    const result = inspectCodexFamily(ROOT, {
+      dbPath: path,
+      rolloutPathOptions: {
+        platform: 'linux',
+        env: { WSL_DISTRO_NAME: 'Ubuntu' },
+        convertWindowsPath: (value) => {
+          expect(value).toBe(windowsRollout);
+          return mappedRollout;
+        },
+      },
+    });
+    expect(result.status).toBe('complete');
+    expect(result.family).toContainEqual(expect.objectContaining({ id: ROOT, status: 'complete' }));
+  });
+
+  it('reads a mounted WSL Codex database through a read-only Windows Python snapshot', () => {
+    const snapshot = {
+      backfill: { status: 'complete' },
+      threads: [{ id: ROOT, rollout_path: '/mnt/c/Users/2025/.codex/root.jsonl', attached_thread_parent_id: null }],
+      edges: [],
+    };
+    let invocation;
+    const db = openWslCodexDatabase('/mnt/c/Users/2025/.codex/state_5.sqlite', {
+      wslPathToWindows: (value) => {
+        expect(value).toBe('/mnt/c/Users/2025/.codex/state_5.sqlite');
+        return 'C:\\Users\\2025\\.codex\\state_5.sqlite';
+      },
+      windowsPathToWsl: (value) => {
+        expect(value).toBe('C:\\Windows\\System32\\cmd.exe');
+        return '/mnt/c/Windows/System32/cmd.exe';
+      },
+      run: (command, args, options) => {
+        invocation = { command, args, options };
+        return { status: 0, stdout: JSON.stringify(snapshot), stderr: '' };
+      },
+    });
+
+    expect(invocation.command).toBe('/mnt/c/Windows/System32/cmd.exe');
+    expect(invocation.args.slice(0, 4)).toMatchObject(['/c', 'python', '-c', expect.any(String)]);
+    expect(invocation.args[4]).toBe(Buffer.from('C:\\Users\\2025\\.codex\\state_5.sqlite').toString('base64'));
+    expect(invocation.args[3]).toContain('mode=ro');
+    expect(invocation.args[3]).toContain('query_only = ON');
+    expect(invocation.args[4]).not.toContain('C:\\Users\\2025');
+    expect(invocation.options).toMatchObject({ encoding: 'utf8', timeout: 25_000 });
+    expect(db.prepare('SELECT status FROM backfill_state WHERE id = 1').get()).toEqual({ status: 'complete' });
+    expect(db.prepare('SELECT id, rollout_path, attached_thread_parent_id FROM threads').all()).toEqual(
+      snapshot.threads
+    );
+    expect(db.prepare('SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges').all()).toEqual(
+      snapshot.edges
+    );
+    expect(() => db.prepare('DELETE FROM threads')).toThrow('unsupported query');
   });
 
   it('reads Chat trailers from the exact tip without relying on the thread git branch', () => {
@@ -174,6 +272,59 @@ describe('Codex Chat trailer ownership', () => {
     expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({ status: 'unproven', chatId: ROOT });
   });
 
+  it('rejects relative rollout paths that escape the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const externalRollout = join(external, ROOT + '.jsonl');
+    writeFileSync(externalRollout, completeRollout());
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, relative(directory, externalRollout), null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({
+          status: 'unproven',
+          reason: expect.stringContaining('outside the state directory'),
+        }),
+      ],
+    });
+  });
+
+  it('rejects WSL-mapped Windows rollout paths outside the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const externalRollout = join(external, ROOT + '.jsonl');
+    writeFileSync(externalRollout, completeRollout());
+    const windowsRollout = 'C:\\Users\\2025\\.codex\\sessions\\rollout.jsonl';
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, windowsRollout, null);
+    db.close();
+
+    expect(
+      inspectCodexFamily(ROOT, {
+        dbPath: path,
+        rolloutPathOptions: {
+          platform: 'linux',
+          env: { WSL_DISTRO_NAME: 'Ubuntu' },
+          convertWindowsPath: (value) => {
+            expect(value).toBe(windowsRollout);
+            return externalRollout;
+          },
+        },
+      })
+    ).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({
+          status: 'unproven',
+          reason: expect.stringContaining('outside the state directory'),
+        }),
+      ],
+    });
+  });
+
   it('refuses rollout symlinks that resolve outside the Codex state directory', () => {
     const directory = tempDir();
     const external = tempDir();
@@ -184,6 +335,38 @@ describe('Codex Chat trailer ownership', () => {
     writeFileSync(externalRollout, completeRollout());
     symlinkSync(external, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
     db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, linkedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({ status: 'unproven', reason: expect.stringContaining('outside the state directory') }),
+      ],
+    });
+  });
+
+  it('reads a compressed sibling when the indexed uncompressed rollout has been compacted', () => {
+    const directory = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const indexedRollout = join(directory, `${ROOT}.jsonl`);
+    const compressedRollout = `${indexedRollout}.zst`;
+    writeFileSync(compressedRollout, zstdCompressSync(Buffer.from(completeRollout())));
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path }).status).toBe('complete');
+  });
+
+  it('keeps compressed-sibling fallback inside the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const externalRollout = join(external, `${ROOT}.jsonl.zst`);
+    const linkedDirectory = join(directory, 'external-rollouts');
+    const indexedRollout = join(linkedDirectory, `${ROOT}.jsonl`);
+    writeFileSync(externalRollout, 'compressed fixture');
+    symlinkSync(external, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
     db.close();
 
     expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
@@ -215,6 +398,24 @@ describe('Codex Chat trailer ownership', () => {
     expect(result.family[0].reason).toContain('changed while its tail was being read');
   });
 
+  it('rejects compressed input above the size limit before starting the decoder', () => {
+    const directory = tempDir();
+    const rollout = join(directory, ROOT + '.jsonl.zst');
+    writeFileSync(rollout, 'compressed fixture');
+    let decoderStarted = false;
+
+    expect(() =>
+      readCodexRollout(rollout, directory, {
+        stat: () => ({ size: 512n * 1024n * 1024n + 1n, isFile: () => true }),
+        decompress: () => {
+          decoderStarted = true;
+          return { status: 0, stdout: Buffer.from(completeRollout()) };
+        },
+      })
+    ).toThrow('Compressed Codex rollout exceeds the 512 MiB safety limit');
+    expect(decoderStarted).toBe(false);
+  });
+
   it('caps compressed rollout output and treats decompression overflow as unproven', () => {
     const directory = tempDir();
     const { path, db } = createCodexDb(directory);
@@ -224,11 +425,14 @@ describe('Codex Chat trailer ownership', () => {
     db.close();
 
     const decompress = (command, args, options) => {
-      expect(command).toBe('zstd');
-      expect(args[0]).toBe('-dc');
-      expect(args[1]).toMatch(/\.jsonl\.zst$/);
+      expect(command).toBe(process.execPath);
+      expect(args[0]).toBe('-e');
+      expect(args[1]).toContain('createZstdDecompress');
+      expect(args[2]).toMatch(new RegExp(`${ROOT}\\.jsonl\\.zst$`));
+      expect(args[3]).toBe(String(4 * 1024 * 1024 * 1024));
+      expect(args[4]).toBe(String(16 * 1024 * 1024));
       expect(options).toMatchObject({
-        maxBuffer: 64 * 1024 * 1024,
+        maxBuffer: 16 * 1024 * 1024 + 64 * 1024,
         timeout: 15_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -254,9 +458,10 @@ describe('Codex Chat trailer ownership', () => {
       read: (rolloutPath, codexHome) =>
         readCodexRollout(rolloutPath, codexHome, {
           decompress: () => ({
-            error: Object.assign(new Error('stdout maxBuffer length exceeded'), { code: 'ENOBUFS' }),
+            error: Object.assign(new Error('spawn output buffer exceeded'), { code: 'ENOBUFS' }),
             status: null,
             stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
           }),
         }),
     });

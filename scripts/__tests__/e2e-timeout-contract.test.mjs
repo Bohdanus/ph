@@ -271,6 +271,53 @@ describe('E2E timeout contract', () => {
     }
   });
 
+  it('applies the trusted pinned-browser override to source commits that predate it', () => {
+    const workflows = [
+      [ciWorkflow, 'e2e'],
+      [focusedE2EWorkflow, 'focused-e2e'],
+      [baselineCaptureWorkflow, 'capture'],
+      [platformBaselineCaptureWorkflow, 'capture'],
+    ];
+
+    for (const [workflow, jobName] of workflows) {
+      const job = readJobBlock(workflow, jobName);
+      const validateTrustedPath = job.indexOf('- name: Validate trusted checkout path');
+      const trustedCheckout = job.indexOf('- name: Checkout trusted pinned-browser patcher');
+      const preservePatcher = job.indexOf('- name: Preserve trusted pinned-browser patcher');
+      const applyOverride = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
+      const verifyResolvedBrowser = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify');
+      const verifyBrowserStep = job.indexOf('- name: Verify resolved pinned browser');
+      const restoreConfig = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore');
+      const testCommands = readPlaywrightRunCommands(job).map((command) => job.indexOf(`run: ${command}`));
+      const checkoutBlock = job.slice(trustedCheckout, preservePatcher);
+      const preserveBlock = job.slice(preservePatcher, job.indexOf('\n      - name:', preservePatcher + 1));
+      const restoreBlock = job.slice(job.lastIndexOf('- name: Restore checked-out Playwright config'));
+
+      expect(trustedCheckout).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeLessThan(trustedCheckout);
+      expect(job.slice(validateTrustedPath, trustedCheckout)).toContain(
+        '[[ -e trusted-workflow || -L trusted-workflow ]]'
+      );
+      expect(preservePatcher).toBeGreaterThan(trustedCheckout);
+      expect(checkoutBlock).toContain('ref: ${{ github.sha }}');
+      expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('cp trusted-workflow/scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('rm -rf -- trusted-workflow');
+      expect(applyOverride).toBeGreaterThan(job.indexOf('name: Verify pinned Chrome version'));
+      expect(verifyResolvedBrowser).toBeGreaterThan(applyOverride);
+      const verifyBrowserBlock = job.slice(verifyBrowserStep, job.indexOf('\n      - name:', verifyBrowserStep + 1));
+      expect(verifyBrowserBlock).toContain('shell: bash');
+      expect(testCommands.length).toBeGreaterThan(0);
+      expect(Math.min(...testCommands)).toBeGreaterThan(verifyResolvedBrowser);
+      expect(restoreConfig).toBeGreaterThan(Math.max(...testCommands));
+      expect(restoreBlock).toContain('if: ${{ always() }}');
+      expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
+      expect(job.match(/PLAYWRIGHT_CHROME_PATH:/g)).toHaveLength(testCommands.length + 1);
+      expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
+    }
+  });
+
   it('keeps ten minutes of nominal job headroom for each supported focused-E2E platform', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');

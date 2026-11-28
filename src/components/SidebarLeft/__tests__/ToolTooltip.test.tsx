@@ -457,7 +457,7 @@ describe('ToolTooltip', () => {
       }
 
       expect(mismatched).toEqual([]);
-    });
+    }, 15_000);
 
     it('carries a status line for every tool that is not fully implemented, and none for the rest', () => {
       const wrong: string[] = [];

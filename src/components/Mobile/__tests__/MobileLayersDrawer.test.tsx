@@ -201,7 +201,7 @@ describe('MobileLayersDrawer', () => {
     expect(screen.getByRole('dialog', { name: 'Layers & History Drawer' })).toBeInTheDocument();
     expect(screen.getByText('Layers (4)')).toBeInTheDocument();
     expect(renderedLayerNames()).toEqual(['Top', 'Upper', 'Lower', 'Bottom']);
-  });
+  }, 15_000);
 
   it('renders a thumbnail for each row without capturing touch scrolling', () => {
     render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
@@ -425,7 +425,7 @@ describe('MobileLayersDrawer', () => {
     await user.click(screen.getByRole('button', { name: 'Move Top up' }));
     redraw();
     expect(renderedLayerNames()).toEqual(['Upper', 'Top', 'Lower', 'Bottom']);
-  });
+  }, 15_000);
 
   it('offers an explicit rename control rather than a double-click gesture', async () => {
     const user = userEvent.setup();

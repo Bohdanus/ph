@@ -269,7 +269,35 @@ describe('healingBrush exact pixel coverage', () => {
 
     expect(at(canvas.pixels, 3, 4)).toEqual([39, 109, 109, 255]);
     expect(at(canvas.pixels, 3, 3)).toEqual([52, 104, 104, 255]);
-    expect(at(canvas.pixels, 2, 4)).toEqual(gradientPixel(2, 4));
+    for (const [x, y] of [
+      [2, 4],
+      [6, 4],
+      [4, 2],
+      [4, 6],
+    ]) {
+      expect(at(canvas.pixels, x, y)).toEqual(gradientPixel(x, y));
+    }
+  });
+
+  it('interpolates dabs at 25% spacing to fill the gap between endpoint dabs', () => {
+    const canvas = run(
+      gradientFixture(),
+      args({
+        size: 3,
+        hardness: 100,
+        opacity: 1,
+        source: { x: 1, y: 1 },
+        points: [
+          { x: 4, y: 4 },
+          { x: 8, y: 4 },
+        ],
+        aligned: true,
+      })
+    );
+
+    // At size 3, this pixel is two pixels from either endpoint (radius 1.5).
+    // Only the interpolated dabs between them can heal it.
+    expect(at(canvas.pixels, 6, 4)).not.toEqual(gradientPixel(6, 4));
   });
 
   it('scales the corrected color by partial opacity', () => {
