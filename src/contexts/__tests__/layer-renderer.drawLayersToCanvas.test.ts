@@ -15,6 +15,13 @@ const CONTEXT_METHOD_NAMES = [
   'setTransform',
   'clearRect',
   'drawImage',
+  'beginPath',
+  'rect',
+  'clip',
+  'moveTo',
+  'lineTo',
+  'stroke',
+  'setLineDash',
 ] as const;
 
 function createDrawContext(canvas: HTMLCanvasElement | null = null) {
@@ -27,6 +34,13 @@ function createDrawContext(canvas: HTMLCanvasElement | null = null) {
     setTransform: vi.fn(),
     clearRect: vi.fn(),
     drawImage: vi.fn(),
+    beginPath: vi.fn(),
+    rect: vi.fn(),
+    clip: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+    setLineDash: vi.fn(),
     globalAlpha: 1,
     globalCompositeOperation: 'source-over' as GlobalCompositeOperation,
     filter: 'none',
@@ -176,6 +190,25 @@ function createPixelShapeLayer(id: string, pos: Pos): Layer {
     },
   };
   return createImageLayer(id, pos, { bitmap: null, source });
+}
+
+function createDrawLayer(id: string, pos: Pos, overrides: Partial<Layer> = {}): Layer {
+  const source: ToolLayerSource = {
+    kind: 'tool',
+    pos,
+    args: {
+      toolName: 'draw',
+      alpha: 1,
+      color: '#123456',
+      penType: 'pen',
+      lineWidth: 3,
+      points: [
+        { x: 1, y: 2 },
+        { x: 12, y: 8 },
+      ],
+    },
+  };
+  return createImageLayer(id, pos, { source, ...overrides });
 }
 
 const affineOperation = (transform: AffineTransform): LayerOperation => ({
@@ -617,6 +650,74 @@ describe('drawLayersToCanvas', () => {
     const staging = contextMockFor(stagingCanvasFor(target.canvas));
     expect(staging.drawImage).toHaveBeenCalledWith(tmpCanvas, 4, 6, 20, 10);
     expect(staging.drawImage).not.toHaveBeenCalledWith(layer.bitmap, 4, 6, 20, 10);
+  });
+
+  it('uses a committed Draw bitmap created at the current backing scale', () => {
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 20, height: 10 };
+    const bitmap = createBitmap(20, 10) as BitmapSource;
+    const layer = createDrawLayer('draw-layer', pos, { bitmap });
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480))).toBe(true);
+
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.drawImage).toHaveBeenCalledWith(bitmap, 4, 6, 20, 10);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('re-rasterizes a promoted low-resolution Draw bitmap for a larger backing scale', () => {
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 20, height: 10 };
+    const bitmap = createBitmap(20, 10) as BitmapSource;
+    const layer = createDrawLayer('draw-layer', pos, { bitmap });
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480), undefined, 2)).toBe(true);
+
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.beginPath).toHaveBeenCalled();
+    expect(staging.drawImage).not.toHaveBeenCalledWith(bitmap, 4, 6, 20, 10);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('uses a promoted high-resolution Draw bitmap at its matching backing scale', () => {
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 20, height: 10 };
+    const bitmap = createBitmap(40, 20) as BitmapSource;
+    const layer = createDrawLayer('draw-layer', pos, { bitmap });
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480), undefined, 2)).toBe(true);
+
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.drawImage).toHaveBeenCalledWith(bitmap, 4, 6, 20, 10);
+    expect(staging.beginPath).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('matches fractional backing scales to the Draw canvas integer dimensions', () => {
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 21, height: 11 };
+    const bitmap = createBitmap(31, 16) as BitmapSource;
+    const layer = createDrawLayer('draw-layer', pos, { bitmap });
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480), undefined, 1.5)).toBe(true);
+
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.drawImage).toHaveBeenCalledWith(bitmap, 4, 6, 21, 11);
+    expect(staging.beginPath).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('uses a pending Draw tmpCanvas instead of re-rasterizing its source args', () => {
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 20, height: 10 };
+    const tmpCanvas = createBitmap(20, 10) as BitmapSource;
+    const layer = createDrawLayer('draw-layer', pos, { bitmap: null, tmpCanvas });
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480))).toBe(true);
+
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.drawImage).toHaveBeenCalledWith(tmpCanvas, 4, 6, 20, 10);
+    expect(consoleError).not.toHaveBeenCalled();
   });
 
   it('applies layer opacity and blend mode to the staging context only', () => {
