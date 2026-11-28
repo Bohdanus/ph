@@ -6,13 +6,13 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 ## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅, Phase 6 Partially Complete ✅)
 
-**Implemented (~74 filters):**
+**Implemented (~77 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
 - Blur Gallery: Field Blur, Iris Blur, Tilt-Shift, Path Blur, Spin Blur
 - Noise: Add Noise
-- Distort: Pinch, Twirl, Displace, Perspective, Lens Correction, Glass, Ocean Ripple, Polar Coordinates
+- Distort: Pinch, Twirl, Displace, Perspective, Lens Correction, Glass, Ocean Ripple, Polar Coordinates, Ripple, Shear, Spherize
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
 - Sketch: Bas Relief, Chalk & Charcoal, Charcoal
@@ -110,9 +110,9 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 | Ocean Ripple      | `distort.ocean-ripple` | Medium     | ✅ Done (ocean-like distortion) |
 | Pinch             | `distort.pinch`        | Low        | ✅ Done                    |
 | Polar Coordinates | `distort.polar-coords` | Medium     | ✅ Done (rect↔polar conversion) |
-| Ripple            | `distort.ripple`       | Low        | ✅ Template exists         |
-| Shear             | `distort.shear`        | Medium     | Curve-based distortion     |
-| Spherize          | `distort.spherize`     | Medium     | 3D sphere wrap             |
+| Ripple            | `distort.ripple`       | Low        | ✅ Done                    |
+| Shear             | `distort.shear`        | Medium     | ✅ Done (curve-based distortion) |
+| Spherize          | `distort.spherize`     | Medium     | ✅ Done (3D sphere wrap) |
 | Twirl             | `distort.twirl`        | Low        | ✅ Done                    |
 | Wave              | `distort.wave`         | Medium     | Controlled ripple          |
 | ZigZag            | `distort.zigzag`       | Medium     | Radial wave patterns       |
@@ -284,4 +284,4 @@ For each filter:
 
 Update this file with progress checkboxes as filters are completed.
 
-**Next Up:** Phase 6 Distort Filters (Shear, Spherize, Ripple, Wave, ZigZag)
+**Next Up:** Phase 6 Distort Filters (Wave, ZigZag)
