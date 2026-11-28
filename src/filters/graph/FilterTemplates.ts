@@ -2445,6 +2445,387 @@ register({
 });
 
 register({
+  type: 'stylize.diffuse',
+  label: 'Diffuse',
+  category: 'stylize',
+  icon: 'stylize-diffuse',
+  params: [
+    {
+      name: 'mode',
+      label: 'Mode',
+      type: 'select',
+      defaultValue: 'normal',
+      options: [
+        { label: 'Normal', value: 'normal' },
+        { label: 'Darken Only', value: 'darken' },
+        { label: 'Lighten Only', value: 'lighten' },
+      ],
+    },
+    {
+      name: 'amount',
+      label: 'Amount',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'diffuse',
+});
+
+register({
+  type: 'stylize.emboss',
+  label: 'Emboss',
+  category: 'stylize',
+  icon: 'stylize-emboss',
+  params: [
+    {
+      name: 'angle',
+      label: 'Angle',
+      type: 'slider',
+      defaultValue: 135,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+    {
+      name: 'height',
+      label: 'Height',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'amount',
+      label: 'Amount',
+      type: 'slider',
+      defaultValue: 100,
+      min: 1,
+      max: 500,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'emboss',
+});
+
+register({
+  type: 'stylize.find-edges',
+  label: 'Find Edges',
+  category: 'stylize',
+  icon: 'stylize-find-edges',
+  params: [],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'find-edges',
+});
+
+register({
+  type: 'stylize.extrude',
+  label: 'Extrude',
+  category: 'stylize',
+  icon: 'stylize-extrude',
+  params: [
+    {
+      name: 'type',
+      label: 'Type',
+      type: 'select',
+      defaultValue: 'blocks',
+      options: [
+        { label: 'Blocks', value: 'blocks' },
+        { label: 'Pyramids', value: 'pyramids' },
+      ],
+    },
+    {
+      name: 'size',
+      label: 'Size',
+      type: 'slider',
+      defaultValue: 10,
+      min: 2,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'depth',
+      label: 'Depth',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'randomSeed',
+      label: 'Random Seed',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 1000,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'extrude',
+});
+
+register({
+  type: 'stylize.glowing-edges',
+  label: 'Glowing Edges',
+  category: 'stylize',
+  icon: 'stylize-glowing-edges',
+  params: [
+    {
+      name: 'edgeWidth',
+      label: 'Edge Width',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'edgeBrightness',
+      label: 'Edge Brightness',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'glowing-edges',
+});
+
+register({
+  type: 'stylize.oil-paint',
+  label: 'Oil Paint',
+  category: 'stylize',
+  icon: 'stylize-oil-paint',
+  params: [
+    {
+      name: 'stylization',
+      label: 'Stylization',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'cleanliness',
+      label: 'Cleanliness',
+      type: 'slider',
+      defaultValue: 7,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'scale',
+      label: 'Scale',
+      type: 'slider',
+      defaultValue: 1.0,
+      min: 0.1,
+      max: 5.0,
+      step: 0.1,
+    },
+    {
+      name: 'bristleDetail',
+      label: 'Bristle Detail',
+      type: 'slider',
+      defaultValue: 5,
+      min: 0,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'angularDirection',
+      label: 'Angular Direction',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 360,
+      step: 1,
+    },
+    {
+      name: 'shine',
+      label: 'Shine',
+      type: 'slider',
+      defaultValue: 0.5,
+      min: 0.0,
+      max: 1.0,
+      step: 0.1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'oil-paint',
+});
+
+register({
+  type: 'stylize.solarize',
+  label: 'Solarize',
+  category: 'stylize',
+  icon: 'stylize-solarize',
+  params: [
+    {
+      name: 'threshold',
+      label: 'Threshold',
+      type: 'slider',
+      defaultValue: 128,
+      min: 0,
+      max: 255,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'solarize',
+});
+
+register({
+  type: 'stylize.tiles',
+  label: 'Tiles',
+  category: 'stylize',
+  icon: 'stylize-tiles',
+  params: [
+    {
+      name: 'numTiles',
+      label: 'Number of Tiles',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'maxOffset',
+      label: 'Maximum Offset',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'fillEmpty',
+      label: 'Fill Empty Area',
+      type: 'select',
+      defaultValue: 'background',
+      options: [
+        { label: 'Background Color', value: 'background' },
+        { label: 'Foreground Color', value: 'foreground' },
+        { label: 'Inverse Image', value: 'inverse' },
+        { label: 'No Fill', value: 'none' },
+      ],
+    },
+    {
+      name: 'randomSeed',
+      label: 'Random Seed',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 1000,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'tiles',
+});
+
+register({
+  type: 'stylize.trace-contour',
+  label: 'Trace Contour',
+  category: 'stylize',
+  icon: 'stylize-trace-contour',
+  params: [
+    {
+      name: 'level',
+      label: 'Level',
+      type: 'slider',
+      defaultValue: 128,
+      min: 0,
+      max: 255,
+      step: 1,
+    },
+    {
+      name: 'edgeType',
+      label: 'Edge Type',
+      type: 'select',
+      defaultValue: 'lower',
+      options: [
+        { label: 'Lower', value: 'lower' },
+        { label: 'Upper', value: 'upper' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'trace-contour',
+});
+
+register({
+  type: 'stylize.wind',
+  label: 'Wind',
+  category: 'stylize',
+  icon: 'stylize-wind',
+  params: [
+    {
+      name: 'method',
+      label: 'Method',
+      type: 'select',
+      defaultValue: 'wind',
+      options: [
+        { label: 'Wind', value: 'wind' },
+        { label: 'Blast', value: 'blast' },
+        { label: 'Stagger', value: 'stagger' },
+      ],
+    },
+    {
+      name: 'direction',
+      label: 'Direction',
+      type: 'select',
+      defaultValue: 'from-left',
+      options: [
+        { label: 'From Left', value: 'from-left' },
+        { label: 'From Right', value: 'from-right' },
+      ],
+    },
+    {
+      name: 'strength',
+      label: 'Strength',
+      type: 'slider',
+      defaultValue: 10,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'wind',
+});
+
+register({
   type: 'artistic.colored-pencil',
   label: 'Colored Pencil',
   category: 'artistic',

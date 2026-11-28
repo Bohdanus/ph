@@ -438,6 +438,16 @@ export class WebGLFilterRenderer {
       'texture.patchwork': 'patchwork',
       'texture.stained-glass': 'stained-glass',
       'texture.texturizer': 'texturizer',
+      'stylize.diffuse': 'diffuse',
+      'stylize.emboss': 'emboss',
+      'stylize.find-edges': 'find-edges',
+      'stylize.extrude': 'extrude',
+      'stylize.glowing-edges': 'glowing-edges',
+      'stylize.oil-paint': 'oil-paint',
+      'stylize.solarize': 'solarize',
+      'stylize.tiles': 'tiles',
+      'stylize.trace-contour': 'trace-contour',
+      'stylize.wind': 'wind',
     };
     return shaderMap[type] || null;
   }

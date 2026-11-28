@@ -4498,6 +4498,638 @@ void main() {
 }
 `;
 
+export const DIFFUSE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_mode; // 0=normal, 1=darken, 2=lighten
+uniform float u_amount;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float amount = u_amount / 50.0 * 0.05;
+  
+  // Random offset based on noise
+  vec2 offset = (noise(uv * 100.0) - 0.5) * 2.0 * amount;
+  
+  vec4 sampled;
+  if (u_mode == 0) {
+    // Normal: random displacement
+    sampled = texture(u_input, clamp(uv + offset, 0.0, 1.0));
+  } else if (u_mode == 1) {
+    // Darken Only: only displace darker pixels
+    float lum = luminance(color.rgb);
+    float factor = smoothstep(0.0, 0.5, 1.0 - lum);
+    sampled = texture(u_input, clamp(uv + offset * factor, 0.0, 1.0));
+  } else {
+    // Lighten Only: only displace lighter pixels
+    float lum = luminance(color.rgb);
+    float factor = smoothstep(0.0, 0.5, lum);
+    sampled = texture(u_input, clamp(uv + offset * factor, 0.0, 1.0));
+  }
+  
+  fragColor = vec4(clamp(sampled.rgb, 0.0, 1.0), sampled.a);
+}
+`;
+
+export const EMBOSS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_angle;
+uniform float u_height;
+uniform float u_amount;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  
+  float angleRad = u_angle * 3.14159 / 180.0;
+  float cosA = cos(angleRad);
+  float sinA = sin(angleRad);
+  
+  // Sample in emboss direction
+  vec2 dir = vec2(cosA, sinA) * u_height * texelSize;
+  vec4 color1 = texture(u_input, uv + dir);
+  vec4 color2 = texture(u_input, uv - dir);
+  
+  // Emboss = difference between offset samples
+  float diff = luminance(color1.rgb) - luminance(color2.rgb);
+  float emboss = diff * u_amount / 100.0 + 0.5;
+  
+  vec3 result = vec3(emboss);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const FIND_EDGES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  
+  // Sobel operator for edge detection
+  vec2 offsets[4] = vec2[](
+    vec2(-texelSize.x, -texelSize.y),
+    vec2(0.0, -texelSize.y),
+    vec2(texelSize.x, -texelSize.y),
+    vec2(-texelSize.x, 0.0)
+  );
+  
+  // 3x3 Sobel kernels
+  float Gx = 0.0;
+  float Gy = 0.0;
+  
+  // Top row
+  Gx += luminance(texture(u_input, uv + vec2(-texelSize.x, -texelSize.y)).rgb) * -1.0;
+  Gx += luminance(texture(u_input, uv + vec2(0.0, -texelSize.y)).rgb) * 0.0;
+  Gx += luminance(texture(u_input, uv + vec2(texelSize.x, -texelSize.y)).rgb) * 1.0;
+  
+  // Middle row
+  Gx += luminance(texture(u_input, uv + vec2(-texelSize.x, 0.0)).rgb) * -2.0;
+  Gx += luminance(texture(u_input, uv + vec2(0.0, 0.0)).rgb) * 0.0;
+  Gx += luminance(texture(u_input, uv + vec2(texelSize.x, 0.0)).rgb) * 2.0;
+  
+  // Bottom row
+  Gx += luminance(texture(u_input, uv + vec2(-texelSize.x, texelSize.y)).rgb) * -1.0;
+  Gx += luminance(texture(u_input, uv + vec2(0.0, texelSize.y)).rgb) * 0.0;
+  Gx += luminance(texture(u_input, uv + vec2(texelSize.x, texelSize.y)).rgb) * 1.0;
+  
+  // Gy kernel
+  Gy += luminance(texture(u_input, uv + vec2(-texelSize.x, -texelSize.y)).rgb) * -1.0;
+  Gy += luminance(texture(u_input, uv + vec2(0.0, -texelSize.y)).rgb) * -2.0;
+  Gy += luminance(texture(u_input, uv + vec2(texelSize.x, -texelSize.y)).rgb) * -1.0;
+  
+  Gy += luminance(texture(u_input, uv + vec2(-texelSize.x, 0.0)).rgb) * 0.0;
+  Gy += luminance(texture(u_input, uv + vec2(0.0, 0.0)).rgb) * 0.0;
+  Gy += luminance(texture(u_input, uv + vec2(texelSize.x, 0.0)).rgb) * 0.0;
+  
+  Gy += luminance(texture(u_input, uv + vec2(-texelSize.x, texelSize.y)).rgb) * 1.0;
+  Gy += luminance(texture(u_input, uv + vec2(0.0, texelSize.y)).rgb) * 2.0;
+  Gy += luminance(texture(u_input, uv + vec2(texelSize.x, texelSize.y)).rgb) * 1.0;
+  
+  float edge = sqrt(Gx * Gx + Gy * Gy);
+  
+  // Invert for find edges effect (black lines on white)
+  vec3 result = vec3(1.0 - edge);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const EXTRUDE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_type; // 0=blocks, 1=pyramids
+uniform float u_size;
+uniform float u_depth;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float size = max(2.0, u_size) * 0.01;
+  float depth = u_depth / 100.0;
+  float seed = u_randomSeed;
+  
+  // Block grid
+  vec2 blockUV = uv / size;
+  vec2 blockCoord = floor(blockUV);
+  vec2 blockFract = fract(blockUV);
+  
+  // Random color per block
+  float r = hash(blockCoord + vec2(seed, seed * 2.0));
+  float g = hash(blockCoord + vec2(seed * 3.0, seed * 4.0));
+  float b = hash(blockCoord + vec2(seed * 5.0, seed * 6.0));
+  
+  vec3 blockColor = vec3(r, g, b);
+  
+  // Determine if we're on block edge (for pyramid effect)
+  float edgeDist = min(blockFract.x, blockFract.y);
+  edgeDist = min(edgeDist, min(1.0 - blockFract.x, 1.0 - blockFract.y));
+  edgeDist /= size * 50.0; // Normalize
+  
+  vec3 result;
+  if (u_type == 0) {
+    // Blocks: solid color
+    result = blockColor;
+  } else {
+    // Pyramids: gradient from center
+    float pyramid = 1.0 - edgeDist * 2.0;
+    pyramid = clamp(pyramid, 0.0, 1.0);
+    vec3 centerColor = texture(u_input, (blockCoord + 0.5) * size).rgb;
+    result = mix(blockColor, centerColor, pyramid);
+  }
+  
+  // Add depth shading
+  float shade = (1.0 - edgeDist) * depth;
+  result = result * (1.0 - shade) + vec3(shade * 0.5);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const GLOWING_EDGES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_edgeWidth;
+uniform float u_edgeBrightness;
+uniform float u_smoothness;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  
+  // Sobel edge detection
+  float Gx = 0.0;
+  float Gy = 0.0;
+  
+  mat3 sobelX = mat3(
+    -1.0, 0.0, 1.0,
+    -2.0, 0.0, 2.0,
+    -1.0, 0.0, 1.0
+  );
+  mat3 sobelY = mat3(
+    -1.0, -2.0, -1.0,
+    0.0, 0.0, 0.0,
+    1.0, 2.0, 1.0
+  );
+  
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 offset = vec2(float(x), float(y)) * texelSize;
+      float lum = luminance(texture(u_input, uv + offset).rgb);
+      int idx = (y + 1) * 3 + (x + 1);
+      int row = idx / 3;
+      int col = idx % 3;
+      Gx += lum * sobelX[row][col];
+      Gy += lum * sobelY[row][col];
+    }
+  }
+  
+  float edge = sqrt(Gx * Gx + Gy * Gy);
+  
+  // Edge width control
+  float width = u_edgeWidth / 20.0 * 0.1;
+  float smooth = u_smoothness / 15.0;
+  
+  // Glowing edge: bright neon color on black background
+  float edgeMask = smoothstep(0.0, width * (1.0 + smooth), edge);
+  float brightness = u_edgeBrightness / 50.0;
+  
+  // Neon color (cyan/magenta based on angle)
+  float angle = atan(Gy, Gx);
+  vec3 neonColor = vec3(
+    0.5 + 0.5 * sin(angle),
+    0.5 + 0.5 * sin(angle + 2.094),
+    0.5 + 0.5 * sin(angle + 4.188)
+  );
+  
+  vec3 result = vec3(0.0); // Black background
+  result += neonColor * edgeMask * brightness;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const OIL_PAINT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_stylization;
+uniform float u_cleanliness;
+uniform float u_scale;
+uniform float u_bristleDetail;
+uniform float u_angularDirection;
+uniform float u_shine;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  
+  float scale = max(0.1, u_scale) * 0.01;
+  float stylization = max(1.0, u_stylization) * 0.5;
+  float cleanliness = max(1.0, u_cleanliness) * 0.1;
+  float bristleDetail = max(0.0, u_bristleDetail) * 0.1;
+  float angle = u_angularDirection * 3.14159 / 180.0;
+  float shine = u_shine;
+  
+  // Brush direction
+  vec2 brushDir = vec2(cos(angle), sin(angle));
+  
+  // Sample neighborhood for oil paint effect
+  vec3 sumColor = vec3(0.0);
+  float sumWeight = 0.0;
+  
+  int radius = int(stylization * 3.0 + 1.0);
+  
+  for (int y = -3; y <= 3; y++) {
+    for (int x = -3; x <= 3; x++) {
+      if (x*x + y*y > radius*radius) continue;
+      
+      vec2 offset = vec2(float(x), float(y)) * texelSize * scale;
+      vec4 sample = texture(u_input, uv + offset);
+      float sampleLum = luminance(sample.rgb);
+      float centerLum = luminance(color.rgb);
+      
+      // Weight based on color similarity (cleanliness)
+      float diff = abs(sampleLum - centerLum);
+      float weight = exp(-diff * cleanliness * 50.0);
+      
+      // Brush direction influence
+      vec2 dirToSample = normalize(offset);
+      float brushAlign = max(0.0, dot(dirToSample, brushDir));
+      weight *= 0.5 + brushAlign * 0.5;
+      
+      sumColor += sample.rgb * weight;
+      sumWeight += weight;
+    }
+  }
+  
+  vec3 result = sumWeight > 0.0 ? sumColor / sumWeight : color.rgb;
+  
+  // Bristle detail: add noise
+  if (bristleDetail > 0.0) {
+    float bristleNoise = (noise(uv * 200.0) - 0.5) * 2.0 * bristleDetail;
+    result += vec3(bristleNoise * 0.05);
+  }
+  
+  // Shine highlight
+  if (shine > 0.0) {
+    float highlight = pow(luminance(result), 2.0) * shine;
+    result += vec3(highlight * 0.3);
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const SOLARIZE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_threshold;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float threshold = u_threshold / 255.0;
+  float lum = luminance(color.rgb);
+  
+  // Solarize: invert pixels above threshold
+  float solarized = lum < threshold ? lum : 1.0 - lum;
+  
+  vec3 result = color.rgb * (solarized / max(lum, 0.001));
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const TILES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_numTiles;
+uniform float u_maxOffset;
+uniform int u_fillEmpty;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  int numTiles = max(1, u_numTiles);
+  float maxOffset = u_maxOffset / 50.0 * 0.1;
+  float seed = u_randomSeed;
+  
+  // Tile grid
+  vec2 tileUV = uv * float(numTiles);
+  vec2 tileCoord = floor(tileUV);
+  vec2 tileFract = fract(tileUV);
+  
+  // Random offset per tile
+  vec2 tileSeed = tileCoord + vec2(seed, seed * 2.0);
+  float offsetX = (hash(tileSeed) - 0.5) * 2.0 * maxOffset;
+  float offsetY = (hash(tileSeed + vec2(100.0, 0.0)) - 0.5) * 2.0 * maxOffset;
+  
+  vec2 sampleUV = (tileCoord + tileFract + vec2(offsetX, offsetY)) / float(numTiles);
+  
+  vec4 result;
+  if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
+    // Outside bounds - apply fill mode
+    if (u_fillEmpty == 0) {
+      // Background color (black)
+      result = vec4(0.0, 0.0, 0.0, 1.0);
+    } else if (u_fillEmpty == 1) {
+      // Foreground color (white)
+      result = vec4(1.0, 1.0, 1.0, 1.0);
+    } else if (u_fillEmpty == 2) {
+      // Inverse image
+      vec4 inverse = texture(u_input, clamp(uv, 0.0, 1.0));
+      result = vec4(1.0 - inverse.rgb, inverse.a);
+    } else {
+      // No fill - transparent
+      result = vec4(0.0, 0.0, 0.0, 0.0);
+    }
+  } else {
+    result = texture(u_input, sampleUV);
+  }
+  
+  fragColor = vec4(clamp(result.rgb, 0.0, 1.0), result.a);
+}
+`;
+
+export const TRACE_CONTOUR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_level;
+uniform int u_edgeType; // 0=lower, 1=upper
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float level = u_level / 255.0;
+  float lum = luminance(color.rgb);
+  
+  // Trace contour: create contour line at specific brightness level
+  float edge = 0.0;
+  if (u_edgeType == 0) {
+    // Lower: contour where brightness crosses level from below
+    edge = smoothstep(level - 0.02, level + 0.02, lum) * (1.0 - smoothstep(level - 0.01, level + 0.01, lum));
+  } else {
+    // Upper: contour where brightness crosses level from above
+    edge = smoothstep(level - 0.02, level + 0.02, 1.0 - lum) * (1.0 - smoothstep(level - 0.01, level + 0.01, 1.0 - lum));
+  }
+  
+  // Contour lines: black lines on white background
+  vec3 result = vec3(1.0 - edge);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const WIND_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_method; // 0=wind, 1=blast, 2=stagger
+uniform int u_direction; // 0=from-left, 1=from-right
+uniform float u_strength;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float strength = u_strength / 50.0 * 0.1;
+  int dir = u_direction;
+  
+  vec3 result = color.rgb;
+  
+  if (u_method == 0) {
+    // Wind: horizontal streaks
+    for (int i = 1; i <= 10; i++) {
+      float offset = float(i) * strength;
+      float sampleX = dir == 0 ? uv.x - offset : uv.x + offset;
+      if (sampleX >= 0.0 && sampleX <= 1.0) {
+        vec4 sample = texture(u_input, vec2(sampleX, uv.y));
+        float weight = exp(-float(i) * 0.3);
+        result += sample.rgb * weight * 0.1;
+      }
+    }
+  } else if (u_method == 1) {
+    // Blast: stronger, shorter streaks
+    for (int i = 1; i <= 5; i++) {
+      float offset = float(i) * strength * 2.0;
+      float sampleX = dir == 0 ? uv.x - offset : uv.x + offset;
+      if (sampleX >= 0.0 && sampleX <= 1.0) {
+        vec4 sample = texture(u_input, vec2(sampleX, uv.y));
+        float weight = exp(-float(i) * 0.5);
+        result += sample.rgb * weight * 0.2;
+      }
+    }
+  } else {
+    // Stagger: alternating offset per row
+    float stagger = hash(vec2(0.0, uv.y * 100.0)) * strength;
+    for (int i = 1; i <= 8; i++) {
+      float offset = float(i) * strength + stagger;
+      float sampleX = dir == 0 ? uv.x - offset : uv.x + offset;
+      if (sampleX >= 0.0 && sampleX <= 1.0) {
+        vec4 sample = texture(u_input, vec2(sampleX, uv.y));
+        float weight = exp(-float(i) * 0.4);
+        result += sample.rgb * weight * 0.15;
+      }
+    }
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -4568,6 +5200,16 @@ export const SHADER_MAP: Record<string, string> = {
   patchwork: PATCHWORK_FRAGMENT,
   'stained-glass': STAINED_GLASS_FRAGMENT,
   texturizer: TEXTURIZER_FRAGMENT,
+  diffuse: DIFFUSE_FRAGMENT,
+  emboss: EMBOSS_FRAGMENT,
+  'find-edges': FIND_EDGES_FRAGMENT,
+  extrude: EXTRUDE_FRAGMENT,
+  'glowing-edges': GLOWING_EDGES_FRAGMENT,
+  'oil-paint': OIL_PAINT_FRAGMENT,
+  solarize: SOLARIZE_FRAGMENT,
+  tiles: TILES_FRAGMENT,
+  'trace-contour': TRACE_CONTOUR_FRAGMENT,
+  wind: WIND_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 
