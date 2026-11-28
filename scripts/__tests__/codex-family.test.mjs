@@ -331,6 +331,19 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(resumed).status).toBe('active');
   });
 
+  it('accepts an explicit turn abort as terminal and reopens on later user activity', () => {
+    const aborted = JSON.stringify({ type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } });
+    expect(codexRolloutState(aborted)).toMatchObject({ status: 'complete', reason: null });
+    expect(codexRolloutState(JSON.stringify({ type: 'turn_aborted', reason: 'interrupted' }))).toMatchObject({
+      status: 'complete',
+      reason: null,
+    });
+    expect(
+      codexRolloutState(`${aborted}\n${JSON.stringify({ type: 'event_msg', payload: { type: 'user_message' } })}`)
+        .status
+    ).toBe('active');
+  });
+
   it('keeps post-terminal assistant work active, including an unfinished AgentMessage', () => {
     const afterTaskComplete = [
       { type: 'event_msg', payload: { type: 'task_complete' } },
@@ -400,6 +413,24 @@ describe('codexRolloutState', () => {
     });
   });
 
+  it('keeps an aborted turn unproven while a native CommandExecution remains outstanding', () => {
+    const text = [
+      { type: 'event_msg', payload: { type: 'task_started' } },
+      {
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15435' } },
+      },
+      { type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+
+    expect(codexRolloutState(text)).toMatchObject({
+      status: 'unproven',
+      reason: 'Codex command execution completion is unverified for process(es): 15435',
+    });
+  });
+
   it('accepts a matching late native command completion without reopening the terminal chat', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
@@ -422,6 +453,91 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
   });
 
+  it('uses the stable command item ID when process IDs are absent or reused', () => {
+    const matchingWithoutProcessId = [
+      { type: 'event_msg', payload: { type: 'item_started', item: { type: 'CommandExecution', id: 'call-1' } } },
+      { type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', id: 'call-1', status: 'failed', exit_code: -1 },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    expect(codexRolloutState(matchingWithoutProcessId)).toMatchObject({ status: 'complete', reason: null });
+
+    const reusedProcessId = [
+      {
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', id: 'call-current', process_id: '15435' } },
+      },
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'CommandExecution',
+            id: 'call-stale',
+            process_id: '15435',
+            status: 'completed',
+            exit_code: 0,
+          },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    expect(codexRolloutState(reusedProcessId)).toMatchObject({
+      status: 'unproven',
+      reason: 'Codex command execution completion is unverified for execution(s): item call-current (process 15435)',
+    });
+  });
+
+  it('recognizes a terminal command completion when its start was omitted by compaction', () => {
+    const text = [
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'CommandExecution',
+            id: 'call-omitted-start',
+            process_id: '15435',
+            status: 'completed',
+            exit_code: 0,
+          },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+
+    expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
+  });
+
+  it('accepts a declined command item as terminal without an exit code', () => {
+    const text = [
+      { type: 'event_msg', payload: { type: 'item_started', item: { type: 'CommandExecution', id: 'call-declined' } } },
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', id: 'call-declined', status: 'declined' },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+
+    expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
+  });
+
   it('keeps completion unproven while any of multiple native commands remains outstanding', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
@@ -435,7 +551,10 @@ describe('codexRolloutState', () => {
       },
       {
         type: 'event_msg',
-        payload: { type: 'item_completed', item: { type: 'CommandExecution', process_id: '15435' } },
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', process_id: '15435', status: 'failed', exit_code: 1 },
+        },
       },
       { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
@@ -457,7 +576,10 @@ describe('codexRolloutState', () => {
       },
       {
         type: 'event_msg',
-        payload: { type: 'item_completed', item: { type: 'CommandExecution', process_id: '15435' } },
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', process_id: '15435', status: 'completed', exit_code: 0 },
+        },
       },
       { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
@@ -465,6 +587,103 @@ describe('codexRolloutState', () => {
       .join('\n');
 
     expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
+  });
+
+  it('does not clear a matched pending command without an explicit terminal result', () => {
+    const text = [
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_started',
+          item: { type: 'CommandExecution', id: 'call-current', process_id: '15435' },
+        },
+      },
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: { type: 'CommandExecution', id: 'call-current', process_id: '15435', status: 'inProgress' },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+
+    expect(codexRolloutState(text)).toMatchObject({
+      status: 'unproven',
+      reason: 'Codex command execution completion is unverified for execution(s): item call-current (process 15435)',
+    });
+  });
+
+  it('keeps an item update pending until the command reaches terminal completion', () => {
+    const text = [
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_started',
+          item: { type: 'CommandExecution', id: 'call-current', process_id: '15435', status: 'in_progress' },
+        },
+      },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_updated',
+          item: { type: 'CommandExecution', id: 'call-current', process_id: '15435', status: 'in_progress' },
+        },
+      },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'CommandExecution',
+            id: 'call-current',
+            process_id: '15435',
+            status: 'completed',
+            exit_code: 0,
+          },
+        },
+      },
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+
+    expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
+  });
+
+  it('accepts a late terminal command update but keeps a late in-progress update blocking', () => {
+    const completedUpdate = [
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_updated',
+          item: { type: 'CommandExecution', id: 'call-finished', status: 'completed', exit_code: 0 },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    expect(codexRolloutState(completedUpdate)).toMatchObject({ status: 'complete', reason: null });
+
+    const runningUpdate = [
+      { type: 'event_msg', payload: { type: 'task_complete' } },
+      {
+        type: 'event_msg',
+        payload: {
+          type: 'item_updated',
+          item: { type: 'CommandExecution', id: 'call-running', process_id: '15435', status: 'in_progress' },
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n');
+    expect(codexRolloutState(runningUpdate)).toMatchObject({
+      status: 'unproven',
+      reason: 'Codex command execution completion is unverified for execution(s): item call-running (process 15435)',
+    });
   });
 
   it('fails closed when a native command lifecycle event has no valid process ID', () => {
@@ -523,7 +742,7 @@ describe('codexRolloutState', () => {
 
     expect(codexRolloutState(text)).toMatchObject({
       status: 'unproven',
-      reason: 'an unrecognized event followed the last terminal marker',
+      reason: 'Codex command execution completion is unverified for process(es): untracked-process',
     });
   });
 });
