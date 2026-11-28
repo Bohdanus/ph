@@ -430,6 +430,8 @@ export class WebGLFilterRenderer {
       'distort.polar-coords': 'polar-coords',
       'distort.shear': 'shear',
       'distort.spherize': 'spherize',
+      'distort.wave': 'wave',
+      'distort.zigzag': 'zigzag',
     };
     return shaderMap[type] || null;
   }

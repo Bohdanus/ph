@@ -3774,6 +3774,182 @@ void main() {
 }
 `;
 
+export const WAVE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_numGenerators;
+uniform float u_wavelengthMin;
+uniform float u_wavelengthMax;
+uniform float u_amplitudeMin;
+uniform float u_amplitudeMax;
+uniform float u_horizontalScale;
+uniform float u_verticalScale;
+uniform int u_undefinedAreas;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+float randomFloat(vec2 seed) {
+  return fract(sin(dot(seed, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = vec2(0.5);
+  vec2 delta = uv - center;
+  
+  float hScale = u_horizontalScale / 100.0;
+  float vScale = u_verticalScale / 100.0;
+  
+  vec2 displacement = vec2(0.0);
+  
+  // Multiple wave generators
+  for (int i = 0; i < 5; i++) {
+    if (i >= u_numGenerators) break;
+    
+    // Deterministic random parameters per generator
+    float seedBase = u_randomSeed + float(i) * 100.0;
+    vec2 genSeed = vec2(seedBase, seedBase * 1.5);
+    
+    // Random wavelength between min and max
+    float wavelength = mix(u_wavelengthMin, u_wavelengthMax, randomFloat(genSeed));
+    wavelength = max(1.0, wavelength) * 0.01;
+    
+    // Random amplitude between min and max
+    float amplitude = mix(u_amplitudeMin, u_amplitudeMax, randomFloat(genSeed + vec2(100.0)));
+    amplitude = amplitude * 0.01;
+    
+    // Random angle
+    float angle = randomFloat(genSeed + vec2(200.0)) * 6.28318;
+    float cosA = cos(angle);
+    float sinA = sin(angle);
+    
+    // Rotate coordinates
+    vec2 rotated = vec2(
+      delta.x * cosA - delta.y * sinA,
+      delta.x * sinA + delta.y * cosA
+    );
+    
+    // Add wave displacement
+    float wave = sin(rotated.x / wavelength * 6.28318) * amplitude;
+    displacement.x += wave * cosA;
+    displacement.y += wave * sinA;
+  }
+  
+  vec2 newUV = uv + displacement;
+  
+  vec4 color;
+  if (u_undefinedAreas == 0) {
+    // Wrap around
+    color = texture(u_input, fract(newUV));
+  } else if (u_undefinedAreas == 1) {
+    // Repeat edge pixels
+    color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  } else {
+    // Background color (transparent)
+    if (newUV.x < 0.0 || newUV.x > 1.0 || newUV.y < 0.0 || newUV.y > 1.0) {
+      color = vec4(0.0, 0.0, 0.0, 0.0);
+    } else {
+      color = texture(u_input, newUV);
+    }
+  }
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+export const ZIGZAG_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_amount; // -100 to 100
+uniform float u_ridges;
+uniform int u_style; // 0 = around-center, 1 = out-from-center, 2 = pond-ripples
+uniform int u_undefinedAreas;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = vec2(0.5);
+  vec2 delta = uv - center;
+  float dist = length(delta);
+  float angle = atan(delta.y, delta.x);
+  
+  float amount = u_amount / 100.0 * 0.2;
+  float ridges = max(1.0, u_ridges);
+  
+  float displacement = 0.0;
+  
+  if (u_style == 0) {
+    // Around Center: circular zigzag
+    displacement = sin(ridges * angle) * amount;
+    displacement *= (1.0 - dist * 2.0); // Fade at edges
+  } else if (u_style == 1) {
+    // Out from Center: radial zigzag
+    displacement = sin(dist * ridges * 50.0) * amount;
+  } else {
+    // Pond Ripples: concentric circles with noise
+    displacement = sin(dist * ridges * 20.0) * amount;
+    displacement += sin(angle * ridges * 2.0) * amount * 0.3;
+  }
+  
+  // Apply displacement along the angle direction
+  vec2 dispDir = normalize(delta);
+  if (dist < 0.001) dispDir = vec2(1.0, 0.0);
+  
+  vec2 newUV = uv + dispDir * displacement;
+  
+  vec4 color;
+  if (u_undefinedAreas == 0) {
+    // Wrap around
+    color = texture(u_input, fract(newUV));
+  } else if (u_undefinedAreas == 1) {
+    // Repeat edge pixels
+    color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  } else {
+    // Background color (transparent)
+    if (newUV.x < 0.0 || newUV.x > 1.0 || newUV.y < 0.0 || newUV.y > 1.0) {
+      color = vec4(0.0, 0.0, 0.0, 0.0);
+    } else {
+      color = texture(u_input, newUV);
+    }
+  }
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -3836,6 +4012,8 @@ export const SHADER_MAP: Record<string, string> = {
   shear: SHEAR_FRAGMENT,
   spherize: SPHERIZE_FRAGMENT,
   ripple: RIPPLE_FRAGMENT,
+  wave: WAVE_FRAGMENT,
+  zigzag: ZIGZAG_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 

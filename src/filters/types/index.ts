@@ -41,6 +41,8 @@ export type FilterType =
   | 'distort.polar-coords'
   | 'distort.shear'
   | 'distort.spherize'
+  | 'distort.wave'
+  | 'distort.zigzag'
   | 'artistic.colored-pencil'
   | 'artistic.cutout'
   | 'artistic.film-grain'
