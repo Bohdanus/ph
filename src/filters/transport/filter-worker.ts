@@ -149,6 +149,9 @@ class FilterWorkerRenderer {
       glass: GLASS_FRAGMENT,
       'ocean-ripple': OCEAN_RIPPLE_FRAGMENT,
       'polar-coords': POLAR_COORDS_FRAGMENT,
+      shear: SHEAR_FRAGMENT,
+      spherize: SPHERIZE_FRAGMENT,
+      ripple: RIPPLE_FRAGMENT,
       'gradient-map': GRADIENT_MAP_FRAGMENT,
     };
     return shaders[type] || '';
@@ -555,6 +558,8 @@ class FilterWorkerRenderer {
       'distort.glass': 'glass',
       'distort.ocean-ripple': 'ocean-ripple',
       'distort.polar-coords': 'polar-coords',
+      'distort.shear': 'shear',
+      'distort.spherize': 'spherize',
     };
     return shaderMap[type] || null;
   }
@@ -1259,6 +1264,184 @@ void main() {
     
     newUV = center + vec2(cos(theta), sin(theta)) * r;
   }
+  
+  vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+const SHEAR_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_angle; // degrees
+uniform int u_direction; // 0 = horizontal, 1 = vertical
+uniform int u_undefinedAreas; // 0 = wrap, 1 = repeat, 2 = background
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = vec2(0.5);
+  float angleRad = u_angle * 3.14159 / 180.0;
+  float shear = tan(angleRad);
+  
+  vec2 delta = uv - center;
+  vec2 newUV;
+  
+  if (u_direction == 0) {
+    // Horizontal shear: shift X based on Y
+    newUV = vec2(delta.x + shear * delta.y, delta.y) + center;
+  } else {
+    // Vertical shear: shift Y based on X
+    newUV = vec2(delta.x, delta.y + shear * delta.x) + center;
+  }
+  
+  vec4 color;
+  if (u_undefinedAreas == 0) {
+    // Wrap around
+    color = texture(u_input, fract(newUV));
+  } else if (u_undefinedAreas == 1) {
+    // Repeat edge pixels
+    color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  } else {
+    // Background color (transparent)
+    if (newUV.x < 0.0 || newUV.x > 1.0 || newUV.y < 0.0 || newUV.y > 1.0) {
+      color = vec4(0.0, 0.0, 0.0, 0.0);
+    } else {
+      color = texture(u_input, newUV);
+    }
+  }
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+const SPHERIZE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_amount; // -100 to 100
+uniform int u_mode; // 0 = normal, 1 = horizontal only, 2 = vertical only
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = vec2(0.5);
+  vec2 delta = uv - center;
+  float dist = length(delta);
+  
+  // Only apply within the circle
+  if (dist > 0.5) {
+    fragColor = texture(u_input, uv);
+    return;
+  }
+  
+  // Normalize distance
+  float normalizedDist = dist / 0.5;
+  
+  // Spherize factor: amount / 100
+  float factor = u_amount / 100.0;
+  
+  // Apply spherical distortion
+  // For normal mode: bulge out (positive) or pinch in (negative)
+  float scale;
+  if (factor >= 0.0) {
+    // Bulge outward - use sine curve for smooth bulge
+    scale = sin(normalizedDist * 1.5708 * (1.0 + factor)) / sin(1.5708 * (1.0 + factor));
+  } else {
+    // Pinch inward
+    scale = 1.0 - (1.0 - normalizedDist) * abs(factor) * 2.0;
+  }
+  
+  vec2 newDelta;
+  if (u_mode == 0) {
+    // Normal: both axes
+    newDelta = normalize(delta) * scale * 0.5;
+  } else if (u_mode == 1) {
+    // Horizontal only
+    newDelta = vec2(delta.x * scale, delta.y);
+  } else {
+    // Vertical only
+    newDelta = vec2(delta.x, delta.y * scale);
+  }
+  
+  vec2 newUV = center + newDelta;
+  vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+const RIPPLE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_amount; // -100 to 100
+uniform int u_size; // 0 = small, 1 = medium, 2 = large
+uniform float u_waveCount;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  // Size parameter affects wavelength
+  float wavelength;
+  if (u_size == 0) wavelength = 0.05;      // Small
+  else if (u_size == 1) wavelength = 0.1;  // Medium
+  else wavelength = 0.2;                    // Large
+  
+  float amount = u_amount / 100.0 * 0.1;
+  float waves = u_waveCount;
+  
+  // Generate ripple distortion
+  float phase = uv.y * waves * 3.14159 * 2.0 / wavelength;
+  float displacement = sin(phase) * amount;
+  
+  // Add some noise for organic feel
+  float organicNoise = (noise(uv * 50.0) - 0.5) * 0.3;
+  displacement += organicNoise * amount * 0.5;
+  
+  vec2 newUV = uv + vec2(displacement, 0.0);
   
   vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
   fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);

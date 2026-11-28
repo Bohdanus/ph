@@ -39,6 +39,8 @@ export type FilterType =
   | 'distort.glass'
   | 'distort.ocean-ripple'
   | 'distort.polar-coords'
+  | 'distort.shear'
+  | 'distort.spherize'
   | 'artistic.colored-pencil'
   | 'artistic.cutout'
   | 'artistic.film-grain'

@@ -1805,6 +1805,80 @@ register({
 });
 
 register({
+  type: 'distort.shear',
+  label: 'Shear',
+  category: 'distort',
+  icon: 'distort-shear',
+  params: [
+    {
+      name: 'angle',
+      label: 'Shear Angle',
+      type: 'slider',
+      defaultValue: 0,
+      min: -90,
+      max: 90,
+      step: 1,
+    },
+    {
+      name: 'direction',
+      label: 'Direction',
+      type: 'select',
+      defaultValue: 'horizontal',
+      options: [
+        { label: 'Horizontal', value: 'horizontal' },
+        { label: 'Vertical', value: 'vertical' },
+      ],
+    },
+    {
+      name: 'undefinedAreas',
+      label: 'Undefined Areas',
+      type: 'select',
+      defaultValue: 'wrap',
+      options: [
+        { label: 'Wrap Around', value: 'wrap' },
+        { label: 'Repeat Edge Pixels', value: 'repeat' },
+        { label: 'Background Color', value: 'background' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'shear',
+});
+
+register({
+  type: 'distort.spherize',
+  label: 'Spherize',
+  category: 'distort',
+  icon: 'distort-spherize',
+  params: [
+    {
+      name: 'amount',
+      label: 'Amount',
+      type: 'slider',
+      defaultValue: 50,
+      min: -100,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'mode',
+      label: 'Mode',
+      type: 'select',
+      defaultValue: 'normal',
+      options: [
+        { label: 'Normal', value: 'normal' },
+        { label: 'Horizontal Only', value: 'horizontal' },
+        { label: 'Vertical Only', value: 'vertical' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'spherize',
+});
+
+register({
   type: 'distort.displace',
   label: 'Displace',
   category: 'distort',

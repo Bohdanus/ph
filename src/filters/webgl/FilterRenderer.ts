@@ -428,6 +428,8 @@ export class WebGLFilterRenderer {
       'distort.glass': 'glass',
       'distort.ocean-ripple': 'ocean-ripple',
       'distort.polar-coords': 'polar-coords',
+      'distort.shear': 'shear',
+      'distort.spherize': 'spherize',
     };
     return shaderMap[type] || null;
   }
