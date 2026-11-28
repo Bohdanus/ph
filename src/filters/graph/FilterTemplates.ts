@@ -3186,6 +3186,108 @@ register({
 });
 
 register({
+  type: 'distort.glass',
+  label: 'Glass',
+  category: 'distort',
+  icon: 'glass',
+  params: [
+    {
+      name: 'distortion',
+      label: 'Distortion',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 20,
+      step: 1,
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'texture',
+      label: 'Texture',
+      type: 'select',
+      defaultValue: 'blocks',
+      options: [
+        { label: 'Blocks', value: 'blocks' },
+        { label: 'Frosted', value: 'frosted' },
+        { label: 'Tiny Lens', value: 'tiny-lens' },
+      ],
+    },
+    {
+      name: 'scaling',
+      label: 'Scaling',
+      type: 'slider',
+      defaultValue: 100,
+      min: 50,
+      max: 200,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'glass',
+});
+
+register({
+  type: 'distort.ocean-ripple',
+  label: 'Ocean Ripple',
+  category: 'distort',
+  icon: 'ocean-ripple',
+  params: [
+    {
+      name: 'rippleSize',
+      label: 'Ripple Size',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'rippleMagnitude',
+      label: 'Ripple Magnitude',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 20,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'ocean-ripple',
+});
+
+register({
+  type: 'distort.polar-coords',
+  label: 'Polar Coordinates',
+  category: 'distort',
+  icon: 'polar-coords',
+  params: [
+    {
+      name: 'conversion',
+      label: 'Conversion',
+      type: 'select',
+      defaultValue: 'rect-to-polar',
+      options: [
+        { label: 'Rectangular to Polar', value: 'rect-to-polar' },
+        { label: 'Polar to Rectangular', value: 'polar-to-rect' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'polar-coords',
+});
+
+register({
   type: 'ai.segmentation',
   label: 'AI Segmentation (SAM)',
   category: 'ai',

@@ -3392,6 +3392,231 @@ void main() {
 }
 `;
 
+export const GLASS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_distortion;
+uniform float u_smoothness;
+uniform int u_texture;
+uniform float u_scaling;
+uniform vec2 u_texelSize;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv, float scale) {
+  return fract(sin(dot(uv * scale, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// FBM for glass texture
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv * frequency, 100.0);
+    amplitude *= 0.5;
+    frequency *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  // Texture type: 0=blocks, 1=frosted, 2=tiny-lens
+  float texType = float(u_texture);
+  float scale = u_scaling / 100.0;
+  float distortion = u_distortion / 20.0 * 0.1;
+  float smoothness = u_smoothness / 15.0;
+  
+  // Generate displacement based on texture type
+  vec2 displacement = vec2(0.0);
+  vec2 texCoord = uv * scale * 50.0;
+  
+  if (texType == 0.0) {
+    // Blocks - sharp square-like displacement
+    vec2 blockUV = floor(texCoord);
+    vec2 blockFract = fract(texCoord);
+    float blockNoise = hash(blockUV);
+    float edge = step(0.5 - smoothness * 0.2, blockFract.x) * step(0.5 - smoothness * 0.2, blockFract.y);
+    displacement = (vec2(blockNoise, hash(blockUV + vec2(1.0, 0.0))) - 0.5) * 2.0 * distortion * edge;
+  } else if (texType == 1.0) {
+    // Frosted - smooth organic noise
+    float n1 = fbm(texCoord, 4);
+    float n2 = fbm(texCoord + vec2(100.0, 100.0), 4);
+    displacement = (vec2(n1, n2) - 0.5) * 2.0 * distortion * (1.0 + smoothness);
+  } else {
+    // Tiny Lens - circular lens pattern
+    vec2 lensUV = texCoord * 5.0;
+    vec2 lensCenter = floor(lensUV) + 0.5;
+    vec2 toCenter = lensUV - lensCenter;
+    float dist = length(toCenter);
+    float lens = smoothstep(0.5, 0.0, dist / 0.5);
+    displacement = toCenter * lens * distortion * (1.0 + smoothness * 0.5);
+  }
+  
+  // Apply displacement
+  vec2 newUV = uv + displacement * u_texelSize * 100.0;
+  
+  // Sample with smooth filtering
+  vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  
+  // Add subtle highlight/shadow for glass depth
+  float highlight = displacement.x * 0.5 + 0.5;
+  color.rgb += (highlight - 0.5) * 0.05 * distortion;
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+export const OCEAN_RIPPLE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_rippleSize;
+uniform float u_rippleMagnitude;
+uniform vec2 u_texelSize;
+uniform float u_time;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for organic ripple
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv);
+    amplitude *= 0.5;
+    uv *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float rippleSize = max(1.0, u_rippleSize) * 0.1;
+  float rippleMagnitude = u_rippleMagnitude / 20.0 * 0.05;
+  
+  // Generate ocean-like ripple using multiple sine waves with noise
+  float time = u_time * 0.5;
+  
+  // Primary ripple direction (horizontal with vertical variation)
+  float wave1 = sin(uv.x / rippleSize * 6.28318 + time) * 0.5;
+  float wave2 = sin(uv.x / rippleSize * 6.28318 * 2.0 + time * 1.3 + noise(uv * 10.0)) * 0.25;
+  float wave3 = sin(uv.x / rippleSize * 6.28318 * 0.5 + time * 0.7 + noise(uv * 5.0 + vec2(100.0))) * 0.25;
+  
+  // Vertical ripple component
+  float vWave1 = sin(uv.y / rippleSize * 6.28318 * 0.3 + time * 0.5) * 0.3;
+  float vWave2 = sin(uv.y / rippleSize * 6.28318 * 0.6 + time * 0.8 + noise(uv * 7.0 + vec2(50.0))) * 0.15;
+  
+  // Combine waves
+  float xDisp = (wave1 + wave2 + wave3) * rippleMagnitude;
+  float yDisp = (vWave1 + vWave2) * rippleMagnitude * 0.5;
+  
+  // Add noise-based turbulence
+  float turb = fbm(uv * 20.0 + time * 0.2, 3);
+  xDisp += (turb - 0.5) * rippleMagnitude * 0.3;
+  
+  vec2 newUV = uv + vec2(xDisp, yDisp);
+  
+  // Sample with clamping
+  vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  
+  // Add subtle caustic-like highlights
+  float caustic = noise(uv * 50.0 + time * 0.3);
+  color.rgb += (caustic - 0.5) * 0.02 * rippleMagnitude;
+  
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+export const POLAR_COORDS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_conversion; // 0 = rect-to-polar, 1 = polar-to-rect
+uniform vec2 u_center;
+uniform float u_scale;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = u_center;
+  float scale = u_scale / 100.0;
+  
+  vec2 newUV;
+  
+  if (u_conversion == 0) {
+    // Rectangular to Polar
+    // Convert from Cartesian to polar coordinates
+    vec2 delta = uv - center;
+    float r = length(delta) * 2.0 * scale; // radius
+    float theta = atan(delta.y, delta.x); // angle in radians
+    
+    // Map radius to V coordinate (0 to 1), angle to U coordinate (0 to 1)
+    // Full circle maps to U: 0 to 1
+    // Center to edge maps to V: 0 to 1
+    newUV = vec2(
+      (theta + 3.14159) / (2.0 * 3.14159), // U: angle [-PI, PI] -> [0, 1]
+      clamp(r, 0.0, 1.0) // V: radius [0, 1]
+    );
+  } else {
+    // Polar to Rectangular
+    // Convert from polar to Cartesian coordinates
+    float theta = uv.x * 2.0 * 3.14159 - 3.14159; // U [0,1] -> angle [-PI, PI]
+    float r = uv.y / scale; // V [0,1] -> radius [0, 1/scale]
+    
+    newUV = center + vec2(cos(theta), sin(theta)) * r;
+  }
+  
+  vec4 color = texture(u_input, clamp(newUV, 0.0, 1.0));
+  fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -3449,6 +3674,9 @@ export const SHADER_MAP: Record<string, string> = {
   displace: DISPLACE_FRAGMENT,
   perspective: PERSPECTIVE_FRAGMENT,
   'lens-correction': LENS_CORRECTION_FRAGMENT,
+  glass: GLASS_FRAGMENT,
+  'ocean-ripple': OCEAN_RIPPLE_FRAGMENT,
+  'polar-coords': POLAR_COORDS_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 

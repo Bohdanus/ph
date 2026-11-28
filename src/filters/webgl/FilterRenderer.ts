@@ -425,6 +425,9 @@ export class WebGLFilterRenderer {
       'distort.displace': 'displace',
       'distort.perspective': 'perspective',
       'distort.lens-correction': 'lens-correction',
+      'distort.glass': 'glass',
+      'distort.ocean-ripple': 'ocean-ripple',
+      'distort.polar-coords': 'polar-coords',
     };
     return shaderMap[type] || null;
   }
