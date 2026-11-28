@@ -4,6 +4,7 @@ import {
   access,
   chmod,
   copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -145,6 +146,52 @@ async function prepareIsolatedKiloRuntime(environment, isolatedHome, platform, s
   return { projectRoot, environment: kiloRuntimeEnvironment(environment, isolatedHome, isolatedDataHome, safePath) };
 }
 
+function sameRegularFileIdentity(candidateStat, expectedStat) {
+  return (
+    candidateStat.isFile() &&
+    !candidateStat.isSymbolicLink() &&
+    candidateStat.dev === expectedStat.dev &&
+    candidateStat.ino === expectedStat.ino
+  );
+}
+
+async function createWindowsAuthLink(originalAuthFile, isolatedAuthFile, expectedAuthStat) {
+  let hardLinkError;
+  try {
+    await link(originalAuthFile, isolatedAuthFile);
+  } catch (error) {
+    hardLinkError = error;
+  }
+
+  if (!hardLinkError) {
+    const [sourceStat, isolatedStat] = await Promise.all([lstat(originalAuthFile), lstat(isolatedAuthFile)]);
+    if (!sameRegularFileIdentity(sourceStat, expectedAuthStat) || !sameRegularFileIdentity(isolatedStat, sourceStat)) {
+      throw new Error('Kilo auth hard link did not preserve the original file identity');
+    }
+    return;
+  }
+
+  // Some volumes do not support hard links; retain the previous no-copy symlink path where permitted.
+  try {
+    await symlink(originalAuthFile, isolatedAuthFile, 'file');
+  } catch (symlinkError) {
+    throw new Error('Kilo auth isolation link failed');
+  }
+
+  const [sourceStat, isolatedStat, target] = await Promise.all([
+    lstat(originalAuthFile),
+    lstat(isolatedAuthFile),
+    readlink(isolatedAuthFile),
+  ]);
+  if (
+    !sameRegularFileIdentity(sourceStat, expectedAuthStat) ||
+    !isolatedStat.isSymbolicLink() ||
+    path.resolve(path.dirname(isolatedAuthFile), target) !== path.resolve(originalAuthFile)
+  ) {
+    throw new Error('Kilo auth symlink did not preserve the original file target');
+  }
+}
+
 async function createIsolatedKiloDataHome(environment, isolatedHome, platform) {
   const userHome = environment.USERPROFILE || environment.HOME || homedir();
   const dataHome = environment.XDG_DATA_HOME || join(userHome, '.local', 'share');
@@ -188,8 +235,7 @@ async function createIsolatedKiloDataHome(environment, isolatedHome, platform) {
       }
       const isolatedAuthFile = join(isolatedKiloData, 'auth.json');
       if (platform === 'win32') {
-        // Avoid copying credentials into a caller-selected Windows TEMP with an unverified ACL.
-        await symlink(originalAuthFile, isolatedAuthFile, 'file');
+        await createWindowsAuthLink(originalAuthFile, isolatedAuthFile, authStat);
       } else {
         await copyFile(originalAuthFile, isolatedAuthFile, constants.COPYFILE_EXCL);
         await chmod(isolatedAuthFile, 0o600);

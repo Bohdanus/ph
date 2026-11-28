@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import {
   codexRolloutState,
@@ -291,6 +292,38 @@ describe('Codex Chat trailer ownership', () => {
     });
   });
 
+  it('reads a compressed sibling when the indexed uncompressed rollout has been compacted', () => {
+    const directory = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const indexedRollout = join(directory, `${ROOT}.jsonl`);
+    const compressedRollout = `${indexedRollout}.zst`;
+    writeFileSync(compressedRollout, zstdCompressSync(Buffer.from(completeRollout())));
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path }).status).toBe('complete');
+  });
+
+  it('keeps compressed-sibling fallback inside the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const externalRollout = join(external, `${ROOT}.jsonl.zst`);
+    const linkedDirectory = join(directory, 'external-rollouts');
+    const indexedRollout = join(linkedDirectory, `${ROOT}.jsonl`);
+    writeFileSync(externalRollout, 'compressed fixture');
+    symlinkSync(external, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({ status: 'unproven', reason: expect.stringContaining('outside the state directory') }),
+      ],
+    });
+  });
+
   it('treats an uncompressed rollout that changes during its tail read as unproven', () => {
     const directory = tempDir();
     const { path, db } = createCodexDb(directory);
@@ -321,11 +354,14 @@ describe('Codex Chat trailer ownership', () => {
     db.close();
 
     const decompress = (command, args, options) => {
-      expect(command).toBe('zstd');
-      expect(args[0]).toBe('-dc');
-      expect(args[1]).toMatch(/\.jsonl\.zst$/);
+      expect(command).toBe(process.execPath);
+      expect(args[0]).toBe('-e');
+      expect(args[1]).toContain('createZstdDecompress');
+      expect(args[2]).toMatch(new RegExp(`${ROOT}\\.jsonl\\.zst$`));
+      expect(args[3]).toBe(String(4 * 1024 * 1024 * 1024));
+      expect(args[4]).toBe(String(16 * 1024 * 1024));
       expect(options).toMatchObject({
-        maxBuffer: 64 * 1024 * 1024,
+        maxBuffer: 16 * 1024 * 1024 + 64 * 1024,
         timeout: 15_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -351,9 +387,10 @@ describe('Codex Chat trailer ownership', () => {
       read: (rolloutPath, codexHome) =>
         readCodexRollout(rolloutPath, codexHome, {
           decompress: () => ({
-            error: Object.assign(new Error('stdout maxBuffer length exceeded'), { code: 'ENOBUFS' }),
+            error: Object.assign(new Error('spawn output buffer exceeded'), { code: 'ENOBUFS' }),
             status: null,
             stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
           }),
         }),
     });
