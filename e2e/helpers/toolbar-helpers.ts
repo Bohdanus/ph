@@ -176,7 +176,12 @@ export async function clickToolButton(page: Page, toolName: string): Promise<voi
 
   const testIdTool = page.getByTestId(`tool-button-${normalizedName}`);
   const railTool = testIdTool.first();
-  if ((await testIdTool.count()) && (await railTool.isVisible())) {
+  const toolCount = await testIdTool.count();
+  // Toolbar fit can leave a collapsed tile mounted and layout-visible while explicitly marking
+  // it absent from the rail. Treat that state like a hidden tile so the overflow flyout remains
+  // the interaction path a user can actually reach.
+  const fitVisible = toolCount ? await railTool.getAttribute('data-toolbar-fit-plan-visible') : null;
+  if (toolCount && fitVisible !== 'false' && (await railTool.isVisible())) {
     await preservingScroll(page, () => railTool.click());
     return;
   }
