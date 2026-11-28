@@ -150,7 +150,15 @@ describe('processStartToken', () => {
     expect(command).toContain('ToUniversalTime');
     expect(command).toContain('ToFileTimeUtc');
     expect(command).toContain('InvariantCulture');
+    expect(run.mock.calls[0][2]).toEqual(expect.objectContaining({ timeout: 15_000, windowsHide: true }));
     expect(processStartToken(789, { platform: 'win32', run: () => ({ status: 1, stdout: '' }) })).toBeNull();
+    const timedOut = Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+    expect(
+      processStartToken(789, {
+        platform: 'win32',
+        run: () => ({ status: null, stdout: '', error: timedOut }),
+      })
+    ).toBeNull();
   });
 
   it('returns no token for unsupported platforms, invalid PIDs, and failed commands', () => {
