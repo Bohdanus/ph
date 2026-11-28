@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readlinkSync } from 'node:fs';
 
 const DARWIN_LSTART = /^[A-Za-z]{3} [A-Za-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
+const WINDOWS_PROCESS_START_TIMEOUT_MS = 15_000;
 
 export function processStartToken(
   pid,
@@ -66,7 +67,7 @@ export function processStartToken(
     try {
       result = run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
         encoding: 'utf8',
-        timeout: 5_000,
+        timeout: WINDOWS_PROCESS_START_TIMEOUT_MS,
         windowsHide: true,
       });
     } catch {

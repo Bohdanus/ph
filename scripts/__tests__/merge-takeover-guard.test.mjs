@@ -32,8 +32,8 @@ import { registerMainWorktree } from '../main-worktree-guard.mjs';
  * Real repositories in a temp directory, not mocks. The defect being guarded is a property
  * of which blob git ends up with in the result tree, and a mock of that property would
  * agree with a broken guard. Every expectation below is an observed result, reproduced with
- * raw git before the detector was written. Windows full-suite runs can make
- * these multi-process fixtures take over 45s, so allow up to a minute.
+ * raw git before the detector was written. Windows full-suite runs can make these
+ * multi-process fixtures take over 45s, so allow up to a minute by default.
  *
  * The fixture uses `realpathSync(mkdtempSync(...))` because on macOS the temp path is a
  * symlink, and `scripts/main-worktree-guard.mjs` documents that the same trap makes two
@@ -1989,6 +1989,8 @@ describe('pinned main landing', () => {
     expect(git(['status', '--porcelain'])).toBe('');
   });
 
+  // These three real-Git wrapper fixtures exceed the suite's 60s default on Windows
+  // (65–95s in isolated runs), so each gets a two-minute ceiling without widening the suite.
   it('accepts the exact main and incoming SHAs from actual MERGE_HEAD state', () => {
     prepareMainLandingFixture();
     const refs = prepareDisjointMerge();
@@ -2001,7 +2003,7 @@ describe('pinned main landing', () => {
     const parents = git(['rev-list', '--parents', '-n', '1', 'HEAD']).split(' ');
     expect(parents[1]).toBe(refs.main);
     expect(parents[2]).toBe(refs.incoming);
-  });
+  }, 120_000);
 
   it('commits the reviewed snapshot while preserving later staging in the shared index', () => {
     prepareMainLandingFixture();
@@ -2027,7 +2029,7 @@ describe('pinned main landing', () => {
     expect(gitOk(['cat-file', '-e', `HEAD:${sharedPath}`]).ok).toBe(false);
     expect(git(['status', '--porcelain'])).toContain(`A  ${sharedPath}`);
     removePreMergeGuard();
-  });
+  }, 120_000);
 
   it('writes the reviewed source branch, chat, and co-author trailers into the landing commit', () => {
     prepareMainLandingFixture();
@@ -2041,7 +2043,7 @@ describe('pinned main landing', () => {
       'Merge feat into main\n\nBranch: feat\nChat: ses_0123456789ABCDEF0123456789\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
     );
     expect(git(['status', '--porcelain'])).toBe('');
-  });
+  }, 120_000);
 
   it('refuses a prepare-commit-msg hook that changes the reviewed Chat trailer', () => {
     prepareMainLandingFixture();
