@@ -1,12 +1,12 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
+import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';
 
 export default defineConfig({
   test: {
     environment: 'jsdom',
     pool: 'vmThreads',
-    // Hosted runners have limited CPU; Windows process-heavy suites also contend on Git and compiler spawns.
-    maxWorkers: process.env.CI === 'true' || process.platform === 'win32' ? 2 : 4,
+    maxWorkers: resolveVitestMaxWorkers(),
     isolate: true,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
