@@ -154,6 +154,12 @@ class FilterWorkerRenderer {
       ripple: RIPPLE_FRAGMENT,
       wave: WAVE_FRAGMENT,
       zigzag: ZIGZAG_FRAGMENT,
+      craquelure: CRACKLE_FRAGMENT,
+      grain: GRAIN_FRAGMENT,
+      'mosaic-tiles': MOSAIC_TILES_FRAGMENT,
+      patchwork: PATCHWORK_FRAGMENT,
+      'stained-glass': STAINED_GLASS_FRAGMENT,
+      texturizer: TEXTURIZER_FRAGMENT,
       'gradient-map': GRADIENT_MAP_FRAGMENT,
     };
     return shaders[type] || '';
@@ -564,6 +570,12 @@ class FilterWorkerRenderer {
       'distort.spherize': 'spherize',
       'distort.wave': 'wave',
       'distort.zigzag': 'zigzag',
+      'texture.craquelure': 'craquelure',
+      'texture.grain': 'grain',
+      'texture.mosaic-tiles': 'mosaic-tiles',
+      'texture.patchwork': 'patchwork',
+      'texture.stained-glass': 'stained-glass',
+      'texture.texturizer': 'texturizer',
     };
     return shaderMap[type] || null;
   }
@@ -1625,6 +1637,554 @@ void main() {
   }
   
   fragColor = vec4(clamp(color.rgb, 0.0, 1.0), color.a);
+}
+`;
+
+const CRACKLE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_crackSpacing;
+uniform float u_crackDepth;
+uniform float u_crackBrightness;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// Voronoi noise for crack pattern
+float voronoi(vec2 uv, float spacing) {
+  vec2 g = floor(uv * spacing);
+  vec2 f = fract(uv * spacing);
+  float minDist = 1.0;
+  
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 point = hash(g + neighbor) * 2.0 - 1.0;
+      float dist = distance(f, point + neighbor);
+      minDist = min(minDist, dist);
+    }
+  }
+  
+  return minDist;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float spacing = max(1.0, u_crackSpacing) * 0.05;
+  float depth = u_crackDepth / 100.0;
+  float brightness = u_crackBrightness / 255.0;
+  
+  // Generate crack network using Voronoi
+  float cracks = voronoi(uv * 50.0, spacing);
+  
+  // Sharpen cracks
+  cracks = smoothstep(0.0, 0.02, cracks);
+  cracks = 1.0 - cracks;
+  
+  // Apply crack depth
+  vec3 crackColor = vec3(0.0);
+  vec3 highlightColor = vec3(brightness);
+  
+  // Base color with cracks
+  vec3 result = color.rgb * (1.0 - cracks * depth);
+  
+  // Add crack highlights
+  result += highlightColor * cracks * depth * 0.5;
+  
+  // Add subtle texture variation
+  float textureNoise = (noise(uv * 100.0) - 0.5) * 0.02;
+  result += vec3(textureNoise);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const GRAIN_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_intensity;
+uniform float u_contrast;
+uniform int u_grainType;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for multi-octave grain
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv * frequency);
+    amplitude *= 0.5;
+    frequency *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float intensity = u_intensity / 100.0;
+  float contrast = u_contrast / 100.0;
+  
+  float grain;
+  
+  if (u_grainType == 0) {
+    // Regular: simple noise
+    grain = noise(uv * 200.0);
+  } else if (u_grainType == 1) {
+    // Soft: FBM
+    grain = fbm(uv * 100.0, 3);
+  } else if (u_grainType == 2) {
+    // Sprinkles: sparse dots
+    grain = step(0.95, noise(uv * 150.0));
+  } else if (u_grainType == 3) {
+    // Clumped: clustered noise
+    grain = pow(fbm(uv * 80.0, 4), 2.0);
+  } else if (u_grainType == 4) {
+    // Contrasty: high contrast noise
+    grain = step(0.5, noise(uv * 200.0));
+  } else if (u_grainType == 5) {
+    // Enlarged: large scale noise
+    grain = noise(uv * 50.0);
+  } else if (u_grainType == 6) {
+    // Stippled: point pattern
+    grain = step(0.9, noise(uv * 100.0)) + step(0.9, noise(uv * 100.0 + 100.0));
+  } else if (u_grainType == 7) {
+    // Horizontal: horizontal lines
+    grain = noise(vec2(uv.x * 200.0, uv.y * 10.0));
+  } else {
+    // Vertical: vertical lines
+    grain = noise(vec2(uv.x * 10.0, uv.y * 200.0));
+  }
+  
+  // Apply contrast
+  grain = (grain - 0.5) * (1.0 + contrast) + 0.5;
+  
+  // Apply grain to image
+  vec3 result = color.rgb + (grain - 0.5) * intensity * 0.5;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+const MOSAIC_TILES_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_tileSize;
+uniform float u_groutWidth;
+uniform float u_lightenGrout;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float tileSize = max(2.0, u_tileSize) * 0.01;
+  float groutWidth = u_groutWidth * 0.005;
+  float lightenGrout = u_lightenGrout / 100.0;
+  
+  // Tile grid
+  vec2 tileUV = uv / tileSize;
+  vec2 tileCoord = floor(tileUV);
+  vec2 tileFract = fract(tileUV);
+  
+  // Grout mask
+  float groutMask = step(groutWidth, tileFract.x) * step(groutWidth, tileFract.y);
+  groutMask *= step(groutWidth, 1.0 - tileFract.x) * step(groutWidth, 1.0 - tileFract.y);
+  
+  // Sample color at tile center
+  vec2 sampleUV = (tileCoord + 0.5) * tileSize;
+  vec4 tileColor = texture(u_input, clamp(sampleUV, 0.0, 1.0));
+  
+  // Grout color (darker or lighter)
+  vec3 groutColor = vec3(0.3 + lightenGrout * 0.7);
+  
+  vec3 result = mix(groutColor, tileColor.rgb, groutMask);
+  
+  // Add slight tile variation
+  float tileVar = (hash(tileCoord) - 0.5) * 0.05;
+  result += vec3(tileVar);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), tileColor.a);
+}
+`;
+
+const PATCHWORK_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_squareSize;
+uniform float u_relief;
+uniform int u_lightDirection;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float squareSize = max(2.0, u_squareSize) * 0.01;
+  float relief = u_relief / 100.0;
+  
+  // Light direction
+  vec2 lightDir;
+  if (u_lightDirection == 0) lightDir = normalize(vec2(-1.0, -1.0));      // top-left
+  else if (u_lightDirection == 1) lightDir = normalize(vec2(1.0, -1.0));   // top-right
+  else if (u_lightDirection == 2) lightDir = normalize(vec2(-1.0, 1.0));   // bottom-left
+  else lightDir = normalize(vec2(1.0, 1.0));                                // bottom-right
+  
+  // Square grid
+  vec2 squareUV = uv / squareSize;
+  vec2 squareCoord = floor(squareUV);
+  vec2 squareFract = fract(squareUV);
+  
+  // Sample color at square center
+  vec2 sampleUV = (squareCoord + 0.5) * squareSize;
+  vec4 baseColor = texture(u_input, clamp(sampleUV, 0.0, 1.0));
+  
+  // Add color variation per square
+  float colorVar = (hash(squareCoord) - 0.5) * 0.3;
+  vec3 squareColor = baseColor.rgb + vec3(colorVar);
+  
+  // Relief shading
+  float edgeDist = min(squareFract.x, squareFract.y);
+  edgeDist = min(edgeDist, min(1.0 - squareFract.x, 1.0 - squareFract.y));
+  float shade = smoothstep(0.0, 0.05, edgeDist);
+  
+  // Apply relief based on light direction
+  float dx = squareFract.x - 0.5;
+  float dy = squareFract.y - 0.5;
+  float reliefShade = (dx * lightDir.x + dy * lightDir.y) * relief * 0.5;
+  
+  vec3 result = squareColor * (1.0 - shade * 0.3) + vec3(reliefShade);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), baseColor.a);
+}
+`;
+
+const STAINED_GLASS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_cellSize;
+uniform float u_borderThickness;
+uniform float u_lightIntensity;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// Voronoi for stained glass cells
+vec2 voronoi(vec2 uv, float cellSize) {
+  vec2 g = floor(uv * cellSize);
+  vec2 f = fract(uv * cellSize);
+  float minDist = 1.0;
+  vec2 cellCenter = vec2(0.0);
+  vec2 cellColor = vec2(0.0);
+  
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 neighbor = vec2(float(x), float(y));
+      vec2 point = hash(g + neighbor) * 2.0 - 1.0;
+      float dist = distance(f, point + neighbor);
+      if (dist < minDist) {
+        minDist = dist;
+        cellCenter = point + neighbor;
+        cellColor = hash(g + neighbor + vec2(100.0)) * 2.0 - 1.0;
+      }
+    }
+  }
+  
+  return vec2(minDist, hash(g + cellCenter * 10.0));
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float cellSize = max(2.0, u_cellSize) * 0.05;
+  float borderThickness = u_borderThickness * 0.005;
+  float lightIntensity = u_lightIntensity / 10.0;
+  
+  // Voronoi cells
+  vec2 vor = voronoi(uv, cellSize);
+  float dist = vor.x;
+  float cellID = vor.y;
+  
+  // Border mask
+  float border = step(borderThickness, dist);
+  
+  // Sample color at cell center (approximate)
+  vec2 cellUV = uv + normalize(uv - (floor(uv * cellSize) + 0.5) / cellSize) * dist * 0.5;
+  vec4 baseColor = texture(u_input, clamp(cellUV, 0.0, 1.0));
+  
+  // Color variation per cell
+  float hueShift = sin(cellID * 100.0) * 0.1;
+  vec3 cellColor = baseColor.rgb;
+  
+  // Apply hue shift
+  float h = atan(cellColor.g - cellColor.b, 2.0 * cellColor.r - cellColor.g - cellColor.b) / 3.14159;
+  float s = 1.0 - 3.0 * min(min(cellColor.r, cellColor.g), cellColor.b) / (cellColor.r + cellColor.g + cellColor.b + 1e-10);
+  float v = max(max(cellColor.r, cellColor.g), cellColor.b);
+  h += hueShift;
+  
+  // HSV to RGB
+  vec3 rgb = vec3(0.0);
+  float c = v * s;
+  float x = c * (1.0 - abs(mod(h * 6.0, 2.0) - 1.0));
+  float m = v - c;
+  float hMod = mod(h * 6.0, 6.0);
+  if (hMod < 1.0) rgb = vec3(c, x, 0.0);
+  else if (hMod < 2.0) rgb = vec3(x, c, 0.0);
+  else if (hMod < 3.0) rgb = vec3(0.0, c, x);
+  else if (hMod < 4.0) rgb = vec3(0.0, x, c);
+  else if (hMod < 5.0) rgb = vec3(x, 0.0, c);
+  else rgb = vec3(c, 0.0, x);
+  rgb += vec3(m);
+  
+  cellColor = rgb;
+  
+  // Combine cell color with border
+  vec3 borderColor = vec3(0.1);
+  vec3 result = mix(borderColor, cellColor, border);
+  
+  // Add lighting on borders
+  float borderHighlight = (1.0 - border) * lightIntensity * 0.2;
+  result += vec3(borderHighlight);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), baseColor.a);
+}
+`;
+
+const TEXTURIZER_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_texture;
+uniform int u_textureType; // 0=brick, 1=burlap, 2=canvas, 3=sandstone, 4=custom
+uniform float u_scaling;
+uniform float u_relief;
+uniform int u_light;
+uniform bool u_invert;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// Built-in texture patterns
+float texturePattern(vec2 uv, int type) {
+  float scale = 100.0;
+  
+  if (type == 0) {
+    // Brick
+    vec2 brickUV = uv * scale * 0.5;
+    vec2 brickFract = fract(brickUV);
+    vec2 brickCoord = floor(brickUV);
+    // Alternate rows
+    float row = mod(brickCoord.y, 2.0);
+    float edgeX = min(brickFract.x, 1.0 - brickFract.x);
+    float edgeY = min(brickFract.y, 1.0 - brickFract.y);
+    // Mortar lines
+    float mortar = step(0.02, edgeX) * step(0.02, edgeY);
+    return mortar;
+  } else if (type == 1) {
+    // Burlap: crosshatch weave
+    float h = noise(vec2(uv.x * scale, uv.y * scale * 0.5));
+    float v = noise(vec2(uv.x * scale * 0.5, uv.y * scale));
+    return (h + v) * 0.5;
+  } else if (type == 2) {
+    // Canvas: fine weave
+    float n = 0.0;
+    n += noise(uv * scale) * 0.5;
+    n += noise(uv * scale * 2.0) * 0.25;
+    n += noise(uv * scale * 4.0) * 0.125;
+    return n;
+  } else if (type == 3) {
+    // Sandstone: multi-octave
+    float n = 0.0;
+    n += noise(uv * scale * 0.5) * 0.5;
+    n += noise(uv * scale) * 0.25;
+    n += noise(uv * scale * 2.0) * 0.125;
+    n += noise(uv * scale * 4.0) * 0.0625;
+    return n;
+  }
+  return noise(uv * scale);
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+// Light direction
+vec3 lightDir(int light) {
+  if (light == 0) return normalize(vec3(-1.0, -1.0, 1.0));   // top-left
+  if (light == 1) return normalize(vec3(1.0, -1.0, 1.0));    // top-right
+  if (light == 2) return normalize(vec3(-1.0, 1.0, 1.0));    // bottom-left
+  if (light == 3) return normalize(vec3(1.0, 1.0, 1.0));     // bottom-right
+  if (light == 4) return normalize(vec3(0.0, -1.0, 1.0));    // top
+  return normalize(vec3(0.0, 1.0, 1.0));                       // bottom
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float scaling = u_scaling / 100.0;
+  float relief = u_relief / 20.0;
+  
+  // Get texture pattern
+  float texPattern;
+  if (u_textureType == 4) {
+    // Custom texture from aux input
+    texPattern = luminance(texture(u_texture, uv).rgb);
+  } else {
+    texPattern = texturePattern(uv * scaling, u_textureType);
+  }
+  
+  // Calculate normals from texture for relief
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  float hL = texturePattern((uv - vec2(texelSize.x, 0.0)) * scaling, u_textureType);
+  float hR = texturePattern((uv + vec2(texelSize.x, 0.0)) * scaling, u_textureType);
+  float hU = texturePattern((uv - vec2(0.0, texelSize.y)) * scaling, u_textureType);
+  float hD = texturePattern((uv + vec2(0.0, texelSize.y)) * scaling, u_textureType);
+  
+  vec3 normal = normalize(vec3(hL - hR, hU - hD, 1.0 / relief));
+  vec3 lDir = lightDir(u_light);
+  
+  float NdotL = max(dot(normal, lDir), 0.0);
+  float shading = NdotL * relief;
+  
+  // Apply texture and relief
+  vec3 result = color.rgb;
+  
+  if (u_invert) {
+    texPattern = 1.0 - texPattern;
+  }
+  
+  // Blend texture
+  result = mix(result, vec3(texPattern), 0.3);
+  
+  // Apply relief shading
+  result = result * (1.0 - relief * 0.5) + vec3(shading) * relief;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a)
 }
 `;
 

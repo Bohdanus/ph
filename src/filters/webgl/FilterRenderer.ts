@@ -432,6 +432,12 @@ export class WebGLFilterRenderer {
       'distort.spherize': 'spherize',
       'distort.wave': 'wave',
       'distort.zigzag': 'zigzag',
+      'texture.craquelure': 'craquelure',
+      'texture.grain': 'grain',
+      'texture.mosaic-tiles': 'mosaic-tiles',
+      'texture.patchwork': 'patchwork',
+      'texture.stained-glass': 'stained-glass',
+      'texture.texturizer': 'texturizer',
     };
     return shaderMap[type] || null;
   }
