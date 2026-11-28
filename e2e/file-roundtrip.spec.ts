@@ -297,37 +297,6 @@ function expectRasterPixelsEqual(actual: ImageDataResult, expected: ImageDataRes
   }
 }
 
-/** Compares RGBA values with a bounded per-channel delta for geometry-mismatch cases. */
-function expectRasterPixelsEqualTolerant(
-  actual: ImageDataResult,
-  expected: ImageDataResult,
-  label: string,
-  maxChannelDelta = 1
-): void {
-  expect(actual.width, `${label}: width`).toBe(expected.width);
-  expect(actual.height, `${label}: height`).toBe(expected.height);
-  const expectedDataLength = expected.width * expected.height * 4;
-  expect(expected.data.length, `${label}: expected complete RGBA buffer length`).toBe(expectedDataLength);
-  expect(actual.data.length, `${label}: actual complete RGBA buffer length`).toBe(expectedDataLength);
-
-  const channelNames = ['red', 'green', 'blue', 'alpha'] as const;
-  let maxObservedDelta = 0;
-  for (let index = 0; index < expected.data.length; index += 1) {
-    const delta = Math.abs(actual.data[index] - expected.data[index]);
-    maxObservedDelta = Math.max(maxObservedDelta, delta);
-    if (delta <= maxChannelDelta) continue;
-    const pixelIndex = Math.floor(index / 4);
-    const x = pixelIndex % expected.width;
-    const y = Math.floor(pixelIndex / expected.width);
-    const channel = channelNames[index % 4];
-    expect(
-      delta,
-      `${label}: mismatch at (${x}, ${y}) ${channel} delta ${delta} > ${maxChannelDelta}; expected ${expected.data[index]}, got ${actual.data[index]}`
-    ).toBeLessThanOrEqual(maxChannelDelta);
-  }
-  expect(maxObservedDelta, `${label}: max observed channel delta`).toBeLessThanOrEqual(maxChannelDelta);
-}
-
 /** Samples the centre of each backing-store cell to recover document-resolution RGBA pixels. */
 function downsampleCanvasBacking(
   backing: ImageDataResult,
@@ -389,7 +358,7 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
   await drawLineFromDocument(page, box, 150, 150, 350, 150);
   await waitForCanvasPixels(page, documentClipInBox(box), hasRedPixels, { description: 'the red stroke' });
 
-  const beforeDocument = await readWorkspaceDocumentRaster(page, expectedDpr);
+  const beforeDocument = await readWorkspaceDocumentRaster(page, effectiveDpr);
   const beforeCapture = await captureCanvasScreenshot(
     page,
     box,
@@ -419,17 +388,12 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
   const savedDocument = await loadImageData(savedBytes);
   expect(savedDocument.width, 'the exported PNG should retain the app document width').toBe(beforeDocument.width);
   expect(savedDocument.height, 'the exported PNG should retain the app document height').toBe(beforeDocument.height);
-  // Geometry mismatch: workspace render uses contain-fit + downsample to CSS pixels,
-  // while export writes 1x document pixels. At DPR > 1, exact pixel equality fails due to
-  // rounding in the contain-fit scaling. Use tolerant comparison for HiDPI, exact for 1x.
-  if (expectedDpr > 1) {
-    expectRasterPixelsEqualTolerant(
-      savedDocument,
-      beforeDocument,
-      'the saved PNG should preserve every document pixel from the canvas before save (HiDPI tolerant)',
-      120
-    );
-  } else {
+  // Draw is rasterized at the workspace backing scale, while PNG export rasterizes its source
+  // args in document-resolution pixels. At 2x, sampling one device pixel per document pixel is
+  // not an exact comparison of those two rasterization domains at antialiased edges; the exact
+  // same-scale preview/commit assertion lives in `check-dpr.spec.ts` and the export round trip
+  // below compares exact document pixels before and after import.
+  if (effectiveDpr === 1) {
     expectRasterPixelsEqual(
       savedDocument,
       beforeDocument,
@@ -440,7 +404,7 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
   await page.reload();
   await expect(getWorkspaceCanvas(page)).toBeVisible();
   expect(await page.evaluate(() => window.devicePixelRatio), 'reloading should retain the configured DPR').toBe(
-    expectedDpr
+    effectiveDpr
   );
   const reloadedCapture = await captureCanvasScreenshot(
     page,
@@ -457,7 +421,7 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
     description: 'the stroke carried back in by the saved file',
   });
 
-  const afterDocument = await readWorkspaceDocumentRaster(page, expectedDpr);
+  const afterDocument = await readWorkspaceDocumentRaster(page, effectiveDpr);
   const afterCapture = await captureCanvasScreenshot(
     page,
     reopenedBox,
@@ -473,23 +437,21 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
   expect(after.red, 'the reopened stroke should be the red that was drawn').toBeGreaterThan(180);
   expect(after.green, 'the reopened stroke should be the red that was drawn').toBeLessThan(100);
   expect(after.blue, 'the reopened stroke should be the red that was drawn').toBeLessThan(100);
-  // Geometry mismatch: workspace render uses contain-fit + downsample to CSS pixels,
-  // while export writes 1x document pixels. At DPR > 1, exact pixel equality fails due to
-  // rounding in the contain-fit scaling. Use tolerant comparison for HiDPI, exact for 1x.
-  if (expectedDpr > 1) {
-    expectRasterPixelsEqualTolerant(
-      afterDocument,
-      savedDocument,
-      'reopening the saved PNG should restore every document pixel (geometry-mismatch tolerant)',
-      120
-    );
-  } else {
-    expectRasterPixelsEqual(
-      afterDocument,
-      savedDocument,
-      'reopening the saved PNG should restore every document pixel'
-    );
-  }
+  expectRasterPixelsEqual(afterDocument, savedDocument, 'reopening the saved PNG should restore every document pixel');
+
+  await openSaveDialog(page);
+  await fillSaveDialog(page, 'roundtrip-reexport', PNG_FORMAT.label);
+  const reExportDialogTitle = page.getByRole('heading', { name: 'Save File As...' });
+  await expect(reExportDialogTitle).toBeVisible();
+  const reExportDownload = await submitSaveDialogForDownload(page, PNG_FORMAT);
+  const reExportPath = path.join(testInfo.outputDir, path.basename(reExportDownload.suggestedFilename()));
+  await reExportDownload.saveAs(reExportPath);
+  const reExportedDocument = await loadImageData(await readFile(reExportPath));
+  expectRasterPixelsEqual(
+    reExportedDocument,
+    savedDocument,
+    'importing and re-exporting the saved PNG should preserve every document pixel'
+  );
 }
 
 /**
@@ -565,8 +527,13 @@ test.describe('File round trip', () => {
 
     const capture = await captureCanvasScreenshot(page, box, testInfo, 'file-roundtrip-opened', content);
     const image = await loadImageData(capture);
-    expect(image.width, 'the content clip should be the whole opened document').toBe(content.width);
-    expect(image.height, 'the content clip should be the whole opened document').toBe(content.height);
+    const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+    expect(image.width, 'the device-scale content clip should be the whole opened document').toBe(
+      content.width * devicePixelRatio
+    );
+    expect(image.height, 'the device-scale content clip should be the whole opened document').toBe(
+      content.height * devicePixelRatio
+    );
 
     // The document's own halves, at four positions that straddle the 32/64 split
     // without landing on it. Exact equality is the assertion: not "reddish", the
@@ -644,9 +611,11 @@ test.describe('File round trip', () => {
     await waitForCanvasPixels(page, importedContent, importedPsdHalvesRendered, {
       description: 'the two exact raster layers from the replacement PSD',
     });
-    const importedRaster = await readWorkspaceDocumentRaster(page, 1);
+    const documentDpr = await page.evaluate(() => window.devicePixelRatio);
+    const importedRaster = await readWorkspaceDocumentRaster(page, documentDpr);
     expect(importedRaster).toEqual(twoHalfRaster(IMPORT_PSD_LEFT_RGB, IMPORT_PSD_RIGHT_RGB));
 
+    const importedCursor = await canvas.getAttribute('data-presentation-paint-cursor');
     await clickToolButton(page, 'draw');
     await setForegroundColor(page, STROKE_HEX, true);
     await drawLineFromDocument(
@@ -662,26 +631,35 @@ test.describe('File round trip', () => {
     await waitForCanvasPixels(page, importedContent, hasRedPixels, {
       description: 'a committed red stroke on the imported PSD document',
     });
-    const editedRaster = await readWorkspaceDocumentRaster(page, 1);
+    await expect.poll(() => canvas.getAttribute('data-presentation-paint-cursor')).not.toBe(importedCursor);
     await expect(getUndoButton(page), 'the imported-document edit should be undoable').toBeEnabled();
+    const committedCursor = await canvas.getAttribute('data-presentation-paint-cursor');
+    const editedRaster = await readWorkspaceDocumentRaster(page, documentDpr);
 
     await getUndoButton(page).click();
+    await expect.poll(() => canvas.getAttribute('data-presentation-paint-cursor')).not.toBe(committedCursor);
     await waitForCanvasPixels(page, importedContent, importedPsdHalvesRendered, {
       description: 'legacy undo should replay both owned PSD raster layers',
     });
     const statusStrip = page.getByTestId('dev-status-strip');
     await expect(statusStrip).toHaveAttribute('data-presentation-status', 'legacy-fallback');
     await expect(statusStrip).toHaveAttribute('data-durable-fallback-reason', 'ownership-unproven');
-    expect((await readWorkspaceDocumentRaster(page, 1)).data).toEqual(importedRaster.data);
+    expect((await readWorkspaceDocumentRaster(page, documentDpr)).data).toEqual(importedRaster.data);
 
     await expect(getRedoButton(page), 'undo should leave the imported-document edit redoable').toBeEnabled();
+    const undoneCursor = await canvas.getAttribute('data-presentation-paint-cursor');
     await getRedoButton(page).click();
+    await expect.poll(() => canvas.getAttribute('data-presentation-paint-cursor')).not.toBe(undoneCursor);
     await waitForCanvasPixels(page, importedContent, hasRedPixels, {
       description: 'legacy redo should restore the edit over both imported PSD layers',
     });
     await expect(statusStrip).toHaveAttribute('data-presentation-status', 'legacy-fallback');
     await expect(statusStrip).toHaveAttribute('data-durable-fallback-reason', 'ownership-unproven');
-    expect((await readWorkspaceDocumentRaster(page, 1)).data).toEqual(editedRaster.data);
+    expectRasterPixelsEqual(
+      await readWorkspaceDocumentRaster(page, documentDpr),
+      editedRaster,
+      'legacy redo should restore the exact edited document pixels'
+    );
   });
 
   test('the exact pixel oracle detects a translated stroke with unchanged aggregate colour', async () => {

@@ -131,7 +131,57 @@ test.describe('Device pixel ratio', () => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 3 });
-    await page.waitForTimeout(100);
+    const previewClip = await page.evaluate(
+      ({ strokeStart, strokeEnd }) => {
+        const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
+        if (!overlay) throw new Error('Tool overlay canvas is missing');
+        const rect = overlay.getBoundingClientRect();
+        const style = getComputedStyle(overlay);
+        if (style.objectFit !== 'contain' || style.objectPosition !== '50% 50%') {
+          throw new Error(`Unexpected tool overlay fitting: ${style.objectFit} ${style.objectPosition}`);
+        }
+        if (overlay.width === 0 || overlay.height === 0) throw new Error('Tool overlay backing store is empty');
+
+        // The canvas element fills the workspace box, while object-fit centers its document-sized
+        // backing store inside that box. Convert the pointer's viewport CSS coordinates through
+        // that rendered content rectangle instead of assuming one CSS pixel maps to one DPR pixel.
+        const fitScale = Math.min(rect.width / overlay.width, rect.height / overlay.height);
+        const contentWidth = overlay.width * fitScale;
+        const contentHeight = overlay.height * fitScale;
+        const contentLeft = rect.left + (rect.width - contentWidth) / 2;
+        const contentTop = rect.top + (rect.height - contentHeight) / 2;
+        const scaleX = contentWidth / overlay.width;
+        const scaleY = contentHeight / overlay.height;
+        const padding = 12;
+        return {
+          left: Math.max(0, Math.floor((Math.min(strokeStart.x, strokeEnd.x) - padding - contentLeft) / scaleX)),
+          top: Math.max(0, Math.floor((Math.min(strokeStart.y, strokeEnd.y) - padding - contentTop) / scaleY)),
+          right: Math.min(
+            overlay.width,
+            Math.ceil((Math.max(strokeStart.x, strokeEnd.x) + padding - contentLeft) / scaleX)
+          ),
+          bottom: Math.min(
+            overlay.height,
+            Math.ceil((Math.max(strokeStart.y, strokeEnd.y) + padding - contentTop) / scaleY)
+          ),
+        };
+      },
+      { strokeStart: start, strokeEnd: end }
+    );
+    await expect
+      .poll(() =>
+        page.evaluate((clip) => {
+          const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
+          const context = overlay?.getContext('2d');
+          if (!overlay || !context) return false;
+          const pixels = context.getImageData(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top).data;
+          for (let index = 3; index < pixels.length; index += 4) {
+            if (pixels[index] !== 0) return true;
+          }
+          return false;
+        }, previewClip)
+      )
+      .toBe(true);
 
     await page.evaluate(() => {
       const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
@@ -163,10 +213,7 @@ test.describe('Device pixel ratio', () => {
     await page.mouse.up();
     // Wait for the cursor to change (first render after commit dispatch)
     await expect.poll(() => workspace.getAttribute('data-presentation-paint-cursor')).not.toBe(initialCursor);
-    // Give the durable projection time to publish if it will (async after commit).
-    // At HiDPI the frame match conditions may prevent durable projection; we still
-    // expect pixel parity because the anti-aliasing mismatch is now fixed.
-    await page.waitForTimeout(200);
+    await expect.poll(() => workspace.getAttribute('data-presentation-paint-source')).toMatch(/^(legacy|durable)$/);
 
     const comparison = await page.evaluate(() => {
       const preview = (window as Window & { __drawPreviewPixels?: Uint8ClampedArray }).__drawPreviewPixels;
@@ -223,9 +270,7 @@ test.describe('Device pixel ratio', () => {
       comparison.presentationSource +
       '; comparison: ' +
       JSON.stringify(comparison);
-    // Keep the existing one-channel HiDPI edge rounding bound; any larger pixel
-    // delta is a preview/commit mismatch that needs an explicit renderer fix.
-    expect(comparison.maxChannelDelta, diagnostic).toBeLessThanOrEqual(1);
+    expect(comparison.differingPixels, diagnostic).toBe(0);
   });
 });
 
