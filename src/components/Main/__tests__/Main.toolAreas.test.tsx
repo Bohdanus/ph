@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Main, { SELECTION_INTERACTION_MODES } from '../Main.tsx';
 import { DummyToolArea } from '../DummyToolArea.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
+import { isTemporaryHandActive, setTemporaryHandActive } from '../../../hooks/temporary-hand.ts';
 
 /**
  * Tool-area routing and drop handling. DummyToolArea is the real component so
@@ -198,6 +199,7 @@ const expectedToolAreaIndex = (name: string) => TOOL_AREA_IDS.findIndex((id) => 
 const canvases = (container: HTMLElement) => Array.from(container.querySelectorAll('canvas'));
 
 beforeEach(() => {
+  setTemporaryHandActive(false);
   vi.clearAllMocks();
   themeState.theme = 'light';
   storeState.hasImage = true;
@@ -213,10 +215,64 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setTemporaryHandActive(false);
   vi.restoreAllMocks();
 });
 
 describe('Main tool-area routing', () => {
+  it('keeps Space native for focused text and controls while allowing canvas Hand', () => {
+    storeState.toolName = 'brush';
+    const { unmount } = render(<GuardedMain />);
+    const editable = document.createElement('span');
+    editable.setAttribute('contenteditable', 'true');
+    const button = document.createElement('button');
+    const canvasSurface = document.createElement('div');
+    canvasSurface.setAttribute('role', 'application');
+    canvasSurface.tabIndex = 0;
+    document.body.append(editable, button, canvasSurface);
+
+    const dispatchSpace = (target: HTMLElement) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+      act(() => target.dispatchEvent(event));
+      return event;
+    };
+
+    editable.focus();
+    expect(document.activeElement).toBe(editable);
+    const editableEvent = dispatchSpace(editable);
+    expect(editableEvent.defaultPrevented).toBe(false);
+    expect(isTemporaryHandActive()).toBe(false);
+
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    const buttonEvent = dispatchSpace(button);
+    expect(buttonEvent.defaultPrevented).toBe(false);
+    expect(isTemporaryHandActive()).toBe(false);
+
+    canvasSurface.focus();
+    expect(document.activeElement).toBe(canvasSurface);
+    const canvasEvent = dispatchSpace(canvasSurface);
+    expect(canvasEvent.defaultPrevented).toBe(true);
+    expect(isTemporaryHandActive()).toBe(true);
+
+    const keyUp = new KeyboardEvent('keyup', { bubbles: true, code: 'Space' });
+    act(() => canvasSurface.dispatchEvent(keyUp));
+    expect(isTemporaryHandActive()).toBe(false);
+
+    dispatchSpace(canvasSurface);
+    expect(isTemporaryHandActive()).toBe(true);
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(isTemporaryHandActive()).toBe(false);
+
+    dispatchSpace(canvasSurface);
+    expect(isTemporaryHandActive()).toBe(true);
+    unmount();
+    expect(isTemporaryHandActive()).toBe(false);
+    editable.remove();
+    button.remove();
+    canvasSurface.remove();
+  });
+
   it('keeps touch-action suppression on the active tool surface, outside the editable text overlay', () => {
     storeState.toolName = 'text';
 
