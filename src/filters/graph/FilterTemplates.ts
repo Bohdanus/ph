@@ -3031,6 +3031,123 @@ register({
 });
 
 register({
+  type: 'render.clouds',
+  label: 'Clouds',
+  category: 'render',
+  icon: 'render-clouds',
+  params: [
+    {
+      name: 'scale',
+      label: 'Scale',
+      type: 'slider',
+      defaultValue: 100,
+      min: 10,
+      max: 300,
+      step: 1,
+    },
+    {
+      name: 'detail',
+      label: 'Detail',
+      type: 'slider',
+      defaultValue: 5,
+      min: 1,
+      max: 15,
+      step: 1,
+    },
+    {
+      name: 'randomSeed',
+      label: 'Random Seed',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 1000,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'clouds',
+});
+
+register({
+  type: 'render.difference-clouds',
+  label: 'Difference Clouds',
+  category: 'render',
+  icon: 'render-difference-clouds',
+  params: [
+    {
+      name: 'iterations',
+      label: 'Iterations',
+      type: 'slider',
+      defaultValue: 1,
+      min: 1,
+      max: 10,
+      step: 1,
+    },
+    {
+      name: 'scale',
+      label: 'Scale',
+      type: 'slider',
+      defaultValue: 100,
+      min: 10,
+      max: 300,
+      step: 1,
+    },
+    {
+      name: 'randomSeed',
+      label: 'Random Seed',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 1000,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'difference-clouds',
+});
+
+register({
+  type: 'render.fibers',
+  label: 'Fibers',
+  category: 'render',
+  icon: 'render-fibers',
+  params: [
+    {
+      name: 'variance',
+      label: 'Variance',
+      type: 'slider',
+      defaultValue: 16,
+      min: 1,
+      max: 64,
+      step: 1,
+    },
+    {
+      name: 'strength',
+      label: 'Strength',
+      type: 'slider',
+      defaultValue: 4,
+      min: 1,
+      max: 64,
+      step: 1,
+    },
+    {
+      name: 'randomSeed',
+      label: 'Random Seed',
+      type: 'slider',
+      defaultValue: 0,
+      min: 0,
+      max: 1000,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'fibers',
+});
+
+register({
   type: 'artistic.colored-pencil',
   label: 'Colored Pencil',
   category: 'artistic',

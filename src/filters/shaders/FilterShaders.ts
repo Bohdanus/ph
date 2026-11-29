@@ -5571,6 +5571,209 @@ void main() {
 }
 `;
 
+export const CLOUDS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_scale;
+uniform float u_detail;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for cloud noise
+float fbm(vec2 uv, int octaves, float detail) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv * frequency);
+    amplitude *= detail;
+    frequency *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  
+  float scale = max(10.0, u_scale) * 0.01;
+  float detail = max(1.0, u_detail) / 15.0;
+  float seed = u_randomSeed;
+  
+  // Generate cloud pattern using FBM
+  float clouds = fbm(uv * scale + vec2(seed, seed * 2.0), int(detail * 6.0 + 1.0), detail + 0.5);
+  
+  // Normalize and apply contrast
+  clouds = smoothstep(0.3, 0.7, clouds);
+  
+  // Clouds are grayscale - blend with source or output directly
+  vec3 result = vec3(clouds);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+}
+`;
+
+export const DIFFERENCE_CLOUDS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_iterations;
+uniform float u_scale;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for cloud noise
+float fbm(vec2 uv, int octaves, float detail) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv * frequency);
+    amplitude *= detail;
+    frequency *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float scale = max(10.0, u_scale) * 0.01;
+  float detail = 0.5;
+  float seed = u_randomSeed;
+  
+  vec3 result = color.rgb;
+  
+  // Apply multiple difference cloud iterations
+  for (int i = 0; i < 10; i++) {
+    if (i >= u_iterations) break;
+    
+    float iterSeed = seed + float(i) * 100.0;
+    float clouds1 = fbm(uv * scale + vec2(iterSeed, iterSeed * 2.0), 6, detail);
+    float clouds2 = fbm(uv * scale + vec2(iterSeed * 3.0, iterSeed * 4.0), 6, detail);
+    
+    // Difference clouds: subtract and blend
+    float diff = abs(clouds1 - clouds2);
+    diff = smoothstep(0.2, 0.8, diff);
+    
+    // Blend with current result
+    result = mix(result, vec3(diff), 0.5);
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const FIBERS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_variance;
+uniform float u_strength;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float variance = max(1.0, u_variance) * 0.01;
+  float strength = max(1.0, u_strength) * 0.1;
+  float seed = u_randomSeed;
+  
+  // Generate horizontal fiber pattern
+  float fibers = 0.0;
+  
+  // Base noise stretched horizontally
+  vec2 fiberUV = vec2(uv.x * 10.0, uv.y * 200.0);
+  fiberUV += vec2(seed * 0.01, seed * 0.02);
+  
+  // Multiple octaves for fiber texture
+  for (int i = 0; i < 4; i++) {
+    float freq = float(i + 1) * variance * 50.0;
+    float amp = 1.0 / float(i + 1);
+    fibers += noise(fiberUV * freq) * amp;
+  }
+  
+  fibers = fibers / 2.0 + 0.5;
+  
+  // Add variance variation
+  fibers += (noise(uv * 50.0 + vec2(seed * 0.1)) - 0.5) * variance * 0.5;
+  fibers = clamp(fibers, 0.0, 1.0);
+  
+  // Apply strength
+  vec3 result = color.rgb + (vec3(fibers) - 0.5) * strength;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -5658,6 +5861,9 @@ export const SHADER_MAP: Record<string, string> = {
   mezzotint: MEZZOTINT_FRAGMENT,
   mosaic: MOSAIC_FRAGMENT,
   pointillize: POINTILLIZE_FRAGMENT,
+  clouds: CLOUDS_FRAGMENT,
+  'difference-clouds': DIFFERENCE_CLOUDS_FRAGMENT,
+  fibers: FIBERS_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 

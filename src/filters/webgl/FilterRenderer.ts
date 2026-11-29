@@ -455,6 +455,9 @@ export class WebGLFilterRenderer {
       'pixelate.mezzotint': 'mezzotint',
       'pixelate.mosaic': 'mosaic',
       'pixelate.pointillize': 'pointillize',
+      'render.clouds': 'clouds',
+      'render.difference-clouds': 'difference-clouds',
+      'render.fibers': 'fibers',
     };
     return shaderMap[type] || null;
   }
