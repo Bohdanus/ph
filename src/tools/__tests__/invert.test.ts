@@ -278,7 +278,7 @@ describe('InvertToolArgs type', () => {
     const args: InvertToolArgs = { toolName: 'invert' };
     expect(args.toolName).toBe('invert');
     // @ts-expect-error toolName must be 'invert'
-    const invalid: InvertToolArgs = { toolName: 'other' };
+    const _invalid: InvertToolArgs = { toolName: 'other' };
   });
 
   it('accepts optional selection with points', () => {

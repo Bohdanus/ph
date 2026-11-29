@@ -10,7 +10,7 @@ import {
 } from '../discard-prompt';
 
 const { calls, playwrightExpect, PlaywrightTimeoutError } = vi.hoisted(() => {
-  const calls: Array<{
+  const calls_: Array<{
     locator: unknown;
     message: string | undefined;
     checks: {
@@ -19,18 +19,18 @@ const { calls, playwrightExpect, PlaywrightTimeoutError } = vi.hoisted(() => {
     };
   }> = [];
 
-  class PlaywrightTimeoutError extends Error {}
+  class PlaywrightTimeoutError_ extends Error {}
 
-  const playwrightExpect = vi.fn((locator: unknown, message?: string) => {
+  const playwrightExpect_ = vi.fn((locator: unknown, message?: string) => {
     const checks = {
       toBeVisible: vi.fn(async () => undefined),
       toHaveCount: vi.fn(async (_count: number) => undefined),
     };
-    calls.push({ locator, message, checks });
+    calls_.push({ locator, message, checks });
     return checks;
   });
 
-  return { calls, playwrightExpect, PlaywrightTimeoutError };
+  return { calls: calls_, playwrightExpect: playwrightExpect_, PlaywrightTimeoutError: PlaywrightTimeoutError_ };
 });
 
 vi.mock('@playwright/test', () => ({

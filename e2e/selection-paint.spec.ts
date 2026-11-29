@@ -436,19 +436,19 @@ test('feathered selection edges keep matching preview and committed paint covera
   // The tool overlay is raw stroke coverage; composite it over the unchanged document pixels
   // and compare that result with the committed document raster after pointer-up.
   const previewScanline = await page.evaluate(() => {
-    const workspace = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+    const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
     const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
-    const workspaceContext = workspace?.getContext('2d');
+    const workspaceContext = workspaceCanvas?.getContext('2d');
     const overlayContext = overlay?.getContext('2d');
-    if (!workspace || !overlay || !workspaceContext || !overlayContext) {
+    if (!workspaceCanvas || !overlay || !workspaceContext || !overlayContext) {
       throw new Error('Could not read the workspace and paint overlay canvases');
     }
-    if (workspace.width !== overlay.width || workspace.height !== overlay.height) {
+    if (workspaceCanvas.width !== overlay.width || workspaceCanvas.height !== overlay.height) {
       throw new Error('The workspace and paint overlay backing sizes do not match');
     }
-    const startX = Math.floor(workspace.width * 0.25);
-    const endX = Math.ceil(workspace.width * 0.75);
-    const y = Math.floor(workspace.height * 0.5);
+    const startX = Math.floor(workspaceCanvas.width * 0.25);
+    const endX = Math.ceil(workspaceCanvas.width * 0.75);
+    const y = Math.floor(workspaceCanvas.height * 0.5);
     const width = endX - startX;
     const baselineBytes = workspaceContext.getImageData(startX, y, width, 1).data;
     const previewBytes = overlayContext.getImageData(startX, y, width, 1).data;
@@ -461,7 +461,7 @@ test('feathered selection edges keep matching preview and committed paint covera
       else {
         alphaCounts.partial += 1;
         if (partialAlphaSamples.length < 12) {
-          partialAlphaSamples.push({ x: (startX + pixel) / workspace.width, alpha });
+          partialAlphaSamples.push({ x: (startX + pixel) / workspaceCanvas.width, alpha });
         }
       }
     }
@@ -508,8 +508,8 @@ test('feathered selection edges keep matching preview and committed paint covera
   expect(await sampleScreenshot(committed, centerScreenshotX, centerScreenshotY)).toEqual(previewInside);
 
   const committedScanline = await page.evaluate(({ startX, y, width }) => {
-    const workspace = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
-    const context = workspace?.getContext('2d');
+    const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+    const context = workspaceCanvas?.getContext('2d');
     if (!context) throw new Error('Could not read the committed workspace canvas');
     return Array.from(context.getImageData(startX, y, width, 1).data);
   }, previewScanline);

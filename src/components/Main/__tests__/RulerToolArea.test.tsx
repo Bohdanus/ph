@@ -7,10 +7,10 @@ import { RulerToolArea } from '../RulerToolArea.tsx';
 
 const h = vi.hoisted(() => ({
   dispatch: vi.fn(),
-  getLocalCoords: vi.fn<(event: unknown) => { x: number; y: number }>(() => ({ x: 0, y: 0 })),
-  isPointerDownValid: vi.fn((_event: unknown) => true),
-  isPointerMoveValid: vi.fn((_event: unknown) => true),
-  isPointerUpValid: vi.fn((_event: unknown) => true),
+  getLocalCoords: vi.fn<() => { x: number; y: number }>(() => ({ x: 0, y: 0 })),
+  isPointerDownValid: vi.fn<(_event: { pointerId: number }) => boolean>((_event) => true),
+  isPointerMoveValid: vi.fn<(_event: { pointerId: number }) => boolean>((_event) => true),
+  isPointerUpValid: vi.fn<(_event: { pointerId: number }) => boolean>((_event) => true),
   trackedPointerId: { current: null as number | null },
 }));
 

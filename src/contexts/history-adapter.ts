@@ -450,10 +450,10 @@ function malformedLayerSourceMessageForItem(item: HistoryItem): string | null {
     ) {
       return null;
     }
-    const source = sourceCarrier.value;
-    const kind = readOwnDataProperty(source, 'kind');
-    return kind.found && !kind.accessor && kind.value === 'tool' && !asLegacyLayerSource(source)
-      ? malformedLayerSourceMessage(source, item)
+    const layerSource = sourceCarrier.value;
+    const kind = readOwnDataProperty(layerSource, 'kind');
+    return kind.found && !kind.accessor && kind.value === 'tool' && !asLegacyLayerSource(layerSource)
+      ? malformedLayerSourceMessage(layerSource, item)
       : null;
   }
   const kind = readOwnDataProperty(args.value, 'kind');

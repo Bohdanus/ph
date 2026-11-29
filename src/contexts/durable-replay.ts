@@ -176,7 +176,7 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
       case 'set-selection':
         selections = cloneSelectionSnapshot(operation.after);
         break;
-      default:
+      default: {
         // This switch is the durable replay authority's whole reading of an
         // operation, so a kind it does not name is an operation the replay
         // SILENTLY SKIPS — the layer never receives it and the document renders
@@ -186,6 +186,8 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         // typecheck error rather than a silent divergence.
         const _exhaustive: never = operation;
         void _exhaustive;
+        break;
+      }
     }
   }
 
