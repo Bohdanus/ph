@@ -2982,6 +2982,435 @@ void main() {
 }
 `;
 
+export const CAMERA_RAW_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_exposure;
+uniform float u_contrast;
+uniform float u_highlights;
+uniform float u_shadows;
+uniform float u_whites;
+uniform float u_blacks;
+uniform float u_clarity;
+uniform float u_vibrance;
+uniform float u_saturation;
+uniform float u_temperature;
+uniform float u_tint;
+uniform float u_sharpening;
+uniform float u_noiseReduction;
+uniform float u_vignetteAmount;
+uniform float u_vignetteMidpoint;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+vec3 sRGBToLinear(vec3 c) {
+  vec3 low = c / 12.92;
+  vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+  return mix(low, high, step(vec3(0.04045), c));
+}
+
+vec3 linearToSRGB(vec3 c) {
+  vec3 low = c * 12.92;
+  vec3 high = 1.055 * pow(c, vec3(1.0/2.4)) - 0.055;
+  return mix(low, high, step(vec3(0.0031308), c));
+}
+
+vec3 applyTemperatureTint(vec3 color, float temp, float tint) {
+  float t = temp / 100.0;
+  float tn = tint / 100.0;
+  
+  vec3 result = color;
+  result.r *= 1.0 + t * 0.5;
+  result.b *= 1.0 - t * 0.5;
+  result.g *= 1.0 - tn * 0.25;
+  result = mix(color, result, 0.5);
+  
+  return result;
+}
+
+vec3 applyToneCurve(vec3 color, float highlights, float shadows, float whites, float blacks) {
+  vec3 result = color;
+  
+  float h = highlights / 100.0;
+  float s = shadows / 100.0;
+  float w = whites / 100.0;
+  float b = blacks / 100.0;
+  
+  float l = luminance(result);
+  
+  if (l > 0.5) {
+    result *= 1.0 + h * smoothstep(0.5, 1.0, l) * 2.0;
+  } else {
+    result *= 1.0 + s * smoothstep(0.0, 0.5, 1.0 - l) * 2.0;
+  }
+  
+  result = (result - b) / (w - b + 0.001);
+  
+  return clamp(result, 0.0, 1.0);
+}
+
+vec3 applyClarity(vec3 color, float clarity) {
+  float c = clarity / 100.0;
+  if (abs(c) < 0.001) return color;
+  
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  vec3 center = color;
+  vec3 right = texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb;
+  vec3 left = texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb;
+  vec3 up = texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb;
+  vec3 down = texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb;
+  
+  vec3 laplacian = (right + left + up + down - 4.0 * center) * 0.25;
+  return clamp(color + laplacian * c * 0.5, 0.0, 1.0);
+}
+
+vec3 applyVibrance(vec3 color, float vibrance, float saturation) {
+  float v = vibrance / 100.0;
+  float s = saturation / 100.0;
+  
+  float maxC = max(max(color.r, color.g), color.b);
+  float minC = min(min(color.r, color.g), color.b);
+  float sat = maxC - minC;
+  
+  float vibranceFactor = 1.0 + v * (1.0 - sat);
+  float gray = luminance(color);
+  vec3 result = vec3(gray) + (color - vec3(gray)) * vibranceFactor * (1.0 + s);
+  
+  return clamp(result, 0.0, 1.0);
+}
+
+vec3 applyVignette(vec3 color, float amount, float midpoint, vec2 uv) {
+  float r = length((uv - 0.5) * 2.0);
+  float mid = midpoint / 100.0;
+  float vignette = 1.0 - amount / 100.0 * smoothstep(mid, 1.0, r);
+  return color * vignette;
+}
+
+void main() {
+  vec4 color = texture(u_input, v_texCoord);
+  vec3 result = color.rgb;
+  
+  result = sRGBToLinear(result);
+  
+  result *= pow(2.0, u_exposure / 100.0);
+  
+  result = applyTemperatureTint(result, u_temperature, u_tint);
+  
+  result = applyToneCurve(result, u_highlights, u_shadows, u_whites, u_blacks);
+  
+  float contrast = u_contrast / 100.0;
+  result = (result - 0.5) * (1.0 + contrast) + 0.5;
+  
+  result = applyClarity(result, u_clarity);
+  
+  result = applyVibrance(result, u_vibrance, u_saturation);
+  
+  result = applyVignette(result, u_vignetteAmount, u_vignetteMidpoint, v_texCoord);
+  
+  result = linearToSRGB(result);
+  
+  float sharp = u_sharpening / 150.0 * 0.5;
+  if (sharp > 0.0) {
+    vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+    vec3 center = result;
+    vec3 right = texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb;
+    vec3 left = texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb;
+    vec3 up = texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb;
+    vec3 down = texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb;
+    
+    vec3 detail = center - (right + left + up + down) * 0.25;
+    result = clamp(result + detail * sharp, 0.0, 1.0);
+  }
+  
+  float nr = u_noiseReduction / 100.0;
+  if (nr > 0.0) {
+    vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+    vec3 blur = (texture(u_input, v_texCoord + vec2(texelSize.x, 0.0)).rgb +
+                 texture(u_input, v_texCoord - vec2(texelSize.x, 0.0)).rgb +
+                 texture(u_input, v_texCoord + vec2(0.0, texelSize.y)).rgb +
+                 texture(u_input, v_texCoord - vec2(0.0, texelSize.y)).rgb) * 0.25;
+    result = mix(result, blur, nr * 0.3);
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const LIQUIFY_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_mesh;
+uniform int u_tool;
+uniform float u_brushSize;
+uniform float u_brushDensity;
+uniform float u_brushPressure;
+uniform float u_brushRate;
+uniform float u_turbulenceJitter;
+uniform float u_time;
+
+vec2 getMeshOffset(vec2 uv) {
+  vec4 meshData = texture(u_mesh, uv);
+  return meshData.rg * 2.0 - 1.0;
+}
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  float frequency = 1.0;
+  for (int i = 0; i < 5; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv * frequency);
+    amplitude *= 0.5;
+    frequency *= 2.0;
+  }
+  return value;
+}
+
+vec2 applyForwardWarp(vec2 uv, vec2 center, float radius, float pressure, float density) {
+  vec2 toCenter = center - uv;
+  float dist = length(toCenter);
+  if (dist >= radius || dist < 0.001) return uv;
+  
+  float falloff = 1.0 - smoothstep(0.0, radius, dist);
+  falloff *= falloff;
+  
+  vec2 dir = normalize(toCenter);
+  float displacement = falloff * pressure * density * 0.01;
+  return uv + dir * displacement;
+}
+
+vec2 applyReconstruct(vec2 uv, vec2 originalUV, float strength) {
+  return mix(uv, originalUV, strength * 0.1);
+}
+
+vec2 applySmooth(vec2 uv, float radius) {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  vec3 sum = vec3(0.0);
+  float weightSum = 0.0;
+  
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      vec2 offset = vec2(float(x), float(y)) * texelSize * radius;
+      vec3 sample = texture(u_input, uv + offset).rgb;
+      float w = exp(-float(x*x + y*y) / (2.0 * radius * radius));
+      sum += sample * w;
+      weightSum += w;
+    }
+  }
+  
+  return uv + (sum / weightSum - texture(u_input, uv).rgb).rg * 0.01;
+}
+
+vec2 applyTwirl(vec2 uv, vec2 center, float radius, float pressure, bool clockwise) {
+  vec2 toCenter = uv - center;
+  float dist = length(toCenter);
+  if (dist >= radius || dist < 0.001) return uv;
+  
+  float angle = (1.0 - dist / radius) * pressure * 0.5;
+  if (!clockwise) angle = -angle;
+  
+  float ca = cos(angle);
+  float sa = sin(angle);
+  mat2 rot = mat2(ca, -sa, sa, ca);
+  
+  return center + rot * toCenter;
+}
+
+vec2 applyPuckerBloat(vec2 uv, vec2 center, float radius, float pressure, bool pucker) {
+  vec2 toCenter = uv - center;
+  float dist = length(toCenter);
+  if (dist >= radius || dist < 0.001) return uv;
+  
+  float factor = 1.0 - smoothstep(0.0, radius, dist);
+  float scale = 1.0 + (pucker ? -1.0 : 1.0) * pressure * factor * 0.01;
+  
+  return center + toCenter * scale;
+}
+
+vec2 applyPushLeft(vec2 uv, vec2 center, float radius, float pressure) {
+  vec2 toCenter = uv - center;
+  float dist = length(toCenter);
+  if (dist >= radius || dist < 0.001) return uv;
+  
+  vec2 tangent = normalize(vec2(-toCenter.y, toCenter.x));
+  float falloff = 1.0 - smoothstep(0.0, radius, dist);
+  return uv + tangent * falloff * pressure * 0.01;
+}
+
+vec2 applyTurbulence(vec2 uv, float jitter, float time) {
+  if (jitter <= 0.0) return uv;
+  vec2 noise = vec2(
+    fbm(uv * 10.0 + time * 0.1, 3),
+    fbm(uv * 10.0 + time * 0.1 + 100.0, 3)
+  );
+  return uv + (noise - 0.5) * jitter * 0.01;
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 center = vec2(0.5);
+  float radius = u_brushSize / 1000.0;
+  float pressure = u_brushPressure / 100.0;
+  float density = u_brushDensity / 100.0;
+  float jitter = u_turbulenceJitter / 100.0;
+  
+  vec2 meshOffset = getMeshOffset(uv);
+  uv += meshOffset * 0.1;
+  
+  if (u_tool == 0) {
+    uv = applyForwardWarp(uv, center, radius, pressure, density);
+  } else if (u_tool == 1) {
+    uv = applyReconstruct(uv, v_texCoord, pressure);
+  } else if (u_tool == 2) {
+    uv = applySmooth(uv, radius);
+  } else if (u_tool == 3) {
+    uv = applyTwirl(uv, center, radius, pressure, true);
+  } else if (u_tool == 4) {
+    uv = applyTwirl(uv, center, radius, pressure, false);
+  } else if (u_tool == 5) {
+    uv = applyPuckerBloat(uv, center, radius, pressure, true);
+  } else if (u_tool == 6) {
+    uv = applyPuckerBloat(uv, center, radius, pressure, false);
+  } else if (u_tool == 7) {
+    uv = applyPushLeft(uv, center, radius, pressure);
+  } else if (u_tool == 8 || u_tool == 9) {
+  }
+  
+  uv = applyTurbulence(uv, jitter, u_time);
+  
+  vec4 color = texture(u_input, clamp(uv, 0.0, 1.0));
+  fragColor = color;
+}
+`;
+
+export const VANISHING_POINT_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_gridSize;
+uniform int u_planeCount;
+uniform float u_angle1;
+uniform float u_angle2;
+uniform float u_angle3;
+uniform float u_angle4;
+uniform bool u_heal;
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+vec3 getPlaneColor(vec2 uv, float angle, float gridSize) {
+  float a = angle * 3.14159 / 180.0;
+  float ca = cos(a);
+  float sa = sin(a);
+  
+  vec2 rotated = vec2(
+    uv.x * ca - uv.y * sa,
+    uv.x * sa + uv.y * ca
+  );
+  
+  float grid = floor(rotated.x * gridSize * 0.01 + 0.5) + floor(rotated.y * gridSize * 0.01 + 0.5);
+  float line = abs(fract(grid) - 0.5) < 0.02 ? 1.0 : 0.0;
+  
+  vec3 gridColor = mix(vec3(0.0), vec3(1.0, 0.5, 0.0), line);
+  return gridColor;
+}
+
+vec2 projectToPlane(vec2 uv, int planeIndex, float angle) {
+  float a = angle * 3.14159 / 180.0;
+  float ca = cos(a);
+  float sa = sin(a);
+  
+  mat2 rot = mat2(ca, -sa, sa, ca);
+  vec2 local = rot * (uv - 0.5);
+  
+  float persp = 1.0 / (1.0 + local.y * 0.5);
+  local.x *= persp;
+  local.y *= persp;
+  
+  vec2 world = rot * local + 0.5;
+  return world;
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  vec3 result = color.rgb;
+  
+  vec2 centerUV = uv - 0.5;
+  
+  float gridScale = u_gridSize / 100.0;
+  
+  if (u_planeCount >= 1) {
+    vec2 planeUV = projectToPlane(uv, 0, u_angle1);
+    vec3 planeColor = getPlaneColor(planeUV, u_angle1, u_gridSize);
+    result = mix(result, planeColor, 0.3);
+  }
+  
+  if (u_planeCount >= 2) {
+    vec2 planeUV = projectToPlane(uv, 1, u_angle2);
+    vec3 planeColor = getPlaneColor(planeUV, u_angle2, u_gridSize);
+    result = mix(result, planeColor, 0.3);
+  }
+  
+  if (u_planeCount >= 3) {
+    vec2 planeUV = projectToPlane(uv, 2, u_angle3);
+    vec3 planeColor = getPlaneColor(planeUV, u_angle3, u_gridSize);
+    result = mix(result, planeColor, 0.3);
+  }
+  
+  if (u_planeCount >= 4) {
+    vec2 planeUV = projectToPlane(uv, 3, u_angle4);
+    vec3 planeColor = getPlaneColor(planeUV, u_angle4, u_gridSize);
+    result = mix(result, planeColor, 0.3);
+  }
+  
+  if (u_heal) {
+    vec2 healUV = uv;
+    for (int i = 0; i < u_planeCount; i++) {
+      float angle = 0.0;
+      if (i == 0) angle = u_angle1;
+      else if (i == 1) angle = u_angle2;
+      else if (i == 2) angle = u_angle3;
+      else if (i == 3) angle = u_angle4;
+      
+      vec2 planeUV = projectToPlane(uv, i, angle);
+      vec4 planeSample = texture(u_input, clamp(planeUV, 0.0, 1.0));
+      healUV = mix(healUV, planeUV, 0.1);
+    }
+    vec4 healed = texture(u_input, clamp(healUV, 0.0, 1.0));
+    result = mix(result, healed.rgb, 0.2);
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const GRADIENT_MAP_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -6521,6 +6950,9 @@ export const SHADER_MAP: Record<string, string> = {
   tree: TREE_FRAGMENT,
   'filter-gallery': FILTER_GALLERY_FRAGMENT,
   'adaptive-wide-angle': ADAPTIVE_WIDE_ANGLE_FRAGMENT,
+  'camera-raw': CAMERA_RAW_FRAGMENT,
+  liquify: LIQUIFY_FRAGMENT,
+  'vanishing-point': VANISHING_POINT_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 

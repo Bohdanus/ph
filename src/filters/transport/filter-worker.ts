@@ -614,6 +614,9 @@ class FilterWorkerRenderer {
       'pixelate.pointillize': 'pointillize',
       'extended.filter-gallery': 'filter-gallery',
       'extended.adaptive-wide-angle': 'adaptive-wide-angle',
+      'extended.camera-raw': 'camera-raw',
+      'extended.liquify': 'liquify',
+      'extended.vanishing-point': 'vanishing-point',
     };
     return shaderMap[type] || null;
   }
