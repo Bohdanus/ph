@@ -219,7 +219,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/main-landing-alert.test.mjs': 3,
       'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
       'scripts/__tests__/path-identity.test.mjs': 3,
-      'scripts/__tests__/ph-lock.test.mjs': 6,
+      'scripts/__tests__/ph-lock.test.mjs': 7,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 2,
       'scripts/__tests__/wsl-setup.test.mjs': 2,
