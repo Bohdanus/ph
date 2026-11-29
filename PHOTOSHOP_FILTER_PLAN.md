@@ -4,9 +4,9 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Partially Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Partially Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Complete ✅)
 
-**Implemented (~105 filters):**
+**Implemented (~110 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
@@ -16,7 +16,7 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 - Texture: Craquelure, Grain, Mosaic Tiles, Patchwork, Stained Glass, Texturizer
 - Stylize: Diffuse, Emboss, Find Edges, Extrude, Glowing Edges, Oil Paint, Solarize, Tiles, Trace Contour, Wind
 - Pixelate: Color Halftone, Crystallize, Facet, Fragment, Mezzotint, Mosaic, Pointillize
-- Render: Clouds, Difference Clouds, Fibers
+- Render: Clouds, Difference Clouds, Fibers, Lens Flare, Lighting Effects, Flame, Picture Frame, Tree
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
 - Sketch: Bas Relief, Chalk & Charcoal, Charcoal
@@ -182,11 +182,11 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 | Clouds            | `render.clouds`            | Low        | ✅ Done (FBM cloud noise) |
 | Difference Clouds | `render.difference-clouds` | Low        | ✅ Done (multi-iteration blend) |
 | Fibers            | `render.fibers`            | Medium     | ✅ Done (horizontal fiber pattern) |
-| Lens Flare        | `render.lens-flare`        | Medium     | Light refraction sim        |
-| Lighting Effects  | `render.lighting-effects`  | High       | 3D lighting (deprecated 3D) |
-| Flame             | `render.flame`             | High       | Procedural fire             |
-| Picture Frame     | `render.picture-frame`     | Medium     | Frame generation            |
-| Tree              | `render.tree`              | High       | Procedural tree             |
+| Lens Flare        | `render.lens-flare`        | Medium     | ✅ Done (lens flare sim) |
+| Lighting Effects  | `render.lighting-effects`  | High       | ✅ Done (3D lighting) |
+| Flame             | `render.flame`             | High       | ✅ Done (procedural fire) |
+| Picture Frame     | `render.picture-frame`     | Medium     | ✅ Done (frame generation) |
+| Tree              | `render.tree`              | High       | ✅ Done (procedural tree) |
 
 ---
 
@@ -288,4 +288,4 @@ For each filter:
 
 Update this file with progress checkboxes as filters are completed.
 
-**Next Up:** Phase 10 Render Filters (Lens Flare, Lighting Effects, Flame, Picture Frame, Tree)
+**Next Up:** Phase 11 Extended/Special Filters (Filter Gallery, Adaptive Wide Angle)
