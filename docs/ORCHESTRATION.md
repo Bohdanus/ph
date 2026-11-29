@@ -96,8 +96,8 @@ required for cross-module, persistence, migration, or high-risk changes.
   timeout field, so completion-runner token and timeout settings are not a numeric budget for
   host-managed tasks.
 - If follow-up is warranted, dispatch a narrower, non-overlapping task only after confirming that
-  the earlier task has stopped and checking current route eligibility. Do not repeat an unchanged
-  brief as an assumed recovery strategy.
+  the earlier task has stopped and checking current route eligibility. Do not duplicate in-flight
+  work or repeat an unchanged brief as an assumed recovery strategy.
 
 ### Tool limits
 
