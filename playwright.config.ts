@@ -22,6 +22,12 @@ const port = process.env.PLAYWRIGHT_PORT ?? '5173';
 const baseUrl = `http://127.0.0.1:${port}`;
 const configuredBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
 const testBaseUrl = normalizeOwnServerBaseUrl(configuredBaseUrl, baseUrl);
+const configuredChannel = process.env.PLAYWRIGHT_CHANNEL;
+const pinnedChromePath = process.env.PLAYWRIGHT_CHROME_PATH;
+const browserSelection =
+  pinnedChromePath && (!configuredChannel || configuredChannel === 'chrome')
+    ? { launchOptions: { executablePath: pinnedChromePath } }
+    : { channel: configuredChannel ?? 'chrome' };
 
 export default defineConfig({
   testDir: './e2e',
@@ -184,16 +190,16 @@ export default defineConfig({
       name: 'Google Chrome',
       use: {
         ...devices['Desktop Chrome'],
-        // System Chrome, not Playwright's bundled Chromium. Override with
-        // PLAYWRIGHT_CHANNEL, e.g. PLAYWRIGHT_CHANNEL=msedge.
-        channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome',
+        // CI supplies a version-pinned Chrome for Testing executable. Local runs use
+        // the system Chrome channel; PLAYWRIGHT_CHANNEL remains an explicit override.
+        ...browserSelection,
       },
     },
     {
       name: 'Google Chrome HiDPI',
       use: {
         ...devices['Desktop Chrome'],
-        channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome',
+        ...browserSelection,
         // 2x device scale factor to match Retina/high-DPI displays
         deviceScaleFactor: 2,
       },
