@@ -135,7 +135,7 @@ describe('ToolbarHorizontal overflow', () => {
     // overflowing it, and the scroll container would have nothing to scroll.
     const panel = screen.getByTestId('toolbox').parentElement as HTMLElement;
     expect(panel).toHaveClass('min-w-fit');
-    expect(panel).toHaveClass('max-lg:min-w-max');
+    expect(panel).toHaveClass('max-lg:min-w-[1100px]');
   });
 
   it('keeps every render branch consistent where it matters', () => {

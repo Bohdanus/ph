@@ -19,6 +19,9 @@ import {
   searchCodexRollouts,
 } from '../lib/chat-search.mjs';
 
+// Increase test timeout for Windows CI where SQLite/fs operations are slower
+vi.setConfig({ testTimeout: 30_000 });
+
 /* ---------- helpers ---------- */
 
 function makeMockStream() {

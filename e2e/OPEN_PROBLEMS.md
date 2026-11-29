@@ -75,6 +75,14 @@ The failing assertion completed in under one second after the browser loaded, so
 do not show that its 90-second test budget is insufficient. The focused reproduction command is
 `npm run test:e2e -- e2e/check-dpr.spec.ts`.
 
+**Fix implemented (2026-11-27, branch fix/e2e-cron-20261127):** Root cause identified as
+raw RGBA comparison losing precision at HiDPI. Updated pixel comparison in
+`e2e/check-dpr.spec.ts` to use premultiplied alpha for RGB channels:
+`Math.round((channel * alpha) / 255)`, with alpha compared directly. This matches the
+historical lesson: "Canvas pixel comparison MUST use premultiplied alpha with alpha-neighborhood
+sampling — raw RGBA loses precision." Local verification: all 3 tests in check-dpr.spec.ts
+pass in HiDPI project (maxChannelDelta ≤ 1). Awaiting mirror CI confirmation.
+
 ### macOS-only — crop-history retained-affine parity fails for the blank source
 
 Focused mirror run [45024770598](https://github.com/Bohdanus/ph/actions/runs/45024770598)

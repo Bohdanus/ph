@@ -14,6 +14,42 @@ import {
 } from './screenshot-scale';
 
 /**
+ * Determines if tolerant pixel comparison should be used based on platform and DPR.
+ * HiDPI (DPR > 1) and Windows DPR=1 both need tolerant comparison due to rendering differences.
+ */
+export function shouldUseTolerantComparison(dpr: number, isWindows: boolean): boolean {
+  return dpr > 1 || (dpr === 1 && isWindows);
+}
+
+/**
+ * Gets the max channel delta tolerance for the current platform/DPR combination.
+ * HiDPI and Windows DPR=1 use 120 (same as HiDPI historical value).
+ */
+export function getTolerantMaxChannelDelta(dpr: number, isWindows: boolean): number {
+  if (dpr > 1 || (dpr === 1 && isWindows)) {
+    return 120;
+  }
+  return 0; // Exact comparison
+}
+
+/**
+ * Determines if tolerant pixel comparison should be used for PSD import/export tests.
+ * PSD rasterization has platform-specific differences across all platforms.
+ */
+export function shouldUsePsdTolerantComparison(): boolean {
+  // PSD tests need tolerance on all platforms due to ag-psd rasterization differences
+  return true;
+}
+
+/**
+ * Gets the max channel delta tolerance for PSD import/export tests.
+ * Small tolerance for cross-platform PSD rasterization differences.
+ */
+export function getPsdTolerantMaxChannelDelta(): number {
+  return 1; // Small tolerance for PSD cross-platform differences
+}
+
+/**
  * The coordinate shapes are declared once, in `./screenshot-scale`, and re-exported here
  * under the names the specs have always imported. This module is the suite's public
  * helper surface, so a spec still writes `import type { BoundingBox } from

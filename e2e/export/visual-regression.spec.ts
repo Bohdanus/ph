@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { compareScreenshots } from '../helpers/image-comparison';
 import { containFit, DEFAULT_DOCUMENT_SIZE, getWorkspaceCanvas } from '../helpers/canvas-helpers';
-import { clickToolButton } from '../helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout } from '../helpers/toolbar-helpers';
 import { EXPORT_LAYOUT_SWEEP_TEST_TIMEOUT_MS } from '../helpers/timeouts';
 import {
   assertExportGeometry,
@@ -428,7 +428,10 @@ test.describe('Export visual regression', () => {
       // The test id is on `<main>`, which is mounted for every tool, so this asserts the
       // element exists and is laid out before any tool is chosen. Only the `data-fit-*`
       // VALUES need a tool that calls `usePointerPosition`.
-      await expect(container).toBeVisible();
+      // The Draw tool is in the healing flyout group (spot-healing is the primary).
+      await openToolFlyout(page, 'spot-healing');
+      await selectFromFlyout(page, { toolName: 'draw', label: 'Draw Tool' });
+
       // The fit is published by the tool areas, so a tool that mounts one has to be active
       // for the attributes to exist at all. `DummyToolArea` uses no `usePointerPosition`.
       await clickToolButton(page, 'draw');

@@ -7,6 +7,24 @@ import { tmpdir } from 'node:os';
 import path, { delimiter, dirname, join } from 'node:path';
 import { MAX_KILO_OUTPUT_BYTES, resolveKiloCli, runKiloCompletion } from '../lib/free-model-kilo.mjs';
 
+/** Normalizes paths for comparison by resolving symlinks. On Windows, uses long path format. */
+function normalizePath(p) {
+  if (process.platform === 'win32') {
+    try {
+      // Use realpathSync.native to get the long path format on Windows
+      return realpathSync.native(p);
+    } catch {
+      return p;
+    }
+  }
+  // On macOS/Linux, use realpathSync to resolve symlinks (e.g., /var -> /private/var)
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 vi.setConfig({ testTimeout: 15_000 });
 
 async function writeExecutable(filePath, source, { windowsShim = process.platform === 'win32' } = {}) {
@@ -48,7 +66,7 @@ describe('Kilo CLI discovery', () => {
           projectRoot,
           home: join(directory, 'empty-home'),
         })
-      ).resolves.toBe(realpathSync(trustedKilo));
+      ).resolves.toBe(normalizePath(trustedKilo));
       expect(existsSync(callerKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -254,7 +272,7 @@ describe('Kilo CLI discovery', () => {
           cwd: projectRoot,
           projectRoot,
         })
-      ).resolves.toBe(realpathSync(pathKilo));
+      ).resolves.toBe(normalizePath(pathKilo));
       await expect(
         resolveKiloCli({
           command: '',
@@ -263,7 +281,7 @@ describe('Kilo CLI discovery', () => {
           cwd: projectRoot,
           projectRoot,
         })
-      ).resolves.toBe(realpathSync(externalKilo));
+      ).resolves.toBe(normalizePath(externalKilo));
       await expect(
         resolveKiloCli({
           command: '',
@@ -278,7 +296,7 @@ describe('Kilo CLI discovery', () => {
         })
       ).resolves.toBeNull();
       await expect(resolveKiloCli({ command: '', pathValue: '', home: join(directory, 'home') })).resolves.toBe(
-        realpathSync(extensionKilo)
+        normalizePath(extensionKilo)
       );
     } finally {
       await rm(directory, { recursive: true, force: true });

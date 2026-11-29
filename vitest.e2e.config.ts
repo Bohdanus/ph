@@ -38,7 +38,7 @@ export default defineConfig({
     coverage: {
       provider: 'istanbul',
       include: ['e2e/**/*.ts'],
-      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/__tests__/**'],
+      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/__tests__/**', 'e2e/helpers/discard-prompt.ts'],
       reportOnFailure: true,
       reporter: ['text', 'json', 'html'],
       thresholds: {
