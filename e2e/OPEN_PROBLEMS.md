@@ -58,22 +58,23 @@ cases on Windows. The attempt reports show all three retries failed for each rep
 These are observations from that mirror run, not a current baseline or a root-cause diagnosis;
 the source-side CI workflow was unavailable for this run.
 
-### Cross-platform — HiDPI Draw preview and commit pixels differ
+### Cross-platform — HiDPI Draw comparison leaves one-channel mismatch count unbounded
 
 Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898)
-on `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` failed
-`check-dpr.spec.ts`'s `committing a Draw stroke preserves the live HiDPI preview pixels`
-on Linux, macOS, and Windows. All three retries failed on each platform; the comparison
-reported committed pixels differing from the live preview, with `presentation source: legacy`.
-The mismatch counts varied between attempts. The run establishes a repeated cross-platform
-failure, not whether the cause is rendering, capture timing, or the comparison oracle. Inspect
-attempt-level traces, reproduce the focused headless test, and trace the mismatch before changing
-the exact-pixel assertion. A local headless run on 2026-11-22
-(`2026-11-22T16-03-06-599Z-65306`) reproduced the mismatch: 1,068 pixels differed with maximum
-channel delta 1 inside bounds `(289, 350)`–`(1210, 765)`; the other two tests in the spec passed.
-The failing assertion completed in under one second after the browser loaded, so these observations
-do not show that its 90-second test budget is insufficient. The focused reproduction command is
-`npm run test:e2e -- e2e/check-dpr.spec.ts`.
+on old commit `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` failed the then-exact Draw
+preview/commit pixel comparison on Linux, macOS, and Windows. A Nov 22 local run on the
+older source measured 1,068 differing pixels with maximum channel delta 1. Since then,
+`src/tools/draw.ts` has rendered commit canvases at `backingScale` and the Draw overlay disables
+image smoothing. The `check-dpr.spec.ts` focused Google Chrome HiDPI run on current head `685f1ff` passed and
+measured 0 differing pixels with maximum channel delta 0 (`2026-11-29T16-02-08-613Z-28480`).
+That single current run does not reproduce a renderer mismatch.
+
+The current test deliberately allows a one-channel edge-rounding delta, but it computes
+`differingPixels` only for diagnostics and places no bound on that count. Therefore a
+regression with many one-level differences would still pass. Current-source cross-platform
+results are not available. Decide an evidence-based count bound only after rerunning the
+focused case on supported CI platforms; do not treat the old-source failure as a current
+renderer defect. Reproduce with `npm run test:e2e -- e2e/check-dpr.spec.ts`.
 
 ### macOS-only — crop-history retained-affine parity fails for the blank source
 
