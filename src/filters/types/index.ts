@@ -74,6 +74,8 @@ export type FilterType =
   | 'render.flame'
   | 'render.picture-frame'
   | 'render.tree'
+  | 'extended.filter-gallery'
+  | 'extended.adaptive-wide-angle'
   | 'artistic.colored-pencil'
   | 'artistic.cutout'
   | 'artistic.film-grain'

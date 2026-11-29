@@ -463,6 +463,8 @@ export class WebGLFilterRenderer {
       'render.flame': 'flame',
       'render.picture-frame': 'picture-frame',
       'render.tree': 'tree',
+      'extended.filter-gallery': 'filter-gallery',
+      'extended.adaptive-wide-angle': 'adaptive-wide-angle',
     };
     return shaderMap[type] || null;
   }
