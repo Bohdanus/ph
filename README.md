@@ -36,6 +36,15 @@ npm run preview  # preview build
 
 WSL2: see [`docs/WSL-SETUP.md`](docs/WSL-SETUP.md).
 
+## Analytics (GTM)
+
+Vite injects Google Tag Manager only during `vite build`; development servers,
+Vitest, and the Playwright wrapper's dev server do not include it. The runtime
+loader skips WebDriver and localhost hosts. Production uses the existing
+`GTM-WBWSB9XS` container by default, so no environment change is required. Set
+`VITE_GTM_ID` to a valid container ID to override it for a build, or set it to an
+empty string to disable GTM for that build.
+
 ## Testing
 
 ```bash
