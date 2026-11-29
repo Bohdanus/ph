@@ -390,6 +390,7 @@ describe('authenticated Kilo CLI completion', () => {
   it('uses the logged-in provider, private stdin prompt, no-tools agent, and strict JSON completion', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-completion-'));
     const fixtureDataHome = join(directory, 'fixture-data');
+    const fixtureAuthFile = join(fixtureDataHome, 'kilo', 'auth.json');
     const runtimeProjectRoot = join(directory, 'caller-project', 'repo');
     const runtimeProjectBin = join(runtimeProjectRoot, 'node_modules', '.bin');
     const runtimeAncestorBin = join(directory, 'node_modules', '.bin');
@@ -409,7 +410,7 @@ describe('authenticated Kilo CLI completion', () => {
     );
     await mkdir(join(fixtureDataHome, 'kilo'), { recursive: true });
     await mkdir(join(fixtureDataHome, 'other-app'), { recursive: true });
-    await writeFile(join(fixtureDataHome, 'kilo', 'auth.json'), 'fixture auth', 'utf8');
+    await writeFile(fixtureAuthFile, 'fixture auth', 'utf8');
     await writeFile(join(fixtureDataHome, 'kilo', 'history.json'), 'prior conversation', 'utf8');
     await writeFile(join(fixtureDataHome, 'other-app', 'private.json'), 'not exposed', 'utf8');
     vi.stubEnv('TMPDIR', directory);
@@ -445,9 +446,23 @@ if (!process.env.XDG_DATA_HOME.startsWith(process.env.HOME + path.sep) || !proce
 if (!process.env.TMPDIR.startsWith(process.env.HOME + path.sep) || process.env.TMP !== process.env.TMPDIR || process.env.TEMP !== process.env.TMPDIR || !fs.existsSync(process.env.TMPDIR)) process.exit(17);
 const isolatedAuthFile = path.join(isolatedKiloData, 'auth.json');
 const isolatedAuthStat = fs.lstatSync(isolatedAuthFile);
+const originalAuthFile = ${JSON.stringify(fixtureAuthFile)};
 if (fs.lstatSync(isolatedKiloData).isSymbolicLink()) process.exit(18);
 if (process.platform === 'win32') {
-  if (!isolatedAuthStat.isSymbolicLink()) process.exit(18);
+  const originalAuthStat = fs.lstatSync(originalAuthFile);
+  const validHardLink =
+    isolatedAuthStat.isFile() &&
+    !isolatedAuthStat.isSymbolicLink() &&
+    isolatedAuthStat.dev === originalAuthStat.dev &&
+    isolatedAuthStat.ino === originalAuthStat.ino;
+  const validSymlink =
+    isolatedAuthStat.isSymbolicLink() &&
+    path.resolve(
+      path.dirname(isolatedAuthFile),
+      fs.readlinkSync(isolatedAuthFile)
+    ) === path.resolve(originalAuthFile);
+  if (!validHardLink && !validSymlink) process.exit(18);
+  if (fs.readFileSync(isolatedAuthFile, 'utf8') !== 'fixture auth') process.exit(19);
 } else {
   if (!isolatedAuthStat.isFile() || isolatedAuthStat.isSymbolicLink()) process.exit(18);
   if ((isolatedAuthStat.mode & 0o777) !== 0o600) process.exit(18);

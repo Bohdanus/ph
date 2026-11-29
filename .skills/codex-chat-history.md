@@ -117,6 +117,10 @@ Tool calls and their outputs share a `call_id` across separate lines (`function_
 
 If `CODEX_HOME` is set, use that instead. VS Code extension may use a different data root — check the extension's output directory.
 
+When a WSL shell is inspecting Codex data stored by the Windows host, set `CODEX_HOME` to the mounted Windows directory, for example `/mnt/c/Users/<WindowsUser>/.codex`. The worktree inventory and disposer map stored Windows-absolute rollout paths with `wslpath`, then keep the existing containment check against `CODEX_HOME`. If the database or path mapping is unavailable, ownership remains unproven and disposal fails closed.
+
+When inventory runs in WSL, the Windows-host database snapshot invokes `cmd.exe /c python` and Python’s standard-library `sqlite3` against the mounted database. Windows `python` must resolve on `PATH`; an unavailable runtime or failed or incomplete snapshot leaves ownership unproven, so cleanup must fail closed.
+
 ## Query the SQLite State Database
 
 Always check backfill state first:

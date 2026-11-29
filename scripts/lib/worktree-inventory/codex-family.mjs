@@ -25,7 +25,7 @@ import {
   statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -91,6 +91,143 @@ input = fs.createReadStream(inputPath);
 input.on('error', fail);
 input.pipe(decoder);
 `;
+
+const WSL_CODEX_SNAPSHOT_SCRIPT = [
+  'import base64, json, sqlite3, sys',
+  'from pathlib import Path',
+  'db_path = base64.b64decode(sys.argv[1]).decode("utf-8")',
+  'uri = Path(db_path).as_uri() + "?mode=ro"',
+  'db = sqlite3.connect(uri, uri=True, timeout=15)',
+  'db.row_factory = sqlite3.Row',
+  'db.execute("PRAGMA query_only = ON")',
+  'db.execute("BEGIN")',
+  'backfill = db.execute("SELECT status FROM backfill_state WHERE id = 1").fetchone()',
+  'threads = [dict(row) for row in db.execute("SELECT id, rollout_path, attached_thread_parent_id FROM threads")]',
+  'edges = [dict(row) for row in db.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges")]',
+  'print(json.dumps({"backfill": dict(backfill) if backfill else None, "threads": threads, "edges": edges}))',
+  'db.close()',
+].join(';');
+
+function snapshotDatabase(snapshot) {
+  return {
+    prepare(sql) {
+      if (sql === 'SELECT status FROM backfill_state WHERE id = 1') {
+        return { get: () => snapshot.backfill ?? undefined };
+      }
+      if (sql === 'SELECT id, rollout_path, attached_thread_parent_id FROM threads') {
+        return { all: () => snapshot.threads };
+      }
+      if (sql === 'SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges') {
+        return { all: () => snapshot.edges };
+      }
+      throw new Error('unsupported query against read-only Codex snapshot');
+    },
+    close() {},
+  };
+}
+
+function defaultWslPathToWindows(path) {
+  const result = spawnSync('wslpath', ['-w', path], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the mounted Codex database (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!win32.isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Windows database path');
+  return mapped;
+}
+
+export function openWslCodexDatabase(
+  dbPath,
+  { run = spawnSync, wslPathToWindows = defaultWslPathToWindows, windowsPathToWsl = defaultWindowsPathToWsl } = {}
+) {
+  const windowsDbPath = wslPathToWindows(dbPath);
+  const commandPath = windowsPathToWsl('C:\\Windows\\System32\\cmd.exe');
+  const pathBase64 = Buffer.from(windowsDbPath, 'utf8').toString('base64');
+  const result = run(commandPath, ['/c', 'python', '-c', WSL_CODEX_SNAPSHOT_SCRIPT, pathBase64], {
+    encoding: 'utf8',
+    timeout: 25_000,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error)
+    throw new Error('Windows Python could not read the mounted Codex database: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error(
+      'Windows Python could not read the mounted Codex database (exit ' +
+        (result.status ?? 'unknown') +
+        (result.stderr ? ': ' + String(result.stderr).trim().slice(0, 200) : '') +
+        ')'
+    );
+  }
+  let snapshot;
+  try {
+    snapshot = JSON.parse(String(result.stdout ?? ''));
+  } catch (error) {
+    throw new Error('Windows Python returned an invalid Codex database snapshot: ' + error.message);
+  }
+  if (!Array.isArray(snapshot?.threads) || !Array.isArray(snapshot?.edges)) {
+    throw new Error('Windows Python returned an incomplete Codex database snapshot');
+  }
+  return snapshotDatabase(snapshot);
+}
+
+function openCodexDatabase(dbPath) {
+  if (
+    process.platform === 'linux' &&
+    (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) &&
+    /^\/mnt\//i.test(dbPath)
+  ) {
+    return openWslCodexDatabase(dbPath);
+  }
+  return new DatabaseSync(dbPath, { readOnly: true });
+}
+
+function defaultWindowsPathToWsl(rolloutPath) {
+  const result = spawnSync('wslpath', ['-u', rolloutPath], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw new Error('wslpath could not map the Windows Codex rollout path: ' + result.error.message);
+  if (result.status !== 0) {
+    throw new Error('wslpath could not map the Windows Codex rollout path (exit ' + (result.status ?? 'unknown') + ')');
+  }
+  const mapped = result.stdout.trim();
+  if (!isAbsolute(mapped)) throw new Error('wslpath did not return an absolute Linux rollout path');
+  return mapped;
+}
+
+/**
+ * Resolve Codex rollout paths stored by a Windows host when the repository tools
+ * run inside WSL. CODEX_HOME must point at the Windows .codex directory mounted
+ * in WSL; readCodexRollout still checks that the mapped file stays inside it.
+ */
+export function resolveCodexRolloutPath(
+  rolloutPath,
+  baseDirectory,
+  { platform = process.platform, env = process.env, convertWindowsPath = defaultWindowsPathToWsl } = {}
+) {
+  if (typeof rolloutPath !== 'string' || rolloutPath.length === 0) {
+    throw new Error('Codex rollout path is empty or invalid');
+  }
+  const isAbsoluteForPlatform = platform === 'win32' ? win32.isAbsolute(rolloutPath) : posix.isAbsolute(rolloutPath);
+  if (isAbsoluteForPlatform) return rolloutPath;
+  if (win32.isAbsolute(rolloutPath)) {
+    if (platform !== 'linux' || !(env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
+      throw new Error('Windows-absolute Codex rollout paths require WSL');
+    }
+    return convertWindowsPath(rolloutPath);
+  }
+  return resolve(baseDirectory, rolloutPath);
+}
 
 function sameFileSnapshot(before, after) {
   return FILE_SNAPSHOT_FIELDS.every((field) => before[field] === after[field]);
@@ -197,6 +334,7 @@ export function codexRolloutState(text) {
   const pendingProcesses = new Map();
   const completedCommands = new Set();
   let commandProcessStateUnproven = false;
+  let commandProcessIdentityAmbiguous = false;
   try {
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -212,6 +350,11 @@ export function codexRolloutState(text) {
         if (payload.type === 'item_started') {
           if (!identity) commandProcessStateUnproven = true;
           else {
+            if (!identity.itemId && pendingProcesses.has(identity.key)) {
+              // Without a stable item ID, repeated use of one OS PID cannot distinguish
+              // a duplicate start from a reused PID with a late completion event.
+              commandProcessIdentityAmbiguous = true;
+            }
             completedCommands.delete(identity.key);
             pendingProcesses.set(identity.key, identity);
           }
@@ -294,13 +437,18 @@ export function codexRolloutState(text) {
     return { status: 'unproven', reason: `rollout JSON is invalid: ${error.message}` };
   }
   if (parsedLines === 0) return { status: 'unproven', reason: 'rollout has no events' };
-  if (latest !== 'active' && (pendingProcesses.size > 0 || commandProcessStateUnproven)) {
+  if (
+    latest !== 'active' &&
+    (pendingProcesses.size > 0 || commandProcessStateUnproven || commandProcessIdentityAmbiguous)
+  ) {
     return {
       status: 'unproven',
       reason:
         pendingProcesses.size > 0
           ? pendingCommandReason(pendingProcesses)
-          : 'Codex command execution result could not be parsed safely',
+          : commandProcessIdentityAmbiguous
+            ? 'Codex command execution process ID is ambiguous without a stable item ID'
+            : 'Codex command execution result could not be parsed safely',
     };
   }
   if (latest === 'complete') return { status: 'complete', reason: null };
@@ -418,8 +566,10 @@ export function inspectCodexFamily(
   chatId,
   {
     dbPath = resolveCodexStateDb().path,
-    open = (path) => new DatabaseSync(path, { readOnly: true }),
+    open = openCodexDatabase,
     read = readCodexRollout,
+    resolveRolloutPath = resolveCodexRolloutPath,
+    rolloutPathOptions = {},
   } = {}
 ) {
   if (!isCodexThreadId(chatId)) return failure('not-applicable', chatId, 'Chat trailer is not a Codex UUID');
@@ -496,9 +646,7 @@ export function inspectCodexFamily(
       }
       let transcript;
       try {
-        const rolloutPath = isAbsolute(row.rollout_path)
-          ? row.rollout_path
-          : resolve(dirname(dbPath), row.rollout_path);
+        const rolloutPath = resolveRolloutPath(row.rollout_path, dirname(dbPath), rolloutPathOptions);
         transcript = read(rolloutPath, dirname(dbPath));
       } catch (error) {
         family.push({ id, status: 'unproven', reason: error.message });

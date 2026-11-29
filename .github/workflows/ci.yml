@@ -326,37 +326,37 @@ jobs:
             shard: 1
             shards: 2
             timeout: 35
-            chrome-version: '156.0.8078.47'
+            install-command: npx playwright install --with-deps chrome
           - platform: windows
             os: windows-latest
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            install-command: npx playwright install chrome
           - platform: macos
             os: macos-latest
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            install-command: npx playwright install chrome
           - platform: linux
             os: ubuntu-latest
             shard: 2
             shards: 2
             timeout: 35
-            chrome-version: '156.0.8078.47'
+            install-command: npx playwright install --with-deps chrome
           - platform: windows
             os: windows-latest
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            install-command: npx playwright install chrome
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.48'
+            install-command: npx playwright install chrome
     needs: validate-dispatch
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -376,16 +376,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install pinned Chrome for Testing
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
-        with:
-          chrome-version: ${{ matrix.chrome-version }}
-          install-dependencies: ${{ matrix.platform == 'linux' }}
-
-      - name: Verify pinned Chrome version
-        if: ${{ steps.setup-chrome.outputs.chrome-version != matrix.chrome-version }}
-        run: exit 1
+      - name: Install Chrome
+        # `playwright.config.ts` sets `channel: 'chrome'` — the Chrome stable
+        # channel that Playwright installs, NOT the system browser. On Linux
+        # `--with-deps` pulls the apt packages Chrome needs; on Windows and
+        # macOS it is a bare `npx playwright install chrome` (the `--with-deps`
+        # flag is Linux-only; the matrix carries an explicit command for each
+        # runner so macOS and Windows never rely on shell semantics).
+        #
+        # No `actions/cache` step on purpose. That directory is where Playwright
+        # unpacks the browsers IT downloads, and this job installs none: the
+        # `chrome` channel goes through the OS package manager on Linux. A cache
+        # keyed on `~/.cache/ms-playwright` here would carry an absent directory,
+        # hit on every run, and save nothing. The install below is apt on Linux,
+        # which is not cacheable.
+        run: ${{ matrix.install-command }}
 
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
@@ -406,8 +411,6 @@ jobs:
         # here is a new defect unless e2e/OPEN_PROBLEMS.md says otherwise, and
         # filtering failures out would hide the one signal this job now exists to
         # give.
-        env:
-          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
 
       - name: Upload Playwright report
