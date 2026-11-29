@@ -933,7 +933,7 @@ describe('cursor mapping edge cases (legacyCursorToDurableCursor)', () => {
   });
 
   it('cursor at disabled entry maps to previous enabled', () => {
-    const { document: _document, legacyCursorToDurableCursor } = convertCursor(
+    const { legacyCursorToDurableCursor } = convertCursor(
       { id: 'enabled', actionName: TOOL_ACTION, layerId, args: { toolName: 'blur', radius: 2 } },
       { id: 'disabled', actionName: TOOL_ACTION, layerId, disabled: true, args: { toolName: 'color', grayscale: 0.8 } }
     );
@@ -959,7 +959,7 @@ describe('cursor mapping edge cases (legacyCursorToDurableCursor)', () => {
   });
 
   it('cursor at disabled entry with multiple preceding enabled', () => {
-    const { document: _document, legacyCursorToDurableCursor } = convertCursor(
+    const { legacyCursorToDurableCursor } = convertCursor(
       { id: 'op1', actionName: TOOL_ACTION, layerId, args: { toolName: 'blur', radius: 2 } },
       { id: 'op2', actionName: TOOL_ACTION, layerId, args: { toolName: 'color', grayscale: 0.5 } },
       { id: 'disabled', actionName: TOOL_ACTION, layerId, disabled: true, args: { toolName: 'blur', radius: 8 } },

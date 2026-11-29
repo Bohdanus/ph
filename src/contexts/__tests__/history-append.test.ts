@@ -1845,10 +1845,10 @@ describe('decideDurableAppend: layer-property entries', () => {
   });
 
   it('rejects extra executable properties on a durable operation', () => {
-    const base = renamePlan.durableEntry as DurableHistoryEntry;
+    const renameBase = renamePlan.durableEntry as DurableHistoryEntry;
     const malformed = {
-      ...base,
-      operation: { ...base.operation, execute: () => undefined },
+      ...renameBase,
+      operation: { ...renameBase.operation, execute: () => undefined },
     } as unknown as DurableHistoryEntry;
 
     expect(validatePlannedDurableEntry(renamePlan.entry, malformed)).toBe(
@@ -1861,16 +1861,16 @@ describe('decideDurableAppend: layer-property entries', () => {
   });
 
   it('rejects inherited provenance accessors without invoking them', () => {
-    const base = renamePlan.durableEntry as DurableHistoryEntry;
+    const _renameBase = renamePlan.durableEntry as DurableHistoryEntry;
     const provenanceGetter = vi.fn(() => ({ actionName: renamePlan.entry.actionName }));
     const prototype = Object.create(Object.prototype) as object;
     Object.defineProperty(prototype, 'provenance', { configurable: true, get: provenanceGetter });
     const malformed = Object.create(prototype) as Record<string, unknown>;
     Object.defineProperties(malformed, {
-      id: { enumerable: true, value: base.id },
-      schemaVersion: { enumerable: true, value: base.schemaVersion },
-      enabled: { enumerable: true, value: base.enabled },
-      operation: { enumerable: true, value: base.operation },
+      id: { enumerable: true, value: _renameBase.id },
+      schemaVersion: { enumerable: true, value: _renameBase.schemaVersion },
+      enabled: { enumerable: true, value: _renameBase.enabled },
+      operation: { enumerable: true, value: _renameBase.operation },
     });
 
     expect(validatePlannedDurableEntry(renamePlan.entry, malformed as unknown as DurableHistoryEntry)).toBe(

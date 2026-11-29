@@ -39,10 +39,10 @@ class RecordingCanvas {
       save: vi.fn(),
       restore: vi.fn(),
       drawImage: vi.fn(),
-      getImageData: vi.fn((_x: number, _y: number, width: number, height: number) => ({
-        data: new Uint8ClampedArray(width * height * 4),
-        width,
-        height,
+      getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4),
+        width: w,
+        height: h,
       })),
       fillRect: vi.fn(),
       clearRect: vi.fn(),

@@ -22,7 +22,7 @@ import {
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { readPsd, initializeCanvas, writePsdBuffer } from 'ag-psd';
+import { readPsd, initializeCanvas, writePsdBuffer, type Layer, type Psd, type PixelData } from 'ag-psd';
 
 // Initialize PSD canvas for ag-psd (needed for reading layer image data)
 let psdCanvasInitialised = false;
@@ -120,7 +120,7 @@ async function exportPsd(
   return target;
 }
 
-function verifyPsdBasics(psd: any, expectedWidth: number, expectedHeight: number, expectedLayerCount: number) {
+function verifyPsdBasics(psd: Psd, expectedWidth: number, expectedHeight: number, expectedLayerCount: number) {
   expect(psd.width).toBe(expectedWidth);
   expect(psd.height).toBe(expectedHeight);
   expect(psd.colorMode).toBe(3); // RGB
@@ -132,7 +132,7 @@ function verifyPsdBasics(psd: any, expectedWidth: number, expectedHeight: number
   expect(psd.imageData!.height).toBe(expectedHeight);
 }
 
-function verifyLayerPixels(layer: any, layerName: string) {
+function verifyLayerPixels(layer: Layer, layerName: string) {
   expect(layer.imageData, `Layer "${layerName}" must have imageData`).toBeDefined();
   expect(layer.imageData!.width).toBeGreaterThan(0);
   expect(layer.imageData!.height).toBeGreaterThan(0);
@@ -150,9 +150,9 @@ function verifyLayerPixels(layer: any, layerName: string) {
   expect(hasNonZero).toBe(true);
 }
 
-function expectCompositeMatchesDisjointNormalLayers(psd: any, expectedLayerNames: string[]) {
+function expectCompositeMatchesDisjointNormalLayers(psd: Psd, expectedLayerNames: string[]) {
   const layers = psd.children ?? [];
-  expect(layers.map((layer: any) => layer.name)).toEqual(expectedLayerNames);
+  expect(layers.map((layer: Layer) => layer.name)).toEqual(expectedLayerNames);
   const background = layers[0];
   expect(background.name).toBe('Blank 1');
   expect(background.left).toBe(0);
@@ -186,10 +186,10 @@ function expectCompositeMatchesDisjointNormalLayers(psd: any, expectedLayerNames
       const first = layers[left];
       const second = layers[right];
       const boundsOverlap =
-        first.left < second.right &&
-        first.right > second.left &&
-        first.top < second.bottom &&
-        first.bottom > second.top;
+        first.left! < second.right! &&
+        first.right! > second.left! &&
+        first.top! < second.bottom! &&
+        first.bottom! > second.top!;
       expect(boundsOverlap, `Draw layers "${first.name}" and "${second.name}" must not overlap`).toBe(false);
     }
   }
@@ -207,20 +207,20 @@ function expectCompositeMatchesDisjointNormalLayers(psd: any, expectedLayerNames
     expect(layer.clipping, `Layer "${layer.name}" must not be clipped for this oracle`).toBe(false);
 
     const { data, width, height } = layer.imageData!;
-    expect(width).toBe(layer.right - layer.left);
-    expect(height).toBe(layer.bottom - layer.top);
+    expect(width).toBe(layer.right! - layer.left!);
+    expect(height).toBe(layer.bottom! - layer.top!);
     expect(data.length).toBe(width * height * 4);
     expect(layer.opacity, `Layer "${layer.name}" must preserve full layer opacity`).toBe(1);
-    const layerOpacity = layer.opacity;
+    const layerOpacity = layer.opacity!;
 
     // This fixture has one opaque white background and disjoint normal-blend paint layers, so
     // at most one partially transparent paint pixel is composited over the background.
     for (let layerY = 0; layerY < height; layerY++) {
-      const documentY = layer.top + layerY;
+      const documentY = layer.top! + layerY;
       if (documentY < 0 || documentY >= psd.height) continue;
 
       for (let layerX = 0; layerX < width; layerX++) {
-        const documentX = layer.left + layerX;
+        const documentX = layer.left! + layerX;
         if (documentX < 0 || documentX >= psd.width) continue;
 
         const sourceOffset = (layerY * width + layerX) * 4;
@@ -242,22 +242,22 @@ function expectCompositeMatchesDisjointNormalLayers(psd: any, expectedLayerNames
     }
   }
 
-  expectImageDataExactlyEqual(psd.imageData, expected, 'PSD composite reconstructed from its layers');
+  expectImageDataExactlyEqual(psd.imageData!, expected, 'PSD composite reconstructed from its layers');
 }
 
-function layerPixelAtDocumentPoint(layer: any, x: number, y: number, label: string) {
-  expect(x, `${label}: document x must be inside the layer bounds`).toBeGreaterThanOrEqual(layer.left);
-  expect(x, `${label}: document x must be inside the layer bounds`).toBeLessThan(layer.right);
-  expect(y, `${label}: document y must be inside the layer bounds`).toBeGreaterThanOrEqual(layer.top);
-  expect(y, `${label}: document y must be inside the layer bounds`).toBeLessThan(layer.bottom);
-  const localX = x - layer.left;
-  const localY = y - layer.top;
-  const offset = (localY * layer.imageData.width + localX) * 4;
-  return Array.from(layer.imageData.data.slice(offset, offset + 4)) as [number, number, number, number];
+function layerPixelAtDocumentPoint(layer: Layer, x: number, y: number, label: string) {
+  expect(x, `${label}: document x must be inside the layer bounds`).toBeGreaterThanOrEqual(layer.left!);
+  expect(x, `${label}: document x must be inside the layer bounds`).toBeLessThan(layer.right!);
+  expect(y, `${label}: document y must be inside the layer bounds`).toBeGreaterThanOrEqual(layer.top!);
+  expect(y, `${label}: document y must be inside the layer bounds`).toBeLessThan(layer.bottom!);
+  const localX = x - layer.left!;
+  const localY = y - layer.top!;
+  const offset = (localY * layer.imageData!.width + localX) * 4;
+  return Array.from(layer.imageData!.data.slice(offset, offset + 4)) as [number, number, number, number];
 }
 
 function expectLayerPixelColor(
-  layer: any,
+  layer: Layer,
   layerName: string,
   x: number,
   y: number,
@@ -269,7 +269,7 @@ function expectLayerPixelColor(
   expect(pixel[3], `Layer "${layerName}" alpha at (${x},${y})`).toBeGreaterThan(0);
 }
 
-function expectImageDataExactlyEqual(actual: any, expected: any, description: string) {
+function expectImageDataExactlyEqual(actual: PixelData, expected: PixelData, description: string) {
   expect(actual, `${description}: actual imageData must exist`).toBeDefined();
   expect(expected, `${description}: expected imageData must exist`).toBeDefined();
   expect(actual.width, `${description}: width`).toBe(expected.width);
@@ -294,7 +294,7 @@ function expectImageDataExactlyEqual(actual: any, expected: any, description: st
   ).toBe(0);
 }
 
-function verifyCompositePixels(psd: any) {
+function verifyCompositePixels(psd: Psd) {
   expect(psd.imageData).toBeDefined();
   const { data, width, height } = psd.imageData!;
   expect(data.length).toBe(width * height * 4);
@@ -424,7 +424,7 @@ test.describe('PSD Export Hardening: Layer Properties Preservation', () => {
     });
 
     // Verify blend modes preserved (layers are in bottom-to-top order in psd.children)
-    const drawnLayers = psd.children!.filter((l: any) => l.name.startsWith('draw '));
+    const drawnLayers = psd.children!.filter((l: Layer) => l.name?.startsWith('draw '));
     // There are 5 drawn layers: base (draw 2) + 4 blend mode layers (draw 3-6)
     expect(drawnLayers.length).toBe(blendModes.length + 1);
 
@@ -477,7 +477,7 @@ test.describe('PSD Export Hardening: Layer Properties Preservation', () => {
       skipCompositeImageData: false,
     });
 
-    const drawnLayers = psd.children!.filter((l: any) => l.name.startsWith('draw '));
+    const drawnLayers = psd.children!.filter((l: Layer) => l.name?.startsWith('draw '));
     // psd.children is bottom-to-top, so drawnLayers is [draw 2, draw 3, draw 4, draw 5]
     // Opacities were set top-to-bottom: draw 5=0.25, draw 4=0.5, draw 3=0.75, draw 2=1.0
     // So verify in reverse order
@@ -517,7 +517,7 @@ test.describe('PSD Export Hardening: Layer Properties Preservation', () => {
       skipCompositeImageData: false,
     });
 
-    const middlePsdLayer = psd.children!.find((l: any) => l.name === middleLayer);
+    const middlePsdLayer = psd.children!.find((l: Layer) => l.name === middleLayer);
     expect(middlePsdLayer).toBeDefined();
     expect(middlePsdLayer!.hidden).toBe(true);
 
@@ -559,7 +559,7 @@ test.describe('PSD Export Hardening: Layer Properties Preservation', () => {
     });
 
     // Order in PSD children is bottom to top (ag-psd returns bottom-to-top)
-    const psdLayerNames = psd.children!.map((l: any) => l.name);
+    const psdLayerNames = psd.children!.map((l: Layer) => l.name);
     expect(psdLayerNames[0]).toBe('Blank 1'); // background (bottom)
     expect(psdLayerNames[1]).toBe('draw 2'); // red
     expect(psdLayerNames[2]).toBe('draw 3'); // green
@@ -605,21 +605,21 @@ test.describe('PSD Export Hardening: Pixel Data Integrity', () => {
       }
     }
     expectLayerPixelColor(
-      psd.children!.find((layer: any) => layer.name === 'draw 2'),
+      psd.children!.find((layer: Layer) => layer.name === 'draw 2')!,
       'draw 2',
       400,
       100,
       [32, 16, 16]
     );
     expectLayerPixelColor(
-      psd.children!.find((layer: any) => layer.name === 'draw 3'),
+      psd.children!.find((layer: Layer) => layer.name === 'draw 3')!,
       'draw 3',
       200,
       300,
       [16, 32, 16]
     );
     expectLayerPixelColor(
-      psd.children!.find((layer: any) => layer.name === 'draw 4'),
+      psd.children!.find((layer: Layer) => layer.name === 'draw 4')!,
       'draw 4',
       400,
       300,
@@ -649,21 +649,21 @@ test.describe('PSD Export Hardening: Pixel Data Integrity', () => {
     verifyCompositePixels(psd);
     expectCompositeMatchesDisjointNormalLayers(psd, ['Blank 1', 'draw 2', 'draw 3', 'draw 4']);
     expectLayerPixelColor(
-      psd.children!.find((layer) => layer.name === 'draw 2'),
+      psd.children!.find((layer) => layer.name === 'draw 2')!,
       'draw 2',
       200,
       100,
       [32, 16, 16]
     );
     expectLayerPixelColor(
-      psd.children!.find((layer) => layer.name === 'draw 3'),
+      psd.children!.find((layer) => layer.name === 'draw 3')!,
       'draw 3',
       500,
       200,
       [16, 32, 16]
     );
     expectLayerPixelColor(
-      psd.children!.find((layer) => layer.name === 'draw 4'),
+      psd.children!.find((layer) => layer.name === 'draw 4')!,
       'draw 4',
       200,
       300,
@@ -775,7 +775,7 @@ test.describe('PSD Export Hardening: Edge Cases', () => {
       skipCompositeImageData: false,
     });
 
-    const zeroOpacityLayer = psd.children!.find((l: any) => l.name === topLayer);
+    const zeroOpacityLayer = psd.children!.find((l: Layer) => l.name === topLayer);
     expect(zeroOpacityLayer).toBeDefined();
     expect(zeroOpacityLayer!.opacity).toBe(0);
     verifyLayerPixels(zeroOpacityLayer!, topLayer);
@@ -854,7 +854,7 @@ test.describe('PSD Export Hardening: Edge Cases', () => {
     expect(psd2.width).toBe(psd1.width);
     expect(psd2.height).toBe(psd1.height);
     expect(psd2.children!.length).toBe(psd1.children!.length);
-    expectImageDataExactlyEqual(psd2.imageData, psd1.imageData, 'Repeated exports of an unchanged document');
+    expectImageDataExactlyEqual(psd2.imageData!, psd1.imageData!, 'Repeated exports of an unchanged document');
 
     for (let i = 0; i < psd1.children!.length; i++) {
       const l1 = psd1.children![i];
@@ -918,7 +918,7 @@ test.describe('PSD Export Hardening: Round-trip Compatibility', () => {
     expect(psd2.bitsPerChannel).toBe(psd1.bitsPerChannel);
     expect(psd2.channels).toBe(psd1.channels);
     expect(psd2.children!.length).toBe(psd1.children!.length);
-    expectImageDataExactlyEqual(psd2.imageData, psd1.imageData, 'ag-psd PSD read/write round-trip');
+    expectImageDataExactlyEqual(psd2.imageData!, psd1.imageData!, 'ag-psd PSD read/write round-trip');
 
     for (let i = 0; i < psd1.children!.length; i++) {
       const l1 = psd1.children![i];
@@ -984,7 +984,7 @@ test.describe('PSD Export Hardening: Round-trip Compatibility', () => {
     const roundTripBuffer = writePsdBuffer(psd1);
     const psd2 = readPsd(new Uint8Array(roundTripBuffer), { useImageData: true, skipCompositeImageData: false });
 
-    const drawnLayers2 = psd2.children!.filter((l: any) => l.name.startsWith('draw '));
+    const drawnLayers2 = psd2.children!.filter((l: Layer) => l.name?.startsWith('draw '));
     // There are 9 drawn layers: base (draw 2) + 8 blend mode layers (draw 3-10)
     expect(drawnLayers2.length).toBe(blendModes.length + 1);
 

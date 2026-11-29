@@ -62,9 +62,9 @@ describe('EyedropperToolArgs type', () => {
 
   it('sampleSize must be one of the seven valid sizes', () => {
     // @ts-expect-error 2 is not a valid EyedropperSampleSize
-    const invalid: EyedropperToolArgs = { sampleSize: 2, sampleAllLayers: false, toolName: 'eyedropper' };
+    const _invalid: EyedropperToolArgs = { sampleSize: 2, sampleAllLayers: false, toolName: 'eyedropper' };
     // @ts-expect-error 10 is not a valid EyedropperSampleSize
-    const invalid2: EyedropperToolArgs = { sampleSize: 10, sampleAllLayers: false, toolName: 'eyedropper' };
+    const _invalid2: EyedropperToolArgs = { sampleSize: 10, sampleAllLayers: false, toolName: 'eyedropper' };
     // Valid sizes work
     const valid: EyedropperToolArgs = { sampleSize: 31, sampleAllLayers: false, toolName: 'eyedropper' };
     expect(valid.sampleSize).toBe(31);
@@ -81,7 +81,7 @@ describe('EyedropperToolArgs type', () => {
     const args: EyedropperToolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'eyedropper' };
     expect(args.toolName).toBe('eyedropper');
     // @ts-expect-error toolName must be 'eyedropper'
-    const invalid: EyedropperToolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'other' };
+    const _invalid: EyedropperToolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'other' };
   });
 });
 

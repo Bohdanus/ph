@@ -353,8 +353,8 @@ export function deriveSelectionBaseline(history: readonly HistoryItem[]): Select
         : undefined;
     if (!isValidLegacySelectionSnapshot(itemPrevious) || !isValidLegacySelectionSnapshot(itemNext)) break;
 
-    const next = selectionSnapshot(itemNext.selections, itemNext.activeSelectionId);
-    if (!sameSelectionSnapshot(next, baseline)) break;
+    const nextSnapshot = selectionSnapshot(itemNext.selections, itemNext.activeSelectionId);
+    if (!sameSelectionSnapshot(nextSnapshot, baseline)) break;
     baseline = selectionSnapshot(itemPrevious.selections, itemPrevious.activeSelectionId);
   }
 

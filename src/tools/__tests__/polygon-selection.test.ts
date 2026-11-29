@@ -253,7 +253,7 @@ describe('lasso selection output contract', () => {
 
 describe('lasso selection with varied polygon geometry', () => {
   it.each(lassoToolNames)('handles a square polygon correctly for %s', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, { points: square });
+    const { canvas } = runLasso(toolName, { points: square });
 
     // Square spans x 5..15 and y 5..15 → 10x10
     expect(canvas.width).toBe(10);
@@ -265,7 +265,7 @@ describe('lasso selection with varied polygon geometry', () => {
   });
 
   it.each(lassoToolNames)('handles self-intersecting polygons using non-zero winding rule for %s', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, { points: selfIntersecting });
+    const { canvas } = runLasso(toolName, { points: selfIntersecting });
 
     // Self-intersecting bow-tie shape: bounds x 5..15, y 5..15 → 10x10
     // The non-zero winding rule means the center region (winding number 2) is clipped in,
@@ -278,7 +278,7 @@ describe('lasso selection with varied polygon geometry', () => {
   });
 
   it.each(lassoToolNames)('handles polygons with negative coordinates for %s', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, { points: negativeCoords });
+    const { canvas } = runLasso(toolName, { points: negativeCoords });
 
     // Negative coords span x -5..5 and y -5..5 → 10x10, origin shifted to (0,0)
     expect(canvas.width).toBe(10);
@@ -289,7 +289,7 @@ describe('lasso selection with varied polygon geometry', () => {
 
   it.each(lassoToolNames)('produces correct bounds for a single-point polygon for %s', (toolName) => {
     const singlePoint: Point[] = [{ x: 10, y: 10 }];
-    const { result: _result, canvas } = runLasso(toolName, { points: singlePoint });
+    const { canvas } = runLasso(toolName, { points: singlePoint });
 
     expect(canvas.width).toBe(1);
     expect(canvas.height).toBe(1);
@@ -300,7 +300,7 @@ describe('lasso selection with varied polygon geometry', () => {
       { x: 10, y: 10 },
       { x: 20, y: 20 },
     ];
-    const { result: _result, canvas } = runLasso(toolName, { points: twoPoints });
+    const { canvas } = runLasso(toolName, { points: twoPoints });
 
     expect(canvas.width).toBe(1);
     expect(canvas.height).toBe(1);
@@ -315,7 +315,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   // remains the non-feathered hard clip.
 
   it.each(lassoToolNames)('ignores featherRadius > 0 for %s (non-feathered path)', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, {
+    const { canvas } = runLasso(toolName, {
       points: triangle,
       featherRadius: 5,
     });
@@ -330,7 +330,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   });
 
   it.each(lassoToolNames)('ignores antiAlias: false for %s (non-feathered path)', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, {
+    const { canvas } = runLasso(toolName, {
       points: triangle,
       antiAlias: false,
     });
@@ -344,7 +344,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   });
 
   it.each(lassoToolNames)('ignores fill: true for %s (selection processor ignores it)', (toolName) => {
-    const { result: _result, canvas } = runLasso(toolName, {
+    const { canvas } = runLasso(toolName, {
       points: triangle,
       fill: true,
     });
@@ -358,7 +358,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   it.each(lassoToolNames)('respects varying lineWidth values for %s (stored but not used in copy)', (toolName) => {
     for (const lineWidth of [1, 3, 5, 10, 50]) {
       RecordingOffscreenCanvas.instances = [];
-      const { result: _result, canvas } = runLasso(toolName, {
+      const { canvas } = runLasso(toolName, {
         points: triangle,
         lineWidth,
       });
@@ -372,7 +372,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   it.each(lassoToolNames)('respects different color values for %s (stored but not used in copy)', (toolName) => {
     for (const color of ['#FF0000', '#00FF00', '#0000FF', '#FFFFFF', '#000000', '#ABCDEF']) {
       RecordingOffscreenCanvas.instances = [];
-      const { result: _result, canvas } = runLasso(toolName, {
+      const { canvas } = runLasso(toolName, {
         points: triangle,
         color,
       });
@@ -386,7 +386,7 @@ describe('lasso selection with featherRadius and antiAlias', () => {
   it.each(lassoToolNames)('respects varying alpha values for %s (stored but not used in copy)', (toolName) => {
     for (const alpha of [0, 0.25, 0.5, 0.75, 1]) {
       RecordingOffscreenCanvas.instances = [];
-      const { result: _result, canvas } = runLasso(toolName, {
+      const { canvas } = runLasso(toolName, {
         points: triangle,
         alpha,
       });

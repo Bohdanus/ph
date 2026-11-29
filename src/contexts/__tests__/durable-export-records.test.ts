@@ -142,7 +142,7 @@ describe('durableExportRecords', () => {
     const bakedBitmap = {} as BitmapSource;
     const bakedBounds = { x: 4, y: 5, width: 20, height: 10 };
 
-    const replay = replayFrom(
+    const replayDoc = replayFrom(
       [snapshot('vector', true, 0, vectorSource())],
       [
         {
@@ -158,9 +158,9 @@ describe('durableExportRecords', () => {
       ]
     );
 
-    expect(replay.layers.vector.operations).toHaveLength(1);
+    expect(replayDoc.layers.vector.operations).toHaveLength(1);
 
-    const records = durableExportRecords(replay, {
+    const records = durableExportRecords(replayDoc, {
       bitmap,
       frame,
       layers: { vector: materializedFor('vector', bakedBitmap, bakedBounds, true) },
@@ -188,7 +188,7 @@ describe('durableExportRecords', () => {
     const processedBitmap = {} as BitmapSource;
     const processedBounds = { x: 6, y: 7, width: 20, height: 10 };
 
-    const replay = replayFrom(
+    const replayDoc = replayFrom(
       [snapshot('paint', true, 0, paintSource())],
       [
         {
@@ -206,10 +206,10 @@ describe('durableExportRecords', () => {
       ]
     );
 
-    expect(replay.layers.paint.operations).toHaveLength(1);
-    expect(replay.layers.paint.operations[0]!.kind).toBe('apply-raster-processor');
+    expect(replayDoc.layers.paint.operations).toHaveLength(1);
+    expect(replayDoc.layers.paint.operations[0]!.kind).toBe('apply-raster-processor');
 
-    const records = durableExportRecords(replay, {
+    const records = durableExportRecords(replayDoc, {
       bitmap,
       frame,
       layers: { paint: materializedFor('paint', processedBitmap, processedBounds, true) },
@@ -236,7 +236,7 @@ describe('durableExportRecords', () => {
     const vectorBitmap = {} as BitmapSource;
     const paintBitmap = {} as BitmapSource;
 
-    const replay = replayFrom([
+    const replayDoc = replayFrom([
       {
         ...snapshot('raster-visible', true, 0, rasterSource('raster')),
         opacity: 0.5,
@@ -254,7 +254,7 @@ describe('durableExportRecords', () => {
       { ...snapshot('paint-hidden', false, 5, paintSource()), locked: true, blendMode: 'hard-light' as const },
     ]);
 
-    const records = durableExportRecords(replay, {
+    const records = durableExportRecords(replayDoc, {
       bitmap,
       frame,
       layers: {

@@ -235,6 +235,7 @@ const Text: React.FC<{}> = () => {
         ? activeTextLayer.pos
         : canvasToDocumentPos(localPos, currentDocumentFrame ?? documentFrameFromSize(totalSize));
     const { editingLayerId: _editingLayerId, ...persistedArgs } = toolArgs;
+    void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };
     const editsActiveLayer =
       activeTextLayer !== null &&
@@ -269,6 +270,7 @@ const Text: React.FC<{}> = () => {
   const clear = () => {
     if (toolArgs.editingLayerId) cancelLayerPreview(toolArgs.editingLayerId);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = toolArgs;
+    void _editingLayerId;
     onChange(clearTextDraftArgs(persistedArgs));
   };
 

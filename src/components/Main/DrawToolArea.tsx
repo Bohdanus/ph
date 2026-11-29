@@ -390,6 +390,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // before passive destroys run, so `overlayCtxRef.current` is already null by the time this
     // returns.
     const ctx = overlayCtxRef.current;
+    const selectionMaskTiles = selectionMaskTilesRef.current;
 
     return () => {
       // Cancel FIRST, then clear the captured stroke state: a frame still queued for
@@ -405,7 +406,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       releaseDocumentClaim();
       sprayStrokeActiveRef.current = false;
       strokeSelectionRef.current = null;
-      selectionMaskTilesRef.current.clear();
+      selectionMaskTiles.clear();
 
       // The overlay canvas is shared, long-lived and only ever `display`-toggled
       // (`Main.tsx:239-284`), which never touches a backing store, and the pointer-up clear at :146

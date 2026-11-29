@@ -1550,8 +1550,8 @@ describe('useLayers text commit idempotency boundary', () => {
     });
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     let committed: ReturnType<typeof result.current.layers.commitDirtyTool> = null;
-    let deriveCalls = 0;
-    let conversionCalls = 0;
+    let deriveCalls: number;
+    let conversionCalls: number;
     try {
       act(() => {
         committed = result.current.layers.commitDirtyTool();

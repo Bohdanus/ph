@@ -209,7 +209,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       // published 'Lorem ipsum' over the text and threw away everything typed into the layer — the
       // same shape of loss this commit removes for the second-click case, reached by the opposite
       // gesture.
-      const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+      const { editingLayerId, ...persistedArgs } = args;
+      void editingLayerId;
       const seeded: TextToolArgs = {
         ...persistedArgs,
         text: placing ? PLACEHOLDER_TEXT : args.text,

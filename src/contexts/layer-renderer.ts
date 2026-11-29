@@ -177,7 +177,7 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
 
   let sourceSurface: ReturnType<typeof createShapeSurface> = null;
   let compareSurface: ReturnType<typeof createShapeSurface> = null;
-  let isSourceOnly = false;
+  let isSourceOnly: boolean;
   try {
     const cacheSize = { width: bitmap.width, height: bitmap.height };
     sourceSurface = createShapeSurface(cacheSize);
