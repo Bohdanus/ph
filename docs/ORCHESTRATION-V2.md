@@ -424,7 +424,19 @@ These were run while writing this document so that the two load-bearing claims w
 
 The S4 scratch repository had no tracked files under `.kilo/`. In the project repository, `.kilo/` contains tracked docs and skills despite ignore rules; the implementation and its regression fixture freeze those tracked paths while preserving `.kilo/worktrees/` as the writable task container.
 
-**Not yet exercised anywhere:** the keeper's SIGTERM, SIGHUP and `maxHold` paths, detached designated-main converge, the admission-lock fairness of the `ph-lock` queue under many waiters on macOS, `chflags uchg` on macOS, and everything in S1, S3, S5, S7, S8 and S9.
+**Open after the scratch experiments:** at the time of those runs, the keeper's SIGTERM, SIGHUP and `maxHold` paths, detached designated-main converge, admission-lock fairness under many waiters on macOS, `chflags uchg` on macOS, and S1, S3, S5, S7, S8 and S9 remained untested. The WSL implementation checks below now cover the keeper signals and `maxHold` on this host; the remaining platform and host spikes stay open.
+
+### 11.2 Implementation evidence (WSL, 2026-11-29)
+
+These checks ran in the actual repository worktree. They update the scratch-only status above; they do not establish behavior on macOS or inside editor/model sandboxes.
+
+- **Host:** WSL 2 Linux `6.18.58.1-microsoft-standard-WSL2`, Git `2.53.0`, Node `v24.22.3`, Perl `5.40.1`; WSL reported 7.6 GiB memory and 2.0 GiB swap.
+- **Keeper:** `npm run test -- scripts/__tests__/ph-lock.test.mjs --maxWorkers=1` passed 31/31, including keeper SIGTERM/SIGHUP, max-hold cleanup, wrapper death and stale-group reaping.
+- **E2E runner:** `npm run test -- scripts/__tests__/e2e-run.test.mjs --maxWorkers=1` passed 54/54, including persistence of a lock-setup failure reason in the run record.
+- **Integration:** `npm run gate:push` passed on the candidate tree in 11m47s. `/usr/bin/time -v` recorded 3,255,148 KiB maximum RSS for the gate invocation and zero swap operations. This is one aggregate gate measurement, not the per-command `tsc`, build, test, performance, e2e and probe matrix requested by S3.
+- **Tracked-file freeze:** as non-root `dev`, the designated main checkout directory was mode `555`, and tracked `package.json` and `src/App.tsx` were mode `444`; `test -w` denied writes to them. The ignored `WORKTREES.json` remains writable because inventory generation writes it to the main checkout; `.kilo/worktrees/` remains the writable task container. This freeze evidence covers tracked source and those metadata exceptions, not all ignored files.
+
+**Still open:** macOS/Apple Git; detached designated-main converge; admission fairness under many waiters on macOS; Codex, Kilo and Copilot sandbox access to Perl and the shared lock directory (S6); Kilo permission matching (S5); VS Code/Copilot read-only enforcement (S7); exact host defaults (S8); the S9 board migration review; and per-command S3 memory/process samples.
 
 ---
 
