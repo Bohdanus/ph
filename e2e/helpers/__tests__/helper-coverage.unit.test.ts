@@ -21,10 +21,10 @@ import * as ts from 'typescript';
  *
  * WHY TRANSITIVE, NOT DIRECT
  * --------------------------
- * `e2e/helpers/discard-prompt.ts` has no unit test of its own and is nonetheless
- * covered: `e2e/export/helpers.ts` imports it, and `e2e/export/__tests__/helpers.unit.test.ts`
- * imports `e2e/export/helpers.ts`. A gate that counted only the imports written in the
- * unit test files would name `discard-prompt.ts` as an offender and be wrong.
+ * `e2e/global-setup/headed.ts` has no unit test of its own and is nonetheless covered:
+ * `e2e/global-setup.ts` imports it, and `e2e/helpers/__tests__/global-setup.unit.test.ts`
+ * imports `e2e/global-setup.ts`. A gate that counted only imports written in unit test
+ * files would name `headed.ts` as an offender and be wrong.
  *
  * WHY THE UNIVERSE IS READ AND NOT WRITTEN
  * ----------------------------------------
@@ -336,10 +336,10 @@ describe('the reachability walk', () => {
   });
 
   it('reaches a module that only a transitive import reaches', () => {
-    // `discard-prompt.ts` is that module: `e2e/export/helpers.ts` imports it, and
-    // `e2e/export/__tests__/helpers.unit.test.ts` imports `e2e/export/helpers.ts`.
-    // Nothing imports `discard-prompt.ts` from a unit test file directly, so a
-    // direct-import gate would report it and be wrong.
+    // `headed.ts` is that module: `e2e/global-setup.ts` imports it, and
+    // `e2e/helpers/__tests__/global-setup.unit.test.ts` imports `e2e/global-setup.ts`.
+    // Nothing imports `headed.ts` from a unit test file directly, so a direct-import
+    // gate would report it and be wrong.
     //
     // TRIPWIRE. This asserts that the live graph still exercises the transitive path.
     // The moment every module has a unit test of its own the assertion fails, and the
@@ -349,7 +349,7 @@ describe('the reachability walk', () => {
       (module) => reachableFromUnitTests.has(module) && !importedDirectlyByUnitTests.has(module)
     );
     expect(reachedOnlyTransitively.length, 'no module is reached only transitively any more').toBeGreaterThan(0);
-    expect(reachedOnlyTransitively).toContain('e2e/helpers/discard-prompt.ts');
+    expect(reachedOnlyTransitively).toContain('e2e/global-setup/headed.ts');
   });
 });
 
