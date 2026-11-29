@@ -617,6 +617,10 @@ class FilterWorkerRenderer {
       'extended.camera-raw': 'camera-raw',
       'extended.liquify': 'liquify',
       'extended.vanishing-point': 'vanishing-point',
+      'other.custom': 'custom',
+      'other.maximum': 'maximum',
+      'other.minimum': 'minimum',
+      'other.offset': 'offset',
     };
     return shaderMap[type] || null;
   }

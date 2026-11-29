@@ -126,7 +126,11 @@ export type FilterType =
   | 'neural.landscape-mixer'
   | 'neural.smart-portrait'
   | 'neural.makeup-transfer'
-  | 'neural.harmonization';
+  | 'neural.harmonization'
+  | 'other.custom'
+  | 'other.maximum'
+  | 'other.minimum'
+  | 'other.offset';
 
 export type BlendMode =
   | 'normal'

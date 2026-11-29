@@ -4,9 +4,9 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Complete ✅, Phase 11 Complete ✅, Phase 12 Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Complete ✅, Phase 11 Complete ✅, Phase 12 Complete ✅, Phase 13 Complete ✅)
 
-**Implemented (~126 filters):**
+**Implemented (~130 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
@@ -22,6 +22,7 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
 - Sketch: Bas Relief, Chalk & Charcoal, Charcoal
 - Neural: Skin Smoothing, JPEG Artifacts Removal, Style Transfer, Colorize, Super Zoom, Depth Blur, Landscape Mixer, Smart Portrait, Makeup Transfer, Harmonization
+- Other: Custom, High Pass, Maximum, Minimum, Offset
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -232,11 +233,11 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 | Filter    | Type              | Complexity | Notes                        |
 | --------- | ----------------- | ---------- | ---------------------------- |
-| Custom    | `other.custom`    | Medium     | User-designed kernel         |
+| Custom    | `other.custom`    | Medium     | ✅ Done (user-designed kernel)|
 | High Pass | `other.high-pass` | Low        | ✅ Done                      |
-| Maximum   | `other.maximum`   | Low        | White spread / mask expand   |
-| Minimum   | `other.minimum`   | Low        | Black spread / mask contract |
-| Offset    | `other.offset`    | Low        | Position shift               |
+| Maximum   | `other.maximum`   | Low        | ✅ Done (white spread/dilate)|
+| Minimum   | `other.minimum`   | Low        | ✅ Done (black spread/erode) |
+| Offset    | `other.offset`    | Low        | ✅ Done (position shift)     |
 
 ---
 
@@ -290,4 +291,4 @@ For each filter:
 
 Update this file with progress checkboxes as filters are completed.
 
-**Next Up:** Phase 13 Other/Utility Filters - Custom, Maximum, Minimum, Offset
+**Next Up:** All major filter phases complete. Consider adding more neural filters or optimizing existing implementations.

@@ -3444,6 +3444,174 @@ void main() {
 }
 `;
 
+export const CUSTOM_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_kernel[9];
+uniform float u_scale;
+uniform float u_offset;
+
+void main() {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  vec4 result = vec4(0.0);
+  
+  // 3x3 convolution kernel
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      int idx = (y + 1) * 3 + (x + 1);
+      vec2 offset = vec2(float(x), float(y)) * texelSize;
+      vec4 sample = texture(u_input, v_texCoord + offset);
+      result += sample * u_kernel[idx];
+    }
+  }
+  
+  result.rgb = result.rgb * u_scale + vec3(u_offset / 255.0);
+  fragColor = vec4(clamp(result.rgb, 0.0, 1.0), result.a);
+}
+`;
+
+export const MAXIMUM_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_radius;
+uniform int u_shape;
+
+void main() {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  int radius = u_radius;
+  vec4 maxColor = vec4(0.0);
+  
+  if (u_shape == 0) {
+    // Square
+    for (int y = -radius; y <= radius; y++) {
+      for (int x = -radius; x <= radius; x++) {
+        vec2 offset = vec2(float(x), float(y)) * texelSize;
+        vec4 sample = texture(u_input, v_texCoord + offset);
+        maxColor = max(maxColor, sample);
+      }
+    }
+  } else if (u_shape == 1) {
+    // Circle
+    for (int y = -radius; y <= radius; y++) {
+      for (int x = -radius; x <= radius; x++) {
+        if (float(x*x + y*y) <= float(radius * radius)) {
+          vec2 offset = vec2(float(x), float(y)) * texelSize;
+          vec4 sample = texture(u_input, v_texCoord + offset);
+          maxColor = max(maxColor, sample);
+        }
+      }
+    }
+  } else {
+    // Cross
+    for (int i = -radius; i <= radius; i++) {
+      vec2 offsetX = vec2(float(i), 0.0) * texelSize;
+      vec2 offsetY = vec2(0.0, float(i)) * texelSize;
+      maxColor = max(maxColor, texture(u_input, v_texCoord + offsetX));
+      maxColor = max(maxColor, texture(u_input, v_texCoord + offsetY));
+    }
+  }
+  
+  fragColor = maxColor;
+}
+`;
+
+export const MINIMUM_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_radius;
+uniform int u_shape;
+
+void main() {
+  vec2 texelSize = 1.0 / vec2(textureSize(u_input, 0));
+  int radius = u_radius;
+  vec4 minColor = vec4(1.0);
+  
+  if (u_shape == 0) {
+    // Square
+    for (int y = -radius; y <= radius; y++) {
+      for (int x = -radius; x <= radius; x++) {
+        vec2 offset = vec2(float(x), float(y)) * texelSize;
+        vec4 sample = texture(u_input, v_texCoord + offset);
+        minColor = min(minColor, sample);
+      }
+    }
+  } else if (u_shape == 1) {
+    // Circle
+    for (int y = -radius; y <= radius; y++) {
+      for (int x = -radius; x <= radius; x++) {
+        if (float(x*x + y*y) <= float(radius * radius)) {
+          vec2 offset = vec2(float(x), float(y)) * texelSize;
+          vec4 sample = texture(u_input, v_texCoord + offset);
+          minColor = min(minColor, sample);
+        }
+      }
+    }
+  } else {
+    // Cross
+    for (int i = -radius; i <= radius; i++) {
+      vec2 offsetX = vec2(float(i), 0.0) * texelSize;
+      vec2 offsetY = vec2(0.0, float(i)) * texelSize;
+      minColor = min(minColor, texture(u_input, v_texCoord + offsetX));
+      minColor = min(minColor, texture(u_input, v_texCoord + offsetY));
+    }
+  }
+  
+  fragColor = minColor;
+}
+`;
+
+export const OFFSET_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_horizontal;
+uniform int u_vertical;
+uniform int u_wrapMode;
+uniform vec3 u_fillColor;
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec2 offset = vec2(float(u_horizontal), float(u_vertical)) / vec2(textureSize(u_input, 0));
+  uv += offset;
+  
+  vec4 color;
+  
+  if (u_wrapMode == 0) {
+    // Wrap around
+    uv = fract(uv);
+    color = texture(u_input, uv);
+  } else if (u_wrapMode == 1) {
+    // Clamp to edge
+    uv = clamp(uv, 0.0, 1.0);
+    color = texture(u_input, uv);
+  } else {
+    // Fill with background color
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      color = vec4(u_fillColor, 1.0);
+    } else {
+      color = texture(u_input, uv);
+    }
+  }
+  
+  fragColor = color;
+}
+`;
+
 export const FIELD_BLUR_FRAGMENT = `#version 300 es
 precision highp float;
 
@@ -6954,6 +7122,10 @@ export const SHADER_MAP: Record<string, string> = {
   liquify: LIQUIFY_FRAGMENT,
   'vanishing-point': VANISHING_POINT_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
+  custom: CUSTOM_FRAGMENT,
+  maximum: MAXIMUM_FRAGMENT,
+  minimum: MINIMUM_FRAGMENT,
+  offset: OFFSET_FRAGMENT,
 };
 
 export function getShader(key: string): string | undefined {

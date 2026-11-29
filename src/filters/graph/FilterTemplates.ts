@@ -6086,6 +6086,153 @@ register({
   modelId: 'harmonizer',
 });
 
+register({
+  type: 'other.custom',
+  label: 'Custom Filter',
+  category: 'other',
+  icon: 'other-custom',
+  params: [
+    {
+      name: 'kernel',
+      label: 'Kernel Matrix (3x3)',
+      type: 'curve',
+      defaultValue: [0, -1, 0, -1, 5, -1, 0, -1, 0],
+    },
+    {
+      name: 'scale',
+      label: 'Scale',
+      type: 'slider',
+      defaultValue: 1,
+      min: 0.01,
+      max: 10,
+      step: 0.01,
+    },
+    {
+      name: 'offset',
+      label: 'Offset',
+      type: 'slider',
+      defaultValue: 0,
+      min: -255,
+      max: 255,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'custom',
+});
+
+register({
+  type: 'other.maximum',
+  label: 'Maximum (Dilate)',
+  category: 'other',
+  icon: 'other-maximum',
+  params: [
+    {
+      name: 'radius',
+      label: 'Radius',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'shape',
+      label: 'Shape',
+      type: 'select',
+      defaultValue: 'square',
+      options: [
+        { label: 'Square', value: 'square' },
+        { label: 'Circle', value: 'circle' },
+        { label: 'Cross', value: 'cross' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'maximum',
+});
+
+register({
+  type: 'other.minimum',
+  label: 'Minimum (Erode)',
+  category: 'other',
+  icon: 'other-minimum',
+  params: [
+    {
+      name: 'radius',
+      label: 'Radius',
+      type: 'slider',
+      defaultValue: 3,
+      min: 1,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'shape',
+      label: 'Shape',
+      type: 'select',
+      defaultValue: 'square',
+      options: [
+        { label: 'Square', value: 'square' },
+        { label: 'Circle', value: 'circle' },
+        { label: 'Cross', value: 'cross' },
+      ],
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'minimum',
+});
+
+register({
+  type: 'other.offset',
+  label: 'Offset',
+  category: 'other',
+  icon: 'other-offset',
+  params: [
+    {
+      name: 'horizontal',
+      label: 'Horizontal',
+      type: 'slider',
+      defaultValue: 0,
+      min: -2000,
+      max: 2000,
+      step: 1,
+    },
+    {
+      name: 'vertical',
+      label: 'Vertical',
+      type: 'slider',
+      defaultValue: 0,
+      min: -2000,
+      max: 2000,
+      step: 1,
+    },
+    {
+      name: 'wrapMode',
+      label: 'Wrap Mode',
+      type: 'select',
+      defaultValue: 'wrap',
+      options: [
+        { label: 'Wrap Around', value: 'wrap' },
+        { label: 'Repeat Edge', value: 'clamp' },
+        { label: 'Fill Background', value: 'fill' },
+      ],
+    },
+    {
+      name: 'fillColor',
+      label: 'Fill Color',
+      type: 'color',
+      defaultValue: '#000000',
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  shaderKey: 'offset',
+});
+
 export function getFilterTemplate(type: FilterType): FilterTemplate | undefined {
   return filterTemplates.get(type);
 }
@@ -6107,4 +6254,5 @@ export const filterCategories = [
   { id: 'distort', label: 'Distort', icon: 'distort' },
   { id: 'ai', label: 'AI Filters', icon: 'ai' },
   { id: 'neural', label: 'Neural Filters', icon: 'neural' },
+  { id: 'other', label: 'Other', icon: 'other' },
 ];
