@@ -406,6 +406,11 @@ describe('healingBrush exact pixel coverage', () => {
     // Reading the live output there would compound the correction at the final center.
     expect(at(canvas.pixels, 3, 1)).toEqual([18, 118, 118, 255]);
     expect(at(canvas.pixels, 6, 4)).toEqual([78, 118, 118, 255]);
+
+    // Check the fixed source translation on an overlap pixel and at the far edge of the last dab.
+    // (3,4) samples source (0,1); (8,4) samples source (5,1).
+    expect(at(canvas.pixels, 3, 4)).toEqual([18, 118, 118, 255]);
+    expect(at(canvas.pixels, 8, 4)).toEqual([118, 118, 118, 255]);
   });
 
   it('clamps source reads at both document edges', () => {
