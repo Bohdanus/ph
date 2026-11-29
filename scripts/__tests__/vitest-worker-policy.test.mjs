@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { pushGateEnvironment, resolveVitestMaxWorkers } from '../lib/vitest-worker-policy.mjs';
+import { pushGateEnvironment, resolveVitestMaxWorkers, DEFAULT_WINDOWS_WORKERS } from '../lib/vitest-worker-policy.mjs';
 
 describe('Vitest worker policy', () => {
   it('keeps the existing worker defaults outside the local Windows push gate', () => {
-    expect(resolveVitestMaxWorkers({ env: {}, platform: 'win32' })).toBe(2);
+    expect(resolveVitestMaxWorkers({ env: {}, platform: 'win32' })).toBe(DEFAULT_WINDOWS_WORKERS);
     expect(resolveVitestMaxWorkers({ env: { CI: 'true' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: '1' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'yes' }, platform: 'linux' })).toBe(2);
@@ -17,7 +17,9 @@ describe('Vitest worker policy', () => {
     expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: '1' }, platform: 'win32' })).toBe(1);
     expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: '3' }, platform: 'linux' })).toBe(3);
     for (const value of ['abc', '', '0', '-1', '2.5']) {
-      expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: value }, platform: 'win32' })).toBe(2);
+      expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: value }, platform: 'win32' })).toBe(
+        DEFAULT_WINDOWS_WORKERS
+      );
     }
   });
 
