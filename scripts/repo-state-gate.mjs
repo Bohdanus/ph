@@ -63,7 +63,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
 import { freezeStatus } from './lib/landing/converge.mjs';
-import { abortCommand, findings, scanRepository } from './lib/git-operation-state.mjs';
+import { abortCommand, findings, readOperations, scanRepository } from './lib/git-operation-state.mjs';
 
 const USAGE = `repo:state — report operation markers and unresolved index entries in every worktree.
 
@@ -300,6 +300,27 @@ function readMainCheckoutStatus(mainPath) {
 }
 
 export function mainCheckoutFindings(cwd, worktrees = []) {
+  // With explicit-only bare discovery, the authoritative worktree roster is the reliable signal.
+  // Skip checkout-only probes while ordinary operation-marker reporting still runs.
+  if (worktrees.some((worktree) => worktree.bare === true && samePath(worktree.path, cwd))) return [];
+
+  const bare = spawnSync('git', ['rev-parse', '--is-bare-repository'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (bare.status === 0 && String(bare.stdout ?? '').trim() === 'true') return [];
+  const insideWorkTree = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (insideWorkTree.status === 0 && String(insideWorkTree.stdout ?? '').trim() === 'false') return [];
+
   const configured = spawnSync('git', ['config', '--local', '--get', 'ph.mainWorktreePath'], {
     cwd,
     encoding: 'utf8',
@@ -375,7 +396,21 @@ export function mainCheckoutFindings(cwd, worktrees = []) {
     );
     return found;
   }
-  if (frozen !== 'frozen') {
+  let activeOperations;
+  try {
+    activeOperations = readOperations(registered.mainGitDir);
+  } catch (error) {
+    found.push(
+      mainCheckoutFinding('main-checkout-unknown', registered.mainPath, {
+        reason: 'cannot inspect operation markers: ' + (error instanceof Error ? error.message : String(error)),
+      })
+    );
+    return found;
+  }
+  // An in-progress Git operation is already reported with its recovery remedy.
+  // It temporarily makes the mirror writable by design; do not add a second,
+  // contradictory thawed-checkout blocker while recovery owns that state.
+  if (frozen !== 'frozen' && activeOperations.length === 0) {
     found.push(mainCheckoutFinding('main-checkout-thawed', registered.mainPath, { freezeState: frozen }));
   }
   return found;
@@ -490,7 +525,7 @@ export function run({
   landing = null,
   landingError = null,
   scan = scanRepository,
-  inspectMain = mainCheckoutFindings,
+  inspectMain = null,
 } = {}) {
   const scanned = scan(cwd);
 
@@ -507,7 +542,12 @@ export function run({
     return { findings: [], code: 1, ok: false };
   }
 
-  const found = [...findings(scanned.worktrees), ...inspectMain(cwd, scanned.worktrees)];
+  const mainFindings = inspectMain
+    ? inspectMain(cwd, scanned.worktrees)
+    : scan === scanRepository
+      ? mainCheckoutFindings(cwd, scanned.worktrees)
+      : [];
+  const found = [...findings(scanned.worktrees), ...mainFindings];
   const scope = landing
     ? landingError
       ? {

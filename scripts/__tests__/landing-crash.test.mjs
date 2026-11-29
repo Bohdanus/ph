@@ -211,9 +211,20 @@ crashDescribe('real CLI landing crash matrix', () => {
     const release = vi.fn(async () => {});
     try {
       await expect(
-        land(resolvePaths(repo.root), {}, repo.root, {
-          acquireLock: async () => ({ protected: false, release }),
-        })
+        land(
+          resolvePaths(repo.root),
+          {
+            'main-sha': repo.firstPins.mainSha,
+            'incoming-sha': repo.firstPins.incomingSha,
+            'tree-sha': repo.firstPins.treeSha,
+            branch: repo.firstPins.branch,
+            chat: 'ses_0123456789ABCDEF0123456789',
+          },
+          repo.root,
+          {
+            acquireLock: async () => ({ protected: false, release }),
+          }
+        )
       ).rejects.toThrow(/land lock is unavailable/);
     } finally {
       if (originalMode === undefined) delete process.env.PH_LANDING_MODE;

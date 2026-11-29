@@ -3,9 +3,11 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -333,8 +335,23 @@ beforeEach(() => {
   git(['config', 'core.autocrlf', 'false']);
 });
 
+function makeDirectoriesWritableForCleanup(path) {
+  const stat = lstatSync(path);
+  if (!stat.isDirectory()) return;
+  chmodSync(path, (stat.mode & 0o777) | 0o700);
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) makeDirectoriesWritableForCleanup(join(path, entry.name));
+  }
+}
+
 afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  if (dir) {
+    // Successful landing fixtures are frozen by design. Restore directory
+    // write bits only inside this unique temporary repository so afterEach can
+    // remove it without weakening any real checkout.
+    makeDirectoriesWritableForCleanup(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
   activeTestHooksPath = undefined;
 });
 

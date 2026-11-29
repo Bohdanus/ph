@@ -1103,11 +1103,13 @@ function landingMode() {
 }
 
 function mainCheckoutStatus(paths, convergeError = null) {
-  const head = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
-  const ref = gitText(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  const headResult = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+  const refResult = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  const head = headResult.status === 0 ? headResult.stdout.trim() : null;
+  const ref = refResult.status === 0 ? refResult.stdout.trim() : null;
   const freezeState = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
   return {
-    behind: head !== ref,
+    behind: head !== null && ref !== null ? head !== ref : null,
     frozen: freezeState === 'frozen',
     freezeState,
     head,
@@ -1119,8 +1121,13 @@ function mainCheckoutStatus(paths, convergeError = null) {
 async function selfHealMainMirror(paths) {
   const operations = readOperations(paths.mainGitDir);
   const indexLockPath = join(paths.mainGitDir, 'index.lock');
-  const initialHead = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
-  const initialRef = gitText(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  const headResult = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+  const refResult = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  // A registered but unborn repository is valid during initialization and in
+  // diagnostic fixtures. It has no mirror commit to converge yet.
+  if (headResult.status !== 0 || refResult.status !== 0) return null;
+  const initialHead = headResult.stdout.trim();
+  const initialRef = refResult.stdout.trim();
   const initialFreeze = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
   const needsConverge =
     initialHead !== initialRef || initialFreeze !== 'frozen' || operations.length > 0 || existsSync(indexLockPath);
@@ -1789,7 +1796,10 @@ export async function createReplacementMainWorktree(paths, owner, { run = runChi
 export async function land(paths, options, cwd, { watcherStarter = startWatcher, acquireLock = acquirePhLock } = {}) {
   const mode = process.env.PH_LANDING_MODE ?? 'legacy';
   if (!['legacy', 'cas'].includes(mode)) throw new Error('PH_LANDING_MODE must be legacy or cas');
-  if (hasLandLock) return landWithPhLock(paths, options, cwd, { watcherStarter, mode });
+  // Validate all review pins before touching paths or acquiring the shared land
+  // lease. Invalid owner attribution must fail before inspecting main.
+  const pins = validateLandingOptions(options);
+  if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
   const landLock = await acquireLock('land', {
     cwd: paths.mainPath,
     command: 'main:landing land',
@@ -1806,7 +1816,7 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
     throw new Error('land lock is unavailable; refusing to mutate the main mirror');
   }
   try {
-    return await landWithPhLock(paths, options, cwd, { watcherStarter, mode });
+    return await landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
   } finally {
     await landLock.release();
   }
@@ -1835,9 +1845,8 @@ export async function withWritableMainMirror(
   }
 }
 
-async function landWithPhLock(paths, options, cwd, { watcherStarter, mode }) {
+async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
   if (mode === 'cas') {
-    const pins = validateLandingOptions(options);
     assertMainLandingCheckout(paths, cwd);
     assertMainAvailable(paths);
     if (existsSync(paths.lockDir))
@@ -1860,7 +1869,6 @@ async function landWithPhLock(paths, options, cwd, { watcherStarter, mode }) {
     return result.exitCode;
   }
 
-  const pins = validateLandingOptions(options);
   assertMainLandingCheckout(paths, cwd);
   const initialState = mainGitState(paths);
   const initialAutoMergeSignature = orphanAutoMergeSignature(paths, initialState);
@@ -2191,8 +2199,16 @@ function pinsFromOwner(owner) {
   };
 }
 
-async function recoverPersistentOrphanAutoMerge(paths, owner, options = {}) {
-  const landSlot = await acquirePhLock('land', {
+async function recoverPersistentOrphanAutoMerge(
+  paths,
+  owner,
+  {
+    acquireLandLock = acquirePhLock,
+    isDetachedWatcher = () => process.env.PH_LAND_WATCHER_DETACHED === '1',
+    ...lockedOptions
+  } = {}
+) {
+  const landSlot = await acquireLandLock('land', {
     cwd: paths.mainPath,
     command: 'main:landing watcher orphan recovery',
     log: (line) => process.stderr.write(line + '\n'),
@@ -2201,12 +2217,12 @@ async function recoverPersistentOrphanAutoMerge(paths, owner, options = {}) {
     await landSlot.release();
     throw new Error('land lock is unavailable; watcher recovery is deferred');
   }
-  if (process.env.PH_LAND_WATCHER_DETACHED !== '1' || (await landSlot.registerGroup(process.pid)) !== true) {
+  if (isDetachedWatcher() !== true || (await landSlot.registerGroup(process.pid)) !== true) {
     await landSlot.release();
     throw new Error('watcher recovery requires a registered detached process group');
   }
   try {
-    return await recoverPersistentOrphanAutoMergeLocked(paths, owner, options);
+    return await recoverPersistentOrphanAutoMergeLocked(paths, owner, lockedOptions);
   } finally {
     await landSlot.release();
   }

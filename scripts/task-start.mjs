@@ -73,17 +73,6 @@ function sameExistingPath(left, right) {
   }
 }
 
-function primaryCheckoutRoot(cwd, commonDir) {
-  for (const record of currentWorktrees(cwd)) {
-    if (record.bare || record.prunable) continue;
-    const gitDir = run('git', ['-C', record.path, 'rev-parse', '--path-format=absolute', '--git-dir'], {
-      cwd: record.path,
-    });
-    if (gitDir.status === 0 && sameExistingPath(gitDir.stdout.trim(), commonDir)) return realpathSync(record.path);
-  }
-  return realpathSync(cwd);
-}
-
 function mainStatus(paths) {
   const status = run('git', ['-C', paths.mainPath, 'status', '--porcelain=v1', '--untracked-files=all'], {
     cwd: paths.mainPath,
@@ -205,7 +194,10 @@ export async function provisionTask({
 
   const repoRoot = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
   const paths = resolvePaths(repoRoot);
-  const worktreeRoot = primaryCheckoutRoot(repoRoot, paths.commonDir);
+  // In a bare clone, every checkout is a linked worktree, so none has its
+  // git-dir equal to the common dir. Anchor new task worktrees to the
+  // registered main mirror instead of nesting them under the caller.
+  const worktreeRoot = realpathSync(paths.mainPath);
   const lock = await acquireLock('land', {
     cwd: repoRoot,
     command: 'task:start',
