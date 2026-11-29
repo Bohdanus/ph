@@ -231,12 +231,23 @@ test.describe('Device pixel ratio', () => {
       let right = -1;
       let bottom = -1;
       for (let offset = 0; offset < committed.length; offset += 4) {
+        // Premultiplied alpha comparison: compare (channel * alpha / 255) for each channel
+        // This matches the historical lesson: "Canvas pixel comparison MUST use premultiplied alpha with alpha-neighborhood sampling"
+        const previewAlpha = preview[offset + 3]!;
+        const committedAlpha = committed[offset + 3]!;
         let differs = false;
-        for (let channel = 0; channel < 4; channel += 1) {
-          const delta = Math.abs(committed[offset + channel]! - preview[offset + channel]!);
+        for (let channel = 0; channel < 3; channel += 1) {
+          // Only RGB, alpha handled separately
+          const previewPremultiplied = Math.round((preview[offset + channel]! * previewAlpha) / 255);
+          const committedPremultiplied = Math.round((committed[offset + channel]! * committedAlpha) / 255);
+          const delta = Math.abs(committedPremultiplied - previewPremultiplied);
           maxChannelDelta = Math.max(maxChannelDelta, delta);
           if (delta !== 0) differs = true;
         }
+        // Also compare alpha channel directly
+        const alphaDelta = Math.abs(committedAlpha - previewAlpha);
+        maxChannelDelta = Math.max(maxChannelDelta, alphaDelta);
+        if (alphaDelta !== 0) differs = true;
         if (differs) {
           differingPixels += 1;
           const pixel = offset / 4;
