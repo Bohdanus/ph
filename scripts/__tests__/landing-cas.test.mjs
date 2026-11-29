@@ -308,6 +308,7 @@ describe('compare-and-swap main landing', () => {
     roots.push(outsideRoot);
     const outsideFile = join(outsideRoot, 'outside.txt');
     writeFileSync(outsideFile, 'preserve outside file\n', { mode: 0o444 });
+    const outsideMode = statSync(outsideFile).mode & 0o777;
     for (const escapedPath of [relative(repo.root, outsideFile), outsideFile]) {
       writeFileSync(
         join(repo.mainGitDir, 'ph-freeze.json'),
@@ -319,7 +320,7 @@ describe('compare-and-swap main landing', () => {
       );
 
       expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/escapes the checkout/);
-      expect(statSync(outsideFile).mode & 0o777).toBe(0o444);
+      expect(statSync(outsideFile).mode & 0o777).toBe(outsideMode);
     }
   });
 
@@ -329,6 +330,7 @@ describe('compare-and-swap main landing', () => {
     roots.push(outsideRoot);
     const outsideFile = join(outsideRoot, 'outside.txt');
     writeFileSync(outsideFile, 'preserve symlink target\n', { mode: 0o444 });
+    const outsideMode = statSync(outsideFile).mode & 0o777;
     symlinkSync(outsideRoot, join(repo.root, 'external'));
     writeFileSync(
       join(repo.mainGitDir, 'ph-freeze.json'),
@@ -340,7 +342,7 @@ describe('compare-and-swap main landing', () => {
     );
 
     expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/symbolic-link parent/);
-    expect(statSync(outsideFile).mode & 0o777).toBe(0o444);
+    expect(statSync(outsideFile).mode & 0o777).toBe(outsideMode);
   });
 
   it('freezes tracked hard links without changing outside files and never chmods symlink targets', () => {
