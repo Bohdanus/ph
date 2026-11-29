@@ -40,8 +40,12 @@ const REVIEWED = {
   },
   'e2e-run.test.mjs': {
     scope:
-      'Board, run-record, process-tree, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 subprocess:spawnSync=2 filesystem-write:writeFileSync=3 subprocess:spawn=2`,
+      'CLI help is a subprocess check; board, run-record, process-tree, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
+    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:writeFileSync=3 subprocess:spawn=2`,
+  },
+  'ec2-unit-offload.test.mjs': {
+    scope: 'Pure argument, duration, and fixed remote-script construction checks; no subprocesses or external writes.',
+    patterns: '',
   },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline and report fixtures use unique OS temporary directories.',
