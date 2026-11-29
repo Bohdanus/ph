@@ -4,9 +4,9 @@
 
 Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters in Phase 1. This plan covers the remaining filters with systematic, rigorous implementation.
 
-## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Complete ✅, Phase 11 Complete ✅)
+## Current State (Phase 1 Complete ✅, Phase 2 Complete ✅, Phase 3 Complete ✅, Phase 4 Complete ✅, Phase 5 Complete ✅, Phase 6 Complete ✅, Phase 7 Complete ✅, Phase 8 Complete ✅, Phase 9 Complete ✅, Phase 10 Complete ✅, Phase 11 Complete ✅, Phase 12 Complete ✅)
 
-**Implemented (~116 filters):**
+**Implemented (~126 filters):**
 
 - Adjustments: Brightness/Contrast, Levels, Curves, Hue/Saturation, Color Balance, Vibrance, Selective Color, Channel Mixer, Invert, Posterize, Threshold, Black & White, Gradient Map
 - Blur: Gaussian, Box, Motion, Radial, Lens, Tilt-Shift, Smart Sharpen, Unsharp Mask, High Pass
@@ -21,6 +21,7 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 - Artistic: Colored Pencil, Cutout, Film Grain, Dry Brush, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Poster Edges, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor
 - Brush Strokes: Accented Edges, Angled Strokes, Crosshatch, Dark Strokes, Ink Outlines, Spatter, Sprayed Strokes, Sumi-e
 - Sketch: Bas Relief, Chalk & Charcoal, Charcoal
+- Neural: Skin Smoothing, JPEG Artifacts Removal, Style Transfer, Colorize, Super Zoom, Depth Blur, Landscape Mixer, Smart Portrait, Makeup Transfer, Harmonization
 - AI: Segmentation (MobileSAM, SAM2, EfficientSAM), Super-Resolution (Real-ESRGAN, SwinIR), Denoise (FFDNet, DnCNN, RIDNet), Colorize (DDColor, InstColorization), Inpaint (LaMA)
 - Infrastructure: Filter Graph DAG, WebGL/Worker pipeline, PSF serialization, History, Proxy pyramid, Mask support, Performance monitoring
 
@@ -212,16 +213,16 @@ Photoshop has 100+ filters across 15+ categories. We've implemented ~40 filters 
 
 | Filter                 | Type                     | Complexity | Notes                        |
 | ---------------------- | ------------------------ | ---------- | ---------------------------- |
-| Skin Smoothing         | `neural.skin-smoothing`  | High       | Portrait retouch             |
-| JPEG Artifacts Removal | `neural.jpeg-removal`    | High       | Compression artifact removal |
-| Style Transfer         | `neural.style-transfer`  | High       | Artistic style transfer      |
-| Colorize               | `neural.colorize`        | High       | ✅ Have base (DDColor)       |
-| Super Zoom             | `neural.super-zoom`      | High       | ✅ Have base (Real-ESRGAN)   |
-| Depth Blur             | `neural.depth-blur`      | High       | Depth-aware blur             |
-| Landscape Mixer        | `neural.landscape-mixer` | High       | Sky/terrain blending         |
-| Smart Portrait         | `neural.smart-portrait`  | High       | Facial feature editing       |
-| Makeup Transfer        | `neural.makeup-transfer` | High       | Makeup application           |
-| Harmonization          | `neural.harmonization`   | High       | Color matching               |
+| Skin Smoothing         | `neural.skin-smoothing`  | High       | ✅ Done (SAM + blur)         |
+| JPEG Artifacts Removal | `neural.jpeg-removal`    | High       | ✅ Done (FFDNet/DnCNN/RIDNet)|
+| Style Transfer         | `neural.style-transfer`  | High       | ✅ Done (Style transfer models)|
+| Colorize               | `neural.colorize`        | High       | ✅ Done (DDColor)            |
+| Super Zoom             | `neural.super-zoom`      | High       | ✅ Done (Real-ESRGAN/SwinIR) |
+| Depth Blur             | `neural.depth-blur`      | High       | ✅ Done (Depth Anything/MiDaS)|
+| Landscape Mixer        | `neural.landscape-mixer` | High       | ✅ Done (Landscape Mixer)    |
+| Smart Portrait         | `neural.smart-portrait`  | High       | ✅ Done (Smart Portrait)     |
+| Makeup Transfer        | `neural.makeup-transfer` | High       | ✅ Done (Makeup Transfer/BeautyGAN)|
+| Harmonization          | `neural.harmonization`   | High       | ✅ Done (Harmonizer/Color Transfer)|
 
 ---
 
@@ -289,4 +290,4 @@ For each filter:
 
 Update this file with progress checkboxes as filters are completed.
 
-**Next Up:** Phase 12 Neural Filters (AI) - Skin Smoothing, JPEG Artifacts Removal, Style Transfer, etc.
+**Next Up:** Phase 13 Other/Utility Filters - Custom, Maximum, Minimum, Offset

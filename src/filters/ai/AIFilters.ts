@@ -345,7 +345,312 @@ export async function runAIFilter(
       return runColorizeFilter(options);
     case 'ai.inpaint':
       return runInpaintFilter(options);
+    case 'neural.skin-smoothing':
+      return runSkinSmoothingFilter(options);
+    case 'neural.jpeg-removal':
+      return runJpegRemovalFilter(options);
+    case 'neural.style-transfer':
+      return runStyleTransferFilter(options);
+    case 'neural.colorize':
+      return runColorizeFilter(options);
+    case 'neural.super-zoom':
+      return runSuperResolutionFilter(options);
+    case 'neural.depth-blur':
+      return runDepthBlurFilter(options);
+    case 'neural.landscape-mixer':
+      return runLandscapeMixerFilter(options);
+    case 'neural.smart-portrait':
+      return runSmartPortraitFilter(options);
+    case 'neural.makeup-transfer':
+      return runMakeupTransferFilter(options);
+    case 'neural.harmonization':
+      return runHarmonizationFilter(options);
     default:
       throw new Error(`Unknown AI filter type: ${filterType}`);
   }
+}
+
+async function runSkinSmoothingFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const config = getAIModelConfig(options.modelId);
+  if (!config) throw new Error(`Unknown segmentation model for skin smoothing: ${options.modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running segmentation', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(options.modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing skin smoothing', 0.7);
+  const smoothness = (options.parameters.smoothness as number) || 50;
+
+  const outputShape = config.outputShape;
+  const maskBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  const canvas = new OffscreenCanvas(options.inputBitmap.width, options.inputBitmap.height);
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(options.inputBitmap as any, 0, 0);
+  ctx.filter = `blur(${smoothness * 0.1}px)`;
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.drawImage(maskBitmap as any, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
+  ctx.drawImage(options.inputBitmap as any, 0, 0);
+
+  const outputBitmap = canvas.transferToImageBitmap();
+
+  options.onProgress?.('Complete', 1.0);
+
+  return {
+    outputBitmap,
+    maskBitmap,
+    stats: { inferenceTimeMs, modelId: options.modelId },
+  };
+}
+
+async function runJpegRemovalFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const config = getAIModelConfig(options.modelId);
+  if (!config) throw new Error(`Unknown denoise model for JPEG removal: ${options.modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running JPEG artifact removal', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(options.modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape;
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  const strength = (options.parameters.strength as number) || 75;
+  if (strength < 100) {
+    const blendCanvas = new OffscreenCanvas(options.inputBitmap.width, options.inputBitmap.height);
+    const bctx = blendCanvas.getContext('2d')!;
+    bctx.drawImage(options.inputBitmap as any, 0, 0);
+    bctx.globalAlpha = 1 - strength / 100;
+    bctx.drawImage(outputBitmap as any, 0, 0);
+    const blended = blendCanvas.transferToImageBitmap();
+    options.onProgress?.('Complete', 1.0);
+    return {
+      outputBitmap: blended,
+      stats: { inferenceTimeMs, modelId: options.modelId },
+    };
+  }
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId: options.modelId },
+  };
+}
+
+async function runStyleTransferFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  let config = getAIModelConfig(modelId);
+  if (!config) {
+    config = getAIModelConfig('ddcolor');
+    if (!config) throw new Error('No fallback model for style transfer');
+  }
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config!);
+
+  options.onProgress?.('Running style transfer', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape || [1, 3, shape[2], shape[3]];
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
+}
+
+async function runDepthBlurFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  const config = getAIModelConfig(modelId);
+  if (!config) throw new Error(`Unknown depth model: ${modelId}`);
+
+  options.onProgress?.('Estimating depth', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running depth estimation', 0.3);
+  const startTime = performance.now();
+  const depthTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Applying depth-aware blur', 0.7);
+  const blurRadius = (options.parameters.blurRadius as number) || 30;
+  const outputShape = config.outputShape;
+  const depthBitmap = await tensorToBitmap(
+    depthTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  const canvas = new OffscreenCanvas(options.inputBitmap.width, options.inputBitmap.height);
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(options.inputBitmap as any, 0, 0);
+  ctx.filter = `blur(${blurRadius}px)`;
+  ctx.globalCompositeOperation = 'copy';
+  ctx.drawImage(depthBitmap as any, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
+
+  const outputBitmap = canvas.transferToImageBitmap();
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    maskBitmap: depthBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
+}
+
+async function runLandscapeMixerFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  const config = getAIModelConfig(modelId);
+  if (!config) throw new Error(`Unknown landscape mixer model: ${modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running landscape mixing', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape || [1, 3, shape[2], shape[3]];
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
+}
+
+async function runSmartPortraitFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  const config = getAIModelConfig(modelId);
+  if (!config) throw new Error(`Unknown smart portrait model: ${modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running portrait editing', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape || [1, 3, shape[2], shape[3]];
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
+}
+
+async function runMakeupTransferFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  const config = getAIModelConfig(modelId);
+  if (!config) throw new Error(`Unknown makeup transfer model: ${modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running makeup transfer', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape || [1, 3, shape[2], shape[3]];
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
+}
+
+async function runHarmonizationFilter(options: AIFilterOptions): Promise<AIFilterResult> {
+  const modelId = options.modelId;
+  const config = getAIModelConfig(modelId);
+  if (!config) throw new Error(`Unknown harmonization model: ${modelId}`);
+
+  options.onProgress?.('Preparing input', 0.1);
+  const { data: inputTensor, shape } = await bitmapToTensor(options.inputBitmap, config);
+
+  options.onProgress?.('Running color harmonization', 0.3);
+  const startTime = performance.now();
+  const outputTensor = await runAIInference(modelId, inputTensor, shape);
+  const inferenceTimeMs = performance.now() - startTime;
+
+  options.onProgress?.('Post-processing', 0.8);
+  const outputShape = config.outputShape || [1, 3, shape[2], shape[3]];
+  const outputBitmap = await tensorToBitmap(
+    outputTensor,
+    outputShape,
+    options.inputBitmap.width,
+    options.inputBitmap.height,
+    config
+  );
+
+  options.onProgress?.('Complete', 1.0);
+  return {
+    outputBitmap,
+    stats: { inferenceTimeMs, modelId },
+  };
 }

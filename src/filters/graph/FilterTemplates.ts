@@ -5620,6 +5620,472 @@ register({
   modelId: 'lama',
 });
 
+register({
+  type: 'neural.skin-smoothing',
+  label: 'Neural Skin Smoothing',
+  category: 'neural',
+  icon: 'neural-skin-smoothing',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'mobile-sam',
+      options: [
+        { label: 'MobileSAM (45MB) + Blur', value: 'mobile-sam' },
+        { label: 'SAM2 Tiny (151MB) + Blur', value: 'sam2-tiny' },
+        { label: 'EfficientSAM-Ti (40MB) + Blur', value: 'efficient-sam-ti' },
+      ],
+    },
+    {
+      name: 'smoothness',
+      label: 'Smoothness',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'feather',
+      label: 'Feather Radius',
+      type: 'slider',
+      defaultValue: 10,
+      min: 0,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'preserveDetails',
+      label: 'Preserve Details',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'mobile-sam',
+});
+
+register({
+  type: 'neural.jpeg-removal',
+  label: 'Neural JPEG Artifacts Removal',
+  category: 'neural',
+  icon: 'neural-jpeg-removal',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'ffdnet',
+      options: [
+        { label: 'FFDNet', value: 'ffdnet' },
+        { label: 'DnCNN', value: 'dncnn' },
+        { label: 'RIDNet', value: 'ridnet' },
+      ],
+    },
+    {
+      name: 'quality',
+      label: 'JPEG Quality Estimate',
+      type: 'slider',
+      defaultValue: 50,
+      min: 10,
+      max: 95,
+      step: 5,
+    },
+    {
+      name: 'strength',
+      label: 'Removal Strength',
+      type: 'slider',
+      defaultValue: 75,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'ffdnet',
+});
+
+register({
+  type: 'neural.style-transfer',
+  label: 'Neural Style Transfer',
+  category: 'neural',
+  icon: 'neural-style-transfer',
+  params: [
+    {
+      name: 'model',
+      label: 'Style Model',
+      type: 'select',
+      defaultValue: 'style-mosaic',
+      options: [
+        { label: 'Mosaic', value: 'style-mosaic' },
+        { label: 'Candy', value: 'style-candy' },
+        { label: 'Starry Night', value: 'style-starry' },
+        { label: 'Custom', value: 'custom' },
+      ],
+    },
+    {
+      name: 'strength',
+      label: 'Style Strength',
+      type: 'slider',
+      defaultValue: 80,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'styleImage',
+      label: 'Style Image',
+      type: 'select',
+      defaultValue: '',
+      options: [],
+    },
+  ],
+  inputs: [
+    { id: 'source', name: 'Source', type: 'source' },
+    { id: 'style', name: 'Style Reference', type: 'aux' },
+  ],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'style-mosaic',
+});
+
+register({
+  type: 'neural.colorize',
+  label: 'Neural Colorize',
+  category: 'neural',
+  icon: 'neural-colorize',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'ddcolor',
+      options: [
+        { label: 'DDColor', value: 'ddcolor' },
+        { label: 'InstColorization', value: 'inst-colorization' },
+      ],
+    },
+    {
+      name: 'renderFactor',
+      label: 'Render Factor',
+      type: 'slider',
+      defaultValue: 32,
+      min: 8,
+      max: 64,
+      step: 8,
+    },
+    {
+      name: 'saturation',
+      label: 'Saturation Boost',
+      type: 'slider',
+      defaultValue: 0,
+      min: -50,
+      max: 50,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'ddcolor',
+});
+
+register({
+  type: 'neural.super-zoom',
+  label: 'Neural Super Zoom',
+  category: 'neural',
+  icon: 'neural-super-zoom',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'real-esrgan',
+      options: [
+        { label: 'Real-ESRGAN 4x', value: 'real-esrgan' },
+        { label: 'Real-ESRGAN Anime 4x', value: 'real-esrgan-anime' },
+        { label: 'SwinIR 2x', value: 'swinir-2x' },
+        { label: 'SwinIR 4x', value: 'swinir-4x' },
+      ],
+    },
+    {
+      name: 'scale',
+      label: 'Scale',
+      type: 'select',
+      defaultValue: '4',
+      options: [
+        { label: '2x', value: '2' },
+        { label: '4x', value: '4' },
+      ],
+    },
+    {
+      name: 'tileSize',
+      label: 'Tile Size',
+      type: 'slider',
+      defaultValue: 256,
+      min: 64,
+      max: 512,
+      step: 64,
+    },
+    {
+      name: 'faceEnhance',
+      label: 'Face Enhancement',
+      type: 'checkbox',
+      defaultValue: false,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'real-esrgan',
+});
+
+register({
+  type: 'neural.depth-blur',
+  label: 'Neural Depth Blur',
+  category: 'neural',
+  icon: 'neural-depth-blur',
+  params: [
+    {
+      name: 'model',
+      label: 'Depth Model',
+      type: 'select',
+      defaultValue: 'depth-anything',
+      options: [
+        { label: 'Depth Anything (ViT-S)', value: 'depth-anything' },
+        { label: 'MiDaS Small', value: 'midas-small' },
+      ],
+    },
+    {
+      name: 'blurRadius',
+      label: 'Blur Radius',
+      type: 'slider',
+      defaultValue: 30,
+      min: 1,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'focalPoint',
+      label: 'Focal Point',
+      type: 'curve',
+      defaultValue: [0.5, 0.5],
+    },
+    {
+      name: 'aperture',
+      label: 'Aperture (f-stop)',
+      type: 'slider',
+      defaultValue: 2.8,
+      min: 1.0,
+      max: 22.0,
+      step: 0.1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'depth-anything',
+});
+
+register({
+  type: 'neural.landscape-mixer',
+  label: 'Neural Landscape Mixer',
+  category: 'neural',
+  icon: 'neural-landscape-mixer',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'landscape-mixer',
+      options: [
+        { label: 'Landscape Mixer', value: 'landscape-mixer' },
+        { label: 'Sky Replacement', value: 'sky-replacement' },
+      ],
+    },
+    {
+      name: 'mixRatio',
+      label: 'Mix Ratio',
+      type: 'slider',
+      defaultValue: 50,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'preserveLighting',
+      label: 'Preserve Lighting',
+      type: 'checkbox',
+      defaultValue: true,
+    },
+    {
+      name: 'referenceImage',
+      label: 'Reference Image',
+      type: 'select',
+      defaultValue: '',
+      options: [],
+    },
+  ],
+  inputs: [
+    { id: 'source', name: 'Source', type: 'source' },
+    { id: 'reference', name: 'Reference', type: 'aux' },
+  ],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'landscape-mixer',
+});
+
+register({
+  type: 'neural.smart-portrait',
+  label: 'Neural Smart Portrait',
+  category: 'neural',
+  icon: 'neural-smart-portrait',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'smart-portrait',
+      options: [
+        { label: 'Smart Portrait', value: 'smart-portrait' },
+        { label: 'Face Landmark', value: 'face-landmark' },
+      ],
+    },
+    {
+      name: 'age',
+      label: 'Age Adjustment',
+      type: 'slider',
+      defaultValue: 0,
+      min: -30,
+      max: 30,
+      step: 1,
+    },
+    {
+      name: 'expression',
+      label: 'Expression',
+      type: 'slider',
+      defaultValue: 0,
+      min: -50,
+      max: 50,
+      step: 1,
+    },
+    {
+      name: 'gaze',
+      label: 'Gaze Direction',
+      type: 'slider',
+      defaultValue: 0,
+      min: -30,
+      max: 30,
+      step: 1,
+    },
+    {
+      name: 'lighting',
+      label: 'Lighting Direction',
+      type: 'slider',
+      defaultValue: 0,
+      min: -180,
+      max: 180,
+      step: 1,
+    },
+  ],
+  inputs: [{ id: 'source', name: 'Source', type: 'source' }],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'smart-portrait',
+});
+
+register({
+  type: 'neural.makeup-transfer',
+  label: 'Neural Makeup Transfer',
+  category: 'neural',
+  icon: 'neural-makeup-transfer',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'makeup-transfer',
+      options: [
+        { label: 'Makeup Transfer', value: 'makeup-transfer' },
+        { label: 'BeautyGAN', value: 'beautygan' },
+      ],
+    },
+    {
+      name: 'strength',
+      label: 'Transfer Strength',
+      type: 'slider',
+      defaultValue: 75,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'referenceImage',
+      label: 'Makeup Reference',
+      type: 'select',
+      defaultValue: '',
+      options: [],
+    },
+  ],
+  inputs: [
+    { id: 'source', name: 'Source', type: 'source' },
+    { id: 'reference', name: 'Makeup Reference', type: 'aux' },
+  ],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'makeup-transfer',
+});
+
+register({
+  type: 'neural.harmonization',
+  label: 'Neural Harmonization',
+  category: 'neural',
+  icon: 'neural-harmonization',
+  params: [
+    {
+      name: 'model',
+      label: 'Model',
+      type: 'select',
+      defaultValue: 'harmonizer',
+      options: [
+        { label: 'Harmonizer', value: 'harmonizer' },
+        { label: 'Color Transfer', value: 'color-transfer' },
+      ],
+    },
+    {
+      name: 'strength',
+      label: 'Harmonization Strength',
+      type: 'slider',
+      defaultValue: 75,
+      min: 0,
+      max: 100,
+      step: 1,
+    },
+    {
+      name: 'referenceImage',
+      label: 'Reference Image',
+      type: 'select',
+      defaultValue: '',
+      options: [],
+    },
+  ],
+  inputs: [
+    { id: 'source', name: 'Source', type: 'source' },
+    { id: 'reference', name: 'Color Reference', type: 'aux' },
+  ],
+  outputs: [{ id: 'out', name: 'Output', type: 'bitmap' }],
+  isAI: true,
+  modelId: 'harmonizer',
+});
+
 export function getFilterTemplate(type: FilterType): FilterTemplate | undefined {
   return filterTemplates.get(type);
 }
@@ -5640,4 +6106,5 @@ export const filterCategories = [
   { id: 'noise', label: 'Noise', icon: 'noise' },
   { id: 'distort', label: 'Distort', icon: 'distort' },
   { id: 'ai', label: 'AI Filters', icon: 'ai' },
+  { id: 'neural', label: 'Neural Filters', icon: 'neural' },
 ];

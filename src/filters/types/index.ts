@@ -116,7 +116,17 @@ export type FilterType =
   | 'ai.super-resolution'
   | 'ai.denoise'
   | 'ai.colorize'
-  | 'ai.inpaint';
+  | 'ai.inpaint'
+  | 'neural.skin-smoothing'
+  | 'neural.jpeg-removal'
+  | 'neural.style-transfer'
+  | 'neural.colorize'
+  | 'neural.super-zoom'
+  | 'neural.depth-blur'
+  | 'neural.landscape-mixer'
+  | 'neural.smart-portrait'
+  | 'neural.makeup-transfer'
+  | 'neural.harmonization';
 
 export type BlendMode =
   | 'normal'
