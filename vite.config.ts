@@ -1,7 +1,50 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { type Plugin } from 'vite';
 import path from 'path';
 import { execSync } from 'child_process';
+
+const DEFAULT_GTM_ID = 'GTM-WBWSB9XS';
+const GTM_ID_PATTERN = /^GTM-[A-Z0-9]{4,}$/;
+
+const gtmLoader = (id: string) => `(function(w,d,s,l,i){
+var h=w.location.hostname;
+if(w.navigator.webdriver||h==='localhost'||h==='127.0.0.1'||h==='[::1]'||h.endsWith('.localhost'))return;
+w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});
+var f=d.getElementsByTagName(s)[0],j=d.createElement(s);
+j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i;
+f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer',${JSON.stringify(id)});`;
+
+function gtmPlugin(): Plugin {
+  let gtmId: string | undefined;
+
+  return {
+    name: 'html-gtm',
+    apply: 'build', // never runs in the dev server, e2e dev server or Vitest
+    configResolved(config) {
+      const raw: unknown = config.env.VITE_GTM_ID;
+      // Unset uses the default; an explicit empty value disables GTM.
+      gtmId = typeof raw === 'string' ? raw.trim() || undefined : DEFAULT_GTM_ID;
+      if (gtmId && !GTM_ID_PATTERN.test(gtmId)) {
+        throw new Error(`VITE_GTM_ID is malformed: ${gtmId}`);
+      }
+    },
+    transformIndexHtml() {
+      if (!gtmId) return;
+
+      // Vite moves the app module into <head> during build, so the loader must precede it.
+      return [
+        { tag: 'script', injectTo: 'head-prepend', children: gtmLoader(gtmId) },
+        {
+          tag: 'noscript',
+          injectTo: 'body-prepend',
+          children: `<iframe src="https://www.googletagmanager.com/ns.html?id=${gtmId}" height="0" width="0" style="display:none;visibility:hidden"></iframe>`,
+        },
+      ];
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -12,6 +55,7 @@ export default defineConfig({
         plugins: [['babel-plugin-react-compiler', { target: '19' }]],
       },
     }),
+    gtmPlugin(),
     {
       name: 'inject-commit-hash',
       apply: 'build',

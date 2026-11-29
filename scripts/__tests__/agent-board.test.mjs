@@ -2714,6 +2714,11 @@ describe('the command line', () => {
     expect(readme).not.toMatch(/npm run board\b/);
   });
 
+  it('keeps Google Tag Manager out of the source HTML', () => {
+    const indexHtml = readFileSync(join(import.meta.dirname, '..', '..', 'index.html'), 'utf8');
+    expect(indexHtml).not.toContain('googletagmanager');
+  });
+
   it('ranks a live swarm finding above a handoff import of the same priority', async () => {
     // Same priority on purpose: priority is the one signal the filer stated, and
     // it is not what separates these. The import is filed FIRST, so the old
