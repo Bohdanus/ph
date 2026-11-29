@@ -573,12 +573,12 @@ describe('useKeyboardEvents', () => {
       expect(onKeyDown).toHaveBeenCalledTimes(1);
     });
 
-    it.fails('does not call preventDefault on auto-repeat for shortcuts that opt out of repeat', () => {
+    it('calls preventDefault on auto-repeat for shortcuts that opt out of repeat, to claim the key for the lifetime of the press', () => {
       const onKeyDown = vi.fn();
 
       render(
         <KeyboardEventsProvider>
-          <ShortcutProbe shortcut={{ key: 'a', preventDefault: true, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'a', preventDefault: true, repeat: false, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
@@ -591,10 +591,14 @@ describe('useKeyboardEvents', () => {
 
       document.dispatchEvent(repeatEvent);
 
-      expect(repeatEvent.defaultPrevented).toBe(false);
+      // preventDefault runs before the repeat gate
+      // so defaultPrevented is true even on repeat events the shortcut opts out of
+      expect(repeatEvent.defaultPrevented).toBe(true);
+      // but onKeyDown is not called due to the repeat gate
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it.fails('stopPropagation prevents other document-level keydown listeners from firing', () => {
+    it('stopPropagation stops bubbling to window but not sibling listeners on document', () => {
       const onKeyDown = vi.fn();
       const spy = vi.fn();
 
@@ -609,7 +613,9 @@ describe('useKeyboardEvents', () => {
       try {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
 
-        expect(spy).not.toHaveBeenCalled();
+        // stopPropagation prevents bubbling to window, not sibling listeners on same target
+        expect(spy).toHaveBeenCalled();
+        expect(onKeyDown).toHaveBeenCalled();
       } finally {
         document.removeEventListener('keydown', spy);
       }

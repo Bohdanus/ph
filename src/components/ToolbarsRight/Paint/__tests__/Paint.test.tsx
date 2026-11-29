@@ -435,6 +435,49 @@ describe.each([
   });
 });
 
+describe('Paint additional coverage', () => {
+  beforeEach(() => {
+    resetState();
+    resetToolArgs('brush');
+    mockPatchToolArgs.mockClear();
+    mockSetToolArgs.mockClear();
+  });
+
+  afterEach(() => {
+    resetState();
+  });
+
+  it('repaints preview when brush scale (zoom) changes', () => {
+    const { spy, contexts } = capturePreviewContext();
+    const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
+    try {
+      const { rerender } = render(<Brush />);
+      const initialBlits = blits();
+      expect(initialBlits).toBeGreaterThan(0);
+
+      // The mocked pointer hook observes the scale change on the existing component.
+      pointerScale.value = 2;
+      rerender(<Brush />);
+      expect(blits()).toBeGreaterThan(initialBlits);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('chooses the preview chessboard contrast from the foreground color', () => {
+    const { rerender } = render(<Brush />);
+
+    const canvas = previewCanvas();
+    const wrapper = canvas.parentElement;
+    expect(wrapper).toBeInTheDocument();
+    expect(wrapper).toHaveClass('chessboard-light');
+
+    storeState.color = '#ffffff';
+    rerender(<Brush />);
+    expect(wrapper).toHaveClass('chessboard-dark');
+  });
+});
+
 describe('the two paint bars are independent', () => {
   beforeEach(() => {
     resetState();

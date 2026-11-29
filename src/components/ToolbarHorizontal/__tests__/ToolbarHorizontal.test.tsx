@@ -11,10 +11,14 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 
 vi.mock('../../../tools/toolsMap.ts', () => {
   const Toolbox = () => <div data-testid="toolbox">toolbar</div>;
+  const TextToolbox = () => <div data-testid="text-toolbox">text toolbar</div>;
   return {
     toolsMap: {
       draw: {
         toolboxComponent: Toolbox,
+      },
+      text: {
+        toolboxComponent: TextToolbox,
       },
     },
   };
@@ -80,13 +84,86 @@ describe('ToolbarHorizontal', () => {
     expect(screen.queryByTestId('toolbox')).toBeNull();
   });
 
-  it('renders an empty toolbar bar without placeholder copy when the image is missing', () => {
+  it('renders an empty toolbar bar when the image is missing', () => {
     storeState.hasImage = false;
     storeState.toolName = 'draw';
     const { container } = render(<ToolbarHorizontal />);
 
     expect(container.firstElementChild).toBeEmptyDOMElement();
-    expect(container).toHaveTextContent('');
+  });
+
+  it('exposes role="region" with aria-label naming the active tool on the main toolbar div', () => {
+    storeState.hasImage = true;
+    storeState.toolName = 'draw';
+    render(<ToolbarHorizontal />);
+
+    const toolbar = screen.getByRole('region', { name: 'draw tool options' });
+    expect(toolbar).toBeInTheDocument();
+    expect(toolbar).toHaveAttribute('data-chrome', 'options');
+  });
+
+  it('updates aria-label when the tool changes', () => {
+    const { rerender } = render(<ToolbarHorizontal />);
+    storeState.toolName = 'draw';
+    rerender(<ToolbarHorizontal />);
+    expect(screen.getByRole('region', { name: 'draw tool options' })).toBeInTheDocument();
+
+    storeState.toolName = 'text';
+    rerender(<ToolbarHorizontal />);
+    expect(screen.getByRole('region', { name: 'text tool options' })).toBeInTheDocument();
+  });
+
+  it('renders data-chrome="options" on the main toolbar div in all non-empty branches', () => {
+    storeState.hasImage = true;
+    storeState.toolName = 'draw';
+    const { container: panelContainer } = render(<ToolbarHorizontal />);
+    expect(panelContainer.firstElementChild).toHaveAttribute('data-chrome', 'options');
+
+    storeState.toolName = 'crop';
+    const { container: placeholderContainer } = render(<ToolbarHorizontal />);
+    expect(placeholderContainer.firstElementChild).toHaveAttribute('data-chrome', 'options');
+  });
+
+  it('keeps the options chrome marker but omits the region landmark on the empty bar', () => {
+    storeState.hasImage = false;
+    storeState.toolName = 'draw';
+    const { container } = render(<ToolbarHorizontal />);
+    const bar = container.firstElementChild as HTMLElement;
+    expect(bar).toHaveAttribute('data-chrome', 'options');
+    expect(bar).not.toHaveAttribute('role');
+  });
+});
+
+describe('ToolbarHorizontal inner wrapper classes', () => {
+  beforeEach(() => {
+    storeState.hasImage = true;
+    storeState.toolName = 'draw';
+  });
+
+  it('applies min-w-fit for non-text tools', () => {
+    const { container } = render(<ToolbarHorizontal />);
+    const innerWrapper = container.querySelector('div.flex-1') as HTMLElement;
+    expect(innerWrapper).toHaveClass('min-w-fit');
+    expect(innerWrapper).not.toHaveClass('min-w-0');
+  });
+
+  it('applies min-w-0 for the text tool special case', () => {
+    storeState.toolName = 'text';
+    const { container } = render(<ToolbarHorizontal />);
+    const innerWrapper = container.querySelector('div.flex-1') as HTMLElement;
+    expect(innerWrapper).toHaveClass('min-w-0');
+    expect(innerWrapper).not.toHaveClass('min-w-fit');
+  });
+
+  it('always applies max-lg:min-w-max alongside the min-width class', () => {
+    const { container } = render(<ToolbarHorizontal />);
+    const innerWrapper = container.querySelector('div.flex-1') as HTMLElement;
+    expect(innerWrapper).toHaveClass('max-lg:min-w-max');
+
+    storeState.toolName = 'text';
+    const { container: textContainer } = render(<ToolbarHorizontal />);
+    const textInnerWrapper = textContainer.querySelector('div.flex-1') as HTMLElement;
+    expect(textInnerWrapper).toHaveClass('max-lg:min-w-max');
   });
 });
 

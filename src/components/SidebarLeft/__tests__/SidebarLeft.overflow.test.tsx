@@ -176,7 +176,7 @@ describe('SidebarLeft overflow', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows every tool when the rail is tall enough, and no three-dots tile at all', () => {
+  it('shows every tool group when the rail is tall enough, and no three-dots tile at all', () => {
     render(<SidebarLeft />);
     setSlotHeight(2000);
 
