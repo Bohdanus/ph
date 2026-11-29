@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import {
   codexRolloutState,
@@ -194,6 +195,38 @@ describe('Codex Chat trailer ownership', () => {
     });
   });
 
+  it('reads a compressed sibling when the indexed uncompressed rollout has been compacted', () => {
+    const directory = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const indexedRollout = join(directory, `${ROOT}.jsonl`);
+    const compressedRollout = `${indexedRollout}.zst`;
+    writeFileSync(compressedRollout, zstdCompressSync(Buffer.from(completeRollout())));
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path }).status).toBe('complete');
+  });
+
+  it('keeps compressed-sibling fallback inside the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const { path, db } = createCodexDb(directory);
+    const externalRollout = join(external, `${ROOT}.jsonl.zst`);
+    const linkedDirectory = join(directory, 'external-rollouts');
+    const indexedRollout = join(linkedDirectory, `${ROOT}.jsonl`);
+    writeFileSync(externalRollout, 'compressed fixture');
+    symlinkSync(external, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, indexedRollout, null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({ status: 'unproven', reason: expect.stringContaining('outside the state directory') }),
+      ],
+    });
+  });
+
   it('treats an uncompressed rollout that changes during its tail read as unproven', () => {
     const directory = tempDir();
     const { path, db } = createCodexDb(directory);
@@ -224,11 +257,14 @@ describe('Codex Chat trailer ownership', () => {
     db.close();
 
     const decompress = (command, args, options) => {
-      expect(command).toBe('zstd');
-      expect(args[0]).toBe('-dc');
-      expect(args[1]).toMatch(/\.jsonl\.zst$/);
+      expect(command).toBe(process.execPath);
+      expect(args[0]).toBe('-e');
+      expect(args[1]).toContain('createZstdDecompress');
+      expect(args[2]).toMatch(new RegExp(`${ROOT}\\.jsonl\\.zst$`));
+      expect(args[3]).toBe(String(4 * 1024 * 1024 * 1024));
+      expect(args[4]).toBe(String(16 * 1024 * 1024));
       expect(options).toMatchObject({
-        maxBuffer: 64 * 1024 * 1024,
+        maxBuffer: 16 * 1024 * 1024 + 64 * 1024,
         timeout: 15_000,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -254,9 +290,10 @@ describe('Codex Chat trailer ownership', () => {
       read: (rolloutPath, codexHome) =>
         readCodexRollout(rolloutPath, codexHome, {
           decompress: () => ({
-            error: Object.assign(new Error('stdout maxBuffer length exceeded'), { code: 'ENOBUFS' }),
+            error: Object.assign(new Error('spawn output buffer exceeded'), { code: 'ENOBUFS' }),
             status: null,
             stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
           }),
         }),
     });
@@ -345,25 +382,12 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(text).status).toBe('complete');
   });
 
-  it('keeps a terminal chat unproven while an exec process has no completion event', () => {
+  it('keeps a terminal chat unproven while a native CommandExecution has no completion event', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
       {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Script completed\nWall time 30.0 seconds\nOutput:\n${JSON.stringify({
-                chunk_id: 'chunk-1',
-                wall_time_seconds: 30,
-                session_id: 15435,
-                output: '',
-              })}`,
-            },
-          ],
-        },
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15435' } },
       },
       { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
@@ -376,154 +400,12 @@ describe('codexRolloutState', () => {
     });
   });
 
-  it('tracks every session in a same-line or array-wrapped exec result', () => {
+  it('accepts a matching late native command completion without reopening the terminal chat', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
       {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Script completed\nWall time 30.0 seconds\nOutput: ${JSON.stringify([
-                { chunk_id: 'chunk-1', session_id: 15435, output: '' },
-                { chunk_id: 'chunk-2', session_id: '15436', output: '' },
-              ])}`,
-            },
-          ],
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(text)).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution completion is unverified for process(es): 15435, 15436',
-    });
-  });
-
-  it('parses a pretty-printed exec result instead of treating it as terminal', () => {
-    const text = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: 'Script completed\nWall time 30.0 seconds\nOutput:\n{\n  "chunk_id": "chunk-1",\n  "session_id": 15435,\n  "output": ""\n}',
-            },
-          ],
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(text)).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution completion is unverified for process(es): 15435',
-    });
-  });
-
-  it('tracks numeric sessions without chunk IDs and fails closed for invalid session values', () => {
-    const text = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [{ type: 'input_text', text: 'Script completed\nOutput:\n{"session_id":"15435"}' }],
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(text)).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution completion is unverified for process(es): 15435',
-    });
-
-    const invalidSession = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Script completed\nOutput:\n${JSON.stringify({ chunk_id: 'chunk-1', session_id: { pid: 15435 } })}`,
-            },
-          ],
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(invalidSession)).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution result could not be parsed safely',
-    });
-  });
-
-  it('ignores UUID session metadata but fails closed for ambiguous nested process IDs', () => {
-    const stateAfterToolOutput = (result) => {
-      const text = [
-        { type: 'event_msg', payload: { type: 'task_started' } },
-        {
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call_output',
-            output: [{ type: 'input_text', text: `Script completed\nOutput:\n${JSON.stringify(result)}` }],
-          },
-        },
-        { type: 'event_msg', payload: { type: 'task_complete' } },
-      ]
-        .map((event) => JSON.stringify(event))
-        .join('\n');
-      return codexRolloutState(text);
-    };
-
-    expect(stateAfterToolOutput({ session_id: ROOT })).toMatchObject({ status: 'complete', reason: null });
-    expect(stateAfterToolOutput({ wrapper: { session_id: 15435 } })).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution result could not be parsed safely',
-    });
-    expect(stateAfterToolOutput({ chunk_id: 'chunk-1', session_id: ROOT })).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution result could not be parsed safely',
-    });
-  });
-
-  it('accepts a matching late command completion without reopening the terminal chat', () => {
-    const text = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Script completed\nWall time 30.0 seconds\nOutput:\n${JSON.stringify({
-                chunk_id: 'chunk-1',
-                wall_time_seconds: 30,
-                session_id: 15435,
-                output: '',
-              })}`,
-            },
-          ],
-        },
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15435' } },
       },
       { type: 'event_msg', payload: { type: 'task_complete' } },
       {
@@ -540,32 +422,22 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
   });
 
-  it('keeps completion unproven while any of multiple command processes remains outstanding', () => {
+  it('keeps completion unproven while any of multiple native commands remains outstanding', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
       {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Output:\n${JSON.stringify([
-                { chunk_id: 'chunk-1', session_id: 15435 },
-                { chunk_id: 'chunk-2', session_id: 15436 },
-              ])}`,
-            },
-          ],
-        },
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15435' } },
       },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
       {
         type: 'event_msg',
-        payload: {
-          type: 'item_completed',
-          item: { type: 'CommandExecution', process_id: '15435', status: 'completed' },
-        },
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15436' } },
       },
+      {
+        type: 'event_msg',
+        payload: { type: 'item_completed', item: { type: 'CommandExecution', process_id: '15435' } },
+      },
+      { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
       .map((event) => JSON.stringify(event))
       .join('\n');
@@ -576,27 +448,16 @@ describe('codexRolloutState', () => {
     });
   });
 
-  it('accepts a completed process event that precedes the terminal task marker', () => {
+  it('accepts a completed native process event that precedes the terminal task marker', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
       {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: `Output:\n${JSON.stringify({ chunk_id: 'chunk-1', session_id: 15435 })}`,
-            },
-          ],
-        },
+        type: 'event_msg',
+        payload: { type: 'item_started', item: { type: 'CommandExecution', process_id: '15435' } },
       },
       {
         type: 'event_msg',
-        payload: {
-          type: 'item_completed',
-          item: { type: 'CommandExecution', process_id: '15435', status: 'completed' },
-        },
+        payload: { type: 'item_completed', item: { type: 'CommandExecution', process_id: '15435' } },
       },
       { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
@@ -606,16 +467,10 @@ describe('codexRolloutState', () => {
     expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
   });
 
-  it('fails closed when an exec result ends with truncated session metadata', () => {
+  it('fails closed when a native command lifecycle event has no valid process ID', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [{ type: 'input_text', text: 'Output:\n{"session_id": 15435, "output": "' }],
-        },
-      },
+      { type: 'event_msg', payload: { type: 'item_started', item: { type: 'CommandExecution' } } },
       { type: 'event_msg', payload: { type: 'task_complete' } },
     ]
       .map((event) => JSON.stringify(event))
@@ -627,35 +482,7 @@ describe('codexRolloutState', () => {
     });
   });
 
-  it('fails closed when valid session metadata is followed by a truncated plain-text field', () => {
-    const text = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [{ type: 'input_text', text: 'Output:\n{\"session_id\": 15435} session_id: ' }],
-        },
-      },
-      {
-        type: 'event_msg',
-        payload: {
-          type: 'item_completed',
-          item: { type: 'CommandExecution', process_id: '15435', status: 'completed' },
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(text)).toMatchObject({
-      status: 'unproven',
-      reason: 'Codex command execution result could not be parsed safely',
-    });
-  });
-
-  it('ignores a session ID type declaration after valid exec metadata', () => {
+  it('treats nested tool session metadata as opaque rather than native command liveness', () => {
     const text = [
       { type: 'event_msg', payload: { type: 'task_started' } },
       {
@@ -665,98 +492,10 @@ describe('codexRolloutState', () => {
           output: [
             {
               type: 'input_text',
-              text: 'Output:\n{\"session_id\": 15435}\nExec options declare session_id: number; this is documentation.',
+              text:
+                'Script completed\nOutput:\n' + JSON.stringify({ chunk_id: 'chunk-1', session_id: 15435, output: '' }),
             },
-          ],
-        },
-      },
-      {
-        type: 'event_msg',
-        payload: {
-          type: 'item_completed',
-          item: { type: 'CommandExecution', process_id: '15435', status: 'completed' },
-        },
-      },
-      { type: 'event_msg', payload: { type: 'task_complete' } },
-    ]
-      .map((event) => JSON.stringify(event))
-      .join('\n');
-
-    expect(codexRolloutState(text)).toMatchObject({ status: 'complete', reason: null });
-  });
-
-  it('fails closed when session metadata is truncated before or within its identifier', () => {
-    for (const output of [
-      'Output:\n{"session_id": ',
-      'Output:\n{"session_id"',
-      'Output:\n[{"session_id"]',
-      'Output:\n{"session_id": "15435',
-      "Output:\n{ session_id: '15435' }",
-    ]) {
-      const text = [
-        { type: 'event_msg', payload: { type: 'task_started' } },
-        {
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call_output',
-            output: [{ type: 'input_text', text: output }],
-          },
-        },
-        { type: 'event_msg', payload: { type: 'task_complete' } },
-      ]
-        .map((event) => JSON.stringify(event))
-        .join('\n');
-
-      expect(codexRolloutState(text)).toMatchObject({
-        status: 'unproven',
-        reason: 'Codex command execution result could not be parsed safely',
-      });
-    }
-  });
-
-  it.each([-15435, '-15435'])(
-    'rejects a non-positive exec session identifier %s even when it has a matching completion',
-    (sessionId) => {
-      const text = [
-        { type: 'event_msg', payload: { type: 'task_started' } },
-        {
-          type: 'response_item',
-          payload: {
-            type: 'custom_tool_call_output',
-            output: [{ type: 'input_text', text: `Output:\n${JSON.stringify({ session_id: sessionId })}` }],
-          },
-        },
-        {
-          type: 'event_msg',
-          payload: {
-            type: 'item_completed',
-            item: { type: 'CommandExecution', process_id: String(sessionId), status: 'completed' },
-          },
-        },
-        { type: 'event_msg', payload: { type: 'task_complete' } },
-      ]
-        .map((event) => JSON.stringify(event))
-        .join('\n');
-
-      expect(codexRolloutState(text)).toMatchObject({
-        status: 'unproven',
-        reason: 'Codex command execution result could not be parsed safely',
-      });
-    }
-  );
-
-  it('ignores session ID type declarations in unstructured tool documentation', () => {
-    const text = [
-      { type: 'event_msg', payload: { type: 'task_started' } },
-      {
-        type: 'response_item',
-        payload: {
-          type: 'custom_tool_call_output',
-          output: [
-            {
-              type: 'input_text',
-              text: 'Output:\nExec options: { session_id: number; chunk_id: string; wall_time_seconds: number; }',
-            },
+            { type: 'input_text', text: 'Nested metadata: {"session_id":"15436"}; incomplete session_id: ' },
           ],
         },
       },
