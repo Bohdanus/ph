@@ -178,6 +178,9 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
       cwd,
       env: {
         ...env,
+        // Pins and lease were verified above; allow the pre-commit gate to run
+        // from the protected main checkout for this reviewed landing only.
+        PH_ALLOW_MAIN_NPM: '1',
         GIT_INDEX_FILE: indexSnapshot,
         KILO_REVIEWED_LANDING_MARKER: markerPath,
         KILO_REVIEWED_LANDING_TOKEN: markerToken,
