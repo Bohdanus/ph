@@ -445,6 +445,36 @@ describe('ph-lock: kernel-owned queue', () => {
     await next.release();
   });
 
+  it('keeps earlier protected slots available when a later slot setup fails', async () => {
+    const released = [];
+    const reason = 'simulated heavy-slot setup failure';
+    const lock = await acquireMany(['e2e', 'heavy'], {
+      acquireLock: async (className) => {
+        if (className === 'heavy') throw new Error(reason);
+        return {
+          protected: true,
+          status: 'locked',
+          release: async () => released.push(className),
+          registerGroup: async () => true,
+          onLost: () => {},
+        };
+      },
+      log: () => {},
+    });
+
+    expect(lock.status).toBe('unprotected');
+    expect(lock.reason).toBe(`lock acquisition failed (${reason})`);
+    expect(lock.forClass('e2e')).toMatchObject({ protected: true, status: 'locked' });
+    expect(lock.forClass('heavy')).toMatchObject({
+      protected: false,
+      status: 'unprotected',
+      reason: `lock acquisition failed (${reason})`,
+    });
+
+    await lock.release();
+    expect(released).toEqual(['e2e']);
+  });
+
   it('serializes two fake E2E runs that use the fixed e2e → heavy order', async () => {
     const fixture = lockFixture();
     const worker = `
@@ -689,6 +719,41 @@ describe('ph-lock: kernel-owned queue', () => {
     expect(next.protected).toBe(true);
     await next.release();
   });
+
+  for (const signal of ['SIGTERM', 'SIGHUP']) {
+    it.skipIf(process.platform === 'win32')(
+      `kills the registered group when its keeper receives ${signal}`,
+      async () => {
+        const fixture = lockFixture();
+        const worker = `
+        import { spawn } from 'node:child_process';
+        import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+        const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'keeper-signal-test' });
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+        await lock.registerGroup(child.pid);
+        const holder = lock.holders()[0];
+        console.log('READY ' + child.pid + ' ' + holder.keeperPid);
+        setInterval(() => {}, 1000);
+      `;
+        const wrapper = startNode(worker, fixture.env);
+        const wrapperDone = collect(wrapper);
+        try {
+          const ready = await waitForLine(wrapper, 'READY ');
+          const [, pgidText, keeperText] = ready.split(' ');
+          const pgid = Number(pgidText);
+          process.kill(Number(keeperText), signal);
+          await expectGroupGone(pgid);
+
+          const next = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+          expect(next.protected).toBe(true);
+          await next.release();
+        } finally {
+          wrapper.kill('SIGKILL');
+          await wrapperDone;
+        }
+      }
+    );
+  }
 
   it('applies max-wait while queued for stale-holder recovery', async () => {
     const fixture = lockFixture();

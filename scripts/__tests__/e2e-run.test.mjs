@@ -678,6 +678,31 @@ describe('e2e-run: kernel-released lock contract', () => {
     expect(log.text()).toMatch(/UNPROTECTED/);
   });
 
+  it('records the reason when lock acquisition throws and the run proceeds unprotected', async () => {
+    const suite = fakeSuite();
+    const reason = 'simulated lock setup failure';
+    const code = await run([], {
+      env: boardDir.env,
+      log: recorder().log,
+      acquireE2ELocks: async () => {
+        throw new Error(reason);
+      },
+      runPlaywright: suite,
+    });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
+
+    expect(code).toBe(0);
+    expect(suite.calls).toHaveLength(1);
+    expect(record.lock).toEqual({
+      status: 'unprotected',
+      reason,
+      classes: {
+        e2e: { status: 'unprotected', reason },
+        heavy: { status: 'unprotected', reason },
+      },
+    });
+  });
+
   it('releases both slots if suite startup throws', async () => {
     await expect(
       run([], {

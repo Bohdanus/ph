@@ -228,15 +228,17 @@ export async function run(argv, options = {}) {
         ? '--no-lock'
         : null;
   let lock = null;
+  let lockSetupReason = null;
   if (skipReason === 'CI') {
     log(`${PREFIX} CI: strict CI mode; the e2e and heavy queues are not used.`);
   } else if (skipReason) {
     log(`${PREFIX} ${skipReason}: not queueing; the run is recorded as unprotected.`);
   } else {
     try {
+      const acquireLocks = options.acquireE2ELocks ?? acquireE2ELocks;
       lock =
         options.lock ??
-        (await acquireE2ELocks({
+        (await acquireLocks({
           perlPath: options.perlPath,
           env,
           cwd: REPO_ROOT,
@@ -248,9 +250,8 @@ export async function run(argv, options = {}) {
           },
         }));
     } catch (error) {
-      log(
-        `${PREFIX} UNPROTECTED: lock setup failed (${error instanceof Error ? error.message : String(error)}); running without the queue`
-      );
+      lockSetupReason = error instanceof Error ? error.message : String(error);
+      log(`${PREFIX} UNPROTECTED: lock setup failed (${lockSetupReason}); running without the queue`);
     }
   }
 
@@ -258,11 +259,11 @@ export async function run(argv, options = {}) {
     if (skipReason) return { status: 'skipped', reason: skipReason };
     const handle = lock?.forClass?.(className);
     if (handle) return { status: handle.status, reason: handle.reason ?? null };
-    return { status: lock?.status ?? 'unprotected', reason: lock?.reason ?? null };
+    return { status: lock?.status ?? 'unprotected', reason: lock?.reason ?? lockSetupReason ?? null };
   };
   let lockInfo = {
     status: skipReason ? 'skipped' : (lock?.status ?? 'unprotected'),
-    reason: skipReason ?? lock?.reason ?? null,
+    reason: skipReason ?? lock?.reason ?? lockSetupReason ?? null,
     classes: { e2e: classState('e2e'), heavy: classState('heavy') },
   };
   childEnv.PH_E2E_LOCK_HELD = lockInfo.classes.e2e.status === 'locked' ? '1' : '0';
@@ -331,7 +332,7 @@ export async function run(argv, options = {}) {
       lockInfo = {
         ...lockInfo,
         status: lock?.status ?? (skipReason ? 'skipped' : 'unprotected'),
-        reason: lock?.reason ?? skipReason ?? null,
+        reason: lock?.reason ?? skipReason ?? lockSetupReason ?? null,
         classes: { e2e: classState('e2e'), heavy: classState('heavy') },
       };
     }

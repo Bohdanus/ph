@@ -612,8 +612,15 @@ export async function acquire(className, options = {}) {
 
 export async function acquireMany(classes, options = {}) {
   const handles = [];
+  const acquireLock = options.acquireLock ?? acquire;
   for (const className of classes) {
-    const handle = await acquire(className, options);
+    let handle;
+    try {
+      handle = await acquireLock(className, options);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      handle = unavailableHandle(`lock acquisition failed (${reason})`, { log: options.log });
+    }
     Object.defineProperty(handle, 'className', { value: className, enumerable: true });
     handles.push(handle);
   }
