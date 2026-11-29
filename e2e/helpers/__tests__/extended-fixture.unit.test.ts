@@ -250,6 +250,7 @@ describe('the fixtures it registers', () => {
     // asserting on two names is what makes a third one visible here rather than only in
     // the file that added it.
     expect(fixtureNames()).toEqual([
+      'analyticsNetworkStub',
       'consolePolice',
       'firstUseTourSuppressed',
       'initialEntry',
