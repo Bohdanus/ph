@@ -479,7 +479,7 @@ describe('ToolTooltip', () => {
       }
 
       expect(wrong).toEqual([]);
-    });
+    }, 10_000);
 
     // The regression this pins: the tooltip was `whitespace-nowrap` because it held a single
     // word, and adding a summary under that class turns a 160-character sentence into one

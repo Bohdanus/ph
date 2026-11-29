@@ -113,6 +113,17 @@ hooks.
 
 ## Worktrees
 
+### Current task worktree and landing commands
+
+- Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
+- Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
+- The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
+- Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
+- Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
+- Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
+- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the current orchestration design and its staged rollout. The older recovery machinery remains relevant while status reports `legacy`.
+
 **HARD RULE: 100% of work that changes a tracked file is done in its own
 worktree under `.kilo/worktrees/`, on its own branch. The main worktree is for
 reading and merging only.** There is no percentage carve-out and no "it's only a
@@ -464,6 +475,8 @@ reset/abort an operation whose owner or state is unclear.
 
 ### Landing
 
+> Transition note: this section describes the owner-tracked legacy landing protocol, which remains active while `main:landing status` reports `mode: legacy`. `docs/ORCHESTRATION-V2.md` is the target design. Do not switch the default to CAS until 10 consecutive shadow matches and no I1-I10 failure. During this soak, the pinned wrapper temporarily thaws and refreezes a clean main mirror; if Git state is left in progress, it remains writable for the documented recovery path.
+
 - **The main worktree is a landing, not a negotiation.** A branch merges into
   `main` only after `main` has already been merged or rebased **into the branch,
   in the branch's own worktree**, and the gates re-run there. The merge into
@@ -746,43 +759,7 @@ MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   environment variable and no field that can turn it on. A run either gets a server it started or
   it is red. `PLAYWRIGHT_REUSE_EXISTING_SERVER` is refused outright; `PLAYWRIGHT_BASE_URL` is
   refused unless the run says `E2E_ALLOW_REMOTE=1`, which it logs.
-- **The e2e queue is `e2e/.swarm-e2e-runner`, and it is advisory — never a gate.** The run takes it
-  so two agents rarely run e2e at once, and gives it back when it ends, including when the suite
-  fails. It is a **virtual** path: it never exists on disk, so an agent editing `e2e/*.spec.ts`
-  holds those files separately and does not collide with it.
-  - **The holder is a RUN, not a branch.** Board identity is the branch and the conflict test is
-    `lock.agent_id !== who` (in `holdFiles` and `lockFile`, both in `db.mjs`), so a branch never
-    conflicts with itself: with branch
-    identity, two runs in one worktree both "acquire" and the second one's `unlock` releases the
-    row the first still believes it holds. Every board call therefore passes
-    `--agent e2e-run/<branch>/<pid>`, and `swarm status` shows that while a suite runs — the
-    branch says which checkout, the pid says which process.
-  - **The wrapper renews on a timer, and so does the board.** `renewOwnLocks` extends a run's own
-    sentinel for as long as its worktree is on disk, so a live holder keeps its slot without this
-    wrapper asking; the timer here is belt and braces, at a third of the lease and never more than
-    every few minutes, and a renewal that fails is a _message_. Nothing renews a DEAD run's lock,
-    because nothing is running that identity. A lost queue costs a concurrent run, not correctness:
-    both runs have their own ports.
-  - **Nothing here can fail a run.** Queue full, board unreachable, malformed lease: each logs and
-    the run proceeds. Two earlier versions broke that: one exited 4 when it could not have the
-    lock, which made an unenforceable mechanism into a hard block on a merge gate, and one threw
-    from the lock's constructor for a bad lease — before the run had decided it wanted a lock at
-    all, so `CI=true` with a typo in `E2E_LOCK_LEASE` died with no suite. The lock is now built
-    only on the path that uses it, and a bad lease is reported and replaced.
-  - **A holder this wrapper did not create is never reclaimed.** The reclaim unlocks AS the holder
-    it is reclaiming, so a wrong liveness answer releases a real agent's slot. Board identity is
-    the sanitized branch and `sanitize` preserves `/` (it is in `sanitize()`'s allowed-character
-    class, `scripts/lib/agent-board/identity.mjs`),
-    so a holder on `fix/1234` — or anyone who passed `--agent 2026` — has an identity whose last
-    segment parses as a pid. Only `e2e-run/<…>/<digits>` is probed. `E2E_SKIP_LOCK=1` (or `--no-lock`)
-    skips the queue, and `E2E_LOCK_TIMEOUT`, `E2E_LOCK_POLL` and `E2E_LOCK_LEASE` tune the wait.
-    **If a change ever makes an e2e run refuse to start because of this lock, the guarantee has
-    been moved somewhere it cannot be kept.**
-  - Each run also writes to `test-results/runs/<run-id>/` — Playwright deletes `outputDir` at the
-    start of every run — and records the port it used to `.kilo/e2e-last-run.json`, so a run that
-    fails an hour later is diagnosable from the port that served it. The HTML report is
-    deliberately NOT isolated: the report-viewer npm script resolves `playwright-report`, and a
-    per-run folder would leave it with nothing to open.
+- `npm run test:e2e` starts its own server and acquires the clone-shared kernel `e2e` then `heavy` slots. Healthy contention waits indefinitely by default; the old timeout-then-proceed behavior is removed. Broken lock machinery runs unprotected with a warning and a run-record entry; `PH_LOCK_MAX_WAIT` is the explicit bounded escape. Raw Playwright calls bypass the queue and warn, so use the wrapper for local suites and gates.
 
 ## What git is doing right now
 

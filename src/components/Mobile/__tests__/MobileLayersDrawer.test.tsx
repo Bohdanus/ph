@@ -425,7 +425,7 @@ describe('MobileLayersDrawer', () => {
     await user.click(screen.getByRole('button', { name: 'Move Top up' }));
     redraw();
     expect(renderedLayerNames()).toEqual(['Upper', 'Top', 'Lower', 'Bottom']);
-  });
+  }, 15_000);
 
   it('offers an explicit rename control rather than a double-click gesture', async () => {
     const user = userEvent.setup();

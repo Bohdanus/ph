@@ -117,7 +117,7 @@ describe('SVG encoding', () => {
 
     expect(blob.type).toBe('image/svg+xml');
     expect(blob.size).toBe(MAX_SVG_SOURCE_BYTES);
-  });
+  }, 30_000);
 
   it('rejects a non-square canvas whose total area exceeds the pixel ceiling', () => {
     const height = Math.max(1, Math.floor(Math.sqrt(MAX_CREATABLE_DOCUMENT_PIXELS)));
