@@ -458,6 +458,11 @@ export class WebGLFilterRenderer {
       'render.clouds': 'clouds',
       'render.difference-clouds': 'difference-clouds',
       'render.fibers': 'fibers',
+      'render.lens-flare': 'lens-flare',
+      'render.lighting-effects': 'lighting-effects',
+      'render.flame': 'flame',
+      'render.picture-frame': 'picture-frame',
+      'render.tree': 'tree',
     };
     return shaderMap[type] || null;
   }

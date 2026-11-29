@@ -5774,6 +5774,487 @@ void main() {
 }
 `;
 
+export const LENS_FLARE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_brightness;
+uniform int u_lensType;
+uniform vec2 u_center;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float brightness = u_brightness / 100.0;
+  vec2 center = u_center;
+  
+  // Lens flare simulation - simple halo and ring effects
+  vec2 toCenter = uv - center;
+  float dist = length(toCenter);
+  float maxDist = length(vec2(0.5));
+  float normalizedDist = dist / maxDist;
+  
+  // Main flare ring
+  float ring1 = smoothstep(0.3, 0.32, normalizedDist);
+  float ring2 = smoothstep(0.45, 0.47, normalizedDist);
+  float ring3 = smoothstep(0.65, 0.67, normalizedDist);
+  
+  // Central glow
+  float glow = 1.0 - smoothstep(0.0, 0.15, normalizedDist);
+  
+  // Lens type variation
+  float lensFactor = float(u_lensType) / 3.0 + 1.0;
+  
+  vec3 flareColor = vec3(1.0, 0.8, 0.5) * brightness * lensFactor;
+  
+  // Combine flare elements
+  float flare = glow * 0.8 + ring1 * 0.5 + ring2 * 0.3 + ring3 * 0.2;
+  flare *= (1.0 - normalizedDist);
+  
+  vec3 result = color.rgb + flareColor * flare;
+  
+  // Add some random streaks
+  float streak = noise(toCenter * 50.0) * 0.1 * flare;
+  result += vec3(streak);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const LIGHTING_EFFECTS_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_texture;
+uniform int u_style;
+uniform int u_lightType;
+uniform float u_intensity;
+uniform float u_focus;
+uniform float u_gloss;
+uniform float u_material;
+uniform float u_exposure;
+uniform float u_ambience;
+uniform int u_textureChannel;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  vec4 texColor = texture(u_texture, uv);
+  
+  float intensity = u_intensity / 100.0;
+  float focus = u_focus / 100.0;
+  float gloss = u_gloss / 100.0;
+  float material = u_material / 100.0;
+  float exposure = u_exposure / 100.0;
+  float ambience = u_ambience / 100.0;
+  
+  // Simple lighting simulation based on style
+  float light = 0.0;
+  vec2 center = vec2(0.5);
+  float dist = distance(uv, center);
+  
+  if (u_lightType == 0) {
+    // Spot light
+    light = smoothstep(0.8, 0.0, dist * (1.0 - focus * 0.5));
+  } else if (u_lightType == 1) {
+    // Omni light
+    light = 1.0 - dist * (1.0 - focus * 0.3);
+  } else {
+    // Directional
+    light = uv.y * (1.0 - focus * 0.5) + 0.5;
+  }
+  
+  // Apply texture channel if specified
+  float textureVal = 0.0;
+  if (u_textureChannel == 1) textureVal = texColor.r;
+  else if (u_textureChannel == 2) textureVal = texColor.g;
+  else if (u_textureChannel == 3) textureVal = texColor.b;
+  else if (u_textureChannel == 4) textureVal = texColor.a;
+  
+  // Combine lighting
+  float finalLight = light * (1.0 + material * 0.5) + ambience * 0.3;
+  finalLight = pow(finalLight, 1.0 + gloss * 0.5);
+  
+  // Exposure adjustment
+  finalLight *= 1.0 + exposure * 0.5;
+  
+  // Add texture bump
+  if (u_textureChannel > 0) {
+    finalLight *= 1.0 + textureVal * 0.3;
+  }
+  
+  vec3 result = color.rgb * finalLight;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const FLAME_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform int u_flameType;
+uniform float u_width;
+uniform float u_height;
+uniform float u_detail;
+uniform float u_turbulence;
+uniform float u_jaggedness;
+uniform float u_complexity;
+uniform float u_align;
+uniform float u_randomSeed;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for flame noise
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv);
+    amplitude *= 0.5;
+    uv *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float seed = u_randomSeed;
+  float width = max(1.0, u_width) * 0.01;
+  float height = max(1.0, u_height) * 0.01;
+  float detail = u_detail / 100.0;
+  float turbulence = u_turbulence / 100.0;
+  float jaggedness = u_jaggedness / 100.0;
+  float complexity = u_complexity / 100.0;
+  float align = u_align / 100.0;
+  
+  // Normalize to flame coordinate space
+  float flameY = uv.y / height;
+  float flameX = (uv.x - 0.5) / width;
+  
+  // Base flame shape
+  float flameShape = 1.0 - flameY;
+  flameShape = pow(flameShape, 2.0);
+  
+  // Add turbulence
+  float turb = fbm(vec2(flameX * 10.0 + seed, flameY * 20.0), int(complexity * 4.0 + 1.0));
+  float jagged = fbm(vec2(flameX * 50.0, flameY * 10.0 + seed * 2.0), 3);
+  
+  // Combine turbulence
+  float offset = (turb - 0.5) * turbulence + (jagged - 0.5) * jaggedness;
+  float flame = flameShape - abs(flameX - offset * 0.5) * 2.0;
+  
+  // Add detail
+  float detailNoise = fbm(vec2(flameX * 100.0 + seed, flameY * 50.0), 3);
+  flame += (detailNoise - 0.5) * detail * 0.5;
+  
+  // Apply alignment
+  flame *= align + 0.5;
+  
+  flame = clamp(flame, 0.0, 1.0);
+  
+  // Flame color gradient (blue -> yellow -> white)
+  vec3 flameColor;
+  float t = 1.0 - flameY;
+  if (t < 0.33) {
+    flameColor = mix(vec3(0.0, 0.0, 0.5), vec3(1.0, 0.5, 0.0), t * 3.0);
+  } else if (t < 0.66) {
+    flameColor = mix(vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.5), (t - 0.33) * 3.0);
+  } else {
+    flameColor = mix(vec3(1.0, 1.0, 0.5), vec3(1.0, 1.0, 1.0), (t - 0.66) * 3.0);
+  }
+  
+  vec3 result = color.rgb + flameColor * flame;
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const PICTURE_FRAME_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform sampler2D u_frame;
+uniform int u_frameImage;
+uniform float u_size;
+uniform float u_margin;
+uniform int u_arrangement;
+uniform vec3 u_color;
+uniform bool u_flip;
+uniform bool u_rotate;
+uniform bool u_invert;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  vec4 frameColor = texture(u_frame, uv);
+  
+  float size = max(1.0, u_size) / 100.0;
+  float margin = u_margin / 100.0;
+  vec3 frameTint = u_color / 255.0;
+  
+  // Frame border area
+  float innerLeft = margin;
+  float innerRight = 1.0 - margin;
+  float innerTop = margin;
+  float innerBottom = 1.0 - margin;
+  
+  // Check if in frame border
+  bool inBorder = uv.x < innerLeft || uv.x > innerRight || uv.y < innerTop || uv.y > innerBottom;
+  
+  vec3 result = color.rgb;
+  
+  if (inBorder) {
+    // Apply frame pattern
+    vec2 frameUV = uv / size;
+    if (u_flip) frameUV.x = 1.0 - frameUV.x;
+    if (u_rotate) frameUV = vec2(frameUV.y, frameUV.x);
+    
+    // Different frame patterns based on type
+    float pattern = 0.0;
+    if (u_frameImage == 0) {
+      // Standard
+      pattern = noise(frameUV * 50.0);
+    } else if (u_frameImage == 1) {
+      // Sculpted
+      pattern = noise(frameUV * 30.0) * 0.5 + noise(frameUV * 60.0) * 0.5;
+    } else if (u_frameImage == 2) {
+      // Floral
+      pattern = abs(sin(frameUV.x * 100.0) * cos(frameUV.y * 100.0));
+    } else if (u_frameImage == 3) {
+      // Rope
+      pattern = abs(sin(frameUV.x * 200.0)) * abs(cos(frameUV.y * 200.0));
+    } else if (u_frameImage == 4) {
+      // Tile
+      pattern = step(0.5, fract(frameUV.x) * 2.0) * step(0.5, fract(frameUV.y) * 2.0);
+    } else {
+      // Vintage
+      pattern = noise(frameUV * 20.0) * noise(frameUV * 40.0);
+    }
+    
+    if (u_invert) pattern = 1.0 - pattern;
+    
+    // Apply arrangement
+    if (u_arrangement == 1) {
+      // Stretch - already handled by frameUV
+    } else if (u_arrangement == 2) {
+      // Fit - scale to fit
+    } else if (u_arrangement == 3) {
+      // Center
+      frameUV = (uv - 0.5) * 2.0;
+    }
+    
+    result = mix(result, frameColor.rgb * frameTint, pattern * 0.7);
+  }
+  
+  if (u_invert) {
+    result = 1.0 - result;
+  }
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
+export const TREE_FRAGMENT = `#version 300 es
+precision highp float;
+
+in vec2 v_texCoord;
+out vec4 fragColor;
+
+uniform sampler2D u_input;
+uniform float u_baseHeight;
+uniform float u_baseWidth;
+uniform float u_branchesHeight;
+uniform float u_branchesCount;
+uniform float u_leavesAmount;
+uniform float u_leavesSize;
+uniform float u_randomSeed;
+uniform float u_variation;
+uniform float u_lightingDirection;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 uv) {
+  vec2 i = floor(uv);
+  vec2 f = fract(uv);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// FBM for tree noise
+float fbm(vec2 uv, int octaves) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  for (int i = 0; i < 4; i++) {
+    if (i >= octaves) break;
+    value += amplitude * noise(uv);
+    amplitude *= 0.5;
+    uv *= 2.0;
+  }
+  return value;
+}
+
+float luminance(vec3 c) {
+  return dot(c, vec3(0.3, 0.59, 0.11));
+}
+
+void main() {
+  vec2 uv = v_texCoord;
+  vec4 color = texture(u_input, uv);
+  
+  float seed = u_randomSeed;
+  float baseHeight = u_baseHeight / 100.0;
+  float baseWidth = u_baseWidth / 100.0;
+  float branchesHeight = u_branchesHeight / 100.0;
+  float branchesCount = u_branchesCount / 100.0;
+  float leavesAmount = u_leavesAmount / 100.0;
+  float leavesSize = u_leavesSize / 100.0;
+  float variation = u_variation / 100.0;
+  float lightAngle = u_lightingDirection * 3.14159 / 180.0;
+  
+  // Procedural tree generation
+  float trunkWidth = baseWidth * 0.3;
+  float trunkHeight = baseHeight * 0.6;
+  
+  // Trunk
+  float trunkX = abs(uv.x - 0.5) / trunkWidth;
+  float trunkY = 1.0 - uv.y / trunkHeight;
+  float trunk = smoothstep(1.0, 0.9, trunkX) * smoothstep(1.0, 0.0, trunkY);
+  
+  // Branches
+  float branches = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float branchAngle = float(i) * 3.14159 / 5.0 + lightAngle;
+    float branchDist = distance(uv, vec2(0.5 + cos(branchAngle) * 0.3, 0.3));
+    float branchWidth = baseWidth * 0.15 * (1.0 + variation * hash(vec2(seed, float(i))));
+    float branch = smoothstep(branchWidth, 0.0, branchDist) * (1.0 - uv.y / branchesHeight);
+    branches += branch * (1.0 + variation * hash(vec2(seed * 2.0, float(i))));
+  }
+  
+  branches = min(branches, 1.0) * branchesCount;
+  
+  // Leaves
+  float leaves = 0.0;
+  float leafNoise = fbm(uv * (100.0 + leavesSize * 100.0) + seed * 3.0, 3);
+  leaves = smoothstep(0.5 - leavesAmount, 0.5 + leavesAmount, leafNoise);
+  
+  // Combine tree parts
+  vec3 treeColor = mix(
+    vec3(0.4, 0.2, 0.1), // trunk brown
+    vec3(0.1, 0.4, 0.1), // leaves green
+    leaves
+  );
+  
+  float treeMask = max(trunk, branches);
+  treeMask = max(treeMask, leaves * 0.5);
+  
+  // Lighting
+  vec2 lightDir = vec2(cos(lightAngle), sin(lightAngle));
+  vec2 treeNormal = normalize(vec2(uv.x - 0.5, uv.y - 0.5));
+  float lighting = max(0.0, dot(treeNormal, lightDir)) * 0.5 + 0.5;
+  
+  vec3 result = mix(color.rgb, treeColor * lighting, treeMask);
+  
+  fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
+}
+`;
+
 export const SHADER_MAP: Record<string, string> = {
   'blend-mode': BLEND_MODE_FRAGMENT,
   levels: LEVELS_FRAGMENT,
@@ -5864,6 +6345,11 @@ export const SHADER_MAP: Record<string, string> = {
   clouds: CLOUDS_FRAGMENT,
   'difference-clouds': DIFFERENCE_CLOUDS_FRAGMENT,
   fibers: FIBERS_FRAGMENT,
+  'lens-flare': LENS_FLARE_FRAGMENT,
+  'lighting-effects': LIGHTING_EFFECTS_FRAGMENT,
+  flame: FLAME_FRAGMENT,
+  'picture-frame': PICTURE_FRAME_FRAGMENT,
+  tree: TREE_FRAGMENT,
   'gradient-map': GRADIENT_MAP_FRAGMENT,
 };
 
