@@ -1,5 +1,7 @@
 # Parallel-Agent Coordination: Evidence Audit
 
+> **Policy update (2026-11-28):** This evidence audit's recommendation to keep the existing workflow and avoid merge queues/runtime provisioning is superseded by [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md). That design adds a kernel-released resource queue, task worktree provisioning, and crash-safe CAS landing after a staged shadow period. This audit remains historical evidence; it does not establish that the implementation or rollout gates have passed.
+
 **Status:** Replaces the earlier draft of this report. The repository fact audit used `d0e5750ce`; landing controls were rechecked against current `main` at `7f1e3e4` on 2026-11-10.
 
 ## Bottom Line

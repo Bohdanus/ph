@@ -1,0 +1,203 @@
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  activityFile,
+  currentBranch,
+  currentGitDir,
+  ensureOwnerRecord,
+  evaluateActivity,
+  touchActivity,
+} from '../lib/ownership/index.mjs';
+import { createArchiveSnapshot, pruneArchiveRefs } from '../lib/ownership/archive.mjs';
+import { inspectAbandonedWorktree } from '../dispose-worktree.mjs';
+import { registerMainWorktree } from '../main-worktree-guard.mjs';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const roots = [];
+
+function createRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'ph-owner-test-'));
+  roots.push(root);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const gitRaw = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const gitBuffer = (...args) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Ownership Test');
+  git('config', 'user.email', 'ownership@example.invalid');
+  writeFileSync(join(root, '.gitignore'), '.kilo/\n');
+  writeFileSync(join(root, 'README.md'), 'base bytes\\n');
+  git('add', '.gitignore', 'README.md');
+  git('commit', '-qm', 'base');
+  expect(registerMainWorktree(root, { required: true })).toBe(true);
+  return { root, git, gitRaw, gitBuffer };
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('worktree ownership and archives', () => {
+  it('archives staged, unstaged, and untracked bytes without changing the real index or stash', () => {
+    const repo = createRepo();
+    repo.git('checkout', '-q', '-b', 'task/archive');
+    writeFileSync(join(repo.root, 'README.md'), 'staged bytes\\n');
+    repo.git('add', 'README.md');
+    writeFileSync(join(repo.root, 'README.md'), 'final working bytes\\n');
+    const untracked = Buffer.from([0, 1, 2, 10, 127, 255]);
+    writeFileSync(join(repo.root, 'scratch.bin'), untracked);
+    const indexPath = join(repo.root, '.git', 'index');
+    const indexBefore = createHash('sha256').update(readFileSync(indexPath)).digest('hex');
+    const stashBefore = repo.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/stash');
+    const statusBefore = repo.gitRaw('status', '--porcelain=v1', '-z', '--untracked-files=all');
+
+    const archived = createArchiveSnapshot({
+      worktreePath: repo.root,
+      branch: 'task/archive',
+      now: new Date('2026-11-28T12:00:00.000Z'),
+    });
+
+    expect(archived.ref).toBe('refs/archive/20261128/task/archive');
+    expect(repo.git('rev-list', '--parents', '-n', '1', archived.commit).split(' ').slice(1)).toHaveLength(1);
+    expect(repo.gitRaw('show', archived.commit + ':README.md')).toBe('final working bytes\\n');
+    expect(repo.gitBuffer('show', archived.commit + ':scratch.bin')).toEqual(untracked);
+    expect(createHash('sha256').update(readFileSync(indexPath)).digest('hex')).toBe(indexBefore);
+    expect(repo.git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/stash')).toBe(stashBefore);
+    expect(repo.gitRaw('status', '--porcelain=v1', '-z', '--untracked-files=all')).toBe(statusBefore);
+
+    const restoredPath = join(tmpdir(), 'ph-owner-restore-' + process.pid + '-' + roots.length);
+    roots.push(restoredPath);
+    repo.git('worktree', 'add', '--quiet', '--detach', restoredPath, archived.commit);
+    expect(readFileSync(join(restoredPath, 'README.md'))).toEqual(Buffer.from('final working bytes\\n'));
+    expect(readFileSync(join(restoredPath, 'scratch.bin'))).toEqual(untracked);
+  });
+
+  it('self-disposes only from an owned task worktree and preserves its uncommitted state in a ref', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'self-owned');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/self-owned', taskPath, 'main');
+    const branch = currentBranch(taskPath);
+    const gitDir = currentGitDir(taskPath);
+    ensureOwnerRecord({ worktreePath: taskPath, gitDir, branch, host: 'codex', nativeChatId: null });
+    writeFileSync(join(taskPath, 'README.md'), 'owned dirty bytes\\n');
+    writeFileSync(join(taskPath, 'untracked.txt'), 'owned untracked bytes\\n');
+
+    const moduleUrl = pathToFileURL(resolve(import.meta.dirname, '..', 'dispose-worktree.mjs')).href;
+    const childScript = [
+      'import { disposeOwnedSelf } from ' + JSON.stringify(moduleUrl) + ';',
+      "disposeOwnedSelf({ cwd: process.cwd(), getAncestors: () => new Set([process.pid]), inspectProcesses: () => ({ status: 'clear', pids: [] }) });",
+    ].join('\n');
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], {
+      cwd: taskPath,
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    expect(child.error?.message).toBeUndefined();
+    expect(child.status, child.stderr + child.stdout).toBe(0);
+    expect(readFileSync(join(repo.root, 'README.md'), 'utf8')).toBe('base bytes\\n');
+    expect(repo.git('show-ref', '--verify', 'refs/heads/task/self-owned')).toBeTruthy();
+    const ref = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive', '--sort=refname');
+    expect(ref).toContain('refs/archive/');
+    const archive = repo.git('for-each-ref', '--format=%(objectname)', 'refs/archive').split('\\n')[0];
+    expect(repo.gitRaw('show', archive + ':README.md')).toBe('owned dirty bytes\\n');
+    expect(repo.gitRaw('show', archive + ':untracked.txt')).toBe('owned untracked bytes\\n');
+  });
+
+  it('refuses abandoned disposal when process liveness is unknown', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'unknown-process');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/unknown-process', taskPath, 'main');
+    const gitDir = currentGitDir(taskPath);
+    ensureOwnerRecord({
+      worktreePath: taskPath,
+      gitDir,
+      branch: currentBranch(taskPath),
+      host: 'codex',
+      nativeChatId: null,
+    });
+    const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    touchActivity({ cwd: taskPath, now: stale });
+    for (const path of [join(gitDir, 'index'), join(gitDir, 'logs', 'HEAD'), activityFile(gitDir)]) {
+      utimesSync(path, stale, stale);
+    }
+
+    const result = inspectAbandonedWorktree(repo.root, taskPath, Date.now(), {
+      getAncestors: () => new Set([process.pid]),
+      scanActivityProcesses: () => ({ status: 'clear', pids: [] }),
+      inspectProcesses: () => ({ status: 'unknown', reason: 'injected process scan failure', pids: [] }),
+    });
+
+    expect(result.candidate).toBeNull();
+    expect(result.reason).toContain('process liveness is unknown');
+    expect(result.reason).toContain('injected process scan failure');
+  });
+
+  it('does not report an old worktree as abandoned when the process check is unknown', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'unknown-owner');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/unknown-owner', taskPath, 'main');
+    const gitDir = currentGitDir(taskPath);
+    ensureOwnerRecord({
+      worktreePath: taskPath,
+      gitDir,
+      branch: currentBranch(taskPath),
+      host: 'codex',
+      nativeChatId: null,
+    });
+    const stale = new Date('2026-11-26T00:00:00.000Z');
+    touchActivity({ cwd: taskPath, now: stale });
+    for (const path of [join(gitDir, 'index'), join(gitDir, 'logs', 'HEAD'), activityFile(gitDir)]) {
+      utimesSync(path, stale, stale);
+    }
+
+    const activity = evaluateActivity({
+      gitDir,
+      worktreePath: taskPath,
+      nowMs: Date.parse('2026-11-28T12:00:00.000Z'),
+      scanProcesses: () => ({ status: 'unknown', reason: 'test could not inspect processes', pids: [] }),
+    });
+
+    expect(activity).toMatchObject({ state: 'unknown', processCheck: 'unknown' });
+    expect(activity.reason).toBe('test could not inspect processes');
+  });
+  it('prunes only archive refs past the 90-day default retention boundary', () => {
+    const repo = createRepo();
+    repo.git('checkout', '-q', '-b', 'task/archive-prune');
+    writeFileSync(join(repo.root, 'README.md'), 'old archived bytes\\n');
+    const archived = createArchiveSnapshot({
+      worktreePath: repo.root,
+      branch: 'task/archive-prune',
+      now: new Date('2026-08-01T12:00:00.000Z'),
+    });
+
+    const preview = pruneArchiveRefs({
+      cwd: repo.root,
+      nowMs: Date.parse('2026-11-28T12:00:00.000Z'),
+      dryRun: true,
+    });
+    expect(preview.retentionDays).toBe(90);
+    expect(preview.expired.map((entry) => entry.ref)).toContain(archived.ref);
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive')).toContain(archived.ref);
+
+    const pruned = pruneArchiveRefs({
+      cwd: repo.root,
+      nowMs: Date.parse('2026-11-28T12:00:00.000Z'),
+    });
+    expect(pruned.deleted).toContain(archived.ref);
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive')).not.toContain(archived.ref);
+  });
+});

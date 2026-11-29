@@ -3,9 +3,11 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -51,6 +53,7 @@ const WHERE_GIT = process.platform === 'win32' ? 'where.exe' : 'which';
 const GUARD_PATH = realpathSync(join(import.meta.dirname, '../merge-takeover-guard.mjs'));
 const MAIN_GUARD_PATH = realpathSync(join(import.meta.dirname, '../main-worktree-guard.mjs'));
 const LANDING_COMMIT_PATH = realpathSync(join(import.meta.dirname, '../commit-reviewed-landing.mjs'));
+const ASSERT_WORKTREE_PATH = realpathSync(join(import.meta.dirname, '../assert-worktree.mjs'));
 const LANDING_WRAPPER_PATH = realpathSync(join(import.meta.dirname, '../main-landing.mjs'));
 const LANDING_MESSAGE_GUARD_PATH = realpathSync(
   join(import.meta.dirname, '../commit-reviewed-landing-message-guard.mjs')
@@ -333,8 +336,23 @@ beforeEach(() => {
   git(['config', 'core.autocrlf', 'false']);
 });
 
+function makeDirectoriesWritableForCleanup(path) {
+  const stat = lstatSync(path);
+  if (!stat.isDirectory()) return;
+  chmodSync(path, (stat.mode & 0o777) | 0o700);
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) makeDirectoriesWritableForCleanup(join(path, entry.name));
+  }
+}
+
 afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  if (dir) {
+    // Successful landing fixtures are frozen by design. Restore directory
+    // write bits only inside this unique temporary repository so afterEach can
+    // remove it without weakening any real checkout.
+    makeDirectoriesWritableForCleanup(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
   activeTestHooksPath = undefined;
 });
 
@@ -1986,6 +2004,22 @@ describe('pinned main landing', () => {
     expect(sha()).toBe(refs.main);
     expect(git(['rev-parse', 'MERGE_HEAD'])).toBe(refs.incoming);
     git(['merge', '--abort']);
+    expect(git(['status', '--porcelain'])).toBe('');
+  });
+
+  it('runs the task-only npm guard for a validated main landing', () => {
+    prepareMainLandingFixture();
+    const refs = prepareDisjointMerge();
+    installPinnedPreCommitGuards({
+      afterChecks: 'unset CI\nnode "' + ASSERT_WORKTREE_PATH + '"',
+      gitDirHooks: true,
+    });
+
+    withExpectedLanding({ main: refs.main, incoming: refs.incoming, tree: refs.incomingTree }, () => {
+      commitThroughMainLanding();
+    });
+
+    expect(sha()).not.toBe(refs.main);
     expect(git(['status', '--porcelain'])).toBe('');
   });
 

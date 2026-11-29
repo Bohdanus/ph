@@ -8,6 +8,7 @@
  * Other landing state is never taken over based on age alone.
  */
 
+import { hasLandLock } from './lib/ph-lock/land-context.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   closeSync,
@@ -43,6 +44,11 @@ import {
   recordedProcessIsAlive,
 } from './lib/process-identity.mjs';
 import { isProjectMainWorktree } from './merge-takeover-guard.mjs';
+import { assertSupportedPlatform } from './lib/platform.mjs';
+import { cleanupStaleLandingToken, landCas, recordCasShadow, runCasShadow } from './lib/landing/cas.mjs';
+import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './lib/landing/converge.mjs';
+import { buildLandingMessage } from './lib/landing/message.mjs';
+import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
@@ -162,7 +168,7 @@ function sameDirectory(left, right) {
   }
 }
 
-function resolvePaths(cwd = process.cwd()) {
+export function resolvePaths(cwd = process.cwd()) {
   const registeredGitDir = gitConfigValue('ph.mainWorktreeGitDir', cwd);
   const registeredPath = gitConfigValue('ph.mainWorktreePath', cwd);
   if (!registeredGitDir || !registeredPath) {
@@ -1090,11 +1096,90 @@ function ownerSummary(owner, paths) {
   };
 }
 
-function showStatus(paths, json = false) {
+function landingMode() {
+  const mode = process.env.PH_LANDING_MODE ?? 'legacy';
+  if (!['legacy', 'cas'].includes(mode)) throw new Error('PH_LANDING_MODE must be legacy or cas');
+  return mode;
+}
+
+function mainCheckoutStatus(paths, convergeError = null) {
+  const headResult = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+  const refResult = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  const head = headResult.status === 0 ? headResult.stdout.trim() : null;
+  const ref = refResult.status === 0 ? refResult.stdout.trim() : null;
+  const freezeState = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+  return {
+    behind: head !== null && ref !== null ? head !== ref : null,
+    frozen: freezeState === 'frozen',
+    freezeState,
+    head,
+    ref,
+    ...(convergeError ? { convergeError } : {}),
+  };
+}
+
+async function selfHealMainMirror(paths) {
+  const operations = readOperations(paths.mainGitDir);
+  const indexLockPath = join(paths.mainGitDir, 'index.lock');
+  const headResult = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+  const refResult = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  // A registered but unborn repository is valid during initialization and in
+  // diagnostic fixtures. It has no mirror commit to converge yet.
+  if (headResult.status !== 0 || refResult.status !== 0) return null;
+  const initialHead = headResult.stdout.trim();
+  const initialRef = refResult.stdout.trim();
+  const initialFreeze = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+  const needsConverge =
+    initialHead !== initialRef || initialFreeze !== 'frozen' || operations.length > 0 || existsSync(indexLockPath);
+
+  if (!needsConverge) {
+    const state = mainGitState(paths);
+    if (!state.dirty && state.unmerged.length === 0) return null;
+  }
+  if (readOwner(paths) || existsSync(paths.lockDir)) return 'landing lane is occupied; mirror update is deferred';
+
+  const lock = hasLandLock
+    ? null
+    : await acquirePhLock('land', {
+        cwd: paths.mainPath,
+        command: 'main:landing status mirror maintenance',
+        log: (line) => process.stderr.write(line + '\n'),
+      });
+  if (lock && !lock.protected) {
+    await lock.release();
+    return 'land lock is unavailable; mirror update is deferred';
+  }
+  try {
+    if (readOwner(paths) || existsSync(paths.lockDir)) return 'landing lane became occupied; mirror update is deferred';
+    const oldSha = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+    const newSha = gitText(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+    // With HEAD attached, advancing refs/heads/main also advances HEAD, even
+    // when the index and worktree still represent the prior tree. Let converge
+    // derive target^1 in that case; the index-tree check prevents overwriting
+    // edits that do not match that expected parent.
+    const checkoutBase = oldSha === newSha ? null : oldSha;
+    const converged = convergeCheckout({
+      cwd: paths.mainPath,
+      gitDir: paths.mainGitDir,
+      commonDir: paths.commonDir,
+      oldSha: checkoutBase,
+      newSha,
+    });
+    if (!converged.ok) return converged.reason ?? 'main converge did not complete';
+    cleanupStaleLandingToken(paths.commonDir, newSha);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  } finally {
+    await lock?.release?.();
+  }
+}
+async function showStatus(paths, json = false) {
+  const mode = landingMode();
   const owner = readOwner(paths);
   if (owner) {
     notifyIfDue(paths, owner);
-    const summary = ownerSummary(owner, paths);
+    const summary = { ...ownerSummary(owner, paths), mode, mainCheckout: mainCheckoutStatus(paths) };
     if (json) process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     else {
       process.stdout.write(
@@ -1152,12 +1237,16 @@ function showStatus(paths, json = false) {
     return 0;
   }
 
+  const initialLeaseDirectory = existsSync(paths.lockDir);
+  const convergeError = mode === 'cas' ? await selfHealMainMirror(paths) : null;
   const state = mainGitState(paths);
-  const leaseDirectory = existsSync(paths.lockDir);
+  const leaseDirectory = initialLeaseDirectory || existsSync(paths.lockDir);
   const controlLock = readControlLock(paths);
   const occupied = leaseDirectory || state.operations.length > 0 || state.dirty || state.unmerged.length > 0;
   const summary = {
     occupied,
+    mode,
+    mainCheckout: mainCheckoutStatus(paths, convergeError),
     mainPath: paths.mainPath,
     owner: null,
     leaseDirectory,
@@ -1406,6 +1495,7 @@ export function startWatcher(paths, leaseId, { spawnProcess = spawn, readyTimeou
     try {
       child = spawnProcess(process.execPath, [SCRIPT_PATH, 'watch', leaseId], {
         cwd: paths.cwd,
+        env: { ...process.env, PH_LAND_WATCHER_DETACHED: '1' },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1567,7 +1657,9 @@ export async function runMergeReleaseAfterLanding(
     const release = await run(process.execPath, [join(dirname(SCRIPT_PATH), 'merge-release.mjs')], {
       cwd: paths.mainPath,
       env: process.env,
-      onPid: (pid) => heartbeat(paths, owner, 'releasing claims for completed landing', pid),
+      onPid: (pid) => {
+        if (owner) heartbeat(paths, owner, 'releasing claims for completed landing', pid);
+      },
     });
     if (release.code === 0) return true;
     report('main-landing: merge claim cleanup exited nonzero; inspect swarm state.');
@@ -1621,13 +1713,7 @@ async function runPinnedLanding(paths, owner, pins, { run = runChild } = {}) {
     throw new Error('prepared merge tree differs from the reviewed tree; preserving state');
 
   heartbeat(paths, owner, 'committing reviewed landing', null);
-  const message = [
-    'Merge ' + pins.branch + ' into main',
-    '',
-    'Branch: ' + pins.branch,
-    'Chat: ' + pins.chatId,
-    'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>',
-  ].join('\n');
+  const message = buildLandingMessage(pins.branch, pins.chatId);
   const commitEnv = {
     ...process.env,
     KILO_EXPECTED_MAIN_SHA: pins.mainSha,
@@ -1636,6 +1722,9 @@ async function runPinnedLanding(paths, owner, pins, { run = runChild } = {}) {
     KILO_EXPECTED_BRANCH: pins.branch,
     KILO_EXPECTED_CHAT_ID: pins.chatId,
     KILO_MAIN_LANDING_LEASE_ID: owner.leaseId,
+    // Legacy landing still commits on the main mirror. The reference-transaction
+    // hook records this narrowly scoped, post-pin override; CAS never uses it.
+    ALLOW_MAIN_COMMIT: '1',
   };
   const commit = await run(
     process.execPath,
@@ -1704,8 +1793,82 @@ export async function createReplacementMainWorktree(paths, owner, { run = runChi
   return replacement;
 }
 
-export async function land(paths, options, cwd, { watcherStarter = startWatcher } = {}) {
+export async function land(paths, options, cwd, { watcherStarter = startWatcher, acquireLock = acquirePhLock } = {}) {
+  const mode = process.env.PH_LANDING_MODE ?? 'legacy';
+  if (!['legacy', 'cas'].includes(mode)) throw new Error('PH_LANDING_MODE must be legacy or cas');
+  // Validate all review pins before touching paths or acquiring the shared land
+  // lease. Invalid owner attribution must fail before inspecting main.
   const pins = validateLandingOptions(options);
+  if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
+  const landLock = await acquireLock('land', {
+    cwd: paths.mainPath,
+    command: 'main:landing land',
+    log: (line) => process.stderr.write(line + '\n'),
+    onWait: ({ waitedMs, holders }) => {
+      const owner = holders.map((holder) => holder.cmd ?? holder.id).join(', ') || 'another lander';
+      process.stderr.write(
+        '[main-landing] waiting ' + Math.round(waitedMs / 1000) + 's for land slot (held by ' + owner + ')\n'
+      );
+    },
+  });
+  if (!landLock.protected) {
+    await landLock.release();
+    throw new Error('land lock is unavailable; refusing to mutate the main mirror');
+  }
+  try {
+    return await landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
+  } finally {
+    await landLock.release();
+  }
+}
+
+export async function withWritableMainMirror(
+  paths,
+  action,
+  {
+    isClean = () => {
+      const state = mainGitState(paths);
+      return !state.dirty && state.operations.length === 0 && state.unmerged.length === 0;
+    },
+  } = {}
+) {
+  const state = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+  if (state === 'partial') throw new Error('designated main mirror is partially frozen; inspect it before landing');
+  try {
+    if (state === 'frozen') thawCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+    return await action();
+  } finally {
+    // A failed legacy merge may leave MERGE_HEAD, unmerged paths, or dirty files
+    // that Git needs to abort or resolve. Leave that checkout writable for the
+    // owner-tracked recovery path; freeze it again only after it is clean.
+    if (isClean()) freezeCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+  }
+}
+
+async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
+  if (mode === 'cas') {
+    assertMainLandingCheckout(paths, cwd);
+    assertMainAvailable(paths);
+    if (existsSync(paths.lockDir))
+      throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
+    const result = await landCas({
+      cwd: paths.mainPath,
+      commonDir: paths.commonDir,
+      mainGitDir: paths.mainGitDir,
+      pins,
+      converge: ({ oldSha, newSha }) =>
+        convergeCheckout({
+          cwd: paths.mainPath,
+          gitDir: paths.mainGitDir,
+          commonDir: paths.commonDir,
+          oldSha,
+          newSha,
+        }),
+      releaseClaims: () => runMergeReleaseAfterLanding(paths, null),
+    });
+    return result.exitCode;
+  }
+
   assertMainLandingCheckout(paths, cwd);
   const initialState = mainGitState(paths);
   const initialAutoMergeSignature = orphanAutoMergeSignature(paths, initialState);
@@ -1730,7 +1893,15 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher 
       return PENDING_RECOVERY_EXIT;
     }
 
-    await runPinnedLanding(paths, owner, pins);
+    await withWritableMainMirror(paths, () => runPinnedLanding(paths, owner, pins));
+    if (mode === 'legacy') {
+      const commit = gitText(['rev-parse', 'HEAD^{commit}'], paths.mainPath);
+      const shadow = recordCasShadow(
+        paths.commonDir,
+        runCasShadow({ cwd: paths.mainPath, pins, actualCommit: commit })
+      );
+      process.stdout.write('[main-landing:shadow] ' + JSON.stringify(shadow) + '\n');
+    }
     clearInterval(timer);
     releaseLock(paths, owner.leaseId);
     process.stdout.write('main landing committed and owner lease released.\n');
@@ -2032,6 +2203,35 @@ async function recoverPersistentOrphanAutoMerge(
   paths,
   owner,
   {
+    acquireLandLock = acquirePhLock,
+    isDetachedWatcher = () => process.env.PH_LAND_WATCHER_DETACHED === '1',
+    ...lockedOptions
+  } = {}
+) {
+  const landSlot = await acquireLandLock('land', {
+    cwd: paths.mainPath,
+    command: 'main:landing watcher orphan recovery',
+    log: (line) => process.stderr.write(line + '\n'),
+  });
+  if (!landSlot.protected) {
+    await landSlot.release();
+    throw new Error('land lock is unavailable; watcher recovery is deferred');
+  }
+  if (isDetachedWatcher() !== true || (await landSlot.registerGroup(process.pid)) !== true) {
+    await landSlot.release();
+    throw new Error('watcher recovery requires a registered detached process group');
+  }
+  try {
+    return await recoverPersistentOrphanAutoMergeLocked(paths, owner, lockedOptions);
+  } finally {
+    await landSlot.release();
+  }
+}
+
+async function recoverPersistentOrphanAutoMergeLocked(
+  paths,
+  owner,
+  {
     now = Date.now,
     run = runChild,
     runLanding = runPinnedLanding,
@@ -2266,6 +2466,7 @@ export async function main(
   argv = process.argv.slice(2),
   { cwd = process.cwd(), watcherStarter = startWatcher, sleep = sleepFor, readOwnerImpl = readOwner } = {}
 ) {
+  assertSupportedPlatform();
   const [action, ...rest] = argv;
   if (!action || action === '--help' || action === '-h') {
     process.stdout.write(USAGE + '\n');
@@ -2284,7 +2485,7 @@ export async function main(
   }
   const options = parseOptions(rest);
   const paths = resolvePaths(cwd);
-  if (action === 'status') return showStatus(paths, options.flags.has('json'));
+  if (action === 'status') return await showStatus(paths, options.flags.has('json'));
   if (action === 'land') return land(paths, options, cwd, { watcherStarter });
   if (action === 'takeover') return takeover(paths, options);
   if (action === 'release-stale') return releaseStale(paths, options);
@@ -2313,8 +2514,27 @@ export function assertLandingLease(cwd, leaseId, expected) {
   }
 }
 
+function runUnderLandLock(command) {
+  const supervisor = join(dirname(SCRIPT_PATH), 'ph-land-command.mjs');
+  const result = spawnSync(process.execPath, [supervisor, '--', ...command], {
+    cwd: process.cwd(),
+    env: process.env,
+    windowsHide: true,
+    stdio: 'inherit',
+  });
+  if (result.error) {
+    process.stderr.write('main-landing: could not start land supervisor: ' + result.error.message + '\n');
+    return 1;
+  }
+  return result.status ?? 1;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(SCRIPT_PATH)) {
-  main().then(
+  const command =
+    hasLandLock || process.argv[2] === 'watch'
+      ? main()
+      : Promise.resolve(runUnderLandLock([process.execPath, SCRIPT_PATH, ...process.argv.slice(2)]));
+  command.then(
     (code) => {
       process.exitCode = code;
     },

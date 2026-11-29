@@ -57,12 +57,13 @@
  * a person runs by hand was the one that reported health it had not established.
  */
 
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
-import { abortCommand, findings, scanRepository } from './lib/git-operation-state.mjs';
+import { freezeStatus } from './lib/landing/converge.mjs';
+import { abortCommand, findings, readOperations, scanRepository } from './lib/git-operation-state.mjs';
 
 const USAGE = `repo:state — report operation markers and unresolved index entries in every worktree.
 
@@ -94,7 +95,25 @@ function describeWorktree(finding) {
   const lines = [`  ${finding.name}${finding.branch ? `  (${finding.branch})` : ''}`, `    ${finding.path}`];
 
   if (finding.readError)
-    lines.push(`    NOT READ: ${finding.readError}. This is not a statement that nothing is happening here.`);
+    lines.push('    NOT READ: ' + finding.readError + '. This is not a statement that nothing is happening here.');
+
+  if (finding.mainCheckoutFinding) {
+    if (finding.name === 'main-checkout-dirty') {
+      lines.push('    designated main checkout has local changes:');
+      for (const change of finding.detail.changes) {
+        lines.push('      ' + change.status + ' ' + change.path + ' (mtime ' + (change.mtime ?? 'unavailable') + ')');
+      }
+    } else if (finding.name === 'main-checkout-thawed') {
+      lines.push(
+        '    designated main checkout is ' +
+          finding.detail.freezeState +
+          '; verify it is clean, then run node scripts/main-freeze.mjs freeze.'
+      );
+    } else {
+      lines.push('    designated main checkout state is unknown: ' + finding.detail.reason);
+    }
+    return lines.join('\n');
+  }
 
   if (finding.branch === 'main' && finding.operations.length > 0) {
     lines.push('    Identify the landing owner from a task worktree with `npm run main:landing -- status`.');
@@ -255,6 +274,148 @@ function registeredMain(cwd) {
   return { mainPath, mainGitDir, mainIdentity };
 }
 
+function mainCheckoutFinding(name, mainPath, detail) {
+  return {
+    name,
+    path: mainPath,
+    branch: 'main',
+    present: true,
+    operations: [],
+    unmerged: [],
+    readError: null,
+    destructive: false,
+    mainCheckoutFinding: true,
+    detail,
+  };
+}
+
+function readMainCheckoutStatus(mainPath) {
+  return spawnSync('git', ['status', '--porcelain=v1', '--untracked-files=all', '-z'], {
+    cwd: mainPath,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+export function mainCheckoutFindings(cwd, worktrees = []) {
+  // With explicit-only bare discovery, the authoritative worktree roster is the reliable signal.
+  // Skip checkout-only probes while ordinary operation-marker reporting still runs.
+  if (worktrees.some((worktree) => worktree.bare === true && samePath(worktree.path, cwd))) return [];
+
+  const bare = spawnSync('git', ['rev-parse', '--is-bare-repository'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (bare.status === 0 && String(bare.stdout ?? '').trim() === 'true') return [];
+  const insideWorkTree = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (insideWorkTree.status === 0 && String(insideWorkTree.stdout ?? '').trim() === 'false') return [];
+
+  const configured = spawnSync('git', ['config', '--local', '--get', 'ph.mainWorktreePath'], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (configured.error || configured.status !== 0) {
+    if (!configured.error && configured.status === 1) return [];
+    return [
+      mainCheckoutFinding('main-checkout-unknown', cwd, {
+        reason: configured.error?.message ?? 'designated main path is unreadable',
+      }),
+    ];
+  }
+
+  let registered;
+  try {
+    registered = registeredMain(cwd);
+  } catch (error) {
+    return [
+      mainCheckoutFinding('main-checkout-unknown', configured.stdout.trim(), {
+        reason: error instanceof Error ? error.message : String(error),
+      }),
+    ];
+  }
+
+  const matching = worktrees.filter(
+    (worktree) => samePath(worktree.path, registered.mainPath) && samePath(worktree.gitDir, registered.mainGitDir)
+  );
+  if (matching.length !== 1 || !matching[0].present || matching[0].readError || matching[0].branch !== 'main') {
+    return [
+      mainCheckoutFinding('main-checkout-unknown', registered.mainPath, {
+        reason: 'designated main identity does not match one readable main worktree in the Git roster',
+      }),
+    ];
+  }
+
+  const result = readMainCheckoutStatus(registered.mainPath);
+  if (result.error || result.status !== 0) {
+    const reason = (result.error?.message ?? String(result.stderr ?? '').trim()) || 'git status failed';
+    return [mainCheckoutFinding('main-checkout-unknown', registered.mainPath, { reason })];
+  }
+
+  const found = [];
+  const changes = [];
+  const entries = String(result.stdout ?? '')
+    .split('\0')
+    .filter(Boolean);
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const status = entry.slice(0, 2);
+    const changedPath = entry.slice(3);
+    let mtime = null;
+    try {
+      mtime = statSync(join(registered.mainPath, changedPath)).mtime.toISOString();
+    } catch (error) {
+      if (error?.code !== 'ENOENT') mtime = 'unreadable: ' + error.message;
+    }
+    changes.push({ status, path: changedPath, mtime });
+    if (status.includes('R') || status.includes('C')) index += 1;
+  }
+  if (changes.length) found.push(mainCheckoutFinding('main-checkout-dirty', registered.mainPath, { changes }));
+
+  let frozen;
+  try {
+    frozen = freezeStatus({ cwd: registered.mainPath, gitDir: registered.mainGitDir });
+  } catch (error) {
+    found.push(
+      mainCheckoutFinding('main-checkout-unknown', registered.mainPath, {
+        reason: 'cannot inspect freeze state: ' + (error instanceof Error ? error.message : String(error)),
+      })
+    );
+    return found;
+  }
+  let activeOperations;
+  try {
+    activeOperations = readOperations(registered.mainGitDir);
+  } catch (error) {
+    found.push(
+      mainCheckoutFinding('main-checkout-unknown', registered.mainPath, {
+        reason: 'cannot inspect operation markers: ' + (error instanceof Error ? error.message : String(error)),
+      })
+    );
+    return found;
+  }
+  // An in-progress Git operation is already reported with its recovery remedy.
+  // It temporarily makes the mirror writable by design; do not add a second,
+  // contradictory thawed-checkout blocker while recovery owns that state.
+  if (frozen !== 'frozen' && activeOperations.length === 0) {
+    found.push(mainCheckoutFinding('main-checkout-thawed', registered.mainPath, { freezeState: frozen }));
+  }
+  return found;
+}
+
 function mainAutoMergeCanUseLandingRecovery(finding, mainRecord) {
   return (
     finding.name === mainRecord.name &&
@@ -364,6 +525,7 @@ export function run({
   landing = null,
   landingError = null,
   scan = scanRepository,
+  inspectMain = null,
 } = {}) {
   const scanned = scan(cwd);
 
@@ -380,7 +542,12 @@ export function run({
     return { findings: [], code: 1, ok: false };
   }
 
-  const found = findings(scanned.worktrees);
+  const mainFindings = inspectMain
+    ? inspectMain(cwd, scanned.worktrees)
+    : scan === scanRepository
+      ? mainCheckoutFindings(cwd, scanned.worktrees)
+      : [];
+  const found = [...findings(scanned.worktrees), ...mainFindings];
   const scope = landing
     ? landingError
       ? {

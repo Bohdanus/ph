@@ -7,8 +7,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
-  SwarmLock,
-  E2E_SENTINEL,
   assertOwnServer,
   isPortFree,
   reservePort,
@@ -18,6 +16,8 @@ import {
   runPlaywright,
 } from '../e2e-run.mjs';
 import { signalProcessTree } from '../e2e-run/process-tree.mjs';
+import { acquire, listHolders } from '../lib/ph-lock/index.mjs';
+import { isCi } from '../lib/ci-flag.mjs';
 
 /**
  * This file's budget, and the reason it is not Vitest's default 5s.
@@ -78,7 +78,6 @@ vi.setConfig({ testTimeout: 30_000 });
  * the implementation moves this file's expectation with it instead of leaving two
  * strings to drift.
  */
-const SENTINEL = E2E_SENTINEL;
 
 /**
  * Built from `import.meta.dirname`, never from `import.meta.url`: Vitest gives this
@@ -86,7 +85,6 @@ const SENTINEL = E2E_SENTINEL;
  * does not exist on disk. The sibling board test carries the same note, and the
  * failure mode is a spawn that exits 1 for a reason unrelated to the test.
  */
-const BOARD_CLI = join(import.meta.dirname, '..', 'agent-board.mjs');
 const RUNNER_CLI = join(import.meta.dirname, '..', 'e2e-run.mjs');
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
 
@@ -104,7 +102,7 @@ const REPO_ROOT = join(import.meta.dirname, '..', '..');
  */
 function tempBoard() {
   const dir = mkdtempSync(join(tmpdir(), 'e2e-run-test-'));
-  const env = { ...process.env, AGENT_BOARD_DIR: dir };
+  const env = { ...process.env, AGENT_BOARD_DIR: dir, PH_LOCK_DIR: join(dir, 'ph-locks') };
   delete env.CI;
   for (const name of [
     'PLAYWRIGHT_PORT',
@@ -113,31 +111,11 @@ function tempBoard() {
     'PLAYWRIGHT_HTML_OUTPUT_DIR',
     'E2E_ALLOW_REMOTE',
     'E2E_SKIP_LOCK',
-    'E2E_LOCK_TIMEOUT',
-    'E2E_LOCK_POLL',
-    'E2E_LOCK_LEASE',
     'E2E_QUIET',
   ]) {
     delete env[name];
   }
   return { dir, env, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
-}
-
-function board(args, env) {
-  return spawnSync(process.execPath, [BOARD_CLI, ...args], { encoding: 'utf8', env });
-}
-
-/**
- * Observe the sentinel as somebody who is NOT the run holding it. `swarm check`
- * exits 0 both for the holder's own lock and for no lock at all, so reading it with
- * the same identity as the run cannot tell a taken lock from a released one.
- */
-const OBSERVER = 'e2e-run-test-observer';
-
-function observeHeld(env) {
-  const check = board(['check', SENTINEL, '--json', '--agent', OBSERVER], env);
-  const entry = JSON.parse(check.stdout).report[0];
-  return { status: check.status, holders: entry.holders.map((holder) => holder.agent_id) };
 }
 
 function recorder() {
@@ -320,7 +298,7 @@ describe('e2e-run: the own-server guarantee', () => {
     const log = recorder();
     const allocatePort = vi.fn(async () => ({ port: UNIT_TEST_PORT, attempt: 2 }));
     await run([], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: log.log,
       runPlaywright: suite,
       reservePort: allocatePort,
@@ -333,28 +311,22 @@ describe('e2e-run: the own-server guarantee', () => {
     expect(log.text(), 'the retry count is not off by one').not.toContain('2 times');
   });
 
-  it('runs with a port even when the board is completely unavailable', async () => {
-    // The load-bearing test of the whole design. If the guarantee needed the board,
-    // this is where it would show: no board, no port, and a run against whatever
-    // happens to be listening. Instead the run allocates exactly as it does with a
-    // board, because the board was never load-bearing.
+  it('runs with a port and the suite exit code when lock machinery is unavailable', async () => {
+    // The kernel queue is deliberately optional: a broken local runtime still runs
+    // the suite and records the loss of protection rather than turning it into a gate.
     const suite = fakeSuite();
     const log = recorder();
     const code = await run([], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: log.log,
-      lock: new SwarmLock({
-        env: boardDir.env,
-        log: log.log,
-        exec: () => ({ status: 2, stdout: '', stderr: 'no home for the board' }),
-      }),
+      perlPath: '/missing/perl',
       runPlaywright: suite,
     });
 
     expect(code, 'an unreachable board is not a failure').toBe(0);
     expect(suite.calls, 'the suite still starts').toHaveLength(1);
     expect(suite.calls[0].env.PLAYWRIGHT_PORT, 'on a port of its own').toBe(String(UNIT_TEST_PORT));
-    expect(log.text(), 'and the loss of scheduling is stated').toMatch(/board is unavailable/);
+    expect(log.text(), 'and the loss of scheduling is stated').toMatch(/UNPROTECTED/);
   });
 
   it('refuses PLAYWRIGHT_REUSE_EXISTING_SERVER instead of inheriting a dead variable', () => {
@@ -378,7 +350,7 @@ describe('e2e-run: the own-server guarantee', () => {
     const suite = fakeSuite();
     await expect(
       run([], {
-        env: { ...boardDir.env, PLAYWRIGHT_REUSE_EXISTING_SERVER: '1', E2E_LOCK_TIMEOUT: '0' },
+        env: { ...boardDir.env, PLAYWRIGHT_REUSE_EXISTING_SERVER: '1' },
         log: recorder().log,
         runPlaywright: suite,
       })
@@ -388,7 +360,7 @@ describe('e2e-run: the own-server guarantee', () => {
 
   it('gives the run its own output directory, because Playwright deletes it every run', async () => {
     const suite = fakeSuite();
-    await run([], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: recorder().log, runPlaywright: suite });
+    await run([], { env: { ...boardDir.env }, log: recorder().log, runPlaywright: suite });
 
     const { args } = suite.calls[0];
     expect(args[args.indexOf('--output') + 1]).toMatch(/test-results[\\/]runs[\\/]\d{4}-/);
@@ -406,7 +378,7 @@ describe('e2e-run: the own-server guarantee', () => {
     for (const form of [['--output', 'test-results/mine'], ['--output=test-results/mine']]) {
       const suite = fakeSuite();
       await run(form, {
-        env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+        env: { ...boardDir.env },
         log: recorder().log,
         runPlaywright: suite,
       });
@@ -428,7 +400,7 @@ describe('e2e-run: the own-server guarantee', () => {
     // this pin the flag quietly stops meaning anything after the first run — and an
     // agent that used it to re-check a fix would be told everything passed.
     const suite = fakeSuite();
-    await run([], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: recorder().log, runPlaywright: suite });
+    await run([], { env: { ...boardDir.env }, log: recorder().log, runPlaywright: suite });
 
     expect(suite.calls[0].env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE).toBe(join(REPO_ROOT, 'test-results', '.last-run.json'));
     expect(
@@ -442,10 +414,10 @@ describe('e2e-run: the own-server guarantee', () => {
     // `-v`, so `npm run test:e2e -- -h` fell through the whole path: it allocated a
     // port, took the queue, wrote a run record, and then printed help.
     const suite = fakeSuite();
-    await run(['-h'], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: recorder().log, runPlaywright: suite });
+    await run(['-h'], { env: { ...boardDir.env }, log: recorder().log, runPlaywright: suite });
 
     expect(suite.calls[0].env.PLAYWRIGHT_PORT, 'no port allocated for a help request').toBeUndefined();
-    expect(observeHeld(boardDir.env).status, 'and no queue taken').toBe(0);
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env }), 'help does not take either lock').toEqual([]);
   });
 
   it('keeps help available when test-only environment guards would reject a run', async () => {
@@ -467,7 +439,7 @@ describe('e2e-run: the own-server guarantee', () => {
     // `--help`. Short-circuiting on it would print help instead of running the suite.
     const suite = fakeSuite();
     await run(['e2e/x.spec.ts', '--', '--help'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -477,7 +449,7 @@ describe('e2e-run: the own-server guarantee', () => {
 
   it('records the port it used, so a run that fails later is diagnosable', async () => {
     const suite = fakeSuite();
-    await run([], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: recorder().log, runPlaywright: suite });
+    await run([], { env: { ...boardDir.env }, log: recorder().log, runPlaywright: suite });
 
     // This run's OWN record, not the worktree's: see the block comment on `run`
     // above. Nothing is saved and nothing is restored, because nothing outside this
@@ -523,7 +495,7 @@ describe('e2e-run: the own-server guarantee', () => {
     // it for real.
     const suite = fakeSuite();
     const log = recorder();
-    await run([], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: log.log, runPlaywright: suite });
+    await run([], { env: { ...boardDir.env }, log: log.log, runPlaywright: suite });
 
     // The record is in the file this test was given, so a `run()` that ignored
     // `runRecordPath` fails here on the read rather than on a comparison.
@@ -577,7 +549,7 @@ describe('e2e-run: the own-server guarantee', () => {
     // The CI branch of `run()` had NO test at all: `resolvePort` was exercised as a
     // pure function with `ci=true`, which cannot catch a branch in `run()` that
     // ignored the flag — and `CI` is set in this repo's own `ci` job.
-    expect(observeHeld(boardDir.env).status, 'CI does not take the e2e queue').toBe(0);
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env }), 'CI skips local locks').toEqual([]);
     expect(args[0], 'and Playwright is still invoked rather than skipped').toBe('test');
   });
 
@@ -591,7 +563,7 @@ describe('e2e-run: the own-server guarantee', () => {
     const suite = fakeSuite();
     await expect(
       run([], {
-        env: { ...boardDir.env, PLAYWRIGHT_BASE_URL: 'https://staging.example.com', E2E_LOCK_TIMEOUT: '0' },
+        env: { ...boardDir.env, PLAYWRIGHT_BASE_URL: 'https://staging.example.com' },
         log: recorder().log,
         runPlaywright: suite,
       })
@@ -601,10 +573,10 @@ describe('e2e-run: the own-server guarantee', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* The queue: advisory only. None of this may fail a run.                       */
+/* E2E lock policy: healthy queues wait; broken machinery runs unprotected.    */
 /* -------------------------------------------------------------------------- */
 
-describe('e2e-run: the queue is a queue, not a gate', () => {
+describe('e2e-run: kernel-released lock contract', () => {
   let boardDir;
 
   beforeEach(() => {
@@ -615,347 +587,151 @@ describe('e2e-run: the queue is a queue, not a gate', () => {
     boardDir.cleanup();
   });
 
-  it('takes the sentinel for the run and gives it back after', async () => {
-    let duringRun = null;
-    const code = await run([], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
-      log: recorder().log,
-      runPlaywright: fakeSuite(async () => {
-        duringRun = observeHeld(boardDir.env);
-      }),
+  it('holds e2e and heavy slots through the suite and records the lock state', async () => {
+    const suite = fakeSuite(({ env }) => {
+      expect(env.PH_E2E_LOCK_HELD).toBe('1');
+      expect(env.PH_HEAVY_HELD).toBe('1');
+      expect(listHolders({ cwd: REPO_ROOT, env, className: 'e2e' })).toHaveLength(1);
+      expect(listHolders({ cwd: REPO_ROOT, env, className: 'heavy' })).toHaveLength(1);
     });
+
+    const code = await run([], { env: boardDir.env, log: recorder().log, runPlaywright: suite });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
 
     expect(code).toBe(0);
-    expect(duringRun.status, 'another agent can see the sentinel held while the suite runs').toBe(1);
-    expect(duringRun.holders).toHaveLength(1);
-
-    const after = observeHeld(boardDir.env);
-    expect(after.status, 'and free once the run returns').toBe(0);
-    expect(after.holders).toEqual([]);
+    expect(record.lock.classes).toEqual({
+      e2e: { status: 'locked', reason: null },
+      heavy: { status: 'locked', reason: null },
+    });
+    expect(record.queued).toBe(true);
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env })).toEqual([]);
   });
 
-  it('gives the sentinel back when the suite throws', async () => {
+  it('waits for a healthy held slot and starts after release', async () => {
+    const holder = await acquire('e2e', { env: boardDir.env, cwd: REPO_ROOT, log: recorder().log });
+    expect(holder.protected).toBe(true);
+    const suite = fakeSuite();
+    const waiting = run([], {
+      env: { ...boardDir.env, PH_LOCK_MAX_WAIT: '5s' },
+      log: recorder().log,
+      runPlaywright: suite,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(suite.calls, 'the healthy queue never proceeds through contention').toEqual([]);
+    await holder.release();
+    expect(await waiting).toBe(0);
+    expect(suite.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['E2E_SKIP_LOCK=1', { E2E_SKIP_LOCK: '1' }],
+    ['--no-lock', {}],
+  ])('records the deliberate %s bypass', async (label, env, extraArgs = []) => {
+    const suite = fakeSuite();
+    const args = label === '--no-lock' ? ['--no-lock'] : extraArgs;
+    await run(args, {
+      env: { ...boardDir.env, ...env },
+      log: recorder().log,
+      runPlaywright: suite,
+    });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
+    expect(record.lock.status).toBe('skipped');
+    expect(record.lock.reason).toBe(label);
+    expect(suite.calls[0].env.PH_E2E_LOCK_HELD).toBe('0');
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env })).toEqual([]);
+  });
+
+  it.each(['1', 'true'])('treats CI=%s as CI and skips local lock/port policy', async (ci) => {
+    const suite = fakeSuite();
+    await run([], { env: { ...boardDir.env, CI: ci }, log: recorder().log, runPlaywright: suite });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
+    expect(suite.calls[0].env.PLAYWRIGHT_PORT).toBeUndefined();
+    expect(record.lock).toMatchObject({ status: 'skipped', reason: 'CI' });
+  });
+
+  it.each(['0', 'false'])('treats CI=%s as non-CI and still takes both slots', async (ci) => {
+    const suite = fakeSuite();
+    await run([], { env: { ...boardDir.env, CI: ci }, log: recorder().log, runPlaywright: suite });
+    expect(suite.calls[0].env.PH_E2E_LOCK_HELD).toBe('1');
+    expect(suite.calls[0].env.PLAYWRIGHT_PORT).toBe(String(UNIT_TEST_PORT));
+  });
+
+  it('runs with the suite exit code if Perl lock support is unavailable', async () => {
+    const log = recorder();
+    let calls = 0;
+    const code = await run([], {
+      env: boardDir.env,
+      perlPath: '/missing/perl',
+      log: log.log,
+      runPlaywright: async () => {
+        calls += 1;
+        return 23;
+      },
+    });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
+
+    expect(code).toBe(23);
+    expect(calls).toBe(1);
+    expect(record.lock).toMatchObject({ status: 'unprotected' });
+    expect(record.lock.classes.e2e).toMatchObject({ status: 'unprotected' });
+    expect(log.text()).toMatch(/UNPROTECTED/);
+  });
+
+  it('records the reason when lock acquisition throws and the run proceeds unprotected', async () => {
+    const suite = fakeSuite();
+    const reason = 'simulated lock setup failure';
+    const code = await run([], {
+      env: boardDir.env,
+      log: recorder().log,
+      acquireE2ELocks: async () => {
+        throw new Error(reason);
+      },
+      runPlaywright: suite,
+    });
+    const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
+
+    expect(code).toBe(0);
+    expect(suite.calls).toHaveLength(1);
+    expect(record.lock).toEqual({
+      status: 'unprotected',
+      reason,
+      classes: {
+        e2e: { status: 'unprotected', reason },
+        heavy: { status: 'unprotected', reason },
+      },
+    });
+  });
+
+  it('releases both slots if suite startup throws', async () => {
     await expect(
       run([], {
-        env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+        env: boardDir.env,
         log: recorder().log,
         runPlaywright: async () => {
-          throw new Error('the suite blew up');
+          throw new Error('suite spawn failed');
         },
       })
-    ).rejects.toThrow('the suite blew up');
-
-    expect(observeHeld(boardDir.env).status, 'a failed run must not leave the queue held').toBe(0);
-  });
-
-  it('waits for a held sentinel and runs as soon as it is free', async () => {
-    expect(board(['hold', SENTINEL, '--lease', '30m', '--agent', 'somebody-else'], boardDir.env).status).toBe(0);
-
-    const suite = fakeSuite();
-    const queued = run(['e2e/undo-redo.spec.ts'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '30000', E2E_LOCK_POLL: '20' },
-      log: recorder().log,
-      runPlaywright: suite,
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(suite.calls, 'still waiting while the other run holds it').toEqual([]);
-
-    expect(board(['unlock', SENTINEL, '--agent', 'somebody-else'], boardDir.env).status).toBe(0);
-
-    expect(await queued, 'and completes on the suite exit code').toBe(0);
-    expect(suite.calls, 'exactly one run, after the queue was free').toHaveLength(1);
-  });
-
-  it('STARTS ANYWAY when another run holds the sentinel for too long', async () => {
-    // This is the difference between a queue and a gate. The old version exited 4 and
-    // ran nothing, which made an unenforceable mechanism into a hard block on a merge
-    // gate: it looked like a guarantee and was not one. Two concurrent runs are
-    // survivable, so the run goes.
-    expect(board(['hold', SENTINEL, '--lease', '30m', '--agent', 'somebody-else'], boardDir.env).status).toBe(0);
-
-    const suite = fakeSuite();
-    const log = recorder();
-    const code = await run(['e2e/undo-redo.spec.ts'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
-      log: log.log,
-      runPlaywright: suite,
-    });
-
-    expect(code, 'not 4: a queue that blocks a merge gate is a gate').toBe(0);
-    expect(suite.calls, 'the suite starts anyway').toHaveLength(1);
-    expect(suite.calls[0].args[0]).toBe('test');
-    expect(log.text()).toMatch(/going ahead anyway/);
-    expect(observeHeld(boardDir.env).holders, 'and the other run keeps its queue slot: this run never took it').toEqual(
-      ['somebody-else']
-    );
-  });
-
-  it('runs unlocked on E2E_SKIP_LOCK=1 too, not only on the --no-lock flag', async () => {
-    const suite = fakeSuite();
-    const log = recorder();
-    await run(['e2e/levels.spec.ts'], {
-      env: { ...boardDir.env, E2E_SKIP_LOCK: '1' },
-      log: log.log,
-      runPlaywright: suite,
-    });
-
-    expect(suite.calls).toHaveLength(1);
-    expect(suite.calls[0].args, 'and --no-lock is not forwarded to Playwright').not.toContain('--no-lock');
-    expect(log.text()).toMatch(/not queueing/);
-    expect(observeHeld(boardDir.env).status, 'taking no queue is not the same as taking a bad one').toBe(0);
-  });
-
-  it('does not add a CLI global timeout that overrides the Playwright config', async () => {
-    const suite = fakeSuite();
-    const options = {
-      env: { ...boardDir.env, CI: '1' },
-      log: recorder().log,
-      runPlaywright: suite,
-    };
-    await run([], options);
-    await run(['--workers=1'], options);
-
-    expect(suite.calls.map(({ args }) => args)).toEqual([['test'], ['test', '--workers=1']]);
-  });
-
-  it('renews the lease while the suite runs, and says so if a renewal fails', async () => {
-    // The board renews this run's own lock too (`renewOwnLocks`, while the
-    // worktree is on disk), so this timer is belt and braces rather than the only
-    // thing standing between a live run and the sweep. An earlier version defined
-    // the renewal and never started it: the timer existed, was documented, and no
-    // code path reached it. It survived a real full-suite run purely because the
-    // 30-minute lease outlasted it, which is exactly the kind of pass that is not
-    // evidence — and the reason it still has to start is the same.
-    //
-    // A failed renewal is now a MESSAGE, not a kill. The old version stopped the
-    // suite, which was correct when the lock was the guarantee and is wrong now that
-    // the port is: the run is safe, and stopping it would hand a merge gate to a
-    // scheduling detail.
-    let holdCalls = 0;
-    const exec = (command) => {
-      if (command.slice(2)[0] === 'hold') {
-        holdCalls += 1;
-        return holdCalls === 1
-          ? { status: 0, stdout: '', stderr: '' }
-          : { status: 4, stdout: '', stderr: 'held by another agent' };
-      }
-      return { status: 0, stdout: '', stderr: '' };
-    };
-    const lock = new SwarmLock({ env: boardDir.env, log: recorder().log, exec, renewEveryMs: 5 });
-
-    const log = recorder();
-    let suiteFinished = false;
-    const suite = fakeSuite(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      suiteFinished = true;
-    });
-
-    const code = await run([], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
-      log: log.log,
-      lock,
-      runPlaywright: suite,
-    });
-
-    expect(holdCalls, 'the acquisition plus at least one renewal').toBeGreaterThan(1);
-    expect(log.text()).toMatch(/could not be renewed/);
-    // The suite runs to completion even though the queue was lost mid-run. Under the
-    // old design, where the lock WAS the guarantee, killing it was right; now the
-    // port is the guarantee and this run is safe, so stopping it would hand a merge
-    // gate to a scheduling detail.
-    expect(suiteFinished, 'a lost queue does not stop a run that already has its own server').toBe(true);
-    expect(code, 'and the run still reports the suite exit code').toBe(0);
-  });
-
-  it('reclaims the queue from a holder whose process is gone', async () => {
-    // A run that was killed — terminal closed, tool timeout, crash — leaves a queue
-    // entry indistinguishable from a live one, and the board's only recovery is a
-    // timer. Measured here: a hard-killed holder made the next run wait the whole
-    // 10-minute E2E_LOCK_TIMEOUT for a process that no longer existed. The identity
-    // carries the pid, so this is checked directly rather than waited out.
-    const dead = 'e2e-run/branch/999999';
-    expect(board(['hold', E2E_SENTINEL, '--lease', '30m', '--agent', dead], boardDir.env).status).toBe(0);
-
-    const log = recorder();
-    // A long timeout on purpose: if the reclaim did not work, this test would hang for
-    // it rather than fail, which is the failure mode being fixed.
-    const lock = new SwarmLock({ env: boardDir.env, log: log.log, timeoutMs: 60_000, pollMs: 20 });
-    const attempt = await lock.acquire();
-
-    expect(attempt, 'the queue is taken over rather than waited on').toMatchObject({ acquired: true });
-    expect(log.text()).toMatch(/no longer exists/);
-    expect(observeHeld(boardDir.env).holders, 'and the dead holder is not among them any more').not.toContain(dead);
-    lock.release();
-  });
-
-  it('waits for a LIVE holder rather than reclaiming its queue', async () => {
-    // The mirror of the case above, and the one that would be dangerous to get wrong:
-    // pid reuse is rare but a live run must never be displaced by a liveness check.
-    const live = `e2e-run/branch/${process.pid}`;
-    expect(board(['hold', E2E_SENTINEL, '--lease', '30m', '--agent', live], boardDir.env).status).toBe(0);
-
-    const lock = new SwarmLock({ env: boardDir.env, log: recorder().log, timeoutMs: 0 });
-    expect(await lock.acquire(), 'a live holder is not displaced').toMatchObject({
-      acquired: false,
-      reason: 'contended',
-    });
-    expect(observeHeld(boardDir.env).holders, 'and keeps its queue slot').toContain(live);
-  });
-
-  it('never reclaims a holder that this wrapper did not create', async () => {
-    // The reclaim UNLOCKS as the holder it is reclaiming, so a wrong liveness answer
-    // is not a wrong log line — it releases a real agent's queue slot. The board's
-    // default identity uses `sanitize()`, which preserves `/`, so a holder on
-    // `fix/1234`, or anyone
-    // who passed `--agent 2026`, has an identity whose last segment parses as a pid.
-    // An earlier version of `isHolderAlive` probed it, found nothing, and stole it.
-    // This subprocess-heavy case hit the 30s file budget once in a full 449-file run;
-    // it passed alone in 7.45s, so give only this case 60s for loaded Windows runners.
-    for (const identity of ['fix/1234', '2026', 'somebody-else', 'e2e-run/branch/1234abc']) {
-      const boardDir = tempBoard();
-      try {
-        expect(board(['hold', SENTINEL, '--lease', '30m', '--agent', identity], boardDir.env).status).toBe(0);
-        const log = recorder();
-        const attempt = await new SwarmLock({
-          env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
-          identity: 'e2e-run/branch/1',
-          log: log.log,
-        }).acquire();
-
-        expect(attempt, `${identity} is not ours to reclaim`).toMatchObject({ acquired: false, reason: 'contended' });
-        expect(log.text(), `${identity} is not judged dead`).not.toMatch(/no longer exists/);
-        expect(observeHeld(boardDir.env).holders, `${identity} keeps its queue slot`).toContain(identity);
-      } finally {
-        boardDir.cleanup();
-      }
-    }
-  }, 60_000);
-
-  it('never creates the sentinel on disk', async () => {
-    // A virtual path is the whole reason the board can hold a lock on something that
-    // is not a file. If this ever fails, the lock is a claim on a real file and an
-    // agent editing it would be refused.
-    await run([], { env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' }, log: recorder().log, runPlaywright: fakeSuite() });
-    expect(existsSync(join(REPO_ROOT, SENTINEL)), 'the sentinel is virtual and must never be written').toBe(false);
-  });
-
-  it('names the sentinel where an agent will read it', () => {
-    const printed = spawnSync(process.execPath, [RUNNER_CLI, '--e2e-run-help'], { encoding: 'utf8' });
-    expect(printed.status, 'the runner answers its own --e2e-run-help').toBe(0);
-    expect(printed.stdout).toContain(SENTINEL);
-    expect(printed.stdout, 'and the guarantee is stated where it is read').toMatch(/its own dev server/);
+    ).rejects.toThrow('suite spawn failed');
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env })).toEqual([]);
   });
 });
 
 /* -------------------------------------------------------------------------- */
-/* The identity it holds the queue as                                           */
+/* The lock durations and CI parser use one strict grammar                     */
 /* -------------------------------------------------------------------------- */
 
-describe('e2e-run: the queue holder is a run, not a branch', () => {
-  it('is per run, so two runs on one branch are two holders', async () => {
-    // Board identity is the branch by default and the conflict test is
-    // `lock.agent_id !== who`, so a branch never conflicts with itself: two runs on
-    // one branch both "acquire", and the second one's `unlock` releases the row the
-    // first still holds. Since the queue is only scheduling, the cost of that is a
-    // noisy log rather than a false green — but it is still wrong, and it is still
-    // fixed here.
-    const boardDir = tempBoard();
-    try {
-      const env = { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' };
-      const first = new SwarmLock({ env, identity: 'e2e-run/branch/test-run-one', log: recorder().log });
-      const second = new SwarmLock({ env, identity: 'e2e-run/branch/test-run-two', log: recorder().log });
-
-      expect(await first.acquire(), 'the first run takes it').toMatchObject({ acquired: true });
-      expect(await second.acquire(), 'the second is told the queue is busy').toMatchObject({
-        acquired: false,
-        reason: 'contended',
-      });
-      expect(observeHeld(boardDir.env).status, 'the holder still holds it after a refusal').toBe(1);
-
-      first.release();
-      expect(observeHeld(boardDir.env).status, 'and gives it back when it finishes').toBe(0);
-    } finally {
-      boardDir.cleanup();
-    }
-  });
-
-  it('names the branch and the pid, so `swarm status` says which checkout is running', () => {
-    const identity = new SwarmLock({ env: {} }).identity;
-    expect(identity).toMatch(/^e2e-run\/.+\/\d+$/);
-    expect(identity, 'the pid is what makes it per run').toContain(String(process.pid));
+describe('e2e-run: strict CI parsing', () => {
+  it.each([
+    ['true', true],
+    ['1', true],
+    ['0', false],
+    ['false', false],
+    ['', false],
+  ])('parses CI=%j as %s', (value, expected) => {
+    expect(isCi({ CI: value })).toBe(expected);
   });
 });
-
-/* -------------------------------------------------------------------------- */
-/* The lease, and the grammar that came with it                                */
-/* -------------------------------------------------------------------------- */
-
-describe('e2e-run: the lease', () => {
-  // A malformed lease used to be FATAL, and three documents said it was not. The
-  // constructor threw from `assertLease`, and `run()` built the lock before it had
-  // decided whether the run wanted a queue at all — so `CI=1 E2E_LOCK_LEASE=30min`
-  // died with no suite, which is exactly the "a scheduling knob blocks a merge gate"
-  // failure the advisory-queue design exists to prevent. It now logs and falls back.
-  //
-  // These are the values the board's own `parseDuration` refuses, checked against its
-  // CLI rather than picked by eye: `30 m` and `0.5h` are ACCEPTED (its regex allows a
-  // space and a decimal), and a first draft of this list called them invalid — which
-  // would have had the wrapper rejecting configurations that work.
-  const bad = ['30min', 'soon', '-5m', '1 hour', '', '0m'];
-
-  it.each(bad)('reports %j and uses the default rather than killing the run', (lease) => {
-    const log = recorder();
-    const lock = new SwarmLock({ lease, identity: 'test', env: {}, log: log.log });
-    expect(lock.leaseMs, 'the default lease, not zero').toBe(30 * 60_000);
-    expect(log.text(), 'and the operator is told what was ignored').toMatch(/E2E_LOCK_LEASE/);
-  });
-
-  it('does not kill a run that has already said it will not queue', async () => {
-    // The regression itself, not the policy: a bad lease under CI and under
-    // --no-lock must still reach the suite, because neither of those paths wants a
-    // lock at all. Before the fix the SwarmLock was constructed first, so both died
-    // in the constructor with exit 1 and no Playwright.
-    const boardDir = tempBoard();
-    try {
-      for (const env of [{ CI: '1' }, { E2E_SKIP_LOCK: '1' }]) {
-        const suite = fakeSuite();
-        const code = await run([], {
-          env: { ...boardDir.env, ...env, E2E_LOCK_LEASE: '30min' },
-          log: recorder().log,
-          runPlaywright: suite,
-        });
-        expect(code, `a run with ${JSON.stringify(env)} still runs`).toBe(0);
-        expect(suite.calls).toHaveLength(1);
-      }
-    } finally {
-      boardDir.cleanup();
-    }
-  });
-
-  it("accepts the board's own grammar, including a bare minute count and a decimal", () => {
-    for (const lease of ['30m', '30 m', '90s', '2h', '500ms', '45', '0.5h', '1.5h']) {
-      expect(new SwarmLock({ lease, identity: 'test' }).leaseMs, `lease ${lease}`).toBeGreaterThan(0);
-    }
-  });
-
-  it('renews inside the lease, and never faster than a spawn can bear', () => {
-    // A 4-minute lease with a 5-minute interval expires the lock before the first
-    // renewal, `doctor` reclaims it on the next board command from anybody, and the
-    // run quietly stops being serialized at all.
-    const lock = new SwarmLock({ lease: '4m', identity: 'test' });
-    expect(lock.renewEveryMs).toBeLessThan(lock.leaseMs / 2);
-    expect(new SwarmLock({ lease: '30m', identity: 'test' }).renewEveryMs).toBe(5 * 60_000);
-
-    // The other end: the renewal body is a synchronous `spawnSync` of the board CLI,
-    // so a lease short enough to derive a sub-minute interval would spawn a node
-    // process many times a second and block the stdout it exists to keep streaming.
-    // `500ms` is a duration the board accepts.
-    expect(new SwarmLock({ lease: '500ms', identity: 'test' }).renewEveryMs).toBe(30_000);
-    expect(new SwarmLock({ lease: '1s', identity: 'test' }).renewEveryMs).toBe(30_000);
-  });
-});
-
 /* -------------------------------------------------------------------------- */
 /* Ports, and the argument shape                                                */
 /* -------------------------------------------------------------------------- */
@@ -1044,7 +820,7 @@ describe('e2e-run: ports and arguments', () => {
     try {
       const suite = fakeSuite();
       await run(['e2e/export/visual-regression.spec.ts', '--retries=1', '-g', 'draw'], {
-        env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+        env: { ...boardDir.env },
         log: recorder().log,
         runPlaywright: suite,
       });
@@ -1088,7 +864,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   ])('enables quiet mode via %s', async (_label, argv, extraEnv) => {
     const suite = fakeSuite();
     await run(argv, {
-      env: { ...boardDir.env, ...extraEnv, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env, ...extraEnv },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -1098,7 +874,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   it('defaults to quiet output', async () => {
     const suite = fakeSuite();
     await run([], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -1112,7 +888,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
     ]) {
       const suite = fakeSuite();
       await run(argv, {
-        env: { ...boardDir.env, ...extraEnv, E2E_LOCK_TIMEOUT: '0' },
+        env: { ...boardDir.env, ...extraEnv },
         log: recorder().log,
         runPlaywright: suite,
       });
@@ -1124,7 +900,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   it('consumes --quiet so it is not forwarded to Playwright', async () => {
     const suite = fakeSuite();
     await run(['--quiet', 'e2e/foo.spec.ts'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -1135,7 +911,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   it('forwards wrapper-shaped grep patterns after -- unchanged', async () => {
     const suite = fakeSuite();
     await run(['e2e/foo.spec.ts', '--', '--quiet', '--verbose', '--no-lock'], {
-      env: { ...boardDir.env, E2E_QUIET: '0', E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env, E2E_QUIET: '0' },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -1147,7 +923,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   it('combines --quiet with --no-lock', async () => {
     const suite = fakeSuite();
     await run(['--quiet', '--no-lock', 'e2e/foo.spec.ts'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: recorder().log,
       runPlaywright: suite,
     });
@@ -1161,7 +937,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
     const suite = fakeSuite();
     const log = recorder();
     await run(['--quiet'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: log.log,
       runPlaywright: suite,
     });
@@ -1171,7 +947,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
   it('does not silence a help request even with --quiet', async () => {
     const suite = fakeSuite();
     await run(['--quiet', '-h'], {
-      env: { ...boardDir.env, E2E_LOCK_TIMEOUT: '0' },
+      env: { ...boardDir.env },
       log: recorder().log,
       runPlaywright: suite,
       quiet: true,
