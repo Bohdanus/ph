@@ -1,0 +1,140 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use Fcntl qw(:flock);
+use IO::Select;
+use IO::Handle;
+use JSON::PP qw(decode_json encode_json);
+use Time::HiRes qw(time sleep);
+
+if (($ARGV[0] // '') eq '--probe') {
+  my $path = $ARGV[1];
+  open my $probe, '+<', $path or exit 2;
+  if (!flock($probe, LOCK_EX | LOCK_NB)) { print "LIVE\n"; exit 0; }
+  $| = 1; print "STALE\n";
+  while (defined <STDIN>) { }
+  exit 0;
+}
+
+if (($ARGV[0] // '') eq '--reap-mutex') {
+  my $path = $ARGV[1];
+  open my $mutex, '>>', $path or do { print "UNAVAILABLE: cannot open reaper mutex\n"; exit 2; };
+  $| = 1; print "WAITING\n";
+  flock($mutex, LOCK_EX) or do { print "UNAVAILABLE: cannot acquire reaper mutex\n"; exit 2; };
+  print "REAPER_LOCKED\n";
+  while (defined <STDIN>) { }
+  exit 0;
+}
+
+my ($locks_json, $record_path, $metadata_json, $max_hold_ms, $admission_path) = @ARGV;
+my $locks = decode_json($locks_json);
+my $meta = decode_json($metadata_json);
+my ($lock_fh, $record_fh, $slot, $pgid, $stop, $released, $acquired_at, $hold_expired) = (undef, undef, undef, undef, 0, 0, undef, 0);
+my $selector = IO::Select->new();
+$selector->add(\*STDIN);
+my $cursor = 0;
+$| = 1;
+print "WAITING\n";
+
+sub write_record {
+  my ($fh, $data) = @_;
+  seek($fh, 0, 0); truncate($fh, 0);
+  print {$fh} encode_json($data), "\n"; $fh->flush();
+}
+sub stop_group {
+  if ($pgid && $pgid > 1) {
+    kill 'TERM', -$pgid;
+    my $until = time() + 5;
+    while (time() < $until) {
+      my $alive = kill 0, -$pgid;
+      last unless $alive;
+      sleep 0.1;
+    }
+    kill 'KILL', -$pgid if kill 0, -$pgid;
+    return;
+  }
+  return unless $hold_expired;
+  my $owner_pid = $meta->{pid};
+  return unless $owner_pid && $owner_pid > 1;
+  kill 'TERM', $owner_pid;
+  my $until = time() + 5;
+  while (time() < $until) {
+    my $alive = kill 0, $owner_pid;
+    last unless $alive;
+    sleep 0.1;
+  }
+  kill 'KILL', $owner_pid if kill 0, $owner_pid;
+}
+$SIG{TERM} = sub { $stop = 1; };
+$SIG{HUP} = sub { $stop = 1; };
+$SIG{INT} = sub { $stop = 1; };
+
+if (@$locks == 1) {
+  my $candidate = $locks->[0];
+  open my $try, '>>', $candidate or do { print "UNAVAILABLE: cannot open lock file\n"; exit 2; };
+  if (!flock($try, LOCK_EX | LOCK_NB)) {
+    print "QUEUED\n";
+    if (flock($try, LOCK_EX)) {
+      $lock_fh = $try; $slot = $candidate; $acquired_at = time();
+    } elsif (!$stop) {
+      print "UNAVAILABLE: cannot acquire lock file\n"; exit 2;
+    } else {
+      close $try;
+    }
+  } else {
+    $lock_fh = $try; $slot = $candidate; $acquired_at = time();
+  }
+} else {
+  my $admission_fh;
+  if ($admission_path) {
+    open $admission_fh, '>>', $admission_path or do { print "UNAVAILABLE: cannot open admission lock\n"; exit 2; };
+    print "QUEUED\n";
+    if (!flock($admission_fh, LOCK_EX) && !$stop) {
+      print "UNAVAILABLE: cannot acquire admission lock\n"; exit 2;
+    }
+  }
+  while (!$lock_fh && !$stop) {
+    for my $offset (0 .. $#$locks) {
+      my $candidate = $locks->[($cursor + $offset) % scalar(@$locks)];
+      open my $try, '>>', $candidate or do { print "UNAVAILABLE: cannot open lock file\n"; exit 2; };
+      if (flock($try, LOCK_EX | LOCK_NB)) { $lock_fh = $try; $slot = $candidate; $acquired_at = time(); last; }
+      close $try;
+    }
+    last if $lock_fh;
+    $cursor = ($cursor + 1) % scalar(@$locks);
+    if ($selector->can_read(0.5 + rand(0.25))) {
+      my $line = <STDIN>;
+      last unless defined $line;
+    }
+  }
+  close $admission_fh if $admission_fh;
+}
+exit 0 if !$lock_fh;
+
+open $record_fh, '+>', $record_path or do { print "UNAVAILABLE: cannot create holder record\n"; exit 2; };
+flock($record_fh, LOCK_EX | LOCK_NB) or do { print "UNAVAILABLE: cannot lock holder record\n"; exit 2; };
+$meta->{keeperPid} = $$;
+$meta->{slot} = $slot;
+$meta->{acquiredAt} = time();
+chmod 0600, $record_path;
+write_record($record_fh, $meta);
+print "ACQUIRED\n";
+
+while (!$stop && !$released) {
+  if ($max_hold_ms > 0 && (time() - $acquired_at) * 1000 >= $max_hold_ms) {
+    print "EXPIRED\n"; $stop = 1; $hold_expired = 1; last;
+  }
+  next unless $selector->can_read(0.5);
+  my $line = <STDIN>;
+  if (!defined $line) { $stop = 1; last; }
+  chomp $line;
+  if ($line =~ /^PGID\s+(\d+)(?:\s+(\S+))?$/ && $1 > 1) {
+    $pgid = 0 + $1; $meta->{pgid} = $pgid; $meta->{groupStartToken} = $2 if defined $2; write_record($record_fh, $meta); print "GROUPED\n";
+  } elsif ($line eq 'RELEASE') {
+    $released = 1; print "RELEASED\n";
+  }
+}
+stop_group() if $stop && !$released;
+close $record_fh if $record_fh;
+unlink $record_path if -e $record_path;
+exit 0;
