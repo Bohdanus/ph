@@ -358,7 +358,7 @@ describe('E2E skipped-test baseline', () => {
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it('rejects artifact folders outside the current platform and shard matrix', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));

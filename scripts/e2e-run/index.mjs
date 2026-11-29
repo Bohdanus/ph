@@ -4,9 +4,12 @@ import { mkdirSync, writeFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { reservePort, resolvePort } from './port.mjs';
-import { SwarmLock } from './lock.mjs';
+import { acquireE2ELocks } from './lock.mjs';
+import { isCi } from '../lib/ci-flag.mjs';
 import { runOutputPaths, resolvePlaywrightCli } from './output.mjs';
 import { signalProcessTree } from './process-tree.mjs';
+import { assertSupportedPlatform } from '../lib/platform.mjs';
+import { faultPoint } from '../lib/fault-injection.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PREFIX = '[e2e-run]';
@@ -42,62 +45,62 @@ export function assertOwnServer(env) {
   return env.PLAYWRIGHT_BASE_URL ? 'E2E_ALLOW_REMOTE=1: this run tests a REMOTE build, not this checkout' : null;
 }
 
-export function runPlaywright(args, options = {}) {
+export async function runPlaywright(args, options = {}) {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? REPO_ROOT;
   const cli = options.cli ?? resolvePlaywrightCli();
   const quiet = options.quiet ?? false;
+  const lock = options.lock ?? null;
+  const gate = path.resolve(import.meta.dirname, '../lib/ph-lock/gated-command.mjs');
+  const stdio = quiet ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'inherit', 'inherit'];
+  const child = spawn(process.execPath, [gate, '--', process.execPath, cli, ...args], {
+    cwd,
+    env,
+    stdio,
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
+  child.stdin?.on('error', () => {});
 
-  return new Promise((resolve, reject) => {
-    const stdio = quiet ? ['inherit', 'pipe', 'pipe'] : 'inherit';
-    const child = spawn(process.execPath, [cli, ...args], {
-      cwd,
-      env,
-      stdio,
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-    });
-
-    let signalled = 0;
-    let terminationRequested = false;
-    const forward = (signal, name) => () => {
-      signalled += 1;
-      if (signalled === 1) {
-        terminationRequested = true;
-        if (!signalProcessTree(child, signal)) {
-          console.error(`${PREFIX} could not signal the full Playwright process tree; a descendant may survive.`);
-        }
-        return;
+  let signalled = 0;
+  let terminationRequested = false;
+  const forward = (signal, name) => () => {
+    signalled += 1;
+    if (signalled === 1) {
+      terminationRequested = true;
+      if (!signalProcessTree(child, signal)) {
+        console.error(PREFIX + ' could not signal the full Playwright process tree; a descendant may survive.');
       }
-      console.error(`${PREFIX} ${name} again: the suite is not stopping, so this wrapper is giving up on it.`);
-      if (!signalProcessTree(child, 'SIGKILL')) {
-        console.error(`${PREFIX} could not force-stop the full Playwright process tree.`);
-      }
-      cleanup();
-      process.exit(128 + (constants.signals[signal] ?? 0));
-    };
-    const onSigint = forward('SIGINT', 'interrupted');
-    const onSigterm = forward('SIGTERM', 'terminated');
-    const cleanup = () => {
-      process.off('SIGINT', onSigint);
-      process.off('SIGTERM', onSigterm);
-    };
-    process.on('SIGINT', onSigint);
-    process.on('SIGTERM', onSigterm);
-
-    const captured = quiet ? [] : null;
-    if (quiet) {
-      child.stdout.on('data', (chunk) => captured.push(chunk));
-      child.stderr.on('data', (chunk) => captured.push(chunk));
+      return;
     }
+    console.error(PREFIX + ' ' + name + ' again: force-stopping the Playwright process group.');
+    terminationRequested = true;
+    if (!signalProcessTree(child, 'SIGKILL')) {
+      console.error(PREFIX + ' could not force-stop the full Playwright process tree.');
+    }
+  };
+  const onSigint = forward('SIGINT', 'interrupted');
+  const onSigterm = forward('SIGTERM', 'terminated');
+  const onSighup = forward('SIGHUP', 'hung up');
+  const cleanup = () => {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    process.off('SIGHUP', onSighup);
+  };
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+  process.on('SIGHUP', onSighup);
 
+  const captured = quiet ? [] : null;
+  if (quiet) {
+    child.stdout.on('data', (chunk) => captured.push(chunk));
+    child.stderr.on('data', (chunk) => captured.push(chunk));
+  }
+
+  const completion = new Promise((resolve, reject) => {
     child.on('exit', () => {
-      if (terminationRequested && process.platform !== 'win32') {
-        // Escalate before a surviving descendant can keep the child's stdio pipes open.
-        signalProcessTree(child, 'SIGKILL');
-      }
+      if (terminationRequested && process.platform !== 'win32') signalProcessTree(child, 'SIGKILL');
     });
-
     child.on('error', (error) => {
       cleanup();
       if (quiet && captured.length > 0) process.stderr.write(Buffer.concat(captured));
@@ -113,8 +116,65 @@ export function runPlaywright(args, options = {}) {
       resolve(exitCode);
     });
   });
-}
+  completion.catch(() => {});
 
+  const lockHandles = Array.isArray(lock?.handles)
+    ? lock.handles.filter((handle) => handle?.protected)
+    : lock?.protected
+      ? [lock]
+      : [];
+  let startProtected = lockHandles.length > 0;
+  let registrationFailure = null;
+  if (child.pid && lockHandles.length > 0) {
+    faultPoint('before-group-register');
+    try {
+      const results = await Promise.all(
+        lockHandles.map((handle) =>
+          typeof handle.registerGroup === 'function' ? handle.registerGroup(child.pid) : false
+        )
+      );
+      if (results.some((registered) => registered !== true)) {
+        registrationFailure =
+          'process-group registration failed: one or more lock keepers did not confirm the Playwright process group';
+      }
+    } catch (error) {
+      registrationFailure = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  if (registrationFailure) {
+    startProtected = false;
+    console.error(PREFIX + ' UNPROTECTED: ' + registrationFailure + '; starting the suite without the queue');
+    try {
+      await lock?.release?.();
+    } catch (error) {
+      console.error(
+        PREFIX + ' could not release the incomplete lock: ' + (error instanceof Error ? error.message : String(error))
+      );
+    }
+    if (env && typeof env === 'object') {
+      env.PH_E2E_LOCK_HELD = '0';
+      env.PH_HEAVY_HELD = '0';
+    }
+    try {
+      await options.onUnprotected?.(registrationFailure);
+    } catch (error) {
+      console.error(
+        PREFIX + ' could not record unprotected fallback: ' + (error instanceof Error ? error.message : String(error))
+      );
+    }
+  }
+
+  try {
+    child.stdin.end(startProtected ? 'START\n' : 'START UNPROTECTED\n');
+  } catch (error) {
+    cleanup();
+    signalProcessTree(child, 'SIGTERM');
+    throw error;
+  }
+  faultPoint('mid-suite');
+  return completion;
+}
 function writeRunRecord(record, target = RUN_RECORD) {
   try {
     mkdirSync(path.dirname(target), { recursive: true });
@@ -127,29 +187,25 @@ function writeRunRecord(record, target = RUN_RECORD) {
 export async function run(argv, options = {}) {
   const env = options.env ?? process.env;
   const log = options.log ?? ((line) => console.log(line));
-  const ci = Boolean(env.CI);
+  const ci = isCi(env);
   const spawnSuite = options.runPlaywright ?? runPlaywright;
   const allocateRunPort = options.reservePort ?? reservePort;
   const runRecordPath = options.runRecordPath ?? RUN_RECORD;
 
   const separatorIndex = argv.indexOf('--');
-  const wrapperArgs = argv.slice(0, separatorIndex === -1 ? argv.length : separatorIndex);
+  const wrapperArgs = argv.slice(0, separatorIndex === -1 ? undefined : separatorIndex);
   const forwardedArgs = wrapperArgs.filter((arg) => !['--no-lock', '--quiet', '--verbose'].includes(arg));
   if (separatorIndex !== -1) forwardedArgs.push(...argv.slice(separatorIndex));
   const quiet = wrapperArgs.includes('--quiet') || (!wrapperArgs.includes('--verbose') && env.E2E_QUIET !== '0');
   const playwrightArgv = ['test', ...forwardedArgs];
 
-  if (isHelpRequest(playwrightArgv)) {
-    return spawnSuite(playwrightArgv, { ...options, env, quiet: false });
-  }
+  if (isHelpRequest(playwrightArgv)) return spawnSuite(playwrightArgv, { ...options, env, quiet: false });
 
   const remote = assertOwnServer(env);
   if (remote) log(`${PREFIX} WARNING: ${remote}`);
-
   if (quiet) log(`${PREFIX} quiet: suite output is captured and only shown on failure`);
 
   const childEnv = { ...env };
-
   if (!ci) {
     const { port, reason } = resolvePort(env, ci);
     if (port === 'allocate') {
@@ -161,7 +217,6 @@ export async function run(argv, options = {}) {
     } else {
       log(`${PREFIX} port: unchanged, ${reason}`);
     }
-
     childEnv.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = path.join(REPO_ROOT, 'test-results', '.last-run.json');
   }
 
@@ -172,23 +227,50 @@ export async function run(argv, options = {}) {
       : wrapperArgs.includes('--no-lock')
         ? '--no-lock'
         : null;
-  const lock = skipReason ? null : (options.lock ?? new SwarmLock({ ...options, env, log }));
-  let queued = false;
-
+  let lock = null;
+  let lockSetupReason = null;
   if (skipReason === 'CI') {
-    log(`${PREFIX} CI: one checkout, one runner, so the e2e queue is not used.`);
+    log(`${PREFIX} CI: strict CI mode; the e2e and heavy queues are not used.`);
   } else if (skipReason) {
-    log(`${PREFIX} ${skipReason}: not queueing. Only scheduling is lost; this run still has a port of its own.`);
+    log(`${PREFIX} ${skipReason}: not queueing; the run is recorded as unprotected.`);
   } else {
-    const attempt = await lock.acquire();
-    queued = attempt.acquired;
-    if (queued) log(`${PREFIX} running with the e2e queue held.`);
+    try {
+      const acquireLocks = options.acquireE2ELocks ?? acquireE2ELocks;
+      lock =
+        options.lock ??
+        (await acquireLocks({
+          perlPath: options.perlPath,
+          env,
+          cwd: REPO_ROOT,
+          command: 'npm run test:e2e',
+          log,
+          onWait: ({ className, waitedMs, holders }) => {
+            const held = holders.map((holder) => holder.cmd ?? holder.id).join(', ') || 'another process';
+            log(`${PREFIX} waiting for ${className} after ${Math.round(waitedMs / 1000)}s (held by ${held})`);
+          },
+        }));
+    } catch (error) {
+      lockSetupReason = error instanceof Error ? error.message : String(error);
+      log(`${PREFIX} UNPROTECTED: lock setup failed (${lockSetupReason}); running without the queue`);
+    }
   }
+
+  const classState = (className) => {
+    if (skipReason) return { status: 'skipped', reason: skipReason };
+    const handle = lock?.forClass?.(className);
+    if (handle) return { status: handle.status, reason: handle.reason ?? null };
+    return { status: lock?.status ?? 'unprotected', reason: lock?.reason ?? lockSetupReason ?? null };
+  };
+  let lockInfo = {
+    status: skipReason ? 'skipped' : (lock?.status ?? 'unprotected'),
+    reason: skipReason ?? lock?.reason ?? lockSetupReason ?? null,
+    classes: { e2e: classState('e2e'), heavy: classState('heavy') },
+  };
+  childEnv.PH_E2E_LOCK_HELD = lockInfo.classes.e2e.status === 'locked' ? '1' : '0';
+  childEnv.PH_HEAVY_HELD = lockInfo.classes.heavy.status === 'locked' ? '1' : '0';
 
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const paths = runOutputPaths(REPO_ROOT, runId);
-  let runRecord = null;
-
   if (!ci) {
     if (!hasOutputFlag(playwrightArgv)) {
       playwrightArgv.push('--output', paths.outputDir);
@@ -196,36 +278,73 @@ export async function run(argv, options = {}) {
     } else {
       log(`${PREFIX} output: as given on the command line`);
     }
-
-    runRecord = {
-      runId,
-      pid: process.pid,
-      port: childEnv.PLAYWRIGHT_PORT ?? null,
-      baseUrl:
-        env.PLAYWRIGHT_BASE_URL ?? (childEnv.PLAYWRIGHT_PORT ? `http://127.0.0.1:${childEnv.PLAYWRIGHT_PORT}` : null),
-      remote: Boolean(remote),
-      outputDir: paths.outputDir,
-      queued,
-      startedAt: new Date().toISOString(),
-    };
-    writeRunRecord(runRecord, runRecordPath);
-    log(
-      `${PREFIX} port recorded in ${
-        runRecordPath === RUN_RECORD ? path.relative(REPO_ROOT, runRecordPath) : runRecordPath
-      }`
-    );
   }
+
+  let runRecord = {
+    runId,
+    pid: process.pid,
+    port: childEnv.PLAYWRIGHT_PORT ?? null,
+    baseUrl:
+      env.PLAYWRIGHT_BASE_URL ?? (childEnv.PLAYWRIGHT_PORT ? `http://127.0.0.1:${childEnv.PLAYWRIGHT_PORT}` : null),
+    remote: Boolean(remote),
+    outputDir: ci ? null : paths.outputDir,
+    queued: lock?.protected ?? false,
+    lock: lockInfo,
+    startedAt: new Date().toISOString(),
+  };
+  writeRunRecord(runRecord, runRecordPath);
+  log(
+    `${PREFIX} run and lock status recorded in ${runRecordPath === RUN_RECORD ? path.relative(REPO_ROOT, runRecordPath) : runRecordPath}`
+  );
+
+  let groupRegistrationFailed = false;
+  const recordUnprotectedFallback = (reason) => {
+    groupRegistrationFailed = true;
+    const fallbackReason = 'process-group-registration-failed: ' + reason;
+    lockInfo = {
+      status: 'unprotected',
+      reason: fallbackReason,
+      classes: {
+        e2e: { status: 'unprotected', reason: fallbackReason },
+        heavy: { status: 'unprotected', reason: fallbackReason },
+      },
+    };
+    runRecord = { ...runRecord, queued: false, lock: lockInfo };
+    writeRunRecord(runRecord, runRecordPath);
+    log(PREFIX + ' run is unprotected because process-group registration failed');
+  };
+  lock?.onLost?.((reason) => {
+    lockInfo = { ...lockInfo, status: 'lost', reason, classes: { e2e: classState('e2e'), heavy: classState('heavy') } };
+    runRecord = { ...runRecord, lock: lockInfo, lockLostAt: new Date().toISOString() };
+    writeRunRecord(runRecord, runRecordPath);
+    log(PREFIX + ' lock lost (' + reason + '); suite continues and the run record was updated');
+  });
 
   try {
-    if (queued) lock.startRenewal((why) => log(`${PREFIX} ${why}`));
-    const code = await spawnSuite(playwrightArgv, { ...options, env: childEnv, quiet });
-    if (!ci) writeRunRecord({ ...runRecord, exitCode: code, finishedAt: new Date().toISOString() }, runRecordPath);
+    const code = await spawnSuite(playwrightArgv, {
+      ...options,
+      env: childEnv,
+      quiet,
+      lock,
+      onUnprotected: recordUnprotectedFallback,
+    });
+    if (!groupRegistrationFailed) {
+      lockInfo = {
+        ...lockInfo,
+        status: lock?.status ?? (skipReason ? 'skipped' : 'unprotected'),
+        reason: lock?.reason ?? skipReason ?? lockSetupReason ?? null,
+        classes: { e2e: classState('e2e'), heavy: classState('heavy') },
+      };
+    }
+    writeRunRecord(
+      { ...runRecord, lock: lockInfo, exitCode: code, finishedAt: new Date().toISOString() },
+      runRecordPath
+    );
     return code;
   } finally {
-    lock?.release();
+    await lock?.release?.();
   }
 }
-
 const HELP = [
   `${PREFIX} node scripts/e2e-run.mjs [playwright args...]`,
   '',
@@ -239,20 +358,21 @@ const HELP = [
   '  --strictPort, so a busy port is a startup failure rather than a silent attach to',
   '  another checkout. PLAYWRIGHT_BASE_URL and PLAYWRIGHT_REUSE_EXISTING_SERVER are refused.',
   '',
-  '  THE QUEUE: the run also takes the swarm lock e2e/.swarm-e2e-runner so two agents',
-  '  rarely run e2e at once. It is advisory - a run never refuses to start because of it,',
-  '  and a board that cannot be reached just means no queue. Two runs at once is fine.',
+  '  THE QUEUE: the run takes kernel-released e2e and heavy slots from the clone’s shared',
+  '  ph-locks directory. A healthy queue serializes runs; broken lock machinery is logged',
+  '  and recorded as unprotected without failing the suite. PH_LOCK_MAX_WAIT is optional.',
   '',
   '  Quiet output is the default. --verbose (or E2E_QUIET=0) streams suite output;',
   '  --quiet (or E2E_QUIET=1) explicitly captures it, replaying only on failure.',
   '  This keeps a green run from flooding the terminal with minutes of list-reporter',
   '  lines - the same batching strategy the commit and push gates use.',
   '',
-  '  Environment: E2E_LOCK_TIMEOUT, E2E_LOCK_POLL, E2E_LOCK_LEASE, E2E_SKIP_LOCK=1,',
-  '  E2E_QUIET=0|1, E2E_ALLOW_REMOTE=1. Implementation modules live under scripts/e2e-run/.',
+  '  Environment: PH_LOCK_MAX_WAIT, PH_LOCK_MAX_HOLD, PH_HEAVY_SLOTS, E2E_SKIP_LOCK=1,',
+  '  E2E_QUIET=0|1, E2E_ALLOW_REMOTE=1. Use --no-lock only for a deliberate bypass.',
 ].join('\n');
 
 export async function main(argv) {
+  assertSupportedPlatform();
   try {
     return await run(argv);
   } catch (error) {

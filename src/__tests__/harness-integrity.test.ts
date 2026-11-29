@@ -843,6 +843,26 @@ const readPlaywrightForbidOnly = async (ci: string | undefined) => {
   }
 };
 
+const readPlaywrightCiPolicy = async (ci: string | undefined) => {
+  const previous = process.env.CI;
+  if (ci === undefined) delete process.env.CI;
+  else process.env.CI = ci;
+  vi.resetModules();
+  try {
+    const config = await loadPlaywrightConfig();
+    return {
+      retries: config.retries,
+      globalTimeout: config.globalTimeout,
+      workers: config.workers,
+      reporterCount: Array.isArray(config.reporter) ? config.reporter.length : 0,
+    };
+  } finally {
+    if (previous === undefined) delete process.env.CI;
+    else process.env.CI = previous;
+    vi.resetModules();
+  }
+};
+
 describe('harness configuration guards (the AGENTS.md test traps)', () => {
   const rootTest = rootProjectConfig.test;
   const e2eTest = e2eProjectConfig.test;
@@ -1135,9 +1155,23 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       '`playwright.config.ts` does not set `forbidOnly` unconditionally, so a committed `test.only` is a silent scope reduction on every LOCAL run: the suite collects one test, prints it green, and the operator reads green as coverage. Set it to the literal `true`.'
     ).toBe(true);
     expect(
-      await readPlaywrightForbidOnly('1'),
+      await readPlaywrightForbidOnly('true'),
       '`playwright.config.ts` stops forbidding `test.only` under CI. That half used to hold; the guard is `true` in BOTH readings or it is not a guard.'
     ).toBe(true);
+  });
+
+  it.each([
+    [undefined, false],
+    ['true', true],
+    ['1', true],
+    ['0', false],
+    ['false', false],
+  ])('uses strict CI parsing for Playwright config when CI=%s', async (ci, expectedCi) => {
+    const policy = await readPlaywrightCiPolicy(ci);
+    expect(policy.retries).toBe(expectedCi ? 2 : 0);
+    expect(policy.reporterCount).toBe(expectedCi ? 3 : 2);
+    expect(policy.globalTimeout).toBe(expectedCi ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000);
+    expect(policy.workers).toBe(process.platform === 'win32' ? 1 : expectedCi ? undefined : 1);
   });
 
   it('turns flaky tests into failures on every run, not only under CI', () => {

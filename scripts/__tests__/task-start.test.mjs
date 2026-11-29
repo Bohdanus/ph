@@ -1,0 +1,274 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
+import { main as mainFreeze } from '../main-freeze.mjs';
+import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { parseArgs, provisionTask } from '../task-start.mjs';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const roots = [];
+const cleanupCallbacks = [];
+
+function createRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'ph-task-start-'));
+  roots.push(root);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Task Start Test');
+  git('config', 'user.email', 'task-start@example.invalid');
+  writeFileSync(join(root, '.gitignore'), '.kilo\n');
+  writeFileSync(join(root, 'README.md'), 'base\\n');
+  git('add', '.gitignore', 'README.md');
+  git('commit', '-qm', 'base');
+  expect(registerMainWorktree(root, { required: true })).toBe(true);
+  return { root, git, commonDir: resolve(root, '.git') };
+}
+
+afterEach(() => {
+  for (const cleanup of cleanupCallbacks.splice(0)) {
+    try {
+      cleanup();
+    } catch {}
+  }
+  for (const root of roots.splice(0)) {
+    try {
+      thawCheckout({ cwd: root, gitDir: join(root, '.git') });
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('task worktree provisioning', () => {
+  it('is idempotent for a slug even when it is rerun on a later date', async () => {
+    const repo = createRepo();
+    const install = () => 'hooks installed';
+    const first = await provisionTask({
+      cwd: repo.root,
+      slug: 'steady-task',
+      host: 'codex',
+      nativeChatId: null,
+      now: new Date('2026-11-28T12:00:00.000Z'),
+      install,
+      installDeps: () => {},
+    });
+    const second = await provisionTask({
+      cwd: repo.root,
+      slug: 'steady-task',
+      host: 'codex',
+      nativeChatId: null,
+      now: new Date('2026-12-02T12:00:00.000Z'),
+      install,
+      installDeps: () => {},
+    });
+
+    expect(first).toMatchObject({ created: true, adopted: false, branch: 'task/steady-task-20261128' });
+    expect(second).toMatchObject({ created: false, adopted: false, branch: first.branch, ownerId: first.ownerId });
+    expect(second.worktreePath).toBe(first.worktreePath);
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+  });
+
+  it('adopts only an already registered non-main worktree', async () => {
+    const repo = createRepo();
+    const adoptedPath = join(repo.root, '.kilo', 'worktrees', 'host-created');
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'agent/host-created', adoptedPath, 'main'], {
+      cwd: repo.root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const adopted = await provisionTask({
+      cwd: repo.root,
+      adopt: adoptedPath,
+      host: 'copilot',
+      nativeChatId: null,
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(adopted).toMatchObject({ created: false, adopted: true, branch: 'agent/host-created' });
+    expect(adopted.worktreePath).toBe(adoptedPath);
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        adopt: join(repo.root, 'not-registered'),
+        host: 'codex',
+        nativeChatId: null,
+        install: () => '',
+        installDeps: () => {},
+      })
+    ).rejects.toThrow(/not a live worktree/);
+  });
+
+  it('rejects a symlinked .kilo task container without writing outside the checkout', async () => {
+    const repo = createRepo();
+    const outside = mkdtempSync(join(tmpdir(), 'ph-task-start-outside-'));
+    roots.push(outside);
+    symlinkSync(outside, join(repo.root, '.kilo'));
+
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        slug: 'symlink-container',
+        host: 'codex',
+        nativeChatId: null,
+        install: () => 'hooks installed',
+        installDeps: () => {},
+      })
+    ).rejects.toThrow(/not a real directory/);
+
+    expect(readdirSync(outside)).toEqual([]);
+    expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('symlink-container');
+    expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
+  });
+
+  it('creates a missing ignored task container and refreezes the main mirror', async () => {
+    const repo = createRepo();
+    freezeCheckout({ cwd: repo.root, gitDir: join(repo.root, '.git') });
+    chmodSync(repo.root, 0o755);
+    rmSync(join(repo.root, '.kilo'), { recursive: true, force: true });
+    chmodSync(repo.root, 0o555);
+
+    const result = await provisionTask({
+      cwd: repo.root,
+      slug: 'restore-freeze',
+      host: 'codex',
+      nativeChatId: null,
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(result.created).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(join(repo.root, '.kilo')).mode & 0o077).toBe(0);
+      expect(statSync(join(repo.root, '.kilo', 'worktrees')).mode & 0o077).toBe(0);
+    }
+    expect(readdirSync(join(repo.root, '.kilo', 'worktrees'))).toContain('restore-freeze');
+    expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('frozen');
+    expect(() => writeFileSync(join(repo.root, 'stray.txt'), 'blocked\n')).toThrow();
+  });
+
+  it('refuses provisioning when the landing lock is unavailable', async () => {
+    const repo = createRepo();
+    const install = vi.fn(() => 'hooks installed');
+    const installDeps = vi.fn();
+    const release = vi.fn();
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        slug: 'lock-unavailable',
+        host: 'codex',
+        nativeChatId: null,
+        acquireLock: async () => ({ protected: false, release }),
+        install,
+        installDeps,
+      })
+    ).rejects.toThrow(/land lock is unavailable/);
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    expect(installDeps).not.toHaveBeenCalled();
+    expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('lock-unavailable');
+    expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
+  });
+
+  it('refuses direct mirror freezing when the landing lock is unprotected', async () => {
+    const repo = createRepo();
+    const release = vi.fn();
+    const result = await mainFreeze(['freeze'], {
+      cwd: repo.root,
+      acquireLock: async () => ({ protected: false, release }),
+    });
+
+    expect(result).toBe(1);
+    expect(release).toHaveBeenCalledOnce();
+    expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
+  });
+
+  it('keeps new worktrees under the primary checkout when started from a task worktree', async () => {
+    const repo = createRepo();
+    const sourcePath = join(repo.root, '.kilo', 'worktrees', 'source');
+    const parent = join(repo.root, '.kilo', 'worktrees');
+    mkdirSync(parent, { recursive: true });
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'agent/source', sourcePath, 'main'], {
+      cwd: repo.root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const created = await provisionTask({
+      cwd: sourcePath,
+      slug: 'child-task',
+      host: 'codex',
+      nativeChatId: null,
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(created.worktreePath).toBe(join(repo.root, '.kilo', 'worktrees', 'child-task'));
+    expect(created.worktreePath).not.toContain(join(sourcePath, '.kilo'));
+  });
+
+  it('anchors provisioning to the registered main mirror in a bare clone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-task-start-bare-'));
+    roots.push(root);
+    const commonDir = join(root, 'repo.git');
+    const seedPath = join(root, 'seed');
+    const mainPath = join(root, 'main-checkout');
+    const sourcePath = join(mainPath, '.kilo', 'worktrees', 'source-worktree');
+    execFileSync('git', ['init', '--bare', '-q', '-b', 'main', commonDir], { cwd: root });
+    execFileSync('git', ['init', '-q', '-b', 'main', seedPath], { cwd: root });
+    const seedGit = (...args) =>
+      execFileSync('git', args, { cwd: seedPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    seedGit('config', 'user.name', 'Task Start Bare Test');
+    seedGit('config', 'user.email', 'task-start-bare@example.invalid');
+    writeFileSync(join(seedPath, '.gitignore'), '.kilo\n');
+    writeFileSync(join(seedPath, 'README.md'), 'base\n');
+    seedGit('add', '.gitignore', 'README.md');
+    seedGit('commit', '-qm', 'base');
+    const baseSha = seedGit('rev-parse', 'HEAD');
+    execFileSync('git', ['--git-dir', commonDir, 'fetch', '-q', seedPath, 'main'], { cwd: root });
+    execFileSync('git', ['--git-dir', commonDir, 'update-ref', 'refs/heads/main', baseSha], { cwd: root });
+    execFileSync('git', ['--git-dir', commonDir, 'worktree', 'add', '-q', mainPath, 'main'], { cwd: root });
+    expect(registerMainWorktree(mainPath, { required: true })).toBe(true);
+    const mainGitDir = execFileSync('git', ['-C', mainPath, 'rev-parse', '--absolute-git-dir'], {
+      encoding: 'utf8',
+    }).trim();
+    const taskContainer = join(mainPath, '.kilo', 'worktrees');
+    mkdirSync(taskContainer, { recursive: true });
+    execFileSync('git', ['-C', mainPath, 'worktree', 'add', '-q', '-b', 'agent/source', sourcePath, 'main'], {
+      cwd: mainPath,
+    });
+    cleanupCallbacks.push(() => thawCheckout({ cwd: mainPath, gitDir: mainGitDir }));
+
+    const created = await provisionTask({
+      cwd: sourcePath,
+      slug: 'bare-child',
+      host: 'codex',
+      nativeChatId: null,
+      acquireLock: async () => ({ protected: true, release: async () => {} }),
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(created.worktreePath).toBe(join(mainPath, '.kilo', 'worktrees', 'bare-child'));
+    expect(created.worktreePath).not.toContain(join(sourcePath, '.kilo'));
+    expect(freezeStatus({ cwd: mainPath, gitDir: mainGitDir })).toBe('frozen');
+  });
+
+  it('parses the documented task-start options and rejects conflicting modes', () => {
+    expect(
+      parseArgs(['steady-task', '--host', 'kilo', '--deps', 'none', '--chat', 'ses_0123456789ABCDEFGHijklmnop'])
+    ).toMatchObject({
+      slug: 'steady-task',
+      host: 'kilo',
+      deps: 'none',
+      nativeChatId: 'ses_0123456789ABCDEFGHijklmnop',
+    });
+    expect(() => parseArgs(['steady-task', '--adopt', '/tmp/another'])).toThrow(/either a slug or --adopt/);
+  });
+});

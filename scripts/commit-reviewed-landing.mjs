@@ -19,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { isProjectMainWorktree } from './merge-takeover-guard.mjs';
 import { readMergeHeadRefs, resolveWorktree } from './main-worktree-guard.mjs';
 import { assertLandingLease } from './main-landing.mjs';
+import { hasChatTrailer, hasRequiredTrailers } from './lib/landing/message.mjs';
+export { hasChatTrailer, hasRequiredTrailers } from './lib/landing/message.mjs';
 
 function git(args, { cwd = process.cwd(), env = process.env, input } = {}) {
   const result = spawnSync('git', args, {
@@ -33,38 +35,6 @@ function git(args, { cwd = process.cwd(), env = process.env, input } = {}) {
     throw new Error(detail || `git ${args.join(' ')} failed with status ${result.status}`);
   }
   return result.stdout.trim();
-}
-
-function readTrailers(message, { cwd, env }) {
-  const parsed = git(['interpret-trailers', '--parse'], { cwd, env, input: message });
-  const trailers = parsed.split('\n').filter(Boolean);
-  const values = new Map();
-  for (const trailer of trailers) {
-    const split = trailer.indexOf(':');
-    if (split < 0) continue;
-    const key = trailer.slice(0, split).trim().toLowerCase();
-    const value = trailer.slice(split + 1).trim();
-    if (!values.has(key)) values.set(key, []);
-    values.get(key).push(value);
-  }
-  return values;
-}
-
-export function hasChatTrailer(message, { cwd, env, expectedChat }) {
-  const chats = readTrailers(message, { cwd, env }).get('chat');
-  return chats?.length === 1 && Boolean(chats[0]) && (expectedChat === undefined || chats[0] === expectedChat);
-}
-
-export function hasRequiredTrailers(message, { cwd, env, expectedBranch, expectedChat }) {
-  const values = readTrailers(message, { cwd, env });
-  const chats = values.get('chat');
-  return (
-    values.get('branch')?.length === 1 &&
-    values.get('branch')[0] === expectedBranch &&
-    chats?.length === 1 &&
-    Boolean(chats[0]) &&
-    chats[0] === expectedChat
-  );
 }
 
 function isReviewedLanding(
@@ -208,6 +178,9 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
       cwd,
       env: {
         ...env,
+        // Pins and lease were verified above; allow the pre-commit gate to run
+        // from the protected main checkout for this reviewed landing only.
+        PH_ALLOW_MAIN_NPM: '1',
         GIT_INDEX_FILE: indexSnapshot,
         KILO_REVIEWED_LANDING_MARKER: markerPath,
         KILO_REVIEWED_LANDING_TOKEN: markerToken,
