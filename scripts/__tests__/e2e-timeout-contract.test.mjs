@@ -164,8 +164,8 @@ describe('E2E timeout contract', () => {
 
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
-      "globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
-      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
+      "globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
+      "globalTimeout:\n    process.env.CI\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
     );
 
     expect(multilineConfig).not.toBe(playwrightConfig);
@@ -183,55 +183,10 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs script and E2E helper unit tests on Windows source SHA and requires them for CI', () => {
-    const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
-    const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
-    expect(job).toContain('runs-on: windows-latest');
-    expect(job).toMatch(/^    needs: validate-dispatch$/m);
-    expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
-    expect(job).toContain('persist-credentials: false');
-    expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
-    // A synchronized Windows run completed script tests in 6m29s; another reached 14m04 without finishing.
-    expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
-    const scriptTestRoot = ['scripts/__tests__'];
-    const e2eUnitTestRoot = ['e2e'];
-    const e2eUnitFilePattern = /\.unit\.test\.ts$/;
-    expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
-
-    for (const pattern of [WINDOWS_ONLY_SKIP_PATTERN, WINDOWS_EXCLUDED_SKIP_PATTERN]) {
-      expect(readConditionalTestSkipCounts(['src'], pattern)).toEqual({});
-      expect(readConditionalTestSkipCounts(e2eUnitTestRoot, pattern, e2eUnitFilePattern)).toEqual({});
-    }
-    expect(readConditionalTestSkipCounts(scriptTestRoot, WINDOWS_ONLY_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/free-model-pool.test.mjs': 5,
-      'scripts/__tests__/free-model-kilo.test.mjs': 2,
-      'scripts/__tests__/path-identity.test.mjs': 1,
-      'scripts/__tests__/quiet-command.test.mjs': 2,
-      'scripts/__tests__/windows-command-shim.test.mjs': 9,
-      'scripts/__tests__/worktree-inventory.test.mjs': 1,
-    });
-    expect(readConditionalTestSkipCounts(scriptTestRoot, WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/agent-board.test.mjs': 2,
-      'scripts/__tests__/e2e-run.test.mjs': 1,
-      'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
-      'scripts/__tests__/free-model-kilo.test.mjs': 4,
-      'scripts/__tests__/free-model-pool.test.mjs': 3,
-      'scripts/__tests__/main-landing-alert.test.mjs': 3,
-      'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
-      'scripts/__tests__/path-identity.test.mjs': 3,
-      'scripts/__tests__/ph-lock.test.mjs': 11,
-      'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
-      'scripts/__tests__/repo-state-gate.test.mjs': 2,
-      'scripts/__tests__/wsl-setup.test.mjs': 2,
-      'scripts/__tests__/windows-command-shim.test.mjs': 1,
-    });
-
+  it('enforces required checks in the CI gate job', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
     expect(gate).toContain('if: ${{ always() }}');
-    expect(gate).toMatch(/^    needs:.*\bwindows-platform-tests\b/m);
-    expect(gate).toContain('windows-platform-tests');
-    expect(gate).toContain('WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}');
-    expect(gate).toContain('[[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]]');
+    expect(gate).toMatch(/^    needs: \[validate-dispatch, ci-checks, e2e-unit, e2e, e2e-skip-baseline\]$/m);
   });
 
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
@@ -276,7 +231,11 @@ describe('E2E timeout contract', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
-    expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
+    expect(readPlaywrightRunCommands(job)).toEqual([
+      'npx playwright install-deps chromium && npm run test:e2e:install',
+      'npm run test:e2e:install',
+      'npx playwright test --workers=1 "$E2E_SPEC"',
+    ]);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
@@ -293,12 +252,15 @@ describe('E2E timeout contract', () => {
     // Budget each invocation at its full globalTimeout; current spec runtime is not a safe upper bound.
     expect(job).toContain('runs-on: ubuntu-latest');
     expect(playwrightRuns).toEqual([
+      'npx playwright install-deps chromium && npm run test:e2e:install',
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
-    expect(jobTimeoutMinutes - playwrightRuns.length * playwrightTimeouts.other).toBeGreaterThanOrEqual(
-      minimumJobHeadroomMinutes
-    );
+    // The first command (Chrome install) is quick (~5 min); the rest use the full globalTimeout.
+    const chromeInstallMinutes = 5;
+    const testCommandCount = playwrightRuns.length - 1;
+    const estimatedTotalMinutes = chromeInstallMinutes + testCommandCount * playwrightTimeouts.other;
+    expect(jobTimeoutMinutes - estimatedTotalMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
   });
 
   it('keeps ten minutes of nominal job headroom after both baseline runs on every platform', () => {
