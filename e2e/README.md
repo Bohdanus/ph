@@ -81,9 +81,9 @@ intermittent, it also looks exactly like a real race, so the two get conflated a
 both get filed as "flaky".
 
 **To be precise about the evidence:** no operator-input-caused failure has ever been
-reproduced in this suite. Headless is a preventive default. The following headed and
-headless failures were measured with the previous raw-CDP screenshot helper; they are
-historical observations, not results for the current Playwright-backed helper:
+reproduced in this suite. Headless is a preventive default. What _was_ measured, and
+what made headless the default rather than a preference, is that headed mode also
+changed which tests fail, independently of any human:
 
 | formerly failing tests                                                                                                                                                                                                                                                                                                                | headed | headless |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------- |
@@ -91,10 +91,11 @@ historical observations, not results for the current Playwright-backed helper:
 | two cases in that file's `captureCanvasScreenshot at an emulated deviceScaleFactor of 2` block — `reports the emulated ratio, so the override provably applied` and `returns the box region at one integral scale`                                                                                                                    | pass   | 2 fail   |
 
 The two groups were disjoint and each mode's set reproduced identically across
-repeats. `captureCanvasScreenshot` now uses Playwright's screenshot API, and its
-current headless spec verifies clip location, device scale and unchanged viewport
-geometry. Current headed behavior remains unmeasured; per `AGENTS.md`, agents do not
-run headed tests because operator input can become indistinguishable from a real race.
+repeats. Both are now fixed — the assertions no longer name a capture scale, so they
+are mode-independent by construction — and the suite is green headless. A headed run
+is expected to be green too, but that has not been measured here, and per
+`AGENTS.md` it should not be: an operator's stray click reaching the page is
+indistinguishable from a real race, so a green headed run would be weak evidence.
 
 **What headless does not fix:** a real race. This suite had one —
 `sidebar-keyboard.spec.ts` raced on "flyout closed after Enter" and fired in **headless**
@@ -152,15 +153,48 @@ The outcome is binary: **you get a server this run started, or you get a red run
 third state. Each run also writes its port to `.kilo/e2e-last-run.json` and prints it, so a run
 that fails an hour later is diagnosable from the port that actually served it.
 
-### Kernel queue and process cleanup
+### The queue: advisory, and never a gate
 
-The wrapper acquires kernel-released slots from the clone's shared `ph-locks` directory in a fixed order: `e2e`, then `heavy`. A healthy queue serializes the run and waits indefinitely by default; a full queue does not time out and start a second suite. The keeper holds `flock` and registers the suite process group so wrapper death releases the lock and kills leftover browser/Vite processes.
+The run also takes a swarm lock on `e2e/.swarm-e2e-runner` so two agents rarely run e2e at
+once — less port pressure, less CPU contention, one readable log at a time. **It is only a
+queue:**
 
-If the lock setup is broken (for example Perl is missing, the lock directory is unwritable, or the filesystem is unsupported), the wrapper prints an `UNPROTECTED` line, records the state in `.kilo/e2e-last-run.json`, and still runs the suite. `PH_LOCK_MAX_WAIT` provides an explicit bounded-wait escape that proceeds unprotected. `E2E_SKIP_LOCK=1` or `--no-lock` is a deliberate recorded bypass. CI parsing is strict: only `CI=true` and `CI=1` are CI; `0`, `false`, and empty values are local and queue normally.
+- Two runs may proceed at the same time. That is survivable and needs no coordination — each
+  has its own port and its own output directory.
+- If the board cannot be reached, the run says so and starts.
+- If the wait times out, the run says so and starts.
 
-`PH_LOCK_MAX_HOLD` sets the watchdog deadline; the default is 60 minutes, above Playwright's 45-minute global timeout. `PH_HEAVY_SLOTS` overrides the current placeholder slot count, and `PH_LOCK_DIR` can point several clones at one local POSIX filesystem. The default heavy-slot formula is provisional until the documented memory-measurement spike is complete.
+**No run ever refuses to start because of the lock.** A queue that can block a merge gate is a
+gate, and a gate that is not 100% enforceable is worse than no gate: it looks like a guarantee
+and is not one. An earlier version exited 4 when it could not have the lock, and that is exactly
+the trap this section exists to prevent.
 
-A raw Playwright invocation bypasses this wrapper. `e2e/global-setup/lock-warning.ts` warns when the queue was not acquired; use `npm run test:e2e` for local runs. The port/own-server guarantee is separate from the queue.
+`npm run swarm status` shows the holder as `e2e-run/<branch>/<pid>` while a suite is in flight:
+the branch says which checkout, the pid says which process. The holder is a **run** rather than a
+branch because board identity is the branch and a branch never conflicts with itself.
+
+| Variable           | Default  | What it does                                          |
+| ------------------ | -------- | ----------------------------------------------------- |
+| `E2E_LOCK_TIMEOUT` | `600000` | Milliseconds to queue before going ahead anyway.      |
+| `E2E_LOCK_POLL`    | `3000`   | Milliseconds between queue re-checks.                 |
+| `E2E_LOCK_LEASE`   | `30m`    | A DURATION, not milliseconds. See below.              |
+| `E2E_SKIP_LOCK`    | unset    | `1` skips the queue, loudly. Only scheduling is lost. |
+| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL`, and is logged.     |
+
+The units are mixed and that is a trap worth naming: **`E2E_LOCK_TIMEOUT` and
+`E2E_LOCK_POLL` are plain millisecond counts** (`E2E_LOCK_TIMEOUT=5000`), while
+**`E2E_LOCK_LEASE` is a duration** (`30m`, `90s`, `2h`, or a bare number of
+minutes). They are not interchangeable, and they fail in opposite ways —
+`E2E_LOCK_TIMEOUT=5m` is `NaN`, so it is silently ignored and you get the
+10-minute default, while a malformed lease is reported and replaced. A typo in
+either costs scheduling and nothing else.
+
+`--no-lock` is the same as `E2E_SKIP_LOCK=1`. The queue is skipped automatically under `CI`,
+where one job owns one checkout outright. The lease is renewed while the suite runs, because the
+board never renews a file lock itself, and a renewal that fails is a message rather than a
+failure: both runs have their own ports. A holder whose process is gone is reclaimed rather than
+waited out, which is why a killed run does not cost the next one its full timeout — the holder
+identity carries the pid, and only identities this wrapper created are probed.
 
 ### Ports and servers
 
@@ -235,8 +269,8 @@ bare `playwright show-report`, which resolves `playwright-report`, and a per-run
 folder would leave it with nothing to open. The report is a viewer; the failure
 PNGs and traces it draws from are the ones under `test-results/runs/<run-id>/`.
 
-The project defaults to the system Chrome channel (`channel: 'chrome'`), so
-install it once with:
+The project defaults to the exact Chrome for Testing version declared in
+`scripts/chrome-for-testing.ts`. Install that browser once with:
 
 ```bash
 npm run test:e2e:install
@@ -508,11 +542,12 @@ Two more consequences of the same geometry, both of which have bitten a spec her
   cheap way to get a full-document layer (`GradientToolArea` also refuses to run
   on the bedrock layer at all).
 
-One test remains declared `test.skip`: the Photopea PSD round-trip needs the external
-photopea.com service. The viewport-drawing pixel assertion is active again after the capture
-helper moved to Playwright's screenshot API; it keeps the measured per-window bound and has no
-retry or platform-specific tolerance. Its historical failure and current verification are in
-`TEST-FLAKES.md` §12.
+2 tests are declared `test.skip`: the Photopea PSD round-trip (needs the external
+photopea.com) and `viewport-drawing.spec.ts`, which is skipped by the operator's
+decision of 2026-09-29 because it is intermittently red (1 run in 4, failing case
+moving between cases). That is a **gate decision, not a fix and not a waiver**: the
+defect is open in `TEST-FLAKES.md` §12 with its exact remaining verification, and the
+skip is not permission to loosen the assertion, raise the bound or add retries.
 CI compares these identities with `skip-baseline.json` after collecting all three
 platforms and both shards. Each reviewed skip must appear once per platform, so a
 change in shard assignment does not count as a new or missing skip.
@@ -570,7 +605,8 @@ window is to ask for one explicitly. `PLAYWRIGHT_ALLOW_HEADED=1` is that switch,
 neither is `PLAYWRIGHT_HEADED` — the latter is the name a model reaches for first
 when it wants a window, and that must not be sufficient on its own.
 
-To use a browser other than Chrome, set `PLAYWRIGHT_CHANNEL` yourself:
+For a local run only, to use a branded browser channel other than the pinned Chrome
+for Testing build, set `PLAYWRIGHT_CHANNEL` yourself. CI ignores this override:
 
 ```bash
 PLAYWRIGHT_CHANNEL=msedge npm run test:e2e
@@ -585,11 +621,11 @@ PLAYWRIGHT_CHANNEL=msedge npm run test:e2e
 `e2e-unit` is the **blocking** gate for this directory: it runs
 `npm run test:e2e:unit`, then `npm run test:e2e:unit:coverage`, and uploads
 `coverage-e2e/` as the `e2e-helper-coverage-<run-id>-attempt-<attempt>` artifact. It
-needs no browser and no application instance. The coverage step is ordered after the gate on purpose, so a
-failure there is reported against a job whose tests already passed and can never
-stand in for the gate; and because `vitest.e2e.config.ts` declares no coverage
-thresholds, that step cannot go red on a percentage — only a failing test turns it
-red.
+needs no browser and no application instance. The coverage run is also a gate: it
+re-runs the helper tests with an explicit source include list and enforces per-file
+floors of 50% lines, 50% statements, 50% branches and 35% functions. It is ordered
+after the ordinary test gate so coverage failures are reported separately and cannot
+hide a failing test run.
 
 It is a **separate job** rather than a step inside `ci-checks` on purpose. Sharing a
 job would mean this coverage is only ever reached after the app pipeline's own steps
@@ -614,9 +650,11 @@ so one platform's failure does not cancel the others. `darwin/`, `win32/`, and
 `linux/` visual-regression baselines are committed. Refresh Linux images only with
 the `mirror` workflow command documented in `../docs/E2E-MIRROR.md`.
 
-`e2e` installs Chrome (`channel: 'chrome'`, the stable channel Playwright
-installs) and runs the browser tests against the dev server started by
-`playwright.config.ts`.
+`e2e` installs the pinned Chrome for Testing build declared in
+`scripts/chrome-for-testing.ts` and runs the browser tests against the dev server
+started by `playwright.config.ts`. Linux also installs Chromium's shared system
+dependencies. CI ignores `PLAYWRIGHT_CHANNEL`, so all six matrix legs use the same
+browser version.
 
 Two things are still unmeasured, and neither is a reason to unblock a matrix leg —
 both concern configurations the job does not run in:

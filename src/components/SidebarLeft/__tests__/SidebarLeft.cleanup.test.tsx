@@ -7,6 +7,10 @@ const LONG_PRESS_DELAY = FLYOUT_LONG_PRESS_MS;
 
 describe('SidebarLeft cleanup', () => {
   useSidebarLeftHarness();
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it('clears the long-press timeout on unmount', () => {
     vi.useFakeTimers();
     const { unmount } = render(<SidebarLeft />);

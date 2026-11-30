@@ -1,7 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { normalizeOwnServerBaseUrl } from './e2e/global-setup/foreign-origin.ts';
-import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';
-import { isCi } from './scripts/lib/ci-flag.mjs';
+import { getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -20,12 +18,7 @@ import { isCi } from './scripts/lib/ci-flag.mjs';
  * alone when the caller has already chosen one, and under `CI`.
  */
 const port = process.env.PLAYWRIGHT_PORT ?? '5173';
-const baseUrl = `http://127.0.0.1:${port}`;
-const configuredBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
-const testBaseUrl = normalizeOwnServerBaseUrl(configuredBaseUrl, baseUrl);
-const ci = isCi(process.env);
-// Keep both Chrome projects on the same unpinned system channel.
-const browserSelection = { channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' };
+const baseUrl = `http://localhost:${port}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -58,7 +51,7 @@ export default defineConfig({
   // reads the config with `CI` deleted AND set, because one reading does not
   // discriminate — `!!process.env.CI` is already `true` under CI.
   forbidOnly: true,
-  retries: ci ? 2 : 0,
+  retries: process.env.CI ? 2 : 0,
   // A FLAKY test is one that failed an attempt and passed a later one, and
   // Playwright REPORTS that as a pass: `ok()` accepts `"expected"`, `"flaky"` and
   // `"skipped"` alike. `failOnFlakyTests` below turns a pass after retry into a
@@ -86,19 +79,18 @@ export default defineConfig({
   // out, and that is the whole reason this number is not 1800 or more.
   //
   // The macOS two-way shard reached the 20-minute limit after 280 tests, leaving
-  // 11 assigned tests unrun. Give macOS 30 minutes, leaving a nominal 10-minute
-  // gap before its 40-minute job timeout. The job clock also covers checkout and
-  // browser setup, so that gap must cover setup plus report upload. Linux and Windows
-  // keep 20 minutes because this run had no timeout there (jobs 35/40 minutes).
-  // The E2E timeout contract test checks every Playwright workflow against these budgets.
+  // 11 assigned tests unrun. Give macOS 30 minutes while preserving 10 minutes
+  // before its 40-minute job timeout for report upload. Linux and Windows keep
+  // 20 minutes because this run had no timeout there (jobs 35/40 minutes).
   // Local diagnostics retain the longer limit, and --debug disables it.
-  globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
-  // Windows CI shards run one worker. Repeated Windows flakes across unrelated specs
-  // logged `ERR_NO_BUFFER_SPACE` on Vite's React Refresh/HMR requests; reducing the
-  // number of concurrent pages limits pressure on the browser/server connections while
-  // preserving the strict console and flaky-test gates. Linux and macOS keep Playwright's
-  // CPU-based parallelism. Local runs stay sequential so failures are easier to inspect.
-  workers: playwrightWorkerCount(ci, process.platform),
+  globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
+  // CI keeps the default (CPU-percentage) parallelism that `fullyParallel` expects;
+  // local runs stay sequential so a failure is readable one test at a time and the
+  // machine is not running two browsers per core. The port argument that used to sit
+  // here is gone with the old reuse default: each run owns its port, so two runs no
+  // longer fight over one app instance. The readability argument for `workers: 1` is
+  // gone with headed mode: the local report is the same `list` output either way.
+  workers: process.env.CI ? undefined : 1,
   // Three refusals, and all three run for every `playwright test` invocation whatever
   // started it: a visible browser, a base URL this run's own dev server is not
   // serving, and an HTML report that would open itself and never let the run exit.
@@ -111,7 +103,7 @@ export default defineConfig({
   // variables and a CLI `--reporter` all outrank it (runner/index.js:3450, 3511,
   // 5221). The refusal that makes it binding is in e2e/global-setup.ts, which runs
   // before the reporter's onExit.
-  reporter: ci
+  reporter: process.env.CI
     ? [['github'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/results.json' }]]
     : [['list'], ['html', { open: 'never' }]],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
@@ -121,7 +113,7 @@ export default defineConfig({
      * for EVERY invocation, including a bare `npx playwright test`:
      *   E2E_ALLOW_REMOTE=1 PLAYWRIGHT_BASE_URL=https://staging.example.com npx playwright test
      * The run logs which origin it loaded. See e2e/README.md. */
-    baseURL: testBaseUrl,
+    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? baseUrl,
     // HEADLESS IS THE DEFAULT. Do not flip this to headed-on-local.
     //
     // A headed browser puts a live, clickable window on the operator's desktop for
@@ -178,7 +170,7 @@ export default defineConfig({
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
-    // Chrome is a system browser; disable video so it can run without Playwright ffmpeg.
+    // Traces and screenshots preserve failure evidence without per-test video files.
     video: 'off',
   },
 
@@ -188,18 +180,14 @@ export default defineConfig({
       name: 'Google Chrome',
       use: {
         ...devices['Desktop Chrome'],
-        // System Chrome, not Playwright's bundled Chromium. Override with
-        // PLAYWRIGHT_CHANNEL, e.g. PLAYWRIGHT_CHANNEL=msedge.
-        ...browserSelection,
-      },
-    },
-    {
-      name: 'Google Chrome HiDPI',
-      use: {
-        ...devices['Desktop Chrome'],
-        ...browserSelection,
-        // 2x device scale factor to match Retina/high-DPI displays
-        deviceScaleFactor: 2,
+        // CI and normal local runs use this exact Chrome for Testing build. The
+        // CI path ignores channel overrides so an ambient variable cannot drift
+        // the browser; local PLAYWRIGHT_CHANNEL opts into a branded alternative.
+        channel: process.env.CI ? undefined : process.env.PLAYWRIGHT_CHANNEL,
+        launchOptions:
+          process.env.CI || !process.env.PLAYWRIGHT_CHANNEL
+            ? { executablePath: getChromeForTestingExecutablePath() }
+            : undefined,
       },
     },
   ],
@@ -210,7 +198,7 @@ export default defineConfig({
     // above. `--strictPort` makes a port clash a hard failure rather than Vite's
     // default silent hop to 5174, which would leave the tests pointed at a server
     // this run never started.
-    command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `npm run dev -- --port ${port} --strictPort`,
     url: baseUrl,
     // NEVER TRUE, AND NOT CONFIGURABLE. There is no environment variable, no
     // argument and no field to turn this on, and that is the point.
