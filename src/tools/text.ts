@@ -1310,6 +1310,8 @@ export function domOverlayStyle(ctx: Ctx2D | null | undefined, style: ResolvedTe
   };
 }
 
+const TEXT_RASTER_CACHE_MAX_ENTRIES = 256;
+
 const textRasterCache = new Map<string, OffscreenCanvas>();
 
 export function clearTextRasterCache(): void {
@@ -1344,7 +1346,12 @@ export const text =
   (args: TextToolArgs) => {
     const key = textCacheKey(size, args, backingScale);
     const cached = textRasterCache.get(key);
-    if (cached) return [cached];
+    if (cached) {
+      // LRU: move to end (most recently used)
+      textRasterCache.delete(key);
+      textRasterCache.set(key, cached);
+      return [cached];
+    }
 
     // Match the draft preview, which ceils fractional layer bounds before allocating its canvas.
     const canvas = new OffscreenCanvas(Math.ceil(size.width * backingScale), Math.ceil(size.height * backingScale));
@@ -1353,6 +1360,13 @@ export const text =
     ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
 
     renderText(ctx, args);
+    // LRU eviction
+    if (textRasterCache.size >= TEXT_RASTER_CACHE_MAX_ENTRIES) {
+      const oldestKey = textRasterCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        textRasterCache.delete(oldestKey);
+      }
+    }
     textRasterCache.set(key, canvas);
     return [canvas];
   };
