@@ -41,6 +41,7 @@
  *   used in a script. 0 otherwise.
  */
 import { createRequire } from 'node:module';
+import { getChromeForTestingExecutablePath } from './chrome-for-testing.ts';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('@playwright/test');
@@ -70,7 +71,7 @@ const allow = [flag('allow')].filter(Boolean);
 
 const CAPTURED = { consoleErrors: [], consoleWarnings: [], pageErrors: [], requestFailures: [] };
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({ executablePath: getChromeForTestingExecutablePath(), headless: true });
 const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dsf });
 const page = await context.newPage();
 

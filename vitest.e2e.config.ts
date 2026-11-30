@@ -37,9 +37,9 @@ export default defineConfig({
     exclude: [...configDefaults.exclude],
     coverage: {
       provider: 'istanbul',
+      reportOnFailure: true,
       include: ['e2e/**/*.ts'],
       exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/__tests__/**'],
-      reportOnFailure: true,
       reporter: ['text', 'json', 'html'],
       thresholds: {
         perFile: true,
