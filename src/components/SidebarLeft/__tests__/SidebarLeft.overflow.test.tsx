@@ -176,7 +176,7 @@ describe('SidebarLeft overflow', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows every tool group when the rail is tall enough, and no three-dots tile at all', () => {
+  it('shows every tool when the rail is tall enough, and no three-dots tile at all', () => {
     render(<SidebarLeft />);
     setSlotHeight(2000);
 
@@ -581,5 +581,134 @@ describe('SidebarLeft the three-dots tile', () => {
     setSlotHeight(TILE_HEIGHT);
     expect(overflowTile()).not.toBeNull();
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+});
+
+describe('SidebarLeft overflow additional coverage', () => {
+  useSidebarLeftHarness();
+
+  beforeEach(() => {
+    geometry.slotHeight = Number.NaN;
+    ManualResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', ManualResizeObserver);
+    installGeometry();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('handles slot height exactly at boundary values where fit plan may oscillate', () => {
+    render(<SidebarLeft />);
+
+    // Exactly at the threshold for N tiles: N * TILE_HEIGHT + (N-1) * GAP
+    // GAP = 1.5 (gap-1.5 in toolbar-tools class) = 24px in Tailwind
+    // But the plan uses TILE_HEIGHT + 2 for spacing in its budget
+    // Test exact boundary heights
+    for (const n of [1, 2, 3, 4, 5]) {
+      const exactHeight = n * TILE_HEIGHT + (n - 1) * 1.5;
+      setSlotHeight(exactHeight);
+
+      // Should either fit N or N-1 tiles consistently
+      const count = visibleTools().length;
+      expect(count).toBeGreaterThanOrEqual(n - 1);
+      expect(count).toBeLessThanOrEqual(n);
+    }
+  });
+
+  it('handles rapid resize oscillations without inconsistent state', () => {
+    render(<SidebarLeft />);
+
+    // Rapidly toggle between heights without waiting for full re-render
+    const heights = [300, 200, 400, 150, 500, 100, 600];
+
+    for (const height of heights) {
+      act(() => {
+        geometry.slotHeight = height;
+        flushObservers();
+      });
+    }
+
+    // Should stabilize to a consistent state
+    const finalTools = visibleTools();
+    expect(finalTools.length).toBeGreaterThan(0);
+    expect(finalTools.length).toBeLessThanOrEqual(toolbarMap.flat().length);
+  });
+
+  it('verifies overflow tile interaction with touch/pointer events beyond contextMenu', () => {
+    vi.useFakeTimers();
+    setSlotHeight(TILE_HEIGHT);
+    render(<SidebarLeft />);
+
+    const tile = overflowTile()!;
+
+    // Test pointer down on overflow tile (should open flyout immediately, no hold)
+    act(() => {
+      fireEvent.pointerDown(tile, { button: 0 });
+    });
+
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    // Test that pressing Escape closes the flyout
+    act(() => {
+      fireEvent.keyDown(tile, { key: 'Escape' });
+    });
+
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('verifies color picker cluster persistence when slot height is 0', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(0);
+
+    // Even at 0 height, the color pickers should remain (they're outside the fit scope)
+    expect(screen.getByTestId('color-pickers')).toBeInTheDocument();
+    expect(screen.getByTestId('foreground-color-swatch')).toBeInTheDocument();
+    expect(screen.getByTestId('background-color-swatch')).toBeInTheDocument();
+    expect(screen.getByTestId('foreground-color-input')).toBeInTheDocument();
+    expect(screen.getByTestId('background-color-input')).toBeInTheDocument();
+    expect(screen.getByTestId('swap-colors-button')).toBeInTheDocument();
+    expect(screen.getByTestId('default-colors-button')).toBeInTheDocument();
+  });
+
+  it('verifies idempotency of multiple flushObservers calls without geometry change', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(300);
+
+    const before = visibleTools();
+
+    // Call flushObservers multiple times without changing geometry
+    for (let i = 0; i < 5; i++) {
+      flushObservers();
+    }
+
+    const after = visibleTools();
+    expect(after).toEqual(before);
+  });
+
+  it('verifies overflow flyout keyboard navigation is not duplicated', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(300);
+    openOverflowFlyout();
+
+    const items = screen.getAllByRole('menuitemradio');
+
+    // ArrowDown should navigate
+    act(() => {
+      fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    });
+
+    // ArrowUp should navigate
+    act(() => {
+      fireEvent.keyDown(items[1], { key: 'ArrowUp' });
+    });
+
+    // Enter should select
+    act(() => {
+      fireEvent.keyDown(items[0], { key: 'Enter' });
+    });
+
+    expect(goToTool).toHaveBeenCalled();
   });
 });
