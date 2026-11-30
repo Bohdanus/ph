@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Draw from '../Draw.tsx';
 import { savedDrawPerPen } from '../../../../tools/settings.ts';
 import type { DrawToolArgs, PenType } from '../../../../tools/draw.ts';
+import { PAINT_FLOW_DEFAULT } from '../../../../util/brush-airbrush.ts';
 
 const PREVIEW_WIDTH = 96;
 const PREVIEW_HEIGHT = 48;
@@ -68,6 +69,10 @@ vi.mock('../../../../hooks/usePointerPosition.ts', () => ({
       isMouseDown: { current: false },
     };
   },
+}));
+
+vi.mock('../../../../hooks/useDevicePixelRatio.ts', () => ({
+  useDevicePixelRatio: () => pointerScale.value,
 }));
 
 vi.mock('../../../../tools/draw.ts', async () => {
@@ -775,6 +780,171 @@ describe('Draw toolbar', () => {
       sizeSlider.focus();
       fireEvent.keyDown(sizeSlider, { key: 'Escape' });
       expect(sizeSlider).toHaveFocus();
+    });
+  });
+});
+
+describe('Draw additional coverage', () => {
+  beforeEach(() => {
+    resetState();
+    resetToolArgs();
+    mockSetToolArgs.mockClear();
+    drawSizeMock.mockClear();
+    drawCreatorMock.mockClear();
+    pointerScale.value = 1;
+  });
+
+  afterEach(() => {
+    resetState();
+    pointerScale.value = 1;
+  });
+
+  describe('Flow slider', () => {
+    beforeEach(() => {
+      resetToolArgs({ penType: 'spray' });
+    });
+
+    it('renders flow slider with correct bounds and step', () => {
+      render(<Draw />);
+
+      const flowSlider = screen.getByLabelText(/Flow/);
+      expect(flowSlider).toBeInTheDocument();
+      expect(flowSlider).toHaveAttribute('min', '1');
+      expect(flowSlider).toHaveAttribute('max', '100');
+      expect(flowSlider).toHaveAttribute('step', '1');
+    });
+
+    it('displays flow value as percentage in readout', () => {
+      render(<Draw />);
+
+      expect(screen.getByText(`${PAINT_FLOW_DEFAULT}%`)).toBeInTheDocument();
+
+      const flowSlider = screen.getByLabelText(/Flow/);
+      fireEvent.change(flowSlider, { target: { value: '50' } });
+
+      // The flow readout is next to the Flow label
+      const flowLabel = screen.getByLabelText(/Flow/);
+      const flowContainer = flowLabel.parentElement;
+      expect(flowContainer).toHaveTextContent('50%');
+
+      fireEvent.change(flowSlider, { target: { value: '100' } });
+
+      expect(flowContainer).toHaveTextContent('100%');
+    });
+
+    it('publishes flow changes to setToolArgs', () => {
+      render(<Draw />);
+
+      const flowSlider = screen.getByLabelText(/Flow/);
+      fireEvent.change(flowSlider, { target: { value: '75' } });
+
+      expect(mockSetToolArgs).toHaveBeenCalledWith(expect.objectContaining({ flow: 75 }));
+    });
+  });
+
+  describe('High DPI preview rendering', () => {
+    it('renders preview at scaled resolution when dpr > 1', () => {
+      const { spy, contexts } = capturePreviewContext();
+      const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
+      try {
+        pointerScale.value = 2;
+        render(<Draw />);
+        expect(blits()).toBeGreaterThan(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('scales canvas backing store by devicePixelRatio', () => {
+      const { spy, last } = capturePreviewContext();
+      try {
+        pointerScale.value = 2;
+        render(<Draw />);
+
+        const ctx = last();
+        expect(ctx.canvas.width).toBe(PREVIEW_WIDTH * 2);
+        expect(ctx.canvas.height).toBe(PREVIEW_HEIGHT * 2);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  describe('Touch interactions', () => {
+    it('TouchSlider accepts touch events without throwing', () => {
+      render(<Draw />);
+
+      const sizeSlider = screen.getByLabelText(/Size/);
+
+      // Simulate touch events - just verify they don't throw
+      fireEvent.touchStart(sizeSlider, {
+        touches: [{ clientX: 100, clientY: 100, identifier: 1 }],
+      });
+      fireEvent.touchMove(sizeSlider, {
+        touches: [{ clientX: 150, clientY: 100, identifier: 1 }],
+      });
+      fireEvent.touchEnd(sizeSlider, {
+        changedTouches: [{ clientX: 150, clientY: 100, identifier: 1 }],
+      });
+
+      // Touch events don't trigger onChange in jsdom, but they shouldn't throw
+      expect(true).toBe(true);
+    });
+  });
+
+  describe('Spray tool pointTimes serialization', () => {
+    beforeEach(() => {
+      resetToolArgs({ penType: 'spray' });
+    });
+
+    it('includes pointTimes array in preview args for spray tool', () => {
+      const { spy } = capturePreviewContext();
+      try {
+        render(<Draw />);
+
+        const previewArgs = lastPreviewArgs();
+        expect(previewArgs).toHaveProperty('pointTimes');
+        expect(previewArgs.pointTimes).toHaveLength(3);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  describe('Accessibility', () => {
+    it('aria labels on dash/gap/flow sliders when conditionally rendered', () => {
+      resetToolArgs({ penType: 'pen-dashed', lineDash: [10, 5] });
+      render(<Draw />);
+
+      expect(screen.getByLabelText(/Dash/)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Gap/)).toBeInTheDocument();
+      // Labels are associated via htmlFor/id, not aria-label
+      expect(screen.getByLabelText(/Dash/)).toHaveAttribute('id', 'dash-size');
+      expect(screen.getByLabelText(/Gap/)).toHaveAttribute('id', 'gap-size');
+
+      resetToolArgs({ penType: 'spray' });
+      const { rerender } = render(<Draw />);
+      rerender(<Draw />);
+
+      expect(screen.getByLabelText(/Flow/)).toHaveAttribute('id', 'flow-slider');
+    });
+  });
+
+  describe('Focus management', () => {
+    it('maintains focus on size slider when pen type changes', () => {
+      resetToolArgs({ penType: 'pen' });
+      const { container, rerender } = render(<Draw />);
+
+      const sizeSlider = container.querySelector('#size-slider') as HTMLInputElement;
+      sizeSlider.focus();
+      expect(sizeSlider).toHaveFocus();
+
+      // Change to pen-dashed which shows dash/gap controls
+      resetToolArgs({ penType: 'pen-dashed', lineDash: [10, 5] });
+      rerender(<Draw />);
+
+      // Size slider should still be focused
+      expect(container.querySelector('#size-slider')).toHaveFocus();
     });
   });
 });
