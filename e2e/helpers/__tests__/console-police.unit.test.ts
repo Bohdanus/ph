@@ -169,11 +169,16 @@ describe('ACCEPTED_CONSOLE_ERRORS', () => {
     // A `urlPattern` on either of the other two would be a narrowing nobody asked for,
     // and it is the shape a future edit takes by accident.
     const scoped = ACCEPTED_CONSOLE_ERRORS.filter((entry) => entry.urlPattern);
-    expect(scoped).toHaveLength(2);
+    expect(scoped).toHaveLength(7);
     const matches = scoped.map((e) => e.match).sort();
     expect(matches).toEqual([
+      'Aborted(both async and sync fetching of the wasm failed)',
+      'Failed to load resource: the server responded with a status of 403 (Forbidden)',
       'Failed to load resource: the server responded with a status of 404 (Not Found)',
       'color-sampler-cap-reached',
+      'failed to asynchronously prepare wasm: both async and sync fetching of the wasm failed',
+      'falling back to ArrayBuffer instantiation',
+      "wasm streaming compile failed: TypeError: Failed to execute 'compile' on 'WebAssembly': HTTP status code is not ok",
     ]);
   });
 
