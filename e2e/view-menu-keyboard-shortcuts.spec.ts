@@ -112,6 +112,7 @@ test.describe('View menu keyboard shortcuts', () => {
   });
 
   test('Meta key variants work on macOS', async ({ page }) => {
+    test.skip(process.platform !== 'darwin', 'Meta key test is macOS-specific');
     const fitMagnification = await getFitMagnification(page);
 
     // Test with Meta key (Cmd on macOS)

@@ -76,8 +76,10 @@ test.describe('Transient view tools', () => {
     await expect(drawOptions).toBeVisible();
     const workspace = page.getByTestId('workspace-container');
     await page.keyboard.down('Space');
+    await page.waitForTimeout(50); // ensure pan mode activates before drag
     await dragAcrossWorkspace(page, 70);
     await page.keyboard.up('Space');
+    await page.waitForTimeout(50); // ensure pan mode deactivates
 
     await expect(drawOptions).toBeVisible();
     await expect(workspace).not.toHaveAttribute('data-view-pan-x', '0');

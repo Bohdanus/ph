@@ -48,7 +48,10 @@
     "gate:verify": "npm run --silent tsc && npm run --silent build",
     "gate:commit": "node scripts/quiet-command.mjs lint-staged --fail-on-changes --no-stash && npm run --silent gate:verify",
     "gate:push": "node scripts/quiet-command.mjs npm run --silent test -- --silent",
-    "free:web-research": "node scripts/free-web-research.mjs"
+    "free:web-research": "node scripts/free-web-research.mjs",
+    "main:landing": "node scripts/main-landing.mjs",
+    "test:performance": "vitest --run --pool=forks --poolOptions.forks.singleFork e2e/fill/fill-scaling.spec.ts",
+    "task:start": "node scripts/task-start.mjs"
   },
   "engines": {
     "node": ">=24"
@@ -77,7 +80,7 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.63.0",
+    "@playwright/test": "^1.65.0",
     "@tailwindcss/postcss": "^4.1.18",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
