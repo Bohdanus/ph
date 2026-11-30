@@ -4,6 +4,8 @@ import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
+test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
 async function openFitDocument(page: Page): Promise<void> {
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeVisible();
@@ -50,8 +52,6 @@ async function getFitMagnification(page: Page): Promise<number> {
 
 test.describe('View menu keyboard shortcuts', () => {
   test.use({ deviceScaleFactor: 2 });
-  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
-
   test.beforeEach(async ({ page }) => {
     await openFitDocument(page);
   });
@@ -178,7 +178,6 @@ test.describe('View menu keyboard shortcuts', () => {
 
 test.describe('View menu commands via header', () => {
   test.use({ deviceScaleFactor: 2 });
-  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
     await openFitDocument(page);
