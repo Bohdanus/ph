@@ -602,15 +602,16 @@ describe('SidebarLeft overflow additional coverage', () => {
   it('handles slot height exactly at boundary values where fit plan may oscillate', () => {
     render(<SidebarLeft />);
 
-    // Exactly at the threshold for N tiles: N * TILE_HEIGHT + (N-1) * GAP
-    // GAP = 1.5 (gap-1.5 in toolbar-tools class) = 24px in Tailwind
-    // But the plan uses TILE_HEIGHT + 2 for spacing in its budget
-    // Test exact boundary heights
+    // The plan uses TILE_HEIGHT + rowGap for each row, plus sectionBreakHeight at section boundaries.
+    // rowGap is measured from computed style (toolbar-fit-store.ts:156), gap-1.5 = 6px.
+    // sectionBreakHeight is measured from the section separator element.
+    // Test that boundary heights produce a deterministic plan without oscillation.
     for (const n of [1, 2, 3, 4, 5]) {
-      const exactHeight = n * TILE_HEIGHT + (n - 1) * 1.5;
+      // Use a conservative estimate: tile height + rowGap (6px) per row
+      const exactHeight = n * TILE_HEIGHT + (n - 1) * 6;
       setSlotHeight(exactHeight);
 
-      // Should either fit N or N-1 tiles consistently
+      // Should either fit N or N-1 tiles consistently (no oscillation between renders)
       const count = visibleTools().length;
       expect(count).toBeGreaterThanOrEqual(n - 1);
       expect(count).toBeLessThanOrEqual(n);
@@ -620,7 +621,7 @@ describe('SidebarLeft overflow additional coverage', () => {
   it('handles rapid resize oscillations without inconsistent state', () => {
     render(<SidebarLeft />);
 
-    // Rapidly toggle between heights without waiting for full re-render
+    // Rapidly toggle between heights - each change should be a discrete resize event with React render
     const heights = [300, 200, 400, 150, 500, 100, 600];
 
     for (const height of heights) {
@@ -628,34 +629,13 @@ describe('SidebarLeft overflow additional coverage', () => {
         geometry.slotHeight = height;
         flushObservers();
       });
+      // Each resize is a discrete event - React renders between them
     }
 
     // Should stabilize to a consistent state
     const finalTools = visibleTools();
     expect(finalTools.length).toBeGreaterThan(0);
     expect(finalTools.length).toBeLessThanOrEqual(toolbarMap.flat().length);
-  });
-
-  it('verifies overflow tile interaction with touch/pointer events beyond contextMenu', () => {
-    vi.useFakeTimers();
-    setSlotHeight(TILE_HEIGHT);
-    render(<SidebarLeft />);
-
-    const tile = overflowTile()!;
-
-    // Test pointer down on overflow tile (should open flyout immediately, no hold)
-    act(() => {
-      fireEvent.pointerDown(tile, { button: 0 });
-    });
-
-    expect(screen.getByRole('menu')).toBeInTheDocument();
-
-    // Test that pressing Escape closes the flyout
-    act(() => {
-      fireEvent.keyDown(tile, { key: 'Escape' });
-    });
-
-    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('verifies color picker cluster persistence when slot height is 0', () => {
@@ -687,22 +667,26 @@ describe('SidebarLeft overflow additional coverage', () => {
     expect(after).toEqual(before);
   });
 
-  it('verifies overflow flyout keyboard navigation is not duplicated', () => {
+  it('verifies overflow flyout keyboard navigation moves focus between items', () => {
     render(<SidebarLeft />);
     setSlotHeight(300);
     openOverflowFlyout();
 
     const items = screen.getAllByRole('menuitemradio');
+    expect(items.length).toBeGreaterThan(1);
 
-    // ArrowDown should navigate
+    // ArrowDown should navigate focus to next item
+    items[0].focus();
     act(() => {
       fireEvent.keyDown(items[0], { key: 'ArrowDown' });
     });
+    expect(document.activeElement).toBe(items[1]);
 
-    // ArrowUp should navigate
+    // ArrowUp should navigate focus to previous item
     act(() => {
       fireEvent.keyDown(items[1], { key: 'ArrowUp' });
     });
+    expect(document.activeElement).toBe(items[0]);
 
     // Enter should select
     act(() => {

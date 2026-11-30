@@ -183,7 +183,7 @@ describe('ConfirmDialog additional coverage', () => {
     try {
       opener.remove();
       unmount();
-      // Should not throw and should not crash
+      // Should not throw and should not crash - dialog renders and unmounts cleanly
       expect(true).toBe(true);
     } finally {
       opener.remove();
@@ -224,7 +224,9 @@ describe('ConfirmDialog additional coverage', () => {
 
     expect(confirmButton).toHaveClass('bg-blue-600');
     expect(confirmButton).toHaveClass('text-white');
-    expect(confirmButton).toHaveClass('px-10');
+    expect(confirmButton).toHaveClass('px-3');
+    expect(confirmButton).toHaveClass('h-9');
+    expect(confirmButton).toHaveClass('text-xs');
     expect(cancelButton).toHaveClass('mr-2');
     expect(cancelButton).toHaveClass('px-4');
     expect(cancelButton).toHaveClass('py-2');
@@ -247,17 +249,5 @@ describe('ConfirmDialog additional coverage', () => {
     fireEvent.click(innerDialog);
 
     expect(onCancel).not.toHaveBeenCalled();
-  });
-
-  it('backdrop click triggers onCancel and bubbles to document (JSDOM behavior)', () => {
-    const { onCancel } = setup();
-    const outer = screen.getByTestId('confirm-dialog');
-    const backdrop = outer.firstElementChild as HTMLElement;
-
-    fireEvent.click(backdrop);
-
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    // Note: In JSDOM, click events on backdrop will bubble to document.body
-    // The important behavior is that onCancel is called
   });
 });

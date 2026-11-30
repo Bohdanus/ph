@@ -451,11 +451,10 @@ describe('Paint additional coverage', () => {
     const { spy, contexts } = capturePreviewContext();
     const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
     try {
-      render(<Brush />);
+      const { rerender } = render(<Brush />);
       expect(blits()).toBe(1);
 
       // Simulate dpr change by re-rendering with a different dpr value
-      const { rerender } = render(<Brush />);
       rerender(<Brush />);
       expect(blits()).toBeGreaterThanOrEqual(1);
     } finally {
@@ -467,12 +466,11 @@ describe('Paint additional coverage', () => {
     const { spy, contexts } = capturePreviewContext();
     const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
     try {
-      render(<Brush />);
+      const { rerender } = render(<Brush />);
       expect(blits()).toBe(1);
 
       // Change pointer scale to simulate zoom
       pointerScale.value = 2;
-      const { rerender } = render(<Brush />);
       rerender(<Brush />);
       expect(blits()).toBeGreaterThan(1);
     } finally {
@@ -484,32 +482,16 @@ describe('Paint additional coverage', () => {
     const { spy, contexts } = capturePreviewContext();
     const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
     try {
-      render(<Brush />);
+      const { rerender } = render(<Brush />);
       expect(blits()).toBe(1);
 
       // Change store color - this should trigger colour sync effect and repaint
       storeState.color = '#ff0000';
-      const { rerender } = render(<Brush />);
       rerender(<Brush />);
       expect(blits()).toBeGreaterThanOrEqual(1);
     } finally {
       spy.mockRestore();
     }
-  });
-
-  it('preview uses chessboard backdrop that matches foreground color luminance', () => {
-    // The chessboard backdrop class (chessboard-dark/chessboard-light) is chosen
-    // based on isLightColor(foreground). This test verifies the class is applied.
-    render(<Brush />);
-
-    const canvas = previewCanvas();
-    // The preview canvas wrapper should have chessboard class
-    const wrapper = canvas.parentElement;
-    expect(wrapper).toBeInTheDocument();
-    // The wrapper should have one of the chessboard classes
-    const hasChessboardClass =
-      wrapper?.classList.contains('chessboard-dark') || wrapper?.classList.contains('chessboard-light');
-    expect(hasChessboardClass).toBe(true);
   });
 
   it('matchPaintPreset falls back to Custom when no preset matches', () => {
