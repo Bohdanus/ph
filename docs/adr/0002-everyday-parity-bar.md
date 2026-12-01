@@ -9,12 +9,12 @@
 
 Replace exact-byte equality with a measurable _everyday-parity bar_ for legacy-vs-durable comparisons after navigation and export. The bar is implemented as named constants in a shared helper built on the existing per-channel `channelDelta` in `e2e/helpers/image-comparison.ts`.
 
-| Check                                                                      | Bar                                                    |
-| -------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Per-channel difference (R, G, B, A) at any pixel                           | At most 2 of 255                                       |
-| Pixels that differ at all                                                  | At most 0.1% of the canvas, with a floor of 256 pixels |
-| Document size; layer count, order, ids, names, visibility, opacity, bounds | Exact                                                  |
-| History titles, cursor, disabled flags, text content                       | Exact                                                  |
+| Check                                                                      | Bar                                    |
+| -------------------------------------------------------------------------- | -------------------------------------- |
+| Per-channel difference (R, G, B, A) at any pixel                           | At most 2 of 255                       |
+| Pixels that differ at all                                                  | At most `max(256, 0.1% of the canvas)` |
+| Document size; layer count, order, ids, names, visibility, opacity, bounds | Exact                                  |
+| History titles, cursor, disabled flags, text content                       | Exact                                  |
 
 Where it applies:
 
@@ -40,7 +40,10 @@ The bar is derived from the operator ruling 2026-11-27 (Ruling 1): "a few pixels
    - `EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO = 0.001` (0.1%)
    - `EVERYDAY_PARITY_MIN_DIFF_PIXELS = 256`
 
-2. **Shared helper** `meetsEverydayParityBar(result: CompareResult): boolean` that checks `channelDelta` max per channel and `diffRatio`/`diffPixels` against the bar.
+2. **Shared helper** `meetsEverydayParityBar(result: CompareResult): boolean` that rejects size mismatches, checks
+   `channelDelta` max per channel, and applies the combined pixel allowance
+   `diffPixels <= 256 || diffRatio <= 0.001`. Do not use `CompareResult.matches` as the parity decision:
+   `compareScreenshots` applies its separate generic pixel budget.
 
 3. **Record in gate exceptions** in `docs/TESTING.md` (Gates) and `AGENTS.md`, which today say "never weaken gates". Without that note, agents will treat the change as forbidden and revert it.
 
