@@ -288,9 +288,11 @@ export function collectDurableAssetIds(document: DurableDocument): ReadonlySet<A
        */
       case 'replace-layer-source':
         break;
-      default:
+      default: {
         const _exhaustive: never = kind;
         void _exhaustive;
+        break;
+      }
     }
   }
   return assetIds;

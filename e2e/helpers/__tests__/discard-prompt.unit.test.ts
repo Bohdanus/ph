@@ -84,6 +84,18 @@ describe('discard-prompt helpers', () => {
 
   it('accepts a visible prompt and waits for it to leave', async () => {
     const { page, locators } = createPage();
+
+    await acceptDiscardPrompt(page);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ locator: locators.dialog, message: 'the unsaved-changes prompt was never shown' });
+    expect(calls[0]?.checks.toBeVisible).toHaveBeenCalledOnce();
+    expect(locators.confirm.click).toHaveBeenCalledOnce();
+    expect(calls[1]?.checks.toHaveCount).toHaveBeenCalledWith(0);
+  });
+
+  it('waits for visibility and dismissal checks to settle before completing', async () => {
+    const { page, locators } = createPage();
     const visibility = deferred();
     const dismissal = deferred();
     let markDismissalCheckStarted!: () => void;

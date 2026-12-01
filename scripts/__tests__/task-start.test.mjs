@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -16,7 +26,7 @@ const roots = [];
 const cleanupCallbacks = [];
 
 function createRepo() {
-  const root = mkdtempSync(join(tmpdir(), 'ph-task-start-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-')));
   roots.push(root);
   const git = (...args) =>
     execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -214,7 +224,7 @@ describe('task worktree provisioning', () => {
   });
 
   it('anchors provisioning to the registered main mirror in a bare clone', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'ph-task-start-bare-'));
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-bare-')));
     roots.push(root);
     const commonDir = join(root, 'repo.git');
     const seedPath = join(root, 'seed');

@@ -269,10 +269,10 @@ const renderPair = async (rawScenario: ReplayParityScenario, cursor: number): Pr
       };
     };
     if (action.type !== 'APPLY_HISTORY_REPLAY' || !action.payload?.timeline) return;
-    const { entries, cursor, branchRevision } = action.payload.timeline;
+    const { entries, cursor: timelineCursor, branchRevision } = action.payload.timeline;
     Object.assign(storeStateMock, action.payload.updates, {
       history: [...entries],
-      historyIndex: cursor,
+      historyIndex: timelineCursor,
       branchRevision,
     });
   });

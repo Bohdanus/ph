@@ -374,9 +374,7 @@ describe('sampleColorAtMappedPixels', () => {
   it('returns null if any pixel in the block maps to an invalid offset', () => {
     // Mapper that fails for one pixel in the block
     const data = bitmap(10, 10, [255, 255, 255]);
-    let callCount = 0;
     const partialMapper = (x: number, y: number) => {
-      callCount++;
       if (x === 5 && y === 5) return null; // fail at center
       return { x, y };
     };

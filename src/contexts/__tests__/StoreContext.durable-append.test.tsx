@@ -1160,7 +1160,7 @@ describe('COMMIT_DOCUMENT_EDIT publishes a planned layer-property entry', () => 
         expect(store().durableStatus).toBe('current');
         expect(
           Object.values(store().layers)
-            .map((layer) => layer.order)
+            .map((l) => l.order)
             .sort((a, b) => a - b)
         ).toEqual(expectedOrders.map(([, order]) => order).sort((a, b) => a - b));
         expect(

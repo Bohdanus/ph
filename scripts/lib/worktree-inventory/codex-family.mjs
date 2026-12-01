@@ -7,6 +7,9 @@
  * `thread_spawn_edges.status` is intentionally ignored: observed Codex stores
  * retain `open` for children whose rollout already contains `task_complete`.
  * Rollout event order is the completion evidence. Unknown formats fail closed.
+ * A complete transcript family is not proof that no process or editor remains
+ * live; disposal callers must independently enforce overlay, process, handle,
+ * and ownership checks.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -246,6 +249,41 @@ function normalizeCommandProcessId(value) {
   return trimmed;
 }
 
+function normalizeCommandItemId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function commandExecutionIdentity(item) {
+  const itemId = normalizeCommandItemId(item?.id);
+  const processId = normalizeCommandProcessId(item?.process_id);
+  if (itemId) return { key: `item:${itemId}`, itemId, processId };
+  if (processId) return { key: `process:${processId}`, itemId: null, processId };
+  return null;
+}
+
+function hasExplicitCommandCompletion(item) {
+  if (item?.status === 'declined') return true;
+  return ['completed', 'failed'].includes(item?.status) && Number.isSafeInteger(item?.exit_code);
+}
+
+function pendingCommandReason(pendingCommands) {
+  const identities = [...pendingCommands.values()];
+  if (identities.every((identity) => !identity.itemId)) {
+    return `Codex command execution completion is unverified for process(es): ${identities
+      .map((identity) => identity.processId)
+      .join(', ')}`;
+  }
+  return `Codex command execution completion is unverified for execution(s): ${identities
+    .map((identity) =>
+      identity.itemId
+        ? `item ${identity.itemId}${identity.processId ? ` (process ${identity.processId})` : ''}`
+        : `process ${identity.processId}`
+    )
+    .join(', ')}`;
+}
+
 /** Select the most recently modified indexed Codex state database without reading its contents. */
 export function resolveCodexStateDb({ env = process.env, home = homedir(), list = readdirSync, stat = statSync } = {}) {
   const codexHome = env.CODEX_HOME ? resolve(env.CODEX_HOME) : join(home, '.codex');
@@ -276,13 +314,14 @@ export function resolveCodexStateDb({ env = process.env, home = homedir(), list 
 }
 
 /**
- * Determine whether the newest task in one Codex rollout is terminal.
- * Task completion is only trusted if no later user turn, task start, turn
- * context, assistant response, or tool call followed it. Only explicit
+ * Determine whether the newest turn in one Codex rollout is terminal.
+ * Completion or explicit abort is only trusted if no later user turn, task
+ * start, turn context, assistant response, or tool call followed it. Only explicit
  * CommandExecution lifecycle events establish outstanding processes: nested
  * custom-tool output may contain session IDs belonging to another runtime.
  * A native command start remains outstanding until its matching completion,
- * even when it occurs after the task-complete marker.
+ * even when it occurs after the terminal marker. Command item IDs take
+ * precedence over process IDs because operating-system process IDs can be reused.
  * Once terminal, only explicitly recognized bookkeeping may follow; a new or
  * unknown event shape makes completion unproven until another recognized
  * terminal marker appears.
@@ -292,8 +331,10 @@ export function codexRolloutState(text) {
   let latest = 'unproven';
   let terminalInvalidated = false;
   let parsedLines = 0;
-  const pendingProcesses = new Set();
+  const pendingProcesses = new Map();
+  const completedCommands = new Set();
   let commandProcessStateUnproven = false;
+  let commandProcessIdentityAmbiguous = false;
   try {
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -302,25 +343,57 @@ export function codexRolloutState(text) {
       const payload = event?.payload ?? {};
       const commandEvent =
         event?.type === 'event_msg' &&
-        ['item_started', 'item_completed'].includes(payload.type) &&
+        ['item_started', 'item_updated', 'item_completed'].includes(payload.type) &&
         payload.item?.type === 'CommandExecution';
       if (commandEvent) {
-        const processId = normalizeCommandProcessId(payload.item.process_id);
-        if (!processId) commandProcessStateUnproven = true;
-        else if (payload.type === 'item_started') {
-          pendingProcesses.add(processId);
+        const identity = commandExecutionIdentity(payload.item);
+        if (payload.type === 'item_started') {
+          if (!identity) commandProcessStateUnproven = true;
+          else {
+            if (!identity.itemId && pendingProcesses.has(identity.key)) {
+              // Without a stable item ID, repeated use of one OS PID cannot distinguish
+              // a duplicate start from a reused PID with a late completion event.
+              commandProcessIdentityAmbiguous = true;
+            }
+            completedCommands.delete(identity.key);
+            pendingProcesses.set(identity.key, identity);
+          }
           if (latest === 'complete') latest = 'active';
           continue;
-        } else if (pendingProcesses.delete(processId)) {
-          // A command started before the terminal marker can finish after it.
-          // The late event proves that process stopped; it does not reopen the chat.
+        } else if (payload.type === 'item_updated') {
+          if (identity && completedCommands.has(identity.key) && hasExplicitCommandCompletion(payload.item)) continue;
+          if (!identity) commandProcessStateUnproven = true;
+          else {
+            completedCommands.delete(identity.key);
+            pendingProcesses.set(identity.key, identity);
+          }
+          continue;
+        } else if (hasExplicitCommandCompletion(payload.item)) {
+          if (identity) {
+            pendingProcesses.delete(identity.key);
+            completedCommands.add(identity.key);
+          }
+          // Compaction can omit an item's start event. A terminal item status
+          // plus its exit code recognizes that completion without clearing a
+          // different pending item.
+          continue;
+        } else if (identity) {
+          // Updates and malformed completions cannot prove that the process
+          // stopped. Keep the item pending so a later terminal event for this
+          // same ID can resolve it without allowing an unrelated completion to.
+          completedCommands.delete(identity.key);
+          pendingProcesses.set(identity.key, identity);
+          continue;
+        } else {
+          commandProcessStateUnproven = true;
           continue;
         }
       }
       if (
         event?.type === 'task_complete' ||
         event?.type === 'turn_complete' ||
-        (event?.type === 'event_msg' && (payload.type === 'task_complete' || payload.type === 'turn_complete'))
+        event?.type === 'turn_aborted' ||
+        (event?.type === 'event_msg' && ['task_complete', 'turn_complete', 'turn_aborted'].includes(payload.type))
       ) {
         latest = 'complete';
         terminalInvalidated = false;
@@ -335,7 +408,7 @@ export function codexRolloutState(text) {
           latest = 'active';
         else if (
           latest === 'complete' &&
-          ['item_started', 'item_completed'].includes(payload.type) &&
+          ['item_started', 'item_updated', 'item_completed'].includes(payload.type) &&
           payload.item?.type === 'AgentMessage'
         ) {
           latest = 'active';
@@ -364,13 +437,18 @@ export function codexRolloutState(text) {
     return { status: 'unproven', reason: `rollout JSON is invalid: ${error.message}` };
   }
   if (parsedLines === 0) return { status: 'unproven', reason: 'rollout has no events' };
-  if (latest === 'complete' && (pendingProcesses.size > 0 || commandProcessStateUnproven)) {
+  if (
+    latest !== 'active' &&
+    (pendingProcesses.size > 0 || commandProcessStateUnproven || commandProcessIdentityAmbiguous)
+  ) {
     return {
       status: 'unproven',
       reason:
         pendingProcesses.size > 0
-          ? `Codex command execution completion is unverified for process(es): ${[...pendingProcesses].join(', ')}`
-          : 'Codex command execution result could not be parsed safely',
+          ? pendingCommandReason(pendingProcesses)
+          : commandProcessIdentityAmbiguous
+            ? 'Codex command execution process ID is ambiguous without a stable item ID'
+            : 'Codex command execution result could not be parsed safely',
     };
   }
   if (latest === 'complete') return { status: 'complete', reason: null };
@@ -422,6 +500,11 @@ function tailText(buffer) {
   return buffer.toString('utf8').split(/\r?\n/).slice(-TAIL_LINES).join('\n');
 }
 
+/**
+ * Read the bounded rollout tail used for lifecycle classification, not a full
+ * process audit. A command start can fall outside this window; disposal callers
+ * must independently verify the live owner/process overlay and open handles.
+ */
 export function readCodexRollout(path, codexHome, { decompress = spawnSync, stat = statSync, fstat = fstatSync } = {}) {
   if (!isAbsolute(path)) throw new Error('Codex rollout path is not absolute');
   const root = realpathSync(codexHome);
@@ -474,8 +557,10 @@ function failure(status, chatId, reason, extra = {}) {
 
 /**
  * Inspect the complete transitive Codex family for an exact thread ID.
- * `status: complete` is the only clear result. Missing DB/schema/rows/edges or
- * transcript evidence is `unproven`; any unfinished member is `active`.
+ * `status: complete` is the only clear transcript-family result, not disposal
+ * authorization: callers must separately prove no live process/editor/session
+ * remains. Missing DB/schema/rows/edges or transcript evidence is `unproven`;
+ * any unfinished member is `active`.
  */
 export function inspectCodexFamily(
   chatId,

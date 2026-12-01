@@ -1,7 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
-import { normalizeOwnServerBaseUrl } from './e2e/global-setup/foreign-origin.ts';
-import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';
+import { getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
 import { isCi } from './scripts/lib/ci-flag.mjs';
+import { recordRawPlaywrightUiInvocation } from './e2e/global-setup/lock-warning.ts';
+import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';
+
+recordRawPlaywrightUiInvocation();
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -22,14 +25,17 @@ import { isCi } from './scripts/lib/ci-flag.mjs';
 const port = process.env.PLAYWRIGHT_PORT ?? '5173';
 const baseUrl = `http://127.0.0.1:${port}`;
 const configuredBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
-const testBaseUrl = normalizeOwnServerBaseUrl(configuredBaseUrl, baseUrl);
+const testBaseUrl = configuredBaseUrl ?? baseUrl;
 const configuredChannel = process.env.PLAYWRIGHT_CHANNEL;
 const pinnedChromePath = process.env.PLAYWRIGHT_CHROME_PATH;
-const browserSelection =
-  pinnedChromePath && (!configuredChannel || configuredChannel === 'chrome')
-    ? { launchOptions: { executablePath: pinnedChromePath } }
-    : { channel: configuredChannel ?? 'chrome' };
 const ci = isCi(process.env);
+const usePinnedChromePath = Boolean(pinnedChromePath) && (ci || !configuredChannel || configuredChannel === 'chrome');
+const useChromeForTestingFallback = !usePinnedChromePath && (ci || !configuredChannel);
+const browserSelection = usePinnedChromePath
+  ? { launchOptions: { executablePath: pinnedChromePath } }
+  : useChromeForTestingFallback
+    ? { launchOptions: { executablePath: getChromeForTestingExecutablePath() } }
+    : { channel: configuredChannel ?? 'chrome' };
 
 export default defineConfig({
   testDir: './e2e',
@@ -90,18 +96,13 @@ export default defineConfig({
   // out, and that is the whole reason this number is not 1800 or more.
   //
   // The macOS two-way shard reached the 20-minute limit after 280 tests, leaving
-  // 11 assigned tests unrun. Give macOS 30 minutes, leaving a nominal 10-minute
-  // gap before its 40-minute job timeout. The job clock also covers checkout and
-  // browser setup, so that gap must cover setup plus report upload. Linux and Windows
-  // keep 20 minutes because this run had no timeout there (jobs 35/40 minutes).
-  // The E2E timeout contract test checks every Playwright workflow against these budgets.
+  // 11 assigned tests unrun. Give macOS 30 minutes while preserving 10 minutes
+  // before its 40-minute job timeout for report upload. Linux and Windows keep
+  // 20 minutes because this run had no timeout there (jobs 35/40 minutes).
   // Local diagnostics retain the longer limit, and --debug disables it.
   globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
-  // Windows CI shards run one worker. Repeated Windows flakes across unrelated specs
-  // logged `ERR_NO_BUFFER_SPACE` on Vite's React Refresh/HMR requests; reducing the
-  // number of concurrent pages limits pressure on the browser/server connections while
-  // preserving the strict console and flaky-test gates. Linux and macOS keep Playwright's
-  // CPU-based parallelism. Local runs stay sequential so failures are easier to inspect.
+  // CI uses the default CPU-percentage parallelism except on Windows; local runs stay
+  // sequential so failures are easier to read and the machine is not oversubscribed.
   workers: playwrightWorkerCount(ci, process.platform),
   // Three refusals, and all three run for every `playwright test` invocation whatever
   // started it: a visible browser, a base URL this run's own dev server is not
@@ -161,9 +162,9 @@ export default defineConfig({
     // never disagree about whether this run was authorised.
     //
     // The variable is not enough on its own: --headed and --debug override this value
-    // after the config is read, so the globalSetup guard refuses them. `--ui` is NOT
-    // refused there and cannot be: runUIMMode returns before globalSetup is ever
-    // constructed. kilo.jsonc denies that flag on its own pattern instead.
+    // after the config is read, so the globalSetup guard refuses them. `--ui` is not
+    // refused by globalSetup because UI mode returns before it is constructed. Config
+    // loading records an unlocked UI invocation; kilo.jsonc also denies it for agents.
     headless: process.env.PLAYWRIGHT_ALLOW_HEADED !== '1',
 
     /* This sets the browser's `prefers-color-scheme` media query. It does not select
@@ -182,7 +183,7 @@ export default defineConfig({
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
-    // Chrome is a system browser; disable video so it can run without Playwright ffmpeg.
+    // Traces and screenshots preserve failure evidence without per-test video files.
     video: 'off',
   },
 
@@ -192,8 +193,7 @@ export default defineConfig({
       name: 'Google Chrome',
       use: {
         ...devices['Desktop Chrome'],
-        // CI supplies a version-pinned Chrome for Testing executable. Local runs use
-        // the system Chrome channel; PLAYWRIGHT_CHANNEL remains an explicit override.
+        // The trusted workflow pin wins; local channel overrides stay explicit.
         ...browserSelection,
       },
     },
@@ -214,7 +214,7 @@ export default defineConfig({
     // above. `--strictPort` makes a port clash a hard failure rather than Vite's
     // default silent hop to 5174, which would leave the tests pointed at a server
     // this run never started.
-    command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `npm run dev -- --port ${port} --strictPort`,
     url: baseUrl,
     // NEVER TRUE, AND NOT CONFIGURABLE. There is no environment variable, no
     // argument and no field to turn this on, and that is the point.

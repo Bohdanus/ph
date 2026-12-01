@@ -14,13 +14,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 function gitResult(args, { cwd, env = process.env, input, timeout = 60_000 } = {}) {
   const result = spawnSync('git', args, {
@@ -44,8 +45,43 @@ function gitText(args, options) {
   return result.stdout.trim();
 }
 
-function gitPath(cwd, path) {
-  return path === '.' ? cwd : resolve(cwd, path);
+function gitPath(cwd, filePath) {
+  if (filePath === '.') return cwd;
+  if (typeof filePath !== 'string' || !filePath) throw new Error('freeze manifest path is invalid');
+  const nativePath = sep === '\\' ? filePath.replaceAll('/', sep) : filePath;
+  if (isAbsolute(nativePath) || nativePath.split(sep).includes('..')) {
+    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+  }
+  const absolute = resolve(cwd, nativePath);
+  const relativePath = relative(cwd, absolute);
+  if (relativePath === '..' || relativePath.startsWith('..' + sep) || isAbsolute(relativePath)) {
+    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+  }
+
+  let parent = cwd;
+  const components = relativePath.split(sep).filter(Boolean);
+  for (const component of components.slice(0, -1)) {
+    parent = join(parent, component);
+    let info;
+    try {
+      info = lstatSync(parent);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break;
+      throw error;
+    }
+    if (info.isSymbolicLink()) throw new Error('freeze manifest path traverses a symbolic-link parent: ' + filePath);
+    if (!info.isDirectory()) throw new Error('freeze manifest path has a non-directory parent: ' + filePath);
+  }
+  return absolute;
+}
+
+function identifiesCheckout(recordedPath, root) {
+  if (typeof recordedPath !== 'string' || !recordedPath || !isAbsolute(recordedPath)) return false;
+  try {
+    return realpathSync(recordedPath) === root;
+  } catch {
+    return false;
+  }
 }
 
 function isExcluded(path) {
@@ -148,7 +184,10 @@ function planFreezeEntries(root, env) {
 }
 
 export function freezeCheckout({ cwd, gitDir, env = process.env } = {}) {
-  const root = resolve(cwd);
+  // The manifest identifies a physical checkout. Git worktree resolution can
+  // canonicalize a caller path such as /var/... to /private/var/..., so store
+  // and validate the canonical root consistently across freeze operations.
+  const root = realpathSync(cwd);
   const manifestPath = join(gitDir, 'ph-freeze.json');
   ensureTaskWorktreeContainer(root);
   if (!existsSync(manifestPath) && freezeStatus({ cwd: root, gitDir, env }) === 'partial') {
@@ -161,7 +200,7 @@ export function freezeCheckout({ cwd, gitDir, env = process.env } = {}) {
     if (
       !previous ||
       previous.schema !== 1 ||
-      previous.worktreePath !== root ||
+      !identifiesCheckout(previous.worktreePath, root) ||
       !Array.isArray(previous.entries) ||
       previous.entries.some((entry) => typeof entry.path !== 'string' || !Number.isInteger(entry.writeBits))
     ) {
@@ -196,11 +235,16 @@ export function freezeCheckout({ cwd, gitDir, env = process.env } = {}) {
 }
 
 export function thawCheckout({ cwd, gitDir, env = process.env } = {}) {
-  const root = resolve(cwd);
+  const root = realpathSync(cwd);
   const manifestPath = join(gitDir, 'ph-freeze.json');
   if (!existsSync(manifestPath)) return { status: 'thawed', restored: 0 };
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  if (!manifest || manifest.schema !== 1 || manifest.worktreePath !== root || !Array.isArray(manifest.entries)) {
+  if (
+    !manifest ||
+    manifest.schema !== 1 ||
+    !identifiesCheckout(manifest.worktreePath, root) ||
+    !Array.isArray(manifest.entries)
+  ) {
     throw new Error('freeze manifest is invalid or belongs to another worktree; preserve it for inspection');
   }
   let restored = 0;
@@ -230,7 +274,7 @@ export function thawCheckout({ cwd, gitDir, env = process.env } = {}) {
 }
 
 export function freezeStatus({ cwd, gitDir, env = process.env } = {}) {
-  const root = resolve(cwd);
+  const root = realpathSync(cwd);
   const manifestPath = join(gitDir, 'ph-freeze.json');
   if (!existsSync(manifestPath)) {
     try {
@@ -245,7 +289,8 @@ export function freezeStatus({ cwd, gitDir, env = process.env } = {}) {
   }
   try {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    if (manifest.schema !== 1 || manifest.worktreePath !== root || !Array.isArray(manifest.entries)) return 'partial';
+    if (manifest.schema !== 1 || !identifiesCheckout(manifest.worktreePath, root) || !Array.isArray(manifest.entries))
+      return 'partial';
     let writable = 0;
     let checked = 0;
     for (const entry of manifest.entries) {
@@ -443,7 +488,7 @@ function refreezePreservedMain({ cwd, gitDir, env }) {
 }
 
 export function recoverMainResidue({ cwd, gitDir, env = process.env } = {}) {
-  const root = resolve(cwd);
+  const root = realpathSync(cwd);
   const markerPath = join(gitDir, 'ph-residue-recovery.json');
   const lock = removeStaleIndexLock(gitDir);
   if (!lock.ok) return { ok: false, reason: lock.reason };
@@ -659,7 +704,7 @@ function worktreeHasOnlyExpectedBase({ cwd, oldSha, env }) {
 }
 
 export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env = process.env } = {}) {
-  const root = resolve(cwd);
+  const root = realpathSync(cwd);
   const residue = recoverMainResidue({ cwd: root, gitDir, env });
   if (!residue.ok) {
     return {

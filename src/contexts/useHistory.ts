@@ -21,6 +21,30 @@ import { durableEntryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 
+/** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
+const undoRedoTimings: number[] = [];
+
+export function getUndoRedoTimings(): readonly number[] {
+  return undoRedoTimings;
+}
+
+export function clearUndoRedoTimings(): void {
+  undoRedoTimings.length = 0;
+}
+
+export function getUndoRedoTimingStats(): { count: number; avgMs: number; maxMs: number; minMs: number } {
+  if (undoRedoTimings.length === 0) {
+    return { count: 0, avgMs: 0, maxMs: 0, minMs: 0 };
+  }
+  const sum = undoRedoTimings.reduce((a, b) => a + b, 0);
+  return {
+    count: undoRedoTimings.length,
+    avgMs: sum / undoRedoTimings.length,
+    maxMs: Math.max(...undoRedoTimings),
+    minMs: Math.min(...undoRedoTimings),
+  };
+}
+
 export function getHistoryItemTitle(item: HistoryItem) {
   const { actionName, args, layerSource } = item;
 
@@ -197,11 +221,18 @@ export const useHistory = () => {
     _history: HistoryItem[] = history,
     _branchRevision = branchRevision
   ) {
-    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= _history.length) return Promise.resolve();
+    const timingStart = performance.now();
+    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= _history.length) {
+      undoRedoTimings.push(performance.now() - timingStart);
+      return Promise.resolve();
+    }
     const target = _history[targetIndex];
     // A disabled opening row has no prior document state. Legacy replay skips
     // it, which would otherwise publish an empty canvas from a clickable row.
-    if (targetIndex === 0 && target?.disabled && target.actionName === OPEN_DOCUMENT_ACTION) return Promise.resolve();
+    if (targetIndex === 0 && target?.disabled && target.actionName === OPEN_DOCUMENT_ACTION) {
+      undoRedoTimings.push(performance.now() - timingStart);
+      return Promise.resolve();
+    }
     const previousReplay = {
       updates: {
         layers,
@@ -243,7 +274,7 @@ export const useHistory = () => {
           // Replay layers keep their tmpCanvas: a cache is promoted only when the
           // user commits an edit, and the renderer draws from the canvas.
           createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) =>
-            createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId }),
+            createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale: dpr }),
           applyRasterTool: (layer, args) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
             if (!bitmap) return layer;
@@ -374,6 +405,7 @@ export const useHistory = () => {
     } catch (error) {
       if (attemptId !== null && !isCurrentAttempt(attemptId)) {
         cancelHistoryReplayPresentation?.(attemptId);
+        undoRedoTimings.push(performance.now() - timingStart);
         return Promise.resolve();
       }
       // Publication can reject after another same-stack edit has replaced the
@@ -382,6 +414,7 @@ export const useHistory = () => {
       // the newer document is unavailable.
       if (replayDispatched && !isReplayTimelineCurrent()) {
         if (attemptId !== null) cancelHistoryReplayPresentation?.(attemptId);
+        undoRedoTimings.push(performance.now() - timingStart);
         return Promise.resolve();
       }
       if (attemptId === null && hasPendingHistoryReplayPresentation?.(documentId, documentRevision)) {
@@ -389,6 +422,7 @@ export const useHistory = () => {
         // composing. Its failure must not invalidate the replay already in
         // flight or publish a status against that replay's logical state.
         console.error('History replay is unavailable', error);
+        undoRedoTimings.push(performance.now() - timingStart);
         return Promise.resolve();
       }
       if (replayDispatched) {
@@ -420,6 +454,7 @@ export const useHistory = () => {
       }
     }
 
+    undoRedoTimings.push(performance.now() - timingStart);
     return Promise.resolve();
   }
 

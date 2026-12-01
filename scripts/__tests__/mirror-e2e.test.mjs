@@ -149,7 +149,7 @@ describe('Linux baseline promotion workflow', () => {
       baselineWorkflow.indexOf('      - name: Commit and push baseline changes')
     );
     const nativeChatGuard =
-      '[[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|copilotcli:/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }';
+      '[[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|(copilotcli|ahp-session):/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }';
 
     for (const validationStep of [captureValidationStep, promotionValidationStep]) {
       expect(validationStep).toContain('CHAT_ID: ${{ github.event.client_payload.chat_id }}');
@@ -180,7 +180,7 @@ describe('Linux baseline promotion workflow', () => {
     expect(promotionStep).toContain('CHAT_ID: ${{ github.event.client_payload.chat_id }}');
     expect(promotionStep).toContain('git push origin "HEAD:refs/heads/$SOURCE_BRANCH"');
     expect(promotionStep).not.toContain('--force');
-    expect(promotionStep).toContain('if [[ "$CHAT_ID" == copilotcli:/* ]]');
+    expect(promotionStep).toContain('if [[ "$CHAT_ID" == copilotcli:/* || "$CHAT_ID" == ahp-session:/* ]]');
     expect(promotionStep).toContain('COMMIT_TRAILERS=$(printf');
     expect(promotionStep).toContain('Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>');
     expect(promotionStep).toContain('COMMIT_TRAILERS="Chat: $CHAT_ID"');
@@ -386,6 +386,12 @@ describe('mirror E2E command parsing', () => {
       mode: 'baselines',
       chatId: 'copilotcli:/7befb061-b313-497b-8694-97929d9054e4',
     });
+    expect(
+      parseArgs(['--linux-baselines', '--chat-id', 'ahp-session:/01234567-89ab-4def-8123-456789abcdef'])
+    ).toMatchObject({
+      mode: 'baselines',
+      chatId: 'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
+    });
   });
 
   it.each(
@@ -405,6 +411,7 @@ describe('mirror E2E command parsing', () => {
       ['--linux-baselines', '--chat-id', `ses_${'a'.repeat(26)}\n`],
       ['--linux-baselines', '--chat-id', 'ses_id-with-dashes'],
       ['--linux-baselines', '--chat-id', 'copilotcli:/not-a-uuid'],
+      ['--linux-baselines', '--chat-id', 'ahp-session:/not-a-uuid'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-cdef-8123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-0123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-8123-456789abcdef\r'],

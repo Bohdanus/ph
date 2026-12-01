@@ -9,7 +9,7 @@ import {
   measureInk,
   type ImageDataResult,
 } from './helpers/canvas-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import {
@@ -639,6 +639,7 @@ test.describe('Photoshop Junior/Intermediate Photo Editing Workflow', () => {
     await expect.poll(() => readWorkspaceDocumentSize(page, 'beginner crop fixture')).toEqual(originalSize);
 
     await clickToolButton(page, 'crop');
+    await expectToolSelected(page, 'crop');
     await expect(page.locator('.cursor-crop'), 'the crop gesture surface should open').toBeVisible();
     const cropBox = await getWorkspaceCanvas(page).boundingBox();
     if (!cropBox) throw new Error('Canvas not found after selecting the Crop tool');
@@ -703,6 +704,7 @@ test.describe('Photoshop Junior/Intermediate Photo Editing Workflow', () => {
     await expect.poll(() => readWorkspaceDocumentSize(page, 'beginner PSD crop fixture')).toEqual(originalSize);
 
     await clickToolButton(page, 'crop');
+    await expectToolSelected(page, 'crop');
     await expect(page.locator('.cursor-crop')).toBeVisible();
     const initialBox = await getWorkspaceCanvas(page).boundingBox();
     if (!initialBox) throw new Error('Canvas not found after selecting the Crop tool');
@@ -728,13 +730,20 @@ test.describe('Photoshop Junior/Intermediate Photo Editing Workflow', () => {
     expect(Array.from(savedPsd.children![0].imageData!.data)).toEqual(Array.from(original.data));
 
     const reopenedFileChooser = page.waitForEvent('filechooser');
+    const historyEntries = page.getByRole('listitem', { name: /Click to go back to this state/ });
+    await expect(historyEntries, 'the source document and crop are both recorded before reopening').toHaveCount(2);
     await page.getByTestId('header-file-menu-button').click();
     await page.getByTestId('header-file-open-button').click();
     await acceptDiscardPromptIfPresent(page);
     await (await reopenedFileChooser).setFiles(psdPath);
     await expect.poll(() => readWorkspaceDocumentSize(page, 'reopened beginner PSD crop')).toEqual(croppedSize);
+    // Reopening a same-sized PSD cannot be synchronized by dimensions alone. Wait until its
+    // replacement history has loaded before selecting Crop, or the asynchronous import can reset
+    // the tool to Move after the click and turn the following drag into a layer move.
+    await expect(historyEntries, 'the reopened PSD replaces the previous document history').toHaveCount(1);
 
     await clickToolButton(page, 'crop');
+    await expectToolSelected(page, 'crop');
     await expect(page.locator('.cursor-crop')).toBeVisible();
     const reopenedBox = await getWorkspaceCanvas(page).boundingBox();
     if (!reopenedBox) throw new Error('Canvas not found after reopening the cropped PSD');

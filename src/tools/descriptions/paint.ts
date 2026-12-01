@@ -1190,3 +1190,5 @@ paintDescriptions['color-replacement'].appNotes = [
 
 paintDescriptions.brush.appNotes = `${paintDescriptions.brush.appNotes ?? ''} Adobe documents numeric Opacity/Flow bindings, but this app does not implement digits \`2\`–\`9\`, two-digit exact Opacity, or numeric Flow shortcuts; only \`0\` and \`1\` set Brush Opacity.`;
 paintDescriptions.pencil.appNotes = `${paintDescriptions.pencil.appNotes ?? ''} Adobe documents numeric Opacity bindings, but this app does not implement digits \`2\`–\`9\`, two-digit exact Opacity; only \`0\` and \`1\` set Pencil Opacity.`;
+paintDescriptions.brush.appNotes = `${paintDescriptions.brush.appNotes} A press and release at one point paints a single dab. Pointer-move previews are coalesced with \`requestAnimationFrame\`, and the final pointer-up coordinate is flushed before commit.`;
+paintDescriptions.eraser.appNotes = `${paintDescriptions.eraser.appNotes ?? ''} Changing Brush/Pencil/Block mode changes only the mode argument; it does not reset the other stroke settings. Shift-click straight-line handling runs before mode-specific rendering, so it also applies in Block mode.`;

@@ -7,11 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const LEGACY_CHANNEL = /^([ \t]*)channel: process\.env\.PLAYWRIGHT_CHANNEL \?\? 'chrome',(\r?)$/gm;
 const BROWSER_SELECTION_SPREAD = /^([ \t]*)\.\.\.browserSelection,(\r?)$/gm;
-const TEST_BASE_URL_DECLARATION =
-  /^const testBaseUrl = normalizeOwnServerBaseUrl\(configuredBaseUrl, baseUrl\);\r?\n/gm;
+const TEST_BASE_URL_DECLARATION = /^const testBaseUrl = configuredBaseUrl \?\? baseUrl;\r?\n/gm;
 const CONFIGURED_CHANNEL_DECLARATION = /^const configuredChannel = process\.env\.PLAYWRIGHT_CHANNEL;$/gm;
 const PINNED_PATH_DECLARATION = /^const pinnedChromePath = process\.env\.PLAYWRIGHT_CHROME_PATH;$/gm;
-const BROWSER_SELECTION_DECLARATION = /^const browserSelection =$/gm;
+const BROWSER_SELECTION_DECLARATION = /^const browserSelection\s*=/gm;
 const PROJECTS_DECLARATION = /^[ \t]*projects\s*:\s*\[/gm;
 const SUPPORTED_CHROME_PROJECT_NAMES = new Set(['Google Chrome', 'Google Chrome HiDPI']);
 const SELECTION_BLOCK = [
@@ -20,6 +19,19 @@ const SELECTION_BLOCK = [
   'const browserSelection =',
   "  pinnedChromePath && (!configuredChannel || configuredChannel === 'chrome')",
   '    ? { launchOptions: { executablePath: pinnedChromePath } }',
+  "    : { channel: configuredChannel ?? 'chrome' };",
+].join('\n');
+const PINNED_CHROME_SELECTION_BLOCK = [
+  'const configuredChannel = process.env.PLAYWRIGHT_CHANNEL;',
+  'const pinnedChromePath = process.env.PLAYWRIGHT_CHROME_PATH;',
+  'const ci = isCi(process.env);',
+  'const usePinnedChromePath =',
+  "  Boolean(pinnedChromePath) && (ci || !configuredChannel || configuredChannel === 'chrome');",
+  'const useChromeForTestingFallback = !usePinnedChromePath && (ci || !configuredChannel);',
+  'const browserSelection = usePinnedChromePath',
+  '  ? { launchOptions: { executablePath: pinnedChromePath } }',
+  '  : useChromeForTestingFallback',
+  '    ? { launchOptions: { executablePath: getChromeForTestingExecutablePath() } }',
   "    : { channel: configuredChannel ?? 'chrome' };",
 ].join('\n');
 
@@ -177,11 +189,13 @@ function projectCanOverridePinnedSelection(project) {
 function validatePinnedConfig(source) {
   const normalized = source.replace(/\r\n/g, '\n');
   const chromeProjects = readChromeProjects(source);
+  const selectionBlockCount =
+    countSubstring(normalized, SELECTION_BLOCK) + countSubstring(normalized, PINNED_CHROME_SELECTION_BLOCK);
   const declarationsValid =
     countMatches(source, CONFIGURED_CHANNEL_DECLARATION) === 1 &&
     countMatches(source, PINNED_PATH_DECLARATION) === 1 &&
     countMatches(source, BROWSER_SELECTION_DECLARATION) === 1 &&
-    countSubstring(normalized, SELECTION_BLOCK) === 1;
+    selectionBlockCount === 1;
   const projectsValid = chromeProjects.every(
     (project) =>
       countMatches(project.use, BROWSER_SELECTION_SPREAD) === 1 &&

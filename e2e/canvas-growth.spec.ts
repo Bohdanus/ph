@@ -612,10 +612,10 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
     await expect(page.getByTestId('layer-row')).toHaveCount(1);
     const baselineRows = await page.getByTestId('layer-row').count();
     const baseline = await logicalDocumentSize(page);
-    await expectBackingStoreMatchesDocument(page, baseline);
     const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
+    await expectBackingStoreMatchesDocument(page, baseline);
     console.log(
       `[PW-OPEN] after-open document=${JSON.stringify(baseline)} backingStore=${JSON.stringify(baselineBackingStore)} footer="${baselineFooter}" layerRows=${baselineRows}`
     );
@@ -697,6 +697,7 @@ test.describe('tablet transparent blank-layer pixels', () => {
       .toEqual(documentSize);
     await expectBackingStoreMatchesDocument(page, documentSize);
     const baseline = await backingStore(page);
+    await expectBackingStoreMatchesDocument(page, documentSize);
     const baseRows = await page.getByTestId('layer-row').count();
     await page.getByTestId('mobile-bottom-bar').getByRole('button', { name: 'Draw Tool' }).tap();
     await dragInDocument(page, { x: 280, y: 300 }, { x: 520, y: 300 }, documentSize);

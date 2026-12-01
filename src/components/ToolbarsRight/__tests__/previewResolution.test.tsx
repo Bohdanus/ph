@@ -32,12 +32,19 @@ async function withDpr<T>(value: number, body: () => T | Promise<T>): Promise<T>
   }
 }
 
+import type { DrawToolArgs } from '../../../tools/draw.ts';
+
+import type { ToolArgs } from '../../../contexts/tool-types.ts';
+
 /** One shared probe: the canvas a thumbnail renders, and the args it renders with. */
-const drawMock = vi.hoisted(() => ({ size: null as { width: number; height: number } | null, args: null as any }));
+const drawMock = vi.hoisted(() => ({
+  size: null as { width: number; height: number } | null,
+  args: null as ToolArgs | null,
+}));
 vi.mock('../../../tools/draw.ts', () => ({
   draw:
     ({ size }: { size: { width: number; height: number } }) =>
-    (args: any) => {
+    (args: DrawToolArgs) => {
       drawMock.size = size;
       drawMock.args = args;
       return [document.createElement('canvas')];
@@ -64,7 +71,7 @@ vi.mock('../../../tools/shape.ts', () => ({
   starRatio: () => 50,
   shape:
     ({ size }: { size: { width: number; height: number } }) =>
-    (args: any) => {
+    (args: ToolArgs) => {
       drawMock.size = size;
       drawMock.args = args;
       return [document.createElement('canvas')];
@@ -220,10 +227,14 @@ describe('option-bar thumbnail resolution', () => {
       const { createPaintToolbar } = await import('../Paint/Paint.tsx');
       const Bar = createPaintToolbar('brush');
       render(<Bar />);
-      await vi.waitFor(() => expect(drawMock.args).not.toBeNull());
+      const args = (await vi.waitFor(() => {
+        const a = drawMock.args;
+        expect(a).not.toBeNull();
+        return a!;
+      })) as DrawToolArgs;
 
       // 10 document px at dpr 1, 20 device px at dpr 2 — the same weight on screen.
-      expect(drawMock.args.lineWidth).toBe(20);
+      expect(args.lineWidth).toBe(20);
     });
   });
 });

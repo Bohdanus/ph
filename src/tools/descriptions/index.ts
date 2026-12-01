@@ -12,7 +12,8 @@ import { typeCropDescriptions } from './type-crop.ts';
 import { viewDescriptions } from './view.ts';
 import { patchDescriptions } from './patch.ts';
 
-const { star: _starDescription, ...registeredShapeDescriptions } = shapeDescriptions;
+const { star, ...registeredShapeDescriptions } = shapeDescriptions;
+void star;
 
 export type {
   ToolControl,

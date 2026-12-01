@@ -1060,6 +1060,12 @@ export const CURATED = {
     legacy: true,
     issues: [{ ref: 'ph-48', title: 'Exhaust OpenCode source on typed free-limit 429' }],
   },
+  'diagnose-macos-crop-baseline-20261122': {
+    summary:
+      'The commit used for the macOS retained-affine crop-history baseline in e2e/OPEN_PROBLEMS.md; a diagnostic run at this revision reproduced the same bytes and sampled pixels without changing the renderer or crop spec.',
+    note: 'Keep branch task/diagnose-macos-crop-baseline-20261122 as audit evidence for the baseline run at 1a1486cba8c931cc1c250a9e6d55c07e93b77196 cited in e2e/OPEN_PROBLEMS.md. Do not re-land its unrelated test-only edits: current main already contains all fixture and boundary-classification effects. Revisit branch retention if the diagnostic entry is retired, a future reproduction needs this exact baseline, or main no longer contains those test-only effects.',
+    legacy: true,
+  },
   'daily-salvage-hardening-20261117': {
     summary:
       'A Nov 17 salvage handoff whose only unique commit contains timestamped repository-state and landing guidance; preserve the branch for audit, not for landing.',

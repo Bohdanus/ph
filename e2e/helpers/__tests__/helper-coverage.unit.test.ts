@@ -21,14 +21,15 @@ import * as ts from 'typescript';
  *
  * WHY TRANSITIVE, NOT DIRECT
  * --------------------------
- * `e2e/global-setup/headed.ts` has no unit test of its own and is nonetheless covered:
- * `e2e/global-setup.ts` imports it, and `e2e/helpers/__tests__/global-setup.unit.test.ts`
- * imports `e2e/global-setup.ts`. A gate that counted only imports written in unit test
- * files would name `headed.ts` as an offender and be wrong.
+ * `e2e/global-setup/lock-warning.ts` has no unit test of its own and is nonetheless
+ * covered: `e2e/global-setup.ts` imports it, and
+ * `e2e/helpers/__tests__/global-setup.unit.test.ts` imports `e2e/global-setup.ts`.
+ * A gate that counted only imports written in unit test files would name it as an
+ * offender and be wrong.
  *
  * WHY THE UNIVERSE IS READ AND NOT WRITTEN
  * ----------------------------------------
- * A literal list of the sixteen is correct the day it is written and silently stops
+ * A literal list is correct the day it is written and silently stops
  * covering every module added afterwards, which is the exact defect this gate exists to
  * catch. The universe is therefore enumerated from the directory, and the enumeration
  * itself is enumerated twice, from two unrelated sources, because a gate whose input
@@ -336,10 +337,8 @@ describe('the reachability walk', () => {
   });
 
   it('reaches a module that only a transitive import reaches', () => {
-    // `headed.ts` is that module: `e2e/global-setup.ts` imports it, and
-    // `e2e/helpers/__tests__/global-setup.unit.test.ts` imports `e2e/global-setup.ts`.
-    // Nothing imports `headed.ts` from a unit test file directly, so a direct-import
-    // gate would report it and be wrong.
+    // `lock-warning.ts` is reached through the global-setup entry point rather than
+    // directly by a unit test.
     //
     // TRIPWIRE. This asserts that the live graph still exercises the transitive path.
     // The moment every module has a unit test of its own the assertion fails, and the
@@ -349,7 +348,7 @@ describe('the reachability walk', () => {
       (module) => reachableFromUnitTests.has(module) && !importedDirectlyByUnitTests.has(module)
     );
     expect(reachedOnlyTransitively.length, 'no module is reached only transitively any more').toBeGreaterThan(0);
-    expect(reachedOnlyTransitively).toContain('e2e/global-setup/headed.ts');
+    expect(reachedOnlyTransitively).toContain('e2e/global-setup/lock-warning.ts');
   });
 });
 

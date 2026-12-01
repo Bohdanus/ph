@@ -125,7 +125,11 @@ describe('Paint Bucket toolbar', () => {
 
     // No pattern substrate exists in this repo, so `Pattern` is documented-but-unwired: rendered
     // with Photoshop's real label and `disabled`, never offered as though it worked.
-    expect([foregroundOption.textContent, patternOption.textContent]).toEqual(['Foreground', 'Pattern']);
+    expect(
+      within(fill)
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    ).toEqual(['Foreground', 'Pattern']);
     expect(foregroundOption).toBeEnabled();
     expect(patternOption).toBeDisabled();
     expect(fill.value).toBe('foreground');

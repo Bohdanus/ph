@@ -2,12 +2,19 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isCi } from '../../scripts/lib/ci-flag.mjs';
 
+export type RawPlaywrightInvocationOptions = {
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  log?: (message: string) => void;
+  now?: () => Date;
+};
+
 export function recordRawPlaywrightInvocation({
   env = process.env,
   cwd = process.cwd(),
   log = console.warn,
   now = () => new Date(),
-} = {}) {
+}: RawPlaywrightInvocationOptions = {}) {
   if (isCi(env) || env.PH_E2E_LOCK_HELD === '1') return { recorded: false, reason: 'protected-by-ci-or-wrapper' };
 
   const record = {
@@ -30,4 +37,12 @@ export function recordRawPlaywrightInvocation({
     '[global-setup] WARNING: raw Playwright invocation has no e2e/heavy lock; lock status recorded as unprotected. Use npm run test:e2e for serialized runs.'
   );
   return { recorded: true, path: target, record };
+}
+
+export function recordRawPlaywrightUiInvocation({
+  argv = process.argv,
+  ...options
+}: RawPlaywrightInvocationOptions & { argv?: string[] } = {}) {
+  if (!argv.includes('--ui')) return { recorded: false, reason: 'not-ui-mode' };
+  return recordRawPlaywrightInvocation(options);
 }

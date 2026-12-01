@@ -75,7 +75,7 @@ describe('MagicWandToolArgs type', () => {
     const args: MagicWandToolArgs = { tolerance: 32, smoothing: 0, contiguous: true, toolName: 'magic-wand' };
     expect(args.toolName).toBe('magic-wand');
     // @ts-expect-error toolName must be 'magic-wand'
-    const invalid: MagicWandToolArgs = { tolerance: 32, smoothing: 0, contiguous: true, toolName: 'other' };
+    const _invalid: MagicWandToolArgs = { tolerance: 32, smoothing: 0, contiguous: true, toolName: 'other' };
   });
 });
 

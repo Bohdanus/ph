@@ -20,7 +20,7 @@ const legacyConfig = (newline = '\n', projectNames = ['Google Chrome', 'Google C
   ]);
 
   return [
-    'const testBaseUrl = normalizeOwnServerBaseUrl(configuredBaseUrl, baseUrl);',
+    'const testBaseUrl = configuredBaseUrl ?? baseUrl;',
     'export default defineConfig({',
     '  projects: [',
     ...projects,

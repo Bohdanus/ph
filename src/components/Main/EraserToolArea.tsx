@@ -288,7 +288,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     anchorBeforeGestureRef.current = null;
     previewLayerIdRef.current = null;
     gestureLayerIdRef.current = null;
-  }, [releaseDocumentClaim, releasePointer]);
+  }, [releaseDocumentClaim, releasePointer, cancelLayerPreview]);
 
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
