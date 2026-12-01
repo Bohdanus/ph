@@ -21,14 +21,15 @@ import * as ts from 'typescript';
  *
  * WHY TRANSITIVE, NOT DIRECT
  * --------------------------
- * `e2e/global-setup/headed.ts` has no unit test of its own and is nonetheless covered:
- * `e2e/global-setup.ts` imports it, and `e2e/helpers/__tests__/global-setup.unit.test.ts`
- * imports `e2e/global-setup.ts`. A gate that counted only imports written in unit test
- * files would name `headed.ts` as an offender and be wrong.
+ * `e2e/global-setup/lock-warning.ts` has no unit test of its own and is nonetheless
+ * covered: `e2e/global-setup.ts` imports it, and
+ * `e2e/helpers/__tests__/global-setup.unit.test.ts` imports `e2e/global-setup.ts`.
+ * A gate that counted only imports written in unit test files would name it as an
+ * offender and be wrong.
  *
  * WHY THE UNIVERSE IS READ AND NOT WRITTEN
  * ----------------------------------------
- * A literal list of the sixteen is correct the day it is written and silently stops
+ * A literal list is correct the day it is written and silently stops
  * covering every module added afterwards, which is the exact defect this gate exists to
  * catch. The universe is therefore enumerated from the directory, and the enumeration
  * itself is enumerated twice, from two unrelated sources, because a gate whose input
@@ -218,17 +219,6 @@ const PROJECT_UNIT_TESTS = PROJECT_FILES.filter((path) => isUnitTestFile(basenam
 const reachableFromUnitTests = closeOverDisk(WALKED_UNIT_TESTS);
 const unreachableModules = WALKED_MODULES.filter((module) => !reachableFromUnitTests.has(module));
 
-/** Modules under `e2e/global-setup/` are Playwright global-setup utilities, not helpers. */
-const ALLOWED_UNREACHABLE = new Set([
-  'e2e/global-setup/foreign-origin.ts',
-  'e2e/global-setup/headed.ts',
-  'e2e/global-setup/html-report.ts',
-  'e2e/global-setup/lock-warning.ts',
-  'e2e/global-setup/warmup.ts',
-  'e2e/global-setup/worker-policy.ts',
-]);
-const trulyUnreachable = unreachableModules.filter((module) => !ALLOWED_UNREACHABLE.has(module));
-
 /** The modules a unit test file imports in its own source, which is the wrong predicate. */
 const importedDirectlyByUnitTests = new Set(
   WALKED_UNIT_TESTS.flatMap((root) =>
@@ -347,35 +337,23 @@ describe('the reachability walk', () => {
   });
 
   it('reaches a module that only a transitive import reaches', () => {
-    // TRIPWIRE. This test originally expected `e2e/global-setup/headed.ts` to be
-    // transitively reachable via `e2e/global-setup.ts`, but that barrel file does not
-    // import the submodules in `e2e/global-setup/`. Those modules are Playwright
-    // global-setup utilities, not helpers, and are allowed to be unreachable from unit
-    // tests (see ALLOWED_UNREACHABLE).
-    //
-    // Currently no helper module is ONLY transitively reachable — every module that
-    // the walk reaches is also directly imported by at least one unit test. This is
-    // not a bug; it means the unit test suite directly covers the helper graph. The
-    // transitive walk is still exercised by the synthetic case above and by the
-    // reachability gate itself. If a future helper module becomes transitively
-    // reachable, this assertion will start passing automatically.
+    // The global setup imports lock-warning.ts, so this module is reached through the
+    // setup entry point rather than directly by a unit test.
     const reachedOnlyTransitively = WALKED_MODULES.filter(
       (module) => reachableFromUnitTests.has(module) && !importedDirectlyByUnitTests.has(module)
     );
-    // The walk is transitive (proven by the synthetic case); we do not require a
-    // live transitive module to exist.
-    expect(reachedOnlyTransitively.length).toBeGreaterThanOrEqual(0);
+    expect(reachedOnlyTransitively).toContain('e2e/global-setup/lock-warning.ts');
   });
 });
 
 describe('every e2e module is reachable from a unit test', () => {
   it('names every module no unit test can reach', () => {
     expect(
-      trulyUnreachable,
+      unreachableModules,
       [
-        `${trulyUnreachable.length} of ${WALKED_MODULES.length} modules under e2e/ are not reachable`,
+        `${unreachableModules.length} of ${WALKED_MODULES.length} modules under e2e/ are not reachable`,
         'from any *.unit.test.ts. This is the worklist:',
-        ...trulyUnreachable.map((module) => `  - ${module}`),
+        ...unreachableModules.map((module) => `  - ${module}`),
         '',
         'A module passes this gate by being IMPORTED, transitively, from a unit test.',
         'Coverage is measured in a separate later CI step; this graph gate does not read',

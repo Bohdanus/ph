@@ -316,6 +316,12 @@ describe('E2E skipped-test baseline', () => {
     );
   });
 
+  it('fails closed when no shard reports exist, even with an empty baseline', () => {
+    expect(() => assertE2ESkipBaselineAcrossShards([], baseline([]))).toThrow(
+      /Missing E2E shard report\(s\): linux shard 1/
+    );
+  });
+
   it('rejects a duplicate platform and shard report', () => {
     const reports = reportsAcrossShards();
     reports.push(reports[0]);

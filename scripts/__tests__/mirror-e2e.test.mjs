@@ -368,10 +368,10 @@ describe('mirror E2E command parsing', () => {
       chatId: 'copilotcli:/7befb061-b313-497b-8694-97929d9054e4',
     });
     expect(
-      parseArgs(['--linux-baselines', '--chat-id', 'ahp-session:/9c2ec5ec-ac46-48c2-9eb2-5d37f88d4419'])
+      parseArgs(['--linux-baselines', '--chat-id', 'ahp-session:/01234567-89ab-4def-8123-456789abcdef'])
     ).toMatchObject({
       mode: 'baselines',
-      chatId: 'ahp-session:/9c2ec5ec-ac46-48c2-9eb2-5d37f88d4419',
+      chatId: 'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
     });
   });
 
@@ -392,6 +392,7 @@ describe('mirror E2E command parsing', () => {
       ['--linux-baselines', '--chat-id', `ses_${'a'.repeat(26)}\n`],
       ['--linux-baselines', '--chat-id', 'ses_id-with-dashes'],
       ['--linux-baselines', '--chat-id', 'copilotcli:/not-a-uuid'],
+      ['--linux-baselines', '--chat-id', 'ahp-session:/not-a-uuid'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-cdef-8123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-0123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-8123-456789abcdef\r'],
