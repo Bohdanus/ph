@@ -591,7 +591,7 @@ describe('useKeyboardEvents', () => {
 
       document.dispatchEvent(repeatEvent);
 
-      // preventDefault is called BEFORE the repeat gate (see useKeyboardEvents.tsx:140-154)
+      // preventDefault runs before the repeat gate
       // so defaultPrevented is true even on repeat events the shortcut opts out of
       expect(repeatEvent.defaultPrevented).toBe(true);
       // but onKeyDown is not called due to the repeat gate
