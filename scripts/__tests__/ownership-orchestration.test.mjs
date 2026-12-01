@@ -47,6 +47,24 @@ afterEach(() => {
 });
 
 describe('worktree ownership and archives', () => {
+  it('accepts the Copilot SDK host session URI in owner records', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'copilot-owned');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/copilot-owned', taskPath, 'main');
+
+    const nativeChatId = 'ahp-session:/01234567-89ab-4def-8123-456789abcdef';
+    const record = ensureOwnerRecord({
+      worktreePath: taskPath,
+      gitDir: currentGitDir(taskPath),
+      branch: currentBranch(taskPath),
+      host: 'copilot',
+      nativeChatId,
+    });
+
+    expect(record.nativeChatId).toBe(nativeChatId);
+  });
+
   it('archives staged, unstaged, and untracked bytes without changing the real index or stash', () => {
     const repo = createRepo();
     repo.git('checkout', '-q', '-b', 'task/archive');

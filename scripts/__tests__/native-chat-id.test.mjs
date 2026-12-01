@@ -7,6 +7,7 @@ describe('isNativeChatId', () => {
     'ses_0123456789ABCDEF0123456789',
     '01234567-89ab-4def-8123-456789abcdef',
     'copilotcli:/01234567-89ab-4def-8123-456789abcdef',
+    'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
   ])('accepts native session identifiers: %s', (value) => {
     expect(isNativeChatId(value)).toBe(true);
   });
@@ -16,6 +17,8 @@ describe('isNativeChatId', () => {
     'ses_short',
     '01234567-89ab-cdef-8123-456789abcdef',
     'copilotcli:/not-a-uuid',
+    'ahp-session:/not-a-uuid',
+    'ahp-session://01234567-89ab-4def-8123-456789abcdef',
     '01234567-89ab-4def-8123-456789abcdef\nChat: injected',
     'ses_0123456789ABCDEF0123456789\n',
     '',

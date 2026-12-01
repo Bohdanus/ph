@@ -39,6 +39,24 @@ function repo() {
   return root;
 }
 
+function registeredWorktrees() {
+  const root = repo();
+  const container = mkdtempSync(join(tmpdir(), 'stale-auto-merge-registered-'));
+  roots.push(container);
+  const mainPath = join(container, 'main');
+  const targetPath = join(container, 'target');
+  const identity = 'recovery-test-main-identity';
+  git(root, 'branch', 'main');
+  git(root, 'worktree', 'add', mainPath, 'main');
+  const mainGitDir = git(mainPath, 'rev-parse', '--absolute-git-dir');
+  writeFileSync(join(mainGitDir, 'kilo-main-worktree-identity'), `${identity}\n`, { mode: 0o600 });
+  git(root, 'config', 'ph.mainWorktreePath', mainPath);
+  git(root, 'config', 'ph.mainWorktreeGitDir', mainGitDir);
+  git(root, 'config', 'ph.mainWorktreeIdentity', identity);
+  git(root, 'worktree', 'add', '--detach', targetPath, 'HEAD');
+  return { root, mainPath, targetPath };
+}
+
 function makeMarker(root) {
   const head = git(root, 'rev-parse', 'HEAD');
   const tree = git(root, 'rev-parse', 'HEAD^{tree}');
@@ -795,7 +813,37 @@ describe('recover-stale-auto-merge', () => {
     const { head, marker } = makeMarker(root);
     const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain('Refusing recovery from a detached or unborn HEAD');
+    expect(result.stdout).toContain('Refusing recovery from an unverified detached worktree');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('recovers a detached linked worktree after verifying the designated main identity', () => {
+    const { targetPath } = registeredWorktrees();
+    const { head, marker } = makeMarker(targetPath);
+    const result = invoke(targetPath, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Removed stale AUTO_MERGE from (detached)');
+    expect(existsSync(marker)).toBe(false);
+    expect(git(targetPath, 'rev-parse', 'HEAD')).toBe(head);
+  });
+
+  it('refuses a detached designated main worktree', () => {
+    const { mainPath } = registeredWorktrees();
+    git(mainPath, 'checkout', '--detach');
+    const { head, marker } = makeMarker(mainPath);
+    const result = invoke(mainPath, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Refusing recovery on the designated main worktree');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('refuses a detached primary checkout', () => {
+    const { root } = registeredWorktrees();
+    git(root, 'checkout', '--detach');
+    const { head, marker } = makeMarker(root);
+    const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Refusing recovery from the primary Git checkout');
     expect(existsSync(marker)).toBe(true);
   });
 

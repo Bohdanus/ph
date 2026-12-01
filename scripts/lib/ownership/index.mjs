@@ -79,7 +79,7 @@ export function validateOwnerRecord(record, { worktreePath, branch } = {}) {
           ? /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
               record.nativeChatId
             )
-          : /^copilotcli:\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
+          : /^(copilotcli|ahp-session):\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
               record.nativeChatId
             );
     if (!matchesHost) throw new Error('owner record nativeChatId does not match its host');

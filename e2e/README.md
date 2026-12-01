@@ -542,15 +542,17 @@ Two more consequences of the same geometry, both of which have bitten a spec her
   cheap way to get a full-document layer (`GradientToolArea` also refuses to run
   on the bedrock layer at all).
 
-2 tests are declared `test.skip`: the Photopea PSD round-trip (needs the external
-photopea.com) and `viewport-drawing.spec.ts`, which is skipped by the operator's
-decision of 2026-09-29 because it is intermittently red (1 run in 4, failing case
-moving between cases). That is a **gate decision, not a fix and not a waiver**: the
-defect is open in `TEST-FLAKES.md` §12 with its exact remaining verification, and the
-skip is not permission to loosen the assertion, raise the bound or add retries.
+Only the Photopea PSD round-trip is declared `test.skip`; it depends on the external
+photopea.com. The `viewport-drawing.spec.ts` regression test is active. Its historical
+intermittent capture issue remains open in `TEST-FLAKES.md` §12, but it is not skipped
+or waived.
 CI compares these identities with `skip-baseline.json` after collecting all three
-platforms and both shards. Each reviewed skip must appear once per platform, so a
-change in shard assignment does not count as a new or missing skip.
+platforms and both shards. Each reviewed skip must appear once on every platform in its
+baseline entry; entries without a `platforms` list apply to all three. This allows
+explicitly platform-specific skips without weakening checks on other platforms. A
+change in shard assignment does not count as a new or missing skip. A skipped result
+whose expected status is `passed` or `interrupted` indicates an incomplete shard report
+and fails instead of being added to the baseline.
 
 A local run uses `retries: 0`; only `CI` sets `retries: 2`, so a local failure is
 never retried away.
