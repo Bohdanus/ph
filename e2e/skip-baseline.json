@@ -57,6 +57,13 @@
       "file": "view-tools.spec.ts",
       "titlePath": ["Transient view tools", "Zoom click changes scale without creating document history"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-6771383f602c8ce38be6",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Hand drag changes only transient pan state"],
+      "projectName": "Google Chrome"
     }
   ]
 }
