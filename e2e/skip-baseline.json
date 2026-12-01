@@ -26,7 +26,11 @@
       "specId": "08621e366c5fc5789cbb-4965a8c17c1cde6e8831",
       "projectId": "Google Chrome",
       "file": "touch-slider-target.spec.ts",
-      "titlePath": ["tool option slider touch targets", "fine pointer on desktop", "keeps the existing compact track dimensions"],
+      "titlePath": [
+        "tool option slider touch targets",
+        "fine pointer on desktop",
+        "keeps the existing compact track dimensions"
+      ],
       "projectName": "Google Chrome"
     }
   ]
