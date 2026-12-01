@@ -61,6 +61,19 @@ export function currentBranch(cwd = process.cwd()) {
   return git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
 }
 
+function nativeChatIdMatchesHost(host, nativeChatId) {
+  if (host === 'kilo') return /^ses_[A-Za-z0-9]{26}$/.test(nativeChatId);
+  if (host === 'codex')
+    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
+      nativeChatId
+    );
+  if (host === 'copilot')
+    return /^(copilotcli|ahp-session):\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
+      nativeChatId
+    );
+  return false;
+}
+
 export function validateOwnerRecord(record, { worktreePath, branch } = {}) {
   if (!record || record.schema !== OWNER_SCHEMA) throw new Error('owner record schema is unsupported');
   if (typeof record.id !== 'string' || !/^[0-9a-f]{32}$/.test(record.id)) throw new Error('owner record id is invalid');
@@ -72,17 +85,8 @@ export function validateOwnerRecord(record, { worktreePath, branch } = {}) {
   if (!['kilo', 'codex', 'copilot'].includes(record.host)) throw new Error('owner record host is invalid');
   if (record.nativeChatId !== null) {
     if (!isNativeChatId(record.nativeChatId)) throw new Error('owner record nativeChatId is invalid');
-    const matchesHost =
-      record.host === 'kilo'
-        ? /^ses_[A-Za-z0-9]{26}$/.test(record.nativeChatId)
-        : record.host === 'codex'
-          ? /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
-              record.nativeChatId
-            )
-          : /^copilotcli:\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
-              record.nativeChatId
-            );
-    if (!matchesHost) throw new Error('owner record nativeChatId does not match its host');
+    if (!nativeChatIdMatchesHost(record.host, record.nativeChatId))
+      throw new Error('owner record nativeChatId does not match its host');
   }
   if (typeof record.createdAt !== 'string' || !Number.isFinite(Date.parse(record.createdAt)))
     throw new Error('owner record createdAt is invalid');
@@ -117,6 +121,9 @@ export function ensureOwnerRecord({
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
   if (nativeChatId !== null && !isNativeChatId(nativeChatId)) {
     throw new Error('PH_NATIVE_CHAT_ID must be a host-native ID described in docs/CHAT-ID.md');
+  }
+  if (nativeChatId !== null && !nativeChatIdMatchesHost(host, nativeChatId)) {
+    throw new Error('PH_NATIVE_CHAT_ID must match the declared host');
   }
   const existing = readOwnerRecord(gitDir);
   if (existing) {

@@ -4,26 +4,29 @@ Every commit has a `Chat` trailer identifying the session that produced it. Use 
 agent host running this conversation; IDs from different hosts are not interchangeable.
 Protected landing uses this same host-native ID for its lease owner; `main:landing land` and
 recovery takeover reject timestamps, display labels, and other values that cannot identify a host session.
+Owner records also require the ID form to match the declared host.
 
 ## Copilot SDK in VS Code
 
 Read the current session metadata using the host's `get_current_session` tool. Use its `session`
-value verbatim, including the host prefix. For example, a value like
-`copilotcli:/7befb061-b313-497b-8694-97929d9054e4` produces:
+value verbatim, including the host prefix. Copilot SDK sessions may return an
+`ahp-session:/<UUID>` URI; Copilot CLI sessions may return a
+`copilotcli:/<UUID>` URI. For example, a value like
+`ahp-session:/01234567-89ab-4def-8123-456789abcdef` produces:
 
 ```text
-Chat: copilotcli:/7befb061-b313-497b-8694-97929d9054e4
+Chat: ahp-session:/01234567-89ab-4def-8123-456789abcdef
 ```
 
-The Copilot session URI is not a Kilo `ses_…` ID. There is no reliable mapping from that URI to a
+The Copilot session URI is not a Kilo `ses_…` ID. There is no reliable mapping from either URI to a
 Kilo session row; searching `kilo.db` for a prompt phrase can return an older, unrelated Kilo chat.
 Do not substitute a search result or fabricate a `ses_` value when the current host provides a
 different identifier.
 
 The Linux baseline workflow accepts these native forms: Kilo IDs with `ses_` followed by 26
 alphanumeric characters, RFC UUID thread IDs from Codex, and Copilot `copilotcli:/<UUID>` session
-URIs. UUIDs must use a valid version and variant. Use the exact host-provided value; a descriptive
-alias is not a session ID.
+URIs, plus Copilot SDK `ahp-session:/<UUID>` session URIs. UUIDs must use a valid version and
+variant. Use the exact host-provided value; a descriptive alias is not a session ID.
 
 ## Kilo sessions
 

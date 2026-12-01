@@ -52,45 +52,12 @@ async function open(page: Page, size: { width: number; height: number }) {
 const leftRail = (page: Page) => page.getByTestId('left-sidebar');
 
 /**
- * Select a tool through the header's Tools menu.
- *
- * `clickToolButton` looks for a sidebar tile, and a tile exists only for a group's PRIMARY
- * tool and only while the group is not collapsed. The Type group is the fourteenth of the
- * rail's fifteen, so it is one of the ten the fit folds into the three-dots tile at 600px. The
- * header menu lists every tool, and the header is visible at every width this spec uses.
- *
- * It is NOT a route to `color`, `levels` or `transform`: they are `Image ▸ Adjustments` and
- * `Edit ▸ Free Transform` commands, they are in `MENUS_EXCLUDE` because a command is not a tool,
- * and no rail group or Tools-menu row exists for any of them. `e2e/levels.spec.ts` and
- * `e2e/adjustments.spec.ts` select them through their own three-click menu sequence.
- *
- * Addressed by the menu's OWN test id, taking the tool's name — which is what it was not.
- * It used to be addressed by accessible name, and the menu and the rail are two different
- * vocabularies: the menu calls the Type tool `Text` and the rail calls it `Horizontal Type
- * Tool`. So `selectToolFromMenu(page, 'Horizontal Type Tool')` matched the RAIL TILE, the
- * menu never opened, and the test passed for a reason that had nothing to do with the menu.
- * The tile then collapsed, and the same call became a 60-second wait for a button that was
- * never coming. A name that the menu does not use is a selector that resolves somewhere
- * unintended or nowhere, and both look like a pass or a hang rather than a mistake.
- *
- * ONLY the tools that have a Tools-menu entry. `color`, `levels` and `transform` are
- * `Image ▸ Adjustments` and `Edit ▸ Transform` COMMANDS in Photoshop, have no Tools-panel
- * entry, and are gone from this menu along with the `[Colors, Levels, Transform]` rail
- * flyout that used to hold them — so there is no `tools-menu-transform-button` for
- * `selectToolFromMenu` to address. {@link selectFreeTransform} is the path for that one.
- */
-async function selectToolFromMenu(page: Page, toolName: string) {
-  await page.getByTestId('header-tools-menu-button').click();
-  await page.getByTestId(`tools-menu-${toolName}-button`).click();
-}
-
-/**
  * Selects the transform tool through `Edit ▸ Free Transform`.
  *
  * Two clicks, both necessary: `header-edit-menu-button` opens the menu, and
  * `Free Transform` is the only item in it. Its options bar is the subject of the test that
  * calls this, so the same reason it lives on a header command rather than a rail tile — the
- * panel is not a Tools-panel surface — is why this cannot be `selectToolFromMenu`.
+ * panel is not a Tools-panel surface — is why this cannot be selected with `clickToolButton`.
  */
 async function selectFreeTransform(page: Page) {
   await page.getByTestId('header-edit-menu-button').click();
@@ -401,7 +368,7 @@ test.describe('Tool option popovers are not clipped', () => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS * 2);
     await open(page, DESKTOP);
 
-    await selectToolFromMenu(page, 'text');
+    await clickToolButton(page, 'text');
     const trigger = page.locator('#font-family-select');
     await expect(trigger).toBeVisible();
     await trigger.click();
@@ -442,7 +409,7 @@ test.describe('Tool option popovers are not clipped', () => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     await open(page, { width: 1280, height: 400 });
 
-    await selectToolFromMenu(page, 'text');
+    await clickToolButton(page, 'text');
     await page.locator('#font-family-select').click();
 
     const listBox = await page.locator('#font-family-list').boundingBox();
@@ -505,10 +472,8 @@ test.describe('Tablet band', () => {
   // Transform is NOT one of them — its
   // content is mostly flexible sliders, so it compresses to the row instead of overflowing.
   // Reaching for it would have asserted nothing.
-  // `{ name, label }` because the header menu is addressed by the tool's NAME (`selectToolFromMenu`
-  // takes a `tools-menu-<name>-button` test id) while the panels and the test titles are named by
-  // the LABEL. Passing the label as the argument used to read as "pick this out of the menu" while
-  // actually matching a rail tile — see that helper.
+  // `{ name, label }` because the toolbar helper takes the tool's internal name while the panels
+  // and test titles use the display label.
   for (const { name, label } of [
     { name: 'shape', label: 'Shape' },
     { name: 'text', label: 'Horizontal Type Tool' },
@@ -517,7 +482,7 @@ test.describe('Tablet band', () => {
       test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
       await open(page, TABLET);
 
-      await selectToolFromMenu(page, name);
+      await clickToolButton(page, name);
       const toolbar = page.locator('[class*="grid-area:toolbar"]').first();
       const metrics = await toolbar.evaluate((el) => ({
         overflowX: getComputedStyle(el).overflowX,
@@ -749,13 +714,11 @@ test.describe('Mobile shell does not leak onto the desktop path', () => {
     // whole assertion was passing vacuously. Selecting Type puts the two ids that DO belong to
     // the active panel in the document, which is what makes the count below a measurement.
     //
-    // Selected at the DESKTOP width and then narrowed back, because the desktop header is
-    // `max-md:hidden` and the rail is `md:hidden`: at MOBILE there is no tile to click and no
-    // Tools menu to open, and `selectToolFromMenu` hangs for the full timeout on a control that
-    // is mounted and merely hidden. The tool selection is state, not layout, so it survives the
-    // crossing in both directions — which is the property the crossing is supposed to preserve.
+    // Select before narrowing because the desktop rail is hidden at MOBILE. The tool selection is
+    // state, not layout, so it survives the crossing in both directions — which is the property
+    // the crossing is supposed to preserve.
     await page.setViewportSize(DESKTOP);
-    await selectToolFromMenu(page, 'text');
+    await clickToolButton(page, 'text');
     await expect(page.locator('#font-family-select'), 'the desktop toolbar owns the Type panel').toHaveCount(1);
 
     await page.setViewportSize(MOBILE);

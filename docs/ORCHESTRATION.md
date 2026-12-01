@@ -866,9 +866,15 @@ designated-main identity. Recovery can intentionally leave a damaged `refs/heads
 worktree beside its registered replacement, so selecting the unique branch entry is
 not safe. If status cannot name and verify one designated checkout, stop and follow
 the Git metadata recovery procedure; do not guess.
-Invoke that checkout's `scripts/recover-stale-auto-merge.mjs` by
-absolute path, while keeping the process working directory at the target task
-worktree root:
+A target may be a branch-attached task worktree or a detached linked task worktree.
+Recovery must verify the registered designated-main identity and refuse both the
+designated main worktree and primary Git checkout, regardless of the target branch.
+Detached recovery is allowed only after that registration verifies; unregistered
+detached targets remain refused.
+Normally invoke the designated checkout's `scripts/recover-stale-auto-merge.mjs` by
+absolute path. If that checkout predates a reviewed recovery fix, invoke the exact
+reviewed implementation from its task worktree by absolute path instead. In either
+case, keep the process working directory at the target worktree root:
 
 ```sh
 node "<absolute-main-worktree>/scripts/recover-stale-auto-merge.mjs" --expected-head "$(git rev-parse HEAD)"
