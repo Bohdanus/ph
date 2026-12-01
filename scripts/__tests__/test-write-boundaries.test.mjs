@@ -136,8 +136,9 @@ const REVIEWED = {
     patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=9 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
   },
   'worktree-inventory.test.mjs': {
-    scope: 'Writable databases are test fixtures; the machine session database is explicitly opened read-only.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=60 filesystem-write:writeFileSync=27 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 subprocess:execFileSync=83`,
+    scope:
+      'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=61 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=90`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',

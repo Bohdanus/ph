@@ -669,54 +669,84 @@ async function workingTreeStateAsync(cwd, base) {
  */
 function mergeConflictAsync(cwd, base) {
   return new Promise((resolve) => {
-    execFile('git', ['merge-base', '--is-ancestor', base, 'HEAD'], { cwd, encoding: 'utf8' }, (ancestorError) => {
-      if (ancestorError && Number(ancestorError.code) !== 1) {
-        resolve({
-          conflict: null,
-          files: [],
-          reason: ancestorError.message || 'git merge-base --is-ancestor failed',
-        });
-        return;
-      }
+    execFile(
+      'git',
+      ['rev-parse', '--revs-only', '--end-of-options', `${base}^{commit}`, 'HEAD^{commit}'],
+      { cwd, encoding: 'utf8' },
+      (resolveError, stdout, stderr) => {
+        const commitIds = parseMergeCommitIds(stdout);
+        if (resolveError || !commitIds) {
+          resolve({
+            conflict: null,
+            files: [],
+            reason: stderr?.trim() || resolveError?.message || 'git rev-parse could not resolve base and HEAD',
+          });
+          return;
+        }
 
-      // Pin an ancestor base so sync merges preserve the candidate's actual tree.
-      const args = ['merge-tree', '--write-tree'];
-      if (!ancestorError) args.push('--merge-base=' + base);
-      args.push(base, 'HEAD');
-      execFile(
-        'git',
-        args,
-        {
-          cwd,
-          encoding: 'utf8',
-          maxBuffer: 32 * 1024 * 1024,
-        },
-        (err, stdout, stderr) => {
-          const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
-          if (/^CONFLICT/m.test(combined) || /CONFLICT \(/.test(combined)) {
-            const files = [...combined.matchAll(/^CONFLICT \([^)]*\): Merge conflict in (.+)$/gm)].map((m) =>
-              m[1].trim()
-            );
-            resolve({ conflict: true, files: [...new Set(files)] });
-            return;
-          }
-
-          if (!err) {
-            const mergeTree = stdout?.trim().split(/\s+/)[0] ?? '';
-            if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(mergeTree)) {
-              resolve({ conflict: null, files: [], reason: 'git merge-tree returned no valid result tree' });
+        const { baseSha, headSha } = commitIds;
+        execFile(
+          'git',
+          ['merge-base', '--is-ancestor', baseSha, headSha],
+          { cwd, encoding: 'utf8' },
+          (ancestorError) => {
+            if (ancestorError && Number(ancestorError.code) !== 1) {
+              resolve({
+                conflict: null,
+                files: [],
+                reason: ancestorError.message || 'git merge-base --is-ancestor failed',
+              });
               return;
             }
-            resolve({ conflict: false, files: [], mergeTree });
-            return;
-          }
 
-          const detail = (stderr || '').trim().split('\n')[0] || err.message || 'merge-tree failed';
-          resolve({ conflict: null, files: [], reason: detail });
-        }
-      );
-    });
+            // Pin an ancestor base so sync merges preserve the candidate's actual tree.
+            const args = ['merge-tree', '--write-tree'];
+            if (!ancestorError) args.push('--merge-base=' + baseSha);
+            args.push(baseSha, headSha);
+            execFile(
+              'git',
+              args,
+              {
+                cwd,
+                encoding: 'utf8',
+                maxBuffer: 32 * 1024 * 1024,
+              },
+              (err, stdout, stderr) => {
+                const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
+                if (/^CONFLICT/m.test(combined) || /CONFLICT \(/.test(combined)) {
+                  const files = [...combined.matchAll(/^CONFLICT \([^)]*\): Merge conflict in (.+)$/gm)].map((m) =>
+                    m[1].trim()
+                  );
+                  resolve({ conflict: true, files: [...new Set(files)] });
+                  return;
+                }
+
+                if (!err) {
+                  const mergeTree = stdout?.trim().split(/\s+/)[0] ?? '';
+                  if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(mergeTree)) {
+                    resolve({ conflict: null, files: [], reason: 'git merge-tree returned no valid result tree' });
+                    return;
+                  }
+                  resolve({ conflict: false, files: [], mergeTree });
+                  return;
+                }
+
+                const detail = (stderr || '').trim().split('\n')[0] || err.message || 'merge-tree failed';
+                resolve({ conflict: null, files: [], reason: detail });
+              }
+            );
+          }
+        );
+      }
+    );
   });
+}
+
+function parseMergeCommitIds(output) {
+  const [baseSha, headSha, ...extra] = (output ?? '').trim().split(/\s+/);
+  const isCommitSha = (value) => /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(value ?? '');
+  if (extra.length > 0 || !isCommitSha(baseSha) || !isCommitSha(headSha)) return null;
+  return { baseSha, headSha };
 }
 
 /**
@@ -785,7 +815,15 @@ async function patchEquivalenceAsync(cwd, base, ahead) {
  */
 export function mergeConflict(cwd, base) {
   try {
-    const ancestry = spawnSync('git', ['merge-base', '--is-ancestor', base, 'HEAD'], {
+    const commitIds = parseMergeCommitIds(
+      git(cwd, ['rev-parse', '--revs-only', '--end-of-options', `${base}^{commit}`, 'HEAD^{commit}'])
+    );
+    if (!commitIds) {
+      return { conflict: null, files: [], reason: 'git rev-parse could not resolve base and HEAD to commit IDs' };
+    }
+
+    const { baseSha, headSha } = commitIds;
+    const ancestry = spawnSync('git', ['merge-base', '--is-ancestor', baseSha, headSha], {
       cwd,
       encoding: 'utf8',
     });
@@ -796,8 +834,8 @@ export function mergeConflict(cwd, base) {
 
     // Pin an ancestor base so sync merges preserve the candidate's actual tree.
     const args = ['merge-tree', '--write-tree'];
-    if (ancestry.status === 0) args.push('--merge-base=' + base);
-    args.push(base, 'HEAD');
+    if (ancestry.status === 0) args.push('--merge-base=' + baseSha);
+    args.push(baseSha, headSha);
     // On a conflict git writes the conflicted-file list AND the human-readable
     // `CONFLICT (…): Merge conflict in <path>` line to STDOUT (stderr stays
     // empty); on a clean merge stdout is just a tree oid. The exit code is
