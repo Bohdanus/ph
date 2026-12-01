@@ -571,12 +571,27 @@ describe('checkOwnServer', () => {
     expect(check.reason).toMatch(/NOT this checkout/);
   });
 
-  it('does not claim a guarantee it could not check', () => {
-    // No `webServer` block means nothing was started, so there is no origin to
-    // compare against. Saying so beats reporting a verification that never happened.
+  it('requires an explicit remote opt-in when the base URL is unavailable', () => {
+    expect(checkOwnServer({ baseUrl: undefined, webServerUrl: undefined, allowRemote: undefined })).toMatchObject({
+      permitted: false,
+      reason: expect.stringMatching(/no base URL is configured/),
+    });
+  });
+
+  it('refuses to proceed when no webServer URL is available', () => {
     expect(
       checkOwnServer({ baseUrl: 'https://staging.example.com', webServerUrl: undefined, allowRemote: undefined })
-    ).toMatchObject({ permitted: true, reason: expect.stringMatching(/could not verify/) });
+    ).toMatchObject({
+      permitted: false,
+      reason: expect.stringMatching(/no webServer URL is configured/),
+    });
+  });
+
+  it('allows unverifiable destinations only with the explicit remote opt-in', () => {
+    expect(checkOwnServer({ baseUrl: undefined, webServerUrl: undefined, allowRemote: '1' })).toMatchObject({
+      permitted: true,
+      reason: expect.stringMatching(/E2E_ALLOW_REMOTE=1.*destination could not be verified as this checkout/),
+    });
   });
 });
 
@@ -824,7 +839,9 @@ describe('globalSetup', () => {
       projects: [{ name: 'Google Chrome', use: { baseURL: 'https://staging.example.com', headless: true } }],
     });
 
-    await expect(globalSetup(foreign)).rejects.toThrow(/Refusing to start a run against a server it did not start/);
+    await expect(globalSetup(foreign)).rejects.toThrow(
+      /Refusing to start an E2E run that cannot prove it targets this checkout/
+    );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -839,7 +856,9 @@ describe('globalSetup', () => {
       projects: [{ name: 'Google Chrome', use: { baseURL: 'http://localhost:5174', headless: true } }],
     });
 
-    await expect(globalSetup(foreign)).rejects.toThrow(/Refusing to start a run against a server it did not start/);
+    await expect(globalSetup(foreign)).rejects.toThrow(
+      /Refusing to start an E2E run that cannot prove it targets this checkout/
+    );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
