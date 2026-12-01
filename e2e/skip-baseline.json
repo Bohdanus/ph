@@ -7,6 +7,13 @@
       "file": "export/photopea.spec.ts",
       "titlePath": ["exports to PSD and verifies in Photopea"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-0f8620ba0857d64fb4ec",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Space temporarily pans while the selected document tool remains active"],
+      "projectName": "Google Chrome"
     }
   ]
 }
