@@ -28,41 +28,27 @@ project requirement.
 ## Connect Notion to VS Code
 
 Notion publishes an official hosted MCP server at
-`https://mcp.notion.com/mcp` using Streamable HTTP and OAuth. Its current
-instructions include a VS Code (GitHub Copilot) setup path. Use the VS Code MCP
-configuration UI where possible, or the documented workspace configuration:
+`https://mcp.notion.com/mcp` using Streamable HTTP and OAuth. This repository
+provides its VS Code workspace configuration in [`.vscode/mcp.json`](../.vscode/mcp.json).
 
-```json
-{
-  "servers": {
-    "notion": {
-      "type": "http",
-      "url": "https://mcp.notion.com/mcp"
-    }
-  }
-}
-```
+The file contains only the server URL, not credentials. Run **MCP: List
+Servers**, start Notion, and complete its OAuth flow in the intended Copilot/VS
+Code profile. Configuration and authentication are client- and profile-specific;
+a connection in one Copilot client or machine does not prove that another has
+access. Confirm that the intended workspace and user are connected, and check
+workspace administration or policy when the connection is unavailable.
 
-The equivalent file shown in Notion's VS Code instructions is
-`.vscode/mcp.json`. The URL is configuration, not authentication: start the
-server and complete the OAuth flow in the intended Copilot/VS Code profile.
-Configuration and authentication are client- and profile-specific; a connection
-in one Copilot client or machine does not prove that another has access. Confirm
-that the intended workspace and user are connected, and check workspace
-administration or policy when the connection is unavailable.
+The tracked configuration makes the server available to this workspace; it does
+not start it or authenticate automatically. Do not commit access tokens, OAuth
+material, or personal configuration.
 
-This document does not install or activate the MCP server. Do not commit access
-tokens, OAuth material, or personal configuration. Add shared workspace
-configuration only when the operator explicitly wants the repo to enable this
-external integration for collaborators.
-
-After connecting, run **MCP: List Servers** and verify that Notion is started.
-Then use a low-impact read: call `notion-get-self` if available to check the
-connected identity/workspace, use `notion-search` to find a known page by title,
-and `notion-fetch` to read it. Confirm the returned page title and link are the
-expected ones. A plausible answer without an observed Notion tool call is not
-evidence that the connector works. If no Notion tool is available, say so and
-do not imply that Notion was searched.
+After connecting, verify the server with a low-impact read: call
+`notion-get-self` if available to check the connected identity/workspace, use
+`notion-search` to find a known page by title, and `notion-fetch` to read it.
+Confirm the returned page title and link are the expected ones. A plausible
+answer without an observed Notion tool call is not evidence that the connector
+works. If no Notion tool is available, say so and do not imply that Notion was
+searched.
 
 `gh` is the GitHub CLI, not a Notion connector. It can verify GitHub resources
 only when the authenticated account has access; it does not establish Notion
