@@ -19,8 +19,12 @@ identity, or the cause from a successful `git pull`.
   `git rev-parse --git-dir`, and `git rev-parse --git-common-dir`. Do not work around
   an unexpected path or damaged metadata.
 - In this repository, `main` is a protected, frozen landing mirror. Never directly
-  merge, fast-forward, reset, checkout, force-update, or push a `main` ref. Never
-  remove a worktree just to make a sync command succeed.
+  merge, fast-forward, reset, check out, or force-update a `main` ref. Never remove a
+  worktree just to make a sync command succeed.
+- Do not push a `main` ref to resolve suspected divergence. Normal remote publication
+  after a reviewed landing is a separate, explicitly authorized operation; follow the
+  repository's publishing procedure and its full pre-push gate in `docs/TESTING.md`.
+  This diagnostic procedure does not itself authorize or perform a push.
 - A repository-local landing and a GitHub remote synchronization are different
   operations. `main:landing` lands a reviewed task branch; it is not a general
   `origin/main`/`mirror/main` reconciliation tool.
