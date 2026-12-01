@@ -1,0 +1,333 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { landCas, runCasShadow } from '../lib/landing/cas.mjs';
+import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
+import { withWritableMainMirror } from '../main-landing.mjs';
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const roots = [];
+const CHAT_ID = '123e4567-e89b-12d3-a456-426614174000';
+
+function createRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'ph-landing-cas-'));
+  roots.push(root);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Orchestration Test');
+  git('config', 'user.email', 'orchestration-test@example.invalid');
+  writeFileSync(join(root, '.gitignore'), '.kilo/\n');
+  writeFileSync(join(root, 'README.md'), 'base\n');
+  git('add', '.gitignore', 'README.md');
+  git('commit', '-qm', 'base');
+  const mainSha = git('rev-parse', 'refs/heads/main');
+
+  git('checkout', '-q', '-b', 'task/orchestration-test');
+  writeFileSync(join(root, 'README.md'), 'candidate\n');
+  git('commit', '-qam', 'candidate');
+  const incomingSha = git('rev-parse', 'refs/heads/task/orchestration-test');
+  git('checkout', '-q', 'main');
+  const treeSha = git('merge-tree', '--write-tree', mainSha, incomingSha).split(/\s+/)[0];
+  const commonDir = resolve(root, git('rev-parse', '--git-common-dir'));
+  const mainGitDir = git('rev-parse', '--absolute-git-dir');
+  return {
+    root,
+    git,
+    commonDir,
+    mainGitDir,
+    pins: { mainSha, incomingSha, treeSha, branch: 'task/orchestration-test', chatId: CHAT_ID },
+  };
+}
+
+function createConvergeRepo() {
+  const root = mkdtempSync(join(tmpdir(), 'ph-converge-'));
+  roots.push(root);
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Orchestration Test');
+  git('config', 'user.email', 'orchestration-test@example.invalid');
+  writeFileSync(join(root, 'delete.txt'), 'delete this\n');
+  writeFileSync(join(root, 'rename.txt'), 'move this\n');
+  writeFileSync(join(root, 'mode.sh'), 'mode change\n');
+  git('add', '.');
+  git('commit', '-qm', 'base tree');
+  const base = git('rev-parse', 'refs/heads/main');
+
+  git('checkout', '-q', '-b', 'task/tree-change');
+  git('rm', '-q', 'delete.txt');
+  git('mv', 'rename.txt', 'moved.txt');
+  mkdirSync(join(root, 'nested', 'deep'), { recursive: true });
+  writeFileSync(join(root, 'nested', 'deep', 'fresh.sh'), 'new executable\n');
+  chmodSync(join(root, 'mode.sh'), 0o755);
+  chmodSync(join(root, 'nested', 'deep', 'fresh.sh'), 0o755);
+  git('add', '-A');
+  git('commit', '-qm', 'add delete rename and modes');
+  const target = git('rev-parse', 'refs/heads/task/tree-change');
+  git('checkout', '-q', 'main');
+  return {
+    root,
+    git,
+    commonDir: resolve(root, git('rev-parse', '--git-common-dir')),
+    mainGitDir: git('rev-parse', '--absolute-git-dir'),
+    base,
+    target,
+  };
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    try {
+      thawCheckout({ cwd: root, gitDir: join(root, '.git') });
+    } catch {}
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('compare-and-swap main landing', () => {
+  it('does not invent original modes for an unjournaled partial freeze', () => {
+    const repo = createRepo();
+    const readme = join(repo.root, 'README.md');
+    chmodSync(readme, 0o444);
+
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('partial');
+    expect(() => freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/unjournaled partial freeze/);
+    expect(() => execFileSync('git', ['status', '--porcelain=v1'], { cwd: repo.root, stdio: 'ignore' })).not.toThrow();
+
+    chmodSync(readme, 0o644);
+  });
+
+  it('freezes tracked ignored content while keeping the task-worktree container writable', () => {
+    const repo = createRepo();
+    const trackedPlan = join(repo.root, '.kilo', 'plans', 'tracked.md');
+    mkdirSync(join(repo.root, '.kilo', 'plans'), { recursive: true });
+    writeFileSync(trackedPlan, 'tracked but ignored by the checkout rule\n');
+    repo.git('add', '-f', '.kilo/plans/tracked.md');
+    repo.git('commit', '-qm', 'track ignored plan content');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const kilo = statSync(join(repo.root, '.kilo'));
+    const worktrees = statSync(join(repo.root, '.kilo', 'worktrees'));
+    const plans = statSync(join(repo.root, '.kilo', 'plans'));
+    expect(kilo.mode & 0o200).toBeTruthy();
+    expect(worktrees.mode & 0o200).toBeTruthy();
+    expect(plans.mode & 0o222).toBe(0);
+    expect(statSync(trackedPlan).mode & 0o222).toBe(0);
+
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'frozen-provisioning');
+    repo.git('worktree', 'add', '-q', '-b', 'task/frozen-provisioning', taskPath, 'main');
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+    repo.git('worktree', 'remove', taskPath);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('opens a frozen legacy mirror only during the pinned operation and refreezes a clean result', async () => {
+    const repo = createRepo();
+    const paths = { mainPath: repo.root, mainGitDir: repo.mainGitDir };
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    await withWritableMainMirror(
+      paths,
+      async () => {
+        expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('thawed');
+        writeFileSync(join(repo.root, 'README.md'), 'pinned landing result\n');
+        repo.git('add', 'README.md');
+        repo.git('commit', '-qm', 'pinned landing result');
+      },
+      { isClean: () => true }
+    );
+
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('leaves a failed in-progress legacy operation writable for recovery', async () => {
+    const repo = createRepo();
+    const paths = { mainPath: repo.root, mainGitDir: repo.mainGitDir };
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    await expect(
+      withWritableMainMirror(
+        paths,
+        async () => {
+          throw new Error('prepared merge needs recovery');
+        },
+        { isClean: () => false }
+      )
+    ).rejects.toThrow('prepared merge needs recovery');
+
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('thawed');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('creates the reviewed two-parent commit, converges, and freezes the main mirror', async () => {
+    const repo = createRepo();
+    const result = await landCas({
+      cwd: repo.root,
+      commonDir: repo.commonDir,
+      mainGitDir: repo.mainGitDir,
+      pins: repo.pins,
+      converge: ({ oldSha, newSha }) =>
+        convergeCheckout({
+          cwd: repo.root,
+          gitDir: repo.mainGitDir,
+          commonDir: repo.commonDir,
+          oldSha,
+          newSha,
+        }),
+      releaseClaims: async () => true,
+      write: () => {},
+      error: () => {},
+    });
+
+    expect(result).toMatchObject({ exitCode: 0, status: 'landed', tree: repo.pins.treeSha, converged: true });
+    expect(runCasShadow({ cwd: repo.root, pins: repo.pins, actualCommit: result.commit })).toMatchObject({
+      status: 'shadow-ok',
+      commit: result.commit,
+    });
+    expect(repo.git('rev-parse', 'refs/heads/main')).toBe(result.commit);
+    expect(repo.git('rev-list', '--parents', '-n', '1', result.commit).split(/\s+/).slice(1)).toEqual([
+      repo.pins.mainSha,
+      repo.pins.incomingSha,
+    ]);
+    expect(repo.git('rev-parse', result.commit + '^{tree}')).toBe(repo.pins.treeSha);
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    expect(() => writeFileSync(join(repo.root, 'README.md'), 'stray edit\n')).toThrow();
+    expect(() => writeFileSync(join(repo.root, 'stray.txt'), 'stray file\n')).toThrow();
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(() => repo.git('rev-parse', 'refs/archive/main-checkout')).toThrow();
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('loses a racing compare-and-swap without moving main to the landing commit', async () => {
+    const repo = createRepo();
+    const result = await landCas({
+      cwd: repo.root,
+      commonDir: repo.commonDir,
+      mainGitDir: repo.mainGitDir,
+      pins: repo.pins,
+      beforeCompareAndSwap: () => repo.git('update-ref', 'refs/heads/main', repo.pins.incomingSha, repo.pins.mainSha),
+      converge: () => {
+        throw new Error('converge must not run when compare-and-swap loses');
+      },
+      write: () => {},
+      error: () => {},
+    });
+
+    expect(result).toMatchObject({ exitCode: 2, status: 'failed', reason: 'main-moved', retry: true });
+    expect(repo.git('rev-parse', 'refs/heads/main')).toBe(repo.pins.incomingSha);
+    expect(repo.git('status', '--porcelain=v1')).not.toBe('');
+  });
+
+  it('reports a stale main pin as retryable before writing a token or commit ref', async () => {
+    const repo = createRepo();
+    repo.git('update-ref', 'refs/heads/main', repo.pins.incomingSha, repo.pins.mainSha);
+    const result = await landCas({
+      cwd: repo.root,
+      commonDir: repo.commonDir,
+      mainGitDir: repo.mainGitDir,
+      pins: repo.pins,
+      write: () => {},
+      error: () => {},
+    });
+
+    expect(result).toMatchObject({ exitCode: 2, reason: 'main-moved', retry: true });
+    expect(repo.git('rev-parse', 'refs/heads/main')).toBe(repo.pins.incomingSha);
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout')).toBe('');
+  });
+
+  it('converges additions, deletion, rename, nested paths, and mode changes both ways', () => {
+    const repo = createConvergeRepo();
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const forward = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+    expect(forward).toMatchObject({ ok: true });
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(repo.git('show', 'HEAD:moved.txt')).toBe('move this');
+    expect(repo.git('show', 'HEAD:nested/deep/fresh.sh')).toBe('new executable');
+    expect(repo.git('ls-tree', 'HEAD', 'mode.sh')).toMatch(/^100755 /);
+    expect(repo.git('ls-tree', 'HEAD', 'nested/deep/fresh.sh')).toMatch(/^100755 /);
+    expect(() => repo.git('cat-file', '-e', 'HEAD:delete.txt')).toThrow();
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+
+    repo.git('update-ref', 'refs/heads/main', repo.base, repo.target);
+    const backward = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.target,
+      newSha: repo.base,
+    });
+    expect(backward, JSON.stringify(backward)).toMatchObject({ ok: true });
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(repo.git('show', 'HEAD:rename.txt')).toBe('move this');
+    expect(() => repo.git('cat-file', '-e', 'HEAD:moved.txt')).toThrow();
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+  it('refuses to thaw a reintroduced hard link without changing its outside alias', () => {
+    const repo = createRepo();
+    const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-thaw-outside-'));
+    roots.push(outsideRoot);
+    const tracked = join(repo.root, 'README.md');
+    const alias = join(outsideRoot, 'outside-alias.txt');
+    linkSync(tracked, alias);
+    chmodSync(alias, 0o444);
+    const outsideMode = statSync(alias).mode & 0o777;
+    writeFileSync(
+      join(repo.mainGitDir, 'ph-freeze.json'),
+      JSON.stringify({
+        schema: 1,
+        worktreePath: repo.root,
+        entries: [{ path: 'README.md', writeBits: 0o200 }],
+      })
+    );
+
+    expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/hard-linked file/);
+    expect(statSync(alias).mode & 0o777).toBe(outsideMode);
+  });
+
+  it('freezes tracked hard links without changing outside files and never chmods symlink targets', () => {
+    const repo = createRepo();
+    const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-freeze-outside-'));
+    roots.push(outsideRoot);
+    const hardTarget = join(outsideRoot, 'hard-target.txt');
+    const symTarget = join(outsideRoot, 'sym-target.txt');
+    writeFileSync(hardTarget, 'outside hardlink target\\n', { mode: 0o644 });
+    writeFileSync(symTarget, 'outside symlink target\\n', { mode: 0o644 });
+    linkSync(hardTarget, join(repo.root, 'hard-link.txt'));
+    symlinkSync(symTarget, join(repo.root, 'symbolic-link.txt'));
+    repo.git('add', 'hard-link.txt', 'symbolic-link.txt');
+    repo.git('commit', '-qm', 'tracked aliases');
+    const hardMode = statSync(hardTarget).mode & 0o777;
+    const symMode = statSync(symTarget).mode & 0o777;
+    const outsideInode = statSync(hardTarget).ino;
+
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    expect(statSync(hardTarget).mode & 0o777).toBe(hardMode);
+    expect(statSync(symTarget).mode & 0o777).toBe(symMode);
+    expect(statSync(join(repo.root, 'hard-link.txt')).ino).not.toBe(outsideInode);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    writeFileSync(hardTarget, 'outside hardlink target remains writable\\n');
+    writeFileSync(symTarget, 'outside symlink target remains writable\\n');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+});

@@ -1,0 +1,44 @@
+#!/bin/sh
+# Protect refs/heads/main even when Git skips commit hooks (fast-forward, reset,
+# update-ref, branch deletion, squash commits). The main branch moves only through
+# the CAS lander or an explicit, logged operator override.
+
+[ "$1" = prepared ] || exit 0
+
+while IFS=' ' read -r old new ref; do
+	[ "$ref" = refs/heads/main ] || continue
+	# Git emits a prepared transaction for no-op ref updates during merge --abort.
+	# Passing them is necessary to clean up a merge that this hook refused.
+	[ "$old" = "$new" ] && continue
+
+	common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || {
+		echo "main protection: cannot resolve the shared Git directory; refusing update" >&2
+		exit 1
+	}
+	landing_dir="$common_dir/ph-landing"
+	if [ -n "$PH_LANDING_TOKEN" ] && [ -r "$landing_dir/token" ]; then
+		token="$(sed -n 's/.*"token":"\([0-9a-f][0-9a-f]*\)".*/\1/p' "$landing_dir/token")"
+		expected_old="$(sed -n 's/.*"expectedOld":"\([0-9a-f][0-9a-f]*\)".*/\1/p' "$landing_dir/token")"
+		expected_new="$(sed -n 's/.*"expectedNew":"\([0-9a-f][0-9a-f]*\)".*/\1/p' "$landing_dir/token")"
+		if [ "$PH_LANDING_TOKEN" = "$token" ] && [ "$old" = "$expected_old" ] && [ "$new" = "$expected_new" ]; then
+			exit 0
+		fi
+	fi
+
+	if [ "$ALLOW_MAIN_COMMIT" = 1 ]; then
+		umask 077
+		mkdir -p "$landing_dir" || exit 1
+		printf '%s old=%s new=%s ref=%s pid=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$old" "$new" "$ref" "$$" >> "$landing_dir/overrides.log" || exit 1
+		echo "main protection: ALLOW_MAIN_COMMIT=1 override logged at $landing_dir/overrides.log" >&2
+		exit 0
+	fi
+
+	echo "main protection: direct updates to refs/heads/main are refused; use npm run main:landing -- land" >&2
+	merge_head="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)"
+	if [ -n "$merge_head" ] && [ -f "$merge_head" ]; then
+		echo "main protection: if a merge is in progress, run git merge --abort" >&2
+	fi
+	exit 1
+done
+
+exit 0

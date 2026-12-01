@@ -46,12 +46,11 @@ import { registerMainWorktree } from './main-worktree-guard.mjs';
  * error. It is here to clear claims that the merge just made false — see
  * `scripts/merge-release.mjs`.
  *
- * `pre-merge-commit` is the fourth gate, added because the rule it enforces was written
- * down in more than one place and enforced in none — see `.husky/pre-merge-commit`. Note the
- * limit that comes with it: git runs NO hook for a fast-forward, so that landing shape
- * is uncovered by design rather than by oversight.
+ * `pre-merge-commit` is a worktree-local review gate. `reference-transaction` is the
+ * shared-ref gate: it catches fast-forwards, resets, update-ref and other shapes that
+ * bypass commit hooks, while allowing the reviewed CAS lander and no-op cleanup updates.
  */
-const HOOKS = ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit', 'post-merge'];
+const HOOKS = ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit', 'post-merge', 'reference-transaction'];
 
 function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -72,8 +71,28 @@ function dispatcher(name) {
 # Normalise Windows backslash paths before comparing git and config output.
 normalise() { printf '%s' "$1" | tr '\\\\' '/'; }
 
+worktree_git_dir="$(git rev-parse --path-format=absolute --absolute-git-dir 2>/dev/null || true)"
+if [ -n "$worktree_git_dir" ] && [ -d "$worktree_git_dir" ]; then
+	umask 077
+	: >> "$worktree_git_dir/ph-activity" 2>/dev/null || true
+fi
+
 hook="$(git rev-parse --show-toplevel)/.husky/${name}"
 if [ ! -f "$hook" ]; then
+\t# Older linked worktrees may predate this main-ref hook. They may still
+\t# update HEAD and unrelated refs; a real main ref change fails closed.
+\tcase "$hook" in */reference-transaction)
+\t\tif [ "$1" != "prepared" ]; then exit 0; fi
+\t\twhile IFS=' ' read -r old new ref; do
+\t\t\tif [ "$ref" = refs/heads/main ] && [ "$old" != "$new" ]; then
+\t\t\t\techo "gate: $hook is missing; refusing a main ref update" >&2
+\t\t\t\techo "gate: update this worktree before landing or changing main" >&2
+\t\t\t\texit 1
+\t\t\tfi
+\t\tdone
+\t\texit 0
+\t\t;;
+\tesac
 \t# Older linked worktrees can predate a new commit-msg hook until they sync.
 \t# Run the designated main checkout's final guard when it is available; cwd
 \t# remains this linked worktree so the guard checks its actual Git state.

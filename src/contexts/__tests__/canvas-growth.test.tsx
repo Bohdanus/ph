@@ -181,7 +181,7 @@ describe('canvas growth on ordinary tool commits', () => {
     for (const row of rows) {
       expect(row.totalSize, `replay totalSize at cursor ${row.cursor} (${row.action})`).toEqual(DOC);
     }
-  });
+  }, 30_000);
 
   it('B. crop then more shape commits, replay sweep', () => {
     const canvas = document.createElement('canvas');

@@ -115,6 +115,22 @@ import {
   unmergedPaths,
 } from './lib/git-operation-state.mjs';
 import { listWorktrees } from './lib/worktree-inventory/git.mjs';
+import { assertSupportedPlatform } from './lib/platform.mjs';
+import {
+  archiveRefFor,
+  createArchiveSnapshot,
+  isArchiveNeeded,
+  pruneArchiveRefs,
+  snapshotWorkingTreeTree,
+} from './lib/ownership/archive.mjs';
+import {
+  currentAncestorPids,
+  currentBranch,
+  currentGitDir,
+  evaluateActivity,
+  findProcessesInWorktree,
+  readOwnerRecord,
+} from './lib/ownership/index.mjs';
 import {
   resolveInventoryPath,
   resolveMainWorktreeRoot,
@@ -845,7 +861,7 @@ export function readGitState(
     mainHead = null;
   }
   try {
-    const status = run(absolutePath, ['status', '--porcelain']).stdout;
+    const status = run(absolutePath, ['status', '--porcelain'], { env: { GIT_OPTIONAL_LOCKS: '0' } }).stdout;
     const lines = status.split('\n').filter(Boolean);
     dirtyPaths = lines.map((l) => l.slice(3));
     modified = lines.filter((l) => !l.startsWith('??')).length;
@@ -1911,9 +1927,339 @@ function defaultRun(cwd, args, { input, env } = {}) {
 /** The real filesystem, as an object so a caller can substitute one. */
 const defaultFs = { mkdirSync, writeFileSync };
 
+function abandonedPreviewHash(candidates) {
+  return createHash('sha256').update(JSON.stringify(candidates)).digest('hex');
+}
+
+export function inspectAbandonedWorktree(
+  cwd,
+  worktreePath,
+  nowMs,
+  {
+    getAncestors = currentAncestorPids,
+    scanActivityProcesses = findProcessesInWorktree,
+    inspectProcesses = findProcessesInWorktree,
+  } = {}
+) {
+  const state = readGitState(cwd, worktreePath);
+  const refuse = (reason) => ({ candidate: null, reason });
+  if (!state.found) return refuse(state.listError ?? 'worktree is not registered');
+  if (state.isPrimary || state.branch === 'main') return refuse('main worktrees are protected');
+  if (state.locked) return refuse('worktree is locked');
+  if (state.prunableReason) return refuse('worktree registration is prunable');
+  if (!state.commonDir || !state.mainWorktreePath) return refuse('designated main checkout is unavailable');
+  if (!state.tip || !state.branch || PLACEHOLDER_BRANCHES.has(state.branch)) return refuse('branch or tip is unknown');
+  if (state.statusError) return refuse('Git status is unreadable');
+  if ((state.ignoredWork ?? []).length > 0) return refuse('non-regenerable ignored content is present');
+
+  let gitDir;
+  let owner;
+  let operations;
+  let unmerged;
+  try {
+    gitDir = currentGitDir(state.absolutePath);
+    owner = readOwnerRecord(gitDir, { worktreePath: state.absolutePath, branch: state.branch });
+    operations = readOperations(gitDir);
+    unmerged = unmergedPaths(state.absolutePath);
+  } catch (error) {
+    return refuse('owner or operation state is unreadable: ' + firstLine(error));
+  }
+  if (!owner) return refuse('owner record is absent');
+  if (operations.length > 0 || unmerged.length > 0) return refuse('Git operation state or unmerged paths are present');
+
+  const activity = evaluateActivity({
+    gitDir,
+    worktreePath: state.absolutePath,
+    nowMs,
+    scanProcesses: scanActivityProcesses,
+  });
+  if (activity.state !== 'abandoned') {
+    return refuse('activity state is ' + activity.state + (activity.reason ? ': ' + activity.reason : ''));
+  }
+  const ancestors = getAncestors();
+  if (!(ancestors instanceof Set)) return refuse(ancestors.error ?? 'process ancestry is unknown');
+  const processes = inspectProcesses(state.absolutePath, { allowPids: ancestors });
+  if (processes.status !== 'clear') {
+    return refuse(
+      processes.status === 'unknown'
+        ? 'process liveness is unknown: ' + processes.reason
+        : 'another process uses the worktree'
+    );
+  }
+
+  const ownership = collectOwnership(cwd, state, { nowMs });
+  const board = ownership.board;
+  const sessions = ownership.sessions;
+  if (board?.available === false) return refuse('board ownership is unavailable');
+  if (sessions?.available === false) return refuse('session ownership is unavailable');
+  if (
+    (board?.claims?.length ?? 0) > 0 ||
+    (board?.fileLocks?.length ?? 0) > 0 ||
+    (board?.liveAgents?.length ?? 0) > 0 ||
+    (sessions?.live?.length ?? 0) > 0
+  ) {
+    return refuse('board or session ownership is still active');
+  }
+  if (!ownership.codexOwnership || ['active', 'unproven'].includes(ownership.codexOwnership.status)) {
+    return refuse('Codex ownership is active or unproven');
+  }
+
+  let tree;
+  let archivePlan;
+  try {
+    tree = snapshotWorkingTreeTree({ worktreePath: state.absolutePath, head: state.tip });
+    archivePlan = isArchiveNeeded({ worktreePath: state.absolutePath, tip: state.tip, mainHead: state.mainHead });
+  } catch (error) {
+    return refuse('working state could not be snapshotted: ' + firstLine(error));
+  }
+  return {
+    candidate: {
+      worktreePath: state.absolutePath,
+      branch: state.branch,
+      head: state.tip,
+      mainHead: state.mainHead,
+      ownerId: owner.id,
+      lastActivityAt: activity.lastActivityAt,
+      tree,
+      archiveNeeded: archivePlan.needed,
+      archiveReason: archivePlan.reason,
+    },
+    reason: null,
+  };
+}
+
+function inspectAbandonedWorktrees(cwd, { nowMs = Date.now() } = {}) {
+  const worktrees = listWorktrees(cwd);
+  const candidates = [];
+  const blocked = [];
+  for (const entry of worktrees) {
+    if (entry.bare || entry.branch === 'main' || entry.detached) continue;
+    const result = inspectAbandonedWorktree(cwd, entry.path, nowMs);
+    if (result.candidate) candidates.push(result.candidate);
+    else if (entry.branch !== '(unknown)')
+      blocked.push({ path: entry.path, branch: entry.branch, reason: result.reason });
+  }
+  candidates.sort((a, b) => a.worktreePath.localeCompare(b.worktreePath));
+  return { candidates, blocked, hash: abandonedPreviewHash(candidates) };
+}
+
+export function applyAbandonedPreview({
+  preview,
+  confirmHash,
+  inspectCandidate,
+  archiveCandidate,
+  removeCandidate,
+} = {}) {
+  if (
+    !preview ||
+    !Array.isArray(preview.candidates) ||
+    preview.hash !== abandonedPreviewHash(preview.candidates) ||
+    !/^[0-9a-f]{64}$/.test(confirmHash ?? '') ||
+    confirmHash !== preview.hash
+  ) {
+    throw new Error(
+      'abandoned-worktree preview changed or is missing; run --abandoned --dry-run and pass its SHA-256 with --confirm-abandoned'
+    );
+  }
+
+  const removed = [];
+  for (const candidate of preview.candidates) {
+    try {
+      const fresh = inspectCandidate(candidate);
+      if (!fresh || JSON.stringify(fresh) !== JSON.stringify(candidate)) {
+        throw new Error('preview changed before removal');
+      }
+      const archive = candidate.archiveNeeded ? archiveCandidate(candidate) : null;
+      const afterArchive = inspectCandidate(candidate);
+      if (!afterArchive || JSON.stringify(afterArchive) !== JSON.stringify(candidate)) {
+        throw new Error('worktree changed after archival; its archive remains and removal was stopped');
+      }
+      const outcome = removeCandidate(candidate);
+      if (!outcome?.worktreeRemoved || outcome.branchKept !== true) {
+        throw new Error('worktree removal or branch-preservation could not be confirmed');
+      }
+      removed.push({
+        worktreePath: candidate.worktreePath,
+        branch: candidate.branch,
+        archiveRef: archive?.ref ?? null,
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        removed,
+        stopped: {
+          worktreePath: candidate.worktreePath,
+          reason: firstLine(error),
+        },
+      };
+    }
+  }
+  return { ok: true, removed, stopped: null };
+}
+
+export function disposeAbandonedWorktrees({
+  cwd = process.cwd(),
+  dryRun = false,
+  confirmHash = null,
+  nowMs = Date.now(),
+  now = new Date(nowMs),
+} = {}) {
+  const preview = inspectAbandonedWorktrees(cwd, { nowMs });
+  if (dryRun) return { ...preview, dryRun: true, removed: [] };
+
+  const applied = applyAbandonedPreview({
+    preview,
+    confirmHash,
+    inspectCandidate: (candidate) => inspectAbandonedWorktree(cwd, candidate.worktreePath, Date.now()).candidate,
+    archiveCandidate: (candidate) => {
+      const archive = createArchiveSnapshot({
+        worktreePath: candidate.worktreePath,
+        branch: candidate.branch,
+        head: candidate.head,
+        now,
+      });
+      if (snapshotWorkingTreeTree({ worktreePath: candidate.worktreePath, head: candidate.head }) !== archive.tree) {
+        throw new Error('worktree changed after archival; its archive remains and removal was stopped');
+      }
+      return archive;
+    },
+    removeCandidate: (candidate) => {
+      const state = readGitState(cwd, candidate.worktreePath);
+      return dispose(cwd, state, { keepBranch: true });
+    },
+  });
+  return { ...preview, dryRun: false, ...applied };
+}
+
+export function disposeOwnedSelf({
+  cwd = process.cwd(),
+  dryRun = false,
+  now = new Date(),
+  getAncestors = currentAncestorPids,
+  inspectProcesses = findProcessesInWorktree,
+} = {}) {
+  const root = realpathSync(defaultRun(cwd, ['rev-parse', '--show-toplevel']).stdout.trim());
+  const state = readGitState(root, root);
+  if (!state.found) throw new Error('current directory is not a registered Git worktree');
+  if (state.isPrimary || state.branch === 'main') throw new Error(REFUSALS['main-worktree']());
+  if (!state.commonDir || !state.mainWorktreePath) throw new Error(REFUSALS['main-worktree-path-unavailable']());
+  if (state.locked) throw new Error(REFUSALS.locked(typeof state.locked === 'string' ? state.locked : null));
+  if (state.prunableReason) throw new Error(REFUSALS.prunable(state.prunableReason));
+  if (!state.tip || !state.branch || PLACEHOLDER_BRANCHES.has(state.branch)) throw new Error(REFUSALS['no-tip']());
+  if (state.statusError)
+    throw new Error(REFUSALS['dirty-tree-unreadable'](state.statusError, state.failedCommand ?? 'git status'));
+  if ((state.ignoredWork ?? []).length > 0) {
+    throw new Error(REFUSALS['ignored-content'](state.ignoredWork.length, state.ignoredWork));
+  }
+
+  const gitDir = currentGitDir(root);
+  const owner = readOwnerRecord(gitDir, { worktreePath: root, branch: state.branch });
+  if (!owner) throw new Error('self-disposal requires a readable owner record created by task:start or --adopt');
+  const operations = readOperations(gitDir);
+  const unmerged = unmergedPaths(root);
+  if (operations.length > 0 || unmerged.length > 0) {
+    throw new Error('self-disposal refuses Git operation state or unmerged paths; preserve and resolve them first');
+  }
+
+  const allowedPids = getAncestors();
+  if (!(allowedPids instanceof Set))
+    throw new Error(allowedPids.error ?? 'cannot inspect the current process ancestry');
+  const processState = inspectProcesses(root, { allowPids: allowedPids });
+  if (processState.status !== 'clear') {
+    throw new Error(
+      processState.status === 'unknown'
+        ? 'self-disposal cannot prove the worktree has no other process: ' + processState.reason
+        : 'self-disposal found other process(es) using the worktree: ' + processState.pids.join(', ')
+    );
+  }
+
+  const archivePlan = isArchiveNeeded({ worktreePath: root, tip: state.tip, mainHead: state.mainHead });
+  const plannedArchiveRef = archivePlan.needed ? archiveRefFor({ branch: state.branch, date: now }) : null;
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      worktreePath: root,
+      branch: state.branch,
+      ownerId: owner.id,
+      archiveNeeded: archivePlan.needed,
+      archiveReason: archivePlan.reason,
+      archiveRef: plannedArchiveRef,
+      branchKept: true,
+    };
+  }
+
+  let archive = null;
+  if (archivePlan.needed) {
+    archive = createArchiveSnapshot({ worktreePath: root, branch: state.branch, head: state.tip, now });
+    const confirm = createArchiveSnapshot({ worktreePath: root, branch: state.branch, head: state.tip, now });
+    if (confirm.tree !== archive.tree) {
+      throw new Error(
+        'worktree changed after its archive snapshot; both snapshots remain archived and nothing was removed'
+      );
+    }
+  }
+
+  const ownerAgain = readOwnerRecord(gitDir, { worktreePath: root, branch: state.branch });
+  if (!ownerAgain || ownerAgain.id !== owner.id || ownerAgain.token !== owner.token) {
+    throw new Error('owner record changed before removal; preserving the worktree');
+  }
+  if (defaultRun(root, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim() !== state.tip) {
+    throw new Error('worktree HEAD moved before removal; preserving the worktree');
+  }
+  const freshStatus = defaultRun(root, ['status', '--porcelain=v1', '--untracked-files=all'], {
+    env: { GIT_OPTIONAL_LOCKS: '0' },
+  }).stdout;
+  if (!archivePlan.needed && freshStatus.trim())
+    throw new Error('worktree became dirty after preflight; preserving it');
+  const freshState = readGitState(root, root);
+  if (freshState.statusError || freshState.ignoredWork?.length) {
+    throw new Error('worktree status or ignored content changed after preflight; preserving it');
+  }
+  const freshPids = getAncestors();
+  if (!(freshPids instanceof Set)) throw new Error(freshPids.error ?? 'cannot inspect the current process ancestry');
+  const freshProcesses = inspectProcesses(root, { allowPids: freshPids });
+  if (freshProcesses.status !== 'clear') {
+    throw new Error(
+      freshProcesses.status === 'unknown'
+        ? 'worktree process liveness became unknown before removal: ' + freshProcesses.reason
+        : 'another process began using the worktree before removal: ' + freshProcesses.pids.join(', ')
+    );
+  }
+
+  if (archive) {
+    const finalArchiveCheck = snapshotWorkingTreeTree({ worktreePath: root, head: state.tip });
+    if (finalArchiveCheck !== archive.tree) {
+      throw new Error('worktree changed after archival; its archive remains and nothing was removed');
+    }
+    // Git refuses worktree removal on a dirty directory. The working state is
+    // already archived and has just been compared byte-for-byte as a Git tree,
+    // so clean it back to HEAD before the ordinary non-force removal path.
+    defaultRun(root, ['reset', '--hard', state.tip]);
+    defaultRun(root, ['clean', '-fd']);
+  }
+  const finalStatus = defaultRun(root, ['status', '--porcelain=v1', '--untracked-files=all'], {
+    env: { GIT_OPTIONAL_LOCKS: '0' },
+  }).stdout;
+  if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
+
+  process.chdir(state.mainWorktreePath);
+  defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
+  return {
+    ok: true,
+    dryRun: false,
+    worktreePath: root,
+    branch: state.branch,
+    ownerId: owner.id,
+    archiveNeeded: Boolean(archive),
+    archiveRef: archive?.ref ?? null,
+    branchKept: true,
+  };
+}
+
 const USAGE = `Usage: node scripts/dispose-worktree.mjs <worktree> --codex-owner-audit-complete [--dry-run] [--keep-branch] [--max-age-minutes <n>]
 
-  <worktree>   a registered worktree, or an unregistered directory to inspect for a
+Self-disposal: --self [--dry-run] works only from an owned task worktree.\nAbandoned preview/apply: --abandoned --dry-run, then pass --confirm-abandoned <sha256>.\nArchive pruning: --prune-archives [--dry-run] [--retention-days <n>].\n\n  <worktree>   a registered worktree, or an unregistered directory to inspect for a
                refusal. Recursive removal of unregistered directories is disabled.
 
 For a registered worktree, refuses unless the generated inventory calls it
@@ -1955,6 +2301,7 @@ progress, \`mustNotPrune\`, and \`undecided\` worktrees. Review with \`--dry-run
 `;
 
 function main(argv) {
+  assertSupportedPlatform();
   const args = argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
     process.stdout.write(USAGE);
@@ -1965,6 +2312,166 @@ function main(argv) {
       'dispose: there is no --force. A dirty tree is a finding; commit it, carry it as a patch, or leave it.\n'
     );
     return 3;
+  }
+  if (args.includes('--abandoned')) {
+    const confirmIndex = args.indexOf('--confirm-abandoned');
+    const confirmHash = confirmIndex < 0 ? null : args[confirmIndex + 1];
+    const unknown = args.filter(
+      (arg, index) =>
+        !['--abandoned', '--dry-run', '--confirm-abandoned'].includes(arg) &&
+        (index === 0 || args[index - 1] !== '--confirm-abandoned')
+    );
+    if (unknown.length > 0 || (args.includes('--dry-run') && confirmHash !== null)) {
+      process.stderr.write(
+        'dispose: --abandoned accepts --dry-run for preview, or --confirm-abandoned <sha256> to apply.\\n'
+      );
+      return 3;
+    }
+    try {
+      const result = disposeAbandonedWorktrees({
+        cwd: process.cwd(),
+        dryRun: args.includes('--dry-run'),
+        confirmHash,
+      });
+      if (result.dryRun) {
+        process.stdout.write('abandoned-worktree preview: ' + result.candidates.length + ' eligible worktree(s)\\n');
+        for (const item of result.candidates) {
+          process.stdout.write(
+            '  ' +
+              item.worktreePath +
+              ' (' +
+              item.branch +
+              ', last activity ' +
+              item.lastActivityAt +
+              (item.archiveNeeded ? ', archive required: ' + item.archiveReason : ', no archive required') +
+              ')\\n'
+          );
+        }
+        for (const item of result.blocked) {
+          process.stdout.write('  skipped ' + item.worktreePath + ' (' + item.branch + '): ' + item.reason + '\\n');
+        }
+        process.stdout.write(
+          'preview SHA-256: ' +
+            result.hash +
+            '\\nApply only this preview with: npm run dispose -- --abandoned --confirm-abandoned ' +
+            result.hash +
+            '\\n'
+        );
+      } else {
+        process.stdout.write('removed ' + result.removed.length + ' abandoned worktree(s); branches were kept\\n');
+        for (const item of result.removed) {
+          process.stdout.write(
+            '  ' +
+              item.worktreePath +
+              ' (' +
+              item.branch +
+              (item.archiveRef ? ', archived at ' + item.archiveRef : ', no archive needed') +
+              ')\\n'
+          );
+        }
+        if (!result.ok) {
+          process.stderr.write(
+            'dispose: stopped at ' +
+              result.stopped.worktreePath +
+              ': ' +
+              result.stopped.reason +
+              '; earlier removals are listed above.\n'
+          );
+          return 2;
+        }
+        process.stdout.write('The inventory is stale; regenerate it before another disposal.\\n');
+      }
+      return 0;
+    } catch (error) {
+      process.stderr.write('dispose: abandoned-worktree operation failed: ' + firstLine(error) + '\\n');
+      return 1;
+    }
+  }
+  if (args.includes('--prune-archives')) {
+    const allowed = new Set(['--prune-archives', '--dry-run', '--retention-days']);
+    const unknown = args.filter((arg, index) => !allowed.has(arg) && args[index - 1] !== '--retention-days');
+    if (unknown.length > 0) {
+      process.stderr.write('dispose: --prune-archives accepts only --dry-run and --retention-days <days>.\\n');
+      return 3;
+    }
+    const ageIndex = args.indexOf('--retention-days');
+    const rawDays = ageIndex < 0 ? (process.env.PH_ARCHIVE_RETENTION_DAYS ?? '90') : args[ageIndex + 1];
+    const retentionDays = Number(rawDays);
+    if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+      process.stderr.write('dispose: archive retention must be a positive number of days.\\n');
+      return 3;
+    }
+    try {
+      const result = pruneArchiveRefs({
+        cwd: process.cwd(),
+        retentionDays,
+        dryRun: args.includes('--dry-run'),
+      });
+      if (result.dryRun) {
+        process.stdout.write(
+          'archive prune preview: ' +
+            result.expired.length +
+            ' ref(s) older than ' +
+            retentionDays +
+            ' day(s)\\n' +
+            result.expired.map((entry) => '  ' + entry.ref).join('\\n') +
+            (result.expired.length ? '\\n' : '') +
+            'no refs were changed; rerun without --dry-run to prune\\n'
+        );
+      } else {
+        process.stdout.write(
+          'pruned ' +
+            result.deleted.length +
+            ' archive ref(s) older than ' +
+            retentionDays +
+            ' day(s)\\n' +
+            result.deleted.map((ref) => '  ' + ref).join('\\n') +
+            (result.deleted.length ? '\\n' : '')
+        );
+      }
+      return 0;
+    } catch (error) {
+      process.stderr.write('dispose: archive pruning failed: ' + firstLine(error) + '\\n');
+      return 1;
+    }
+  }
+  if (args.includes('--self')) {
+    const unsupported = args.filter((arg) => arg !== '--self' && arg !== '--dry-run');
+    if (unsupported.length > 0) {
+      process.stderr.write('dispose: --self accepts only --dry-run.\n');
+      return 3;
+    }
+    try {
+      const result = disposeOwnedSelf({ cwd: process.cwd(), dryRun: args.includes('--dry-run') });
+      if (result.archiveNeeded) {
+        process.stdout.write(
+          (result.dryRun ? 'would archive ' : 'archived ') +
+            result.archiveRef +
+            ' before removing ' +
+            result.worktreePath +
+            '\n'
+        );
+      } else if (result.dryRun) {
+        process.stdout.write('no archive required: the worktree is clean and its tip is on main\n');
+      }
+      if (result.dryRun) {
+        process.stdout.write('clear to remove the owned worktree; branch ' + result.branch + ' will be kept\n');
+      } else {
+        process.stdout.write(
+          'removed owned worktree ' +
+            result.worktreePath +
+            '; branch ' +
+            result.branch +
+            ' kept' +
+            (result.archiveRef ? '; archive ' + result.archiveRef : '') +
+            '\n'
+        );
+      }
+      return 0;
+    } catch (error) {
+      process.stderr.write('dispose: self-disposal refused: ' + firstLine(error) + '\n');
+      return 1;
+    }
   }
   let maxAgeMs = MAX_INVENTORY_AGE_MS;
   const ageIndex = args.indexOf('--max-age-minutes');
@@ -2097,14 +2604,56 @@ function main(argv) {
     return 1;
   }
 
+  let archivePlan;
+  try {
+    archivePlan = isArchiveNeeded({
+      worktreePath: gitState.absolutePath,
+      tip: gitState.tip,
+      mainHead: gitState.mainHead,
+    });
+  } catch (error) {
+    process.stderr.write('dispose: cannot determine whether an archive is required: ' + firstLine(error) + '\n');
+    return 2;
+  }
+  const plannedArchiveRef = archivePlan.needed
+    ? archiveRefFor({ branch: gitState.branch, date: new Date(nowMs) })
+    : null;
+
   if (dryRun) {
     const ref = anchorRefFor(gitState);
     process.stdout.write(
       verdict.keepBranch
-        ? `dispose: ${gitState.name} (${gitState.branch}) is clear to remove, and the branch will be KEPT.\n  would archive tracked edits and untracked files under the common git directory\n  would remove ${gitState.absolutePath}\n  would NOT run git branch -d ${gitState.branch}\n`
+        ? `dispose: ${gitState.name} (${gitState.branch}) is clear to remove, and the branch will be KEPT.\n  would snapshot the complete Git-visible working state under ' + plannedArchiveRef + ' (' + archivePlan.reason + '; an existing ref may add a suffix)\n  would remove ${gitState.absolutePath}\n  would NOT run git branch -d ${gitState.branch}\n`
         : `dispose: ${gitState.name} (${gitState.branch}) is clear to dispose.\n  would anchor ${gitState.tip} at ${ref ?? 'nothing — the ref name is invalid'}\n  would remove ${gitState.absolutePath}\n  would run git branch ${verdict.deleteUnmergedBranch ? '-D' : '-d'} ${gitState.branch} from the registered main worktree${verdict.deleteReason === 'merge-tree-no-op' ? ' (merge result equals the recorded main tree)' : verdict.deleteReason === 'patch-absorbed' ? ' (all non-merge patches are already on the base)' : ''}\n`
     );
+    if (archivePlan.needed) {
+      process.stdout.write(
+        '  would snapshot the complete Git-visible working state under ' +
+          plannedArchiveRef +
+          ' (' +
+          archivePlan.reason +
+          '; an existing ref may add a suffix)\n'
+      );
+    } else {
+      process.stdout.write('  no archive required: the worktree is clean and its tip is on main\n');
+    }
     return 0;
+  }
+
+  let archive = null;
+  if (archivePlan.needed) {
+    try {
+      archive = createArchiveSnapshot({
+        worktreePath: gitState.absolutePath,
+        branch: gitState.branch,
+        head: gitState.tip,
+        now: new Date(nowMs),
+      });
+      process.stdout.write('  archived the pre-removal working state at ' + archive.ref + '\n');
+    } catch (error) {
+      process.stderr.write('dispose: archive failed (' + firstLine(error) + '); no worktree or branch was removed.\n');
+      return 2;
+    }
   }
 
   const result = dispose(cwd, gitState, {
@@ -2114,6 +2663,7 @@ function main(argv) {
     expectedBaseHead: verdict.expectedBaseHead,
   });
   for (const step of result.steps) process.stdout.write(`  ${step}\n`);
+  if (archive?.reused) process.stdout.write('  reused identical archive at ' + archive.ref + '\n');
   if (!result.worktreeRemoved) {
     process.stderr.write(
       `dispose: no worktree or active branch was deleted.${result.anchorRef ? ` The reviewed tip remains anchored at ${result.anchorRef}.` : ''}\n`

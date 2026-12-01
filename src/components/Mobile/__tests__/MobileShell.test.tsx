@@ -263,7 +263,7 @@ describe('MobileShell', () => {
       'Layers & History Drawer',
       'Mobile Navigation Menu',
     ]);
-  });
+  }, 15_000);
 
   it('claims no grid area of its own and renders no canvas', () => {
     const { container } = render(<Harness />);

@@ -5,6 +5,8 @@ description: Find worktrees abandoned by dead agents, prove the owning chat AND 
 
 # Stale worktree reclaim
 
+> **Current disposal controls:** an owner may run `npm run dispose -- --self --dry-run` and then `npm run dispose -- --self` from its own owned task worktree. Fleet-wide abandoned disposal is a separate two-phase operation: run `npm run dispose -- --abandoned --dry-run`, inspect blocked and eligible paths, then apply only the displayed SHA-256 with `--confirm-abandoned`. The tool archives unlanded or uncommitted Git-visible content before removing a worktree and keeps its branch in abandoned/self-disposal mode. Standard named disposal still requires the fresh inventory, ownership checks, Codex audit assertion, and dry-run. Never force removal. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+
 A routine sweep for worktrees whose owning agent stopped working. The output is a **triage
 decision per worktree**, and nothing else. It deletes nothing and merges nothing until a
 worktree is classified.

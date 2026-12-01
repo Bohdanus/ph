@@ -1,25 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { pushGateEnvironment, resolveVitestMaxWorkers, DEFAULT_WINDOWS_WORKERS } from '../lib/vitest-worker-policy.mjs';
+import { pushGateEnvironment, resolveVitestMaxWorkers } from '../lib/vitest-worker-policy.mjs';
 
 describe('Vitest worker policy', () => {
-  it('keeps the existing worker defaults outside the local Windows push gate', () => {
-    expect(resolveVitestMaxWorkers({ env: {}, platform: 'win32' })).toBe(DEFAULT_WINDOWS_WORKERS);
+  it('limits CI, Windows, and low-memory hosts while keeping larger hosts at four workers', () => {
+    expect(resolveVitestMaxWorkers({ env: {}, platform: 'win32' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'true' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: '1' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'yes' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'TRUE' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'false' }, platform: 'linux' })).toBe(4);
     expect(resolveVitestMaxWorkers({ env: { CI: '  ' }, platform: 'linux' })).toBe(4);
-    expect(resolveVitestMaxWorkers({ env: {}, platform: 'linux' })).toBe(4);
+    expect(resolveVitestMaxWorkers({ env: {}, platform: 'linux', memoryBytes: 8 * 1024 ** 3 })).toBe(2);
+    expect(resolveVitestMaxWorkers({ env: {}, platform: 'linux', memoryBytes: 8 * 1024 ** 3 + 1 })).toBe(4);
   });
 
   it('honors a valid explicit worker override', () => {
     expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: '1' }, platform: 'win32' })).toBe(1);
     expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: '3' }, platform: 'linux' })).toBe(3);
     for (const value of ['abc', '', '0', '-1', '2.5']) {
-      expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: value }, platform: 'win32' })).toBe(
-        DEFAULT_WINDOWS_WORKERS
-      );
+      expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: value }, platform: 'win32' })).toBe(2);
     }
   });
 

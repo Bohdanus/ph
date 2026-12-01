@@ -212,7 +212,7 @@ describe('spotHealing edge cases', () => {
 
     vi.unstubAllGlobals();
     vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas as unknown as typeof OffscreenCanvas);
-  });
+  }, 15_000);
 
   it('handles non-square documents', () => {
     const size: Size = { width: 800, height: 600 };

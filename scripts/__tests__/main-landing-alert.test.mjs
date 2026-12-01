@@ -1203,7 +1203,7 @@ describe('persistent orphan AUTO_MERGE failover', () => {
     });
     expect(foreignTaskStatus.status).not.toBe(0);
     expect(foreignTaskStatus.stderr).toContain('registered main worktree does not belong to this repository');
-  });
+  }, 45_000);
 
   it('requires the same main and AUTO_MERGE tree to be observed continuously for 30 minutes', () => {
     const first = observeOrphanAutoMerge({}, orphan, 'main-a:tree-a', 0);

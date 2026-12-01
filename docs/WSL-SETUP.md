@@ -441,6 +441,8 @@ in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
 ## Notes
 
+Windows-native orchestration is unsupported. Run Git and npm inside WSL2 from the Linux filesystem; PH_ALLOW_WIN32=1 exists only for a deliberate temporary bypass.
+
 - For non-interactive WSL shells, verify that Linux Node is selected before
   running project commands. If the repository uses nvm and `node` is missing
   while `npm` resolves under `/mnt/c/Program Files/nodejs`, initialize nvm in

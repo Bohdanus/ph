@@ -50,6 +50,8 @@ import {
   resolveBoardDir,
 } from './lib/agent-board/db.mjs';
 import { resolveIdentity } from './lib/agent-board/identity.mjs';
+import { assertSupportedPlatform } from './lib/platform.mjs';
+import { touchActivity } from './lib/ownership/index.mjs';
 
 /**
  * How a reader has to spell a command, in ONE place.
@@ -1428,6 +1430,14 @@ export async function run(
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  assertSupportedPlatform();
+  try {
+    touchActivity();
+  } catch (error) {
+    process.stderr.write(
+      '[swarm] activity marker unavailable: ' + (error instanceof Error ? error.message : String(error)) + '\n'
+    );
+  }
   process.exitCode = await run(argv);
 }
 

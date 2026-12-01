@@ -484,6 +484,7 @@ describe('the guard tells a main worktree from a linked one on a real repository
       let clock = observedSince;
       let polls = 0;
       let worktreeCreationAttempts = 0;
+      let landLockReleases = 0;
       const attemptedRecoveryPaths = [];
       let replacementPath = null;
       let landedPins = null;
@@ -494,7 +495,15 @@ describe('the guard tells a main worktree from a linked one on a real repository
           // window, which allows three polling intervals to be missed.
           clock += 2 * milliseconds;
           polls += 1;
-          if (polls > 60) throw new Error('watcher exceeded the two expected observation windows');
+          if (polls > 60) {
+            const lastOwner = existsSync(ownerPath) ? readFileSync(ownerPath, 'utf8') : 'owner record missing';
+            throw new Error(
+              'watcher exceeded the two expected observation windows; attempts=' +
+                worktreeCreationAttempts +
+                '; owner=' +
+                lastOwner
+            );
+          }
         },
         now: () => clock,
         selfProcessStartTokenImpl: () => 'fixture-self-process-token',
@@ -503,6 +512,17 @@ describe('the guard tells a main worktree from a linked one on a real repository
         cleanMainImpl: () => false,
         notifyIfDueImpl: () => {},
         recoveryOptions: {
+          acquireLandLock: async (scope) => {
+            expect(scope).toBe('land');
+            return {
+              protected: true,
+              registerGroup: async (pid) => pid === process.pid,
+              release: async () => {
+                landLockReleases += 1;
+              },
+            };
+          },
+          isDetachedWatcher: () => true,
           now: () => clock,
           startHeartbeat: () => null,
           note: () => {
@@ -547,6 +567,7 @@ describe('the guard tells a main worktree from a linked one on a real repository
       expect(polls).toBe(60);
       expect(resetHeartbeatAt).toBe(new Date(observedSince + 30 * 60_000).toISOString());
       expect(worktreeCreationAttempts).toBe(2);
+      expect(landLockReleases).toBe(2);
       expect(attemptedRecoveryPaths[0]).not.toBe(attemptedRecoveryPaths[1]);
       expect(existsSync(attemptedRecoveryPaths[0])).toBe(false);
       expect(existsSync(attemptedRecoveryPaths[1])).toBe(true);

@@ -153,7 +153,7 @@ describe('TIFF encode/decode round trip through the real utif codec', () => {
 
     expect([decoded.width, decoded.height]).toEqual([width, height]);
     expect(decoded.data).toEqual(Array.from(data));
-  }, 15_000);
+  }, 60_000);
 
   it('produces a well-formed TIFF container', async () => {
     const encoded = await encodeTiff(pixelCanvas(2, 2, gradient(2, 2)));

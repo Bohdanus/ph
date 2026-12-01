@@ -82,14 +82,11 @@ failure `TEST-FLAKES.md` §10 is a whole mutation campaign about.
 `PLAYWRIGHT_REUSE_EXISTING_SERVER` is refused outright, and `PLAYWRIGHT_BASE_URL`
 is refused unless the run says `E2E_ALLOW_REMOTE=1`, which it logs.
 
-**The optimisation: a queue, which is only a queue.** The run also takes the swarm
-lock `e2e/.swarm-e2e-runner` so two agents rarely run e2e at once. **No run ever
-refuses to start because of it** — a full queue, an unreachable board and a
-malformed lease all produce a message and then a normal run, because the port
-guarantee does not depend on any of it. Two runs at once is survivable: each has
-its own port and its own output directory. Do not "fix" a slow run by making the
-lock load-bearing; that is the change that put an unenforceable mechanism in front
-of a merge gate once already. Board detail: [`ORCHESTRATION.md`](ORCHESTRATION.md).
+**The queue is a kernel lock, not a board lease.** Outside CI, `npm run test:e2e` acquires the clone-shared `e2e` slot and then one `heavy` slot, in that order. A healthy full queue waits without the old timeout-then-proceed behavior. If Perl, the local lock directory, the filesystem, or the keeper is unavailable, the wrapper logs an `UNPROTECTED` reason, records the lock state in `.kilo/e2e-last-run.json`, and runs the suite; queue acquisition does not turn a test pass into a failure.
+
+`PH_LOCK_MAX_WAIT` is an explicit operator escape hatch that proceeds unprotected after the configured wait. `E2E_SKIP_LOCK=1` and `--no-lock` also bypass the queue and are recorded. CI is recognized only when `CI` is exactly `true` or `1`; local `CI=0` and `CI=false` use the queue. The lock keeper releases slots on process death and cleans up the guarded process group; `PH_LOCK_MAX_HOLD` is the watchdog for a hung command.
+
+The wrapper starts its own server and port; the kernel lock separately prevents overlapping e2e runs in this clone. A bare `npm run test:e2e:raw` bypasses the wrapper and warns from global setup. Use the wrapper for local runs and gates. Lock and heavy-slot details are in [e2e/README.md](../e2e/README.md#kernel-queue-and-process-cleanup).
 
 Each run also writes to its own `test-results/runs/<run-id>/`, because Playwright
 **deletes** `outputDir` at the start of every run, and records its port to
@@ -99,8 +96,8 @@ drop.
 
 ## Running commands
 
-- **RUN FROM THE REPO ROOT** (`ph`), via the shell tool's `workdir`. A parent
-  directory silently resolves the wrong package and the wrong tsconfig.
+- **RUN FROM THE TASK WORKTREE ROOT** (the `ph` package), via the shell tool's `workdir`.
+  Do not run writing or build commands from the designated main checkout.
 - **`npm run tsc` IS THE ONLY TRUSTWORTHY TYPECHECK. NEVER GATE ON `npx tsc --noEmit`.** `tsc -b` covers `tsconfig.app/node/e2e.json`, so it also checks the Playwright specs and the test files. `npx tsc --noEmit` at the root resolves the **solution stub** and type-checks **zero files**, for the reason in the next bullet — it is not a narrower project, it is an empty one.
 - **The bare `npx tsc` type-checks ZERO files and always exits 0.** The root `tsconfig.json` is a solution stub — `"files": []`, no `include`, three `references` — so `npx tsc --showConfig -p tsconfig.json` prints `{"compilerOptions": {}}` and the references. It is indistinguishable from a pass, and `.claude/settings.local.json` in the operator's ROOT checkout carries a `"allow": ["Bash(npx tsc:*)"]` wildcard that auto-approves exactly that command. That file is untracked and globally gitignored (`~/.config/git/ignore` has `**/.claude/settings.local.json`), so no worktree, `git status` or `git ls-files` can see it — its absence from your worktree is not its absence from the machine. Only `npm run tsc` (`tsc -b`) type-checks anything.
   - **It is the stub, not a missing `exclude`, that makes the stub empty.** `tsconfig.app.json` has **no** `exclude` and its `include` is `["src", "toolbar-mapping.ts"]`, so the app project pulls in its test files rather than hiding them. Any future note explaining the trap as "the app tsconfig excludes tests" is wrong on both clauses.
@@ -139,8 +136,8 @@ only lint, typecheck, and build. This is the correct local gate.
   it starts its **own** dev server on a port it picks, makes attaching to any other
   server impossible, writes the run's output to its own directory, records its
   port, and forwards every argument after `--` verbatim. It also takes a swarm lock
-  as an advisory queue — see "The Commands" section above for the guarantee and the
-  queue, and why the second must never be allowed to block a run. Pass
+  using the kernel e2e/heavy queue described above. Healthy contention waits; broken lock setup
+  warns, records an unprotected run, and does not fail solely because acquisition failed. Pass
   `--retries=1` for a trace; `trace: 'on-first-retry'` yields nothing at the local
   `retries: 0`. **A user-visible change still runs the full suite before it
   merges.** See `e2e/README.md` and the header of `scripts/e2e-run.mjs`.

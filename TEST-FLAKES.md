@@ -476,16 +476,7 @@ verifies it is still bindable immediately before starting, and records it to
 `E2E_ALLOW_REMOTE=1`, which it logs. The outcome is binary: a run gets a server it started, or it
 is red. There is no third state in which the suite quietly tests a neighbour.
 
-**The lock is not what fixed it, and that is the part worth remembering.** The wrapper also takes
-a swarm lock (`e2e/.swarm-e2e-runner`) so two agents rarely run e2e at once, and that lock is
-**advisory**: it is held as `e2e-run/<branch>/<pid>` because board identity is the branch and its
-conflict test is `lock.agent_id !== who`, it is renewed by hand because the board never renews a
-file lock, and a run that cannot get it — queue full, board unreachable, lease malformed — says so
-and starts anyway. It costs scheduling and nothing else, because the guarantee is the port. An
-earlier version made the lock load-bearing and exited 4 when it could not be had, which turned an
-unenforceable mechanism into a hard block on a merge gate: it looked like a guarantee and was not
-one. **Do not reintroduce that**: if a future change makes an e2e run refuse to start because of
-the lock, the guarantee has been moved somewhere it cannot be kept.
+**The port and the lock cover different failures.** The own-server and run-specific port prevent a suite from testing a neighbor's checkout. The kernel-released queue now also serializes e2e runs in a clone; it is no longer advisory. A healthy full queue waits instead of proceeding after a timeout. Broken lock machinery is the unprotected case: it is logged and recorded, and the suite still runs. This preserves the rule that lock setup alone does not fail a run while preventing silent overlap during normal operation.
 
 **Why it is much worse for a mutation campaign.** A mutation campaign exists to answer "does this
 assertion actually assert anything?", and the answer it produces is a green run. A run that never
@@ -697,16 +688,17 @@ fixed two false claims in the new comments, but that is not the review.
   (`test:e2e`, `:headed`, `:ui`, `:debug`, `:update-baselines`). Two independent things,
   and the distinction is the design: the **own-server guarantee** (pick a port, verify
   it bindable, refuse `PLAYWRIGHT_BASE_URL` and `PLAYWRIGHT_REUSE_EXISTING_SERVER`) and
-  the **advisory queue** (`e2e/.swarm-e2e-runner`, held as `e2e-run/<branch>/<pid>`,
-  waited on but never fatal — a run that cannot have the queue runs anyway). Sections 10
-  and 11 depend on the first and not at all on the second.
+  the **kernel e2e/heavy queue** (`ph-locks`, acquired in a fixed order; healthy contention waits,
+  while broken lock setup warns and runs unprotected). The queue now prevents overlapping suites;
+  the own-server/port guarantee still prevents testing another checkout. Sections 10 and 11 require
+  the own-server guarantee and do not depend on the queue.
 - `playwright.config.ts` — the `webServer` block, where `reuseExistingServer: false` is
   now unconditional and why, and the `--strictPort` that turns a lost port race into a
   startup failure instead of Vite's silent hop
 - `e2e/viewport-drawing.spec.ts` — the active regression from section 12; its former skip reason
   and the re-enablement evidence are recorded above
-- `scripts/__tests__/e2e-run.test.mjs` — the only coverage of the lock, including a
-  test that reads the board as another agent while a suite is "running"
+- `scripts/__tests__/e2e-run.test.mjs` — wrapper behavior and e2e/heavy lock reporting.
+- `scripts/__tests__/ph-lock.test.mjs` — kernel keeper lifetime, lock cleanup, and process groups.
 - `scripts/__tests__/suite-budgets.test.mjs` — the tripwire behind section 14, which
   reads the three spawn-heavy suites' SOURCE for their declared `testTimeout` and
   fails if one is reverted, lowered, or matched by a reader that no longer

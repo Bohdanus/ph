@@ -39,10 +39,12 @@
  * set." So the set now comes from the directory.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ts from 'typescript';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * Built from `import.meta.dirname`, never from `import.meta.url`: Vitest gives this
@@ -88,6 +90,8 @@ const BUDGETED = [
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',
+  'landing-cas.test.mjs',
+  'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
   'main-worktree-guard.test.mjs',
   'mirror-e2e.test.mjs',
@@ -95,14 +99,18 @@ const BUDGETED = [
   'merge-takeover-guard.test.mjs',
   'merge-takeover-guard-install.test.mjs',
   'orphan-branches.test.mjs',
+  'ownership-orchestration.test.mjs',
   'path-identity.test.mjs',
   'pin-playwright-browser-config.test.mjs',
+  'ph-lock.test.mjs',
   'quiet-command.test.mjs',
   'recover-stale-auto-merge.test.mjs',
+  'reference-transaction.test.mjs',
   'repo-state-gate.test.mjs',
   'secrets.test.mjs',
   'stale-branch-files.test.mjs',
   'tsc-guard.test.mjs',
+  'task-start.test.mjs',
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
 ];

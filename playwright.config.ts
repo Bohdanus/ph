@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import { normalizeOwnServerBaseUrl } from './e2e/global-setup/foreign-origin.ts';
 import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';
+import { isCi } from './scripts/lib/ci-flag.mjs';
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -28,6 +29,7 @@ const browserSelection =
   pinnedChromePath && (!configuredChannel || configuredChannel === 'chrome')
     ? { launchOptions: { executablePath: pinnedChromePath } }
     : { channel: configuredChannel ?? 'chrome' };
+const ci = isCi(process.env);
 
 export default defineConfig({
   testDir: './e2e',
@@ -60,7 +62,7 @@ export default defineConfig({
   // reads the config with `CI` deleted AND set, because one reading does not
   // discriminate — `!!process.env.CI` is already `true` under CI.
   forbidOnly: true,
-  retries: process.env.CI ? 2 : 0,
+  retries: ci ? 2 : 0,
   // A FLAKY test is one that failed an attempt and passed a later one, and
   // Playwright REPORTS that as a pass: `ok()` accepts `"expected"`, `"flaky"` and
   // `"skipped"` alike. `failOnFlakyTests` below turns a pass after retry into a
@@ -94,13 +96,13 @@ export default defineConfig({
   // keep 20 minutes because this run had no timeout there (jobs 35/40 minutes).
   // The E2E timeout contract test checks every Playwright workflow against these budgets.
   // Local diagnostics retain the longer limit, and --debug disables it.
-  globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
+  globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
   // Windows CI shards run one worker. Repeated Windows flakes across unrelated specs
   // logged `ERR_NO_BUFFER_SPACE` on Vite's React Refresh/HMR requests; reducing the
   // number of concurrent pages limits pressure on the browser/server connections while
   // preserving the strict console and flaky-test gates. Linux and macOS keep Playwright's
   // CPU-based parallelism. Local runs stay sequential so failures are easier to inspect.
-  workers: playwrightWorkerCount(Boolean(process.env.CI), process.platform),
+  workers: playwrightWorkerCount(ci, process.platform),
   // Three refusals, and all three run for every `playwright test` invocation whatever
   // started it: a visible browser, a base URL this run's own dev server is not
   // serving, and an HTML report that would open itself and never let the run exit.
@@ -113,7 +115,7 @@ export default defineConfig({
   // variables and a CLI `--reporter` all outrank it (runner/index.js:3450, 3511,
   // 5221). The refusal that makes it binding is in e2e/global-setup.ts, which runs
   // before the reporter's onExit.
-  reporter: process.env.CI
+  reporter: ci
     ? [['github'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/results.json' }]]
     : [['list'], ['html', { open: 'never' }]],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */

@@ -5,6 +5,8 @@ description: Merge two branches that independently implemented overlapping featu
 
 # Hard merge
 
+> **Current repository landing boundary:** create the coordinator task worktree with `npm run task:start`, perform composition and conflict resolution in that task worktree, and land only through the pinned `main:landing land` wrapper. Main is a frozen mirror when provisioning is active. Mode remains `legacy` until the CAS shadow-soak threshold; the wrapper temporarily opens the mirror only for a pinned legacy landing and refreezes a clean result. Never manually merge or repair main. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+
 Two agents implemented overlapping features at the same time, in separate branches. One landed.
 The second has to be merged — and the conflict count is not the hard part. The hard part is that
 **neither side was wrong**, each is the better answer to a different half of a requirement neither

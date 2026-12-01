@@ -1107,7 +1107,7 @@ describe('the report says which remedy applies, and warns about the destructive 
 
     writeFileSync(join(mainGitDir, 'kilo-main-worktree-identity'), `${identity}\n`);
     const matching = spawnSync(process.execPath, args, { cwd: repo, encoding: 'utf8', env: GIT_ENV });
-    expect(matching.status).toBe(0);
+    expect(matching.status, matching.stdout + '\n' + matching.stderr).toBe(0);
     expect(matching.stdout).toContain('designated-main orphan AUTO_MERGE is delegated');
 
     rmSync(join(mainGitDir, 'kilo-main-worktree-identity'), { force: true });

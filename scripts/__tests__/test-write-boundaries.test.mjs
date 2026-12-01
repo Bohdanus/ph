@@ -6,6 +6,11 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'abandoned-preview.test.mjs': {
+    scope:
+      'Pure two-phase preview and partial-removal state tests; no filesystem mutations, subprocesses, or databases.',
+    patterns: '',
+  },
   'agent-board.test.mjs': {
     scope:
       'Temporary board directories and test-owned databases; malformed-lease and contributor-lock fixtures preserve holder directories, dead-worktree tests remove/recreate only temporary holders, and CLI children use the test board.',
@@ -36,7 +41,7 @@ const REVIEWED = {
   'e2e-run.test.mjs': {
     scope:
       'Board, run-record, process-tree, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 subprocess:spawnSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2`,
+    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 subprocess:spawnSync=2 filesystem-write:writeFileSync=3 subprocess:spawn=2`,
   },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline and report fixtures use unique OS temporary directories.',
@@ -105,6 +110,17 @@ const REVIEWED = {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=16 filesystem-write:mkdirSync=2`,
   },
+  'landing-cas.test.mjs': {
+    scope:
+      'CAS landing, tracked ignored-content freeze, task-worktree container, and archive fixtures use unique temporary Git repositories; child Git commands and read-only probes stay inside each fixture.',
+    patterns:
+      'filesystem-write:mkdtempSync=4 filesystem-write:writeFileSync=16 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:symlinkSync=1 subprocess:execFileSync=3',
+  },
+  'landing-crash.test.mjs': {
+    scope:
+      'Crash and recovery fixtures use unique temporary Git repositories; hook setup, owner records, CLI children, and lock/watcher process groups stay inside each fixture, and process-group/environment cleanup runs in finally blocks.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=10 process-env-write:assignment:PH_LANDING_MODE=2 process-env-write:delete:PH_LANDING_MODE=1 subprocess:execFileSync=2 subprocess:spawn=2 subprocess:spawnSync=6`,
+  },
   'main-worktree-guard.test.mjs': {
     scope:
       'Git and hook fixtures use temporary repositories, including malformed owner-file retries and changed-lease rechecks, injected transient read failures at startup and polling, bounded exits after persistent read failures, forced duplicate-main recovery, and foreign reuse of a stale main path. Review child cwd and environment; fixture files stay inside temporary repositories.',
@@ -132,7 +148,7 @@ const REVIEWED = {
   'merge-takeover-guard.test.mjs': {
     scope:
       'Temporary repositories model the owner-tracked landing wrapper; project markers, prepared-merge state, installer stubs, hook scripts, and process environment changes remain isolated to each temporary repository.',
-    patterns: `subprocess:execFileSync=17 filesystem-write:writeFileSync=58 filesystem-write:mkdirSync=23 filesystem-write:copyFileSync=2 filesystem-write:chmodSync=28 filesystem-write:rmSync=7 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 subprocess:spawnSync=5 filesystem-write:mkdtempSync=2 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 process-env-write:delete:GIT_REFLOG_ACTION=1`,
+    patterns: `subprocess:execFileSync=17 filesystem-write:writeFileSync=58 filesystem-write:mkdirSync=23 filesystem-write:copyFileSync=2 filesystem-write:chmodSync=29 filesystem-write:rmSync=7 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 subprocess:spawnSync=5 filesystem-write:mkdtempSync=2 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 process-env-write:delete:GIT_REFLOG_ACTION=1`,
   },
   'native-chat-id.test.mjs': {
     scope: 'Native session ID validation is a pure string predicate exercised with in-memory cases.',
@@ -147,6 +163,11 @@ const REVIEWED = {
     scope:
       'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',
     patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=12 filesystem-write:writeFileSync=3 filesystem-write:rmSync=6`,
+  },
+  'ownership-orchestration.test.mjs': {
+    scope:
+      'Archive, owner, abandonment, self-disposal, and pruning fixtures use unique temporary Git repositories; injected unknown process scans fail closed and child Git/disposer commands stay inside those fixtures.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:utimesSync=2 filesystem-write:writeFileSync=8 subprocess:execFileSync=3 subprocess:spawnSync=1`,
   },
   'path-identity.test.mjs': {
     scope:
@@ -163,6 +184,15 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'ph-lock.test.mjs': {
+    scope:
+      'Lock keeper, detached owner-group crash, process-group, and queue fixtures use a unique temporary directory and are removed after each test.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=6 subprocess:spawn=7`,
+  },
+  'platform.test.mjs': {
+    scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
+    patterns: '',
+  },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
     patterns: `subprocess:spawnSync=2 filesystem-write:mkdtempSync=2 filesystem-write:writeFileSync=3 filesystem-write:rmSync=2`,
@@ -171,6 +201,11 @@ const REVIEWED = {
     scope:
       'Git and filesystem fixtures use temporary repositories and directories, including a stale target package script, symlinks, hostile merge/index markers, and a Node preload shim that rewrites a fixture marker; child Git commands use the fixture repository.',
     patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=2 filesystem-write:writeFileSync=40 subprocess:spawnSync=4 filesystem-write:rmSync=6 filesystem-write:mkdirSync=4 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2`,
+  },
+  'reference-transaction.test.mjs': {
+    scope:
+      'Reference hook fixtures use isolated temporary Git repositories; all hook and merge commands stay inside each fixture.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5 subprocess:spawnSync=1`,
   },
   'repo-state-gate.test.mjs': {
     scope:
@@ -237,6 +272,11 @@ const REVIEWED = {
     scope:
       'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
     patterns: '',
+  },
+  'task-start.test.mjs': {
+    scope:
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 subprocess:execFileSync=11`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -455,7 +495,7 @@ describe('script-test resource boundary audit', () => {
     expect(() => scanTestSource('const broken = ;', 'broken.test.mjs')).toThrow('Could not parse broken.test.mjs');
   });
 
-  // These repeated full-tree scans can exceed Vitest's default 5s under parallel suite load.
+  // These repeated full-tree scans include the complete test suite source and can exceed 15s under parallel suite load.
   it('derives every script test and requires exact reviewed pattern classifications', () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
     const names = new Set(tests.map(({ name }) => name));
@@ -482,7 +522,7 @@ describe('script-test resource boundary audit', () => {
     expect(unclassified, 'new write-shaped patterns need explicit classification').toEqual([]);
     expect(stale, 'changed resource patterns need review and an updated classification').toEqual([]);
     expect(missingFiles, 'classifications must refer to discovered script tests').toEqual([]);
-  }, 15_000);
+  }, 60_000);
 
   it('requires explicit classification for tests with zero detected side effects', () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
@@ -493,7 +533,7 @@ describe('script-test resource boundary audit', () => {
       }
     }
     expect(unclassifiedZeroFindings, 'tests with zero findings must be explicitly classified in REVIEWED').toEqual([]);
-  }, 15_000);
+  }, 30_000);
 
   it('keeps intentional shared reads and their boundaries explicit', () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name }) => [name, true]));
@@ -504,7 +544,7 @@ describe('script-test resource boundary audit', () => {
       const source = readFileSync(join(TEST_DIRECTORY, file), 'utf8');
       expect(source, `${file} must retain the evidence for ${resource}`).toContain(evidence);
     }
-  }, 15_000);
+  }, 30_000);
 
   // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
   it('keeps process-wide environment mutation separate from filesystem writes', () => {
@@ -521,5 +561,5 @@ describe('script-test resource boundary audit', () => {
         ).toBe(true);
       }
     }
-  }, 15_000);
+  }, 30_000);
 });

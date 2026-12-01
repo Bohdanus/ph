@@ -78,7 +78,7 @@ function readCiE2EMatrix(workflow = ciWorkflow) {
 
 function readPlaywrightCiTimeouts(config = playwrightConfig) {
   const timeoutMatch = config.match(
-    /^[ \t]*globalTimeout:\s*process\.env\.CI\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
+    /^[ \t]*globalTimeout:\s*(?:process\.env\.CI|ci)\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
   );
   if (!timeoutMatch) {
     throw new Error('Could not find the explicit CI globalTimeout expression in playwright.config.ts');
@@ -164,8 +164,8 @@ describe('E2E timeout contract', () => {
 
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
-      "globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
-      "globalTimeout:\n    process.env.CI\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
+      "globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
+      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
     );
 
     expect(multilineConfig).not.toBe(playwrightConfig);
@@ -219,6 +219,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/main-landing-alert.test.mjs': 3,
       'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
       'scripts/__tests__/path-identity.test.mjs': 3,
+      'scripts/__tests__/ph-lock.test.mjs': 7,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 2,
       'scripts/__tests__/wsl-setup.test.mjs': 2,

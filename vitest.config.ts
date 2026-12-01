@@ -1,12 +1,22 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
+import { totalmem } from 'node:os';
+import { isCi } from './scripts/lib/ci-flag.mjs';
 import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';
+
+const LOW_MEMORY_WORKER_LIMIT = 8 * 1024 ** 3;
+const hostMemoryBytes = totalmem();
+const constrainedWorkerHost =
+  isCi(process.env) || process.platform === 'win32' || hostMemoryBytes <= LOW_MEMORY_WORKER_LIMIT;
 
 export default defineConfig({
   test: {
     environment: 'jsdom',
     pool: 'vmThreads',
-    maxWorkers: resolveVitestMaxWorkers(),
+    // Keep the WSL push-gate limit while preserving explicit overrides in the shared policy.
+    maxWorkers: resolveVitestMaxWorkers({
+      memoryBytes: constrainedWorkerHost ? LOW_MEMORY_WORKER_LIMIT : hostMemoryBytes,
+    }),
     isolate: true,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it

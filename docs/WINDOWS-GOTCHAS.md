@@ -1,8 +1,6 @@
 # Windows Gotchas
 
-This page covers Windows checkouts and Windows/WSL crossings. For a native WSL
-setup, follow [WSL-SETUP.md](WSL-SETUP.md), which keeps the checkout, Git, Node,
-and node_modules in the Linux filesystem.
+This page covers Windows checkouts and Windows/WSL crossings. Windows-native orchestration commands are unsupported; use WSL2 with a Linux-filesystem checkout. PH_ALLOW_WIN32=1 is a temporary diagnostic bypass. For setup, follow [WSL-SETUP.md](WSL-SETUP.md), which keeps the checkout, Git, Node, and node_modules in the Linux filesystem.
 
 ## Use one Git environment per checkout
 

@@ -424,6 +424,8 @@ pin asserts something still true, it stays.
 
 ## Step 6 — land, delete, record
 
+> **Current landing procedure:** start or adopt the coordinator worktree with `npm run task:start`. Keep the candidate-side sync merge below in the candidate worktree, then use the pinned `main:landing land` wrapper for the main update. Check landing mode and occupancy first. While mode is `legacy`, the old owner-tracked recovery protocol remains active; CAS is not the default until 10 consecutive `shadow-ok` results. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+
 Only here, and only for branches that came through steps 1–5.
 
 ```bash
