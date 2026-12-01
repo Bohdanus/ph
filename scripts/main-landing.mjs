@@ -1378,6 +1378,8 @@ function assertReviewedPins(paths, pins) {
     throw new Error('candidate conflicts with main; resolve and review it in the candidate worktree');
   const computedTree = mergeTree.stdout.trim().split(/\s+/)[0];
   if (computedTree !== pins.treeSha) throw new Error('reviewed merge tree does not match the candidate record');
+  const mainTree = gitText(['rev-parse', pins.mainSha + '^{tree}'], paths.mainPath);
+  if (computedTree === mainTree) throw new Error('candidate merge has no tree changes');
 }
 
 function assertCleanPreflight(paths, pins) {

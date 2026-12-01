@@ -120,7 +120,7 @@ function mergeTree(cwd, mainSha, incomingSha) {
   return git(cwd, 'merge-tree', '--write-tree', '--merge-base=' + mainSha, mainSha, incomingSha).split(/\s+/)[0];
 }
 
-function createCrashRepo({ syncCandidate = false } = {}) {
+function createCrashRepo({ syncCandidate = false, emptyCandidate = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ph-landing-crash-'));
   roots.push(root);
   const commonDir = join(root, '.git');
@@ -137,9 +137,13 @@ function createCrashRepo({ syncCandidate = false } = {}) {
 
   const firstPath = join(root, '.kilo', 'worktrees', 'first');
   git(root, 'worktree', 'add', '--quiet', '-b', 'task/crash-first', firstPath, mainSha);
-  writeFileSync(join(firstPath, 'first.txt'), 'first candidate\\\n');
-  git(firstPath, 'add', 'first.txt');
-  git(firstPath, 'commit', '--quiet', '-m', 'first candidate');
+  if (emptyCandidate) {
+    git(firstPath, 'commit', '--quiet', '--allow-empty', '-m', 'empty candidate');
+  } else {
+    writeFileSync(join(firstPath, 'first.txt'), 'first candidate\\\n');
+    git(firstPath, 'add', 'first.txt');
+    git(firstPath, 'commit', '--quiet', '-m', 'first candidate');
+  }
   if (syncCandidate) {
     writeFileSync(join(root, 'main-only.txt'), 'main update\\\n');
     git(root, 'add', 'main-only.txt');
@@ -211,35 +215,40 @@ afterEach(() => {
 
 const crashDescribe = process.platform === 'win32' ? describe.skip : describe;
 crashDescribe('real CLI landing crash matrix', () => {
-  it('accepts a legacy candidate synced through a second parent before acquiring the land lock', async () => {
-    const repo = createCrashRepo({ syncCandidate: true });
+  it('rejects empty legacy candidates synced through a second parent', async () => {
+    const repo = createCrashRepo({ syncCandidate: true, emptyCandidate: true });
     const originalMode = process.env.PH_LANDING_MODE;
     process.env.PH_LANDING_MODE = 'legacy';
     const release = vi.fn(async () => {});
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      await expect(
-        land(
-          resolvePaths(repo.root),
-          {
-            'main-sha': repo.firstPins.mainSha,
-            'incoming-sha': repo.firstPins.incomingSha,
-            'tree-sha': repo.firstPins.treeSha,
-            branch: repo.firstPins.branch,
-            chat: CHAT_ID,
-          },
-          repo.root,
-          {
-            acquireLock: async () => ({ protected: false, release }),
-          }
-        )
-      ).rejects.toThrow(/land lock is unavailable/);
+      const result = await land(
+        resolvePaths(repo.root),
+        {
+          'main-sha': repo.firstPins.mainSha,
+          'incoming-sha': repo.firstPins.incomingSha,
+          'tree-sha': repo.firstPins.treeSha,
+          branch: repo.firstPins.branch,
+          chat: CHAT_ID,
+        },
+        repo.root,
+        {
+          acquireLock: async () => ({ protected: true, release }),
+          watcherStarter: async () => {},
+        }
+      );
+      expect(result).toBe(1);
+      expect(stderr.mock.calls.flat().join('')).toContain('candidate merge has no tree changes');
+      expect(release).toHaveBeenCalledOnce();
     } finally {
+      stderr.mockRestore();
       if (originalMode === undefined) delete process.env.PH_LANDING_MODE;
       else process.env.PH_LANDING_MODE = originalMode;
     }
 
-    expect(release).toHaveBeenCalledOnce();
     expect(git(repo.root, 'rev-parse', 'refs/heads/main')).toBe(repo.mainSha);
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
   });
 
   it('refuses a landing when the serializing land lock is unprotected', async () => {
