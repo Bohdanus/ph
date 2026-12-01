@@ -56,6 +56,8 @@ prefer current Adobe/primary sources, verify load-bearing claims with two source
 and record URL, version, claim status (`sourced`, `inferred`, `override`, `Unverified`) in the
 research note or handoff. Resolve source conflicts by version; local code describes this app, not
 Photoshop. See [`docs/TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md).
+For Notion-backed project context, follow [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md); verify
+repository and Git state directly before acting on a task or recording it as complete.
 
 Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **Handoff**. Reviewers
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
