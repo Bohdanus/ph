@@ -50,6 +50,13 @@
       "file": "view-tools.spec.ts",
       "titlePath": ["Transient view tools", "H, Z, and R select the Hand, Zoom, and Rotate View tools"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-29bd52e46fe55395063e",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Zoom click changes scale without creating document history"],
+      "projectName": "Google Chrome"
     }
   ]
 }
