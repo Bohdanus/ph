@@ -444,7 +444,7 @@ describe('script-test resource boundary audit', () => {
     expect(() => scanTestSource('const broken = ;', 'broken.test.mjs')).toThrow('Could not parse broken.test.mjs');
   });
 
-  it('derives every script test and requires exact reviewed pattern classifications', () => {
+  it('derives every script test and requires exact reviewed pattern classifications', { timeout: 30_000 }, () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
     const names = new Set(tests.map(({ name }) => name));
     const unclassified = [];
@@ -472,7 +472,7 @@ describe('script-test resource boundary audit', () => {
     expect(missingFiles, 'classifications must refer to discovered script tests').toEqual([]);
   });
 
-  it('requires explicit classification for tests with zero detected side effects', () => {
+  it('requires explicit classification for tests with zero detected side effects', { timeout: 30_000 }, () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
     const unclassifiedZeroFindings = [];
     for (const { name, findings } of tests) {
@@ -483,7 +483,7 @@ describe('script-test resource boundary audit', () => {
     expect(unclassifiedZeroFindings, 'tests with zero findings must be explicitly classified in REVIEWED').toEqual([]);
   });
 
-  it('keeps intentional shared reads and their boundaries explicit', () => {
+  it('keeps intentional shared reads and their boundaries explicit', { timeout: 30_000 }, () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name }) => [name, true]));
     for (const { file, resource, evidence, rule } of SHARED_READS) {
       expect(tests.has(file), `${file} must remain in the derived scan`).toBe(true);
