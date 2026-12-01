@@ -417,4 +417,6 @@ typeCropDescriptions.crop.appNotes = [
   'Rotated crops apply a layer transform. Because overhang geometry is axis-aligned, retained-pixel preview and letterbox guides are suppressed at nonzero rotation; rotated recrops reveal retained content on commit.',
   'OVR-1 applies to newly exposed areas with no retained source pixels, regardless of the bottom layer; existing off-frame pixels remain recoverable and are revealed when the document frame expands. Adobe documents Delete Cropped Pixels off, Reveal All/drag recovery, a Background-only limitation, and separate Content-Aware and Generative synthesis features.',
   'The app still lacks the Delete Cropped Pixels toggle, Image > Reveal All, Fill, and Generative Expand. Retention across save/reopen or flattened export is unverified.',
+  'When there has been no applied frame change, Crop has no seeded rectangle; after a frame change, reopening seeds the current bounds. There is no double-click-to-apply handler: Apply or Enter/Return commits, while Clear or Escape cancels.',
+  'The overlay menu offers the six overlay styles. Triangle and Golden Spiral have an Orientation dropdown; Shift+O remains bound to cycle their orientations. Grid divisions range from 2 to 100 and default to 10; overlay visibility offers Always, Auto, and Never.',
 ].join(' ');
