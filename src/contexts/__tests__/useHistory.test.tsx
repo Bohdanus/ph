@@ -606,6 +606,32 @@ describe('useHistory undo replay', () => {
     expect(storeStateMock.layers.shape.tmpCanvas).toBe(canvas);
   });
 
+  it('replays a tool layer at its recorded backing scale after the active DPR changes', async () => {
+    const canvas = new OffscreenCanvas(40, 60);
+    const pos = { x: 5, y: 10, width: 20, height: 30 };
+    const source: ToolLayerSource & { pos: typeof pos } = {
+      kind: 'tool',
+      args: { toolName: 'shape' } as ToolLayerSource['args'],
+      pos,
+      backingScale: 2,
+    };
+    const processor = vi
+      .spyOn(toolProcessors.shape, 'imageProcessor')
+      .mockReturnValue(() => [canvas, { width: 20, height: 30 }]);
+    const history = [
+      createHistory('layerSource')[0],
+      { id: 'tool', layerId: 'shape', actionName: NEW_LAYER_ACTION, layerSource: source },
+    ] as HistoryItem[];
+    resetStoreState(history);
+    dispatchMock.mockImplementation(createDispatch());
+    devicePixelRatioMock.value = 1;
+
+    await useHistory().resetHistoryTo(1);
+
+    expect(processor).toHaveBeenLastCalledWith({ size: pos, backingScale: 2 });
+    expect(storeStateMock.layers.shape.tmpCanvas).toBe(canvas);
+  });
+
   it.each([NEW_LAYER_ACTION, MERGE_ACTION] as const)(
     'replays image sources for %s without saving null canvases',
     (actionName) => {

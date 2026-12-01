@@ -35,6 +35,10 @@ all document-source carriers: the legacy `documentSource`, image layer sources,
 and merge arguments can retain raster payloads. Imported and intentionally
 rasterized pixels must be owned by the document-scoped asset registry and
 addressed by identity; they must not be duplicated into the timeline.
+Tool-created layer sources also retain the backing scale used for their initial
+rasterization, so legacy replay preserves that scale across device-pixel-ratio
+changes; older entries without it use the current ratio. This is rasterization
+context, not a bitmap snapshot or a durable-source field.
 
 ### RQ-2: lossless correction
 

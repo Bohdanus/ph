@@ -119,7 +119,7 @@ describe('createHistoryItem layer sources', () => {
     expect(Object.isFrozen(item.layerSource.size)).toBe(true);
   });
 
-  it('omits an absent image name and clones tool layer source arguments', () => {
+  it('omits an absent image name and clones tool source arguments while preserving its backing scale', () => {
     const source: LayerSource = {
       kind: 'tool',
       args: {
@@ -135,12 +135,14 @@ describe('createHistoryItem layer sources', () => {
       },
       isBedrock: false,
       pos: { ...pos },
+      backingScale: 2,
     };
 
     const item = createHistoryItem({ actionName: MERGE_ACTION, layerId: 'layer-1', layerSource: source }, 'tool');
 
     expect(item.layerSource).toStrictEqual(source);
     if (item.layerSource?.kind !== 'tool') throw new Error('expected a tool source');
+    expect(item.layerSource.backingScale).toBe(2);
     expect(item.layerSource.args).not.toBe(source.args);
     expect(Object.isFrozen(item.layerSource.args)).toBe(true);
   });
