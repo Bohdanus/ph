@@ -26,14 +26,22 @@
       "specId": "08621e366c5fc5789cbb-4965a8c17c1cde6e8831",
       "projectId": "Google Chrome",
       "file": "touch-slider-target.spec.ts",
-      "titlePath": ["tool option slider touch targets", "fine pointer on desktop", "keeps the existing compact track dimensions"],
+      "titlePath": [
+        "tool option slider touch targets",
+        "fine pointer on desktop",
+        "keeps the existing compact track dimensions"
+      ],
       "projectName": "Google Chrome"
     },
     {
       "specId": "08621e366c5fc5789cbb-984d973f1c7856e219e9",
       "projectId": "Google Chrome",
       "file": "touch-slider-target.spec.ts",
-      "titlePath": ["tool option slider touch targets", "coarse pointer on a tablet", "expands every documented slider hit box and preserves its visual track"],
+      "titlePath": [
+        "tool option slider touch targets",
+        "coarse pointer on a tablet",
+        "expands every documented slider hit box and preserves its visual track"
+      ],
       "projectName": "Google Chrome"
     }
   ]
