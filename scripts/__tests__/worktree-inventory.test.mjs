@@ -1395,33 +1395,34 @@ describe('mergeConflict, against a real repository', () => {
     'pins base and HEAD before refs can move during conflict analysis',
     async () => {
       const dir = repo();
-      const root = execFileSync('git', ['rev-list', '--max-parents=0', 'main'], {
-        cwd: dir,
-        encoding: 'utf8',
-      }).trim();
-      execFileSync('git', ['checkout', '--quiet', '-b', 'clash', root], { cwd: dir, stdio: 'ignore' });
-      writeFileSync(join(dir, 'one.txt'), 'BASE-SIDE\n');
-      execFileSync('git', ['commit', '-qam', 'side edit'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['checkout', '--quiet', 'main'], { cwd: dir, stdio: 'ignore' });
-      writeFileSync(join(dir, 'one.txt'), 'BASE-MAIN\n');
-      execFileSync('git', ['commit', '-qam', 'main edit'], { cwd: dir, stdio: 'ignore' });
-      execFileSync('git', ['checkout', '--quiet', 'clash'], { cwd: dir, stdio: 'ignore' });
-
       const pathBefore = process.env.PATH;
-      const realGit = pathBefore
-        ?.split(delimiter)
-        .map((directory) => join(directory, 'git'))
-        .find(existsSync);
-      if (!pathBefore || !realGit) throw new Error('Git executable not found on PATH');
+      try {
+        const root = execFileSync('git', ['rev-list', '--max-parents=0', 'main'], {
+          cwd: dir,
+          encoding: 'utf8',
+        }).trim();
+        execFileSync('git', ['checkout', '--quiet', '-b', 'clash', root], { cwd: dir, stdio: 'ignore' });
+        writeFileSync(join(dir, 'one.txt'), 'BASE-SIDE\n');
+        execFileSync('git', ['commit', '-qam', 'side edit'], { cwd: dir, stdio: 'ignore' });
+        execFileSync('git', ['checkout', '--quiet', 'main'], { cwd: dir, stdio: 'ignore' });
+        writeFileSync(join(dir, 'one.txt'), 'BASE-MAIN\n');
+        execFileSync('git', ['commit', '-qam', 'main edit'], { cwd: dir, stdio: 'ignore' });
+        execFileSync('git', ['checkout', '--quiet', 'clash'], { cwd: dir, stdio: 'ignore' });
 
-      const bin = join(dir, 'git-bin');
-      const wrapper = join(bin, 'git');
-      const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-      mkdirSync(bin);
-      writeFileSync(
-        wrapper,
-        `#!/bin/sh
-if [ "$1" = "rev-parse" ] && [ "$2" = "--revs-only" ] && [ "$3" = "--end-of-options" ] && [ "$4" = "main^{commit}" ] && [ "$5" = "HEAD^{commit}" ]; then
+        const realGit = pathBefore
+          ?.split(delimiter)
+          .map((directory) => join(directory, 'git'))
+          .find(existsSync);
+        if (!pathBefore || !realGit) throw new Error('Git executable not found on PATH');
+
+        const bin = join(dir, 'git-bin');
+        const wrapper = join(bin, 'git');
+        const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+        mkdirSync(bin);
+        writeFileSync(
+          wrapper,
+          `#!/bin/sh
+if { [ "$1" = "rev-parse" ] && [ "$2" = "--revs-only" ] && [ "$3" = "--end-of-options" ] && [ "$4" = "main^{commit}" ] && [ "$5" = "HEAD^{commit}" ]; } || { [ "$1" = "merge-base" ] && [ "$2" = "--is-ancestor" ]; }; then
   ${shellQuote(realGit)} "$@"
   status=$?
   ${shellQuote(realGit)} update-ref refs/heads/main ${shellQuote(root)}
@@ -1429,10 +1430,9 @@ if [ "$1" = "rev-parse" ] && [ "$2" = "--revs-only" ] && [ "$3" = "--end-of-opti
 fi
 exec ${shellQuote(realGit)} "$@"
 `
-      );
-      chmodSync(wrapper, 0o755);
+        );
+        chmodSync(wrapper, 0o755);
 
-      try {
         process.env.PATH = bin;
         const [worktree] = await collectWorktrees(dir, { base: 'main' });
 
@@ -1442,7 +1442,7 @@ exec ${shellQuote(realGit)} "$@"
         expect(worktree.merge.conflict).toBe(true);
         expect(worktree.merge.files).toContain('one.txt');
       } finally {
-        process.env.PATH = pathBefore;
+        if (pathBefore !== undefined) process.env.PATH = pathBefore;
         rmSync(dir, { recursive: true, force: true });
       }
     }
