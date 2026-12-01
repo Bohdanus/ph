@@ -14,6 +14,13 @@
       "file": "view-tools.spec.ts",
       "titlePath": ["Transient view tools", "Space temporarily pans while the selected document tool remains active"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+      "projectId": "Google Chrome",
+      "file": "view-menu-keyboard-shortcuts.spec.ts",
+      "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
+      "projectName": "Google Chrome"
     }
   ]
 }
