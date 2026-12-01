@@ -19,6 +19,10 @@ import globalSetup, {
 } from '../../global-setup';
 import { playwrightWorkerCount } from '../../global-setup/worker-policy';
 
+vi.mock('../../global-setup/browser-version.ts', () => ({
+  inspectLaunchedBrowserVersion: vi.fn(async () => '156.0.8078.80'),
+}));
+
 /**
  * This file tests `e2e/global-setup.ts`, which is NOT a helper module, and it lives
  * here anyway. The reason is the collector plus the convention:

@@ -285,13 +285,15 @@ describe('E2E timeout contract', () => {
     expect(job).toContain("matrix.platform == 'windows' && 'windows-latest'");
     expect(job).toContain("matrix.platform == 'macos'");
     expect(playwrightRuns).toEqual([
+      "${{ matrix.platform == 'linux' && 'npx playwright install-deps chromium && npm run test:e2e:install' || 'npm run test:e2e:install' }}",
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
 
+    const testCommandCount = playwrightRuns.length - 1;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightRuns.length * playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
+      expect(jobTimeoutMinutes - testCommandCount * playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
         minimumJobHeadroomMinutes
       );
     }
