@@ -56,6 +56,6 @@ Keep pixel-substitution tools such as Color Replacement on their own args, proce
 
 ## Gates And Documentation
 
-- Commit runs lint-staged, then typecheck/build; push runs the full suite. Never weaken gates or casually re-record baselines. ADR-0002 is a narrow, explicit tolerance for legacy-vs-durable parity only; see [`docs/TESTING.md#gates`](docs/TESTING.md).
+- Commit runs lint-staged, then typecheck/build; push runs the full suite. Never weaken gates or casually re-record baselines. ADR-0002 is a narrow, explicit premultiplied-pixel tolerance for legacy-vs-durable parity only; see [`docs/TESTING.md#gates`](docs/TESTING.md).
 - Do not cite line numbers in prose or human-written source/config/markup comments; use identifiers, test titles, files, headings, or `§N`. Do not edit generated `docs/TOOLS.md`.
 - Keep `HANDOFF.md`, `.kilo/plans/`, and `e2e/OPEN_PROBLEMS.md` problem-focused, not changelogs. Remove fixed, verified entries. Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`HANDOFF.md`](HANDOFF.md) §1 before crossing replay/durable boundaries.

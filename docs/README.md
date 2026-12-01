@@ -69,6 +69,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequence and boundaries for multi-document, history, and rendering refactors |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | Bounded independent review prompt for the multi-document/rendering ADR                |
+| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Premultiplied pixel parity bar for legacy-vs-durable comparisons                      |
 
 ## Working practice
 

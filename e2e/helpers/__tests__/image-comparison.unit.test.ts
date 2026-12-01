@@ -66,6 +66,11 @@ const solidPng = (size: Size, background: Rgba): Promise<Buffer> =>
     .png()
     .toBuffer();
 
+const rgbaPng = (pixels: readonly number[], size: Size): Promise<Buffer> =>
+  sharp(Buffer.from(pixels), { raw: { width: size.width, height: size.height, channels: 4 } })
+    .png()
+    .toBuffer();
+
 /** The four channel names `CompareResult.channelDelta` is keyed by, in a fixed order. */
 const CHANNEL_NAMES: readonly ChannelName[] = ['r', 'g', 'b', 'a'];
 
@@ -203,7 +208,24 @@ describe('Image Comparison Helpers', () => {
         matches: true,
         diffPixels: 0,
         diffRatio: 0,
+        pixelCount: SQUARE_100_PIXELS,
+        premultipliedDiffPixels: 0,
+        maxPremultipliedChannelDelta: 0,
         channelDelta: NO_MOVEMENT,
+      });
+    });
+
+    describe('premultiplied everyday-parity measurements', () => {
+      it('counts only pixels whose premultiplied channel delta is greater than 2', async () => {
+        const size = { width: 2, height: 1 };
+        const expected = await rgbaPng([255, 0, 0, 128, 255, 0, 0, 128], size);
+        const actual = await rgbaPng([254, 0, 0, 128, 250, 0, 0, 128], size);
+
+        const result = await compareScreenshots(actual, expected);
+
+        expect(result.pixelCount).toBe(2);
+        expect(result.premultipliedDiffPixels).toBe(1);
+        expect(result.maxPremultipliedChannelDelta).toBe(3);
       });
     });
 
@@ -263,6 +285,9 @@ describe('Image Comparison Helpers', () => {
       matches: false,
       diffPixels: Number.MAX_SAFE_INTEGER,
       diffRatio: 1,
+      pixelCount: actual.width * actual.height,
+      premultipliedDiffPixels: Number.MAX_SAFE_INTEGER,
+      maxPremultipliedChannelDelta: Infinity,
       sizeMismatch: { actual, expected },
       channelDelta: {
         r: { mean: Infinity, max: Infinity },
@@ -331,6 +356,9 @@ describe('Image Comparison Helpers', () => {
         matches: true,
         diffPixels: 0,
         diffRatio: 0,
+        pixelCount: SINGLE_PIXEL_COUNT,
+        premultipliedDiffPixels: 0,
+        maxPremultipliedChannelDelta: 0,
         channelDelta: NO_MOVEMENT,
       });
     });
@@ -700,7 +728,15 @@ describe('Image Comparison Helpers', () => {
     it('returns exactly the documented result keys', async () => {
       const result = await compareScreenshots(await redPng100(), await redPng100());
 
-      expect(Object.keys(result).sort()).toEqual(['channelDelta', 'diffPixels', 'diffRatio', 'matches']);
+      expect(Object.keys(result).sort()).toEqual([
+        'channelDelta',
+        'diffPixels',
+        'diffRatio',
+        'matches',
+        'maxPremultipliedChannelDelta',
+        'pixelCount',
+        'premultipliedDiffPixels',
+      ]);
     });
 
     it('returns values of the documented runtime types', async () => {
@@ -709,6 +745,9 @@ describe('Image Comparison Helpers', () => {
       expect(typeof result.matches).toBe('boolean');
       expect(typeof result.diffPixels).toBe('number');
       expect(Number.isFinite(result.diffRatio)).toBe(true);
+      expect(Number.isSafeInteger(result.pixelCount)).toBe(true);
+      expect(Number.isSafeInteger(result.premultipliedDiffPixels)).toBe(true);
+      expect(Number.isFinite(result.maxPremultipliedChannelDelta)).toBe(true);
       expect(Object.keys(result.channelDelta).sort()).toEqual(['a', 'b', 'g', 'r']);
     });
 
@@ -736,6 +775,9 @@ describe('Image Comparison Helpers', () => {
         matches: boolean;
         diffPixels: number;
         diffRatio: number;
+        pixelCount: number;
+        premultipliedDiffPixels: number;
+        maxPremultipliedChannelDelta: number;
         sizeMismatch?: {
           actual: { width: number; height: number };
           expected: { width: number; height: number };
@@ -907,6 +949,9 @@ describe('Image Comparison Helpers', () => {
         'diffPixels',
         'diffRatio',
         'matches',
+        'maxPremultipliedChannelDelta',
+        'pixelCount',
+        'premultipliedDiffPixels',
         'sizeMismatch',
       ]);
     });
@@ -942,13 +987,14 @@ describe('Image Comparison Helpers', () => {
 });
 
 describe('the exported surface is exactly what the suite uses', () => {
-  it('exports only the comparison itself and its defaults', async () => {
+  it('exports the comparison, parity decisions, and their defaults', async () => {
     // `saveScreenshotArtifact` was deleted: its only references in the repository were
     // its own definition in this file, so it was ~30 lines of never-executed code
     // documenting a second convention the suite does not follow. Its sibling
     // `expectCanvasToMatch` had already been removed for the same reason, and it is
     // gone too, which leaves `compareScreenshots` as the one thing here that a spec
-    // actually calls.
+    // actually calls. The crop-history parity checks also use the shared parity
+    // decision and allowance helpers.
     //
     // Asserted on the runtime namespace rather than by a source grep so that a
     // re-export under any spelling, or a new helper added beside it, is what fails.
@@ -961,6 +1007,7 @@ describe('the exported surface is exactly what the suite uses', () => {
       'EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO',
       'EVERYDAY_PARITY_MIN_DIFF_PIXELS',
       'compareScreenshots',
+      'everydayParityAllowedDiffPixels',
       'meetsEverydayParityBar',
     ]);
   });

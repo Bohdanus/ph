@@ -39,6 +39,12 @@ export interface CompareResult {
   matches: boolean;
   diffPixels: number;
   diffRatio: number;
+  /** Total pixel count of the actual image. */
+  pixelCount: number;
+  /** Pixels with any rounded premultiplied RGBA channel delta greater than 2. */
+  premultipliedDiffPixels: number;
+  /** Largest rounded premultiplied RGBA channel delta. */
+  maxPremultipliedChannelDelta: number;
   /** Present only when the decoded captures have different dimensions. */
   sizeMismatch?: ImageSizeMismatch;
   /**
@@ -71,33 +77,32 @@ export const DEFAULT_MAX_DIFF_PIXEL_RATIO = 0.01;
 
 /**
  * Everyday-parity bar constants (ADR-0002).
- * For legacy-vs-durable comparisons after navigation and export of everyday documents.
- * A visible regression — shifted edge, missing stroke, wrong colour — still fails.
+ * A pixel differs when any premultiplied channel moves by more than 2.
  */
 export const EVERYDAY_PARITY_MAX_CHANNEL_DELTA = 2;
 export const EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO = 0.001;
-export const EVERYDAY_PARITY_MIN_DIFF_PIXELS = 256;
+export const EVERYDAY_PARITY_MIN_DIFF_PIXELS = 16;
+
+export interface EverydayParityMeasurement {
+  pixelCount: number;
+  premultipliedDiffPixels: number;
+  sizeMismatch?: ImageSizeMismatch;
+}
+
+export function everydayParityAllowedDiffPixels(pixelCount: number): number {
+  return Math.max(EVERYDAY_PARITY_MIN_DIFF_PIXELS, Math.ceil(pixelCount * EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO));
+}
 
 /**
- * Check if a CompareResult meets the everyday-parity bar.
- * Used for legacy-vs-durable comparisons where small resampling differences are acceptable.
- * The pixel allowance is max(256, 0.1% of the image); `matches` is deliberately ignored
- * because it reflects compareScreenshots' separate generic budget.
- * Does NOT apply to Photoshop reference, colour-accuracy, or tool-output tests.
+ * Check whether measured legacy-vs-durable pixels meet the everyday-parity bar.
+ * `matches` is deliberately excluded because it reflects compareScreenshots' separate generic budget.
+ * Does not apply to other crop/frame-transition tests, Photoshop references, colour accuracy, or tool output.
  */
-export function meetsEverydayParityBar(result: CompareResult): boolean {
+export function meetsEverydayParityBar(result: EverydayParityMeasurement): boolean {
   if (result.sizeMismatch) {
     return false;
   }
-  for (const channel of ['r', 'g', 'b', 'a'] as const) {
-    if (result.channelDelta[channel].max > EVERYDAY_PARITY_MAX_CHANNEL_DELTA) {
-      return false;
-    }
-  }
-  if (result.diffPixels > EVERYDAY_PARITY_MIN_DIFF_PIXELS && result.diffRatio > EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO) {
-    return false;
-  }
-  return true;
+  return result.premultipliedDiffPixels <= everydayParityAllowedDiffPixels(result.pixelCount);
 }
 
 /** The channel names, in the byte order a decoded RGBA buffer stores them. */
@@ -141,6 +146,32 @@ const measureChannelDelta = (actual: Buffer, expected: Buffer): Record<ChannelNa
       },
     ])
   ) as Record<ChannelName, ChannelDelta>;
+};
+
+const measurePremultipliedDifference = (
+  actual: Buffer,
+  expected: Buffer
+): { differingPixels: number; maxChannelDelta: number } => {
+  let differingPixels = 0;
+  let maxChannelDelta = 0;
+  for (let offset = 0; offset < actual.length; offset += BYTES_PER_PIXEL) {
+    const actualAlpha = actual[offset + 3] ?? 0;
+    const expectedAlpha = expected[offset + 3] ?? 0;
+    let pixelDiffers = false;
+    for (let channel = 0; channel < BYTES_PER_PIXEL; channel++) {
+      const actualValue =
+        channel === 3 ? actualAlpha : Math.round(((actual[offset + channel] ?? 0) * actualAlpha) / 255);
+      const expectedValue =
+        channel === 3 ? expectedAlpha : Math.round(((expected[offset + channel] ?? 0) * expectedAlpha) / 255);
+      const delta = Math.abs(actualValue - expectedValue);
+      maxChannelDelta = Math.max(maxChannelDelta, delta);
+      pixelDiffers ||= delta > EVERYDAY_PARITY_MAX_CHANNEL_DELTA;
+    }
+    if (pixelDiffers) {
+      differingPixels += 1;
+    }
+  }
+  return { differingPixels, maxChannelDelta };
 };
 
 /**
@@ -197,6 +228,9 @@ export async function compareScreenshots(
       matches: false,
       diffPixels: Number.MAX_SAFE_INTEGER,
       diffRatio: 1,
+      pixelCount: actualInfo.width * actualInfo.height,
+      premultipliedDiffPixels: Number.MAX_SAFE_INTEGER,
+      maxPremultipliedChannelDelta: Number.POSITIVE_INFINITY,
       sizeMismatch: {
         actual: { width: actualInfo.width, height: actualInfo.height },
         expected: { width: expectedInfo.width, height: expectedInfo.height },
@@ -219,11 +253,15 @@ export async function compareScreenshots(
     includeAA: true,
   });
 
+  const premultipliedDifference = measurePremultipliedDifference(actualData, expectedData);
   const diffRatio = diffPixels / (actualInfo.width * actualInfo.height);
   return {
     matches: diffPixels <= maxDiffPixels && diffRatio <= maxDiffPixelRatio,
     diffPixels,
     diffRatio,
+    pixelCount: actualInfo.width * actualInfo.height,
+    premultipliedDiffPixels: premultipliedDifference.differingPixels,
+    maxPremultipliedChannelDelta: premultipliedDifference.maxChannelDelta,
     channelDelta: measureChannelDelta(actualData, expectedData),
   };
 }

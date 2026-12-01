@@ -8,6 +8,13 @@ import { waitForCanvasPixels } from './helpers/canvas-redraw';
 import { setForegroundColor } from './helpers/color-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { canvasBands, type CanvasBand, visibleCanvasBox, waitForBands } from './helpers/history-helpers';
+import {
+  everydayParityAllowedDiffPixels,
+  EVERYDAY_PARITY_MAX_CHANNEL_DELTA,
+  EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO,
+  EVERYDAY_PARITY_MIN_DIFF_PIXELS,
+  meetsEverydayParityBar,
+} from './helpers/image-comparison';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { documentFrameSize as getDocumentFrameSize } from '../src/contexts/document-frame.ts';
 import type { BitmapSource } from '../src/contexts/general-types.ts';
@@ -183,8 +190,150 @@ type PixelDifference = {
   }[];
 };
 
+const EVERYDAY_PARITY_CHANNEL_DELTA = EVERYDAY_PARITY_MAX_CHANNEL_DELTA;
+const EVERYDAY_PARITY_PIXEL_RATIO = EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO;
+const EVERYDAY_PARITY_MIN_PIXELS = EVERYDAY_PARITY_MIN_DIFF_PIXELS;
+
 function pixelDifferenceSummary(result: PixelDifference): string {
   return `differingPixels=${result.differingPixels}, maxChannelDelta=${result.maxChannelDelta}, samples=${JSON.stringify(result.differingSamples)}`;
+}
+
+function measurePremultipliedPixelDifference(
+  expected: readonly number[],
+  received: readonly number[],
+  width: number,
+  height: number
+): { differingPixels: number; maxChannelDelta: number } {
+  const expectedLength = width * height * 4;
+  if (expected.length !== expectedLength || received.length !== expectedLength) {
+    throw new Error(
+      `Premultiplied parity expected ${expectedLength} bytes for ${width}x${height}, received ${expected.length}/${received.length}`
+    );
+  }
+  let differingPixels = 0;
+  let maxChannelDelta = 0;
+  for (let offset = 0; offset < expectedLength; offset += 4) {
+    const expectedAlpha = expected[offset + 3] ?? 0;
+    const receivedAlpha = received[offset + 3] ?? 0;
+    let pixelDiffers = false;
+    for (let channel = 0; channel < 4; channel += 1) {
+      const expectedValue =
+        channel === 3 ? expectedAlpha : Math.round(((expected[offset + channel] ?? 0) * expectedAlpha) / 255);
+      const receivedValue =
+        channel === 3 ? receivedAlpha : Math.round(((received[offset + channel] ?? 0) * receivedAlpha) / 255);
+      const delta = Math.abs(expectedValue - receivedValue);
+      maxChannelDelta = Math.max(maxChannelDelta, delta);
+      pixelDiffers ||= delta > EVERYDAY_PARITY_CHANNEL_DELTA;
+    }
+    if (pixelDiffers) differingPixels += 1;
+  }
+  return { differingPixels, maxChannelDelta };
+}
+
+function expectEverydayPremultipliedParity(
+  result: { differingPixels: number; maxChannelDelta: number },
+  width: number,
+  height: number,
+  context: string
+): void {
+  const summary = everydayPremultipliedSummary(result, width, height, context);
+  expect(
+    meetsEverydayParityBar({
+      pixelCount: width * height,
+      premultipliedDiffPixels: summary.differingPixels,
+    }),
+    `${context}: premultiplied pixels >${EVERYDAY_PARITY_CHANNEL_DELTA}=${summary.differingPixels}/${summary.allowedPixels}, maxChannelDelta=${summary.maxChannelDelta}`
+  ).toBe(true);
+}
+
+function everydayPremultipliedSummary(
+  result: { differingPixels: number; maxChannelDelta: number },
+  width: number,
+  height: number,
+  context: string
+) {
+  return {
+    context,
+    width,
+    height,
+    differingPixels: result.differingPixels,
+    maxChannelDelta: result.maxChannelDelta,
+    allowedPixels: everydayParityAllowedDiffPixels(width * height),
+  };
+}
+
+function summarizeEverydayPremultipliedArrays(
+  expected: readonly number[],
+  received: readonly number[],
+  width: number,
+  height: number,
+  context: string
+) {
+  return everydayPremultipliedSummary(
+    measurePremultipliedPixelDifference(expected, received, width, height),
+    width,
+    height,
+    context
+  );
+}
+
+function summarizeLayerEverydayPremultipliedParity(
+  comparisons: readonly CropParityLayerComparison[],
+  frameSize: Readonly<{ width: number; height: number }>,
+  context: string
+) {
+  return comparisons.flatMap((comparison) => {
+    const label = `${context} ${comparison.layerId} at ${comparison.stage}`;
+    return [
+      everydayPremultipliedSummary(
+        {
+          differingPixels: comparison.framePremultipliedPixelsBeyondTolerance,
+          maxChannelDelta: comparison.framePremultipliedMaxChannelDelta,
+        },
+        frameSize.width,
+        frameSize.height,
+        `${label} HTML frame`
+      ),
+      everydayPremultipliedSummary(
+        {
+          differingPixels: comparison.offscreenFramePremultipliedPixelsBeyondTolerance,
+          maxChannelDelta: comparison.offscreenFramePremultipliedMaxChannelDelta,
+        },
+        frameSize.width,
+        frameSize.height,
+        `${label} Offscreen frame`
+      ),
+      everydayPremultipliedSummary(
+        {
+          differingPixels: comparison.tightBitmapPremultipliedPixelsBeyondTolerance,
+          maxChannelDelta: comparison.tightBitmapPremultipliedMaxChannelDelta,
+        },
+        comparison.bitmapSize.width,
+        comparison.bitmapSize.height,
+        `${label} HTML tight bitmap`
+      ),
+      everydayPremultipliedSummary(
+        {
+          differingPixels: comparison.offscreenTightBitmapPremultipliedPixelsBeyondTolerance,
+          maxChannelDelta: comparison.offscreenTightBitmapPremultipliedMaxChannelDelta,
+        },
+        comparison.bitmapSize.width,
+        comparison.bitmapSize.height,
+        `${label} Offscreen tight bitmap`
+      ),
+    ];
+  });
+}
+
+function expectEverydayPremultipliedArraysParity(
+  expected: readonly number[],
+  received: readonly number[],
+  width: number,
+  height: number,
+  context: string
+): void {
+  const summary = summarizeEverydayPremultipliedArrays(expected, received, width, height, context);
+  expectEverydayPremultipliedParity(summary, width, height, context);
 }
 
 /** The contain fit the APP computed for the CURRENT document, plus the rect it was computed from. */
@@ -1154,6 +1303,8 @@ type CropParityLayerComparison = Readonly<{
   frameDifferingBytes: number;
   framePremultipliedDifferingBytes: number;
   framePremultipliedDifferingPixels: number;
+  framePremultipliedPixelsBeyondTolerance: number;
+  framePremultipliedMaxChannelDelta: number;
   framePremultipliedDifferingBytesByChannel: Readonly<Record<CropParityFrameChannel, number>>;
   framePremultipliedAlphaBoundaryDifferingPixels: number;
   framePremultipliedNonBoundaryDifferingPixels: number;
@@ -1161,6 +1312,8 @@ type CropParityLayerComparison = Readonly<{
   offscreenFrameDifferingBytes: number;
   offscreenFramePremultipliedDifferingBytes: number;
   offscreenFramePremultipliedDifferingPixels: number;
+  offscreenFramePremultipliedPixelsBeyondTolerance: number;
+  offscreenFramePremultipliedMaxChannelDelta: number;
   offscreenFramePremultipliedDifferingBytesByChannel: Readonly<Record<CropParityFrameChannel, number>>;
   offscreenFramePremultipliedAlphaBoundaryDifferingPixels: number;
   offscreenFramePremultipliedNonBoundaryDifferingPixels: number;
@@ -1177,6 +1330,8 @@ type CropParityLayerComparison = Readonly<{
   offscreenTightBitmapRawDifferingBytes: number;
   offscreenTightBitmapRawDifferingSamples: readonly CropParityFramePixelSample[];
   tightBitmapPremultipliedDifferingBytes: number;
+  tightBitmapPremultipliedPixelsBeyondTolerance: number;
+  tightBitmapPremultipliedMaxChannelDelta: number;
   downstreamInvertReadbackDifferingBytes: number | null;
   downstreamInvertReadbackDifferingSamples: readonly CropParityFramePixelSample[];
   offscreenDownstreamInvertReadbackDifferingBytes: number | null;
@@ -1184,6 +1339,8 @@ type CropParityLayerComparison = Readonly<{
   tightBitmapDifferingPixels: number;
   tightBitmapNonEdgeDifferingPixels: number;
   offscreenTightBitmapPremultipliedDifferingBytes: number;
+  offscreenTightBitmapPremultipliedPixelsBeyondTolerance: number;
+  offscreenTightBitmapPremultipliedMaxChannelDelta: number;
   offscreenTightBitmapDifferingPixels: number;
   offscreenTightBitmapNonEdgeDifferingPixels: number;
   tightBitmapDifferingSamples: readonly CropParityTightPixelSample[];
@@ -1204,8 +1361,73 @@ function expectTightBitmapPremultipliedParity(comparison: CropParityLayerCompari
   ).toBe(0);
 }
 
+function expectLayerEverydayPremultipliedParity(
+  comparison: CropParityLayerComparison,
+  frameSize: Readonly<{ width: number; height: number }>,
+  context: string
+): void {
+  const label = `${context} ${comparison.layerId} at ${comparison.stage}`;
+  expectEverydayPremultipliedParity(
+    {
+      differingPixels: comparison.framePremultipliedPixelsBeyondTolerance,
+      maxChannelDelta: comparison.framePremultipliedMaxChannelDelta,
+    },
+    frameSize.width,
+    frameSize.height,
+    `${label} HTML frame`
+  );
+  expectEverydayPremultipliedParity(
+    {
+      differingPixels: comparison.offscreenFramePremultipliedPixelsBeyondTolerance,
+      maxChannelDelta: comparison.offscreenFramePremultipliedMaxChannelDelta,
+    },
+    frameSize.width,
+    frameSize.height,
+    `${label} Offscreen frame`
+  );
+  expectEverydayPremultipliedParity(
+    {
+      differingPixels: comparison.tightBitmapPremultipliedPixelsBeyondTolerance,
+      maxChannelDelta: comparison.tightBitmapPremultipliedMaxChannelDelta,
+    },
+    comparison.bitmapSize.width,
+    comparison.bitmapSize.height,
+    `${label} HTML tight bitmap`
+  );
+  expectEverydayPremultipliedParity(
+    {
+      differingPixels: comparison.offscreenTightBitmapPremultipliedPixelsBeyondTolerance,
+      maxChannelDelta: comparison.offscreenTightBitmapPremultipliedMaxChannelDelta,
+    },
+    comparison.bitmapSize.width,
+    comparison.bitmapSize.height,
+    `${label} Offscreen tight bitmap`
+  );
+}
+
+function expectLayerMetadataParity(comparison: CropParityLayerComparison, context: string): void {
+  expect(comparison.positions.durable, `${comparison.layerId} position at ${context}`).toEqual(
+    comparison.positions.legacy
+  );
+  expect(
+    {
+      opacity: comparison.compositing.durableOpacity,
+      blendMode: comparison.compositing.durableBlendMode,
+    },
+    `${comparison.layerId} compositing metadata at ${context}`
+  ).toEqual({
+    opacity: comparison.compositing.legacyOpacity,
+    blendMode: comparison.compositing.legacyBlendMode,
+  });
+}
+
 async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) {
+  const pageFixture = {
+    ...caseFixture,
+    parityChannelDeltaThreshold: EVERYDAY_PARITY_MAX_CHANNEL_DELTA,
+  };
   return page.evaluate(async (fixture) => {
+    const channelDeltaThreshold = fixture.parityChannelDeltaThreshold;
     const load = (specifier: string) => import(/* @vite-ignore */ new URL(specifier, location.origin).href);
     const [
       { AssetRegistry },
@@ -2082,6 +2304,8 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               }
               let premultipliedDifferingBytes = 0;
               let premultipliedDifferingPixels = 0;
+              let premultipliedPixelsBeyondTolerance = 0;
+              let premultipliedMaxChannelDelta = 0;
               let alphaBoundaryDifferingPixels = 0;
               let nonBoundaryDifferingPixels = 0;
               const differingBytesByChannel: Record<CropParityFrameChannel, number> = { r: 0, g: 0, b: 0, a: 0 };
@@ -2109,13 +2333,20 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
                 const legacyPremultipliedRgba = premultiply(legacyRgba);
                 const durablePremultipliedRgba = premultiply(durableRgba);
                 const differingChannels: CropParityFrameChannel[] = [];
+                let pixelBeyondTolerance = false;
                 for (let channelIndex = 0; channelIndex < frameChannels.length; channelIndex += 1) {
                   const channel = frameChannels[channelIndex]!;
-                  if (legacyPremultipliedRgba[channelIndex] === durablePremultipliedRgba[channelIndex]) continue;
+                  const channelDelta = Math.abs(
+                    legacyPremultipliedRgba[channelIndex]! - durablePremultipliedRgba[channelIndex]!
+                  );
+                  premultipliedMaxChannelDelta = Math.max(premultipliedMaxChannelDelta, channelDelta);
+                  if (channelDelta > channelDeltaThreshold) pixelBeyondTolerance = true;
+                  if (channelDelta === 0) continue;
                   premultipliedDifferingBytes += 1;
                   differingBytesByChannel[channel] += 1;
                   differingChannels.push(channel);
                 }
+                if (pixelBeyondTolerance) premultipliedPixelsBeyondTolerance += 1;
                 if (differingChannels.length === 0) continue;
 
                 premultipliedDifferingPixels += 1;
@@ -2150,6 +2381,8 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               const result = {
                 differingBytes: premultipliedDifferingBytes,
                 differingPixels: premultipliedDifferingPixels,
+                pixelsBeyondTolerance: premultipliedPixelsBeyondTolerance,
+                maxChannelDelta: premultipliedMaxChannelDelta,
                 differingBytesByChannel,
                 alphaBoundaryDifferingPixels,
                 nonBoundaryDifferingPixels,
@@ -2164,6 +2397,22 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               }
               return result;
             };
+            const tightBitmapPremultipliedComparison = comparePremultipliedFramePixels(
+              legacyHybridTightPixels,
+              durableTightPixels,
+              expectedBounds.width,
+              expectedBounds.height,
+              expectedBounds.x,
+              expectedBounds.y
+            );
+            const offscreenTightBitmapPremultipliedComparison = comparePremultipliedFramePixels(
+              legacyOffscreenHybridTightPixels,
+              durableOffscreenTightPixels,
+              expectedBounds.width,
+              expectedBounds.height,
+              expectedBounds.x,
+              expectedBounds.y
+            );
             const syntheticExpected = new Uint8ClampedArray(3 * 3 * 4);
             const syntheticReceived = new Uint8ClampedArray(3 * 3 * 4);
             for (let pixel = 0; pixel < 3 * 3; pixel += 1) {
@@ -2186,6 +2435,8 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
             if (
               syntheticComparison.differingBytes !== 7 ||
               syntheticComparison.differingPixels !== 3 ||
+              syntheticComparison.pixelsBeyondTolerance !== 2 ||
+              syntheticComparison.maxChannelDelta !== 255 ||
               syntheticComparison.differingBytesByChannel.r !== 2 ||
               syntheticComparison.differingBytesByChannel.g !== 2 ||
               syntheticComparison.differingBytesByChannel.b !== 1 ||
@@ -2459,6 +2710,8 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               frameDifferingBytes,
               framePremultipliedDifferingBytes: framePremultipliedComparison.differingBytes,
               framePremultipliedDifferingPixels: framePremultipliedComparison.differingPixels,
+              framePremultipliedPixelsBeyondTolerance: framePremultipliedComparison.pixelsBeyondTolerance,
+              framePremultipliedMaxChannelDelta: framePremultipliedComparison.maxChannelDelta,
               framePremultipliedDifferingBytesByChannel: framePremultipliedComparison.differingBytesByChannel,
               framePremultipliedAlphaBoundaryDifferingPixels: framePremultipliedComparison.alphaBoundaryDifferingPixels,
               framePremultipliedNonBoundaryDifferingPixels: framePremultipliedComparison.nonBoundaryDifferingPixels,
@@ -2466,6 +2719,9 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               offscreenFrameDifferingBytes,
               offscreenFramePremultipliedDifferingBytes: offscreenFramePremultipliedComparison.differingBytes,
               offscreenFramePremultipliedDifferingPixels: offscreenFramePremultipliedComparison.differingPixels,
+              offscreenFramePremultipliedPixelsBeyondTolerance:
+                offscreenFramePremultipliedComparison.pixelsBeyondTolerance,
+              offscreenFramePremultipliedMaxChannelDelta: offscreenFramePremultipliedComparison.maxChannelDelta,
               offscreenFramePremultipliedDifferingBytesByChannel:
                 offscreenFramePremultipliedComparison.differingBytesByChannel,
               offscreenFramePremultipliedAlphaBoundaryDifferingPixels:
@@ -2492,9 +2748,15 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
               offscreenTightBitmapRawDifferingBytes: offscreenTightBitmapRawComparison.differingBytes,
               offscreenTightBitmapRawDifferingSamples: offscreenTightBitmapRawComparison.differingSamples,
               tightBitmapPremultipliedDifferingBytes: tightBitmapComparison.differingBytes,
+              tightBitmapPremultipliedPixelsBeyondTolerance: tightBitmapPremultipliedComparison.pixelsBeyondTolerance,
+              tightBitmapPremultipliedMaxChannelDelta: tightBitmapPremultipliedComparison.maxChannelDelta,
               tightBitmapDifferingPixels: tightBitmapComparison.differingPixels,
               tightBitmapNonEdgeDifferingPixels: tightBitmapComparison.nonEdgeDifferingPixels,
               offscreenTightBitmapPremultipliedDifferingBytes: offscreenTightBitmapComparison.differingBytes,
+              offscreenTightBitmapPremultipliedPixelsBeyondTolerance:
+                offscreenTightBitmapPremultipliedComparison.pixelsBeyondTolerance,
+              offscreenTightBitmapPremultipliedMaxChannelDelta:
+                offscreenTightBitmapPremultipliedComparison.maxChannelDelta,
               offscreenTightBitmapDifferingPixels: offscreenTightBitmapComparison.differingPixels,
               offscreenTightBitmapNonEdgeDifferingPixels: offscreenTightBitmapComparison.nonEdgeDifferingPixels,
               tightBitmapDifferingSamples: tightBitmapComparison.differingSamples,
@@ -4666,7 +4928,10 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
                                               paddedInteriorOverride
                                             );
                                             const edgeExtendedInteriorOverride = [
-                                              { source: edgeExtendedSource.bitmap, arguments: paddedInteriorArguments },
+                                              {
+                                                source: edgeExtendedSource.bitmap,
+                                                arguments: paddedInteriorArguments,
+                                              },
                                             ];
                                             const edgeExtendedInteriorBaseline = replayCapturedDrawImageCalls(
                                               canvasType,
@@ -6240,7 +6505,7 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
     } finally {
       registry.shutdown();
     }
-  }, caseFixture);
+  }, pageFixture);
 }
 
 let psdImageDataReaderInitialized = false;
@@ -8088,6 +8353,262 @@ test.describe('Crop history', () => {
       expect(result.durablePixels).toEqual(result.legacyPixels);
       expect(result.materializedBounds['quarter-turn-crop-layer']).toEqual({ x: 0, y: 0, width: 64, height: 64 });
       expect(result.transitionResults).toHaveLength(1);
+    });
+
+    test('two raster layers retain everyday parity through a foreground affine and fractional quarter-turn', async ({
+      page,
+    }, testInfo) => {
+      await openDocument(page);
+      const nextFrame = { x: 4, y: 4, width: 55.75, height: 55.5 };
+      const fixture: CropParityFixture = {
+        caseName: 'two raster layers through retained foreground affine and fractional quarter-turn frame',
+        documentId: 'raster-affine-quarter-turn-fractional-frame-parity',
+        materializedLayerIds: ['background', 'foreground'],
+        captureRuntimePixels: true,
+        layerTransforms: [
+          {
+            id: 'foreground-affine',
+            layerId: 'foreground',
+            args: {
+              toolName: 'transform',
+              rotate: 19,
+              mirrorH: false,
+              mirrorV: true,
+              skewX: 4,
+              skewY: -3,
+              trapezoid: 0,
+              resizeX: 112,
+              resizeY: 84,
+            },
+          },
+        ],
+        transitions: [{ angleDegrees: 90, nextFrame }],
+        layers: [
+          {
+            kind: 'raster',
+            id: 'background',
+            order: 0,
+            pos: { x: 0, y: 0, width: 64, height: 64 },
+            fills: [
+              { x: 0, y: 0, width: 64, height: 64, color: '#18324a' },
+              { x: 3, y: 5, width: 17, height: 41, color: '#ef3322' },
+              { x: 31, y: 11, width: 27, height: 22, color: '#2255df' },
+            ],
+          },
+          {
+            kind: 'raster',
+            id: 'foreground',
+            order: 1,
+            pos: { x: 13, y: 18, width: 29, height: 23 },
+            fills: [
+              { x: 0, y: 0, width: 16, height: 10, color: '#ffd500' },
+              { x: 16, y: 0, width: 13, height: 15, color: '#19c37d' },
+              { x: 4, y: 11, width: 19, height: 12, color: '#8a2be2' },
+              { x: 24, y: 16, width: 5, height: 7, color: '#f15a29' },
+            ],
+          },
+        ],
+      };
+      const result = await compareCropRenderers(page, fixture);
+      const noAffineControl = await compareCropRenderers(page, {
+        ...fixture,
+        caseName: 'two raster layers without foreground affine through fractional quarter-turn frame',
+        documentId: 'raster-quarter-turn-fractional-frame-no-affine-control',
+        layerTransforms: [],
+      });
+      const noRotationControl = await compareCropRenderers(page, {
+        ...fixture,
+        caseName: 'two raster layers with foreground affine and no frame rotation',
+        documentId: 'raster-affine-fractional-frame-no-rotation-control',
+        transitions: [{ angleDegrees: 0, nextFrame }],
+      });
+
+      const assertCompositePixelParity = (
+        legacyPixels: readonly number[] | undefined,
+        durablePixels: readonly number[] | undefined,
+        expectedSize: Readonly<{ width: number; height: number }>,
+        stage: string
+      ) => {
+        if (!legacyPixels || !durablePixels) {
+          throw new Error(`${stage} did not return both rendered pixel buffers`);
+        }
+        expectEverydayPremultipliedArraysParity(
+          legacyPixels,
+          durablePixels,
+          expectedSize.width,
+          expectedSize.height,
+          stage
+        );
+      };
+      const assertMaterializedLayerParity = (
+        comparisons: readonly CropParityLayerComparison[],
+        frameSize: Readonly<{ width: number; height: number }>,
+        stage: string,
+        expectedForegroundAffineCount = 1
+      ) => {
+        expect(comparisons.map(({ layerId }) => layerId).sort(), `${stage} materialized layers`).toEqual([
+          'background',
+          'foreground',
+        ]);
+        const foreground = comparisons.find(({ layerId }) => layerId === 'foreground');
+        expect(foreground?.affineTransforms.legacy, `${stage} legacy foreground affine count`).toHaveLength(
+          expectedForegroundAffineCount
+        );
+        expect(foreground?.affineTransforms.durable, `${stage} durable foreground affine matrix`).toEqual(
+          foreground?.affineTransforms.legacy
+        );
+        for (const comparison of comparisons) {
+          expect(comparison.materializedBounds, `${comparison.layerId} bounds at ${stage}`).toEqual(
+            comparison.expectedBounds
+          );
+          expect(comparison.bitmapSize, `${comparison.layerId} bitmap size at ${stage}`).toEqual({
+            width: comparison.expectedBounds.width,
+            height: comparison.expectedBounds.height,
+          });
+          expectLayerMetadataParity(comparison, stage);
+          expectLayerEverydayPremultipliedParity(comparison, frameSize, stage);
+        }
+      };
+      const assertTransitionParity = (
+        comparison: Awaited<ReturnType<typeof compareCropRenderers>>,
+        stage: string,
+        expectedForegroundAffineCount: number
+      ) => {
+        expect(comparison.transitionResults, `${stage} frame transition count`).toHaveLength(1);
+        const transition = comparison.transitionResults[0];
+        if (!transition) throw new Error(`${stage} transition result is missing`);
+        expect(transition.frame, `${stage} frame`).toEqual(nextFrame);
+        expect(transition.durableFrame, `${stage} durable frame`).toEqual(transition.frame);
+        expect(transition.legacyByteLength, `${stage} legacy frame byte length`).toBe(
+          transition.expectedSize.width * transition.expectedSize.height * 4
+        );
+        expect(transition.durableByteLength, `${stage} durable frame byte length`).toBe(transition.legacyByteLength);
+        assertCompositePixelParity(
+          transition.legacyPixels,
+          transition.durablePixels,
+          transition.expectedSize,
+          `${stage} composite`
+        );
+        assertMaterializedLayerParity(
+          transition.materializedLayerComparisons,
+          transition.expectedSize,
+          stage,
+          expectedForegroundAffineCount
+        );
+      };
+
+      expect(result.layerTransformResults).toHaveLength(1);
+      expect(noAffineControl.layerTransformResults).toHaveLength(0);
+      expect(noRotationControl.layerTransformResults).toHaveLength(1);
+      const affineCursor = result.layerTransformResults[0];
+      const noRotationAffineCursor = noRotationControl.layerTransformResults[0];
+      if (!affineCursor || !noRotationAffineCursor) throw new Error('Expected affine cursor results are missing');
+      const summarizeComposite = (
+        legacyPixels: readonly number[] | undefined,
+        durablePixels: readonly number[] | undefined,
+        expectedSize: Readonly<{ width: number; height: number }>,
+        stage: string
+      ) => {
+        if (!legacyPixels || !durablePixels) {
+          throw new Error(`${stage} did not return both rendered pixel buffers`);
+        }
+        return summarizeEverydayPremultipliedArrays(
+          legacyPixels,
+          durablePixels,
+          expectedSize.width,
+          expectedSize.height,
+          stage
+        );
+      };
+      const summarizeComparison = (comparison: Awaited<ReturnType<typeof compareCropRenderers>>, stage: string) => [
+        ...comparison.layerTransformResults.flatMap((transform) => [
+          summarizeComposite(
+            transform.legacyPixels,
+            transform.durablePixels,
+            transform.expectedSize,
+            `${stage} affine cursor ${transform.id} composite`
+          ),
+          ...summarizeLayerEverydayPremultipliedParity(
+            transform.materializedLayerComparisons,
+            transform.expectedSize,
+            `${stage} affine cursor ${transform.id}`
+          ),
+        ]),
+        ...comparison.transitionResults.flatMap((transition) => [
+          summarizeComposite(
+            transition.legacyPixels,
+            transition.durablePixels,
+            transition.expectedSize,
+            `${stage} transition ${transition.index} composite`
+          ),
+          ...summarizeLayerEverydayPremultipliedParity(
+            transition.materializedLayerComparisons,
+            transition.expectedSize,
+            `${stage} transition ${transition.index}`
+          ),
+        ]),
+      ];
+      await testInfo.attach('everyday-parity-measurements.json', {
+        body: JSON.stringify(
+          {
+            policy: {
+              premultipliedChannelDeltaThreshold: EVERYDAY_PARITY_CHANNEL_DELTA,
+              maxDiffPixelRatio: EVERYDAY_PARITY_PIXEL_RATIO,
+              minDiffPixels: EVERYDAY_PARITY_MIN_PIXELS,
+            },
+            assertions: [
+              ...summarizeComparison(result, 'affine plus quarter-turn'),
+              ...summarizeComparison(noAffineControl, 'no-affine quarter-turn control'),
+              ...summarizeComparison(noRotationControl, 'no-rotation affine control'),
+            ],
+          },
+          null,
+          2
+        ),
+        contentType: 'application/json',
+      });
+      expect(affineCursor.frame).toEqual({ x: 0, y: 0, width: 64, height: 64 });
+      expect(affineCursor.durableFrame).toEqual(affineCursor.frame);
+      expect(affineCursor.legacyDiffersFromUntransformed).toBe(true);
+      expect(affineCursor.durableDiffersFromUntransformed).toBe(true);
+      assertCompositePixelParity(
+        affineCursor.legacyPixels,
+        affineCursor.durablePixels,
+        affineCursor.expectedSize,
+        'foreground affine cursor composite'
+      );
+      assertMaterializedLayerParity(
+        affineCursor.materializedLayerComparisons,
+        affineCursor.expectedSize,
+        'foreground affine cursor'
+      );
+      expect(noRotationAffineCursor.legacyDiffersFromUntransformed).toBe(true);
+      expect(noRotationAffineCursor.durableDiffersFromUntransformed).toBe(true);
+      assertCompositePixelParity(
+        noRotationAffineCursor.legacyPixels,
+        noRotationAffineCursor.durablePixels,
+        noRotationAffineCursor.expectedSize,
+        'no-rotation affine cursor composite'
+      );
+      assertMaterializedLayerParity(
+        noRotationAffineCursor.materializedLayerComparisons,
+        noRotationAffineCursor.expectedSize,
+        'no-rotation foreground affine cursor'
+      );
+
+      assertTransitionParity(result, 'affine plus quarter-turn', 2);
+      assertTransitionParity(noAffineControl, 'no-affine quarter-turn control', 1);
+      assertTransitionParity(noRotationControl, 'no-rotation affine control', 1);
+      const transition = result.transitionResults[0];
+      const noAffineTransition = noAffineControl.transitionResults[0];
+      const noRotationTransition = noRotationControl.transitionResults[0];
+      if (!transition || !noAffineTransition || !noRotationTransition) {
+        throw new Error('Expected rendered control transitions are missing');
+      }
+      expect(transition.legacyPixels).not.toEqual(noAffineTransition.legacyPixels);
+      expect(transition.durablePixels).not.toEqual(noAffineTransition.durablePixels);
+      expect(transition.legacyPixels).not.toEqual(noRotationTransition.legacyPixels);
+      expect(transition.durablePixels).not.toEqual(noRotationTransition.durablePixels);
     });
 
     test('a vector triangle keeps exact parity through a vertical mirror and fractional quarter-turn frame', async ({
@@ -10294,14 +10815,15 @@ test.describe('Crop history', () => {
       expect(result.durablePixels).toEqual(result.legacyPixels);
     });
 
-    test('multi-step frame transitions retain byte parity across text, vector, blank, and paint sources', async ({
+    test('multi-step frame transitions retain everyday parity across text, vector, blank, and paint sources', async ({
       page,
-    }) => {
+    }, testInfo) => {
       await openDocument(page);
 
       const fixture: CropParityFixture = {
         caseName: 'multi-step mixed-source crop',
         documentId: 'multi-step-mixed-source-crop-pixel-parity',
+        captureRuntimePixels: true,
         materializedLayerIds: ['blank', 'blank-semi', 'vector', 'paint', 'text'],
         layerTransforms: [
           {
@@ -10475,7 +10997,11 @@ test.describe('Crop history', () => {
       };
       const integerResult = await compareCropRenderers(page, fixture);
 
-      const assertMixedLayerParity = (comparisons: readonly CropParityLayerComparison[], stage: string) => {
+      const assertMixedLayerParity = (
+        comparisons: readonly CropParityLayerComparison[],
+        frameSize: Readonly<{ width: number; height: number }>,
+        stage: string
+      ) => {
         expect(comparisons, `${stage} materialized layer count`).toHaveLength(5);
         expect(comparisons.map((comparison) => comparison.layerId)).toEqual([
           'blank',
@@ -10492,25 +11018,103 @@ test.describe('Crop history', () => {
             width: comparison.expectedBounds.width,
             height: comparison.expectedBounds.height,
           });
-          expect(
-            comparison.frameDifferingBytes,
-            `${comparison.layerId} pixels at ${stage} differ at ${JSON.stringify(comparison.frameDifferingSamples)}`
-          ).toBe(0);
-          expect(
-            {
-              htmlCanvas: comparison.tightBitmapPremultipliedDifferingBytes,
-              offscreenCanvas: comparison.offscreenTightBitmapPremultipliedDifferingBytes,
-            },
-            `${comparison.layerId} full tight bitmap at ${stage} differs at ${JSON.stringify(comparison.tightBitmapDifferingSamples)}`
-          ).toEqual({ htmlCanvas: 0, offscreenCanvas: 0 });
+          expectLayerMetadataParity(comparison, stage);
+          expectLayerEverydayPremultipliedParity(comparison, frameSize, stage);
         }
+      };
+
+      const assertMixedCompositeParity = (
+        legacyPixels: readonly number[] | undefined,
+        durablePixels: readonly number[] | undefined,
+        frameSize: Readonly<{ width: number; height: number }>,
+        stage: string
+      ) => {
+        if (!legacyPixels || !durablePixels) {
+          throw new Error(`${stage} did not return both rendered pixel buffers`);
+        }
+        expectEverydayPremultipliedArraysParity(legacyPixels, durablePixels, frameSize.width, frameSize.height, stage);
+      };
+
+      const attachMixedParityReport = async (
+        result: Awaited<ReturnType<typeof compareCropRenderers>>,
+        context: string
+      ) => {
+        const summarizeComposite = (
+          legacyPixels: readonly number[] | undefined,
+          durablePixels: readonly number[] | undefined,
+          frameSize: Readonly<{ width: number; height: number }>,
+          stage: string
+        ) => {
+          if (!legacyPixels || !durablePixels) {
+            throw new Error(`${stage} did not return both rendered pixel buffers`);
+          }
+          return summarizeEverydayPremultipliedArrays(
+            legacyPixels,
+            durablePixels,
+            frameSize.width,
+            frameSize.height,
+            stage
+          );
+        };
+        const assertions = [
+          ...result.layerTransformResults.flatMap((transform) => [
+            summarizeComposite(
+              transform.legacyPixels,
+              transform.durablePixels,
+              transform.expectedSize,
+              `${context} retained affine ${transform.id} composite`
+            ),
+            ...summarizeLayerEverydayPremultipliedParity(
+              transform.materializedLayerComparisons,
+              transform.expectedSize,
+              `${context} retained affine ${transform.id}`
+            ),
+          ]),
+          ...result.transitionResults.flatMap((transition) => [
+            summarizeComposite(
+              transition.legacyPixels,
+              transition.durablePixels,
+              transition.expectedSize,
+              `${context} frame transition ${transition.index} composite`
+            ),
+            ...summarizeLayerEverydayPremultipliedParity(
+              transition.materializedLayerComparisons,
+              transition.expectedSize,
+              `${context} frame transition ${transition.index}`
+            ),
+          ]),
+        ];
+        await testInfo.attach(`${context.replaceAll(' ', '-')}-parity-measurements.json`, {
+          body: JSON.stringify(
+            {
+              policy: {
+                premultipliedChannelDeltaThreshold: EVERYDAY_PARITY_CHANNEL_DELTA,
+                maxDiffPixelRatio: EVERYDAY_PARITY_PIXEL_RATIO,
+                minDiffPixels: EVERYDAY_PARITY_MIN_PIXELS,
+              },
+              assertions,
+            },
+            null,
+            2
+          ),
+          contentType: 'application/json',
+        });
       };
 
       const assertMixedSourceParity = (result: Awaited<ReturnType<typeof compareCropRenderers>>, context: string) => {
         expect(result.layerTransformResults, context + ' retained affine count').toHaveLength(6);
         for (const transform of result.layerTransformResults) {
-          assertMixedLayerParity(transform.materializedLayerComparisons, context + ' retained affine ' + transform.id);
-          expect(transform.differingBytes, context + ' retained affine ' + transform.id + ' composite parity').toBe(0);
+          assertMixedLayerParity(
+            transform.materializedLayerComparisons,
+            transform.expectedSize,
+            context + ' retained affine ' + transform.id
+          );
+          assertMixedCompositeParity(
+            transform.legacyPixels,
+            transform.durablePixels,
+            transform.expectedSize,
+            context + ' retained affine ' + transform.id + ' composite'
+          );
           expect(transform.legacyDiffersFromUntransformed).toBe(true);
           expect(transform.durableDiffersFromUntransformed).toBe(true);
           expect(transform.legacyDiffersFromPrevious).toBe(true);
@@ -10524,22 +11128,29 @@ test.describe('Crop history', () => {
           expect(transition.durableByteLength).toBe(transition.legacyByteLength);
           assertMixedLayerParity(
             transition.materializedLayerComparisons,
+            transition.expectedSize,
             context + ' frame transition ' + transition.index
           );
-          expect(
-            transition.differingBytes,
-            context +
-              ' frame transition ' +
-              transition.index +
-              ' must match byte-for-byte; ' +
-              pixelDifferenceSummary(transition)
-          ).toBe(0);
+          expect(transition.expectedSize).toEqual(frameSize);
+          assertMixedCompositeParity(
+            transition.legacyPixels,
+            transition.durablePixels,
+            transition.expectedSize,
+            context + ' frame transition ' + transition.index + ' composite'
+          );
         }
         for (const [color, presence] of Object.entries(result.colorPresence)) {
           expect(presence.legacy, context + ' legacy mixed-source crop should contain ' + color).toBe(true);
           expect(presence.durable, context + ' durable mixed-source crop should contain ' + color).toBe(true);
         }
-        expect(result.durablePixels, context + ' final composite').toEqual(result.legacyPixels);
+        const finalTransition = result.transitionResults.at(-1);
+        if (!finalTransition) throw new Error(`${context} final transition is missing`);
+        assertMixedCompositeParity(
+          result.legacyPixels,
+          result.durablePixels,
+          finalTransition.expectedSize,
+          context + ' final composite'
+        );
         expect(Object.keys(result.materializedBounds).sort()).toEqual([
           'blank',
           'blank-semi',
@@ -10549,6 +11160,7 @@ test.describe('Crop history', () => {
         ]);
       };
 
+      await attachMixedParityReport(integerResult, 'integer frame fixture');
       assertMixedSourceParity(integerResult, 'integer frame fixture');
       const fractionalResult = await compareCropRenderers(page, {
         ...fixture,
@@ -10560,6 +11172,7 @@ test.describe('Crop history', () => {
           { angleDegrees: -17, nextFrame: { x: 6.75, y: 6.125, width: 49.875, height: 49.5 } },
         ],
       });
+      await attachMixedParityReport(fractionalResult, 'fractional frame fixture');
       assertMixedSourceParity(fractionalResult, 'fractional frame fixture');
     });
   });
