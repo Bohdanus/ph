@@ -71,6 +71,13 @@
       "file": "view-tools.spec.ts",
       "titlePath": ["Transient view tools", "Rotate View drag and Escape reset presentation angle without history"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "111d537918102ebe9551-02086fbfba86b40f6df1",
+      "projectId": "Google Chrome",
+      "file": "toolbar-fit.spec.ts",
+      "titlePath": ["Toolbar fit", "the first constrained frame already fits the toolbar rail"],
+      "projectName": "Google Chrome"
     }
   ]
 }
