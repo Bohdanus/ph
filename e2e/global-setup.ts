@@ -117,7 +117,7 @@ const OPENING_REPORTER = 'html';
 const ALLOW_REMOTE_ENV = 'E2E_ALLOW_REMOTE';
 
 export interface OwnServerCheck {
-  /** False only when the run would navigate somewhere its own dev server is not. */
+  /** False when the run cannot prove it targets this checkout's dev server. */
   permitted: boolean;
   /** Logged on EVERY run, so a report can never imply a local verification. */
   reason: string;
@@ -157,14 +157,19 @@ export function checkOwnServer(options: {
   allowRemote: string | undefined;
 }): OwnServerCheck {
   const baseUrl = options.baseUrl?.trim();
-  if (!baseUrl) {
-    return { permitted: true, reason: 'no base URL is configured, so there is no origin to verify' };
-  }
-
   if (options.allowRemote === '1') {
     return {
       permitted: true,
-      reason: `${ALLOW_REMOTE_ENV}=1: this run tests ${baseUrl}, which is NOT this checkout`,
+      reason: baseUrl
+        ? `${ALLOW_REMOTE_ENV}=1: this run tests ${baseUrl}, which is NOT this checkout`
+        : `${ALLOW_REMOTE_ENV}=1: no base URL is configured, so this run's destination could not be verified as this checkout`,
+    };
+  }
+
+  if (!baseUrl) {
+    return {
+      permitted: false,
+      reason: 'no base URL is configured, so this run cannot verify that the tests load its own server',
     };
   }
 
@@ -187,12 +192,9 @@ export function checkOwnServer(options: {
 
   const webServer = parseHttpUrl(options.webServerUrl);
   if (!webServer) {
-    // No `webServer` block means no server was started, so there is nothing to
-    // compare against and nothing this layer can prove either way. Saying so beats
-    // claiming a guarantee the check did not make.
     return {
-      permitted: true,
-      reason: 'no webServer is configured, so this run could not verify the origin the tests will load',
+      permitted: false,
+      reason: 'no webServer URL is configured, so this run cannot verify that the tests load its own server',
     };
   }
 
@@ -212,7 +214,7 @@ function refuseForeignOrigin(check: OwnServerCheck): void {
   if (check.permitted) return;
   throw new Error(
     [
-      `Refusing to start a run against a server it did not start: ${check.reason}`,
+      `Refusing to start an E2E run that cannot prove it targets this checkout: ${check.reason}`,
       '',
       'Every worktree serves its own checkout, so a suite pointed at a foreign origin reports',
       "somebody else's code as this branch's result — green, with the artifacts everyone trusts.",
