@@ -418,20 +418,20 @@ This section recorded 33 findings from a read-only review of the pre-migration t
 written down. **Thirty-one are fixed and their entries deleted**, which is the only thing
 worth reading here: if you are looking for one of them, it is gone, and the code is the
 record of what it was. The commit that carried them in is `4d47904`; the one that fixed
-them is `bfce8f3`, and it is on `main`. Two were not fully closable and are re-recorded
-below.
+them is `bfce8f3`, and it is on `main`. Two required follow-up: the mobile/touch finding
+remains open, while the unpinned Chrome finding was subsequently fixed by installing
+the reviewed Chrome for Testing version and its entry was removed.
 
-**Four `## P…` entries appear below this line, and only one of them is one of those two** —
-`P3 — no mobile or HiDPI project, and no touch anywhere`. The unpinned Chrome finding was
-fixed by installing the reviewed Chrome for Testing version and its entry was removed; the
-new `P2` below records a separate, reproducible per-layer rendering difference on Chrome 157.
+**Five `## P…` entries appear below this line, and only one of them is one of those two** —
+`P3 — no mobile or HiDPI project, and no touch anywhere`. The `P2` about per-layer rendering
+records a separate, reproducible difference on Chrome 157.
 The other two,
 `P3 — re-verification: the tablet band's option-row floor…` and
 `P2 — the mobile bottom bar scrolls 615px with no affordance…`, were filed by later passes
 against this tree and are not among the 33. They are here rather than above the section
 because they were raised while auditing the fixes, and moving them would break the audit
 trail for no gain — but a reader counting the entries to work out which findings survived will
-count four, and the two-line arithmetic above is the one to trust.
+count five, and the two-line arithmetic above is the one to trust.
 
 The source repository is frozen at `78be956` and its own ledger is not maintained, so that
 review has no other home. The list of what it claimed and what turned out to be already
@@ -456,6 +456,20 @@ Stable-channel update cannot unexpectedly turn this gate red. The exact per-laye
 and the existing visual-baseline budgets remain unchanged. The Chrome 157 result is still an
 open renderer compatibility issue: do not widen the comparison or advance the pin until the
 one-channel pixel difference has a reviewed explanation and resolution.
+
+## P2 — committed export baselines have no pinned-browser provenance
+
+`e2e/export/visual-regression.spec.ts-snapshots/export-baselines/`,
+`.github/workflows/capture-platform-export-baselines.yml`
+
+The 21 committed export PNGs are unchanged since the Chrome for Testing pin was introduced,
+and none records the browser build that produced it. The capture workflow now installs the
+pinned build, verifies the launched version, and includes a `browser-version.txt` sidecar in
+each platform artifact. Existing images remain unproven: do not claim they were captured with
+the pin or replace them without reviewing all three platform captures and the resulting pixel
+diffs. The seven macOS baselines pass against `156.0.8078.80`; that verifies compatibility on
+this runner, not capture provenance or the other two platforms. Promotion of refreshed
+baselines remains a deliberate operator decision.
 
 ## P3 — no dedicated mobile/HiDPI project; touch coverage and the full 2x suite remain partial
 

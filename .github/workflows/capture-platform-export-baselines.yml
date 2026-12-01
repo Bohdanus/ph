@@ -89,13 +89,34 @@ jobs:
         run: npm ci
 
       - name: Install Chrome
-        run: ${{ matrix.platform == 'linux' && 'npx playwright install --with-deps chrome' || 'npx playwright install chrome' }}
+        run: ${{ matrix.platform == 'linux' && 'npx playwright install-deps chromium && npm run test:e2e:install' || 'npm run test:e2e:install' }}
 
       - name: Record export baselines
         run: npm run test:e2e:update-baselines -- --workers=1
 
       - name: Verify recorded baselines
         run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1
+
+      - name: Record browser version
+        shell: bash
+        env:
+          SNAPSHOT_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+
+          import { CHROME_FOR_TESTING_VERSION, getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
+
+          const executablePath = getChromeForTestingExecutablePath();
+          const actualVersion = execFileSync(executablePath, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/).at(-1);
+          if (actualVersion !== CHROME_FOR_TESTING_VERSION) {
+            throw new Error(`Expected Chrome for Testing ${CHROME_FOR_TESTING_VERSION}, found ${actualVersion ?? 'an unknown version'}`);
+          }
+          const directory = `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/${process.env.SNAPSHOT_PLATFORM}`;
+          writeFileSync(`${directory}/browser-version.txt`, `${actualVersion}\n`);
+          console.log(`Recorded Chrome for Testing ${actualVersion} with ${process.env.SNAPSHOT_PLATFORM} baselines`);
+          NODE
 
       - name: Validate exact platform baseline set
         shell: bash
@@ -104,6 +125,8 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+
+          import { CHROME_FOR_TESTING_VERSION } from './scripts/chrome-for-testing.ts';
 
           const dir = `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/${process.env.SNAPSHOT_PLATFORM}`;
           const directory = lstatSync(dir);
@@ -117,15 +140,22 @@ jobs:
             'drawing.svg.png',
             'drawing.webp.png',
           ].sort();
+          const expectedFiles = [...expected, 'browser-version.txt'].sort();
           const actual = readdirSync(dir).sort();
-          if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-            throw new Error(`Expected exactly ${expected.join(', ')} in ${dir}; found ${actual.join(', ')}`);
+          if (JSON.stringify(actual) !== JSON.stringify(expectedFiles)) {
+            throw new Error(`Expected exactly ${expectedFiles.join(', ')} in ${dir}; found ${actual.join(', ')}`);
           }
           for (const name of expected) {
             const file = `${dir}/${name}`;
             if (!lstatSync(file).isFile()) throw new Error(`${file} is not a regular file`);
             const signature = readFileSync(file).subarray(0, 8).toString('hex');
             if (signature !== '89504e470d0a1a0a') throw new Error(`${file} is not a PNG`);
+          }
+          const browserVersionFile = `${dir}/browser-version.txt`;
+          if (!lstatSync(browserVersionFile).isFile()) throw new Error(`${browserVersionFile} is not a regular file`);
+          const browserVersion = readFileSync(browserVersionFile, 'utf8').trim();
+          if (browserVersion !== CHROME_FOR_TESTING_VERSION) {
+            throw new Error(`Expected browser-version.txt to record ${CHROME_FOR_TESTING_VERSION}, found ${browserVersion}`);
           }
           NODE
 
