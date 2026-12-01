@@ -39,12 +39,7 @@ export default defineConfig({
       provider: 'istanbul',
       reportOnFailure: true,
       include: ['e2e/**/*.ts'],
-      exclude: [
-        'e2e/**/*.spec.ts',
-        'e2e/**/*.test.ts',
-        'e2e/**/__tests__/**',
-        'e2e/global-setup/**',
-      ],
+      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/__tests__/**', 'e2e/global-setup/**'],
       reporter: ['text', 'json', 'html'],
       thresholds: {
         perFile: true,
