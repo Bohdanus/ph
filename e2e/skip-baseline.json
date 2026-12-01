@@ -78,6 +78,13 @@
       "file": "toolbar-fit.spec.ts",
       "titlePath": ["Toolbar fit", "the first constrained frame already fits the toolbar rail"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "111d537918102ebe9551-192bda2b74a0088adb5f",
+      "projectId": "Google Chrome",
+      "file": "toolbar-fit.spec.ts",
+      "titlePath": ["Toolbar fit", "both layouts collapse and stay reachable — one-col H=720"],
+      "projectName": "Google Chrome"
     }
   ]
 }
