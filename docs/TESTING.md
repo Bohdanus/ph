@@ -318,6 +318,16 @@ contributors with repository write access as trusted workflow authors.
 assertions, or re-recorded baselines.** Fix the defect or leave the recording
 decision to the operator.
 
+**Narrow accepted exception — ADR-0002.** Legacy-vs-durable comparisons after the
+specified history transitions and their PNG/PSD exports use a separate bar: every
+channel's maximum delta is at most 2, and differing pixels are at most
+`max(256, 0.1% of the image)`. Apply `meetsEverydayParityBar` to the measured
+comparison; do not use `CompareResult.matches` as the parity decision, because it
+uses the independent generic pixel budget. This does not change `compareScreenshots`
+defaults and does not apply to Photoshop references, colour-accuracy, tool-output,
+or visual-regression baseline tests. Report the measured delta on each passing
+parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md).
+
 ## E2E failures
 
 - Read `e2e/OPEN_PROBLEMS.md` first. A new failure is a new defect.
