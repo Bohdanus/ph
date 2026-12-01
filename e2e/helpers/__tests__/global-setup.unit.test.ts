@@ -1,5 +1,8 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FullConfig } from '@playwright/test';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import globalSetup, {
   checkHtmlOpenEnv,
@@ -9,10 +12,12 @@ import globalSetup, {
   planWarmup,
   resolvedBaseUrl,
   resolvedWebServerUrl,
+  recordRawPlaywrightUiInvocation,
   runWarmup,
   WARMUP_INTERVAL_MS,
   WARMUP_TIMEOUT_MS,
 } from '../../global-setup';
+import { playwrightWorkerCount } from '../../global-setup/worker-policy';
 
 /**
  * This file tests `e2e/global-setup.ts`, which is NOT a helper module, and it lives
@@ -704,8 +709,13 @@ describe('checkHtmlReporterSelection', () => {
 });
 
 describe('globalSetup', () => {
+  beforeEach(() => {
+    vi.stubEnv('PH_E2E_LOCK_HELD', '1');
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     delete process.env.PLAYWRIGHT_ALLOW_HEADED;
     delete process.env.PLAYWRIGHT_BASE_URL;
     delete process.env.E2E_ALLOW_REMOTE;
@@ -903,5 +913,95 @@ describe('globalSetup', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy.mock.calls[0][0]).toBe('http://localhost:5173/src/main.tsx');
     expect(lines.join('\n')).toContain('warmed the dev server');
+  });
+
+  it('records and warns about an unlocked raw Playwright invocation', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'e2e-raw-playwright-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(directory);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('CI', 'false');
+    vi.stubEnv('PH_E2E_LOCK_HELD', '0');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(async () => {
+        return new Response('export {}', { status: 200, headers: { 'content-type': 'text/javascript' } });
+      })
+    );
+
+    try {
+      await globalSetup(config());
+      const recordPath = join(directory, '.kilo', `e2e-raw-lock-warning-${process.pid}.json`);
+
+      expect(existsSync(recordPath)).toBe(true);
+      expect(JSON.parse(readFileSync(recordPath, 'utf8'))).toMatchObject({
+        pid: process.pid,
+        lock: { status: 'unprotected', reason: 'raw-playwright' },
+        cwd: directory,
+      });
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('WARNING: raw Playwright invocation has no e2e/heavy lock')
+      );
+    } finally {
+      warning.mockRestore();
+      cwd.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('records and warns about an unlocked raw UI invocation during config loading', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'e2e-raw-playwright-ui-'));
+    const lines: string[] = [];
+
+    try {
+      const result = recordRawPlaywrightUiInvocation({
+        argv: ['node', 'playwright', 'test', '--ui'],
+        env: { CI: 'false', PH_E2E_LOCK_HELD: '0' },
+        cwd: directory,
+        log: (line) => lines.push(line),
+        now: () => new Date('2025-01-01T00:00:00.000Z'),
+      });
+      const recordPath = join(directory, '.kilo', `e2e-raw-lock-warning-${process.pid}.json`);
+
+      expect(result.recorded).toBe(true);
+      expect(JSON.parse(readFileSync(recordPath, 'utf8'))).toMatchObject({
+        pid: process.pid,
+        lock: { status: 'unprotected', reason: 'raw-playwright' },
+        cwd: directory,
+        startedAt: '2025-01-01T00:00:00.000Z',
+      });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('WARNING: raw Playwright invocation has no e2e/heavy lock');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not record a normal config load as a UI invocation', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'e2e-playwright-config-'));
+    const lines: string[] = [];
+
+    try {
+      const result = recordRawPlaywrightUiInvocation({
+        argv: ['node', 'playwright', 'test'],
+        env: { CI: 'false', PH_E2E_LOCK_HELD: '0' },
+        cwd: directory,
+        log: (line) => lines.push(line),
+      });
+
+      expect(result).toEqual({ recorded: false, reason: 'not-ui-mode' });
+      expect(existsSync(join(directory, '.kilo'))).toBe(false);
+      expect(lines).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Playwright worker policy', () => {
+  it('keeps Windows CI sequential while allowing other CI platforms to use default parallelism', () => {
+    expect(playwrightWorkerCount(true, 'win32')).toBe(1);
+    expect(playwrightWorkerCount(true, 'linux')).toBeUndefined();
+    expect(playwrightWorkerCount(true, 'darwin')).toBeUndefined();
+    expect(playwrightWorkerCount(false, 'linux')).toBe(1);
   });
 });

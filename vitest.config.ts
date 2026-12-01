@@ -1,12 +1,13 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
+import { isCi } from './scripts/lib/ci-flag.mjs';
 
 export default defineConfig({
   test: {
     environment: 'jsdom',
     pool: 'vmThreads',
     // Hosted runners have limited CPU; avoid oversubscribing CPU-heavy test workers.
-    maxWorkers: process.env.CI === 'true' ? 2 : 4,
+    maxWorkers: isCi(process.env) ? 2 : 4,
     isolate: true,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
@@ -40,11 +41,6 @@ export default defineConfig({
         'src/test/**',
         'src/**/*.d.ts',
         'e2e/**',
-        'src/tools/descriptions/types.ts',
-        'src/tools/text.ts',
-        'src/util/type-utils.ts',
-        'src/util/text.ts',
-        'src/components/**/types.ts',
       ],
       thresholds: {
         lines: 30,

@@ -55,6 +55,10 @@ Run the setup script from the repository root:
 bash scripts/wsl-setup.sh
 ```
 
+The script requires a registered Git worktree on a Linux filesystem. It refuses
+Windows mounts such as `drvfs`, `9p`, and `v9fs` before running Git or installing
+dependencies; use a checkout under the WSL home directory rather than `/mnt/c`.
+
 It installs locked npm dependencies, installs the pinned Chrome for Testing build
 and its Linux dependencies, then runs the authoritative TypeScript check. Playwright
 may prompt for `sudo` while installing system packages. Run the script as your

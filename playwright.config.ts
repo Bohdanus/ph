@@ -1,5 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 import { getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
+import { isCi } from './scripts/lib/ci-flag.mjs';
+import { recordRawPlaywrightUiInvocation } from './e2e/global-setup/lock-warning.ts';
+import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';
+
+recordRawPlaywrightUiInvocation();
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -19,6 +24,7 @@ import { getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.
  */
 const port = process.env.PLAYWRIGHT_PORT ?? '5173';
 const baseUrl = `http://localhost:${port}`;
+const ci = isCi(process.env);
 
 export default defineConfig({
   testDir: './e2e',
@@ -51,7 +57,7 @@ export default defineConfig({
   // reads the config with `CI` deleted AND set, because one reading does not
   // discriminate — `!!process.env.CI` is already `true` under CI.
   forbidOnly: true,
-  retries: process.env.CI ? 2 : 0,
+  retries: ci ? 2 : 0,
   // A FLAKY test is one that failed an attempt and passed a later one, and
   // Playwright REPORTS that as a pass: `ok()` accepts `"expected"`, `"flaky"` and
   // `"skipped"` alike. `failOnFlakyTests` below turns a pass after retry into a
@@ -83,14 +89,10 @@ export default defineConfig({
   // before its 40-minute job timeout for report upload. Linux and Windows keep
   // 20 minutes because this run had no timeout there (jobs 35/40 minutes).
   // Local diagnostics retain the longer limit, and --debug disables it.
-  globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
-  // CI keeps the default (CPU-percentage) parallelism that `fullyParallel` expects;
-  // local runs stay sequential so a failure is readable one test at a time and the
-  // machine is not running two browsers per core. The port argument that used to sit
-  // here is gone with the old reuse default: each run owns its port, so two runs no
-  // longer fight over one app instance. The readability argument for `workers: 1` is
-  // gone with headed mode: the local report is the same `list` output either way.
-  workers: process.env.CI ? undefined : 1,
+  globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
+  // CI uses the default CPU-percentage parallelism except on Windows; local runs stay
+  // sequential so failures are easier to read and the machine is not oversubscribed.
+  workers: playwrightWorkerCount(ci, process.platform),
   // Three refusals, and all three run for every `playwright test` invocation whatever
   // started it: a visible browser, a base URL this run's own dev server is not
   // serving, and an HTML report that would open itself and never let the run exit.
@@ -103,7 +105,7 @@ export default defineConfig({
   // variables and a CLI `--reporter` all outrank it (runner/index.js:3450, 3511,
   // 5221). The refusal that makes it binding is in e2e/global-setup.ts, which runs
   // before the reporter's onExit.
-  reporter: process.env.CI
+  reporter: ci
     ? [['github'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/results.json' }]]
     : [['list'], ['html', { open: 'never' }]],
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
@@ -149,9 +151,9 @@ export default defineConfig({
     // never disagree about whether this run was authorised.
     //
     // The variable is not enough on its own: --headed and --debug override this value
-    // after the config is read, so the globalSetup guard refuses them. `--ui` is NOT
-    // refused there and cannot be: runUIMMode returns before globalSetup is ever
-    // constructed. kilo.jsonc denies that flag on its own pattern instead.
+    // after the config is read, so the globalSetup guard refuses them. `--ui` is not
+    // refused by globalSetup because UI mode returns before it is constructed. Config
+    // loading records an unlocked UI invocation; kilo.jsonc also denies it for agents.
     headless: process.env.PLAYWRIGHT_ALLOW_HEADED !== '1',
 
     /* This sets the browser's `prefers-color-scheme` media query. It does not select
@@ -183,11 +185,9 @@ export default defineConfig({
         // CI and normal local runs use this exact Chrome for Testing build. The
         // CI path ignores channel overrides so an ambient variable cannot drift
         // the browser; local PLAYWRIGHT_CHANNEL opts into a branded alternative.
-        channel: process.env.CI ? undefined : process.env.PLAYWRIGHT_CHANNEL,
+        channel: ci ? undefined : process.env.PLAYWRIGHT_CHANNEL,
         launchOptions:
-          process.env.CI || !process.env.PLAYWRIGHT_CHANNEL
-            ? { executablePath: getChromeForTestingExecutablePath() }
-            : undefined,
+          ci || !process.env.PLAYWRIGHT_CHANNEL ? { executablePath: getChromeForTestingExecutablePath() } : undefined,
       },
     },
   ],

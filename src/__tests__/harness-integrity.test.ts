@@ -811,20 +811,8 @@ const loadPlaywrightConfig = async () => {
 
 type PlaywrightConfig = Awaited<ReturnType<typeof loadPlaywrightConfig>>;
 
-/**
- * `forbidOnly` WAS the one `playwright.config.ts` key whose value depended on an
- * environment variable, which is exactly why its guard needs two readings instead of
- * one: `!!process.env.CI` is true under CI, so a single read of the imported config
- * in a CI test run cannot tell the unconditional `true` from the conditional one.
- * Both are therefore taken here, with the module registry reset between them so the
- * config module actually re-evaluates rather than returning its first evaluation
- * from the ESM cache.
- *
- * `process.env.CI` is restored in a `finally`, including the delete case, because a
- * test that leaves `CI` set changes what every later assertion in this file is
- * measuring — the pool checks below are among them.
- */
-const readPlaywrightForbidOnly = async (ci: string | undefined) => {
+/** Re-evaluate the config under one CI value and restore the test process afterward. */
+const readPlaywrightConfigForCi = async (ci: string | undefined) => {
   const previous = process.env.CI;
   if (ci === undefined) {
     delete process.env.CI;
@@ -833,7 +821,7 @@ const readPlaywrightForbidOnly = async (ci: string | undefined) => {
   }
   vi.resetModules();
   try {
-    return (await loadPlaywrightConfig()).forbidOnly;
+    return await loadPlaywrightConfig();
   } finally {
     if (previous === undefined) {
       delete process.env.CI;
@@ -843,6 +831,8 @@ const readPlaywrightForbidOnly = async (ci: string | undefined) => {
     vi.resetModules();
   }
 };
+
+const readPlaywrightForbidOnly = async (ci: string | undefined) => (await readPlaywrightConfigForCi(ci)).forbidOnly;
 
 const readPlaywrightCiBrowserSelection = async () => {
   const previousCI = process.env.CI;
@@ -1024,6 +1014,11 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     ).toBe(true);
   });
 
+  it('records unlocked Playwright UI invocations while loading the config', () => {
+    const configSource = readFileSync(join(REPO_ROOT, 'playwright.config.ts'), 'utf8');
+    expect(configSource).toContain('recordRawPlaywrightUiInvocation();');
+  });
+
   it('loads exactly one setup file for the whole repository', () => {
     expect(
       setupFilesAreTheSingleOne(rootTest?.setupFiles, e2eTest?.setupFiles),
@@ -1158,9 +1153,25 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       '`playwright.config.ts` does not set `forbidOnly` unconditionally, so a committed `test.only` is a silent scope reduction on every LOCAL run: the suite collects one test, prints it green, and the operator reads green as coverage. Set it to the literal `true`.'
     ).toBe(true);
     expect(
-      await readPlaywrightForbidOnly('1'),
+      await readPlaywrightForbidOnly('true'),
       '`playwright.config.ts` stops forbidding `test.only` under CI. That half used to hold; the guard is `true` in BOTH readings or it is not a guard.'
     ).toBe(true);
+  });
+
+  it.each([
+    { ci: undefined, expectedCi: false },
+    { ci: '0', expectedCi: false },
+    { ci: 'false', expectedCi: false },
+    { ci: 'true', expectedCi: true },
+    { ci: '1', expectedCi: true },
+  ])('uses the shared CI predicate for CI=$ci', async ({ ci, expectedCi }) => {
+    const config = await readPlaywrightConfigForCi(ci);
+    const expectedTimeout = expectedCi ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000;
+
+    expect(config.retries).toBe(expectedCi ? 2 : 0);
+    expect(config.globalTimeout).toBe(expectedTimeout);
+    expect(config.workers).toBe(expectedCi && process.platform !== 'win32' ? undefined : 1);
+    expect(JSON.stringify(config.reporter)).toContain(expectedCi ? 'github' : 'list');
   });
 
   it('turns flaky tests into failures on every run, not only under CI', () => {

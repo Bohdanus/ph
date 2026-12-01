@@ -112,8 +112,9 @@ config has been read, and `show-report` / `show-trace` / `codegen` never read it
 all. So the headless default alone is a convention with several ways around it.
 `e2e/global-setup.ts` closes the two it can see — `--headed` and `--debug`: it runs before any
 browser is created and throws, naming the flag that asked for a window. It deliberately does not
-carry `--ui`, because Playwright opens that window before a global setup can run; `kilo.jsonc` denies
-it on the flag alone instead. `kilo.jsonc` denies all three at
+carry `--ui`, because Playwright opens that window before a global setup can run; loading
+`playwright.config.ts` records an unlocked UI invocation instead, and `kilo.jsonc` denies it on
+the flag alone for agents. `kilo.jsonc` denies all three at
 the agent permission layer, including the npm script spellings, with one deliberate
 exception: `--debug` and `test:e2e:debug` are `ask`, not `deny`, so a wrong guess
 reaches a prompt instead of a silent block. The escape hatch for all of it is
