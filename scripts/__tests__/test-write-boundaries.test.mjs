@@ -38,7 +38,7 @@ const REVIEWED = {
   },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline and report fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=2 filesystem-write:mkdir=4 filesystem-write:writeFile=3 filesystem-write:rm=2`,
+    patterns: `filesystem-write:mkdtemp=3 filesystem-write:mkdir=4 filesystem-write:writeFile=5 filesystem-write:rm=3`,
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
@@ -62,7 +62,7 @@ const REVIEWED = {
   },
   'free-model-pool.test.mjs': {
     scope: 'Model/provider fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:link=4 filesystem-write:mkdir=18 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawnSync=2`,
+    patterns: `filesystem-write:link=4 filesystem-write:mkdir=21 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawnSync=2`,
   },
   'free-model-quarantine.test.mjs': {
     scope: 'Quarantine fixtures use unique OS temporary directories.',
@@ -116,7 +116,7 @@ const REVIEWED = {
   },
   'recover-stale-auto-merge.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=6 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=40 subprocess:execFileSync=2 subprocess:spawnSync=4`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=4 filesystem-write:rmSync=6 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=42 subprocess:execFileSync=2 subprocess:spawnSync=4`,
   },
   'repo-state-gate.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
@@ -236,7 +236,7 @@ const REVIEWED = {
   'ownership-orchestration.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=5 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
   },
   'path-identity.test.mjs': {
     scope:
