@@ -43,6 +43,13 @@
         "expands every documented slider hit box and preserves its visual track"
       ],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-21b6057e0fbbddcbafdc",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "H, Z, and R select the Hand, Zoom, and Rotate View tools"],
+      "projectName": "Google Chrome"
     }
   ]
 }
