@@ -64,6 +64,13 @@
       "file": "view-tools.spec.ts",
       "titlePath": ["Transient view tools", "Hand drag changes only transient pan state"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-bef6054620281d16d6c7",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Rotate View drag and Escape reset presentation angle without history"],
+      "projectName": "Google Chrome"
     }
   ]
 }
