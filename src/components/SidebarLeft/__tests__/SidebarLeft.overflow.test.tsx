@@ -176,7 +176,7 @@ describe('SidebarLeft overflow', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows every tool group when the rail is tall enough, and no three-dots tile at all', () => {
+  it('shows every tool when the rail is tall enough, and no three-dots tile at all', () => {
     render(<SidebarLeft />);
     setSlotHeight(2000);
 
@@ -581,5 +581,118 @@ describe('SidebarLeft the three-dots tile', () => {
     setSlotHeight(TILE_HEIGHT);
     expect(overflowTile()).not.toBeNull();
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+});
+
+describe('SidebarLeft overflow additional coverage', () => {
+  useSidebarLeftHarness();
+
+  beforeEach(() => {
+    geometry.slotHeight = Number.NaN;
+    ManualResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', ManualResizeObserver);
+    installGeometry();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('handles slot height exactly at boundary values where fit plan may oscillate', () => {
+    render(<SidebarLeft />);
+
+    // The plan uses TILE_HEIGHT + rowGap for each row, plus sectionBreakHeight at section boundaries.
+    // rowGap is measured from computed style (toolbar-fit-store.ts:156), gap-1.5 = 6px.
+    // sectionBreakHeight is measured from the section separator element.
+    // Test that boundary heights produce a deterministic plan without oscillation.
+    for (const n of [1, 2, 3, 4, 5]) {
+      // Use a conservative estimate: tile height + rowGap (6px) per row
+      const exactHeight = n * TILE_HEIGHT + (n - 1) * 6;
+      setSlotHeight(exactHeight);
+
+      // Should either fit N or N-1 tiles consistently (no oscillation between renders)
+      const count = visibleTools().length;
+      expect(count).toBeGreaterThanOrEqual(n - 1);
+      expect(count).toBeLessThanOrEqual(n);
+    }
+  });
+
+  it('handles rapid resize oscillations without inconsistent state', () => {
+    render(<SidebarLeft />);
+
+    // Rapidly toggle between heights - each change should be a discrete resize event with React render
+    const heights = [300, 200, 400, 150, 500, 100, 600];
+
+    for (const height of heights) {
+      act(() => {
+        geometry.slotHeight = height;
+        flushObservers();
+      });
+      // Each resize is a discrete event - React renders between them
+    }
+
+    // Should stabilize to a consistent state
+    const finalTools = visibleTools();
+    expect(finalTools.length).toBeGreaterThan(0);
+    expect(finalTools.length).toBeLessThanOrEqual(toolbarMap.flat().length);
+  });
+
+  it('verifies color picker cluster persistence when slot height is 0', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(0);
+
+    // Even at 0 height, the color pickers should remain (they're outside the fit scope)
+    expect(screen.getByTestId('color-pickers')).toBeInTheDocument();
+    expect(screen.getByTestId('foreground-color-swatch')).toBeInTheDocument();
+    expect(screen.getByTestId('background-color-swatch')).toBeInTheDocument();
+    expect(screen.getByTestId('foreground-color-input')).toBeInTheDocument();
+    expect(screen.getByTestId('background-color-input')).toBeInTheDocument();
+    expect(screen.getByTestId('swap-colors-button')).toBeInTheDocument();
+    expect(screen.getByTestId('default-colors-button')).toBeInTheDocument();
+  });
+
+  it('verifies idempotency of multiple flushObservers calls without geometry change', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(300);
+
+    const before = visibleTools();
+
+    // Call flushObservers multiple times without changing geometry
+    for (let i = 0; i < 5; i++) {
+      flushObservers();
+    }
+
+    const after = visibleTools();
+    expect(after).toEqual(before);
+  });
+
+  it('verifies overflow flyout keyboard navigation moves focus between items', () => {
+    render(<SidebarLeft />);
+    setSlotHeight(300);
+    openOverflowFlyout();
+
+    const items = screen.getAllByRole('menuitemradio');
+    expect(items.length).toBeGreaterThan(1);
+
+    // ArrowDown should navigate focus to next item
+    items[0].focus();
+    act(() => {
+      fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    });
+    expect(document.activeElement).toBe(items[1]);
+
+    // ArrowUp should navigate focus to previous item
+    act(() => {
+      fireEvent.keyDown(items[1], { key: 'ArrowUp' });
+    });
+    expect(document.activeElement).toBe(items[0]);
+
+    // Enter should select
+    act(() => {
+      fireEvent.keyDown(items[0], { key: 'Enter' });
+    });
+
+    expect(goToTool).toHaveBeenCalled();
   });
 });

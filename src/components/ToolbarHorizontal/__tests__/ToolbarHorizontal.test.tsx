@@ -17,6 +17,9 @@ vi.mock('../../../tools/toolsMap.ts', () => {
       draw: {
         toolboxComponent: Toolbox,
       },
+      pencil: {
+        toolboxComponent: Toolbox,
+      },
       text: {
         toolboxComponent: TextToolbox,
       },
@@ -84,12 +87,13 @@ describe('ToolbarHorizontal', () => {
     expect(screen.queryByTestId('toolbox')).toBeNull();
   });
 
-  it('renders an empty toolbar bar when the image is missing', () => {
+  it('renders an empty toolbar bar without placeholder copy when the image is missing', () => {
     storeState.hasImage = false;
     storeState.toolName = 'draw';
     const { container } = render(<ToolbarHorizontal />);
 
     expect(container.firstElementChild).toBeEmptyDOMElement();
+    expect(container).toHaveTextContent('');
   });
 
   it('exposes role="region" with aria-label naming the active tool on the main toolbar div', () => {
@@ -124,7 +128,7 @@ describe('ToolbarHorizontal', () => {
     expect(placeholderContainer.firstElementChild).toHaveAttribute('data-chrome', 'options');
   });
 
-  it('keeps the options chrome marker but omits the region landmark on the empty bar', () => {
+  it('does not render data-chrome="options" with role="region" on the empty-bar branch', () => {
     storeState.hasImage = false;
     storeState.toolName = 'draw';
     const { container } = render(<ToolbarHorizontal />);
@@ -164,6 +168,25 @@ describe('ToolbarHorizontal inner wrapper classes', () => {
     const { container: textContainer } = render(<ToolbarHorizontal />);
     const textInnerWrapper = textContainer.querySelector('div.flex-1') as HTMLElement;
     expect(textInnerWrapper).toHaveClass('max-lg:min-w-max');
+  });
+});
+
+describe('ToolbarHorizontal ToolComponent key', () => {
+  beforeEach(() => {
+    storeState.hasImage = true;
+    storeState.toolName = 'draw';
+  });
+
+  it('remounts the same toolbox component when the active tool name changes', () => {
+    const { rerender, container } = render(<ToolbarHorizontal />);
+    const firstToolbox = container.querySelector('[data-testid="toolbox"]');
+
+    storeState.toolName = 'pencil';
+    rerender(<ToolbarHorizontal />);
+    const secondToolbox = container.querySelector('[data-testid="toolbox"]');
+
+    expect(firstToolbox).not.toBe(secondToolbox);
+    expect(secondToolbox).toBeInTheDocument();
   });
 });
 

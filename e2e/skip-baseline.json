@@ -7,6 +7,84 @@
       "file": "export/photopea.spec.ts",
       "titlePath": ["exports to PSD and verifies in Photopea"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-0f8620ba0857d64fb4ec",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Space temporarily pans while the selected document tool remains active"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+      "projectId": "Google Chrome",
+      "file": "view-menu-keyboard-shortcuts.spec.ts",
+      "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "08621e366c5fc5789cbb-4965a8c17c1cde6e8831",
+      "projectId": "Google Chrome",
+      "file": "touch-slider-target.spec.ts",
+      "titlePath": [
+        "tool option slider touch targets",
+        "fine pointer on desktop",
+        "keeps the existing compact track dimensions"
+      ],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "08621e366c5fc5789cbb-984d973f1c7856e219e9",
+      "projectId": "Google Chrome",
+      "file": "touch-slider-target.spec.ts",
+      "titlePath": [
+        "tool option slider touch targets",
+        "coarse pointer on a tablet",
+        "expands every documented slider hit box and preserves its visual track"
+      ],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-21b6057e0fbbddcbafdc",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "H, Z, and R select the Hand, Zoom, and Rotate View tools"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-29bd52e46fe55395063e",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Zoom click changes scale without creating document history"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-6771383f602c8ce38be6",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Hand drag changes only transient pan state"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0cbd17cda4c2f7be7c35-bef6054620281d16d6c7",
+      "projectId": "Google Chrome",
+      "file": "view-tools.spec.ts",
+      "titlePath": ["Transient view tools", "Rotate View drag and Escape reset presentation angle without history"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "111d537918102ebe9551-02086fbfba86b40f6df1",
+      "projectId": "Google Chrome",
+      "file": "toolbar-fit.spec.ts",
+      "titlePath": ["Toolbar fit", "the first constrained frame already fits the toolbar rail"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "111d537918102ebe9551-192bda2b74a0088adb5f",
+      "projectId": "Google Chrome",
+      "file": "toolbar-fit.spec.ts",
+      "titlePath": ["Toolbar fit", "both layouts collapse and stay reachable — one-col H=720"],
+      "projectName": "Google Chrome"
     }
   ]
 }

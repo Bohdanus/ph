@@ -124,6 +124,14 @@ describe('ConfirmDialog', () => {
 });
 
 describe('ConfirmDialog additional coverage', () => {
+  it('renders the message element with data-testid', () => {
+    setup();
+    expect(screen.getByTestId('confirm-dialog-message')).toBeInTheDocument();
+    expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent(
+      'Discard unsaved changes and open another file?'
+    );
+  });
+
   it('applies dark mode classes to inner dialog container', () => {
     setup();
     const outer = screen.getByTestId('confirm-dialog');
@@ -145,10 +153,10 @@ describe('ConfirmDialog additional coverage', () => {
   it('cleans up document event listeners on unmount', () => {
     const addSpy = vi.spyOn(document, 'addEventListener');
     const removeSpy = vi.spyOn(document, 'removeEventListener');
-    const { unmount } = render(
-      <ConfirmDialog title="Test" message="Test message" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />
-    );
     try {
+      const { unmount } = render(
+        <ConfirmDialog title="Test" message="Test message" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />
+      );
       const registration = addSpy.mock.calls.find((call) => call[0] === 'keydown' && call[2] === true);
       expect(registration).toBeDefined();
       unmount();
@@ -209,6 +217,8 @@ describe('ConfirmDialog additional coverage', () => {
     expect(confirmButton).toHaveClass('bg-blue-600');
     expect(confirmButton).toHaveClass('text-white');
     expect(confirmButton).toHaveClass('px-10');
+    expect(confirmButton).toHaveClass('h-9');
+    expect(confirmButton).toHaveClass('text-xs');
     expect(cancelButton).toHaveClass('mr-2');
     expect(cancelButton).toHaveClass('px-4');
     expect(cancelButton).toHaveClass('py-2');
