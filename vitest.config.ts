@@ -45,6 +45,9 @@ export default defineConfig({
         'src/util/type-utils.ts',
         'src/util/text.ts',
         'src/components/**/types.ts',
+        'src/components/**/icons/*.tsx',
+        'src/main.tsx',
+        'src/tools/descriptions/index.ts',
       ],
       thresholds: {
         lines: 30,
