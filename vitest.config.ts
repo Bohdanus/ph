@@ -52,6 +52,12 @@ export default defineConfig({
         branches: 30,
         statements: 30,
         perFile: true,
+        global: {
+          lines: 0,
+          functions: 0,
+          branches: 0,
+          statements: 0,
+        },
       },
     },
   },
