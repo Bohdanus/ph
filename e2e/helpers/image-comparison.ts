@@ -81,10 +81,12 @@ export const EVERYDAY_PARITY_MIN_DIFF_PIXELS = 256;
 /**
  * Check if a CompareResult meets the everyday-parity bar.
  * Used for legacy-vs-durable comparisons where small resampling differences are acceptable.
+ * The pixel allowance is max(256, 0.1% of the image); `matches` is deliberately ignored
+ * because it reflects compareScreenshots' separate generic budget.
  * Does NOT apply to Photoshop reference, colour-accuracy, or tool-output tests.
  */
 export function meetsEverydayParityBar(result: CompareResult): boolean {
-  if (!result.matches) {
+  if (result.sizeMismatch) {
     return false;
   }
   for (const channel of ['r', 'g', 'b', 'a'] as const) {
@@ -92,10 +94,7 @@ export function meetsEverydayParityBar(result: CompareResult): boolean {
       return false;
     }
   }
-  if (result.diffRatio > EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO) {
-    return false;
-  }
-  if (result.diffPixels > EVERYDAY_PARITY_MIN_DIFF_PIXELS) {
+  if (result.diffPixels > EVERYDAY_PARITY_MIN_DIFF_PIXELS && result.diffRatio > EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO) {
     return false;
   }
   return true;

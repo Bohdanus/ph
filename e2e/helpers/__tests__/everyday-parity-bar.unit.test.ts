@@ -75,11 +75,44 @@ describe('ADR-0002: Everyday-parity bar constants and helper', () => {
     expect(meetsEverydayParityBar(result)).toBe(false);
   });
 
-  it('meetsEverydayParityBar returns false for diffPixels exceeding floor', () => {
+  it('allows the 256-pixel floor even when the generic comparison does not match', () => {
     const result: CompareResult = {
       ...baseResult,
+      matches: false,
+      diffPixels: EVERYDAY_PARITY_MIN_DIFF_PIXELS,
+      diffRatio: 0.0256,
+      channelDelta: {
+        r: { max: 1, mean: 100 },
+        g: { max: 1, mean: 50 },
+        b: { max: 1, mean: 100 },
+        a: { max: 0, mean: 0 },
+      },
+    };
+    expect(meetsEverydayParityBar(result)).toBe(true);
+  });
+
+  it('allows more than 256 differing pixels when they are within the ratio bar', () => {
+    const result: CompareResult = {
+      ...baseResult,
+      matches: false,
       diffPixels: 300,
-      diffRatio: 0.0001,
+      diffRatio: EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO,
+      channelDelta: {
+        r: { max: 1, mean: 100 },
+        g: { max: 1, mean: 50 },
+        b: { max: 1, mean: 100 },
+        a: { max: 0, mean: 0 },
+      },
+    };
+    expect(meetsEverydayParityBar(result)).toBe(true);
+  });
+
+  it('rejects results exceeding both the pixel floor and ratio bar', () => {
+    const result: CompareResult = {
+      ...baseResult,
+      matches: false,
+      diffPixels: EVERYDAY_PARITY_MIN_DIFF_PIXELS + 1,
+      diffRatio: EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO + 0.00001,
       channelDelta: {
         r: { max: 1, mean: 100 },
         g: { max: 1, mean: 50 },
@@ -90,17 +123,12 @@ describe('ADR-0002: Everyday-parity bar constants and helper', () => {
     expect(meetsEverydayParityBar(result)).toBe(false);
   });
 
-  it('meetsEverydayParityBar returns false for non-matching result', () => {
+  it('rejects image size mismatches', () => {
     const result: CompareResult = {
       ...baseResult,
-      matches: false,
-      diffPixels: 1000,
-      diffRatio: 0.01,
-      channelDelta: {
-        r: { max: 10, mean: 500 },
-        g: { max: 10, mean: 500 },
-        b: { max: 10, mean: 500 },
-        a: { max: 10, mean: 500 },
+      sizeMismatch: {
+        actual: { width: 100, height: 100 },
+        expected: { width: 101, height: 100 },
       },
     };
     expect(meetsEverydayParityBar(result)).toBe(false);
