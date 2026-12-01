@@ -256,9 +256,10 @@ export function createLayerSource({
   layers,
   source,
   insertAfterLayerId,
-  backingScale = 1,
+  backingScale: requestedBackingScale,
 }: LayerSourceParams & { backingScale?: number }): Layer {
   const { kind, isBedrock } = source;
+  const backingScale = requestedBackingScale ?? (source.kind === 'tool' ? (source.backingScale ?? 1) : 1);
   const id = idFromHistory ?? uuidv4(); // when layer is re-created from history it should get the saved id
   const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId);
 

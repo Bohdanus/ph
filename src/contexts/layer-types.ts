@@ -46,6 +46,8 @@ export type ImageLayerSource = {
 export type ToolLayerSource = {
   kind: 'tool';
   args: ToolArgs;
+  /** Raster scale used when the creator layer was materialized; history replay must retain it. */
+  backingScale?: number;
 } & NewLayerData;
 
 export type LayerSource = BlankLayerSource | ImageLayerSource | ToolLayerSource;
