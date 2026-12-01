@@ -1070,10 +1070,18 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'complete answer' } }))
   });
 
   it('does not resolve OpenCode from repository-local PATH entries or aliases', async () => {
-    const projectRoot = resolve(import.meta.dirname, '../..');
-    const projectBin = await mkdtemp(join(projectRoot, '.opencode-path-shadow-'));
+    const projectContainer = await mkdtemp(join(tmpdir(), 'free-model-project-'));
+    const projectRoot = join(projectContainer, 'workspace', 'package', 'repo');
+    const projectBin = join(projectRoot, '.opencode-path-shadow');
+    const enclosingNpmBin = resolve(projectRoot, '..', 'node_modules', '.bin');
+    const workspaceNpmBin = resolve(projectRoot, '..', '..', '..', 'node_modules', '.bin');
     let trustedBin;
     try {
+      await Promise.all([
+        mkdir(projectBin, { recursive: true }),
+        mkdir(enclosingNpmBin, { recursive: true }),
+        mkdir(workspaceNpmBin, { recursive: true }),
+      ]);
       trustedBin = await mkdtemp(join(tmpdir(), 'free-model-opencode-trusted-'));
       const aliasBin = join(trustedBin, 'aliases');
       await mkdir(aliasBin);
@@ -1091,8 +1099,6 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'complete answer' } }))
       if (process.platform !== 'win32') {
         symlinkSync(projectCommand, join(aliasBin, basename(projectCommand)));
       }
-      const enclosingNpmBin = resolve(projectRoot, '..', 'node_modules', '.bin');
-      const workspaceNpmBin = resolve(projectRoot, '..', '..', '..', 'node_modules', '.bin');
       const suppliedPath = [
         projectBin,
         relative(process.cwd(), projectBin),
@@ -1124,11 +1130,15 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'complete answer' } }))
           model: 'beam-free',
           prompt: 'prompt',
           maxTokens: 64,
-          environment: { PATH: suppliedPath },
+          environment: {
+            PATH: [join(process.cwd(), '.opencode-path-shadow-unwritable'), trustedBin, process.env.PATH ?? ''].join(
+              delimiter
+            ),
+          },
         })
       ).resolves.toMatchObject({ content: 'trusted command', finishReason: 'stop', model: 'beam-free' });
     } finally {
-      await rm(projectBin, { recursive: true, force: true });
+      await rm(projectContainer, { recursive: true, force: true });
       if (trustedBin) await rm(trustedBin, { recursive: true, force: true });
     }
   });
