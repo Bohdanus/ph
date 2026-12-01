@@ -74,6 +74,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                           | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`CHAT-ID.md`](CHAT-ID.md)                                                                             | Resolving the host-native chat ID used in commit trailers                                            |
+| [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                             | Using Notion as verified project context through the official MCP connector                          |
 | [`KILO.md`](KILO.md)                                                                                   | The agent-facing Kilo config, including the parts no tracked file holds                              |
 | [`CODE-REVIEW.md`](CODE-REVIEW.md)                                                                     | The verbatim prompt and rules for the code review subagent                                           |
 | [`TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md)                                                   | The protocol a per-tool-family research agent works under                                            |

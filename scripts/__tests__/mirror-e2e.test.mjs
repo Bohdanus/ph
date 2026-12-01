@@ -274,6 +274,7 @@ describe('cross-platform baseline artifact workflow', () => {
       'Verify resolved pinned browser',
       'Record export baselines',
       'Verify recorded baselines',
+      'Record browser version',
       'Restore checked-out Playwright config',
       'Validate exact platform baseline set',
       'Upload export baseline artifact',
@@ -289,6 +290,11 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain("matrix.platform == 'macos' && 'darwin'");
     expect(captureJob).toContain('uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4');
     expect(captureJob).toContain('chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}');
+    expect(captureJob).toContain("'browser-version.txt'");
+    expect(captureJob).toContain('CHROME_FOR_TESTING_VERSION');
+    expect(captureJob).toContain('PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}');
+    expect(captureJob).toContain("const actualVersion = execFileSync(executablePath, ['--version']");
+    expect(captureJob).toContain('if (!lstatSync(browserVersionFile).isFile())');
     const snapshotPlatformExpression =
       "${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}";
     expect(captureJob).toContain(`SNAPSHOT_PLATFORM: ${snapshotPlatformExpression}`);
@@ -346,6 +352,7 @@ describe('cross-platform baseline artifact workflow', () => {
       'drawing.svg.png',
       'drawing.webp.png',
     ]);
+    expect(captureJob).toContain("const expectedFiles = [...expected, 'browser-version.txt'].sort()");
     expect(captureJob).toContain('for (const name of expected)');
     expect(captureJob).toContain("signature !== '89504e470d0a1a0a'");
     expect(actionPins).toHaveLength(6);

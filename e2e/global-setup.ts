@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { FullConfig } from '@playwright/test';
+import { chromium, type FullConfig } from '@playwright/test';
+import { CHROME_FOR_TESTING_VERSION } from '../scripts/chrome-for-testing.ts';
+import { isCi } from '../scripts/lib/ci-flag.mjs';
+import { inspectLaunchedBrowserVersion } from './global-setup/browser-version.ts';
 import { recordRawPlaywrightInvocation, recordRawPlaywrightUiInvocation } from './global-setup/lock-warning.ts';
 
 export { recordRawPlaywrightUiInvocation };
@@ -27,10 +30,11 @@ export { recordRawPlaywrightUiInvocation };
  *
  * ## The HTML report is in scope here too
  *
- * Not a test browser: no `chromium.launch()`, nothing in `use.headless`, no flag in
- * `config.argv`. The configured reporter asks for `open: 'never'` and two environment
- * variables plus one command-line flag outrank that ask. See the block above
- * `checkHtmlOpenEnv`.
+ * This check does not launch the test browser. `globalSetup` later launches a separate
+ * headless browser-version probe after the visible-browser refusals, then closes it
+ * before the tests. That probe does not alter `use.headless`. The configured reporter
+ * asks for `open: 'never'` and two environment variables plus one command-line flag
+ * outrank that ask. See the block above `checkHtmlOpenEnv`.
  *
  * ## What it can and cannot see
  *
@@ -481,10 +485,9 @@ function refuseOpeningHtmlReport(hazard: WindowHazard | null): void {
  * what this fetches. `server.preTransformRequests` defaults to true.
  * then crawls and pre-transforms the graph from the entry, recursively.
  *
- * Why `fetch` and not a browser: this file exists to STOP an agent opening a window,
- * and a `chromium.launch()` here would be invisible to the guard above, which only
- * inspects `config.argv` and `config.projects[].use.headless`. It would also demand a
- * second browser process to do work the Playwright project already performs for the tests.
+ * Why `fetch` and not another browser: the separate headless version probe above does
+ * not navigate or warm the app. A browser-based warmup would start another process and
+ * perform test navigation before the suite; this fetch only pre-transforms app modules.
  *
  * Why it never fails the run: this is an optimisation. A genuinely broken dev server
  * must fail the tests, with THEIR diagnostics, not here.
@@ -834,6 +837,21 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
   // case that must be visible in the log afterwards, and this is the only place that
   // can say it.
   console.log(`[global-setup] ${ownServer.reason}`);
+
+  const chromeProject = config.projects.find((project) => project.name === 'Google Chrome');
+  if (!chromeProject) throw new Error('The configured Google Chrome project is missing');
+  const channel = chromeProject.use.channel;
+  await inspectLaunchedBrowserVersion({
+    launch: () =>
+      chromium.launch({
+        ...chromeProject.use.launchOptions,
+        channel,
+        headless: true,
+      }),
+    expectedVersion: CHROME_FOR_TESTING_VERSION,
+    enforceExpectedVersion: isCi(process.env) || !channel,
+    log: console.log,
+  });
 
   const plan = planWarmup({
     baseUrl,

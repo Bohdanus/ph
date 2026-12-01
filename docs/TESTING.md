@@ -357,11 +357,19 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   change that fixes the defect.
 - Visual baselines re-record only with `npm run test:e2e:update-baselines`; `=all`
   is load-bearing because bare `--update-snapshots` resolves to inert `changed`.
-  Green means pixels matched.
+  Green means pixels matched. CI and default local runs use the exact Chrome for
+  Testing build in `scripts/chrome-for-testing.ts`; each run reports the launched
+  browser version, and CI fails if it differs from the pin. A deliberate browser
+  update changes the Chrome for Testing pin and `@playwright/test` together in a
+  reviewed change. The cross-platform export-baseline workflow
+  (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
+  sidecar in each platform artifact; preserve it with that artifact when
+  reviewing or promoting the corresponding capture.
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —
-  the argument for the numbers and for NOT pinning a Chrome version in CI is
-  written out at that call site.
+  the argument for the numbers is written out at that call site. A baseline
+  refresh is a deliberate, reviewed change, not a way to make an unexplained
+  mismatch green.
 - `npm run test:e2e:clean` deletes the per-test output directories under
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
   so a run's machine-readable result survives it. A run through the wrapper writes

@@ -180,7 +180,10 @@ describe('E2E timeout contract', () => {
     expect(playwrightConfig).toContain('workers: playwrightWorkerCount(ci, process.platform)');
     expect(playwrightConfig).not.toMatch(/process\.env\.CI\s*\?/);
     expect(unitVitestConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
-    expect(unitVitestConfig).toContain('maxWorkers: isCi(process.env) ? 2 : 4');
+    expect(unitVitestConfig).toContain(
+      "import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';"
+    );
+    expect(unitVitestConfig).toContain('maxWorkers: resolveVitestMaxWorkers({');
   });
 
   it('keeps the Windows Chromium socket exhaustion fix in the locked Playwright version', () => {
@@ -280,7 +283,8 @@ describe('E2E timeout contract', () => {
       expect(restoreConfig).toBeGreaterThan(Math.max(...testCommands));
       expect(restoreBlock).toContain('if: ${{ always() }}');
       expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
-      expect(job.match(/PLAYWRIGHT_CHROME_PATH:/g)).toHaveLength(testCommands.length + 1);
+      const browserVersionStep = job.includes('- name: Record browser version') ? 1 : 0;
+      expect(job.match(/PLAYWRIGHT_CHROME_PATH:/g)).toHaveLength(testCommands.length + 1 + browserVersionStep);
       expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
     }
   });
@@ -289,15 +293,14 @@ describe('E2E timeout contract', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
-    expect(readPlaywrightRunCommands(job)).toEqual([
-      'npx playwright install-deps chromium && npm run test:e2e:install',
-      'npm run test:e2e:install',
-      'npx playwright test --workers=1 "$E2E_SPEC"',
-    ]);
+    expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
+      expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
+        minimumJobHeadroomMinutes
+      );
     }
   });
 
@@ -310,14 +313,12 @@ describe('E2E timeout contract', () => {
     // Budget each invocation at its full globalTimeout; current spec runtime is not a safe upper bound.
     expect(job).toContain('runs-on: ubuntu-latest');
     expect(playwrightRuns).toEqual([
-      'npx playwright install-deps chromium && npm run test:e2e:install',
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
-    // The first command (Chrome install) is quick (~5 min); the rest use the full globalTimeout.
-    const chromeInstallMinutes = 5;
-    const testCommandCount = playwrightRuns.length - 1;
-    const estimatedTotalMinutes = chromeInstallMinutes + testCommandCount * playwrightTimeouts.other;
+    // Pinned Chrome setup is quick (~5 min); both Playwright runs use the full globalTimeout.
+    const browserSetupMinutes = 5;
+    const estimatedTotalMinutes = browserSetupMinutes + playwrightRuns.length * playwrightTimeouts.other;
     expect(jobTimeoutMinutes - estimatedTotalMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
   });
 
@@ -336,11 +337,12 @@ describe('E2E timeout contract', () => {
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
 
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightRuns.length * playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
-        minimumJobHeadroomMinutes
-      );
+      expect(
+        jobTimeoutMinutes - browserSetupMinutes - playwrightRuns.length * playwrightTimeoutMinutes
+      ).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
   });
 
