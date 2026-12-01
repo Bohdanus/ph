@@ -28,6 +28,7 @@ const mockSetToolArgs = vi.hoisted(() => vi.fn());
 const drawSizeMock = vi.hoisted(() => vi.fn());
 const drawCreatorMock = vi.hoisted(() => vi.fn());
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
+const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState],
@@ -72,7 +73,7 @@ vi.mock('../../../../hooks/usePointerPosition.ts', () => ({
 }));
 
 vi.mock('../../../../hooks/useDevicePixelRatio.ts', () => ({
-  useDevicePixelRatio: () => pointerScale.value,
+  useDevicePixelRatio: () => devicePixelRatio.value,
 }));
 
 vi.mock('../../../../tools/draw.ts', async () => {
@@ -188,11 +189,13 @@ describe('Draw toolbar', () => {
     drawSizeMock.mockClear();
     drawCreatorMock.mockClear();
     pointerScale.value = 1;
+    devicePixelRatio.value = 1;
   });
 
   afterEach(() => {
     Object.assign(savedDrawPerPen, structuredClone(PRISTINE_SAVED_DRAW_PER_PEN));
     pointerScale.value = 1;
+    devicePixelRatio.value = 1;
   });
 
   it('renders pen type selector and size slider', () => {
@@ -843,27 +846,26 @@ describe('Draw additional coverage', () => {
   });
 
   describe('High DPI preview rendering', () => {
-    it('renders preview at scaled resolution when dpr > 1', () => {
-      const { spy, contexts } = capturePreviewContext();
-      const blits = () => contexts.reduce((total, ctx) => total + vi.mocked(ctx.drawImage).mock.calls.length, 0);
-      try {
-        pointerScale.value = 2;
-        render(<Draw />);
-        expect(blits()).toBeGreaterThan(0);
-      } finally {
-        spy.mockRestore();
-      }
-    });
-
-    it('scales canvas backing store by devicePixelRatio', () => {
+    it('scales the preview backing store and blit size by devicePixelRatio', () => {
       const { spy, last } = capturePreviewContext();
       try {
-        pointerScale.value = 2;
+        devicePixelRatio.value = 2;
         render(<Draw />);
 
+        const canvas = previewCanvas();
         const ctx = last();
-        expect(ctx.canvas.width).toBe(PREVIEW_WIDTH * 2);
-        expect(ctx.canvas.height).toBe(PREVIEW_HEIGHT * 2);
+        expect(canvas.width).toBe(PREVIEW_WIDTH * 2);
+        expect(canvas.height).toBe(PREVIEW_HEIGHT * 2);
+        expect(lastPreviewSize()).toEqual({
+          size: { width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 },
+        });
+        expect(ctx.drawImage).toHaveBeenCalledWith(
+          expect.objectContaining({ width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 }),
+          0,
+          0,
+          PREVIEW_WIDTH * 2,
+          PREVIEW_HEIGHT * 2
+        );
       } finally {
         spy.mockRestore();
       }
@@ -887,8 +889,7 @@ describe('Draw additional coverage', () => {
         changedTouches: [{ clientX: 150, clientY: 100, identifier: 1 }],
       });
 
-      // Touch events don't trigger onChange in jsdom, but they shouldn't throw
-      expect(true).toBe(true);
+      // Touch events don't trigger onChange in jsdom, but they shouldn't throw.
     });
   });
 
@@ -933,15 +934,14 @@ describe('Draw additional coverage', () => {
   describe('Focus management', () => {
     it('maintains focus on size slider when pen type changes', () => {
       resetToolArgs({ penType: 'pen' });
-      const { container, rerender } = render(<Draw />);
+      const { container } = render(<Draw />);
 
       const sizeSlider = container.querySelector('#size-slider') as HTMLInputElement;
       sizeSlider.focus();
       expect(sizeSlider).toHaveFocus();
 
       // Change to pen-dashed which shows dash/gap controls
-      resetToolArgs({ penType: 'pen-dashed', lineDash: [10, 5] });
-      rerender(<Draw />);
+      selectPenType('pen-dashed');
 
       // Size slider should still be focused
       expect(container.querySelector('#size-slider')).toHaveFocus();

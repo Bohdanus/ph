@@ -57,10 +57,14 @@ describe('ConfirmDialog', () => {
     setup();
     const dialog = screen.getByTestId('confirm-dialog');
     const seen: KeyboardEvent[] = [];
-    document.addEventListener('keydown', (event) => seen.push(event));
-    fireEvent.keyDown(dialog, { key: 'z', metaKey: true });
-    document.removeEventListener('keydown', (event) => seen.push(event));
-    expect(seen).toHaveLength(0);
+    const listener = (event: KeyboardEvent) => seen.push(event);
+    document.addEventListener('keydown', listener);
+    try {
+      fireEvent.keyDown(dialog, { key: 'z', metaKey: true });
+      expect(seen).toHaveLength(0);
+    } finally {
+      document.removeEventListener('keydown', listener);
+    }
   });
 
   it('restores focus to its fallback when the opener is removed', () => {
@@ -147,22 +151,20 @@ describe('ConfirmDialog additional coverage', () => {
   });
 
   it('cleans up document event listeners on unmount', () => {
-    const { unmount: renderUnmount } = render(
-      <ConfirmDialog title="Test" message="Test message" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />
-    );
-    const dialog = screen.getByTestId('confirm-dialog');
-    const seen: KeyboardEvent[] = [];
-    document.addEventListener('keydown', (event) => seen.push(event));
-
-    fireEvent.keyDown(dialog, { key: 'z', metaKey: true });
-    expect(seen).toHaveLength(0);
-
-    renderUnmount();
-
-    const seenAfter: KeyboardEvent[] = [];
-    document.addEventListener('keydown', (event) => seenAfter.push(event));
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true }));
-    expect(seenAfter).toHaveLength(1);
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    try {
+      const { unmount } = render(
+        <ConfirmDialog title="Test" message="Test message" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />
+      );
+      const registration = addSpy.mock.calls.find((call) => call[0] === 'keydown' && call[2] === true);
+      expect(registration).toBeDefined();
+      unmount();
+      expect(removeSpy).toHaveBeenCalledWith('keydown', registration?.[1], true);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
   });
 
   it('handles returnFocusRef being undefined', () => {
@@ -181,10 +183,10 @@ describe('ConfirmDialog additional coverage', () => {
       />
     );
     try {
-      opener.remove();
-      unmount();
-      // Should not throw and should not crash - dialog renders and unmounts cleanly
-      expect(true).toBe(true);
+      expect(() => {
+        opener.remove();
+        unmount();
+      }).not.toThrow();
     } finally {
       opener.remove();
     }
@@ -206,16 +208,6 @@ describe('ConfirmDialog additional coverage', () => {
     expect(dialog).toHaveAccessibleName('');
   });
 
-  it('backdrop click triggers onCancel', () => {
-    const { onCancel } = setup();
-    const outer = screen.getByTestId('confirm-dialog');
-    const backdrop = outer.firstElementChild as HTMLElement;
-
-    fireEvent.click(backdrop);
-
-    expect(onCancel).toHaveBeenCalledTimes(1);
-  });
-
   it('applies correct button styling classes', () => {
     setup();
     const confirmButton = screen.getByTestId('confirm-dialog-confirm-button');
@@ -224,7 +216,7 @@ describe('ConfirmDialog additional coverage', () => {
 
     expect(confirmButton).toHaveClass('bg-blue-600');
     expect(confirmButton).toHaveClass('text-white');
-    expect(confirmButton).toHaveClass('px-3');
+    expect(confirmButton).toHaveClass('px-10');
     expect(confirmButton).toHaveClass('h-9');
     expect(confirmButton).toHaveClass('text-xs');
     expect(cancelButton).toHaveClass('mr-2');

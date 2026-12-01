@@ -18,6 +18,7 @@ const durableStore = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock('../StoreContext.tsx', () => ({
   useOptionalStore: () => durableStore.current,
+  getForceLegacyMode: () => false,
 }));
 
 vi.mock('../asset-registry.ts', async (importOriginal) => {

@@ -164,6 +164,7 @@ const DesktopHeader = () => {
   const editMenuRef = useRef<HTMLLIElement>(null);
   const viewMenuRef = useRef<HTMLLIElement>(null);
   const windowMenuRef = useRef<HTMLLIElement>(null);
+  const selectMenuRef = useRef<HTMLLIElement>(null);
 
   // One toggle for both hosts, so the click that opens a menu is also the click that
   // collapses whatever submenu it had expanded.
@@ -182,6 +183,7 @@ const DesktopHeader = () => {
     edit: editMenuRef,
     view: viewMenuRef,
     window: windowMenuRef,
+    select: selectMenuRef,
   };
 
   // The item that was activated unmounts with its dropdown, and nothing else holds focus,
@@ -216,6 +218,27 @@ const DesktopHeader = () => {
       minimumZoomOverride: undefined,
     });
     closeMenus();
+  };
+
+  const handleImageSize = () => {
+    // Image Size dialog - adjust document dimensions
+    closeMenus();
+    // TODO: Implement Image Size dialog
+    console.log('Image Size - not yet implemented');
+  };
+
+  const handleCanvasSize = () => {
+    // Canvas Size dialog - adjust canvas dimensions
+    closeMenus();
+    // TODO: Implement Canvas Size dialog
+    console.log('Canvas Size - not yet implemented');
+  };
+
+  const handleDeselect = () => {
+    // Deselect current selection
+    closeMenus();
+    // TODO: Implement deselect
+    console.log('Deselect - not yet implemented');
   };
 
   const handleZoomStep = (factor: number) => {
@@ -257,6 +280,9 @@ const DesktopHeader = () => {
         setOpenMenu(null);
       }
       if (openMenu === 'window' && windowMenuRef.current && !windowMenuRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
+      if (openMenu === 'select' && selectMenuRef.current && !selectMenuRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
       }
     },
@@ -465,6 +491,58 @@ const DesktopHeader = () => {
                     })}
                   </ul>
                 )}
+              </li>
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage}
+                  onClick={handleImageSize}
+                  data-testid="image-menu-image-size-button"
+                >
+                  Image Size
+                </button>
+              </li>
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage}
+                  onClick={handleCanvasSize}
+                  data-testid="image-menu-canvas-size-button"
+                >
+                  Canvas Size
+                </button>
+              </li>
+            </ul>
+          )}
+        </li>
+        <li className="relative" ref={selectMenuRef}>
+          <button
+            className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
+            type="button"
+            onClick={() => toggleMenu('select')}
+            aria-haspopup="true"
+            aria-expanded={openMenu === 'select'}
+            data-testid="header-select-menu-button"
+          >
+            Select
+          </button>
+          {openMenu === 'select' && (
+            <ul
+              className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
+              data-testid="header-select-menu"
+            >
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage}
+                  onClick={handleDeselect}
+                  data-testid="select-menu-deselect-button"
+                >
+                  Deselect
+                </button>
               </li>
             </ul>
           )}

@@ -17,6 +17,9 @@ vi.mock('../../../tools/toolsMap.ts', () => {
       draw: {
         toolboxComponent: Toolbox,
       },
+      pencil: {
+        toolboxComponent: Toolbox,
+      },
       text: {
         toolboxComponent: TextToolbox,
       },
@@ -168,27 +171,19 @@ describe('ToolbarHorizontal inner wrapper classes', () => {
   });
 });
 
-describe('ToolbarHorizontal ToolComponent key prop', () => {
+describe('ToolbarHorizontal ToolComponent key', () => {
   beforeEach(() => {
     storeState.hasImage = true;
     storeState.toolName = 'draw';
   });
 
-  it('passes key={toolName} to the ToolComponent', () => {
-    const { container } = render(<ToolbarHorizontal />);
-    const toolbox = container.querySelector('[data-testid="toolbox"]') as HTMLElement;
-    expect(toolbox).toBeInTheDocument();
-    // The key is a React internal prop, but we verify the component remounts on tool change
-    // by checking that a new instance renders when toolName changes
-  });
-
-  it('remounts ToolComponent when toolName changes (key effect)', () => {
+  it('remounts the same toolbox component when the active tool name changes', () => {
     const { rerender, container } = render(<ToolbarHorizontal />);
     const firstToolbox = container.querySelector('[data-testid="toolbox"]');
 
-    storeState.toolName = 'text';
+    storeState.toolName = 'pencil';
     rerender(<ToolbarHorizontal />);
-    const secondToolbox = container.querySelector('[data-testid="text-toolbox"]');
+    const secondToolbox = container.querySelector('[data-testid="toolbox"]');
 
     expect(firstToolbox).not.toBe(secondToolbox);
     expect(secondToolbox).toBeInTheDocument();

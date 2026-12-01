@@ -21,6 +21,7 @@ import {
   SET_DOCUMENT_FRAME_ACTION,
 } from '../util/constants.ts';
 import { readClientViewportRect } from '../util/client-viewport.ts';
+import { clearTextRasterCache } from '../tools/text.ts';
 
 import type { ReactNode, RefObject } from 'react';
 import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from './layer-types.ts';
@@ -184,6 +185,17 @@ export type RenderSelector = Readonly<{
   historyCursor: number;
   frame: DocumentFrame;
 }>;
+
+/** Force all durable paths to fall back to legacy. For emergency rollback and testing. */
+let forceLegacyMode = false;
+
+export function setForceLegacyMode(enabled: boolean): void {
+  forceLegacyMode = enabled;
+}
+
+export function getForceLegacyMode(): boolean {
+  return forceLegacyMode;
+}
 
 const EMPTY_DURABLE_PRESENTATION: DurablePresentationRecord = Object.freeze({
   status: 'unpublished',
@@ -1299,6 +1311,7 @@ function durablePresentationGateReason(
   history: readonly HistoryItem[],
   cursor: number
 ): DurablePresentationReason | null {
+  if (forceLegacyMode) return 'ownership-unproven';
   for (const entry of history.slice(0, Math.min(cursor + 1, history.length))) {
     if (entry.disabled) continue;
     if (entry.actionName === SET_DOCUMENT_FRAME_ACTION) return 'frame-parity-unproven';
@@ -1321,6 +1334,7 @@ function durablePresentationGateReason(
 }
 
 function isEligibleSourceBackedCreateAppend(history: readonly HistoryItem[], cursor: number): boolean {
+  if (forceLegacyMode) return false;
   if (cursor < 0) return false;
   const entry = history[cursor];
   if (!entry || entry.disabled || entry.actionName !== NEW_LAYER_ACTION) return false;
@@ -2309,6 +2323,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (currentState.documentId === nextState.documentId) {
         retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, nextState);
       }
+      // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
+      clearTextRasterCache();
       return;
     }
     // Unreachable at runtime: the chain above returns for every intercepted

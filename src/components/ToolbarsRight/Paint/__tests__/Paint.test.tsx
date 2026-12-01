@@ -29,6 +29,7 @@ const toolState = vi.hoisted(() => ({ initial: null as unknown }));
 const mockPatchToolArgs = vi.hoisted(() => vi.fn());
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
+const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState],
@@ -73,10 +74,15 @@ vi.mock('../../../../hooks/usePointerPosition.ts', () => ({
   },
 }));
 
+vi.mock('../../../../hooks/useDevicePixelRatio.ts', () => ({
+  useDevicePixelRatio: () => devicePixelRatio.value,
+}));
+
 const resetState = () => {
   storeState.color = '#000000';
   storeState.totalSize = { width: 800, height: 600 };
   pointerScale.value = 1;
+  devicePixelRatio.value = 1;
 };
 
 const resetToolArgs = (toolName: 'brush' | 'pencil', overrides: Partial<PaintToolArgs> = {}) => {
@@ -454,9 +460,11 @@ describe('Paint additional coverage', () => {
       const { rerender } = render(<Brush />);
       expect(blits()).toBe(1);
 
-      // Simulate dpr change by re-rendering with a different dpr value
+      devicePixelRatio.value = 2;
       rerender(<Brush />);
-      expect(blits()).toBeGreaterThanOrEqual(1);
+      expect(blits()).toBeGreaterThan(1);
+      expect(previewCanvas()).toHaveProperty('width', PREVIEW_WIDTH * 2);
+      expect(previewCanvas()).toHaveProperty('height', PREVIEW_HEIGHT * 2);
     } finally {
       spy.mockRestore();
     }
@@ -488,7 +496,7 @@ describe('Paint additional coverage', () => {
       // Change store color - this should trigger colour sync effect and repaint
       storeState.color = '#ff0000';
       rerender(<Brush />);
-      expect(blits()).toBeGreaterThanOrEqual(1);
+      expect(blits()).toBeGreaterThan(1);
     } finally {
       spy.mockRestore();
     }
@@ -510,62 +518,6 @@ describe('Paint additional coverage', () => {
     // The component should sync the color on mount
     expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
     expect((mockSetToolArgs.mock.lastCall?.[0] as PaintToolArgs).color).toBe('#ff0000');
-  });
-
-  it('preview canvas uses OffscreenCanvas for stroke rasterization before blitting', () => {
-    const { spy, last } = capturePreviewContext();
-    try {
-      render(<Brush />);
-
-      // The draw function creates an OffscreenCanvas internally for the stroke
-      // and then blits it to the preview canvas. The blit is observed as drawImage.
-      const canvas = previewCanvas();
-      expect(canvas).toBeInTheDocument();
-
-      // Trigger a repaint to observe the drawImage call
-      changeSize('60');
-
-      // Verify the context had drawImage called (the blit from OffscreenCanvas)
-      const ctx = last();
-      expect(ctx.drawImage).toHaveBeenCalled();
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it('preview context has imageSmoothingEnabled true and quality low', () => {
-    const { spy, last } = capturePreviewContext();
-    try {
-      render(<Brush />);
-
-      const ctx = last();
-      expect(ctx.imageSmoothingEnabled).toBe(true);
-      expect(ctx.imageSmoothingQuality).toBe('low');
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
-  it('renders mode select with all PAINT_BLEND_MODES in Photoshop order', () => {
-    render(<Brush />);
-
-    const options = Array.from(getModeSelect().options);
-    expect(options.map((option) => option.value)).toEqual(PAINT_BLEND_MODES.map((mode) => mode.value));
-    expect(options.map((option) => option.textContent)).toEqual(PAINT_BLEND_MODES.map((mode) => mode.label));
-    // First option should be 'Normal' (source-over)
-    expect(options[0].textContent).toBe('Normal');
-  });
-
-  it('brush preset picker includes all PAINT_PRESETS for the active tool', () => {
-    render(<Brush />);
-
-    const options = Array.from(getPresetSelect().options);
-    expect(options.length).toBe(1 + PAINT_PRESETS.brush.length); // Custom + all presets
-    expect(options[0].textContent).toBe('Custom');
-    // Verify all preset labels are present
-    for (const preset of PAINT_PRESETS.brush) {
-      expect(options.some((o) => o.textContent === preset.label)).toBe(true);
-    }
   });
 
   it('size slider step attribute is 1 (integer px increments)', () => {

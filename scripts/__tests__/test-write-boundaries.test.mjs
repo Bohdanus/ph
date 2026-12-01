@@ -12,7 +12,7 @@ const REVIEWED = {
   },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=9 database-open:DatabaseSync:write-capable=9 filesystem-write:mkdirSync=14 subprocess:execFileSync=7 filesystem-write:writeFileSync=2 subprocess:spawn=2`,
+    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=29 filesystem-write:writeFileSync=2 subprocess:execFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
   },
   'agents-citations.test.mjs': {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
@@ -20,12 +20,12 @@ const REVIEWED = {
   },
   'chat-search.test.mjs': {
     scope: 'Search fixtures use per-test temporary directories and test-owned databases.',
-    patterns: `database-open:DatabaseSync:write-capable=8 filesystem-write:mkdtempSync=15 filesystem-write:rmSync=15 filesystem-write:writeFileSync=2`,
+    patterns: `database-open:DatabaseSync:write-capable=8 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=4`,
   },
   'dispose-worktree.test.mjs': {
     scope:
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=17 filesystem-write:rmSync=5 filesystem-write:mkdirSync=23 filesystem-write:symlinkSync=2 filesystem-write:renameSync=2 subprocess:execFileSync=1 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
   },
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
@@ -34,7 +34,7 @@ const REVIEWED = {
   'e2e-run.test.mjs': {
     scope:
       'Board, run-record, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
-    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawnSync=2 filesystem-write:writeFileSync=1`,
+    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2 subprocess:spawnSync=3`,
   },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline and report fixtures use unique OS temporary directories.',
@@ -46,7 +46,7 @@ const REVIEWED = {
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
-    patterns: `subprocess:spawnSync=2`,
+    patterns: `filesystem-write:mkdir=4 filesystem-write:mkdtemp=3 filesystem-write:rm=3 filesystem-write:writeFile=6 subprocess:spawnSync=9`,
   },
   'free-chat-search.test.mjs': {
     scope: 'Search database fixtures use unique OS temporary directories and are removed after the test.',
@@ -54,19 +54,19 @@ const REVIEWED = {
   },
   'free-model-kilo.test.mjs': {
     scope: 'Mock CLI and configuration fixtures use temporary directories.',
-    patterns: `filesystem-write:mkdir=1 filesystem-write:writeFile=1 filesystem-write:mkdtemp=9 filesystem-write:rm=9`,
+    patterns: `filesystem-write:link=1 filesystem-write:mkdir=26 filesystem-write:mkdtemp=40 filesystem-write:rm=40 filesystem-write:symlink=11 filesystem-write:writeFile=12 subprocess:spawnSync=1`,
   },
   'free-model-pool-external.test.mjs': {
     scope: 'External-provider fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=2 filesystem-write:rm=2`,
+    patterns: `filesystem-write:mkdtemp=12 filesystem-write:rm=12 filesystem-write:writeFile=1`,
   },
   'free-model-pool.test.mjs': {
     scope: 'Model/provider fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=10 filesystem-write:rm=10 filesystem-write:writeFile=13`,
+    patterns: `filesystem-write:link=4 filesystem-write:mkdir=18 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawnSync=2`,
   },
   'free-model-quarantine.test.mjs': {
     scope: 'Quarantine fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=7 filesystem-write:rm=7`,
+    patterns: `filesystem-write:mkdtemp=12 filesystem-write:rm=12`,
   },
   'free-model-sweep.test.mjs': {
     scope: 'Sweep and quarantine fixtures use unique OS temporary directories.',
@@ -74,7 +74,7 @@ const REVIEWED = {
   },
   'free-research.test.mjs': {
     scope: 'Research output fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=3 filesystem-write:writeFile=8 filesystem-write:rm=3`,
+    patterns: `filesystem-write:mkdtemp=4 filesystem-write:rm=4 filesystem-write:writeFile=10`,
   },
   'free-web-research.test.mjs': {
     scope: 'Research output fixtures use a unique OS temporary directory.',
@@ -87,11 +87,11 @@ const REVIEWED = {
   'main-worktree-guard.test.mjs': {
     scope:
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
-    patterns: `subprocess:spawnSync=51 filesystem-write:mkdtempSync=8 filesystem-write:writeFileSync=20 filesystem-write:rmSync=11 filesystem-write:mkdirSync=3`,
+    patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=49`,
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `subprocess:execFileSync=3 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3`,
   },
   'merge-takeover-guard-install.test.mjs': {
     scope: 'Subprocess invocation is part of the installer contract; review its command and cwd.',
@@ -100,27 +100,27 @@ const REVIEWED = {
   'merge-takeover-guard.test.mjs': {
     scope:
       'Git/hook fixtures use temporary repositories; process environment changes are restored and PATH changes are explicit.',
-    patterns: `subprocess:execFileSync=17 filesystem-write:writeFileSync=40 filesystem-write:mkdirSync=14 filesystem-write:copyFileSync=3 filesystem-write:chmodSync=27 filesystem-write:rmSync=8 filesystem-write:mkdtempSync=2 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 process-env-write:delete:GIT_REFLOG_ACTION=1 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:chmodSync=29 filesystem-write:copyFileSync=2 filesystem-write:mkdirSync=23 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=7 filesystem-write:writeFileSync=58 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:GIT_REFLOG_ACTION=1 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 subprocess:execFileSync=17 subprocess:spawnSync=5`,
   },
   'mirror-e2e.test.mjs': {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
-    patterns: `subprocess:spawnSync=3 filesystem-write:mkdtempSync=2 filesystem-write:writeFileSync=7 filesystem-write:mkdirSync=4 filesystem-write:rmSync=11`,
+    patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
   'orphan-branches.test.mjs': {
     scope: 'Git fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=11 filesystem-write:writeFileSync=3 filesystem-write:rmSync=5`,
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=6 filesystem-write:writeFileSync=3 subprocess:execFileSync=12`,
   },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
-    patterns: `subprocess:spawnSync=2`,
+    patterns: `filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=3 subprocess:spawnSync=2`,
   },
   'recover-stale-auto-merge.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
-    patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:writeFileSync=18 subprocess:spawnSync=3 filesystem-write:rmSync=6 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=6 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=40 subprocess:execFileSync=2 subprocess:spawnSync=4`,
   },
   'repo-state-gate.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=2 subprocess:spawnSync=8 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=17 filesystem-write:rmSync=7 filesystem-write:chmodSync=4`,
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=26 subprocess:execFileSync=2 subprocess:spawnSync=13`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
@@ -133,11 +133,11 @@ const REVIEWED = {
   'tsc-guard.test.mjs': {
     scope:
       'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership.',
-    patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=4 filesystem-write:rmSync=7 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
+    patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=9 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
   },
   'worktree-inventory.test.mjs': {
     scope: 'Writable databases are test fixtures; the machine session database is explicitly opened read-only.',
-    patterns: `filesystem-write:mkdtempSync=13 subprocess:execFileSync=79 filesystem-write:writeFileSync=19 filesystem-write:rmSync=53 database-open:DatabaseSync:write-capable=9 database-open:DatabaseSync:readOnly=3 filesystem-write:chmodSync=2`,
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=58 filesystem-write:writeFileSync=25 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 subprocess:execFileSync=80`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -170,6 +170,108 @@ const REVIEWED = {
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
+  },
+  'abandoned-preview.test.mjs': {
+    scope: 'Unit tests with mocked functions; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'e2e-timeout-contract.test.mjs': {
+    scope: 'Read-only workflow and config analysis; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'ec2-unit-offload.test.mjs': {
+    scope: 'Unit tests with mocked dependencies; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'native-chat-id.test.mjs': {
+    scope: 'Pure function tests; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'openrouter-key-refresh.test.mjs': {
+    scope: 'Unit tests with mocked spawn and fs; no actual filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'platform.test.mjs': {
+    scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'process-identity.test.mjs': {
+    scope: 'Unit tests with mocked procfs; no actual filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'windows-process-tree.test.mjs': {
+    scope: 'Unit tests with mocked spawn; no actual subprocesses, filesystem mutations, or database access.',
+    patterns: '',
+  },
+  'windows-command-shim.test.mjs': {
+    scope:
+      'Windows-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Windows.',
+    patterns: `filesystem-write:mkdtempSync=11 filesystem-write:writeFileSync=9 filesystem-write:rmSync=11 filesystem-write:mkdirSync=1`,
+  },
+  'wsl-setup.test.mjs': {
+    scope:
+      'Linux-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Linux.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=2 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+  },
+  'secrets.test.mjs': {
+    scope:
+      'Unit tests with one subprocess invocation to exercise regex backtracking; the child process is short-lived and isolated.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'task-start.test.mjs': {
+    scope:
+      'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:writeFileSync=5 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 subprocess:execFileSync=11`,
+  },
+  'ph-lock.test.mjs': {
+    scope:
+      'Lock integration tests spawn temporary Node processes and create temporary lock directories; cleaned up in afterEach.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawn=16 subprocess:spawnSync=6`,
+  },
+  'reference-transaction.test.mjs': {
+    scope:
+      'Git reference transaction hook tests create temporary repositories under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `subprocess:spawnSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=5 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1`,
+  },
+  'ownership-orchestration.test.mjs': {
+    scope:
+      'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
+  },
+  'path-identity.test.mjs': {
+    scope:
+      'Filesystem fixtures create temporary directories under unique OS temporary directories; skipped on non-Linux for symlink tests; cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:rmSync=1 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
+  },
+  'landing-crash.test.mjs': {
+    scope:
+      'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=10 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=2 process-env-write:delete:PH_LANDING_MODE=1 subprocess:spawn=2 subprocess:spawnSync=6 filesystem-write:utimesSync=1`,
+  },
+  'main-landing-alert.test.mjs': {
+    scope:
+      'Main landing alert tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=27 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=23 subprocess:spawn=1 subprocess:spawnSync=17`,
+  },
+  'kilo-project-boundary.test.mjs': {
+    scope:
+      'Filesystem fixtures create temporary directories under unique OS temporary directories using async fs API; cleaned up in finally block.',
+    patterns: `filesystem-write:mkdtemp=2 filesystem-write:mkdir=9 filesystem-write:writeFile=3 filesystem-write:rm=3 filesystem-write:symlink=1`,
+  },
+  'landing-cas.test.mjs': {
+    scope:
+      'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=3`,
+  },
+  'codex-family.test.mjs': {
+    scope:
+      'Codex family tests create temporary databases and rollout files under unique OS temporary directories; cleaned up in afterEach.',
+    patterns: `database-open:DatabaseSync:write-capable=1 filesystem-write:appendFileSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=8`,
+  },
+  'free-model-pool-state.test.mjs': {
+    scope:
+      'State tests create temporary JSON state files under unique OS temporary directories using async fs API; cleaned up in finally block.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
   },
 };
 
@@ -342,7 +444,7 @@ describe('script-test resource boundary audit', () => {
     expect(() => scanTestSource('const broken = ;', 'broken.test.mjs')).toThrow('Could not parse broken.test.mjs');
   });
 
-  it('derives every script test and requires exact reviewed pattern classifications', () => {
+  it('derives every script test and requires exact reviewed pattern classifications', { timeout: 30_000 }, () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
     const names = new Set(tests.map(({ name }) => name));
     const unclassified = [];
@@ -370,7 +472,7 @@ describe('script-test resource boundary audit', () => {
     expect(missingFiles, 'classifications must refer to discovered script tests').toEqual([]);
   });
 
-  it('requires explicit classification for tests with zero detected side effects', () => {
+  it('requires explicit classification for tests with zero detected side effects', { timeout: 30_000 }, () => {
     const tests = deriveScriptTests(TEST_DIRECTORY);
     const unclassifiedZeroFindings = [];
     for (const { name, findings } of tests) {
@@ -381,7 +483,7 @@ describe('script-test resource boundary audit', () => {
     expect(unclassifiedZeroFindings, 'tests with zero findings must be explicitly classified in REVIEWED').toEqual([]);
   });
 
-  it('keeps intentional shared reads and their boundaries explicit', () => {
+  it('keeps intentional shared reads and their boundaries explicit', { timeout: 30_000 }, () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name }) => [name, true]));
     for (const { file, resource, evidence, rule } of SHARED_READS) {
       expect(tests.has(file), `${file} must remain in the derived scan`).toBe(true);

@@ -944,7 +944,7 @@ describe('Image Comparison Helpers', () => {
 describe('the exported surface is exactly what the suite uses', () => {
   it('exports only the comparison itself and its defaults', async () => {
     // `saveScreenshotArtifact` was deleted: its only references in the repository were
-    // its own definition and this file, so it was ~30 lines of never-executed code
+    // its own definition in this file, so it was ~30 lines of never-executed code
     // documenting a second convention the suite does not follow. Its sibling
     // `expectCanvasToMatch` had already been removed for the same reason, and it is
     // gone too, which leaves `compareScreenshots` as the one thing here that a spec
@@ -957,7 +957,11 @@ describe('the exported surface is exactly what the suite uses', () => {
       'DEFAULT_MAX_DIFF_PIXELS',
       'DEFAULT_MAX_DIFF_PIXEL_RATIO',
       'DEFAULT_THRESHOLD',
+      'EVERYDAY_PARITY_MAX_CHANNEL_DELTA',
+      'EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO',
+      'EVERYDAY_PARITY_MIN_DIFF_PIXELS',
       'compareScreenshots',
+      'meetsEverydayParityBar',
     ]);
   });
 });
