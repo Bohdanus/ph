@@ -263,6 +263,23 @@ function makeRepo() {
   return dir;
 }
 
+function addSyncedCandidate(dir) {
+  const g = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  g('checkout', '--quiet', '-b', 'sync-candidate', 'main');
+  writeFileSync(join(dir, 'candidate-only.txt'), 'candidate');
+  g('add', 'candidate-only.txt');
+  g('commit', '--quiet', '-m', 'candidate work');
+  g('checkout', '--quiet', 'main');
+  writeFileSync(join(dir, 'main-only.txt'), 'main');
+  g('add', 'main-only.txt');
+  g('commit', '--quiet', '-m', 'advance main');
+  const mainTree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: dir, encoding: 'utf8' }).trim();
+  g('checkout', '--quiet', 'sync-candidate');
+  g('merge', '--quiet', '--no-ff', '--no-edit', 'main');
+  const candidateTree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: dir, encoding: 'utf8' }).trim();
+  return { mainTree, candidateTree };
+}
+
 function branchRefRecord(cwd, name) {
   const format = '%(refname:strip=2)%00%(objectname)%00%(subject)%00%(committerdate:iso-strict)%00%(authorname)%00';
   const output = execFileSync('git', ['for-each-ref', `--format=${format}`, `refs/heads/${name}`], {
@@ -1277,6 +1294,19 @@ describe('mergeConflict, against a real repository', () => {
     }
   });
 
+  it('computes the candidate tree when the base is a non-first parent', () => {
+    const dir = repo();
+    try {
+      const { mainTree, candidateTree } = addSyncedCandidate(dir);
+      const result = mergeConflict(dir, 'main');
+
+      expect(result).toMatchObject({ conflict: false, mergeTree: candidateTree });
+      expect(candidateTree).not.toBe(mainTree);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('exposes the base tree when a conflict-free merge has no net tree change', () => {
     const dir = repo();
     try {
@@ -1314,6 +1344,21 @@ describe('mergeConflict, against a real repository', () => {
       expect(worktree.ahead).toBe(2);
       expect(worktree.mergeResultMatchesBase).toBe(true);
       expect(worktree.merge.conflict).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not classify a synced candidate as a net-no-op when main is its second parent', async () => {
+    const dir = repo();
+    try {
+      const { mainTree, candidateTree } = addSyncedCandidate(dir);
+      const [worktree] = await collectWorktrees(dir, { base: 'main' });
+
+      expect(worktree.branch).toBe('sync-candidate');
+      expect(worktree.merge).toMatchObject({ conflict: false, mergeTree: candidateTree });
+      expect(worktree.mergeResultMatchesBase).toBe(false);
+      expect(mainTree).not.toBe(candidateTree);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

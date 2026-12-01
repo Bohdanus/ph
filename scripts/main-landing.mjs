@@ -1369,7 +1369,11 @@ function assertReviewedPins(paths, pins) {
   if (tip !== pins.incomingSha) throw new Error('source branch no longer points to the reviewed candidate');
   const ancestor = gitResult(['merge-base', '--is-ancestor', pins.mainSha, pins.incomingSha], paths.mainPath);
   if (ancestor.status !== 0) throw new Error('reviewed candidate is not based on the pinned main commit');
-  const mergeTree = gitResult(['merge-tree', '--write-tree', pins.mainSha, pins.incomingSha], paths.mainPath);
+  // A sync merge can carry this ancestor as a non-first parent; keep the reviewed base explicit.
+  const mergeTree = gitResult(
+    ['merge-tree', '--write-tree', '--merge-base=' + pins.mainSha, pins.mainSha, pins.incomingSha],
+    paths.mainPath
+  );
   if (mergeTree.status !== 0)
     throw new Error('candidate conflicts with main; resolve and review it in the candidate worktree');
   const computedTree = mergeTree.stdout.trim().split(/\s+/)[0];

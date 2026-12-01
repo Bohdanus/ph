@@ -117,10 +117,10 @@ function landingArgs(pins) {
 }
 
 function mergeTree(cwd, mainSha, incomingSha) {
-  return git(cwd, 'merge-tree', '--write-tree', mainSha, incomingSha).split(/\s+/)[0];
+  return git(cwd, 'merge-tree', '--write-tree', '--merge-base=' + mainSha, mainSha, incomingSha).split(/\s+/)[0];
 }
 
-function createCrashRepo() {
+function createCrashRepo({ syncCandidate = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ph-landing-crash-'));
   roots.push(root);
   const commonDir = join(root, '.git');
@@ -133,13 +133,20 @@ function createCrashRepo() {
   git(root, 'config', 'user.email', 'orchestration-crash@example.invalid');
   git(root, 'add', '.gitignore', 'AGENTS.md', 'README.md');
   git(root, 'commit', '--quiet', '-m', 'base');
-  const mainSha = git(root, 'rev-parse', 'refs/heads/main');
+  let mainSha = git(root, 'rev-parse', 'refs/heads/main');
 
   const firstPath = join(root, '.kilo', 'worktrees', 'first');
   git(root, 'worktree', 'add', '--quiet', '-b', 'task/crash-first', firstPath, mainSha);
   writeFileSync(join(firstPath, 'first.txt'), 'first candidate\\\n');
   git(firstPath, 'add', 'first.txt');
   git(firstPath, 'commit', '--quiet', '-m', 'first candidate');
+  if (syncCandidate) {
+    writeFileSync(join(root, 'main-only.txt'), 'main update\\\n');
+    git(root, 'add', 'main-only.txt');
+    git(root, 'commit', '--quiet', '-m', 'advance main');
+    mainSha = git(root, 'rev-parse', 'refs/heads/main');
+    git(firstPath, 'merge', '--quiet', '--no-ff', '--no-edit', 'main');
+  }
   const incomingSha = git(firstPath, 'rev-parse', 'HEAD');
   const firstPins = {
     mainSha,
@@ -204,6 +211,37 @@ afterEach(() => {
 
 const crashDescribe = process.platform === 'win32' ? describe.skip : describe;
 crashDescribe('real CLI landing crash matrix', () => {
+  it('accepts a legacy candidate synced through a second parent before acquiring the land lock', async () => {
+    const repo = createCrashRepo({ syncCandidate: true });
+    const originalMode = process.env.PH_LANDING_MODE;
+    process.env.PH_LANDING_MODE = 'legacy';
+    const release = vi.fn(async () => {});
+    try {
+      await expect(
+        land(
+          resolvePaths(repo.root),
+          {
+            'main-sha': repo.firstPins.mainSha,
+            'incoming-sha': repo.firstPins.incomingSha,
+            'tree-sha': repo.firstPins.treeSha,
+            branch: repo.firstPins.branch,
+            chat: CHAT_ID,
+          },
+          repo.root,
+          {
+            acquireLock: async () => ({ protected: false, release }),
+          }
+        )
+      ).rejects.toThrow(/land lock is unavailable/);
+    } finally {
+      if (originalMode === undefined) delete process.env.PH_LANDING_MODE;
+      else process.env.PH_LANDING_MODE = originalMode;
+    }
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(git(repo.root, 'rev-parse', 'refs/heads/main')).toBe(repo.mainSha);
+  });
+
   it('refuses a landing when the serializing land lock is unprotected', async () => {
     const repo = createCrashRepo();
     const originalMode = process.env.PH_LANDING_MODE;

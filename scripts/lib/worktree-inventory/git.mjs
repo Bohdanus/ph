@@ -669,38 +669,53 @@ async function workingTreeStateAsync(cwd, base) {
  */
 function mergeConflictAsync(cwd, base) {
   return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['merge-tree', '--write-tree', base, 'HEAD'],
-      {
-        cwd,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-      },
-      (err, stdout, stderr) => {
-        const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
-        if (/^CONFLICT/m.test(combined) || /CONFLICT \(/.test(combined)) {
-          const files = [...combined.matchAll(/^CONFLICT \([^)]*\): Merge conflict in (.+)$/gm)].map((m) =>
-            m[1].trim()
-          );
-          resolve({ conflict: true, files: [...new Set(files)] });
-          return;
-        }
+    execFile('git', ['merge-base', '--is-ancestor', base, 'HEAD'], { cwd, encoding: 'utf8' }, (ancestorError) => {
+      if (ancestorError && Number(ancestorError.code) !== 1) {
+        resolve({
+          conflict: null,
+          files: [],
+          reason: ancestorError.message || 'git merge-base --is-ancestor failed',
+        });
+        return;
+      }
 
-        if (!err) {
-          const mergeTree = stdout?.trim().split(/\s+/)[0] ?? '';
-          if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(mergeTree)) {
-            resolve({ conflict: null, files: [], reason: 'git merge-tree returned no valid result tree' });
+      // Pin an ancestor base so sync merges preserve the candidate's actual tree.
+      const args = ['merge-tree', '--write-tree'];
+      if (!ancestorError) args.push('--merge-base=' + base);
+      args.push(base, 'HEAD');
+      execFile(
+        'git',
+        args,
+        {
+          cwd,
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+        },
+        (err, stdout, stderr) => {
+          const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
+          if (/^CONFLICT/m.test(combined) || /CONFLICT \(/.test(combined)) {
+            const files = [...combined.matchAll(/^CONFLICT \([^)]*\): Merge conflict in (.+)$/gm)].map((m) =>
+              m[1].trim()
+            );
+            resolve({ conflict: true, files: [...new Set(files)] });
             return;
           }
-          resolve({ conflict: false, files: [], mergeTree });
-          return;
-        }
 
-        const detail = (stderr || '').trim().split('\n')[0] || err.message || 'merge-tree failed';
-        resolve({ conflict: null, files: [], reason: detail });
-      }
-    );
+          if (!err) {
+            const mergeTree = stdout?.trim().split(/\s+/)[0] ?? '';
+            if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(mergeTree)) {
+              resolve({ conflict: null, files: [], reason: 'git merge-tree returned no valid result tree' });
+              return;
+            }
+            resolve({ conflict: false, files: [], mergeTree });
+            return;
+          }
+
+          const detail = (stderr || '').trim().split('\n')[0] || err.message || 'merge-tree failed';
+          resolve({ conflict: null, files: [], reason: detail });
+        }
+      );
+    });
   });
 }
 
@@ -770,12 +785,25 @@ async function patchEquivalenceAsync(cwd, base, ahead) {
  */
 export function mergeConflict(cwd, base) {
   try {
+    const ancestry = spawnSync('git', ['merge-base', '--is-ancestor', base, 'HEAD'], {
+      cwd,
+      encoding: 'utf8',
+    });
+    if (ancestry.error || (ancestry.status !== 0 && ancestry.status !== 1)) {
+      const detail = ancestry.stderr?.trim() || ancestry.error?.message || 'git merge-base failed';
+      return { conflict: null, files: [], reason: detail };
+    }
+
+    // Pin an ancestor base so sync merges preserve the candidate's actual tree.
+    const args = ['merge-tree', '--write-tree'];
+    if (ancestry.status === 0) args.push('--merge-base=' + base);
+    args.push(base, 'HEAD');
     // On a conflict git writes the conflicted-file list AND the human-readable
     // `CONFLICT (…): Merge conflict in <path>` line to STDOUT (stderr stays
     // empty); on a clean merge stdout is just a tree oid. The exit code is
     // non-zero on conflict, but it is also non-zero for an unresolvable ref, so
     // the marker is checked too and a non-conflict failure degrades to `null`.
-    const result = spawnSync('git', ['merge-tree', '--write-tree', base, 'HEAD'], {
+    const result = spawnSync('git', args, {
       cwd,
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
