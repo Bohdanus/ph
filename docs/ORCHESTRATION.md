@@ -116,6 +116,7 @@ hooks.
 ### Current task worktree and landing commands
 
 - Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Reusing a worktree's owner record is allowed only when the requested host and native chat ID match exactly; conflicting ownership fails closed.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.

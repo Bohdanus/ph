@@ -57,6 +57,9 @@ playwright/.auth
 # The local and repository skill catalogs must stay synchronized.
 !.kilo/skills/
 .kilo/skills/*
+!.kilo/skills/adr-tracking/
+.kilo/skills/adr-tracking/*
+!.kilo/skills/adr-tracking/SKILL.md
 !.kilo/skills/broad-test-improvement/
 .kilo/skills/broad-test-improvement/*
 !.kilo/skills/broad-test-improvement/SKILL.md
@@ -94,6 +97,9 @@ playwright/.auth
 !.kilo/skills/kilo-chat-history/
 .kilo/skills/kilo-chat-history/*
 !.kilo/skills/kilo-chat-history/SKILL.md
+!.kilo/skills/main-branch-sync/
+.kilo/skills/main-branch-sync/*
+!.kilo/skills/main-branch-sync/SKILL.md
 !.kilo/skills/merge-preparation-research/
 .kilo/skills/merge-preparation-research/*
 !.kilo/skills/merge-preparation-research/SKILL.md

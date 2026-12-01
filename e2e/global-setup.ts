@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { FullConfig } from '@playwright/test';
+import { recordRawPlaywrightInvocation, recordRawPlaywrightUiInvocation } from './global-setup/lock-warning.ts';
+
+export { recordRawPlaywrightUiInvocation };
 
 /**
  * Refuses to start a run that would put a browser window on the operator's screen.
@@ -135,9 +138,9 @@ export interface OwnServerCheck {
  * trusts. The wrapper's refusal was real and the guarantee was still one command
  * away from being false.
  *
- * This runs from `globalSetup`, which every `playwright test` invocation loads
- * whatever started it. That is the same layer as `refuseVisibleBrowser`, and for the
- * same reason: a rule enforced in one caller is a convention.
+ * This runs from `globalSetup` for regular test runs. UI mode returns before global
+ * setup is constructed, so `playwright.config.ts` records its unlocked invocation
+ * while loading the config instead.
  *
  * ## What it compares, and why origins rather than strings
  *
@@ -333,7 +336,7 @@ function refuseVisibleBrowser(config: FullConfig): void {
  * arrives before the process starts. It is not the load-bearing one: it is scoped to
  * this project directory, so it does not apply to a run started elsewhere, and every
  * other caller of the rule in this repository is a convention waiting for a bare
- * `npx playwright test`. `globalSetup` is the only layer that every invocation loads.
+ * `npx playwright test`. `globalSetup` is the layer regular test runs load.
  * --------------------------------------------------------------------------- */
 
 /** What named a window-opening hazard, and what it would have done. */
@@ -813,10 +816,9 @@ export function resolvedWebServerUrl(config: Pick<FullConfig, 'webServer'>): str
 }
 
 export default async function globalSetup(config: FullConfig): Promise<void> {
-  // The refusals come first and are the only things here that can throw. A warm-up
-  // that ran before them would spend Vite's transform cost on a run about to be
-  // refused for putting a window on the operator's screen, or for testing somebody
-  // else's server.
+  // Record unlocked raw invocations before a guard can refuse them.
+  recordRawPlaywrightInvocation();
+  // Apply safety refusals before warm-up, so a rejected run spends no Vite transform cost.
   refuseVisibleBrowser(config);
   // Two separate checks rather than one combined expression, so that the order is the
   // order a reader expects: a variable first, because it is the silent route, then the

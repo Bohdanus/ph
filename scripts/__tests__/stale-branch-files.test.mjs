@@ -115,4 +115,18 @@ describe('pre-push stale branch detection', () => {
     expect(hook).toContain('node scripts/stale-branch-files.mjs');
     expect(hook.at(-1)).toBe('npm run --silent gate:push');
   });
+
+  it('runs unit tests and the single-worker performance suite in the push gate', () => {
+    const scripts = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../package.json'), 'utf8')).scripts;
+    const gate = scripts['gate:push'];
+    const unitSuite = gate.indexOf('npm run --silent test -- --silent');
+    const performanceSuite = gate.indexOf('npm run --silent test:performance');
+
+    expect(unitSuite).toBeGreaterThanOrEqual(0);
+    expect(performanceSuite).toBeGreaterThan(unitSuite);
+    expect(scripts.test).toContain("--exclude '**/*.performance.test.ts'");
+    expect(scripts['test:performance']).toContain(
+      '--pool=forks --maxWorkers=1 src/util/__tests__/floodFill.performance.test.ts'
+    );
+  });
 });

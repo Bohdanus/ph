@@ -19,7 +19,7 @@ import {
 import { spawnSync } from 'node:child_process';
 import { join, relative, resolve, sep } from 'node:path';
 
-import { isNativeChatId } from '../native-chat-id.mjs';
+import { isCopilotNativeChatId, isNativeChatId } from '../native-chat-id.mjs';
 
 export const OWNER_SCHEMA = 1;
 export const OWNER_FILE = 'ph-owner.json';
@@ -67,10 +67,7 @@ function nativeChatIdMatchesHost(host, nativeChatId) {
     return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
       nativeChatId
     );
-  if (host === 'copilot')
-    return /^(copilotcli|ahp-session):\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(
-      nativeChatId
-    );
+  if (host === 'copilot') return isCopilotNativeChatId(nativeChatId);
   return false;
 }
 
@@ -127,7 +124,11 @@ export function ensureOwnerRecord({
   }
   const existing = readOwnerRecord(gitDir);
   if (existing) {
-    return validateOwnerRecord(existing, { worktreePath: realPath, branch });
+    const record = validateOwnerRecord(existing, { worktreePath: realPath, branch });
+    if (record.host !== host) throw new Error('owner record host does not match the requested host');
+    if (record.nativeChatId !== nativeChatId)
+      throw new Error('owner record nativeChatId does not match the requested chat');
+    return record;
   }
   const record = {
     schema: OWNER_SCHEMA,

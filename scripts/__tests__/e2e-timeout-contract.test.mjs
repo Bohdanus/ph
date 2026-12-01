@@ -18,6 +18,7 @@ const playwrightConfig = readFileSync(join(testDirectory, '../../playwright.conf
 const packageManifest = JSON.parse(readFileSync(join(testDirectory, '../../package.json'), 'utf8'));
 const packageLock = JSON.parse(readFileSync(join(testDirectory, '../../package-lock.json'), 'utf8'));
 const e2eVitestConfig = readFileSync(join(testDirectory, '../../vitest.e2e.config.ts'), 'utf8');
+const unitVitestConfig = readFileSync(join(testDirectory, '../../vitest.config.ts'), 'utf8');
 // These source scans inventory direct test-registration forms; they are drift tripwires, not AST validation.
 const WINDOWS_ONLY_SKIP_PATTERN =
   /\b(?:it|test|describe|suite)\s*\.\s*skipIf\s*\(\s*process\s*\.\s*platform\s*!==\s*(['"])win32\1\s*\)(?=\s*\()/g;
@@ -78,7 +79,7 @@ function readCiE2EMatrix(workflow = ciWorkflow) {
 
 function readPlaywrightCiTimeouts(config = playwrightConfig) {
   const timeoutMatch = config.match(
-    /^[ \t]*globalTimeout:\s*(?:process\.env\.CI|ci)\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
+    /^[ \t]*globalTimeout:\s*ci\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
   );
   if (!timeoutMatch) {
     throw new Error('Could not find the explicit CI globalTimeout expression in playwright.config.ts');
@@ -164,12 +165,22 @@ describe('E2E timeout contract', () => {
 
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
-      "globalTimeout: process.env.CI ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
-      "globalTimeout:\n    process.env.CI\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
+      "globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
+      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
     );
 
     expect(multilineConfig).not.toBe(playwrightConfig);
     expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 30, other: 20 });
+  });
+
+  it('uses the shared CI predicate and worker policy in the test runners', () => {
+    expect(playwrightConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
+    expect(playwrightConfig).toContain("import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';");
+    expect(playwrightConfig).toContain('const ci = isCi(process.env);');
+    expect(playwrightConfig).toContain('workers: playwrightWorkerCount(ci, process.platform)');
+    expect(playwrightConfig).not.toMatch(/process\.env\.CI\s*\?/);
+    expect(unitVitestConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
+    expect(unitVitestConfig).toContain('maxWorkers: isCi(process.env) ? 2 : 4');
   });
 
   it('keeps the Windows Chromium socket exhaustion fix in the locked Playwright version', () => {

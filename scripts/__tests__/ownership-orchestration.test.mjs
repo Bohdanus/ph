@@ -64,6 +64,24 @@ describe('worktree ownership and archives', () => {
     });
 
     expect(record.nativeChatId).toBe(nativeChatId);
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir: currentGitDir(taskPath),
+        branch: currentBranch(taskPath),
+        host: 'codex',
+        nativeChatId: '01234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('owner record host does not match the requested host');
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir: currentGitDir(taskPath),
+        branch: currentBranch(taskPath),
+        host: 'copilot',
+        nativeChatId: 'ahp-session:/11234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('owner record nativeChatId does not match the requested chat');
   });
 
   it('rejects a host-native chat ID that does not match the owner host before writing', () => {

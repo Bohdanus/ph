@@ -163,6 +163,10 @@ const REVIEWED = {
     scope: 'Unit tests with mocked data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'skills-mirrors.test.mjs': {
+    scope: 'Read-only skill file comparisons; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',
     patterns: '',
