@@ -259,7 +259,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Overlay orientation',
         detail:
-          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations instead of relying on Shift+O.',
+          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations, and Shift+O remains available to cycle them.',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:167',
       },
@@ -302,7 +302,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Done / Cancel',
         detail:
-          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Enter/Return commits; Esc cancels; double-click inside the box commits; no dedicated Cancel button (Clear serves both).',
+          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Apply or Enter/Return commits; Clear or Esc cancels; double-click inside the box does not apply; no dedicated Cancel button (Clear serves both).',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:79',
       },
