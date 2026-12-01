@@ -867,9 +867,10 @@ worktree beside its registered replacement, so selecting the unique branch entry
 not safe. If status cannot name and verify one designated checkout, stop and follow
 the Git metadata recovery procedure; do not guess.
 A target may be a branch-attached task worktree or a detached linked task worktree.
-Detached recovery is allowed only when the recovery implementation verifies the
-registered designated-main identity and confirms the target is neither that main
-worktree nor the primary Git checkout. Unregistered detached targets remain refused.
+Recovery must verify the registered designated-main identity and refuse both the
+designated main worktree and primary Git checkout, regardless of the target branch.
+Detached recovery is allowed only after that registration verifies; unregistered
+detached targets remain refused.
 Normally invoke the designated checkout's `scripts/recover-stale-auto-merge.mjs` by
 absolute path. If that checkout predates a reviewed recovery fix, invoke the exact
 reviewed implementation from its task worktree by absolute path instead. In either

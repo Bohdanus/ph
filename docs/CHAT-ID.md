@@ -4,6 +4,7 @@ Every commit has a `Chat` trailer identifying the session that produced it. Use 
 agent host running this conversation; IDs from different hosts are not interchangeable.
 Protected landing uses this same host-native ID for its lease owner; `main:landing land` and
 recovery takeover reject timestamps, display labels, and other values that cannot identify a host session.
+Owner records also require the ID form to match the declared host.
 
 ## Copilot SDK in VS Code
 

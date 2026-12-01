@@ -24,10 +24,10 @@ Default is a read-only preflight. Recovery only unlinks AUTO_MERGE when it is th
 only operation marker, the worktree is clean and conflict-free, and its tree equals
 HEAD^{tree}. Invoke a reviewed copy by absolute path while keeping the process working
 directory at the target worktree root; normally use the designated main checkout's
-copy. A detached target is allowed only when the repository's designated-main
-registration verifies and the target is neither the designated main worktree nor the
-primary Git checkout. An unverified detached target is refused. Do not run a package
-script from the target, which may execute stale recovery code. Apply only after
+copy. Verify the designated-main registration for every target and refuse the designated
+main worktree and primary Git checkout, regardless of the target branch. A detached
+target is allowed only when that registration verifies. Do not run a package script
+from the target, which may execute stale recovery code. Apply only after
 independently confirming the target's owner has stopped. Preserve modes permit dirty work only when the index matches HEAD and
 the supplied HEAD, marker-tree, worktree-status, and worktree-content pins still
 match. Matching mode also requires tracked files to equal AUTO_MERGE. Divergent mode
@@ -221,19 +221,6 @@ function inspect(cwd, options) {
   if (!samePath(cwd, root)) throw new Error(`Run from the worktree root: ${root}`);
   const branch = git(['branch', '--show-current'], root);
   if (branch === 'main') throw new Error('Refusing recovery on the main branch.');
-  if (!branch) {
-    let paths;
-    try {
-      paths = resolvePaths(root);
-    } catch (error) {
-      throw new Error(
-        `Refusing recovery from an unverified detached worktree: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-    const gitDir = resolve(git(['rev-parse', '--absolute-git-dir'], root));
-    if (samePath(gitDir, paths.mainGitDir)) throw new Error('Refusing recovery on the designated main worktree.');
-    if (samePath(gitDir, paths.commonDir)) throw new Error('Refusing recovery from the primary Git checkout.');
-  }
 
   let head;
   try {
@@ -242,7 +229,21 @@ function inspect(cwd, options) {
     throw new Error('Refusing recovery from a detached or unborn HEAD.');
   }
   if (head !== options.expectedHead) throw new Error(`HEAD changed: expected ${options.expectedHead}, found ${head}.`);
+
   const gitDir = resolve(git(['rev-parse', '--absolute-git-dir'], root));
+  const commonDir = resolve(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root));
+  if (samePath(gitDir, commonDir)) throw new Error('Refusing recovery from the primary Git checkout.');
+
+  let paths;
+  try {
+    paths = resolvePaths(root);
+  } catch (error) {
+    const targetKind = branch ? 'worktree' : 'detached worktree';
+    throw new Error(
+      `Refusing recovery from an unverified ${targetKind}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (samePath(gitDir, paths.mainGitDir)) throw new Error('Refusing recovery on the designated main worktree.');
   const marker = join(gitDir, 'AUTO_MERGE');
   const markerStat = lstatSync(marker);
   if (!markerStat.isFile() || markerStat.isSymbolicLink()) throw new Error('AUTO_MERGE is not a regular file.');

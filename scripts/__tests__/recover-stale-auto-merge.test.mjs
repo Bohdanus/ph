@@ -26,7 +26,7 @@ const env = {
 };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
 
-function repo() {
+function unregisteredRepo() {
   const root = mkdtempSync(join(tmpdir(), 'stale-auto-merge-'));
   roots.push(root);
   git(root, 'init', '-b', 'fix/recovery-test');
@@ -39,8 +39,26 @@ function repo() {
   return root;
 }
 
+function repo() {
+  const root = unregisteredRepo();
+  const container = mkdtempSync(join(tmpdir(), 'stale-auto-merge-task-'));
+  roots.push(container);
+  const mainPath = join(container, 'main');
+  const targetPath = join(container, 'target');
+  const identity = 'recovery-test-main-identity';
+  git(root, 'branch', 'main');
+  git(root, 'worktree', 'add', mainPath, 'main');
+  const mainGitDir = git(mainPath, 'rev-parse', '--absolute-git-dir');
+  writeFileSync(join(mainGitDir, 'kilo-main-worktree-identity'), `${identity}\n`, { mode: 0o600 });
+  git(root, 'config', 'ph.mainWorktreePath', mainPath);
+  git(root, 'config', 'ph.mainWorktreeGitDir', mainGitDir);
+  git(root, 'config', 'ph.mainWorktreeIdentity', identity);
+  git(root, 'worktree', 'add', '-b', 'task/recovery-test', targetPath, 'HEAD');
+  return targetPath;
+}
+
 function registeredWorktrees() {
-  const root = repo();
+  const root = unregisteredRepo();
   const container = mkdtempSync(join(tmpdir(), 'stale-auto-merge-registered-'));
   roots.push(container);
   const mainPath = join(container, 'main');
@@ -798,7 +816,7 @@ describe('recover-stale-auto-merge', () => {
   });
 
   it('refuses to operate on the main branch', () => {
-    const root = repo();
+    const root = unregisteredRepo();
     git(root, 'branch', '-M', 'main');
     const { head, marker } = makeMarker(root);
     const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
@@ -808,8 +826,9 @@ describe('recover-stale-auto-merge', () => {
   });
 
   it('refuses a detached HEAD with a clear diagnostic', () => {
-    const root = repo();
-    git(root, 'checkout', '--detach');
+    const primary = unregisteredRepo();
+    const root = join(primary, 'detached');
+    git(primary, 'worktree', 'add', '--detach', root, 'HEAD');
     const { head, marker } = makeMarker(root);
     const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
     expect(result.status).toBe(1);
@@ -840,6 +859,25 @@ describe('recover-stale-auto-merge', () => {
   it('refuses a detached primary checkout', () => {
     const { root } = registeredWorktrees();
     git(root, 'checkout', '--detach');
+    const { head, marker } = makeMarker(root);
+    const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Refusing recovery from the primary Git checkout');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('refuses a branch-attached designated main worktree even when it is not on main', () => {
+    const { mainPath } = registeredWorktrees();
+    git(mainPath, 'checkout', '-b', 'task/designated-main-not-main');
+    const { head, marker } = makeMarker(mainPath);
+    const result = invoke(mainPath, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Refusing recovery on the designated main worktree');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('refuses a branch-attached primary checkout', () => {
+    const { root } = registeredWorktrees();
     const { head, marker } = makeMarker(root);
     const result = invoke(root, ['--expected-head', head, '--apply', '--confirm-owner-stopped']);
     expect(result.status).toBe(1);
@@ -887,11 +925,12 @@ describe('recover-stale-auto-merge', () => {
 
   it('refuses an orphan marker when the index still has unresolved paths', () => {
     const root = repo();
+    const taskBranch = git(root, 'branch', '--show-current');
     git(root, 'checkout', '-b', 'theirs');
     writeFileSync(join(root, 'tracked.txt'), 'theirs\n');
     git(root, 'add', 'tracked.txt');
     git(root, 'commit', '-m', 'theirs');
-    git(root, 'checkout', 'fix/recovery-test');
+    git(root, 'checkout', taskBranch);
     writeFileSync(join(root, 'tracked.txt'), 'ours\n');
     git(root, 'add', 'tracked.txt');
     git(root, 'commit', '-m', 'ours');

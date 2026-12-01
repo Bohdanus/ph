@@ -13,6 +13,7 @@ import {
   currentGitDir,
   ensureOwnerRecord,
   evaluateActivity,
+  readOwnerRecord,
   touchActivity,
 } from '../lib/ownership/index.mjs';
 import { createArchiveSnapshot, pruneArchiveRefs } from '../lib/ownership/archive.mjs';
@@ -63,6 +64,25 @@ describe('worktree ownership and archives', () => {
     });
 
     expect(record.nativeChatId).toBe(nativeChatId);
+  });
+
+  it('rejects a host-native chat ID that does not match the owner host before writing', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'mismatched-owner');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/mismatched-owner', taskPath, 'main');
+    const gitDir = currentGitDir(taskPath);
+
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir,
+        branch: currentBranch(taskPath),
+        host: 'kilo',
+        nativeChatId: 'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('PH_NATIVE_CHAT_ID must match the declared host');
+    expect(readOwnerRecord(gitDir)).toBeNull();
   });
 
   it('archives staged, unstaged, and untracked bytes without changing the real index or stash', () => {
