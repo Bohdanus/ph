@@ -136,8 +136,9 @@ const REVIEWED = {
     patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=9 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
   },
   'worktree-inventory.test.mjs': {
-    scope: 'Writable databases are test fixtures; the machine session database is explicitly opened read-only.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=58 filesystem-write:writeFileSync=25 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 subprocess:execFileSync=80`,
+    scope:
+      'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=61 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=90`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -250,7 +251,7 @@ const REVIEWED = {
   'landing-crash.test.mjs': {
     scope:
       'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=10 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=2 process-env-write:delete:PH_LANDING_MODE=1 subprocess:spawn=2 subprocess:spawnSync=6 filesystem-write:utimesSync=1`,
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=11 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=4 process-env-write:delete:PH_LANDING_MODE=2 subprocess:spawn=2 subprocess:spawnSync=6 filesystem-write:utimesSync=1`,
   },
   'main-landing-alert.test.mjs': {
     scope:
@@ -265,7 +266,7 @@ const REVIEWED = {
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=3`,
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=21 subprocess:execFileSync=3`,
   },
   'codex-family.test.mjs': {
     scope:

@@ -259,7 +259,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Overlay orientation',
         detail:
-          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations instead of relying on Shift+O.',
+          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations, and Shift+O remains available to cycle them.',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:167',
       },
@@ -302,7 +302,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Done / Cancel',
         detail:
-          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Enter/Return commits; Esc cancels; double-click inside the box commits; no dedicated Cancel button (Clear serves both).',
+          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Apply or Enter/Return commits; Clear or Esc cancels; double-click inside the box does not apply; no dedicated Cancel button (Clear serves both).',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:79',
       },
@@ -417,4 +417,6 @@ typeCropDescriptions.crop.appNotes = [
   'Rotated crops apply a layer transform. Because overhang geometry is axis-aligned, retained-pixel preview and letterbox guides are suppressed at nonzero rotation; rotated recrops reveal retained content on commit.',
   'OVR-1 applies to newly exposed areas with no retained source pixels, regardless of the bottom layer; existing off-frame pixels remain recoverable and are revealed when the document frame expands. Adobe documents Delete Cropped Pixels off, Reveal All/drag recovery, a Background-only limitation, and separate Content-Aware and Generative synthesis features.',
   'The app still lacks the Delete Cropped Pixels toggle, Image > Reveal All, Fill, and Generative Expand. Retention across save/reopen or flattened export is unverified.',
+  'When there has been no applied frame change, Crop has no seeded rectangle; after a frame change, reopening seeds the current bounds. There is no double-click-to-apply handler: Apply or Enter/Return commits, while Clear or Escape cancels.',
+  'The overlay menu offers the six overlay styles. Triangle and Golden Spiral have an Orientation dropdown; Shift+O remains bound to cycle their orientations. Grid divisions range from 2 to 100 and default to 10; overlay visibility offers Always, Auto, and Never.',
 ].join(' ');

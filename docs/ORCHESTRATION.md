@@ -1076,8 +1076,10 @@ yourself — and note that a worktree with **no liveness signal at all**
 since, because nothing here can see that somebody walked away from it.
 
 A clean non-ancestor branch can also have **no net tree change to land**. The inventory records
-`mergeResultMatchesBase: true` only when `git merge-tree --write-tree <mainHead> <branch>` succeeds
-without conflicts and returns the exact tree object recorded for `mainHead`. This is a separate
+`mergeResultMatchesBase: true` only when the merge-tree calculation succeeds without conflicts and
+returns the exact tree object recorded for `mainHead`. When `mainHead` is an ancestor of the branch,
+it is pinned as the merge base explicitly so sync merges carrying it as a non-first parent are
+compared against the candidate's actual tree; otherwise Git selects the common base. This is a separate
 proof from patch-ID absorption: the branch may contain unique historical commits, but merging its
 tip produces the current base tree byte-for-byte. When the tree is clean and no curated or live
 protection applies, classify it `dispose`, not `land`. The disposer requires the inventory's

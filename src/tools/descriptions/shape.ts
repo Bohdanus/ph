@@ -635,3 +635,5 @@ export const shapeDescriptions: Record<
     ],
   },
 };
+
+shapeDescriptions.rectangle.appNotes = `${shapeDescriptions.rectangle.appNotes ?? ''} A click without a drag opens the Create Rectangle dialog instead of creating a 1 px shape; Width and Height must each be at least 1 px.`;
