@@ -655,7 +655,13 @@ export const useLayers = () => {
       };
       const newRect = reduceRect(worldRect, newPos);
 
-      source = { kind: 'tool', ...sourceArgs, args: { ...args, rect: newRect }, pos: newPos };
+      source = {
+        kind: 'tool',
+        ...sourceArgs,
+        args: { ...args, rect: newRect },
+        pos: newPos,
+        backingScale,
+      };
     } else {
       // Shape and draw callers derive `pos` from document-space points. The
       // no-pos branch above is the only path that converts canvas geometry;
@@ -665,6 +671,7 @@ export const useLayers = () => {
         ...sourceArgs,
         args: { ...args },
         pos: { ...pos },
+        backingScale,
       } as ToolLayerSource; // clone args anyway
     }
 

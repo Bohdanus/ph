@@ -130,6 +130,46 @@ describe('tool layer source conversion', () => {
     expect(layerSource.canvas).toBe(canvas);
   });
 
+  it('accepts a recorded backing scale without adding it to the durable source', () => {
+    const registry = new AssetRegistry();
+    const layerSource = { ...toolSource('shape'), backingScale: 2 };
+    const { document, diagnostics } = convert(registry, {
+      id: 'create-scaled-tool',
+      actionName: NEW_LAYER_ACTION,
+      layerId: 'tool-scaled',
+      layerSource,
+    });
+
+    expect(diagnostics).toEqual([]);
+    const created = document.history[0]?.operation;
+    if (created?.kind !== 'create-layer') throw new Error('expected a create-layer operation');
+    expect(created.layer.source.kind).toBe('vector');
+    expect(created.layer.source).not.toHaveProperty('backingScale');
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '2'])(
+    'rejects invalid tool-source backing scale %s',
+    (backingScale) => {
+      const registry = new AssetRegistry();
+      const layerSource = { ...toolSource('shape'), backingScale } as unknown as ToolLayerSource;
+      const { document, diagnostics } = convert(registry, {
+        id: 'create-invalid-scale',
+        actionName: NEW_LAYER_ACTION,
+        layerId: 'tool-invalid-scale',
+        layerSource,
+      });
+
+      expect(document.history).toEqual([]);
+      expect(document.cursor).toBe(-1);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toMatchObject({
+        historyId: 'create-invalid-scale',
+        severity: 'error',
+        code: 'invalid-history-entry',
+      });
+    }
+  );
+
   it('converts a creator paint source with its placement', () => {
     const registry = new AssetRegistry();
 

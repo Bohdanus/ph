@@ -355,6 +355,17 @@ describe('createLayerSource tool sources', () => {
     processor.mockRestore();
   });
 
+  it('uses the tool source backing scale when no scale is supplied by the caller', () => {
+    const raster = new OffscreenCanvas(40, 20);
+    const source = toolSource({ backingScale: 2 });
+    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [raster]);
+
+    createLayerSource({ layers: {}, source });
+
+    expect(processor).toHaveBeenCalledWith({ size: source.pos, backingScale: 2 });
+    processor.mockRestore();
+  });
+
   it('keeps the creator source attached to the layer for replay', () => {
     const raster = new OffscreenCanvas(20, 10);
     const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [raster]);

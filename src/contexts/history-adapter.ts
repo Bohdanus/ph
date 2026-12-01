@@ -361,7 +361,7 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
       break;
     case 'tool':
       requiredSourceKeys = ['args'];
-      optionalSourceKeys = ['canvas'];
+      optionalSourceKeys = ['canvas', 'backingScale'];
       break;
     default:
       return undefined;
@@ -401,6 +401,13 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
   if (kind === 'blank' && (typeof value.color !== 'string' || typeof value.opacity !== 'number')) return undefined;
   if (kind === 'image' && value.name !== undefined && typeof value.name !== 'string') return undefined;
   if (kind === 'tool' && !hasSafeDataTree(value.args)) return undefined;
+  if (
+    kind === 'tool' &&
+    value.backingScale !== undefined &&
+    (typeof value.backingScale !== 'number' || !Number.isFinite(value.backingScale) || value.backingScale <= 0)
+  ) {
+    return undefined;
+  }
   return value as LayerSource;
 }
 

@@ -13,11 +13,16 @@ import { NEW_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 type DrawLayersToCanvas = (canvas: HTMLCanvasElement, layers: readonly Layer[], frame: DocumentFrame) => boolean;
 
 const drawLayersToCanvas = vi.hoisted(() => vi.fn<DrawLayersToCanvas>(() => true));
+const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
   return { ...actual, drawLayersToCanvas };
 });
+
+vi.mock('../../hooks/useDevicePixelRatio.ts', () => ({
+  useDevicePixelRatio: () => devicePixelRatio.value,
+}));
 
 // The affine boundary is the only way to reach the defensive guards in
 // `tempUpdateLayer`; both wrappers delegate to the real implementation unless a
@@ -117,6 +122,7 @@ function shapeArgs(overrides: Partial<ToolArgs> = {}): ToolArgs {
 
 beforeEach(() => {
   drawLayersToCanvas.mockClear();
+  devicePixelRatio.value = 1;
   affineControl.trapezoidCheckFailure = null;
   affineControl.transformResult = undefined;
 });
@@ -299,6 +305,7 @@ describe('useLayers createLayerFromTool geometry', () => {
   it('serializes the Shape Tool source before the typed durable create remains ownership-gated', () => {
     const raster = new OffscreenCanvas(20, 10);
     const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [raster]);
+    devicePixelRatio.value = 2;
     const { result } = setup();
     const openingSource: LayerSource = {
       kind: 'blank',
@@ -361,7 +368,8 @@ describe('useLayers createLayerFromTool geometry', () => {
     const historyItem = store.history.at(-1);
     expect(historyItem).toMatchObject({ actionName: NEW_LAYER_ACTION, layerId: layer!.id });
     const serializedSource = historyItem?.layerSource;
-    expect(serializedSource).toMatchObject({ kind: 'tool', args: normalizedArgs, pos });
+    expect(serializedSource).toMatchObject({ kind: 'tool', args: normalizedArgs, pos, backingScale: 2 });
+    expect(processor).toHaveBeenCalledWith({ size: pos, backingScale: 2 });
     expect(serializedSource).not.toBe(layer!.source);
     if (serializedSource?.kind !== 'tool' || layer!.source?.kind !== 'tool') {
       throw new Error('Expected the Shape Tool source in both the layer and its history item');
@@ -380,6 +388,7 @@ describe('useLayers createLayerFromTool geometry', () => {
       id: layer!.id,
       source: { kind: 'vector', toolName: 'shape', args: normalizedArgs, sourcePos: pos },
     });
+    expect(durableEntry.operation.layer.source).not.toHaveProperty('backingScale');
     expect(store.durablePresentation.status).toBe('unpublished');
     expect(store.renderSelector.source).toBe('legacy');
     processor.mockRestore();
