@@ -15,6 +15,22 @@ type ChromeForTestingEnvironment = Readonly<{
   ProgramFiles?: string;
 }>;
 
+type ChromeForTestingProcessEnvironment = Readonly<Record<string, string | undefined>>;
+
+type ChromeForTestingVersionProbe = Readonly<{
+  command: string;
+  args: readonly string[];
+  env?: Record<string, string | undefined>;
+}>;
+
+const WINDOWS_CHROME_EXECUTABLE_ENV = 'PHOTOPEA_CHROME_FOR_TESTING_EXECUTABLE';
+const WINDOWS_CHROME_VERSION_PROBE_SCRIPT = [
+  '$version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($env:PHOTOPEA_CHROME_FOR_TESTING_EXECUTABLE).ProductVersion',
+  '$match = [regex]::Match([string]$version, "\\d+\\.\\d+\\.\\d+\\.\\d+")',
+  'if (-not $match.Success) { [Console]::Error.WriteLine("Chrome executable has no four-part product version"); exit 1 }',
+  '[Console]::Out.Write($match.Value)',
+].join('; ');
+
 const targets: Record<string, ChromeForTestingTarget> = {
   'linux:arm64': {
     platform: 'linux-arm64',
@@ -61,8 +77,17 @@ export function getChromeForTestingTarget(platform = process.platform, arch = pr
   return target;
 }
 
-export function getChromeForTestingVersionProbeArgs(platform = process.platform): readonly string[] {
-  return platform === 'win32' ? ['--disable-breakpad', '--version'] : ['--version'];
+export function getChromeForTestingVersionProbe(
+  executablePath: string,
+  platform = process.platform,
+  environment: ChromeForTestingProcessEnvironment = process.env
+): ChromeForTestingVersionProbe {
+  if (platform !== 'win32') return { command: executablePath, args: ['--version'] };
+  return {
+    command: 'powershell.exe',
+    args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_CHROME_VERSION_PROBE_SCRIPT],
+    env: { ...environment, [WINDOWS_CHROME_EXECUTABLE_ENV]: executablePath },
+  };
 }
 
 export function getChromeForTestingInstallDirectory(
