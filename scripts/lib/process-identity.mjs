@@ -66,7 +66,7 @@ export function processStartToken(
     try {
       result = run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
         encoding: 'utf8',
-        timeout: 5_000,
+        timeout: 10_000,
         windowsHide: true,
       });
     } catch {
