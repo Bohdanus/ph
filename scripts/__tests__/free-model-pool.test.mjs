@@ -1507,7 +1507,7 @@ console.log(JSON.stringify({ type: 'text', part: { text: 'complete answer' } }))
         };
 
         expect(resolveOpenCodeCommand(basename(script), options)).toBeNull();
-        expect(resolveOpenCodeCommand(command, options)).toBe(realpathSync.native(command));
+        expect(realpathSync(resolveOpenCodeCommand(command, options))).toBe(realpathSync(command));
         expect(resolveOpenCodeCommand(script, options)).toBe(script);
         await expect(
           runOpenCodeCompletion({

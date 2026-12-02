@@ -40,15 +40,15 @@ describe('Kilo CLI discovery', () => {
 
     try {
       await mkdir(projectRoot, { recursive: true });
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: [callerBin, trustedBin].join(delimiter),
-          cwd: callerRoot,
-          projectRoot,
-          home: join(directory, 'empty-home'),
-        })
-      ).resolves.toBe(realpathSync(trustedKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: [callerBin, trustedBin].join(delimiter),
+        cwd: callerRoot,
+        projectRoot,
+        home: join(directory, 'empty-home'),
+      });
+      expect(resolved).not.toBeNull();
+      expect(realpathSync(resolved)).toBe(realpathSync(trustedKilo));
       expect(existsSync(callerKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -247,17 +247,17 @@ describe('Kilo CLI discovery', () => {
         }
         throw error;
       }
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: [projectBin, binAlias, ancestorBin, executableAliasDirectory, join(directory, 'path')].join(
-            delimiter
-          ),
-          home: join(directory, 'home'),
-          cwd: projectRoot,
-          projectRoot,
-        })
-      ).resolves.toBe(realpathSync(pathKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: [projectBin, binAlias, ancestorBin, executableAliasDirectory, join(directory, 'path')].join(
+          delimiter
+        ),
+        home: join(directory, 'home'),
+        cwd: projectRoot,
+        projectRoot,
+      });
+      expect(resolved).not.toBeNull();
+      expect(realpathSync(resolved)).toBe(realpathSync(pathKilo));
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -276,15 +276,15 @@ describe('Kilo CLI discovery', () => {
     try {
       await mkdir(projectRoot, { recursive: true });
       await writeExecutable(join(ancestorBin, 'other'), 'process.exit(0);');
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: join(directory, 'global-bin'),
-          home: join(directory, 'home'),
-          cwd: projectRoot,
-          projectRoot,
-        })
-      ).resolves.toBe(realpathSync(externalKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: join(directory, 'global-bin'),
+        home: join(directory, 'home'),
+        cwd: projectRoot,
+        projectRoot,
+      });
+      expect(resolved).not.toBeNull();
+      expect(realpathSync(resolved)).toBe(realpathSync(externalKilo));
       await expect(
         resolveKiloCli({
           command: '',
@@ -365,8 +365,10 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        expect(spawnArgs.at(-1)).toContain(safeShim);
-        expect(spawnArgs.at(-1)).not.toContain(projectShim);
+        const resolvedShim = spawnArgs.at(-1).match(/^"([^"]+)"/)?.[1];
+        expect(resolvedShim).toBeDefined();
+        expect(realpathSync(resolvedShim)).toBe(realpathSync(safeShim));
+        expect(realpathSync(resolvedShim)).not.toBe(realpathSync(projectShim));
         expect(spawnArgs.at(-1)).not.toContain(safeExecutable);
         expect(spawnOptions.env.PATH).not.toContain(projectBin);
         expect(spawnOptions.env.PATHEXT).toBeUndefined();

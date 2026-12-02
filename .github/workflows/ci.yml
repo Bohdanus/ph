@@ -239,12 +239,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Scope the migration bypass to this test process so Windows-only internals
-      # can be exercised without weakening production orchestration guards.
+      # Native Windows orchestration is unsupported; these integration suites
+      # exercise POSIX locks, process groups, and filesystem semantics.
       - name: Run script unit tests on Windows
         env:
           PH_ALLOW_WIN32: '1'
-        run: npm run test -- scripts/__tests__
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
 
       - name: Run E2E helper unit tests on Windows
         run: npm run test:e2e:unit
