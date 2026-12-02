@@ -66,8 +66,7 @@ const ALLOW_ENV = 'PLAYWRIGHT_ALLOW_HEADED';
 /**
  * The two environment variables that become the HTML reporter's own `open` option.
  *
- * `playwright/lib/runner/index.js:3510-3511`, read by
- * `getHtmlReportOptionProcessEnv()`. Neither is documented; both outrank
+ * `getHtmlReportOptionProcessEnv()` in Playwright's runner. Neither is documented; both outrank
  * `playwright.config.ts`, which is the whole problem.
  */
 const HTML_OPEN_ENV_VARS = ['PLAYWRIGHT_HTML_OPEN', 'PW_TEST_HTML_REPORT_OPEN'] as const;
@@ -76,29 +75,29 @@ const HTML_OPEN_ENV_VARS = ['PLAYWRIGHT_HTML_OPEN', 'PW_TEST_HTML_REPORT_OPEN'] 
  * The one value of the above that opens nothing.
  *
  * `htmlReportOptions` is exactly `['always', 'never', 'on-failure']`
- * (`runner/index.js:3401`), so `never` is the single honest spelling of "do not open
+ * in Playwright's runner, so `never` is the single honest spelling of "do not open
  * this". Anything else that is truthy — `always`, `on-failure`, or a typo, which
- * Playwright reports as a configuration error and then ignores
- * (`runner/index.js:3514-3517`), leaving the `"on-failure"` fall-through in place —
+ * Playwright reports as a configuration error and then ignores, leaving the
+ * `"on-failure"` fall-through in place —
  * is refused here.
  */
 const NON_OPENING_HTML_OPEN = 'never';
 
 /**
  * The environment variable that names an EXTRA reporter, appended to the configured
- * list rather than replacing it: `runner/index.js:5221-5228`. It is constructed with
- * `reporterCommandOptions` and nothing else (`runner/index.js:5250-5256`), so an `html`
+ * list rather than replacing it in Playwright's runner. It is constructed with
+ * `reporterCommandOptions` and nothing else, so an `html`
  * here reaches the same `_resolveOptions()` as one from the CLI.
  */
 const REPORTER_ENV_VAR = 'PW_TEST_REPORTER';
 
 /**
- * The two CLI options that reach the reporter list (`cli/testActions.js:119,189`).
+ * The two CLI options that reach the reporter list in Playwright's CLI action handler.
  *
  * They are not equivalent, and the difference is why both are here.
  * `--reporter` REPLACES the configured list outright —
  * `reporter: [...takeFirst(configCLIOverrides.reporter, resolveReporters(userConfig.reporter, …))]`
- * at `common/index.js:522` — so it throws away the `open: 'never'` in
+ * in Playwright's config override resolution — so it throws away the `open: 'never'` in
  * `playwright.config.ts` along with the `list` reporter, and the replacement
  * `[['html']]` carries no options at all. `--add-reporter` APPENDS, so the configured
  * reporter keeps `open: 'never'` and a second `HtmlReporter` arrives beside it with no
@@ -244,9 +243,9 @@ function refuseVisibleBrowser(config: FullConfig): void {
   // `--headed` and `--debug`.
   //
   // `--ui` WAS IN THIS LIST AND IS DELIBERATELY NOT ANY MORE. It could never fire
-  // here: `runUIMode` is reached from `cli/testActions.js:62` and RETURNS at :77, while
+  // here: `runUIMode` returns from Playwright's CLI action handler, while
   // `globalSetup` only exists inside `runAllTestsWithConfig`
-  // (`runner/index.js:6949-6954`). So the branch read as a guarantee it never provided
+  // the normal test task list is built by Playwright's runner. So the branch read as a guarantee it never provided
   // — a reader would conclude `--ui` was covered at the layer that is supposed to cover
   // it, and it is covered one layer out, in `kilo.jsonc`, by a rule on the flag itself
   // rather than on the command that carries it. A branch for a condition this function
@@ -312,14 +311,13 @@ function refuseVisibleBrowser(config: FullConfig): void {
  *
  *     open: getHtmlReportOptionProcessEnv() || this._options.open || "on-failure"
  *
- * (node_modules/playwright/lib/runner/index.js:3450) and `getHtmlReportOptionProcessEnv()`
- * is `process.env.PLAYWRIGHT_HTML_OPEN || process.env.PW_TEST_HTML_REPORT_OPEN`
- * (`runner/index.js:3511`). So EITHER variable silently outranks the config. Failing
+ * `getHtmlReportOptionProcessEnv()` reads the two environment variables. So EITHER
+ * variable silently outranks the config. Failing
  * that, `"on-failure"` is what a reporter configured with NO `open` option resolves to
  * — which is exactly what a CLI `--reporter` produces.
  *
  * `showHTMLReport` then serves the report, opens it in the default browser, and awaits
- * a promise that is never resolved (`runner/index.js:3581-3585`). A window AND a process
+ * a promise that is never resolved by Playwright's report viewer. A window AND a process
  * that never prints a summary and never exits. `refuseVisibleBrowser` sees none of it:
  * no browser is launched, `config.argv` carries no flag, and every project still
  * resolves to `headless: true`.
@@ -364,7 +362,7 @@ export interface WindowHazard {
 export function checkHtmlOpenEnv(env: Record<string, string | undefined>): WindowHazard | null {
   for (const variable of HTML_OPEN_ENV_VARS) {
     const value = env[variable];
-    // Empty is falsy, so Playwright ignores it (`runner/index.js:3513`); refusing an
+    // Empty is falsy, so Playwright ignores it; refusing an
     // empty value would be refusing something that cannot open anything.
     if (!value || value === NON_OPENING_HTML_OPEN) continue;
     return {
@@ -386,7 +384,7 @@ export function checkHtmlOpenEnv(env: Record<string, string | undefined>): Windo
  *
  * There is no CLI syntax for reporter OPTIONS at all — `resolveReporterOption` splits
  * the value on `,` and hands each name to `resolveReporter` with nothing else
- * (`cli/testActions.js:165-168`) — so "names `html`" and "names `html` with an `open`"
+ * in Playwright's CLI action handler — so "names `html`" and "names `html` with an `open`"
  * are the same condition on this path, and there is no way to write the safe one.
  */
 export function checkHtmlReporterSelection(options: {
@@ -403,7 +401,7 @@ export function checkHtmlReporterSelection(options: {
 
   for (const [index, arg] of options.argv.entries()) {
     // Everything after a bare `--` is a positional filter rather than an option, and
-    // commander stops parsing options there (`program.js:51-52`). Refusing a grep
+    // commander stops parsing options there. Refusing a grep
     // filter that happens to spell `--reporter=html` would be refusing a legitimate
     // way to select tests.
     if (arg === '--') break;
@@ -430,7 +428,7 @@ export function checkHtmlReporterSelection(options: {
  *
  * Exact, comma-separated, no trimming and no case folding, because that is what
  * Playwright does: `resolveReporter` tests `builtInReporters.includes(id)`
- * (`cli/testActions.js:201-208`), so `--reporter=HTML` is not the html reporter to
+ * in Playwright's CLI action handler, so `--reporter=HTML` is not the html reporter to
  * Playwright either — it tries `require.resolve('HTML')` and fails loudly. Refusing it
  * here would replace an accurate error with a misleading one.
  */
@@ -447,7 +445,7 @@ function refuseOpeningHtmlReport(hazard: WindowHazard | null): void {
       '',
       `This run ${hazard.why}. When the report opens, Playwright serves it, hands it to the`,
       'default browser, and then waits on a promise it never resolves',
-      '(node_modules/playwright/lib/runner/index.js:3581-3585) — so the run does not print a',
+      'by Playwright report viewer — so the run does not print a',
       'summary, does not set an exit code, and does not end until it is killed.',
       '',
       "playwright.config.ts asks for `open: 'never'` on purpose, and asking is not the same as",
@@ -475,18 +473,17 @@ function refuseOpeningHtmlReport(hazard: WindowHazard | null): void {
  *     if (req.headers["sec-fetch-dest"] === "script" || isJSRequest(url) ||
  *         isImportRequest(url) || isCSSRequest(url) || isHTMLProxy(url))
  *
- * (node_modules/vite/dist/node/chunks/node.js:19841). A plain `fetch` to the base
+ * in Vite's transform middleware. A plain `fetch` to the base
  * URL has no `sec-fetch-dest` header, and `isJSRequest("/")` is false because the
- * path ends in `/` and the extension-less clause requires the opposite
- * (node.js:2139-2144). So the `GET /` that Playwright's own `webServer` plugin
- * already made before `globalSetup` runs (isURLAvailable, coreBundle.js:8889, and
- * `/` is short-circuited by the middleware's own `knownIgnoreList` at node.js:19750)
+ * path ends in `/` and the extension-less clause requires the opposite. So the `GET /`
+ * that Playwright's own `webServer` plugin already made before `globalSetup` runs
+ * (through `isURLAvailable`, with `/` short-circuited by Vite's `knownIgnoreList`)
  * walks none of the module graph. The first real page load pays the whole transform
  * cost, and the first few specs lose their 5s assertion budget to it. TEST-FLAKES §8.
  *
  * The request that DOES reach the transform gate is the module entry, so that is
- * what this fetches. `server.preTransformRequests` (default true, node.js:24640)
- * then crawls and pre-transforms the graph from the entry, recursively (node.js:26159).
+ * what this fetches. `server.preTransformRequests` defaults to true.
+ * then crawls and pre-transforms the graph from the entry, recursively.
  *
  * Why `fetch` and not another browser: the separate headless version probe above does
  * not navigate or warm the app. A browser-based warmup would start another process and
@@ -604,11 +601,11 @@ export interface WarmupPlan {
  * - The derived entry lands outside the base path. `index.html` is read off disk
  *   and its `src` is usually root-absolute, so `new URL('/src/main.tsx', 'http://h/app')`
  *   silently drops `/app`. A `base` on the Vite config would do the same; there is
- *   none today (`vite.config.ts:6-35`), which is exactly why this check is here
+ *   none today, which is exactly why this check is here
  *   rather than a comment saying the path cannot change.
  *
  * There is deliberately no `--list` branch, and there was one. It was unreachable:
- * `playwright/lib/runner/index.js:6946-6954` builds the task list in a ternary, and
+ * Playwright's runner builds the task list in a ternary, and
  * the `listMode` arm is `[createLoadTask, createReportBeginTask]` with
  * `createGlobalSetupTasks` in the OTHER arm only, so `globalSetup` never runs under
  * `--list`. A branch for a condition the runner cannot produce is not a safety
@@ -790,8 +787,8 @@ function readIndexHtml(): string | null {
 /**
  * The base URL the tests will actually navigate to.
  *
- * `FullConfig` has no top-level `use` — only `projects[].use` (playwright/types
- * test.d.ts:2043, 774) — so the top-level `use.baseURL` in `playwright.config.ts`
+ * `FullConfig` has no top-level `use` — only `projects[].use` in Playwright's type
+ * definitions — so the top-level `use.baseURL` in `playwright.config.ts`
  * reaches this function already merged into every project. The first project that
  * declares one wins, and `PLAYWRIGHT_BASE_URL` is the fallback for a config with no
  * project-level base URL at all.
@@ -807,7 +804,7 @@ export function resolvedBaseUrl(config: Pick<FullConfig, 'projects'>): string | 
 /**
  * The origin the dev server this run started is served from, when the config starts
  * one. `FullConfig.webServer` is `null` for an array of servers and for a config with
- * no `webServer` block at all (`playwright/lib/common/index.js:541-549`), and `url`
+ * no `webServer` block at all, and `url`
  * is absent when the block configures `port` instead.
  *
  * The warm-up needs this because `webServer.url` and the project `use.baseURL` are

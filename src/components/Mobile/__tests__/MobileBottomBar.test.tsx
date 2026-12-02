@@ -34,6 +34,7 @@ describe('MobileBottomBar', () => {
     setTool('draw');
   });
 
+  // Rendering the complete toolbar registry took 2.2s alone and exceeded 5s in the full WSL gate.
   it('derives one tile per desktop rail group, so every tool in the registry is on the bar', () => {
     render(<MobileBottomBar isToolSheetOpen={false} onToggleToolSheet={vi.fn()} onOpenLayers={vi.fn()} />);
 
@@ -44,7 +45,7 @@ describe('MobileBottomBar', () => {
     for (const group of railGroups) {
       expect(screen.getByRole('button', { name: group[0].label })).toBeInTheDocument();
     }
-  });
+  }, 15_000);
 
   it('reaches the tools that the old hand-written list predated', () => {
     // The old list was `MOBILE_TOOLS: MobileToolItem[]` — a literal that nothing

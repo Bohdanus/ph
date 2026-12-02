@@ -47,7 +47,7 @@ import { resizeCanvas } from '../../util/canvas.ts';
 import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/document-gesture.ts';
-import { setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
+import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { SELECTION_PRESERVING_TOOL_NAMES } from '../../util/selection-tool-support.ts';
 
@@ -114,9 +114,7 @@ const Main = () => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || !hasImage || toolName === 'text') return;
-      event.preventDefault();
-      setTemporaryHandActive(true);
+      if (!beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
       setSpacePressed(true);
     };
     const handleKeyUp = (event: KeyboardEvent) => {

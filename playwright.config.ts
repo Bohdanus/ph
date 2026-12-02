@@ -23,8 +23,19 @@ recordRawPlaywrightUiInvocation();
  * alone when the caller has already chosen one, and under `CI`.
  */
 const port = process.env.PLAYWRIGHT_PORT ?? '5173';
-const baseUrl = `http://localhost:${port}`;
+const baseUrl = `http://127.0.0.1:${port}`;
+const configuredBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
+const testBaseUrl = configuredBaseUrl ?? baseUrl;
+const configuredChannel = process.env.PLAYWRIGHT_CHANNEL;
+const pinnedChromePath = process.env.PLAYWRIGHT_CHROME_PATH;
 const ci = isCi(process.env);
+const usePinnedChromePath = Boolean(pinnedChromePath) && (ci || !configuredChannel || configuredChannel === 'chrome');
+const useChromeForTestingFallback = !usePinnedChromePath && (ci || !configuredChannel);
+const browserSelection = usePinnedChromePath
+  ? { launchOptions: { executablePath: pinnedChromePath } }
+  : useChromeForTestingFallback
+    ? { launchOptions: { executablePath: getChromeForTestingExecutablePath() } }
+    : { channel: configuredChannel ?? 'chrome' };
 
 export default defineConfig({
   testDir: './e2e',
@@ -115,7 +126,7 @@ export default defineConfig({
      * for EVERY invocation, including a bare `npx playwright test`:
      *   E2E_ALLOW_REMOTE=1 PLAYWRIGHT_BASE_URL=https://staging.example.com npx playwright test
      * The run logs which origin it loaded. See e2e/README.md. */
-    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? baseUrl,
+    baseURL: testBaseUrl,
     // HEADLESS IS THE DEFAULT. Do not flip this to headed-on-local.
     //
     // A headed browser puts a live, clickable window on the operator's desktop for
@@ -182,12 +193,8 @@ export default defineConfig({
       name: 'Google Chrome',
       use: {
         ...devices['Desktop Chrome'],
-        // CI and normal local runs use this exact Chrome for Testing build. The
-        // CI path ignores channel overrides so an ambient variable cannot drift
-        // the browser; local PLAYWRIGHT_CHANNEL opts into a branded alternative.
-        channel: ci ? undefined : process.env.PLAYWRIGHT_CHANNEL,
-        launchOptions:
-          ci || !process.env.PLAYWRIGHT_CHANNEL ? { executablePath: getChromeForTestingExecutablePath() } : undefined,
+        // The trusted workflow pin wins; local channel overrides stay explicit.
+        ...browserSelection,
       },
     },
   ],

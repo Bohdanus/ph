@@ -24,6 +24,7 @@ describe('AutoSaveRecoveryBanner', () => {
     vi.restoreAllMocks();
   });
 
+  // This render took 1.1s in isolation and exceeded 5s during the full WSL gate.
   it('renders the recovery title and message', () => {
     render(<AutoSaveRecoveryBanner metadata={baseMetadata} recovering={false} onRecover={noop} onDismiss={noop} />);
 
@@ -31,7 +32,7 @@ describe('AutoSaveRecoveryBanner', () => {
     expect(screen.getByRole('heading', { name: 'Recovery Available' })).toBeInTheDocument();
     expect(screen.getByTestId('autosave-recovery-dismiss-button').textContent).toBe('Dismiss');
     expect(screen.getByTestId('autosave-recovery-recover-button').textContent).toBe('Recover');
-  });
+  }, 15_000);
 
   it('formats the saved-at timestamp in the local time', () => {
     render(<AutoSaveRecoveryBanner metadata={baseMetadata} recovering={false} onRecover={noop} onDismiss={noop} />);

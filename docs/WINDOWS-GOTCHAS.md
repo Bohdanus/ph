@@ -82,3 +82,24 @@ different Git path spellings. Use paths in the syntax expected by the selected
 Git executable, and verify the checkout with pwd plus
 git rev-parse --show-toplevel before editing or making Git changes. Never
 repair .git, gitdir, or commondir by hand.
+
+## Test execution on Windows / WSL
+
+**Do not run the full unit test suite (`npm run test`) on Windows or WSL.** The suite
+contains ~13,600 tests and takes 2+ hours due to process spawn overhead, file locking
+contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+
+**Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
+
+- Push to a branch and let GitHub Actions run the full `ci` workflow
+- Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
+- For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
+
+The pre-push hook runs the full suite by default. On Windows this will hang.
+Options:
+
+1. Skip locally with `HUSKY=0 git push` and rely on CI
+2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+
+The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
+only lint, typecheck, and build. This is the correct local gate.

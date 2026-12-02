@@ -590,7 +590,7 @@ describe('HistoryTab durable historyPanelProjection', () => {
 
     // historyIndex === 1 marks the middle entry as the current state.
     expect(items[1]).toHaveClass('bg-white');
-    expect(screen.getByTitle('Current state')).toHaveTextContent('👈');
+    expect(screen.getByText('👈')).toHaveAttribute('title', 'Current state');
 
     // Dispatch still flows through the row's own originalIndex and item id.
     fireEvent.click(items[0]);

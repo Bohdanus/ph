@@ -110,6 +110,28 @@ drop.
   timing-sensitive measurement, so its dedicated spec is excluded from the parallel suite
   and run through `npm run test:performance` with one Vitest worker after the unit suite in
   the push gate and Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
+
+### Windows / WSL test execution
+
+**Do not run `npm run test` (full unit suite) on Windows or WSL.** The suite
+contains ~13,600 tests and takes 2+ hours due to process spawn overhead,
+file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+
+**Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
+
+- Push to a branch and let GitHub Actions run the full `ci` workflow
+- Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
+- For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
+
+The pre-push hook runs the full suite by default. On Windows this will hang.
+Options:
+
+1. Skip locally with `HUSKY=0 git push` and rely on CI
+2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+
+The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
+only lint, typecheck, and build. This is the correct local gate.
+
 - `npm run test:e2e` is a WRAPPER (`scripts/e2e-run.mjs`), not `playwright test`:
   it starts its **own** dev server on a port it picks, makes attaching to any other
   server impossible, writes the run's output to its own directory, records its
