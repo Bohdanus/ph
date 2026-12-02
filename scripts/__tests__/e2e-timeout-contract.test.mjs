@@ -73,6 +73,7 @@ function readCiE2EMatrix(workflow = ciWorkflow) {
         shard: Number(fields.shard),
         shards: Number(fields.shards),
         jobTimeoutMinutes: Number(fields.timeout),
+        installCommand: fields['install-command'],
       };
     });
 }
@@ -286,6 +287,11 @@ describe('E2E timeout contract', () => {
         }[entry.platform]
       );
       expect(entry.shards).toBe(2);
+      expect(entry.installCommand).toBe(
+        entry.platform === 'linux'
+          ? 'npx playwright install-deps chromium && npm run test:e2e:install'
+          : 'npm run test:e2e:install'
+      );
 
       const playwrightTimeoutMinutes = entry.platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
       expect(entry.jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);

@@ -331,37 +331,37 @@ jobs:
             shard: 1
             shards: 2
             timeout: 35
-            chrome-version: '156.0.8078.80'
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.80'
+            install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 1
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.80'
+            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 2
             shards: 2
             timeout: 35
-            chrome-version: '156.0.8078.80'
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.80'
+            install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
             timeout: 40
-            chrome-version: '156.0.8078.80'
+            install-command: npm run test:e2e:install
     needs: validate-dispatch
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
