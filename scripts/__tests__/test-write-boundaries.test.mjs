@@ -311,7 +311,7 @@ const REVIEWED = {
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=21 subprocess:execFileSync=3`,
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=3 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=9 filesystem-write:rmSync=1 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=33 subprocess:execFileSync=4`,
   },
   'codex-family.test.mjs': {
     scope:
