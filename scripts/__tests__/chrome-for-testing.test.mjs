@@ -52,6 +52,18 @@ describe('pinned Chrome for Testing target', () => {
       { LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local' },
       'C:\\Users\\runneradmin\\AppData\\Local',
     ],
+    [
+      'win32',
+      'x64',
+      'win64',
+      ['chrome-win64', 'chrome.exe'],
+      {
+        CI: 'true',
+        LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local',
+        ProgramFiles: 'C:\\Program Files',
+      },
+      'C:\\Program Files',
+    ],
   ])('derives the executable path for %s/%s', (platform, arch, browserPlatform, executableParts, environment, root) => {
     const joinPath = platform === 'win32' ? win32.join : join;
     const installDirectory = joinPath(root, 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, browserPlatform);
@@ -62,10 +74,20 @@ describe('pinned Chrome for Testing target', () => {
       joinPath(installDirectory, ...executableParts)
     );
     if (platform === 'win32') expect(installDirectory).not.toContain('\\Temp\\');
+    if (platform === 'win32' && environment.CI === 'true') expect(installDirectory).toContain('\\Program Files\\');
   });
 
-  it('requires LOCALAPPDATA rather than falling back to the Windows temp directory', () => {
+  it('requires LOCALAPPDATA for local Windows installs', () => {
     expect(() => getChromeForTestingInstallDirectory('win32', 'x64', {})).toThrow('LOCALAPPDATA is required');
+  });
+
+  it('requires ProgramFiles for Windows CI instead of falling back to LOCALAPPDATA', () => {
+    expect(() =>
+      getChromeForTestingInstallDirectory('win32', 'x64', {
+        CI: 'true',
+        LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local',
+      })
+    ).toThrow('ProgramFiles is required');
   });
 
   it('fails closed on unknown runner platforms', () => {
