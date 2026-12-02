@@ -1528,9 +1528,12 @@ It is a command, not a gate, and no commit may be blocked on it. Two automatic p
 `scripts/merge-release.mjs`: `.husky/post-merge` after a completed Git merge, and
 `scripts/main-landing.mjs` after a pinned landing commit. The pinned landing prepares its
 merge with `--no-commit`, so Git does not invoke `post-merge` for that flow. The script acts
-only when the current checkout is on the base branch. It compares `ORIG_HEAD` with the
-previous entry in that branch's reflog; if they disagree or either is unavailable, it
-reports the transition as unproven and releases nothing. Otherwise it considers only clean
+only when the current checkout is on the base branch. For pinned CAS landings, the caller
+supplies the exact previous and new base tips; release proceeds only when the new tip is still
+the current base and its first parent is exactly the supplied previous tip. A stale or
+non-adjacent transition releases nothing. For legacy `post-merge`, it compares `ORIG_HEAD`
+with the previous entry in that branch's reflog; if they disagree or either is unavailable,
+it reports the transition as unproven and releases nothing. Otherwise it considers only clean
 branches newly reachable from the captured base-tip snapshot. It refuses duplicate branch
 checkouts because the board keys by branch, and a concurrent later landing cannot widen the
 captured snapshot. Board heartbeat age is not evidence that an editor stopped: a chat can
