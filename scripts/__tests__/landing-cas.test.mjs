@@ -593,6 +593,7 @@ describe('compare-and-swap main landing', () => {
     expect(readFileSync(join(repo.root, 'nested', 'local.txt'), 'utf8')).toBe('ignored local data\n');
     expect(readFileSync(join(repo.root, 'nested', 'sibling.txt'), 'utf8')).toBe('unrelated ignored data\n');
     expect(repo.git('rev-parse', 'HEAD')).toBe(repo.base);
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout')).toBe('');
     expect(repo.git('status', '--porcelain=v1')).toBe('');
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
