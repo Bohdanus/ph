@@ -221,6 +221,50 @@ describe('autosave-storage: IndexedDB unavailable', () => {
   });
 });
 
+describe('autosave-storage: restricted IndexedDB getter', () => {
+  let previousIndexedDbDescriptor: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    previousIndexedDbDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  });
+
+  afterEach(() => {
+    if (previousIndexedDbDescriptor) {
+      Object.defineProperty(globalThis, 'indexedDB', previousIndexedDbDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, 'indexedDB');
+    }
+    vi.resetModules();
+  });
+
+  it('imports and reports autosave unavailable when reading indexedDB throws SecurityError', async () => {
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+    vi.resetModules();
+
+    const storage = await import('../autosave-storage.ts');
+
+    expect(storage.isAutosaveAvailable()).toBe(false);
+  });
+
+  it('rethrows unexpected errors from the indexedDB getter', async () => {
+    const error = new Error('Unexpected indexedDB getter failure');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw error;
+      },
+    });
+    vi.resetModules();
+
+    await expect(import('../autosave-storage.ts')).rejects.toBe(error);
+  });
+});
+
 describe('autosave-storage: IndexedDB available', () => {
   let storage: StorageModule;
   let data: Map<string, unknown>;
