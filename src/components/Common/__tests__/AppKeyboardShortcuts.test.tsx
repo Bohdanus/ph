@@ -37,6 +37,9 @@ const storeState = vi.hoisted(
   () =>
     ({
       fileName: 'untitled.png',
+      documentId: 'document-1',
+      documentRevision: 0,
+      selectionClipboard: null as unknown,
       totalSize: { width: 800, height: 600 },
       documentFrame: { x: 0, y: 0, width: 800, height: 600 },
       hasImage: true,
@@ -54,6 +57,9 @@ const storeState = vi.hoisted(
       } as Record<string, { id: string; pos: { x: number; y: number }; isBedrock: boolean; locked: boolean }>,
     }) as {
       fileName: string;
+      documentId: string;
+      documentRevision: number;
+      selectionClipboard: unknown;
       totalSize: { width: number; height: number };
       documentFrame: { x: number; y: number; width: number; height: number };
       hasImage: boolean;
@@ -86,7 +92,7 @@ const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true }));
 const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, dispatch],
+  useStore: () => [{ ...storeState, getCurrentState: () => storeState }, dispatch],
 }));
 
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => ({ canUndo, undo, canRedo, redo }) }));
@@ -174,6 +180,9 @@ beforeEach(() => {
   pasteSelectionClipboard.mockResolvedValue(true);
   pasteSystemClipboardImage.mockResolvedValue(false);
   storeState.fileName = 'untitled.png';
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
+  storeState.selectionClipboard = null;
   storeState.totalSize = { width: 800, height: 600 };
   storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
   storeState.hasImage = true;
@@ -730,7 +739,7 @@ describe('AppKeyboardShortcuts clipboard', () => {
     press('v', { metaKey: true });
 
     expect(copyActiveSelection).toHaveBeenCalledTimes(1);
-    expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+    expect(pasteSelectionClipboard).toHaveBeenCalledExactlyOnceWith();
     await flushAsync();
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
@@ -744,7 +753,40 @@ describe('AppKeyboardShortcuts clipboard', () => {
     await flushAsync();
 
     expect(pasteSelectionClipboard).toHaveBeenCalledExactlyOnceWith();
-    expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith();
+    expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+      documentId: 'document-1',
+      documentRevision: 0,
+    });
+  });
+
+  it('does not replace a failed in-app paste with an unrelated system clipboard image', async () => {
+    pasteSelectionClipboard.mockResolvedValue(false);
+    storeState.selectionClipboard = { bitmap: {} };
+    renderShortcuts();
+
+    press('v', { metaKey: true });
+    await flushAsync();
+
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it('does not start the system clipboard fallback after the target document is replaced', async () => {
+    let resolveSelectionPaste!: (pasted: boolean) => void;
+    pasteSelectionClipboard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSelectionPaste = resolve;
+        })
+    );
+    renderShortcuts();
+
+    press('v', { metaKey: true });
+    storeState.documentId = 'incoming-document';
+    storeState.documentRevision += 1;
+    resolveSelectionPaste(false);
+    await flushAsync();
+
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
   it('reports a Meta+C copy that returns false instead of dropping the failure', () => {

@@ -491,7 +491,7 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
-type StoreContextState = StoreData & { getCurrentState: () => StoreData };
+type StoreContextState = StoreData & { getCurrentState: () => StoreData; isStoreMounted: () => boolean };
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
@@ -1540,6 +1540,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // ResizeObserver is a trigger; view-scale preservation must use the same client viewport as fit.
   useResizeObserverRAF(containerRef, () => reconcileViewScaleForWorkspace());
   const latestStateRef = useRef(storeState);
+  const isStoreMountedRef = useRef(true);
   const historyReplayAttemptRef = useRef(0);
   const historyReplayAttemptPendingRef = useRef(false);
   const historyReplayAttemptDocumentIdRef = useRef<string | null>(null);
@@ -2422,11 +2423,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [storeState.documentId]
   );
+  useLayoutEffect(() => {
+    isStoreMountedRef.current = true;
+    return () => {
+      isStoreMountedRef.current = false;
+    };
+  }, []);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     getCurrentState: () => latestStateRef.current,
+    isStoreMounted: () => isStoreMountedRef.current,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,
