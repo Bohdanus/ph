@@ -1,8 +1,14 @@
 # WSL2 Setup
 
-This guide prepares the photo editor for development inside WSL2. Keeping the
-checkout in Linux's filesystem provides reliable Linux tooling and avoids the
-slower file access that comes from running npm and Git against `/mnt/c`.
+WSL2 is the default runtime for agent work on Windows. Run Git, Node/npm, package
+scripts, checks, and builds inside a WSL checkout stored in Linux's filesystem.
+Do not use a Windows checkout or `/mnt/c` for routine project work; see
+[Windows Gotchas](WINDOWS-GOTCHAS.md) for host-specific cases.
+
+Keeping the checkout in Linux's filesystem provides reliable Linux tooling and
+avoids the slower file access that comes from running npm and Git against
+`/mnt/c`. For broad tests, use the remote pipeline in
+[TESTING.md](TESTING.md); WSL does not provide additional CPU or memory.
 
 ## Install WSL2
 

@@ -6,6 +6,10 @@ bind to the repository name, not its visibility.
 The mirror is a separate repository, not a GitHub fork, and does not sync automatically.
 A green mirror run does not establish that source-repository CI is green; source changes
 must be landed there separately.
+
+For agent validation, use the mirror's PR checks as the full-pipeline runner. The
+`--full` CLI option below dispatches the full Playwright suite only; it does not run
+every CI job.
 These workflows use standard GitHub-hosted runners; GitHub currently documents
 runner-minute usage for public repositories as free. Artifact storage is separate
 and shares the account's Actions/GitHub Packages allowance; usage beyond the
