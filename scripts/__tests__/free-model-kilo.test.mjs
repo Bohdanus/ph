@@ -372,8 +372,12 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        const resolvedShim = windowsCommandPath(spawnArgs.at(-1));
+        const commandLine = spawnArgs.at(-1);
+        const resolvedShim = windowsCommandPath(commandLine);
+        const upstreamParsedShim = commandLine.match(/^""?(.+?\.cmd)"?(?:\s|$)/iu)?.[1];
         expect(resolvedShim).not.toBeNull();
+        expect(upstreamParsedShim).toBeDefined();
+        expect(samePath(resolvedShim, upstreamParsedShim)).toBe(true);
         expect(samePath(resolvedShim, safeShim)).toBe(true);
         expect(samePath(resolvedShim, projectShim)).toBe(false);
         expect(spawnArgs.at(-1)).not.toContain(safeExecutable);
