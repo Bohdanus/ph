@@ -65,6 +65,7 @@
     "pretest:ec2:unit:commit": "node scripts/assert-worktree.mjs",
     "pretsc": "node scripts/assert-worktree.mjs",
     "prebuild": "node scripts/assert-worktree.mjs",
+    "predist": "node scripts/assert-worktree.mjs",
     "pretest:e2e": "node scripts/assert-worktree.mjs",
     "pretest:e2e:unit": "node scripts/assert-worktree.mjs",
     "pregate:verify": "node scripts/assert-worktree.mjs",
