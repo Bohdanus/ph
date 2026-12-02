@@ -365,7 +365,7 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        const resolvedShim = spawnArgs.at(-1).match(/^"([^"]+)"/)?.[1];
+        const resolvedShim = spawnArgs.at(-1).match(/^""?(.+?\.cmd)"?(?:\s|$)/iu)?.[1];
         expect(resolvedShim).toBeDefined();
         expect(realpathSync(resolvedShim)).toBe(realpathSync(safeShim));
         expect(realpathSync(resolvedShim)).not.toBe(realpathSync(projectShim));
