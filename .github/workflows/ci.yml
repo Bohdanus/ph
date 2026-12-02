@@ -382,7 +382,7 @@ jobs:
         # `scripts/chrome-for-testing.ts` holds one reviewed version for all
         # platforms; the installer verifies the executable version before Playwright
         # launches it. Linux also installs Chromium's shared system dependencies.
-        # The probe disables breakpad but keeps the default Windows sandbox enabled.
+        # Windows reads the executable version resource without starting Chrome.
         # Windows CI installs under ProgramFiles so the sandbox can access the executable.
         run: ${{ matrix.install-command }}
 

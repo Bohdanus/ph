@@ -12,14 +12,19 @@ import {
   getChromeForTestingInstallDirectory,
   getChromeForTestingTarget,
   getChromeForTestingUrl,
-  getChromeForTestingVersionProbeArgs,
+  getChromeForTestingVersionProbe,
 } from './chrome-for-testing.ts';
 
 const execFileAsync = promisify(execFile);
 
 async function installedVersion(executablePath) {
   await access(executablePath);
-  const { stdout } = await execFileAsync(executablePath, getChromeForTestingVersionProbeArgs(), { timeout: 30_000 });
+  const probe = getChromeForTestingVersionProbe(executablePath);
+  const { stdout } = await execFileAsync(probe.command, probe.args, {
+    env: probe.env,
+    timeout: 30_000,
+    windowsHide: process.platform === 'win32',
+  });
   return stdout.trim().split(/\s+/).at(-1);
 }
 
