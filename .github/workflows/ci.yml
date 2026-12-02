@@ -242,7 +242,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Scope the migration bypass to this test process so Windows-only internals
+      # can be exercised without weakening production orchestration guards.
       - name: Run script unit tests on Windows
+        env:
+          PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__
 
       - name: Run E2E helper unit tests on Windows
@@ -401,15 +405,17 @@ jobs:
         run: npm ci
 
       - name: Install pinned Chrome for Testing
-        id: setup-chrome
-        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
-        with:
-          chrome-version: ${{ matrix.chrome-version }}
-          install-dependencies: ${{ matrix.platform == 'linux' }}
+        # `scripts/chrome-for-testing.ts` holds one reviewed version for all
+        # platforms; the installer verifies the executable version before Playwright
+        # launches it. Linux also installs Chromium's shared system dependencies.
+        # Windows reads the executable version resource without starting Chrome.
+        # Windows CI installs under ProgramFiles so the sandbox can access the executable.
+        run: ${{ matrix.install-command }}
 
-      - name: Verify pinned Chrome version
-        if: ${{ steps.setup-chrome.outputs.chrome-version != matrix.chrome-version || steps.setup-chrome.outputs.chrome-path == '' }}
-        run: exit 1
+      - name: Export pinned Chrome executable path
+        shell: bash
+        run: |
+          node --input-type=module -e 'import { getChromeForTestingExecutablePath } from "./scripts/chrome-for-testing.ts"; console.log(`PLAYWRIGHT_CHROME_PATH=${getChromeForTestingExecutablePath()}`)' >> "$GITHUB_ENV"
 
       - name: Apply trusted pinned-browser override
         shell: bash
@@ -417,7 +423,6 @@ jobs:
 
       - name: Verify resolved pinned browser
         env:
-          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PLAYWRIGHT_CHANNEL: chrome
         shell: bash
         run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
@@ -442,7 +447,6 @@ jobs:
         # filtering failures out would hide the one signal this job now exists to
         # give.
         env:
-          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PLAYWRIGHT_CHANNEL: chrome
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
 

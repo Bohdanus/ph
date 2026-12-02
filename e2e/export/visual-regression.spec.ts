@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { compareScreenshots } from '../helpers/image-comparison';
 import { containFit, DEFAULT_DOCUMENT_SIZE, getWorkspaceCanvas } from '../helpers/canvas-helpers';
-import { clickToolButton } from '../helpers/toolbar-helpers';
+import { openToolFlyout, selectFromFlyout } from '../helpers/toolbar-helpers';
 import {
   assertExportGeometry,
   browserVerifiedFormats,
@@ -430,9 +430,11 @@ test.describe('Export visual regression', () => {
       // element exists and is laid out before any tool is chosen. Only the `data-fit-*`
       // VALUES need a tool that calls `usePointerPosition`.
       await expect(container).toBeVisible();
-      // The fit is published by the tool areas, so a tool that mounts one has to be active
-      // for the attributes to exist at all. `DummyToolArea` uses no `usePointerPosition`.
-      await clickToolButton(page, 'draw');
+      // Draw is inside the overflowed Spot Healing group at these viewport sizes. Select it
+      // from More Tools; the overflow tile does not become a Draw tile, so a second direct
+      // click would target a button that does not exist.
+      await openToolFlyout(page, 'spot-healing');
+      await selectFromFlyout(page, { toolName: 'draw', label: 'Draw Tool' });
 
       // The app publishes the nine attributes in one synchronous block from the tool area's
       // mount effect, which React schedules rather than runs inside the click, so reading them
