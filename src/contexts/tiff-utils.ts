@@ -1,5 +1,6 @@
 import UTIF from 'utif';
-import { imageDataToImage, MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
+import { imageDataToImage } from './raster-utils.ts';
+import { MAX_TIFF_BYTES, MAX_TIFF_PIXELS } from '../util/raster-limits.ts';
 
 type IfdTags = Record<string, unknown>;
 
@@ -16,9 +17,6 @@ type IfdTags = Record<string, unknown>;
  * the two together and why that sum, not this number, is what the ceiling is compared against. A
  * page small enough to be nowhere near this figure can still exceed it through `t322`/`t323` alone.
  */
-const MAX_TIFF_BYTES = MAX_CREATABLE_DOCUMENT_PIXELS * 16;
-const MAX_TIFF_PIXELS = MAX_TIFF_BYTES / 8;
-
 /**
  * The smallest tile a TIFF is allowed to declare. TileWidth (322) and TileLength (323) are
  * specified as multiples of 16, so this is a format floor rather than a tuned budget, and it is
