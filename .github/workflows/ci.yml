@@ -378,8 +378,8 @@ jobs:
         # `scripts/chrome-for-testing.ts` holds one reviewed version for all
         # platforms; the installer verifies the executable version before Playwright
         # launches it. Linux also installs Chromium's shared system dependencies.
-        # Windows installs under LOCALAPPDATA because Chrome's sandbox denied access
-        # to its executable in the runner temp directory.
+        # Windows CI installs under ProgramFiles because Chrome's sandbox denied
+        # access to the executable from both Temp and LOCALAPPDATA.
         run: ${{ matrix.install-command }}
 
       - name: Run Playwright specs

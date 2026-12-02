@@ -307,6 +307,8 @@ contributors with repository write access as trusted workflow authors.
   visual-regression baselines are committed; Linux capture is verified on
   `ubuntu-latest` and can be promoted only through the isolated writer in
   `.github/workflows/capture-linux-baselines.yml`.
+  Windows CI installs the pinned browser under `ProgramFiles` to retain the hosted
+  runner's normal Chrome sandbox access; local Windows installs use `LOCALAPPDATA`.
 - `e2e-skip-baseline`: downloads all six Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,

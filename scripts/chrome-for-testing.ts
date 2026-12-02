@@ -10,7 +10,9 @@ export type ChromeForTestingTarget = Readonly<{
 }>;
 
 type ChromeForTestingEnvironment = Readonly<{
+  CI?: string;
   LOCALAPPDATA?: string;
+  ProgramFiles?: string;
 }>;
 
 const targets: Record<string, ChromeForTestingTarget> = {
@@ -65,8 +67,12 @@ export function getChromeForTestingInstallDirectory(
   environment: ChromeForTestingEnvironment = process.env
 ): string {
   const target = getChromeForTestingTarget(platform, arch);
-  const installRoot = platform === 'win32' ? environment.LOCALAPPDATA : tmpdir();
-  if (!installRoot) throw new Error('LOCALAPPDATA is required to install Chrome for Testing on Windows');
+  const isCi = environment.CI === 'true' || environment.CI === '1';
+  const installRoot = platform === 'win32' ? (isCi ? environment.ProgramFiles : environment.LOCALAPPDATA) : tmpdir();
+  if (!installRoot) {
+    const requiredVariable = platform === 'win32' ? (isCi ? 'ProgramFiles' : 'LOCALAPPDATA') : 'system temp directory';
+    throw new Error(`${requiredVariable} is required to install Chrome for Testing`);
+  }
   const joinPath = platform === 'win32' ? win32.join : join;
   return joinPath(installRoot, 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, target.platform);
 }
