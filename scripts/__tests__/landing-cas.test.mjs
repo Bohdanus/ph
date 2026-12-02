@@ -569,6 +569,35 @@ describe('compare-and-swap main landing', () => {
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
 
+  it('refuses to replace an ignored directory with a tracked file', () => {
+    const repo = createConvergeRepo({ trackedPath: 'nested', ignorePattern: 'nested/' });
+    repo.git('checkout', '-q', '--detach', repo.base);
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    mkdirSync(join(repo.root, 'nested'), { recursive: true });
+    writeFileSync(join(repo.root, 'nested', 'local.txt'), 'ignored local data\n');
+    writeFileSync(join(repo.root, 'nested', 'sibling.txt'), 'unrelated ignored data\n');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({ ok: false });
+    expect(result.reason).toMatch(/would replace ignored directory data/);
+    expect(statSync(join(repo.root, 'nested')).isDirectory()).toBe(true);
+    expect(readFileSync(join(repo.root, 'nested', 'local.txt'), 'utf8')).toBe('ignored local data\n');
+    expect(readFileSync(join(repo.root, 'nested', 'sibling.txt'), 'utf8')).toBe('unrelated ignored data\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.base);
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
   it('refuses to thaw a reintroduced hard link without changing its outside alias', () => {
     const repo = createRepo();
     const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-thaw-outside-'));

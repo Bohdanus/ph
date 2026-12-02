@@ -849,8 +849,7 @@ function ignoredCheckoutConflicts({ cwd, target, env }) {
       return sameExistingCheckoutPath(cwd, trackedPath, directoryParts.slice(0, trackedParts.length).join('/'));
     });
     if (trackedAncestor) {
-      ignoredFiles.push(directoryPath);
-      continue;
+      throw new Error('target file would replace ignored directory data during mirror converge: ' + directoryPath);
     }
 
     const trackedDescendants = trackedPaths.filter((trackedPath) => {
@@ -968,7 +967,12 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
   // than the scan limit) is archived first and then reset to main. The marker
   // is written before the first change so an interrupted heal resumes.
   const base = findCheckoutBase({ cwd: root, target, oldSha, env });
-  const ignoredCollisions = ignoredCheckoutConflicts({ cwd: root, target, env });
+  let ignoredCollisions;
+  try {
+    ignoredCollisions = ignoredCheckoutConflicts({ cwd: root, target, env });
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
   if (!base || !worktreeHasOnlyExpectedBase({ cwd: root, oldSha: base.sha, env }) || ignoredCollisions.length > 0) {
     writeConvergeMarker(markerPath, { old: null, new: target });
     try {
