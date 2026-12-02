@@ -1,5 +1,12 @@
 Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 
+## Repository Authority
+
+- `origin` (`drguz69/lightshopy.com`) is the canonical master repository. `origin/main` is the authoritative default branch.
+- `mirror` (`Bohdanus/ph`) is a secondary collaboration and compute mirror used to communicate with Sonnet. It follows accepted `origin/main` work; it never defines canonical code or overrides origin.
+- Land and verify accepted changes on origin first, then fast-forward the mirror to that exact origin commit. Treat mirror-only commits as proposals to review and land on origin, not as permission to move origin or force-rewrite either remote.
+- The repository's phrase “read-only main mirror” means the designated local `main` worktree used by the landing machinery. It is not the GitHub `mirror` remote. See [`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md#repository-authority-and-sync-direction).
+
 ## Mandatory Model Policy
 
 Every orchestrator MUST read and follow [`MODELS.md`](MODELS.md) before selecting
@@ -17,7 +24,7 @@ routine agent entry points.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
 - Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
 - Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
-- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the current orchestration design and its staged rollout. The older recovery machinery remains relevant while status reports `legacy`.
+- Treat [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md) as the operational contract while `npm run main:landing -- status --json` reports `mode: legacy`. [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) is a proposed target design, not an active procedure; use it only after the reported mode and its rollout gates confirm activation.
 
 ## Product Boundary
 
