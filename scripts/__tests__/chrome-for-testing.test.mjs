@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -26,27 +26,46 @@ describe('pinned Chrome for Testing target', () => {
   });
 
   it.each([
-    ['linux', 'x64', 'linux64', ['chrome-linux64', 'chrome']],
-    ['linux', 'arm64', 'linux-arm64', ['chrome-linux-arm64', 'chrome']],
+    ['linux', 'x64', 'linux64', ['chrome-linux64', 'chrome'], {}, tmpdir()],
+    ['linux', 'arm64', 'linux-arm64', ['chrome-linux-arm64', 'chrome'], {}, tmpdir()],
     [
       'darwin',
       'arm64',
       'mac-arm64',
       ['chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+      {},
+      tmpdir(),
     ],
     [
       'darwin',
       'x64',
       'mac-x64',
       ['chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+      {},
+      tmpdir(),
     ],
-    ['win32', 'x64', 'win64', ['chrome-win64', 'chrome.exe']],
-  ])('derives the executable path for %s/%s', (platform, arch, browserPlatform, executableParts) => {
-    const installDirectory = join(tmpdir(), 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, browserPlatform);
+    [
+      'win32',
+      'x64',
+      'win64',
+      ['chrome-win64', 'chrome.exe'],
+      { LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local' },
+      'C:\\Users\\runneradmin\\AppData\\Local',
+    ],
+  ])('derives the executable path for %s/%s', (platform, arch, browserPlatform, executableParts, environment, root) => {
+    const joinPath = platform === 'win32' ? win32.join : join;
+    const installDirectory = joinPath(root, 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, browserPlatform);
 
     expect(getChromeForTestingTarget(platform, arch).platform).toBe(browserPlatform);
-    expect(getChromeForTestingInstallDirectory(platform, arch)).toBe(installDirectory);
-    expect(getChromeForTestingExecutablePath(platform, arch)).toBe(join(installDirectory, ...executableParts));
+    expect(getChromeForTestingInstallDirectory(platform, arch, environment)).toBe(installDirectory);
+    expect(getChromeForTestingExecutablePath(platform, arch, environment)).toBe(
+      joinPath(installDirectory, ...executableParts)
+    );
+    if (platform === 'win32') expect(installDirectory).not.toContain('\\Temp\\');
+  });
+
+  it('requires LOCALAPPDATA rather than falling back to the Windows temp directory', () => {
+    expect(() => getChromeForTestingInstallDirectory('win32', 'x64', {})).toThrow('LOCALAPPDATA is required');
   });
 
   it('fails closed on unknown runner platforms', () => {

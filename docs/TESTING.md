@@ -295,6 +295,9 @@ contributors with repository write access as trusted workflow authors.
   use the event SHA.
 - `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
 - `e2e-unit`: e2e helper tests and coverage.
+- `windows-platform-tests`: all script tests and E2E helper unit tests on a Windows runner.
+  Linux skips Win32-only cases, and the Windows Playwright matrix does not run Vitest, so this
+  required job exercises Windows-specific path and process behavior.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
 - `e2e`: headless Playwright on Linux, Windows, and macOS, split into two shards
   per platform (`--shard=1/2` and `--shard=2/2`) with `fail-fast: false` and
@@ -307,7 +310,7 @@ contributors with repository write access as trusted workflow authors.
 - `e2e-skip-baseline`: downloads all six Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
-  `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
+  `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
   existing `ci` status context.
 - **Dependency licences are not checked by CI.** The `audit` job checks

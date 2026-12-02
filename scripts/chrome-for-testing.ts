@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 export const CHROME_FOR_TESTING_VERSION = '156.0.8078.80';
 
@@ -7,6 +7,10 @@ export type ChromeForTestingTarget = Readonly<{
   platform: 'linux-arm64' | 'linux64' | 'mac-arm64' | 'mac-x64' | 'win64';
   archiveName: string;
   executablePathParts: readonly string[];
+}>;
+
+type ChromeForTestingEnvironment = Readonly<{
+  LOCALAPPDATA?: string;
 }>;
 
 const targets: Record<string, ChromeForTestingTarget> = {
@@ -55,14 +59,26 @@ export function getChromeForTestingTarget(platform = process.platform, arch = pr
   return target;
 }
 
-export function getChromeForTestingInstallDirectory(platform = process.platform, arch = process.arch): string {
+export function getChromeForTestingInstallDirectory(
+  platform = process.platform,
+  arch = process.arch,
+  environment: ChromeForTestingEnvironment = process.env
+): string {
   const target = getChromeForTestingTarget(platform, arch);
-  return join(tmpdir(), 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, target.platform);
+  const installRoot = platform === 'win32' ? environment.LOCALAPPDATA : tmpdir();
+  if (!installRoot) throw new Error('LOCALAPPDATA is required to install Chrome for Testing on Windows');
+  const joinPath = platform === 'win32' ? win32.join : join;
+  return joinPath(installRoot, 'photopea-chrome-for-testing', CHROME_FOR_TESTING_VERSION, target.platform);
 }
 
-export function getChromeForTestingExecutablePath(platform = process.platform, arch = process.arch): string {
+export function getChromeForTestingExecutablePath(
+  platform = process.platform,
+  arch = process.arch,
+  environment: ChromeForTestingEnvironment = process.env
+): string {
   const target = getChromeForTestingTarget(platform, arch);
-  return join(getChromeForTestingInstallDirectory(platform, arch), ...target.executablePathParts);
+  const joinPath = platform === 'win32' ? win32.join : join;
+  return joinPath(getChromeForTestingInstallDirectory(platform, arch, environment), ...target.executablePathParts);
 }
 
 export function getChromeForTestingUrl(platform = process.platform, arch = process.arch): string {
