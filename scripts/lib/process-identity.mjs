@@ -3,6 +3,8 @@ import { readFileSync, readlinkSync } from 'node:fs';
 
 const DARWIN_LSTART = /^[A-Za-z]{3} [A-Za-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/;
 const WINDOWS_PROCESS_START_TIMEOUT_MS = 15_000;
+// Keep the Windows CI lookup above the 10s candidate while retaining the
+// established 15s budget for cold or loaded PowerShell runners.
 
 export function processStartToken(
   pid,

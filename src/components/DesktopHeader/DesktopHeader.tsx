@@ -4,6 +4,7 @@ import HistoryControls from '../HistoryControls/HistoryControls';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useApp } from '../../hooks/useApp.ts';
 import { useFile } from '../../contexts/useFile.tsx';
+import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { MENU_ITEM_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { flushSync } from 'react-dom';
@@ -144,10 +145,11 @@ const ADJUSTMENTS_ITEMS: readonly MenuHostItem[] = [
 ];
 
 const DesktopHeader = () => {
-  const [{ fileName, totalSize, documentFrame, hasImage, viewState, setViewState }] = useStore();
+  const [{ fileName, totalSize, documentFrame, hasImage, selections, viewState, setViewState }] = useStore();
   const { commitDirtyTool } = useLayers();
   const { goToTool, setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
+  const { clearSelections } = useSelectionHistory();
   const { confirmDiscard } = useUnsavedChanges();
   const { invertActiveLayer } = useInvertLayer();
 
@@ -220,25 +222,9 @@ const DesktopHeader = () => {
     closeMenus();
   };
 
-  const handleImageSize = () => {
-    // Image Size dialog - adjust document dimensions
-    closeMenus();
-    // TODO: Implement Image Size dialog
-    console.log('Image Size - not yet implemented');
-  };
-
-  const handleCanvasSize = () => {
-    // Canvas Size dialog - adjust canvas dimensions
-    closeMenus();
-    // TODO: Implement Canvas Size dialog
-    console.log('Canvas Size - not yet implemented');
-  };
-
   const handleDeselect = () => {
-    // Deselect current selection
+    clearSelections();
     closeMenus();
-    // TODO: Implement deselect
-    console.log('Deselect - not yet implemented');
   };
 
   const handleZoomStep = (factor: number) => {
@@ -493,24 +479,12 @@ const DesktopHeader = () => {
                 )}
               </li>
               <li>
-                <button
-                  className={MENU_ITEM_BUTTON}
-                  type="button"
-                  disabled={!hasImage}
-                  onClick={handleImageSize}
-                  data-testid="image-menu-image-size-button"
-                >
+                <button className={MENU_ITEM_BUTTON} type="button" disabled data-testid="image-menu-image-size-button">
                   Image Size
                 </button>
               </li>
               <li>
-                <button
-                  className={MENU_ITEM_BUTTON}
-                  type="button"
-                  disabled={!hasImage}
-                  onClick={handleCanvasSize}
-                  data-testid="image-menu-canvas-size-button"
-                >
+                <button className={MENU_ITEM_BUTTON} type="button" disabled data-testid="image-menu-canvas-size-button">
                   Canvas Size
                 </button>
               </li>
@@ -537,7 +511,7 @@ const DesktopHeader = () => {
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
-                  disabled={!hasImage}
+                  disabled={!hasImage || selections.length === 0}
                   onClick={handleDeselect}
                   data-testid="select-menu-deselect-button"
                 >

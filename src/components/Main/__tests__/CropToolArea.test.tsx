@@ -199,6 +199,7 @@ describe('CropToolArea', () => {
 
       devicePixelRatioState.current = 2;
       rerender(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      rerender(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
       await act(async () => {
         await new Promise<void>((resolve) => {
           requestAnimationFrame(() => resolve());

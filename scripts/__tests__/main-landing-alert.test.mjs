@@ -1301,6 +1301,27 @@ describe('post-landing board claim cleanup', () => {
     expect(typeof invocation.options.onPid).toBe('function');
   });
 
+  it('passes a pinned main transition through to the shared merge-release script', async () => {
+    let invocation;
+    await expect(
+      runMergeReleaseAfterLanding({ mainPath: '/temporary/designated-main' }, null, {
+        transition: { previousBase: 'a'.repeat(40), newBase: 'b'.repeat(40) },
+        run: async (command, args, options) => {
+          invocation = { command, args, options };
+          return { code: 0 };
+        },
+      })
+    ).resolves.toBe(true);
+
+    expect(invocation.args).toEqual([
+      join(import.meta.dirname, '../merge-release.mjs'),
+      '--previous-base',
+      'a'.repeat(40),
+      '--new-base',
+      'b'.repeat(40),
+    ]);
+  });
+
   it('does not turn a claim-release failure into a failed landing', async () => {
     const errors = [];
     await expect(
