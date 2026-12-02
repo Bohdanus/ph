@@ -125,6 +125,7 @@ hooks.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
+- During a mirror heal, ignored paths that may collide with the target tree are checked using case- and Unicode-normalized candidates, then verified against filesystem identity before archiving. Git may report an ignored directory instead of its contents, so descendant checks query only target-tracked paths; unrelated ignored siblings are not archived. If a target file would replace an ignored directory, convergence fails closed so local descendants remain in place. Distinct names on case-sensitive filesystems remain ignored; ambiguous symbolic-link aliases fail closed rather than entering the archive.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
 - Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
 - Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
@@ -1528,9 +1529,12 @@ It is a command, not a gate, and no commit may be blocked on it. Two automatic p
 `scripts/merge-release.mjs`: `.husky/post-merge` after a completed Git merge, and
 `scripts/main-landing.mjs` after a pinned landing commit. The pinned landing prepares its
 merge with `--no-commit`, so Git does not invoke `post-merge` for that flow. The script acts
-only when the current checkout is on the base branch. It compares `ORIG_HEAD` with the
-previous entry in that branch's reflog; if they disagree or either is unavailable, it
-reports the transition as unproven and releases nothing. Otherwise it considers only clean
+only when the current checkout is on the base branch. For pinned CAS landings, the caller
+supplies the exact previous and new base tips; release proceeds only when the new tip is still
+the current base and its first parent is exactly the supplied previous tip. A stale or
+non-adjacent transition releases nothing. For legacy `post-merge`, it compares `ORIG_HEAD`
+with the previous entry in that branch's reflog; if they disagree or either is unavailable,
+it reports the transition as unproven and releases nothing. Otherwise it considers only clean
 branches newly reachable from the captured base-tip snapshot. It refuses duplicate branch
 checkouts because the board keys by branch, and a concurrent later landing cannot widen the
 captured snapshot. Board heartbeat age is not evidence that an editor stopped: a chat can

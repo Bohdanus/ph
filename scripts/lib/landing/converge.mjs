@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 function gitResult(args, { cwd, env = process.env, input, timeout = 60_000 } = {}) {
   const result = spawnSync('git', args, {
@@ -45,17 +45,25 @@ function gitText(args, options) {
   return result.stdout.trim();
 }
 
+function gitPaths(args, options) {
+  const result = gitResult(args, options);
+  if (result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || 'git ' + args.join(' ') + ' failed').trim());
+  }
+  return result.stdout.split('\0').filter(Boolean);
+}
+
 function gitPath(cwd, filePath) {
   if (filePath === '.') return cwd;
   if (typeof filePath !== 'string' || !filePath) throw new Error('freeze manifest path is invalid');
   const nativePath = sep === '\\' ? filePath.replaceAll('/', sep) : filePath;
   if (isAbsolute(nativePath) || nativePath.split(sep).includes('..')) {
-    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+    throw new Error('checkout path escapes the checkout: ' + filePath);
   }
   const absolute = resolve(cwd, nativePath);
   const relativePath = relative(cwd, absolute);
   if (relativePath === '..' || relativePath.startsWith('..' + sep) || isAbsolute(relativePath)) {
-    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+    throw new Error('checkout path escapes the checkout: ' + filePath);
   }
 
   let parent = cwd;
@@ -69,8 +77,8 @@ function gitPath(cwd, filePath) {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break;
       throw error;
     }
-    if (info.isSymbolicLink()) throw new Error('freeze manifest path traverses a symbolic-link parent: ' + filePath);
-    if (!info.isDirectory()) throw new Error('freeze manifest path has a non-directory parent: ' + filePath);
+    if (info.isSymbolicLink()) throw new Error('checkout path traverses a symbolic-link parent: ' + filePath);
+    if (!info.isDirectory()) throw new Error('checkout path has a non-directory parent: ' + filePath);
   }
   return absolute;
 }
@@ -309,9 +317,9 @@ export function freezeStatus({ cwd, gitDir, env = process.env } = {}) {
   }
 }
 
-function archiveDirtyCheckout({ cwd, env }) {
+function archiveDirtyCheckout({ cwd, env, additionalPaths = [] }) {
   const dirty = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env });
-  if (!dirty) return null;
+  if (!dirty && additionalPaths.length === 0) return null;
 
   const temporary = mkdtempSync(join(tmpdir(), 'ph-main-archive-'));
   const index = join(temporary, 'index');
@@ -319,6 +327,12 @@ function archiveDirtyCheckout({ cwd, env }) {
   try {
     gitText(['read-tree', 'HEAD'], { cwd, env: archiveEnv });
     gitText(['add', '-A', '--', '.'], { cwd, env: archiveEnv });
+    if (additionalPaths.length > 0) {
+      gitText(['add', '-f', '-A', '--', ...additionalPaths.map((filePath) => `:(literal)${filePath}`)], {
+        cwd,
+        env: archiveEnv,
+      });
+    }
     const tree = gitText(['write-tree'], { cwd, env: archiveEnv });
     const date = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', 'Z');
     const commit = gitText(
@@ -703,6 +717,183 @@ function worktreeHasOnlyExpectedBase({ cwd, oldSha, env }) {
   return gitText(['ls-files', '--others', '--exclude-standard', '-z'], { cwd, env }) === '';
 }
 
+// How far back along main's first-parent chain a lagging mirror is looked up
+// before it is treated as unrecognisable and archived and reset instead.
+const LAGGING_MIRROR_SCAN_LIMIT = 500;
+
+// The mirror is a plain stale copy when its index holds the tree of a commit
+// the caller named or of a commit on main's first-parent chain. That lookup
+// needs no recorded position, so a mirror any number of landings behind (for
+// example after a lander died between the ref update and its converge) is
+// found the same way as one that is a single landing behind.
+function findCheckoutBase({ cwd, target, oldSha, env }) {
+  const indexTree = gitText(['write-tree'], { cwd, env });
+  if (oldSha) {
+    const named = gitResult(['rev-parse', '--verify', '--quiet', oldSha + '^{tree}'], { cwd, env });
+    if (named.status === 0 && named.stdout.trim() === indexTree) return { sha: oldSha, behind: null };
+  }
+  const chain = gitResult(
+    ['log', '--first-parent', '-n', String(LAGGING_MIRROR_SCAN_LIMIT), '--format=%H %T', target],
+    {
+      cwd,
+      env,
+    }
+  );
+  if (chain.status !== 0) return null;
+  const lines = chain.stdout.split('\n').filter(Boolean);
+  for (let behind = 0; behind < lines.length; behind += 1) {
+    const [sha, tree] = lines[behind].split(' ');
+    if (tree === indexTree) return { sha, behind };
+  }
+  return null;
+}
+
+function checkoutPathKey(filePath) {
+  return filePath.normalize('NFD').toUpperCase().toLowerCase().normalize('NFD');
+}
+
+function sameExistingCheckoutPath(cwd, leftPath, rightPath) {
+  const left = gitPath(cwd, leftPath);
+  const right = gitPath(cwd, rightPath);
+
+  let leftInfo;
+  let rightInfo;
+  try {
+    leftInfo = lstatSync(left);
+    rightInfo = lstatSync(right);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+  if (leftInfo.isSymbolicLink() || rightInfo.isSymbolicLink()) {
+    throw new Error('cannot safely compare filesystem-equivalent ignored paths through symbolic links');
+  }
+  if (left === right) return true;
+
+  const leftStats = lstatSync(left, { bigint: true });
+  const rightStats = lstatSync(right, { bigint: true });
+  if (leftStats.dev === 0n || leftStats.ino === 0n || rightStats.dev === 0n || rightStats.ino === 0n) {
+    throw new Error('cannot verify filesystem identity for ignored path collision: ' + leftPath);
+  }
+  if (leftStats.dev !== rightStats.dev || leftStats.ino !== rightStats.ino) return false;
+
+  const leftParent = dirname(left);
+  const rightParent = dirname(right);
+  const leftParentStats = statSync(leftParent, { bigint: true });
+  const rightParentStats = statSync(rightParent, { bigint: true });
+  if (!leftParentStats.isDirectory() || !rightParentStats.isDirectory()) return false;
+  if (leftParentStats.dev === 0n || leftParentStats.ino === 0n) {
+    throw new Error('cannot verify parent filesystem identity for ignored path collision: ' + leftPath);
+  }
+  if (leftParentStats.dev !== rightParentStats.dev || leftParentStats.ino !== rightParentStats.ino) return false;
+  if (checkoutPathKey(basename(left)) !== checkoutPathKey(basename(right))) return false;
+
+  const matchingEntries = readdirSync(leftParent).filter(
+    (entry) => checkoutPathKey(entry) === checkoutPathKey(basename(left))
+  );
+  if (matchingEntries.length > 1) return false;
+  if (matchingEntries.length === 0) {
+    throw new Error('cannot resolve filesystem entry for ignored path collision: ' + leftPath);
+  }
+  const entryStats = lstatSync(join(leftParent, matchingEntries[0]), { bigint: true });
+  if (entryStats.dev !== leftStats.dev || entryStats.ino !== leftStats.ino) {
+    throw new Error('filesystem entry identity is ambiguous for ignored path collision: ' + leftPath);
+  }
+  return true;
+}
+
+export function findIgnoredCheckoutConflicts({ cwd, ignoredPaths, trackedPaths }) {
+  return ignoredPaths.filter((ignoredPath) => {
+    const filePath = ignoredPath.replace(/\/+$/, '');
+    const ignoredParts = filePath.split('/');
+    const ignoredKeys = ignoredParts.map(checkoutPathKey);
+    return trackedPaths.some((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      const sharedDepth = Math.min(ignoredParts.length, trackedParts.length);
+      for (let index = 0; index < sharedDepth; index += 1) {
+        if (ignoredKeys[index] !== checkoutPathKey(trackedParts[index])) return false;
+      }
+
+      if (ignoredParts.length <= trackedParts.length) {
+        return sameExistingCheckoutPath(cwd, filePath, trackedParts.slice(0, ignoredParts.length).join('/'));
+      }
+      return sameExistingCheckoutPath(cwd, ignoredParts.slice(0, trackedParts.length).join('/'), trackedPath);
+    });
+  });
+}
+
+function ignoredCheckoutConflicts({ cwd, target, env }) {
+  const ignoredPaths = gitPaths(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
+    cwd,
+    env,
+  });
+  if (ignoredPaths.length === 0) return [];
+
+  const trackedPaths = gitPaths(['ls-tree', '-r', '--name-only', '-z', target], { cwd, env });
+  const ignoredFiles = [];
+  for (const ignoredPath of ignoredPaths) {
+    if (!ignoredPath.endsWith('/')) {
+      ignoredFiles.push(ignoredPath);
+      continue;
+    }
+
+    const directoryPath = ignoredPath.replace(/\/+$/, '');
+    const directoryParts = directoryPath.split('/');
+    const directoryKeys = directoryParts.map(checkoutPathKey);
+    const trackedAncestor = trackedPaths.find((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      if (trackedParts.length > directoryParts.length) return false;
+      for (let index = 0; index < trackedParts.length; index += 1) {
+        if (checkoutPathKey(trackedParts[index]) !== directoryKeys[index]) return false;
+      }
+      return sameExistingCheckoutPath(cwd, trackedPath, directoryParts.slice(0, trackedParts.length).join('/'));
+    });
+    if (trackedAncestor) {
+      throw new Error('target file would replace ignored directory data during mirror converge: ' + directoryPath);
+    }
+
+    const trackedDescendants = trackedPaths.filter((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      if (trackedParts.length <= directoryParts.length) return false;
+      for (let index = 0; index < directoryParts.length; index += 1) {
+        if (directoryKeys[index] !== checkoutPathKey(trackedParts[index])) return false;
+      }
+      return sameExistingCheckoutPath(cwd, directoryPath, trackedParts.slice(0, directoryParts.length).join('/'));
+    });
+    if (trackedDescendants.length > 0) {
+      for (const trackedPath of trackedDescendants) {
+        try {
+          lstatSync(resolve(cwd, trackedPath));
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue;
+          throw error;
+        }
+
+        const ignoreResult = gitResult(['check-ignore', '--quiet', '--', trackedPath], { cwd, env });
+        if (ignoreResult.status === 0) ignoredFiles.push(trackedPath);
+        else if (ignoreResult.status !== 1) {
+          throw new Error((ignoreResult.stderr || 'git check-ignore failed for ' + trackedPath).trim());
+        }
+      }
+    }
+  }
+  return findIgnoredCheckoutConflicts({ cwd, ignoredPaths: ignoredFiles, trackedPaths });
+}
+
+// Preserve whatever the mirror holds under refs/archive/main-checkout/, then make
+// it equal main. Used when the checkout is not a plain stale copy, and by the
+// resume path for an interrupted converge.
+function healCheckout({ cwd, gitDir, env, markerPath }) {
+  thawCheckout({ cwd, gitDir, env });
+  const ignoredCollisions = ignoredCheckoutConflicts({ cwd, target: 'refs/heads/main', env });
+  const archiveRef = archiveDirtyCheckout({ cwd, env, additionalPaths: ignoredCollisions });
+  gitText(['reset', '--hard', 'refs/heads/main'], { cwd, env });
+  gitText(['clean', '-fd'], { cwd, env });
+  freezeCheckout({ cwd, gitDir, env });
+  rmSync(markerPath, { force: true });
+  return { ok: true, recovered: true, archiveRef };
+}
+
 export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env = process.env } = {}) {
   const root = realpathSync(cwd);
   const residue = recoverMainResidue({ cwd: root, gitDir, env });
@@ -744,13 +935,7 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
       return { ok: false, reason: 'converge marker is invalid; preserve it for inspection' };
     }
     try {
-      thawCheckout({ cwd: root, gitDir, env });
-      const archiveRef = archiveDirtyCheckout({ cwd: root, env });
-      gitText(['reset', '--hard', 'refs/heads/main'], { cwd: root, env });
-      gitText(['clean', '-fd'], { cwd: root, env });
-      freezeCheckout({ cwd: root, gitDir, env });
-      rmSync(markerPath);
-      return decorate({ ok: true, recovered: true, archiveRef });
+      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
     } catch (error) {
       try {
         freezeCheckout({ cwd: root, gitDir, env });
@@ -772,14 +957,34 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
-  const previous = oldSha ?? gitText(['rev-parse', '--verify', target + '^1'], { cwd: root, env });
-  if (!worktreeHasOnlyExpectedBase({ cwd: root, oldSha: previous, env })) {
-    return { ok: false, reason: 'main checkout differs from its expected old tree; preserve it before converge' };
-  }
   const attached = gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd: root, env });
   if (attached.status === 0 && attached.stdout.trim() !== 'refs/heads/main') {
     return { ok: false, reason: 'designated main checkout is attached to a different branch' };
   }
+
+  // A plain stale mirror, however many landings behind, is converged in place.
+  // Anything else (a local edit, a staged file no commit contains, a base older
+  // than the scan limit) is archived first and then reset to main. The marker
+  // is written before the first change so an interrupted heal resumes.
+  const base = findCheckoutBase({ cwd: root, target, oldSha, env });
+  let ignoredCollisions;
+  try {
+    ignoredCollisions = ignoredCheckoutConflicts({ cwd: root, target, env });
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  if (!base || !worktreeHasOnlyExpectedBase({ cwd: root, oldSha: base.sha, env }) || ignoredCollisions.length > 0) {
+    writeConvergeMarker(markerPath, { old: null, new: target });
+    try {
+      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
+    } catch (error) {
+      try {
+        freezeCheckout({ cwd: root, gitDir, env });
+      } catch {}
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  const previous = base.sha;
 
   writeConvergeMarker(markerPath, { old: previous, new: target });
   try {
@@ -806,7 +1011,7 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
     freezeCheckout({ cwd: root, gitDir, env });
     rmSync(markerPath);
-    return decorate({ ok: true, recovered: false });
+    return decorate({ ok: true, recovered: false, ...(base.behind === null ? {} : { landingsBehind: base.behind }) });
   } catch (error) {
     try {
       freezeCheckout({ cwd: root, gitDir, env });

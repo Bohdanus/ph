@@ -281,9 +281,17 @@ export function releaseWorktree(
  * Exported separately from the CLI so a test can drive it against a temp repository with a
  * real board, rather than asserting against a hand-built stub of one.
  */
-export function releaseMerged({ repoRoot = process.cwd(), base = 'main', dryRun = false, board = null } = {}) {
+export function releaseMerged({
+  repoRoot = process.cwd(),
+  base = 'main',
+  dryRun = false,
+  board = null,
+  transition = null,
+} = {}) {
   const currentBranch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
-  if (currentBranch !== base) {
+  // A pinned transition names both tips, so it does not depend on which branch this
+  // checkout has attached (a detached designated main is supported) or on ORIG_HEAD.
+  if (!transition && currentBranch !== base) {
     return [
       {
         worktree: path.basename(repoRoot),
@@ -294,18 +302,45 @@ export function releaseMerged({ repoRoot = process.cwd(), base = 'main', dryRun 
     ];
   }
 
-  const baseTip = git(['rev-parse', `${base}^{commit}`], repoRoot);
-  if (!baseTip) {
-    return [
-      {
-        worktree: path.basename(repoRoot),
-        branch: currentBranch,
-        skipped: `the ${base} tip could not be read`,
-        skipCode: 'base-unreadable',
-      },
-    ];
+  let baseTip;
+  let previousBase;
+  if (transition) {
+    const tip = git(['rev-parse', '--verify', '--end-of-options', `${transition.newBase}^{commit}`], repoRoot);
+    const previous = git(
+      ['rev-parse', '--verify', '--end-of-options', `${transition.previousBase}^{commit}`],
+      repoRoot
+    );
+    const currentBase = git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${base}^{commit}`], repoRoot);
+    const firstParent = tip ? git(['rev-parse', '--verify', '--end-of-options', `${tip}^1`], repoRoot) : null;
+    // The claim is released only for a branch this exact landing brought in, so the
+    // pinned tips must still describe the current single landing: the previous tip is
+    // the new commit's first parent, and the new tip equals the current base.
+    if (!tip || !previous || tip !== currentBase || firstParent !== previous) {
+      return [
+        {
+          worktree: path.basename(repoRoot),
+          branch: currentBranch ?? '(detached)',
+          skipped: `the pinned ${base} transition is not a step on ${base}`,
+          skipCode: 'pinned-transition-invalid',
+        },
+      ];
+    }
+    baseTip = tip;
+    previousBase = previous;
+  } else {
+    baseTip = git(['rev-parse', `${base}^{commit}`], repoRoot);
+    if (!baseTip) {
+      return [
+        {
+          worktree: path.basename(repoRoot),
+          branch: currentBranch,
+          skipped: `the ${base} tip could not be read`,
+          skipCode: 'base-unreadable',
+        },
+      ];
+    }
+    previousBase = previousBaseForMerge(repoRoot, base, baseTip);
   }
-  const previousBase = previousBaseForMerge(repoRoot, base, baseTip);
 
   // The board lives in the COMMON git dir, so every worktree of this repository reads the
   // same one — which is the point: a claim taken in a worktree has to be visible to the
@@ -417,10 +452,21 @@ function main() {
   const base = baseArg >= 0 && args[baseArg + 1] ? args[baseArg + 1] : 'main';
   const dryRun = flag('dry-run');
   const json = flag('json');
+  const valueOf = (name) => {
+    const at = args.indexOf(`--${name}`);
+    return at >= 0 && args[at + 1] && !args[at + 1].startsWith('--') ? args[at + 1] : null;
+  };
+  const previousBase = valueOf('previous-base');
+  const newBase = valueOf('new-base');
+  if (flag('previous-base') !== flag('new-base') || (flag('previous-base') && !(previousBase && newBase))) {
+    console.error('merge-release: --previous-base and --new-base must be given together, each with a commit');
+    return 0;
+  }
+  const transition = previousBase && newBase ? { previousBase, newBase } : null;
 
   let results;
   try {
-    results = releaseMerged({ repoRoot: process.cwd(), base, dryRun });
+    results = releaseMerged({ repoRoot: process.cwd(), base, dryRun, transition });
   } catch (err) {
     // Reported, not thrown. The merge is already recorded; refusing to finish over a
     // bookkeeping failure would be a much worse outcome than a stale lock.
