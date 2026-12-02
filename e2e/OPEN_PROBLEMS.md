@@ -592,6 +592,15 @@ unknown. Some test-scoped touch/mobile cases exist, but there is no dedicated pr
 remains sparse across controls and gestures. Adding a project multiplies every run's cost and is a
 coverage decision, not a one-line change to `playwright.config.ts`.
 
+A focused candidate run while `Google Chrome HiDPI` was declared in the config, on
+`2026-12-02T10-39-16-558Z-43340` exercised `cdp-helpers`, `erase-fill-eyedropper`,
+`keyboard-shortcuts`, and `responsive-shell`: 71 passed and 3 failed. The failures were
+`the eraser cuts transparency out of the active layer` and `the eraser mode select offers all
+three Photoshop modes, and the select is live`, which remained on the start page instead of
+opening the workspace, plus `captures a visible viewport clip at a non-zero document scroll`,
+which sampled a blended pixel at a quadrant boundary. This selected run is not a full-suite
+measurement and does not change the unknown full-suite failure count above.
+
 `e2e/check-dpr.spec.ts` also asserts that the four presentation canvases' backing-store
 width and height equal the document dimensions multiplied by the expected device scale
 factor, at both 1x and 2x. Its `toleranceFor` assertion checks that a drawn line lands near

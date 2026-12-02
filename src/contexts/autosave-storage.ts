@@ -34,9 +34,22 @@ type DbState =
 
 let dbState: DbState = { status: 'unavailable' };
 
-if (typeof indexedDB !== 'undefined') {
+function getIndexedDb(): IDBFactory | undefined {
+  try {
+    return typeof indexedDB === 'undefined' ? undefined : indexedDB;
+  } catch (error) {
+    if (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'SecurityError') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+const indexedDb = getIndexedDb();
+
+if (indexedDb) {
   const ready = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDb.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       request.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
     };
@@ -185,5 +198,5 @@ export async function hasAutosave(): Promise<boolean> {
 }
 
 export function isAutosaveAvailable(): boolean {
-  return typeof indexedDB !== 'undefined';
+  return getIndexedDb() !== undefined;
 }

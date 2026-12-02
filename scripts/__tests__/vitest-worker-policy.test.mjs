@@ -8,8 +8,10 @@ describe('Vitest worker policy', () => {
     expect(resolveVitestMaxWorkers({ env: { CI: '1' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'yes' }, platform: 'linux' })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: { CI: 'TRUE' }, platform: 'linux' })).toBe(2);
-    expect(resolveVitestMaxWorkers({ env: { CI: 'false' }, platform: 'linux' })).toBe(4);
-    expect(resolveVitestMaxWorkers({ env: { CI: '  ' }, platform: 'linux' })).toBe(4);
+    expect(resolveVitestMaxWorkers({ env: { CI: 'false' }, platform: 'linux', memoryBytes: 8 * 1024 ** 3 + 1 })).toBe(
+      4
+    );
+    expect(resolveVitestMaxWorkers({ env: { CI: '  ' }, platform: 'linux', memoryBytes: 8 * 1024 ** 3 + 1 })).toBe(4);
     expect(resolveVitestMaxWorkers({ env: {}, platform: 'linux', memoryBytes: 8 * 1024 ** 3 })).toBe(2);
     expect(resolveVitestMaxWorkers({ env: {}, platform: 'linux', memoryBytes: 8 * 1024 ** 3 + 1 })).toBe(4);
   });

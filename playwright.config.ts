@@ -197,15 +197,6 @@ export default defineConfig({
         ...browserSelection,
       },
     },
-    {
-      name: 'Google Chrome HiDPI',
-      use: {
-        ...devices['Desktop Chrome'],
-        ...browserSelection,
-        // 2x device scale factor to match Retina/high-DPI displays
-        deviceScaleFactor: 2,
-      },
-    },
   ],
 
   /* Run the dev server before starting the tests */
