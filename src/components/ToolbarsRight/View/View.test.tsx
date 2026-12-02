@@ -23,6 +23,8 @@ const viewHarness = vi.hoisted(() => ({
           rotation: number;
           panX: number;
           panY: number;
+          scrubbyZoomEnabled?: boolean;
+          showPixelGrid?: boolean;
           minimumZoomOverride?: number;
         }
       | undefined
@@ -189,6 +191,43 @@ describe('view toolbar', () => {
     expect(zoomOut.minimumZoomOverride).toBe(
       minimumZoomOverrideForMagnification(store.documentFrame, nextOut, minimumZoom, state.minimumZoomOverride)
     );
+  });
+
+  it('sets a preset magnification while honoring the dynamic minimum and maximum', () => {
+    store.documentFrame = { width: 100, height: 100 };
+    render(<Zoom />);
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Zoom preset' }), { target: { value: '2' } });
+
+    expect(store.setViewState).toHaveBeenCalledWith({
+      zoom: relativeViewZoomForMagnification(2, viewHarness.fitScale, 1, viewHarness.devicePixelRatio),
+      minimumZoomOverride: undefined,
+    });
+    expect(screen.getByRole('option', { name: '3200%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '6.25%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '12.5%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '16.67%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '33.33%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '66.67%' })).toBeInTheDocument();
+  });
+
+  it('shows a custom preset when the current scale is not in the preset list', () => {
+    viewHarness.fitScale = 1;
+    store.viewState = { zoom: 1.23, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0 };
+    render(<Zoom />);
+
+    expect(screen.getByRole('combobox', { name: 'Zoom preset' })).toHaveValue('custom');
+    expect(screen.getByRole('option', { name: 'Custom (123%)' })).toBeInTheDocument();
+  });
+
+  it('writes Scrubby Zoom and Pixel Grid preferences to view state', () => {
+    render(<Zoom />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Scrubby Zoom' }));
+    expect(store.setViewState).toHaveBeenNthCalledWith(1, { scrubbyZoomEnabled: false });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pixel Grid' }));
+    expect(store.setViewState).toHaveBeenNthCalledWith(2, { showPixelGrid: false });
   });
 
   it('resets view from Hand Fit On Screen to default view state', () => {

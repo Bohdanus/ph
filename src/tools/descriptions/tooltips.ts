@@ -281,7 +281,7 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
   },
   zoom: {
     summary:
-      'Click or scrub to zoom around the pointer; Ctrl/Cmd+wheel zooms and unmodified wheel pans. No animated or marquee zoom.',
+      'Click or scrub to zoom around the pointer, or turn Scrubby Zoom off to drag a marquee. Common presets and the Pixel Grid toggle are available.',
     implementation: 'implemented',
     shortcut: 'Z',
   },
