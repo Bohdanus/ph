@@ -12,13 +12,14 @@ import {
   getChromeForTestingInstallDirectory,
   getChromeForTestingTarget,
   getChromeForTestingUrl,
+  getChromeForTestingVersionProbeArgs,
 } from './chrome-for-testing.ts';
 
 const execFileAsync = promisify(execFile);
 
 async function installedVersion(executablePath) {
   await access(executablePath);
-  const { stdout } = await execFileAsync(executablePath, ['--version'], { timeout: 30_000 });
+  const { stdout } = await execFileAsync(executablePath, getChromeForTestingVersionProbeArgs(), { timeout: 30_000 });
   return stdout.trim().split(/\s+/).at(-1);
 }
 

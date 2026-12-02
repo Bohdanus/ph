@@ -239,7 +239,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Scope the migration bypass to this test process so Windows-only internals
+      # can be exercised without weakening production orchestration guards.
       - name: Run script unit tests on Windows
+        env:
+          PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__
 
       - name: Run E2E helper unit tests on Windows
@@ -378,8 +382,8 @@ jobs:
         # `scripts/chrome-for-testing.ts` holds one reviewed version for all
         # platforms; the installer verifies the executable version before Playwright
         # launches it. Linux also installs Chromium's shared system dependencies.
-        # Windows CI installs under ProgramFiles because Chrome's sandbox denied
-        # access to the executable from both Temp and LOCALAPPDATA.
+        # The probe mirrors Playwright's default --disable-breakpad and --no-sandbox
+        # arguments; Windows CI installs under ProgramFiles.
         run: ${{ matrix.install-command }}
 
       - name: Run Playwright specs

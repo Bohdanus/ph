@@ -61,6 +61,10 @@ export function getChromeForTestingTarget(platform = process.platform, arch = pr
   return target;
 }
 
+export function getChromeForTestingVersionProbeArgs(platform = process.platform): readonly string[] {
+  return platform === 'win32' ? ['--disable-breakpad', '--no-sandbox', '--version'] : ['--version'];
+}
+
 export function getChromeForTestingInstallDirectory(
   platform = process.platform,
   arch = process.arch,
