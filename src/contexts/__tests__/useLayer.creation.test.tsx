@@ -9,6 +9,7 @@ import { createLayerSource } from '../layer-utils.ts';
 import type { Layer, LayerSource, LayersRecord } from '../layer-types.ts';
 import type { BlankImageParams, ToolArgs } from '../tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../tools/toolProcessors.ts';
+import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 import { createMockCanvasContext } from '../../__tests__/fixtures/canvas.ts';
 import { NEW_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 
@@ -137,6 +138,7 @@ function shapeArgs(overrides: Partial<ToolArgs> = {}): ToolArgs {
 }
 
 beforeEach(() => {
+  resetDocumentGestures();
   drawLayersToCanvas.mockClear();
   devicePixelRatio.value = 1;
   affineControl.trapezoidCheckFailure = null;
@@ -144,6 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDocumentGestures();
   drawLayersToCanvas.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -318,6 +321,65 @@ describe('useLayers createBlankLayer', () => {
 });
 
 describe('useLayers concurrent bitmap append', () => {
+  it('refuses an append without committing a live gesture preview', async () => {
+    const existing = makeLayer('existing', 0);
+    const draftCanvas = new OffscreenCanvas(40, 20);
+    const preview = makeLayer('existing', 0, { tmpCanvas: draftCanvas as unknown as Layer['tmpCanvas'] });
+    const createImageBitmapSpy = vi.fn();
+    vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
+    const { result } = setup({ layers: { existing }, activeLayerId: 'existing' });
+
+    act(() => {
+      result.current.store.previewLayers.current = {
+        existing: { layer: preview, toolArgs: shapeArgs() },
+      };
+      expect(claimDocumentGesture('paint-stroke', 17)).toBe(true);
+    });
+
+    let append!: Promise<boolean>;
+    act(() => {
+      append = result.current.layers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Pasted image',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+
+    await expect(append).resolves.toBe(false);
+    expect(createImageBitmapSpy).not.toHaveBeenCalled();
+    expect(result.current.store.layers.existing).toBe(existing);
+    expect(result.current.store.history).toEqual([]);
+    expect(result.current.store.previewLayers.current.existing?.layer).toBe(preview);
+  });
+
+  it('discards a raster that resolves while a document gesture is active', async () => {
+    const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const materialization = deferred<ImageBitmap>();
+    const createImageBitmapSpy = vi.fn().mockImplementationOnce(() => materialization.promise);
+    vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
+    const { result } = setup();
+
+    let append!: Promise<boolean>;
+    act(() => {
+      append = result.current.layers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Pasted image',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+    expect(createImageBitmapSpy).toHaveBeenCalledOnce();
+    expect(claimDocumentGesture('paint-stroke', 23)).toBe(true);
+
+    await act(async () => {
+      materialization.resolve(materialized);
+      await expect(append).resolves.toBe(false);
+    });
+
+    expect(result.current.store.layers).toEqual({});
+    expect(result.current.store.history).toEqual([]);
+    expect(materialized.close).toHaveBeenCalledOnce();
+  });
+
   it('rebases out-of-order raster materialization on the latest legacy timeline', async () => {
     const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
     const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
