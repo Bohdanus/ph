@@ -2223,7 +2223,7 @@ describe('drawOverflowIndicator', () => {
 
 describe('textRasterCache LRU eviction', () => {
   const baseSize = { width: 100, height: 50 };
-  const baseArgs: TextToolArgs = {
+  const lruBaseArgs: TextToolArgs = {
     toolName: 'text',
     text: 'Hello',
     kind: 'point',
@@ -2248,43 +2248,45 @@ describe('textRasterCache LRU eviction', () => {
   });
 
   it('caches and reuses text raster results', () => {
-    const canvas1 = text({ size: baseSize, backingScale: 1 })(baseArgs);
-    const canvas2 = text({ size: baseSize, backingScale: 1 })(baseArgs);
+    const canvas1 = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    const canvas2 = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
     expect(canvas1[0]).toBe(canvas2[0]);
   });
 
   it('evicts oldest entry when cache exceeds max size', () => {
     // Fill cache to max
+    const originalCanvases: unknown[] = [];
     for (let i = 0; i < 256; i++) {
-      const args: TextToolArgs = { ...baseArgs, text: `Text ${i}` };
-      text({ size: baseSize, backingScale: 1 })(args);
+      const args: TextToolArgs = { ...lruBaseArgs, text: `Text ${i}` };
+      const [canvas] = text({ size: baseSize, backingScale: 1 })(args);
+      if (i < 2) originalCanvases[i] = canvas;
     }
 
     // Access first entry to make it recently used
-    const firstArgs: TextToolArgs = { ...baseArgs, text: 'Text 0' };
-    text({ size: baseSize, backingScale: 1 })(firstArgs);
+    const firstArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 0' };
+    const [firstCanvas] = text({ size: baseSize, backingScale: 1 })(firstArgs);
+    expect(firstCanvas).toBe(originalCanvases[0]);
 
     // Add one more to trigger eviction
-    const newArgs: TextToolArgs = { ...baseArgs, text: 'Text 256' };
+    const newArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 256' };
     text({ size: baseSize, backingScale: 1 })(newArgs);
 
     // First entry should still be there (was accessed)
     const firstResult = text({ size: baseSize, backingScale: 1 })(firstArgs);
-    expect(firstResult[0]).toBeDefined();
+    expect(firstResult[0]).toBe(firstCanvas);
 
     // The second entry (Text 1) should have been evicted
-    const secondArgs: TextToolArgs = { ...baseArgs, text: 'Text 1' };
+    const secondArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 1' };
     const secondResult = text({ size: baseSize, backingScale: 1 })(secondArgs);
-    // Since it was evicted, it should create a new canvas
-    expect(secondResult[0]).toBeDefined();
+    expect(secondResult[0]).not.toBe(originalCanvases[1]);
   });
 
   it('clears cache on clearTextRasterCache', () => {
-    text({ size: baseSize, backingScale: 1 })(baseArgs);
+    text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
     // Cache is internal, verify clearTextRasterCache doesn't throw
     clearTextRasterCache();
     // Subsequent call should work (new cache entry)
-    const result = text({ size: baseSize, backingScale: 1 })(baseArgs);
+    const result = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
     expect(result[0]).toBeDefined();
   });
 });
