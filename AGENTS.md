@@ -1,5 +1,19 @@
 Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 
+## Runtime And Compute Defaults
+
+- On Windows, do routine repository editing, Git, Node/npm, package scripts, and checks in WSL2.
+  Keep checkouts in WSL's Linux filesystem, not under `/mnt/c`; see [WSL setup](docs/WSL-SETUP.md).
+- This machine has limited compute. Run only focused local checks, one at a time. Use the public `Bohdanus/ph`
+  mirror's standard GitHub-hosted Actions runners for full CI; open or update a PR targeting mirror `main` and
+  inspect its checks. See [testing](docs/TESTING.md) and [mirror instructions](docs/E2E-MIRROR.md).
+- The existing `e2e` EC2 host can run the unit and performance push gate or targeted Linux/ARM64
+  checks. It does not replace full CI; see [remote compute](docs/FREE-REMOTE-COMPUTE.md).
+- Do not use Cloud Build for this no-payment setup. Google requires billing enabled to set up Cloud
+  Build, and usage beyond its free allowance can be billed. No project, trigger, or build has been
+  verified; do not enable billing or start a build. See Google's [setup guide](https://docs.cloud.google.com/build/docs/set-up)
+  and [pricing](https://cloud.google.com/build/pricing).
+
 ## Mandatory Model Policy
 
 Every orchestrator MUST read and follow [`MODELS.md`](MODELS.md) before selecting

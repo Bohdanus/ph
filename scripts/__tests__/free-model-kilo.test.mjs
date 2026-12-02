@@ -6,6 +6,7 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path, { basename, delimiter, dirname, join } from 'node:path';
 import { MAX_KILO_OUTPUT_BYTES, resolveKiloCli, runKiloCompletion } from '../lib/free-model-kilo.mjs';
+import { samePath } from '../lib/path-identity.mjs';
 
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -20,6 +21,12 @@ async function writeExecutable(filePath, source, { windowsShim = process.platfor
   }
   await writeFile(filePath, `#!/usr/bin/env node\n${source}\n`, { encoding: 'utf8', mode: 0o700 });
   return filePath;
+}
+
+function windowsCommandPath(commandLine) {
+  const payload = commandLine.startsWith('"') && commandLine.endsWith('"') ? commandLine.slice(1, -1) : commandLine;
+  if (payload.startsWith('"')) return payload.match(/^"([^"]+)"/)?.[1] ?? null;
+  return payload.match(/^\S+/)?.[0] ?? null;
 }
 
 describe('Kilo CLI discovery', () => {
@@ -40,15 +47,15 @@ describe('Kilo CLI discovery', () => {
 
     try {
       await mkdir(projectRoot, { recursive: true });
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: [callerBin, trustedBin].join(delimiter),
-          cwd: callerRoot,
-          projectRoot,
-          home: join(directory, 'empty-home'),
-        })
-      ).resolves.toBe(realpathSync(trustedKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: [callerBin, trustedBin].join(delimiter),
+        cwd: callerRoot,
+        projectRoot,
+        home: join(directory, 'empty-home'),
+      });
+      expect(resolved).not.toBeNull();
+      expect(samePath(resolved, trustedKilo)).toBe(true);
       expect(existsSync(callerKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -247,17 +254,17 @@ describe('Kilo CLI discovery', () => {
         }
         throw error;
       }
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: [projectBin, binAlias, ancestorBin, executableAliasDirectory, join(directory, 'path')].join(
-            delimiter
-          ),
-          home: join(directory, 'home'),
-          cwd: projectRoot,
-          projectRoot,
-        })
-      ).resolves.toBe(realpathSync(pathKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: [projectBin, binAlias, ancestorBin, executableAliasDirectory, join(directory, 'path')].join(
+          delimiter
+        ),
+        home: join(directory, 'home'),
+        cwd: projectRoot,
+        projectRoot,
+      });
+      expect(resolved).not.toBeNull();
+      expect(samePath(resolved, pathKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -276,15 +283,15 @@ describe('Kilo CLI discovery', () => {
     try {
       await mkdir(projectRoot, { recursive: true });
       await writeExecutable(join(ancestorBin, 'other'), 'process.exit(0);');
-      await expect(
-        resolveKiloCli({
-          command: '',
-          pathValue: join(directory, 'global-bin'),
-          home: join(directory, 'home'),
-          cwd: projectRoot,
-          projectRoot,
-        })
-      ).resolves.toBe(realpathSync(externalKilo));
+      const resolved = await resolveKiloCli({
+        command: '',
+        pathValue: join(directory, 'global-bin'),
+        home: join(directory, 'home'),
+        cwd: projectRoot,
+        projectRoot,
+      });
+      expect(resolved).not.toBeNull();
+      expect(samePath(resolved, externalKilo)).toBe(true);
       await expect(
         resolveKiloCli({
           command: '',
@@ -365,8 +372,10 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        expect(spawnArgs.at(-1)).toContain(safeShim);
-        expect(spawnArgs.at(-1)).not.toContain(projectShim);
+        const resolvedShim = windowsCommandPath(spawnArgs.at(-1));
+        expect(resolvedShim).not.toBeNull();
+        expect(samePath(resolvedShim, safeShim)).toBe(true);
+        expect(samePath(resolvedShim, projectShim)).toBe(false);
         expect(spawnArgs.at(-1)).not.toContain(safeExecutable);
         expect(spawnOptions.env.PATH).not.toContain(projectBin);
         expect(spawnOptions.env.PATHEXT).toBeUndefined();

@@ -218,9 +218,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # The Linux unit suite skips Win32-only cases and cannot exercise Windows path/process
-  # branches in the script tests or E2E helpers. Run both full helper suites on Windows so
-  # platform behavior is covered by the required gate rather than only skipped on Linux.
+  # Linux skips Win32-only cases, so run the Windows-compatible script and E2E helper
+  # tests on Windows for platform-specific path/process coverage. The broad script
+  # pass excludes mixed host-specific integration suites; focused steps below retain
+  # selected Windows file-ID, hook-dispatch, and process-tree contracts.
   windows-platform-tests:
     name: Windows platform tests
     needs: validate-dispatch
@@ -242,12 +243,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Scope the migration bypass to this test process so Windows-only internals
-      # can be exercised without weakening production orchestration guards.
+      # The excluded suites mix POSIX locks/process groups with Windows-specific
+      # and platform-independent assertions; focused Windows contracts run below.
       - name: Run script unit tests on Windows
         env:
           PH_ALLOW_WIN32: '1'
-        run: npm run test -- scripts/__tests__
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
+
+      - name: Keep Windows process-tree cleanup covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/e2e-run.test.mjs -t "signals the whole process tree so a dev server cannot outlive the runner"
+
+      - name: Keep Windows file-ID contract covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "compares Windows file IDs without rounding unsafe JavaScript numbers"
+
+      - name: Keep Windows Git hook dispatch covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
 
       - name: Run E2E helper unit tests on Windows
         run: npm run test:e2e:unit
