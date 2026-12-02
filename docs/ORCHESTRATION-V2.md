@@ -1,7 +1,7 @@
 # Orchestration v2: crash-safe landing, fair heavy-resource queue, worktree provisioning and ownership
 
-**Status:** Proposed. Operator decisions D1–D8 (§1) were given on 2026-11-27.
-**Baseline:** `bohdanus/ph` at `df8a37f2` (2026-11-27). Re-verify every file and identifier reference against your own checkout; line numbers are deliberately absent (repo rule).
+**Status:** Proposed, not the live landing procedure. Check `npm run main:landing -- status --json`; while it reports `mode: legacy`, follow `docs/ORCHESTRATION.md` for operations.
+**Historical baseline:** `bohdanus/ph` at `df8a37f2` (2026-11-27). This is not the canonical repository baseline. Re-verify every decision, file, and identifier against current `origin/main`; line numbers are deliberately absent (repo rule).
 **Audience:** implementation agents. Each work package in §9 is self-contained and can be handed to one agent.
 **Supersedes:** the recommendation "do not add a merge queue … or generic runtime-provisioning scripts" in `ORCHESTRATION_GOTCHAS_RESEARCH.md` (2026-11-10). That audit predates the evidence in §3 and §2.
 
