@@ -1073,6 +1073,12 @@ export const CURATED = {
     legacy: true,
     issues: [{ ref: 'ph-117', title: 'Retire obsolete daily salvage plan' }],
   },
+  'ph-salvage-test-hardening': {
+    summary:
+      'The Nov 30 unit/E2E salvage commit fe39eb497a09c985643a3e2e7be7a689e9665814 was reviewed against current main. No coherent subset is ready to land: the SidebarLeft additions include 28 reported failures, the E2E changes weaken pixel assertions or skip checks, and the BottomToolbar additions pin phone-specific layout.',
+    note: 'Keep branch salvage-test-hardening-20261130 only as recoverable audit evidence; routine salvage sweeps need not re-review its patches for landing. This does not waive the fresh inventory, live-owner, Codex overlay/transcript, process, board, clean-tree, or ignored-content checks required before guarded removal. Revisit only if a specific assertion can be isolated, adapted to current desktop/tablet behavior, and shown to pass without relaxing an existing gate.',
+    legacy: true,
+  },
 };
 
 /** Curated entry for a worktree name, or `undefined` when none is written. */
