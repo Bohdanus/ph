@@ -23,6 +23,7 @@ import {
 } from './layer-utils.ts';
 import { drawLayersToCanvas } from './layer-renderer.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
@@ -598,6 +599,11 @@ export const useLayers = () => {
     replaceDocument = false,
     isCurrentRequest?: () => boolean
   ) => {
+    // A document gesture owns its in-flight preview until its pointer-up/cancel
+    // path decides whether to publish it. Do not let an append commit that draft
+    // or change activeLayerId underneath the gesture.
+    if (!replaceDocument && isDocumentGestureOpen()) return false;
+
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
@@ -646,7 +652,11 @@ export const useLayers = () => {
     const latestState = getCurrentState();
     const requestIsCurrent =
       latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
-    if (!isStoreMounted() || (isCurrentRequest && !isCurrentRequest()) || (!replaceDocument && !requestIsCurrent)) {
+    if (
+      !isStoreMounted() ||
+      (isCurrentRequest && !isCurrentRequest()) ||
+      (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
+    ) {
       if (ownsMaterializedBitmap) (bitmap as ImageBitmap).close();
       return false;
     }
