@@ -914,7 +914,7 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
       recovered: result.recovered === true || residue.recovered === true,
       residueRecovered: true,
       abortedRefusedMerge: residue.abortedRefusedMerge,
-      archiveRef: residue.archiveRef,
+      archiveRef: residue.archiveRef ?? null,
       operations: residue.operations,
     };
   };
