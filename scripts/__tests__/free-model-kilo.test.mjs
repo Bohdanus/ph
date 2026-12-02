@@ -75,6 +75,9 @@ describe('Kilo CLI discovery', () => {
       });
       expect(resolved).not.toBeNull();
       expect(await sameFileIdentity(resolved, trustedKilo)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolved)).toBe(realpathSync(trustedKilo));
+      }
       expect(existsSync(callerKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -284,6 +287,7 @@ describe('Kilo CLI discovery', () => {
       });
       expect(resolved).not.toBeNull();
       expect(await sameFileIdentity(resolved, pathKilo)).toBe(true);
+      expect(realpathSync(resolved)).toBe(realpathSync(pathKilo));
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -311,6 +315,9 @@ describe('Kilo CLI discovery', () => {
       });
       expect(resolved).not.toBeNull();
       expect(await sameFileIdentity(resolved, externalKilo)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolved)).toBe(realpathSync(externalKilo));
+      }
       await expect(
         resolveKiloCli({
           command: '',
@@ -391,10 +398,17 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        const resolvedShim = commandShimPathFromArgument(spawnArgs.at(-1));
+        const resolvedShim = spawnArgs.at(-1).match(/^""?(.+?\.cmd)"?(?:\s|$)/iu)?.[1];
+        const parsedShim = commandShimPathFromArgument(spawnArgs.at(-1));
         expect(resolvedShim).toBeDefined();
-        expect(await sameFileIdentity(resolvedShim, safeShim)).toBe(true);
-        expect(await sameFileIdentity(resolvedShim, projectShim)).toBe(false);
+        expect(parsedShim).toBe(resolvedShim);
+        expect(await sameFileIdentity(parsedShim, safeShim)).toBe(true);
+        expect(await sameFileIdentity(parsedShim, projectShim)).toBe(false);
+        if (process.platform !== 'win32') {
+          expect(realpathSync(resolvedShim)).toBe(realpathSync(safeShim));
+          expect(realpathSync(resolvedShim)).not.toBe(realpathSync(projectShim));
+        }
+        expect(spawnArgs.at(-1)).not.toContain(safeExecutable);
         expect(spawnArgs.at(-1).toLowerCase()).not.toContain(path.win32.basename(safeExecutable).toLowerCase());
         expect(spawnOptions.env.PATH).not.toContain(projectBin);
         expect(spawnOptions.env.PATHEXT).toBeUndefined();
@@ -407,6 +421,7 @@ describe('authenticated Kilo CLI completion', () => {
         [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
         const relativeResolvedShim = commandShimPathFromArgument(spawnArgs.at(-1));
+        expect(spawnArgs.at(-1)).toContain(relativeShim);
         expect(await sameFileIdentity(relativeResolvedShim, relativeShim)).toBe(true);
         expect(spawnOptions.cwd).not.toBe(callerCwd);
       } finally {

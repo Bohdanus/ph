@@ -263,12 +263,19 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain('fromJSON(needs.validate.outputs.platforms)');
     expect(stepNames).toEqual([
       'Checkout exact source commit',
+      'Validate trusted checkout path',
+      'Checkout trusted pinned-browser patcher',
+      'Preserve trusted pinned-browser patcher',
       'Setup Node',
       'Install dependencies',
-      'Install Chrome',
+      'Install pinned Chrome for Testing',
+      'Verify pinned Chrome version',
+      'Apply trusted pinned-browser override',
+      'Verify resolved pinned browser',
       'Record export baselines',
       'Verify recorded baselines',
       'Record browser version',
+      'Restore checked-out Playwright config',
       'Validate exact platform baseline set',
       'Upload export baseline artifact',
       'Upload Playwright diagnostics',
@@ -281,11 +288,11 @@ describe('cross-platform baseline artifact workflow', () => {
     );
     expect(captureJob).toContain("matrix.platform == 'windows' && 'win32'");
     expect(captureJob).toContain("matrix.platform == 'macos' && 'darwin'");
-    expect(captureJob).toContain(
-      "run: ${{ matrix.platform == 'linux' && 'npx playwright install-deps chromium && npm run test:e2e:install' || 'npm run test:e2e:install' }}"
-    );
+    expect(captureJob).toContain('uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4');
+    expect(captureJob).toContain('chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}');
     expect(captureJob).toContain("'browser-version.txt'");
     expect(captureJob).toContain('CHROME_FOR_TESTING_VERSION');
+    expect(captureJob).toContain('PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}');
     expect(captureJob).toContain("const actualVersion = execFileSync(executablePath, ['--version']");
     expect(captureJob).toContain('if (!lstatSync(browserVersionFile).isFile())');
     const snapshotPlatformExpression =
@@ -297,10 +304,23 @@ describe('cross-platform baseline artifact workflow', () => {
 
     const capture = captureJob.indexOf('run: npm run test:e2e:update-baselines -- --workers=1');
     const verify = captureJob.indexOf('run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1');
+    const applyBrowserOverride = captureJob.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
+    const verifyResolvedBrowser = captureJob.indexOf(
+      'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify'
+    );
+    const restoreBrowserConfig = captureJob.indexOf(
+      'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore'
+    );
     const validate = captureJob.indexOf('- name: Validate exact platform baseline set');
     const upload = captureJob.indexOf('- name: Upload export baseline artifact');
+    expect(applyBrowserOverride).toBeGreaterThan(captureJob.indexOf('- name: Verify pinned Chrome version'));
+    expect(verifyResolvedBrowser).toBeGreaterThan(applyBrowserOverride);
+    expect(verifyResolvedBrowser).toBeLessThan(capture);
+    expect(restoreBrowserConfig).toBeGreaterThan(verify);
     expect(capture).toBeGreaterThan(-1);
+    expect(applyBrowserOverride).toBeLessThan(capture);
     expect(verify).toBeGreaterThan(capture);
+    expect(restoreBrowserConfig).toBeLessThan(validate);
     expect(validate).toBeGreaterThan(verify);
     expect(upload).toBeGreaterThan(validate);
     expect(captureJob).toContain(
@@ -335,7 +355,7 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain("const expectedFiles = [...expected, 'browser-version.txt'].sort()");
     expect(captureJob).toContain('for (const name of expected)');
     expect(captureJob).toContain("signature !== '89504e470d0a1a0a'");
-    expect(actionPins).toHaveLength(4);
+    expect(actionPins).toHaveLength(6);
     expect(actionPins.every((pin) => /^[a-f0-9]{40}$/.test(pin))).toBe(true);
     expect(platformBaselineWorkflow).not.toMatch(/\bgit\s+(?:commit|push)\b|contents:\s*write/i);
     expect(platformBaselineWorkflow).not.toContain('promote:');

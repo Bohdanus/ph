@@ -73,6 +73,7 @@ function readCiE2EMatrix(workflow = ciWorkflow) {
         shard: Number(fields.shard),
         shards: Number(fields.shards),
         jobTimeoutMinutes: Number(fields.timeout),
+        installCommand: fields['install-command'],
       };
     });
 }
@@ -180,7 +181,10 @@ describe('E2E timeout contract', () => {
     expect(playwrightConfig).toContain('workers: playwrightWorkerCount(ci, process.platform)');
     expect(playwrightConfig).not.toMatch(/process\.env\.CI\s*\?/);
     expect(unitVitestConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
-    expect(unitVitestConfig).toContain('maxWorkers: isCi(process.env) ? 2 : 4');
+    expect(unitVitestConfig).toContain(
+      "import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';"
+    );
+    expect(unitVitestConfig).toContain('maxWorkers: resolveVitestMaxWorkers({');
   });
 
   it('keeps the Windows Chromium socket exhaustion fix in the locked Playwright version', () => {
@@ -288,9 +292,74 @@ describe('E2E timeout contract', () => {
         }[entry.platform]
       );
       expect(entry.shards).toBe(2);
+      expect(entry.installCommand).toBe(
+        entry.platform === 'linux'
+          ? 'npx playwright install-deps chromium && npm run test:e2e:install'
+          : 'npm run test:e2e:install'
+      );
 
       const playwrightTimeoutMinutes = entry.platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
       expect(entry.jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
+    }
+  });
+
+  it('applies the trusted pinned-browser override to source commits that predate it', () => {
+    const workflows = [
+      [ciWorkflow, 'e2e'],
+      [focusedE2EWorkflow, 'focused-e2e'],
+      [baselineCaptureWorkflow, 'capture'],
+      [platformBaselineCaptureWorkflow, 'capture'],
+    ];
+
+    for (const [workflow, jobName] of workflows) {
+      const job = readJobBlock(workflow, jobName);
+      const validateTrustedPath = job.indexOf('- name: Validate trusted checkout path');
+      const trustedCheckout = job.indexOf('- name: Checkout trusted pinned-browser patcher');
+      const preservePatcher = job.indexOf('- name: Preserve trusted pinned-browser patcher');
+      const applyOverride = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
+      const verifyResolvedBrowser = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify');
+      const verifyBrowserStep = job.indexOf('- name: Verify resolved pinned browser');
+      const restoreConfig = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore');
+      const testCommands = readPlaywrightRunCommands(job).map((command) => job.indexOf(`run: ${command}`));
+      const checkoutBlock = job.slice(trustedCheckout, preservePatcher);
+      const preserveBlock = job.slice(preservePatcher, job.indexOf('\n      - name:', preservePatcher + 1));
+      const restoreBlock = job.slice(job.lastIndexOf('- name: Restore checked-out Playwright config'));
+      const versionVerification = job.indexOf('- name: Verify pinned Chrome version');
+      const exportPinnedPath = job.indexOf('- name: Export pinned Chrome executable path');
+      const setupVerification = Math.max(versionVerification, exportPinnedPath);
+
+      expect(trustedCheckout).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeLessThan(trustedCheckout);
+      expect(job.slice(validateTrustedPath, trustedCheckout)).toContain(
+        '[[ -e trusted-workflow || -L trusted-workflow ]]'
+      );
+      expect(preservePatcher).toBeGreaterThan(trustedCheckout);
+      expect(checkoutBlock).toContain('ref: ${{ github.sha }}');
+      expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('cp trusted-workflow/scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('rm -rf -- trusted-workflow');
+      expect(applyOverride).toBeGreaterThan(setupVerification);
+      expect(verifyResolvedBrowser).toBeGreaterThan(applyOverride);
+      const verifyBrowserBlock = job.slice(verifyBrowserStep, job.indexOf('\n      - name:', verifyBrowserStep + 1));
+      expect(verifyBrowserBlock).toContain('shell: bash');
+      expect(testCommands.length).toBeGreaterThan(0);
+      expect(Math.min(...testCommands)).toBeGreaterThan(verifyResolvedBrowser);
+      expect(restoreConfig).toBeGreaterThan(Math.max(...testCommands));
+      expect(restoreBlock).toContain('if: ${{ always() }}');
+      if (exportPinnedPath >= 0) {
+        const pathExportBlock = job.slice(exportPinnedPath, applyOverride);
+        expect(job).toContain('run: ${{ matrix.install-command }}');
+        expect(pathExportBlock).toContain('getChromeForTestingExecutablePath()');
+        expect(pathExportBlock).toContain('>> "$GITHUB_ENV"');
+        expect(job).not.toContain('steps.setup-chrome.outputs.chrome-path');
+      } else {
+        expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
+      }
+      const browserVersionStep = job.includes('- name: Record browser version') ? 1 : 0;
+      const explicitBrowserPathCount = (job.match(/PLAYWRIGHT_CHROME_PATH:/g) ?? []).length;
+      expect(explicitBrowserPathCount).toBe(exportPinnedPath >= 0 ? 0 : testCommands.length + 1 + browserVersionStep);
+      expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
     }
   });
 
@@ -298,15 +367,14 @@ describe('E2E timeout contract', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
-    expect(readPlaywrightRunCommands(job)).toEqual([
-      'npx playwright install-deps chromium && npm run test:e2e:install',
-      'npm run test:e2e:install',
-      'npx playwright test --workers=1 "$E2E_SPEC"',
-    ]);
+    expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
+      expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
+        minimumJobHeadroomMinutes
+      );
     }
   });
 
@@ -319,14 +387,12 @@ describe('E2E timeout contract', () => {
     // Budget each invocation at its full globalTimeout; current spec runtime is not a safe upper bound.
     expect(job).toContain('runs-on: ubuntu-latest');
     expect(playwrightRuns).toEqual([
-      'npx playwright install-deps chromium && npm run test:e2e:install',
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
-    // The first command (Chrome install) is quick (~5 min); the rest use the full globalTimeout.
-    const chromeInstallMinutes = 5;
-    const testCommandCount = playwrightRuns.length - 1;
-    const estimatedTotalMinutes = chromeInstallMinutes + testCommandCount * playwrightTimeouts.other;
+    // Pinned Chrome setup is quick (~5 min); both Playwright runs use the full globalTimeout.
+    const browserSetupMinutes = 5;
+    const estimatedTotalMinutes = browserSetupMinutes + playwrightRuns.length * playwrightTimeouts.other;
     expect(jobTimeoutMinutes - estimatedTotalMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
   });
 
@@ -341,17 +407,16 @@ describe('E2E timeout contract', () => {
     expect(job).toContain("matrix.platform == 'windows' && 'windows-latest'");
     expect(job).toContain("matrix.platform == 'macos'");
     expect(playwrightRuns).toEqual([
-      "${{ matrix.platform == 'linux' && 'npx playwright install-deps chromium && npm run test:e2e:install' || 'npm run test:e2e:install' }}",
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
 
-    const testCommandCount = playwrightRuns.length - 1;
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - testCommandCount * playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
-        minimumJobHeadroomMinutes
-      );
+      expect(
+        jobTimeoutMinutes - browserSetupMinutes - playwrightRuns.length * playwrightTimeoutMinutes
+      ).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
   });
 

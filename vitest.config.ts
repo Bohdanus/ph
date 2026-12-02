@@ -1,13 +1,21 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
+import { totalmem } from 'node:os';
 import { isCi } from './scripts/lib/ci-flag.mjs';
+import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';
 
+const LOW_MEMORY_WORKER_LIMIT = 8 * 1024 ** 3;
+const hostMemoryBytes = totalmem();
+const constrainedWorkerHost =
+  isCi(process.env) || process.platform === 'win32' || hostMemoryBytes <= LOW_MEMORY_WORKER_LIMIT;
 export default defineConfig({
   test: {
     environment: 'jsdom',
     pool: 'vmThreads',
-    // Hosted runners have limited CPU; avoid oversubscribing CPU-heavy test workers.
-    maxWorkers: isCi(process.env) ? 2 : 4,
+    // Keep CI and constrained-host limits while preserving explicit worker overrides.
+    maxWorkers: resolveVitestMaxWorkers({
+      memoryBytes: constrainedWorkerHost ? LOW_MEMORY_WORKER_LIMIT : hostMemoryBytes,
+    }),
     isolate: true,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
@@ -43,10 +51,10 @@ export default defineConfig({
         'e2e/**',
       ],
       thresholds: {
-        lines: 30,
-        functions: 30,
-        branches: 30,
-        statements: 30,
+        lines: 90,
+        functions: 85,
+        branches: 80,
+        statements: 85,
       },
     },
   },
