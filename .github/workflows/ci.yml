@@ -521,7 +521,7 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Download Playwright reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: playwright-report-*-shard-*-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: playwright-artifacts
