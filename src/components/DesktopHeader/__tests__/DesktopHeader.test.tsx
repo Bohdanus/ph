@@ -20,6 +20,7 @@ const storeState = vi.hoisted(() => ({
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
   hasImage: true,
+  selections: [] as Array<{ id: string }>,
   toolName: 'draw' as ToolName,
   viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
   setViewState: vi.fn(),
@@ -53,6 +54,8 @@ const layers = vi.hoisted(() => ({
 
 const invertActiveLayer = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
+const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
+
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
@@ -60,6 +63,7 @@ vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => app }));
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => file }));
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => history }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => layers }));
+vi.mock('../../../contexts/useSelectionHistory.ts', () => ({ useSelectionHistory: () => selectionHistory }));
 vi.mock('../../../hooks/useInvertLayer.ts', () => ({ useInvertLayer: () => ({ invertActiveLayer }) }));
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 0.25 }));
@@ -79,6 +83,7 @@ const defaultStore = {
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
   hasImage: true,
+  selections: [] as Array<{ id: string }>,
   toolName: 'draw' as ToolName,
   viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
   setViewState: vi.fn(),
@@ -96,7 +101,7 @@ function renderHeader() {
   );
 }
 
-function openMenu(name: 'File' | 'Tools' | 'Image' | 'Edit' | 'View') {
+function openMenu(name: 'File' | 'Tools' | 'Image' | 'Select' | 'Edit' | 'View') {
   fireEvent.click(screen.getByRole('button', { name }));
 }
 
@@ -169,6 +174,7 @@ beforeEach(() => {
   storeState.fileName = 'test.png';
   storeState.hasUnsavedChanges = false;
   storeState.hasImage = true;
+  storeState.selections = [];
   storeState.toolName = 'draw';
   storeState.totalSize = { width: 800, height: 600 };
   storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
@@ -193,11 +199,12 @@ function itWithHeaderMenuRenderTimeout(name: string, run: () => void): void {
 }
 
 describe('DesktopHeader', () => {
-  itWithHeaderMenuRenderTimeout('renders the File, Image, Edit, View and Window menu buttons', () => {
+  itWithHeaderMenuRenderTimeout('renders the File, Image, Select, Edit, View and Window menu buttons', () => {
     renderHeader();
 
     expect(screen.getByRole('button', { name: 'File' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Image' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Select' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'View' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Window' })).toBeInTheDocument();
@@ -535,6 +542,36 @@ describe('DesktopHeader menu commands', () => {
     expect(app.goToTool).toHaveBeenCalledExactlyOnceWith(toolName);
     expect(screen.queryByTestId(testId)).toBeNull();
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
+  });
+
+  it('keeps Image Size and Canvas Size visible but disabled until their dialogs exist', () => {
+    renderHeader();
+    openMenu('Image');
+
+    expect(screen.getByTestId('image-menu-image-size-button')).toBeDisabled();
+    expect(screen.getByTestId('image-menu-canvas-size-button')).toBeDisabled();
+  });
+
+  it('routes Select > Deselect through the selection-history writer and closes the menu', () => {
+    storeState.selections = [{ id: 'selection' }];
+    renderHeader();
+
+    openMenu('Select');
+    const deselectButton = screen.getByTestId('select-menu-deselect-button');
+    expect(deselectButton).toBeEnabled();
+    fireEvent.click(deselectButton);
+
+    expect(selectionHistory.clearSelections).toHaveBeenCalledExactlyOnceWith();
+    expect(screen.queryByTestId('header-select-menu')).toBeNull();
+  });
+
+  it('disables Select > Deselect when there is no selection', () => {
+    renderHeader();
+
+    openMenu('Select');
+
+    expect(screen.getByTestId('select-menu-deselect-button')).toBeDisabled();
+    expect(selectionHistory.clearSelections).not.toHaveBeenCalled();
   });
 
   /**
