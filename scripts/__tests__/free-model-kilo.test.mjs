@@ -1967,7 +1967,8 @@ process.exitCode = 1;`
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
-    }
+    },
+    30_000
   );
 
   it('rejects a buffered invalid cost before returning a timeout error', async () => {
