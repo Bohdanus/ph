@@ -194,10 +194,58 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
+  it('runs Windows-only script and E2E helper tests from the source SHA and requires them for CI', () => {
+    const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
+    const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
+    expect(job).toContain('runs-on: windows-latest');
+    expect(job).toMatch(/^    needs: validate-dispatch$/m);
+    expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(job).toContain('persist-credentials: false');
+    expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
+    expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
+    expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
+
+    for (const pattern of [WINDOWS_ONLY_SKIP_PATTERN, WINDOWS_EXCLUDED_SKIP_PATTERN]) {
+      expect(readConditionalTestSkipCounts(['src'], pattern)).toEqual({});
+      expect(readConditionalTestSkipCounts(['e2e'], pattern, /\.unit\.test\.ts$/)).toEqual({});
+    }
+    expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_ONLY_SKIP_PATTERN)).toEqual({
+      'scripts/__tests__/free-model-kilo.test.mjs': 2,
+      'scripts/__tests__/free-model-pool.test.mjs': 5,
+      'scripts/__tests__/path-identity.test.mjs': 1,
+      'scripts/__tests__/quiet-command.test.mjs': 2,
+      'scripts/__tests__/windows-command-shim.test.mjs': 9,
+      'scripts/__tests__/worktree-inventory.test.mjs': 1,
+    });
+    expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
+      'scripts/__tests__/agent-board.test.mjs': 2,
+      'scripts/__tests__/e2e-run.test.mjs': 1,
+      'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
+      'scripts/__tests__/free-model-kilo.test.mjs': 4,
+      'scripts/__tests__/free-model-pool.test.mjs': 3,
+      'scripts/__tests__/main-landing-alert.test.mjs': 3,
+      'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
+      'scripts/__tests__/path-identity.test.mjs': 3,
+      'scripts/__tests__/ph-lock.test.mjs': 11,
+      'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
+      'scripts/__tests__/repo-state-gate.test.mjs': 2,
+      'scripts/__tests__/windows-command-shim.test.mjs': 1,
+      'scripts/__tests__/worktree-inventory.test.mjs': 1,
+    });
+
+    const gate = readJobBlock(ciWorkflow, 'ci');
+    expect(gate).toContain('if: ${{ always() }}');
+    expect(gate).toMatch(/^    needs:.*\bwindows-platform-tests\b/m);
+    expect(gate).toContain('WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}');
+    expect(gate).toContain('[[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]]');
+  });
+
   it('enforces required checks in the CI gate job', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
     expect(gate).toContain('if: ${{ always() }}');
-    expect(gate).toMatch(/^    needs: \[validate-dispatch, ci-checks, e2e-unit, e2e, e2e-skip-baseline\]$/m);
+    expect(gate).toMatch(
+      /^    needs: \[validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline\]$/m
+    );
   });
 
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
