@@ -9,9 +9,18 @@ import {
   getChromeForTestingInstallDirectory,
   getChromeForTestingTarget,
   getChromeForTestingUrl,
+  getChromeForTestingVersionProbeArgs,
 } from '../chrome-for-testing.ts';
 
 describe('pinned Chrome for Testing target', () => {
+  it.each([
+    ['linux', ['--version']],
+    ['darwin', ['--version']],
+    ['win32', ['--disable-breakpad', '--version']],
+  ])('uses the expected version probe arguments on %s', (platform, expectedArgs) => {
+    expect(getChromeForTestingVersionProbeArgs(platform)).toEqual(expectedArgs);
+  });
+
   it('uses the reviewed exact browser version in every platform URL', () => {
     expect(CHROME_FOR_TESTING_VERSION).toBe('156.0.8078.80');
     expect(getChromeForTestingUrl('linux', 'x64')).toBe(

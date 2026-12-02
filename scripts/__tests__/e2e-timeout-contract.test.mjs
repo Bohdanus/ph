@@ -202,6 +202,9 @@ describe('E2E timeout contract', () => {
     expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
     expect(job).toContain('persist-credentials: false');
     expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
+    expect(job).toMatch(
+      /- name: Run script unit tests on Windows\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: npm run test -- scripts\/__tests__/
+    );
     expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
     expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
 
