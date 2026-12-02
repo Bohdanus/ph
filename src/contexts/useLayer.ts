@@ -655,7 +655,13 @@ export const useLayers = () => {
       };
       const newRect = reduceRect(worldRect, newPos);
 
-      source = { kind: 'tool', ...sourceArgs, args: { ...args, rect: newRect }, pos: newPos };
+      source = {
+        kind: 'tool',
+        ...sourceArgs,
+        args: { ...args, rect: newRect },
+        pos: newPos,
+        backingScale,
+      };
     } else {
       // Shape and draw callers derive `pos` from document-space points. The
       // no-pos branch above is the only path that converts canvas geometry;
@@ -665,6 +671,7 @@ export const useLayers = () => {
         ...sourceArgs,
         args: { ...args },
         pos: { ...pos },
+        backingScale,
       } as ToolLayerSource; // clone args anyway
     }
 
@@ -899,7 +906,8 @@ export const useLayers = () => {
         });
         if (!replaced) return null;
 
-        const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+        const { editingLayerId, ...persistedArgs } = args;
+        void editingLayerId;
         const cleared = clearTextDraftArgs(persistedArgs);
         if (setToolArgs) setToolArgs(cleared);
         else currentArgsRef.current = cleared;
@@ -910,7 +918,8 @@ export const useLayers = () => {
       // An emptied new draft has no source to replace. Close it on implicit commit rather than
       // leaving an editor open that cannot create a valid raster.
       if (!args.text && args.rect) {
-        const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+        const { editingLayerId, ...persistedArgs } = args;
+        void editingLayerId;
         const closed = clearTextDraftArgs(persistedArgs);
         clearSmallCapsTextDraftPreview(args.editingLayerId);
         if (args.editingLayerId) cancelLayerPreview(args.editingLayerId);
@@ -928,7 +937,8 @@ export const useLayers = () => {
       // The flag is the whole of the test: a string comparison would discard real content that
       // happens to be those words, which is the defect the flag replaced.
       if (args.placeholderUntouched === true) {
-        const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+        const { editingLayerId, ...persistedArgs } = args;
+        void editingLayerId;
         const discarded = clearTextDraftArgs(persistedArgs);
         clearSmallCapsTextDraftPreview(args.editingLayerId);
         if (args.editingLayerId) cancelLayerPreview(args.editingLayerId);
@@ -982,7 +992,8 @@ export const useLayers = () => {
           const replaced = replaceLayerSource(activeLayer.id, source);
           if (!replaced) return null;
 
-          const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+          const { editingLayerId, ...persistedArgs } = args;
+          void editingLayerId;
           const cleared = clearTextDraftArgs(persistedArgs);
           if (setToolArgs) setToolArgs(cleared);
           else currentArgsRef.current = cleared;
@@ -992,7 +1003,8 @@ export const useLayers = () => {
       }
       if (requestedLayerId) return null;
 
-      const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+      const { editingLayerId, ...persistedArgs } = args;
+      void editingLayerId;
       const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } });
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
@@ -1165,7 +1177,8 @@ export const useLayers = () => {
     }
     if (requestedLayerId) return null;
 
-    const { editingLayerId: _editingLayerId, ...persistedArgs } = args;
+    const { editingLayerId, ...persistedArgs } = args;
+    void editingLayerId;
     const { newLayer } = buildLayerFromTool(
       {
         args: { ...persistedArgs, placeholderUntouched: false },
@@ -1477,7 +1490,7 @@ export const useLayers = () => {
     // trapezoid, a non-invertible homography, degenerate affine bounds). Without the
     // guard the throw escapes `tempUpdateLayer` into a React event handler.
     let result: ToolResult;
-    let input: ReturnType<typeof stageProcessorInputForTool> | null = null;
+    let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
       input = bitmap ? stageProcessorInputForTool(processorLayer, bitmap, processor) : null;
       const processorParams: ProcessorToolParams | CreatorToolParams = input

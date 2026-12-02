@@ -56,6 +56,11 @@ prefer current Adobe/primary sources, verify load-bearing claims with two source
 and record URL, version, claim status (`sourced`, `inferred`, `override`, `Unverified`) in the
 research note or handoff. Resolve source conflicts by version; local code describes this app, not
 Photoshop. See [`docs/TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md).
+For Notion-backed project context, follow [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md); verify
+repository and Git state directly before acting on a task or recording it as complete. Read
+relevant agent handoffs and reviews, disposition their material findings against current
+repository evidence, and route verified changes through the normal worktree, review, test, and
+landing lifecycle. Notion completion status is not proof of integration or authorization.
 
 Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **Handoff**. Reviewers
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
@@ -96,8 +101,8 @@ required for cross-module, persistence, migration, or high-risk changes.
   timeout field, so completion-runner token and timeout settings are not a numeric budget for
   host-managed tasks.
 - If follow-up is warranted, dispatch a narrower, non-overlapping task only after confirming that
-  the earlier task has stopped and checking current route eligibility. Do not repeat an unchanged
-  brief as an assumed recovery strategy.
+  the earlier task has stopped and checking current route eligibility. Do not duplicate in-flight
+  work or repeat an unchanged brief as an assumed recovery strategy.
 
 ### Tool limits
 
@@ -116,6 +121,7 @@ hooks.
 ### Current task worktree and landing commands
 
 - Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Reusing a worktree's owner record is allowed only when the requested host and native chat ID match exactly; conflicting ownership fails closed.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
@@ -866,9 +872,15 @@ designated-main identity. Recovery can intentionally leave a damaged `refs/heads
 worktree beside its registered replacement, so selecting the unique branch entry is
 not safe. If status cannot name and verify one designated checkout, stop and follow
 the Git metadata recovery procedure; do not guess.
-Invoke that checkout's `scripts/recover-stale-auto-merge.mjs` by
-absolute path, while keeping the process working directory at the target task
-worktree root:
+A target may be a branch-attached task worktree or a detached linked task worktree.
+Recovery must verify the registered designated-main identity and refuse both the
+designated main worktree and primary Git checkout, regardless of the target branch.
+Detached recovery is allowed only after that registration verifies; unregistered
+detached targets remain refused.
+Normally invoke the designated checkout's `scripts/recover-stale-auto-merge.mjs` by
+absolute path. If that checkout predates a reviewed recovery fix, invoke the exact
+reviewed implementation from its task worktree by absolute path instead. In either
+case, keep the process working directory at the target worktree root:
 
 ```sh
 node "<absolute-main-worktree>/scripts/recover-stale-auto-merge.mjs" --expected-head "$(git rev-parse HEAD)"
@@ -1069,8 +1081,10 @@ yourself — and note that a worktree with **no liveness signal at all**
 since, because nothing here can see that somebody walked away from it.
 
 A clean non-ancestor branch can also have **no net tree change to land**. The inventory records
-`mergeResultMatchesBase: true` only when `git merge-tree --write-tree <mainHead> <branch>` succeeds
-without conflicts and returns the exact tree object recorded for `mainHead`. This is a separate
+`mergeResultMatchesBase: true` only when the merge-tree calculation succeeds without conflicts and
+returns the exact tree object recorded for `mainHead`. When `mainHead` is an ancestor of the branch,
+it is pinned as the merge base explicitly so sync merges carrying it as a non-first parent are
+compared against the candidate's actual tree; otherwise Git selects the common base. This is a separate
 proof from patch-ID absorption: the branch may contain unique historical commits, but merging its
 tip produces the current base tree byte-for-byte. When the tree is clean and no curated or live
 protection applies, classify it `dispose`, not `land`. The disposer requires the inventory's

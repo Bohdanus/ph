@@ -161,11 +161,16 @@ BRANCH="<branch-ref>"
 git -C "$WORKTREE" rev-parse --show-toplevel
 git cherry "$MAIN_SHA" "$BRANCH"        # patch-level absorption
 git log --oneline "$MAIN_SHA..$BRANCH"  # commits reachable only from the branch
-MERGE_TREE=$(git -C "$WORKTREE" merge-tree --write-tree "$MAIN_SHA" "$BRANCH")
+if git -C "$WORKTREE" merge-base --is-ancestor "$MAIN_SHA" "$BRANCH"; then
+  MERGE_TREE=$(git -C "$WORKTREE" merge-tree --write-tree --merge-base="$MAIN_SHA" "$MAIN_SHA" "$BRANCH")
+else
+  MERGE_TREE=$(git -C "$WORKTREE" merge-tree --write-tree "$MAIN_SHA" "$BRANCH")
+fi
 MAIN_TREE=$(git -C "$WORKTREE" rev-parse "$MAIN_SHA^{tree}")
 ```
 
-Compare `MERGE_TREE` with `MAIN_TREE`. An equal tree means there is no content to land even if
+Compare `MERGE_TREE` with `MAIN_TREE`. For an ancestor candidate, pin the main commit as the
+merge base; otherwise let Git choose the common base. An equal tree means there is no content to land even if
 `git log` or `git cherry` reports unique commits. A conflict, invalid result, or unknown
 `mergeResultMatchesBase` is not a clean answer; stop and investigate.
 
@@ -476,7 +481,7 @@ test "$(git -C "$WORKTREE" rev-parse 'HEAD^{tree}')" = "$REVIEWED_TREE"
 test -z "$(git -C "$WORKTREE" status --porcelain)"
 test "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$REVIEWED_MAIN_SHA"
 git -C "$WORKTREE" merge-base --is-ancestor "$REVIEWED_MAIN_SHA" "$REVIEWED_CANDIDATE_SHA"
-MERGE_TREE=$(git -C "$MAIN" merge-tree --write-tree "$REVIEWED_MAIN_SHA" "$REVIEWED_CANDIDATE_SHA")
+MERGE_TREE=$(git -C "$MAIN" merge-tree --write-tree --merge-base="$REVIEWED_MAIN_SHA" "$REVIEWED_MAIN_SHA" "$REVIEWED_CANDIDATE_SHA")
 MAIN_TREE=$(git -C "$MAIN" rev-parse "$REVIEWED_MAIN_SHA^{tree}")
 test "$MERGE_TREE" = "$REVIEWED_TREE"
 test "$MAIN_TREE" != "$MERGE_TREE"

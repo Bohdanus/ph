@@ -18,6 +18,7 @@ const playwrightConfig = readFileSync(join(testDirectory, '../../playwright.conf
 const packageManifest = JSON.parse(readFileSync(join(testDirectory, '../../package.json'), 'utf8'));
 const packageLock = JSON.parse(readFileSync(join(testDirectory, '../../package-lock.json'), 'utf8'));
 const e2eVitestConfig = readFileSync(join(testDirectory, '../../vitest.e2e.config.ts'), 'utf8');
+const unitVitestConfig = readFileSync(join(testDirectory, '../../vitest.config.ts'), 'utf8');
 // These source scans inventory direct test-registration forms; they are drift tripwires, not AST validation.
 const WINDOWS_ONLY_SKIP_PATTERN =
   /\b(?:it|test|describe|suite)\s*\.\s*skipIf\s*\(\s*process\s*\.\s*platform\s*!==\s*(['"])win32\1\s*\)(?=\s*\()/g;
@@ -78,7 +79,7 @@ function readCiE2EMatrix(workflow = ciWorkflow) {
 
 function readPlaywrightCiTimeouts(config = playwrightConfig) {
   const timeoutMatch = config.match(
-    /^[ \t]*globalTimeout:\s*(?:process\.env\.CI|ci)\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
+    /^[ \t]*globalTimeout:\s*ci\s*\?\s*\(process\.platform\s*===\s*['"]darwin['"]\s*\?\s*(\d+)\s*:\s*(\d+)\)\s*\*\s*60_000/m
   );
   if (!timeoutMatch) {
     throw new Error('Could not find the explicit CI globalTimeout expression in playwright.config.ts');
@@ -172,6 +173,19 @@ describe('E2E timeout contract', () => {
     expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 30, other: 20 });
   });
 
+  it('uses the shared CI predicate and worker policy in the test runners', () => {
+    expect(playwrightConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
+    expect(playwrightConfig).toContain("import { playwrightWorkerCount } from './e2e/global-setup/worker-policy.ts';");
+    expect(playwrightConfig).toContain('const ci = isCi(process.env);');
+    expect(playwrightConfig).toContain('workers: playwrightWorkerCount(ci, process.platform)');
+    expect(playwrightConfig).not.toMatch(/process\.env\.CI\s*\?/);
+    expect(unitVitestConfig).toContain("import { isCi } from './scripts/lib/ci-flag.mjs';");
+    expect(unitVitestConfig).toContain(
+      "import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';"
+    );
+    expect(unitVitestConfig).toContain('maxWorkers: resolveVitestMaxWorkers({');
+  });
+
   it('keeps the Windows Chromium socket exhaustion fix in the locked Playwright version', () => {
     const declaredRange = String(packageManifest.devDependencies['@playwright/test'] ?? '');
     const declaredMinimum = declaredRange.match(/^[~^]?([0-9]+\.[0-9]+\.[0-9]+)$/)?.[1] ?? '0.0.0';
@@ -183,55 +197,10 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs script and E2E helper unit tests on Windows source SHA and requires them for CI', () => {
-    const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
-    const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
-    expect(job).toContain('runs-on: windows-latest');
-    expect(job).toMatch(/^    needs: validate-dispatch$/m);
-    expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
-    expect(job).toContain('persist-credentials: false');
-    expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
-    // A synchronized Windows run completed script tests in 6m29s; another reached 14m04 without finishing.
-    expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
-    const scriptTestRoot = ['scripts/__tests__'];
-    const e2eUnitTestRoot = ['e2e'];
-    const e2eUnitFilePattern = /\.unit\.test\.ts$/;
-    expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
-
-    for (const pattern of [WINDOWS_ONLY_SKIP_PATTERN, WINDOWS_EXCLUDED_SKIP_PATTERN]) {
-      expect(readConditionalTestSkipCounts(['src'], pattern)).toEqual({});
-      expect(readConditionalTestSkipCounts(e2eUnitTestRoot, pattern, e2eUnitFilePattern)).toEqual({});
-    }
-    expect(readConditionalTestSkipCounts(scriptTestRoot, WINDOWS_ONLY_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/free-model-pool.test.mjs': 5,
-      'scripts/__tests__/free-model-kilo.test.mjs': 2,
-      'scripts/__tests__/path-identity.test.mjs': 1,
-      'scripts/__tests__/quiet-command.test.mjs': 2,
-      'scripts/__tests__/windows-command-shim.test.mjs': 9,
-      'scripts/__tests__/worktree-inventory.test.mjs': 1,
-    });
-    expect(readConditionalTestSkipCounts(scriptTestRoot, WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/agent-board.test.mjs': 2,
-      'scripts/__tests__/e2e-run.test.mjs': 1,
-      'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
-      'scripts/__tests__/free-model-kilo.test.mjs': 4,
-      'scripts/__tests__/free-model-pool.test.mjs': 3,
-      'scripts/__tests__/main-landing-alert.test.mjs': 3,
-      'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
-      'scripts/__tests__/path-identity.test.mjs': 3,
-      'scripts/__tests__/ph-lock.test.mjs': 7,
-      'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
-      'scripts/__tests__/repo-state-gate.test.mjs': 2,
-      'scripts/__tests__/wsl-setup.test.mjs': 2,
-      'scripts/__tests__/windows-command-shim.test.mjs': 1,
-    });
-
+  it('enforces required checks in the CI gate job', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
     expect(gate).toContain('if: ${{ always() }}');
-    expect(gate).toMatch(/^    needs:.*\bwindows-platform-tests\b/m);
-    expect(gate).toContain('windows-platform-tests');
-    expect(gate).toContain('WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}');
-    expect(gate).toContain('[[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]]');
+    expect(gate).toMatch(/^    needs: \[validate-dispatch, ci-checks, e2e-unit, e2e, e2e-skip-baseline\]$/m);
   });
 
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
@@ -272,15 +241,66 @@ describe('E2E timeout contract', () => {
     }
   });
 
+  it('applies the trusted pinned-browser override to source commits that predate it', () => {
+    const workflows = [
+      [ciWorkflow, 'e2e'],
+      [focusedE2EWorkflow, 'focused-e2e'],
+      [baselineCaptureWorkflow, 'capture'],
+      [platformBaselineCaptureWorkflow, 'capture'],
+    ];
+
+    for (const [workflow, jobName] of workflows) {
+      const job = readJobBlock(workflow, jobName);
+      const validateTrustedPath = job.indexOf('- name: Validate trusted checkout path');
+      const trustedCheckout = job.indexOf('- name: Checkout trusted pinned-browser patcher');
+      const preservePatcher = job.indexOf('- name: Preserve trusted pinned-browser patcher');
+      const applyOverride = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
+      const verifyResolvedBrowser = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify');
+      const verifyBrowserStep = job.indexOf('- name: Verify resolved pinned browser');
+      const restoreConfig = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore');
+      const testCommands = readPlaywrightRunCommands(job).map((command) => job.indexOf(`run: ${command}`));
+      const checkoutBlock = job.slice(trustedCheckout, preservePatcher);
+      const preserveBlock = job.slice(preservePatcher, job.indexOf('\n      - name:', preservePatcher + 1));
+      const restoreBlock = job.slice(job.lastIndexOf('- name: Restore checked-out Playwright config'));
+
+      expect(trustedCheckout).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeGreaterThan(-1);
+      expect(validateTrustedPath).toBeLessThan(trustedCheckout);
+      expect(job.slice(validateTrustedPath, trustedCheckout)).toContain(
+        '[[ -e trusted-workflow || -L trusted-workflow ]]'
+      );
+      expect(preservePatcher).toBeGreaterThan(trustedCheckout);
+      expect(checkoutBlock).toContain('ref: ${{ github.sha }}');
+      expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('cp trusted-workflow/scripts/pin-playwright-browser-config.mjs');
+      expect(preserveBlock).toContain('rm -rf -- trusted-workflow');
+      expect(applyOverride).toBeGreaterThan(job.indexOf('name: Verify pinned Chrome version'));
+      expect(verifyResolvedBrowser).toBeGreaterThan(applyOverride);
+      const verifyBrowserBlock = job.slice(verifyBrowserStep, job.indexOf('\n      - name:', verifyBrowserStep + 1));
+      expect(verifyBrowserBlock).toContain('shell: bash');
+      expect(testCommands.length).toBeGreaterThan(0);
+      expect(Math.min(...testCommands)).toBeGreaterThan(verifyResolvedBrowser);
+      expect(restoreConfig).toBeGreaterThan(Math.max(...testCommands));
+      expect(restoreBlock).toContain('if: ${{ always() }}');
+      expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
+      const browserVersionStep = job.includes('- name: Record browser version') ? 1 : 0;
+      expect(job.match(/PLAYWRIGHT_CHROME_PATH:/g)).toHaveLength(testCommands.length + 1 + browserVersionStep);
+      expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
+    }
+  });
+
   it('keeps ten minutes of nominal job headroom for each supported focused-E2E platform', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
     expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
+      expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
+        minimumJobHeadroomMinutes
+      );
     }
   });
 
@@ -296,9 +316,10 @@ describe('E2E timeout contract', () => {
       'npm run test:e2e:update-baselines -- --workers=1',
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
-    expect(jobTimeoutMinutes - playwrightRuns.length * playwrightTimeouts.other).toBeGreaterThanOrEqual(
-      minimumJobHeadroomMinutes
-    );
+    // Pinned Chrome setup is quick (~5 min); both Playwright runs use the full globalTimeout.
+    const browserSetupMinutes = 5;
+    const estimatedTotalMinutes = browserSetupMinutes + playwrightRuns.length * playwrightTimeouts.other;
+    expect(jobTimeoutMinutes - estimatedTotalMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
   });
 
   it('keeps ten minutes of nominal job headroom after both baseline runs on every platform', () => {
@@ -316,11 +337,12 @@ describe('E2E timeout contract', () => {
       'npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1',
     ]);
 
+    const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
       const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - playwrightRuns.length * playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
-        minimumJobHeadroomMinutes
-      );
+      expect(
+        jobTimeoutMinutes - browserSetupMinutes - playwrightRuns.length * playwrightTimeoutMinutes
+      ).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
   });
 

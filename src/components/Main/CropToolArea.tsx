@@ -594,7 +594,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   );
   const sampleCropOverlayColor = useCallback(
     (sampleRect: Pos) => sampleCropGuideColor(cropGuideSample, sampleRect, totalSize),
-    [cropGuideSample, totalSize.height, totalSize.width]
+    [cropGuideSample, totalSize]
   );
 
   const { pointerHandlers, rectHandles, pointerState } = useRect({
@@ -679,7 +679,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     // pixels, so restore rotated crop chrome in the next frame after that resize has run.
     const frame = requestAnimationFrame(() => rectHandles.redraw());
     return () => cancelAnimationFrame(frame);
-  }, [dpr, rectHandles.redraw]);
+  }, [dpr, rectHandles]);
 
   // `painted` tracks pointer motion before `onChangeEnd` publishes the draft rect, so the crop box
   // and its retained-pixel preview can follow the pointer live. A committed/cancelled draft clears

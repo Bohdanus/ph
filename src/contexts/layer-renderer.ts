@@ -155,6 +155,16 @@ function hasUsableRaster(bitmap: BitmapSource | null): bitmap is BitmapSource {
   );
 }
 
+function hasDrawRasterAtBackingScale(bitmap: BitmapSource | null, position: Pos, backingScale: number): boolean {
+  if (!hasUsableRaster(bitmap) || !Number.isFinite(backingScale) || backingScale <= 0) return false;
+  // The Draw processor constructs OffscreenCanvas from `size * backingScale`; Web IDL
+  // truncates its enforced integer dimensions, so compare against the resulting cache size.
+  return (
+    bitmap.width === Math.trunc(position.width * backingScale) &&
+    bitmap.height === Math.trunc(position.height * backingScale)
+  );
+}
+
 function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: ShapeToolArgs, sourcePos: Pos): boolean {
   if (bitmap.width > MAX_SHAPE_BITMAP_COMPARE_PIXELS / bitmap.height) return false;
 
@@ -167,7 +177,7 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
 
   let sourceSurface: ReturnType<typeof createShapeSurface> = null;
   let compareSurface: ReturnType<typeof createShapeSurface> = null;
-  let isSourceOnly = false;
+  let isSourceOnly: boolean;
   try {
     const cacheSize = { width: bitmap.width, height: bitmap.height };
     sourceSurface = createShapeSurface(cacheSize);
@@ -254,7 +264,7 @@ export function drawLayerSource(
   position: Pos = layer.pos,
   documentFrame?: DocumentFrame,
   preferCachedSource = false,
-  _backingScale = 1
+  backingScale = 1
 ): boolean {
   const presentationBounds = layer.presentationBounds;
   const hasBakedPresentation =
@@ -292,9 +302,10 @@ export function drawLayerSource(
     source.pos.width === position.width &&
     source.pos.height === position.height &&
     !preferCachedSource &&
-    // If the layer has a tmpCanvas from a creator tool, use it instead of re-drawing.
-    // The tmpCanvas has the stroke drawn at the correct HiDPI resolution.
-    !hasUsableRaster(layer.tmpCanvas)
+    // A promoted Draw bitmap preserves its commit/replay pixels only at the scale
+    // that created it. Re-rasterize source args when that bitmap belongs to another scale.
+    !hasUsableRaster(layer.tmpCanvas) &&
+    !hasDrawRasterAtBackingScale(layer.bitmap, position, backingScale)
   ) {
     const x = position.x - (documentFrame?.x ?? 0);
     const y = position.y - (documentFrame?.y ?? 0);

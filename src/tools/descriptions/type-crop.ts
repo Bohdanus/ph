@@ -25,7 +25,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'A combo box showing every font available to Photoshop in a WYSIWYG list, each entry rendered in its own face so the list previews the fonts. The app renders a native `<select>` with system fonts; no WYSIWYG preview.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:307',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:309',
       },
       {
         control: 'Font Style',
@@ -38,21 +38,21 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'The type size, entered in points by default and accepting a unit suffix. `TypeUnits` is `MILLIMETERS / PIXELS / POINTS`. The app renders a number input with a unit suffix selector (px/pt/mm).',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:330',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:332',
       },
       {
         control: 'Text color',
         detail:
           'A color swatch that opens the Color Picker and sets the type fill, also reachable by Alt+Backspace for the foreground color and Ctrl+Backspace for the background color. Selecting characters rather than the layer limits the change to those characters. The app renders a color input for the whole layer; no per-character color.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:426',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:428',
       },
       {
         control: 'Align Text Left / Center Text / Align Text Right',
         detail:
           'A row of three buttons that set paragraph alignment, defaulting to Align Text Left. Justify Last Left, Justify Last Centered, Justify Last Right and Justify All live in the Paragraph panel. The app renders all three alignment buttons; they apply to the whole layer (paragraph type only).',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:438',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:440',
       },
       {
         control: 'Toggle the type on a path',
@@ -83,7 +83,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'The check mark and the cancel cross, which appear only while a type layer is in edit mode — Adobe\'s own test for edit mode is that they are there: "look in the options bar — if you see the Commit button and the Cancel button, the type tool is in edit mode." Commit also fires on the numeric keypad\'s Enter and on Ctrl+Enter (Windows) or Command+Return (Mac OS). Esc commits by default, and the Use Esc key to commit text preference that flips it to cancel moved from Edit > Preferences > Type to Settings > Type in 23.0. The app renders Commit/Cancel buttons in edit mode; Escape commits (not cancels) by default; Enter on keypad commits; no preference to flip Escape behavior.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:554',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:555',
       },
       {
         control: 'Leading',
@@ -259,7 +259,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Overlay orientation',
         detail:
-          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations instead of relying on Shift+O.',
+          'Photoshop can rotate asymmetric crop overlays with Shift+O. THIS APP DIVERGES: when Triangle or Golden Spiral is selected, it exposes a Settings-menu dropdown with four Triangle orientations or eight Golden Spiral orientations, and Shift+O remains available to cycle them.',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:167',
       },
@@ -302,7 +302,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Done / Cancel',
         detail:
-          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Enter/Return commits; Esc cancels; double-click inside the box commits; no dedicated Cancel button (Clear serves both).',
+          'The pair on the options bar, above the canvas rather than below the crop box. Done commits the crop (also Enter/Return and double-click inside the box); Cancel discards it (also Esc). The app renders Apply and Clear buttons; Apply or Enter/Return commits; Clear or Esc cancels; double-click inside the box does not apply; no dedicated Cancel button (Clear serves both).',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Crop/Crop.tsx:79',
       },
@@ -417,4 +417,6 @@ typeCropDescriptions.crop.appNotes = [
   'Rotated crops apply a layer transform. Because overhang geometry is axis-aligned, retained-pixel preview and letterbox guides are suppressed at nonzero rotation; rotated recrops reveal retained content on commit.',
   'OVR-1 applies to newly exposed areas with no retained source pixels, regardless of the bottom layer; existing off-frame pixels remain recoverable and are revealed when the document frame expands. Adobe documents Delete Cropped Pixels off, Reveal All/drag recovery, a Background-only limitation, and separate Content-Aware and Generative synthesis features.',
   'The app still lacks the Delete Cropped Pixels toggle, Image > Reveal All, Fill, and Generative Expand. Retention across save/reopen or flattened export is unverified.',
+  'When there has been no applied frame change, Crop has no seeded rectangle; after a frame change, reopening seeds the current bounds. There is no double-click-to-apply handler: Apply or Enter/Return commits, while Clear or Escape cancels.',
+  'The overlay menu offers the six overlay styles. Triangle and Golden Spiral have an Orientation dropdown; Shift+O remains bound to cycle their orientations. Grid divisions range from 2 to 100 and default to 10; overlay visibility offers Always, Auto, and Never.',
 ].join(' ');

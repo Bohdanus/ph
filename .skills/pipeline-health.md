@@ -35,6 +35,8 @@ prove the fix or leave a durable handoff.
 1. Read `AGENTS.md`, `MODELS.md`, `docs/TESTING.md`, and the relevant workflow or
    procedure before acting. Resolve the exact worktree, repository, and target branch
    from existing evidence; do not infer them from a stale local branch.
+   If local `main` or a remote-tracking branch appears out of sync, follow
+   `main-branch-sync`; do not repair refs as part of CI triage.
 2. Query recent runs with `gh run list --repo <owner>/<repo> --workflow CI` and inspect the
    current `main` SHA with `gh run view <run-id> --repo <owner>/<repo> --json headSha,status,conclusion,jobs,url`.
    Treat the run for the latest target `main` SHA as current; older runs are comparison evidence,
@@ -63,8 +65,9 @@ prove the fix or leave a durable handoff.
   not rewrite cross-platform raster expectations based on a single run.
 - Do not claim Windows or macOS validation from a local nonmatching host. Leave
   platform-only results explicitly unproven until the corresponding CI job runs.
-- Preserve unrelated staged and untracked files. Stage, commit, push, and merge are
-  exclusively the git-capable owner's responsibility.
+- Preserve unrelated staged and untracked files. The coordinator owns staging,
+  commits, and landing; push only when the repository procedure and operator
+  authorize it.
 
 ## Validation
 

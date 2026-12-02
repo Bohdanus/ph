@@ -109,6 +109,42 @@ export const ACCEPTED_CONSOLE_ERRORS: readonly AcceptedConsoleError[] = [
     urlPattern: /^\/favicon\.ico$/,
   },
   {
+    match: 'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+    reason:
+      'Vite dev server returns 403 for @jsquash/avif wasm encoder file ' +
+      '(@fs/.../node_modules/@jsquash/avif/codec/enc/avif_enc.wasm). This is a ' +
+      'pre-existing dev server configuration issue (vite fs.allow), not an ' +
+      'application defect. The wasm fallback chain handles it gracefully.',
+    urlPattern: /avif_enc\.wasm$/,
+  },
+  {
+    match:
+      "wasm streaming compile failed: TypeError: Failed to execute 'compile' on 'WebAssembly': HTTP status code is not ok",
+    reason:
+      'Cascade failure from the 403 above: wasm streaming compile fails because ' +
+      'the fetch returned 403. Same root cause, same dev server issue.',
+    urlPattern: /avif_enc/,
+  },
+  {
+    match: 'falling back to ArrayBuffer instantiation',
+    reason:
+      'Expected fallback in @jsquash/avif when streaming compile fails. Part of ' +
+      'the graceful degradation chain for the 403 wasm issue.',
+    urlPattern: /avif_enc/,
+  },
+  {
+    match: 'failed to asynchronously prepare wasm: both async and sync fetching of the wasm failed',
+    reason:
+      'Final fallback failure in @jsquash/avif after both streaming and ' +
+      'ArrayBuffer instantiation fail due to the 403. Same root cause.',
+    urlPattern: /avif_enc/,
+  },
+  {
+    match: 'Aborted(both async and sync fetching of the wasm failed)',
+    reason: 'Abort message from @jsquash/avif after all wasm loading paths fail. ' + 'Same 403 dev server root cause.',
+    urlPattern: /avif_enc/,
+  },
+  {
     match: 'color-sampler-cap-reached',
     reason:
       "The Color Sampler's intentional refusal at its four-sampler cap. Vite wraps this " +

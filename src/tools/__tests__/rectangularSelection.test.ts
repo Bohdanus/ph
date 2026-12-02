@@ -566,7 +566,7 @@ describe('RectangularSelectionToolArgs type', () => {
     const args: RectangularSelectionToolArgs = { toolName: 'rectangular-selection' };
     expect(args.toolName).toBe('rectangular-selection');
     // @ts-expect-error toolName must be 'rectangular-selection'
-    const invalid: RectangularSelectionToolArgs = { toolName: 'other' };
+    const _invalid: RectangularSelectionToolArgs = { toolName: 'other' };
   });
 });
 
@@ -596,7 +596,7 @@ describe('EllipticalSelectionToolArgs type', () => {
     };
     expect(args.toolName).toBe('elliptical-selection');
     // @ts-expect-error toolName must be 'elliptical-selection'
-    const invalid: EllipticalSelectionToolArgs = { ...args, toolName: 'other' };
+    const _invalid: EllipticalSelectionToolArgs = { ...args, toolName: 'other' };
   });
 });
 

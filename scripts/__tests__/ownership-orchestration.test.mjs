@@ -13,6 +13,7 @@ import {
   currentGitDir,
   ensureOwnerRecord,
   evaluateActivity,
+  readOwnerRecord,
   touchActivity,
 } from '../lib/ownership/index.mjs';
 import { createArchiveSnapshot, pruneArchiveRefs } from '../lib/ownership/archive.mjs';
@@ -47,6 +48,61 @@ afterEach(() => {
 });
 
 describe('worktree ownership and archives', () => {
+  it('accepts the Copilot SDK host session URI in owner records', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'copilot-owned');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/copilot-owned', taskPath, 'main');
+
+    const nativeChatId = 'ahp-session:/01234567-89ab-4def-8123-456789abcdef';
+    const record = ensureOwnerRecord({
+      worktreePath: taskPath,
+      gitDir: currentGitDir(taskPath),
+      branch: currentBranch(taskPath),
+      host: 'copilot',
+      nativeChatId,
+    });
+
+    expect(record.nativeChatId).toBe(nativeChatId);
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir: currentGitDir(taskPath),
+        branch: currentBranch(taskPath),
+        host: 'codex',
+        nativeChatId: '01234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('owner record host does not match the requested host');
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir: currentGitDir(taskPath),
+        branch: currentBranch(taskPath),
+        host: 'copilot',
+        nativeChatId: 'ahp-session:/11234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('owner record nativeChatId does not match the requested chat');
+  });
+
+  it('rejects a host-native chat ID that does not match the owner host before writing', () => {
+    const repo = createRepo();
+    const taskPath = join(repo.root, '.kilo', 'worktrees', 'mismatched-owner');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '--quiet', '-b', 'task/mismatched-owner', taskPath, 'main');
+    const gitDir = currentGitDir(taskPath);
+
+    expect(() =>
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir,
+        branch: currentBranch(taskPath),
+        host: 'kilo',
+        nativeChatId: 'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
+      })
+    ).toThrow('PH_NATIVE_CHAT_ID must match the declared host');
+    expect(readOwnerRecord(gitDir)).toBeNull();
+  });
+
   it('archives staged, unstaged, and untracked bytes without changing the real index or stash', () => {
     const repo = createRepo();
     repo.git('checkout', '-q', '-b', 'task/archive');

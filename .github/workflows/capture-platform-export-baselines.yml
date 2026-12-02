@@ -67,7 +67,7 @@ jobs:
     runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-latest' || matrix.platform == 'windows' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 80
     env:
-      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.47'
+      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
     permissions:
       contents: read
     strategy:
@@ -81,6 +81,29 @@ jobs:
           ref: ${{ needs.validate.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -90,14 +113,66 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chrome
-        run: ${{ matrix.platform == 'linux' && 'npx playwright install --with-deps chrome' || 'npx playwright install chrome' }}
+      - name: Install pinned Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        with:
+          chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}
+          install-dependencies: ${{ matrix.platform == 'linux' }}
+
+      - name: Verify pinned Chrome version
+        if: ${{ steps.setup-chrome.outputs.chrome-version != env.PLAYWRIGHT_CHROME_VERSION || steps.setup-chrome.outputs.chrome-path == '' }}
+        run: exit 1
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Record export baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e:update-baselines -- --workers=1
 
       - name: Verify recorded baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1
+
+      - name: Record browser version
+        shell: bash
+        env:
+          SNAPSHOT_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+
+          import { CHROME_FOR_TESTING_VERSION, getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
+
+          const executablePath = process.env.PLAYWRIGHT_CHROME_PATH ?? getChromeForTestingExecutablePath();
+          const actualVersion = execFileSync(executablePath, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/).at(-1);
+          if (actualVersion !== CHROME_FOR_TESTING_VERSION) {
+            throw new Error(`Expected Chrome for Testing ${CHROME_FOR_TESTING_VERSION}, found ${actualVersion ?? 'an unknown version'}`);
+          }
+          const directory = `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/${process.env.SNAPSHOT_PLATFORM}`;
+          writeFileSync(`${directory}/browser-version.txt`, `${actualVersion}\n`);
+          console.log(`Recorded Chrome for Testing ${actualVersion} with ${process.env.SNAPSHOT_PLATFORM} baselines`);
+          NODE
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Validate exact platform baseline set
         shell: bash
@@ -106,6 +181,8 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+
+          import { CHROME_FOR_TESTING_VERSION } from './scripts/chrome-for-testing.ts';
 
           const dir = `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/${process.env.SNAPSHOT_PLATFORM}`;
           const directory = lstatSync(dir);
@@ -119,15 +196,22 @@ jobs:
             'drawing.svg.png',
             'drawing.webp.png',
           ].sort();
+          const expectedFiles = [...expected, 'browser-version.txt'].sort();
           const actual = readdirSync(dir).sort();
-          if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-            throw new Error(`Expected exactly ${expected.join(', ')} in ${dir}; found ${actual.join(', ')}`);
+          if (JSON.stringify(actual) !== JSON.stringify(expectedFiles)) {
+            throw new Error(`Expected exactly ${expectedFiles.join(', ')} in ${dir}; found ${actual.join(', ')}`);
           }
           for (const name of expected) {
             const file = `${dir}/${name}`;
             if (!lstatSync(file).isFile()) throw new Error(`${file} is not a regular file`);
             const signature = readFileSync(file).subarray(0, 8).toString('hex');
             if (signature !== '89504e470d0a1a0a') throw new Error(`${file} is not a PNG`);
+          }
+          const browserVersionFile = `${dir}/browser-version.txt`;
+          if (!lstatSync(browserVersionFile).isFile()) throw new Error(`${browserVersionFile} is not a regular file`);
+          const browserVersion = readFileSync(browserVersionFile, 'utf8').trim();
+          if (browserVersion !== CHROME_FOR_TESTING_VERSION) {
+            throw new Error(`Expected browser-version.txt to record ${CHROME_FOR_TESTING_VERSION}, found ${browserVersion}`);
           }
           NODE
 

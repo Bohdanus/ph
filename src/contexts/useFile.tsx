@@ -18,8 +18,14 @@ import SaveDialog from '../components/SaveDialog/SaveDialog.tsx';
 import NewImageDialog from '../components/NewImageDialog/NewImageDialog.tsx';
 import type { NewDocumentBlankParams } from './tool-types.ts';
 import { stripOutputFileExtension } from '../constants/imageFormats.ts';
-import { useOptionalStore, type StoreData } from './StoreContext.tsx';
+import {
+  useOptionalStore,
+  type StoreData,
+  getForceLegacyMode,
+  type DurablePresentationReason,
+} from './StoreContext.tsx';
 import { durableLayerPresentationMismatch } from './durable-render-projection.ts';
+import type { HistoryItem } from './history-types.ts';
 import { composeDurableDocument } from './durable-compositor.ts';
 import { replayDurableAtCursor } from './durable-replay.ts';
 import { getAssetRegistry } from './asset-registry.ts';
@@ -118,11 +124,38 @@ function currentLayersForFileInput(
   return current.layers;
 }
 
-function durableExportCursor(
-  store: StoreData | null,
+/**
+ * Check if the prefix up to and including cursor has any duplicate history entry IDs.
+ * Per ADR-0002 / durable-export-cursor-freshness-review: a duplicate ID in the prefix
+ * means legacy applies both repeats but durable converter skips one, so the cursor
+ * mapping is offset. A fresh document is still wrong in this case.
+ */
+function prefixHasRepeatedId(history: readonly HistoryItem[] | undefined, cursor: number): boolean {
+  if (!history || history.length === 0) return false;
+  const seen = new Set<string>();
+  for (let i = 0; i <= cursor && i < history.length; i++) {
+    const entry = history[i];
+    if (entry.id && seen.has(entry.id)) {
+      return true;
+    }
+    if (entry.id) seen.add(entry.id);
+  }
+  return false;
+}
+
+/**
+ * G5b cursor check per durable-export-cursor-freshness-review (ADR-0002).
+ * Returns null if the durable document should be refused, otherwise returns the cursor.
+ * Checks:
+ * 1. Mapped cursor matches (via presentation.cursor === document.cursor)
+ * 2. Doc built at current history revision (via documentRevision/branchRevision)
+ * 3. Same history index (via cursor check)
+ * 4. No skipped/duplicate row in prefix
+ */
+function checkDurableExportCursorG5b(
+  store: StoreData,
   input: Pick<ImageSaveInput, 'layers' | 'size' | 'documentFrame'>
 ): number | null {
-  if (!store) return null;
   const document = store.durableDocument;
   const selector = store.renderSelector;
   const presentation = store.durablePresentation;
@@ -132,6 +165,7 @@ function durableExportCursor(
       ? documentFrameEquals(input.documentFrame, store.documentFrame)
       : input.documentFrame === store.documentFrame;
 
+  // Basic validity checks
   if (
     store.durableStatus !== 'current' ||
     !document ||
@@ -144,7 +178,6 @@ function durableExportCursor(
     document.branchRevision !== store.branchRevision ||
     presentation.status !== 'durable' ||
     presentation.reason !== null ||
-    presentation.cursor !== document.cursor ||
     selector.source !== 'durable' ||
     selector.documentId !== store.documentId ||
     selector.documentRevision !== store.documentRevision ||
@@ -163,10 +196,32 @@ function durableExportCursor(
     return null;
   }
 
+  // G5b: mapped cursor matches (presentation.cursor === document.cursor)
+  if (presentation.cursor !== document.cursor) {
+    return null;
+  }
+
+  // G5b: doc built at current history revision (documentRevision + branchRevision)
+  // This is already checked above via documentRevision/branchRevision
+
+  // G5b: no skipped/duplicate row in prefix
+  if (prefixHasRepeatedId(store.history, store.historyIndex)) {
+    return null;
+  }
+
   // This is deliberately the cursor accepted for the durable presentation.
   // It need not equal historyIndex: legacy rows can map to the preceding
   // durable entry (for example, the opening-document row maps to cursor -1).
   return presentation.cursor;
+}
+
+function durableExportCursor(
+  store: StoreData | null,
+  input: Pick<ImageSaveInput, 'layers' | 'size' | 'documentFrame'>
+): number | null {
+  if (getForceLegacyMode()) return null;
+  if (!store) return null;
+  return checkDurableExportCursorG5b(store, input);
 }
 
 function replayMatchesDurableExportSnapshot(
@@ -186,6 +241,97 @@ function replayMatchesDurableExportSnapshot(
     replay.totalSize.width === store.totalSize.width &&
     replay.totalSize.height === store.totalSize.height
   );
+}
+
+/**
+ * Export fingerprint for freshness check per durable-export-cursor-freshness-review (ADR-0002).
+ * Captured before and after composition to detect staleness.
+ */
+interface ExportFingerprint {
+  status: 'current';
+  durableRevision: number;
+  documentRevision: number;
+  branchRevision: number;
+  historyIndex: number;
+  cursor: number;
+  documentId: string;
+  layerIds: readonly string[];
+  frame: { x: number; y: number; width: number; height: number };
+  gateReason: DurablePresentationReason | null;
+}
+
+function captureExportFingerprint(store: StoreData, cursor: number): ExportFingerprint | null {
+  if (store.durableStatus !== 'current' || !store.durableDocument) return null;
+  const doc = store.durableDocument;
+  const projection = store.durableRenderProjection;
+  if (!projection || projection.status !== 'durable') return null;
+
+  // Get ordered layer IDs from the projection
+  const layerIds = Object.keys(projection.layers).sort();
+
+  return {
+    status: 'current',
+    durableRevision: doc.durableRevision,
+    documentRevision: store.documentRevision,
+    branchRevision: store.branchRevision,
+    historyIndex: store.historyIndex,
+    cursor,
+    documentId: store.documentId,
+    layerIds,
+    frame: {
+      x: store.documentFrame.x,
+      y: store.documentFrame.y,
+      width: store.documentFrame.width,
+      height: store.documentFrame.height,
+    },
+    gateReason: store.durablePresentation.reason,
+  };
+}
+
+function fingerprintsMatch(a: ExportFingerprint | null, b: ExportFingerprint | null): boolean {
+  if (!a || !b) return false;
+  return (
+    a.status === b.status &&
+    a.durableRevision === b.durableRevision &&
+    a.documentRevision === b.documentRevision &&
+    a.branchRevision === b.branchRevision &&
+    a.historyIndex === b.historyIndex &&
+    a.cursor === b.cursor &&
+    a.documentId === b.documentId &&
+    a.layerIds.length === b.layerIds.length &&
+    a.layerIds.every((id, i) => id === b.layerIds[i]) &&
+    a.frame.x === b.frame.x &&
+    a.frame.y === b.frame.y &&
+    a.frame.width === b.frame.width &&
+    a.frame.height === b.frame.height &&
+    a.gateReason === b.gateReason
+  );
+}
+
+/**
+ * Export marker for diagnostics per durable-export-cursor-freshness-review (ADR-0002).
+ * Records which path served the export for mutation testing.
+ */
+interface ExportMarker {
+  seq: number;
+  format: string;
+  caller: 'user' | 'autosave';
+  path: 'durable' | 'legacy' | 'failed';
+  reason: DurablePresentationReason | null;
+  cursor: number | null;
+  selector: 'pending' | 'durable' | 'legacy';
+  fingerprintsMatch: boolean;
+}
+
+let exportMarkerSeq = 0;
+const lastExportMarker: { current: ExportMarker | null } = { current: null };
+
+export function getLastExportMarker(): ExportMarker | null {
+  return lastExportMarker.current;
+}
+
+export function clearExportMarker(): void {
+  lastExportMarker.current = null;
 }
 
 const FileContext = createContext<FileContextType | undefined>(undefined);
@@ -325,6 +471,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           : null;
       let durableExportSelected = false;
       let durableExportSnapshot: StoreData | null = null;
+      let fingerprintBefore: ExportFingerprint | null = null;
+      let fingerprintAfter: ExportFingerprint | null = null;
       if (current?.durableDocument && durableCursor !== null) {
         try {
           const replay = replayDurableAtCursor(current.durableDocument, durableCursor);
@@ -348,6 +496,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               );
             });
           if (pixelApprovedForExport) {
+            // Capture fingerprint BEFORE composition (per ADR-0002 freshness check)
+            fingerprintBefore = captureExportFingerprint(current, durableCursor);
+
             const composite = await composeDurableDocument(replay, {
               documentId: current.documentId,
               baselineAssetGeneration: getAssetRegistry().getDocumentGeneration(current.documentId),
@@ -355,47 +506,71 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               assetRegistry: getAssetRegistry(),
             });
             durableComposite = composite;
-            layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
-            const materializedBoundsApprovedForExport = Object.values(replay.layers).every((replayLayer) => {
-              if (!replayLayer.snapshot.visible) return true;
-              const existing = layers[replayLayer.snapshot.id];
-              const materialized = composite.layers[replayLayer.snapshot.id];
-              return (
-                existing !== undefined &&
-                materialized !== undefined &&
-                durableLayerPresentationMismatch(replayLayer, existing, materialized.bounds) === null
-              );
-            });
-            if (!materializedBoundsApprovedForExport) {
+
+            // Capture fingerprint AFTER composition
+            const afterCurrent = getCurrentStoreSnapshot();
+            if (!afterCurrent) {
               composite.release();
               durableComposite = undefined;
+              layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
               exportLayers = layers;
               exportSize = size;
               exportFrame = documentFrame;
             } else {
-              const latest = getCurrentStoreSnapshot();
-              layers = currentLayersForFileInput(latest, openedStoreSnapshot, input);
-              if (
-                !latest ||
-                latest.layers !== current.layers ||
-                latest.durableDocument !== current.durableDocument ||
-                latest.renderSelector !== current.renderSelector ||
-                latest.durablePresentation !== current.durablePresentation ||
-                latest.durableRenderProjection !== current.durableRenderProjection ||
-                durableExportCursor(latest, { layers, size, documentFrame }) !== durableCursor
-              ) {
+              fingerprintAfter = captureExportFingerprint(afterCurrent, durableCursor);
+
+              // Freshness check: fingerprints must match (per ADR-0002)
+              if (!fingerprintsMatch(fingerprintBefore, fingerprintAfter)) {
                 composite.release();
                 durableComposite = undefined;
+                layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
                 exportLayers = layers;
                 exportSize = size;
                 exportFrame = documentFrame;
               } else {
-                const records = durableExportRecords(replay, composite);
-                exportLayers = records.layers;
-                exportSize = records.size;
-                exportFrame = records.frame;
-                durableExportSelected = true;
-                durableExportSnapshot = latest;
+                layers = currentLayersForFileInput(afterCurrent, openedStoreSnapshot, input);
+                const materializedBoundsApprovedForExport = Object.values(replay.layers).every((replayLayer) => {
+                  if (!replayLayer.snapshot.visible) return true;
+                  const existing = layers[replayLayer.snapshot.id];
+                  const materialized = composite.layers[replayLayer.snapshot.id];
+                  return (
+                    existing !== undefined &&
+                    materialized !== undefined &&
+                    durableLayerPresentationMismatch(replayLayer, existing, materialized.bounds) === null
+                  );
+                });
+                if (!materializedBoundsApprovedForExport) {
+                  composite.release();
+                  durableComposite = undefined;
+                  exportLayers = layers;
+                  exportSize = size;
+                  exportFrame = documentFrame;
+                } else {
+                  const latest = getCurrentStoreSnapshot();
+                  layers = currentLayersForFileInput(latest, openedStoreSnapshot, input);
+                  if (
+                    !latest ||
+                    latest.layers !== current.layers ||
+                    latest.durableDocument !== current.durableDocument ||
+                    latest.renderSelector !== current.renderSelector ||
+                    latest.durablePresentation !== current.durablePresentation ||
+                    latest.durableRenderProjection !== current.durableRenderProjection ||
+                    durableExportCursor(latest, { layers, size, documentFrame }) !== durableCursor
+                  ) {
+                    composite.release();
+                    durableComposite = undefined;
+                    exportLayers = layers;
+                    exportSize = size;
+                    exportFrame = documentFrame;
+                  } else {
+                    const records = durableExportRecords(replay, composite);
+                    exportLayers = records.layers;
+                    exportSize = records.size;
+                    exportFrame = records.frame;
+                    durableExportSelected = true;
+                    durableExportSnapshot = latest;
+                  }
+                }
               }
             }
           }
@@ -445,6 +620,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         // DOCUMENT resolution whatever the display canvas is doing. See export-canvas.ts.
         await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
       }
+      // Record export marker for diagnostics (per ADR-0002)
+      exportMarkerSeq++;
+      const fingerprintsMatchResult = fingerprintsMatch(fingerprintBefore, fingerprintAfter);
+      lastExportMarker.current = {
+        seq: exportMarkerSeq,
+        format,
+        caller: 'user',
+        path: durableExportSelected ? 'durable' : 'legacy',
+        reason: current?.durablePresentation?.reason ?? null,
+        cursor: durableCursor,
+        selector: current?.renderSelector?.source ?? 'legacy',
+        fingerprintsMatch: fingerprintsMatchResult,
+      };
+
       saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
       saveResolverRef.current = null;
       // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on

@@ -15,10 +15,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
 import { faultPoint } from '../fault-injection.mjs';
+import { isProcessGroupIdentity, processTitleMatchesGroupIdentity } from './group-identity.mjs';
 
 const KEEPER = path.join(import.meta.dirname, 'keeper.pl');
 const PREFIX = '[ph-lock]';
 const DEFAULT_MAX_HOLD_MS = 60 * 60_000;
+export const AMBIGUOUS_DARWIN_PROCESS_GROUP = 'PH_LOCK_AMBIGUOUS_PROCESS_GROUP';
+export const DARWIN_GROUP_IDENTITY_REQUIRED = 'PH_LOCK_DARWIN_GROUP_IDENTITY_REQUIRED';
 const SUPPORTED_FS = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'tmpfs', 'overlay', 'zfs', 'apfs']);
 const DENIED_FS = new Set(['9p', 'v9fs', 'drvfs', 'nfs', 'nfs4', 'cifs', 'smb3', 'vboxsf', 'virtiofs']);
 
@@ -74,7 +77,11 @@ function linuxFilesystem(pathname) {
 
 function macFilesystem(pathname) {
   const result = spawnSync('mount', [], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
-  if (result.error || result.status !== 0) throw new Error('cannot inspect local mounts');
+  if (result.error) throw new Error(`cannot inspect local mounts: ${result.error.message}`);
+  if (result.status !== 0) {
+    const details = result.stderr.trim().slice(0, 300);
+    throw new Error(`cannot inspect local mounts (exit ${result.status}${details ? `: ${details}` : ''})`);
+  }
   const realPath = realpathSync(pathname);
   const matches = result.stdout
     .split('\n')
@@ -148,6 +155,79 @@ function killProcessGroup(pgid) {
   return true;
 }
 
+function processGroupExists(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false;
+    // EPERM normally proves that the group exists; on Darwin, ps can confirm
+    // that the only remaining members are inert zombies which cannot be killed.
+    if (error?.code === 'EPERM') {
+      if (process.platform === 'darwin') {
+        const result = spawnSync('ps', ['-axo', 'pid=,pgid=,stat='], {
+          encoding: 'utf8',
+          timeout: 5_000,
+          windowsHide: true,
+          env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+        });
+        if (!result.error && result.status === 0) {
+          const states = result.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)$/))
+            .filter((match) => match && Number(match[2]) === pgid)
+            .map((match) => match[3]);
+          if (states.length === 0 || states.every((state) => /^[ZX]/i.test(state))) return false;
+        }
+      }
+      return true;
+    }
+    return null;
+  }
+}
+
+async function waitForProcessGroupExit(pgid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const exists = processGroupExists(pgid);
+    if (exists !== true) return exists === false;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+function processGroupIdentityMatches(pgid, identity, timeoutMs = 5_000) {
+  if (!isProcessGroupIdentity(identity)) return false;
+  let result;
+  try {
+    result = spawnSync('ps', ['-ww', '-p', String(pgid), '-o', 'pid=,pgid=,command='], {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    });
+  } catch {
+    return false;
+  }
+  return result?.status === 0 && !result.error && processTitleMatchesGroupIdentity(result.stdout, pgid, pgid, identity);
+}
+
+function darwinGroupIdentityRequiredError(
+  message = 'Darwin process-group registration requires its title identity UUID'
+) {
+  const error = new Error(message);
+  error.code = DARWIN_GROUP_IDENTITY_REQUIRED;
+  return error;
+}
+
+function ambiguousDarwinProcessGroupError(pgid) {
+  const error = new Error(
+    `Darwin stale process group ${pgid} still exists or could not be inspected; refusing to signal it or release its stale holder record. Retry after the group exits.`
+  );
+  error.code = AMBIGUOUS_DARWIN_PROCESS_GROUP;
+  return error;
+}
+
 async function reapStaleUnlocked(root, className, perlPath = 'perl') {
   const directory = path.join(root, 'holders', className);
   let names;
@@ -217,32 +297,116 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
       }
       throw new Error('could not determine holder-record liveness for ' + name);
     }
-    const recordedGroupToken = record.groupStartToken;
-    const currentGroupToken = processStartToken(Number(record.pgid));
-    if (recordedGroupToken && currentGroupToken && recordedGroupToken !== currentGroupToken) {
-      probe.stdin.end();
-      await probeClosed;
-      try {
-        unlinkSync(recordPath);
-      } catch {}
-      continue;
-    }
-    killProcessGroup(Number(record.pgid));
-    if (record.pgid) {
-      const until = Date.now() + 5_000;
-      while (Date.now() < until) {
+    const pgid = Number(record.pgid);
+    let darwinIdentityProven = false;
+    if (process.platform === 'darwin') {
+      // Darwin's `ps lstart` token has only one-second resolution. A random
+      // title assigned to our gated group leader gives the reaper a separate,
+      // non-secret identity marker that is not inherited by the target command.
+      // If that leader exited, a PID was reused, or the record predates this
+      // marker, only an absent numeric group is safe to clean automatically.
+      const hasNoRegisteredGroup = record.pgid === null || record.pgid === undefined;
+      if (hasNoRegisteredGroup) {
+        probe.stdin.end();
+        await probeClosed;
         try {
-          process.kill(-Number(record.pgid), 0);
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        } catch (error) {
-          if (error?.code === 'ESRCH') break;
-          break;
+          unlinkSync(recordPath);
+        } catch {}
+        continue;
+      }
+
+      if (
+        Number.isSafeInteger(pgid) &&
+        pgid > 1 &&
+        isProcessGroupIdentity(record.groupIdentityToken) &&
+        processGroupIdentityMatches(pgid, record.groupIdentityToken)
+      ) {
+        darwinIdentityProven = true;
+      } else {
+        const exists = Number.isSafeInteger(pgid) && pgid > 1 ? processGroupExists(pgid) : null;
+        probe.stdin.end();
+        await probeClosed;
+        if (exists === false) {
+          try {
+            unlinkSync(recordPath);
+          } catch {}
+          continue;
+        }
+        throw ambiguousDarwinProcessGroupError(record.pgid ?? 'unknown');
+      }
+    }
+
+    if (!darwinIdentityProven) {
+      const recordedGroupToken = record.groupStartToken;
+      const currentGroupToken = processStartToken(pgid);
+      if (recordedGroupToken && currentGroupToken && recordedGroupToken !== currentGroupToken) {
+        probe.stdin.end();
+        await probeClosed;
+        try {
+          unlinkSync(recordPath);
+        } catch {}
+        continue;
+      }
+    }
+    if (process.platform === 'darwin') {
+      try {
+        process.kill(-pgid, 'SIGTERM');
+      } catch (error) {
+        if (error?.code !== 'ESRCH') {
+          if (error?.code === 'EPERM' && (await waitForProcessGroupExit(pgid, 0))) {
+            probe.stdin.end();
+            await probeClosed;
+            try {
+              unlinkSync(recordPath);
+            } catch {}
+            continue;
+          }
+          probe.stdin.end();
+          await probeClosed;
+          throw ambiguousDarwinProcessGroupError(pgid);
         }
       }
-      try {
-        process.kill(-Number(record.pgid), 'SIGKILL');
-      } catch {
-        // The original process group exited while the reaper was waiting.
+      if (!(await waitForProcessGroupExit(pgid, 5_000))) {
+        // The gated leader handles TERM while it waits for remaining group
+        // members, keeping this marker available for the escalation check.
+        if (!processGroupIdentityMatches(pgid, record.groupIdentityToken)) {
+          probe.stdin.end();
+          await probeClosed;
+          throw ambiguousDarwinProcessGroupError(pgid);
+        }
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch (error) {
+          if (error?.code !== 'ESRCH' && !(error?.code === 'EPERM' && (await waitForProcessGroupExit(pgid, 0)))) {
+            probe.stdin.end();
+            await probeClosed;
+            throw ambiguousDarwinProcessGroupError(pgid);
+          }
+        }
+        if (!(await waitForProcessGroupExit(pgid, 1_000))) {
+          probe.stdin.end();
+          await probeClosed;
+          throw ambiguousDarwinProcessGroupError(pgid);
+        }
+      }
+    } else {
+      killProcessGroup(pgid);
+      if (record.pgid) {
+        const until = Date.now() + 5_000;
+        while (Date.now() < until) {
+          try {
+            process.kill(-pgid, 0);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          } catch (error) {
+            if (error?.code === 'ESRCH') break;
+            break;
+          }
+        }
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {
+          // The original process group exited while the reaper was waiting.
+        }
       }
     }
     probe.stdin.end();
@@ -402,6 +566,7 @@ export async function acquire(className, options = {}) {
   try {
     await reapStale(root, className, perlPath, waitDeadline);
   } catch (error) {
+    if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) throw error;
     if (error?.code === 'PH_LOCK_MAX_WAIT') return unavailableHandle('max-wait', { log });
     return unavailableHandle(`stale-holder scan failed (${error instanceof Error ? error.message : String(error)})`, {
       log,
@@ -491,8 +656,25 @@ export async function acquire(className, options = {}) {
       ]);
       if (!closed) child.kill('SIGTERM');
     },
-    registerGroup: async (pgid) => {
+    registerGroup: async (pgid, groupIdentityToken = null) => {
       if (!handle.protected || !Number.isInteger(pgid) || pgid <= 1) return false;
+      if (process.platform === 'darwin') {
+        if (!isProcessGroupIdentity(groupIdentityToken)) throw darwinGroupIdentityRequiredError();
+        const identityDeadline = Date.now() + 2_000;
+        let identityReady = false;
+        while (Date.now() < identityDeadline) {
+          if (processGroupIdentityMatches(pgid, groupIdentityToken, 500)) {
+            identityReady = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        if (!identityReady) {
+          throw darwinGroupIdentityRequiredError(
+            'Darwin process-group registration requires a live detached group leader with the matching title identity'
+          );
+        }
+      }
       return new Promise((resolve) => {
         const timeout = setTimeout(() => resolve(false), 2_000);
         groupWaiters.push(() => {
@@ -500,7 +682,9 @@ export async function acquire(className, options = {}) {
           resolve(true);
         });
         const startToken = processStartToken(pgid);
-        child.stdin.write(`PGID ${pgid}${startToken ? ` ${startToken}` : ''}\n`);
+        child.stdin.write(
+          `PGID ${pgid}${startToken ? ` ${startToken}` : ''}${groupIdentityToken ? ` PHGROUP=${groupIdentityToken}` : ''}\n`
+        );
       });
     },
     onLost: (callback) => {
@@ -594,6 +778,20 @@ export async function acquire(className, options = {}) {
       // own the slot and before the caller is allowed to start its command.
       await reapStale(root, className, perlPath);
     } catch (error) {
+      if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) {
+        try {
+          await handle.release();
+        } catch (releaseError) {
+          const combined = new AggregateError(
+            [error, releaseError],
+            `${error instanceof Error ? error.message : String(error)}; also failed to release the acquired lock`,
+            { cause: error }
+          );
+          combined.code = error?.code;
+          throw combined;
+        }
+        throw error;
+      }
       await handle.release();
       return unavailableHandle(
         `post-acquisition stale-holder scan failed (${error instanceof Error ? error.message : String(error)})`,
@@ -618,6 +816,26 @@ export async function acquireMany(classes, options = {}) {
     try {
       handle = await acquireLock(className, options);
     } catch (error) {
+      if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) {
+        const releaseErrors = [];
+        for (const acquired of [...handles].reverse()) {
+          try {
+            await acquired.release();
+          } catch (releaseError) {
+            releaseErrors.push(releaseError);
+          }
+        }
+        if (releaseErrors.length > 0) {
+          const combined = new AggregateError(
+            [error, ...releaseErrors],
+            `${error instanceof Error ? error.message : String(error)}; also failed to release ${releaseErrors.length} earlier lock(s)`,
+            { cause: error }
+          );
+          combined.code = error?.code;
+          throw combined;
+        }
+        throw error;
+      }
       const reason = error instanceof Error ? error.message : String(error);
       handle = unavailableHandle(`lock acquisition failed (${reason})`, { log: options.log });
     }
@@ -641,7 +859,8 @@ export async function acquireMany(classes, options = {}) {
       return handles.find((handle) => !handle.protected)?.reason ?? null;
     },
     forClass: (className) => handles.find((handle) => handle.className === className) ?? null,
-    registerGroup: async (pgid) => Promise.all(handles.map((handle) => handle.registerGroup(pgid))),
+    registerGroup: async (pgid, groupIdentityToken) =>
+      Promise.all(handles.map((handle) => handle.registerGroup(pgid, groupIdentityToken))),
     onLost: (callback) => handles.map((handle) => handle.onLost(callback)),
     release: async () => {
       if (released) return;

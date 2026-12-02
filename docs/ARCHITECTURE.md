@@ -308,6 +308,8 @@ Undo is **a full replay from index zero**:
 `for (let index = 0; index <= targetIndex; index += 1)`
 from an empty accumulator, re-running each entry's processor through the
 `applyRasterTool` dependency that `useHistory.ts`'s `resetHistoryTo()` injects.
+Tool-created layer sources retain their original backing scale for this replay; older
+entries without it fall back to the current device pixel ratio.
 `undo()` is `resetHistoryTo(historyIndex - 1)`;
 `redo()` is `+1`; `toggleDisabled()` flips one entry and replays the same cursor.
 

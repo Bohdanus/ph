@@ -21,6 +21,38 @@ import { durableEntryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 
+/** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
+const undoRedoTimings: number[] = [];
+const UNDO_REDO_TIMING_SAMPLE_LIMIT = 512;
+const collectUndoRedoTimings = import.meta.env.DEV;
+
+function recordUndoRedoTiming(start: number): void {
+  if (!collectUndoRedoTimings) return;
+  if (undoRedoTimings.length === UNDO_REDO_TIMING_SAMPLE_LIMIT) undoRedoTimings.shift();
+  undoRedoTimings.push(performance.now() - start);
+}
+
+export function getUndoRedoTimings(): readonly number[] {
+  return undoRedoTimings;
+}
+
+export function clearUndoRedoTimings(): void {
+  undoRedoTimings.length = 0;
+}
+
+export function getUndoRedoTimingStats(): { count: number; avgMs: number; maxMs: number; minMs: number } {
+  if (undoRedoTimings.length === 0) {
+    return { count: 0, avgMs: 0, maxMs: 0, minMs: 0 };
+  }
+  const sum = undoRedoTimings.reduce((a, b) => a + b, 0);
+  return {
+    count: undoRedoTimings.length,
+    avgMs: sum / undoRedoTimings.length,
+    maxMs: Math.max(...undoRedoTimings),
+    minMs: Math.min(...undoRedoTimings),
+  };
+}
+
 export function getHistoryItemTitle(item: HistoryItem) {
   const { actionName, args, layerSource } = item;
 
@@ -197,11 +229,18 @@ export const useHistory = () => {
     _history: HistoryItem[] = history,
     _branchRevision = branchRevision
   ) {
-    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= _history.length) return Promise.resolve();
+    const timingStart = collectUndoRedoTimings ? performance.now() : 0;
+    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= _history.length) {
+      recordUndoRedoTiming(timingStart);
+      return Promise.resolve();
+    }
     const target = _history[targetIndex];
     // A disabled opening row has no prior document state. Legacy replay skips
     // it, which would otherwise publish an empty canvas from a clickable row.
-    if (targetIndex === 0 && target?.disabled && target.actionName === OPEN_DOCUMENT_ACTION) return Promise.resolve();
+    if (targetIndex === 0 && target?.disabled && target.actionName === OPEN_DOCUMENT_ACTION) {
+      recordUndoRedoTiming(timingStart);
+      return Promise.resolve();
+    }
     const previousReplay = {
       updates: {
         layers,
@@ -242,8 +281,10 @@ export const useHistory = () => {
         {
           // Replay layers keep their tmpCanvas: a cache is promoted only when the
           // user commits an edit, and the renderer draws from the canvas.
-          createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) =>
-            createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId }),
+          createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
+            const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
+            return createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale });
+          },
           applyRasterTool: (layer, args) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
             if (!bitmap) return layer;
@@ -418,6 +459,8 @@ export const useHistory = () => {
         });
         if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
       }
+    } finally {
+      recordUndoRedoTiming(timingStart);
     }
 
     return Promise.resolve();

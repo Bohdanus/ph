@@ -32,6 +32,7 @@ type DisplayMetrics = {
   canvasBox: BoundingBox;
   canvasStyle: { width: string; height: string; objectFit: string; objectPosition: string };
   fit: { scale: number; offsetX: number; offsetY: number; viewZoom: number; panX: number; panY: number };
+  fitValidation: { matches: boolean; actual: PublishedFitAlignment; expected: PublishedFitAlignment };
   containerViewport: BoundingBox;
   documentRect: { x: number; y: number; width: number; height: number };
   page: { clientWidth: number; clientHeight: number; scrollWidth: number; scrollHeight: number };
@@ -51,6 +52,19 @@ type PublishedFit = {
   panX: number;
   panY: number;
 };
+
+type PublishedFitAlignment = Pick<
+  PublishedFit,
+  | 'documentWidth'
+  | 'documentHeight'
+  | 'rectX'
+  | 'rectY'
+  | 'outerWidth'
+  | 'outerHeight'
+  | 'scale'
+  | 'offsetX'
+  | 'offsetY'
+>;
 
 function cssPixel(value: number): number {
   return Math.round(value * 1000) / 1000;
@@ -134,12 +148,12 @@ async function displayMetrics(page: Page, documentSize: Size): Promise<DisplayMe
     outerHeight: containerViewport.height,
     scale: Math.min(containerViewport.width / documentSize.width, containerViewport.height / documentSize.height),
   };
-  const expectedFitWithOffsets = {
+  const expectedFitWithOffsets: PublishedFitAlignment = {
     ...expectedFit,
     offsetX: (containerViewport.width - documentSize.width * expectedFit.scale) / 2,
     offsetY: (containerViewport.height - documentSize.height * expectedFit.scale) / 2,
   };
-  const fitSnapshot = async () => {
+  const fitSnapshot = async (): Promise<PublishedFitAlignment> => {
     const fit = await publishedFit(page);
     return {
       documentWidth: fit.documentWidth,
@@ -153,9 +167,14 @@ async function displayMetrics(page: Page, documentSize: Size): Promise<DisplayMe
       offsetY: fit.offsetY,
     };
   };
-  await expect
-    .poll(fitSnapshot, 'the app-published fit matches the current document and canvas')
-    .toEqual(expectedFitWithOffsets);
+  const actualFit = await fitSnapshot();
+  const fitValidation = {
+    matches: (Object.keys(expectedFitWithOffsets) as (keyof PublishedFitAlignment)[]).every(
+      (key) => actualFit[key] === expectedFitWithOffsets[key]
+    ),
+    actual: actualFit,
+    expected: expectedFitWithOffsets,
+  };
   const fit = await publishedFit(page);
   if (fit.scale <= 0 || fit.viewZoom <= 0) {
     throw new Error(`The app published an invalid display scale: ${JSON.stringify(fit)}`);
@@ -193,6 +212,7 @@ async function displayMetrics(page: Page, documentSize: Size): Promise<DisplayMe
       panX: cssPixel(fit.panX),
       panY: cssPixel(fit.panY),
     },
+    fitValidation,
     containerViewport: {
       x: cssPixel(fit.rectX),
       y: cssPixel(fit.rectY),
@@ -209,12 +229,41 @@ async function displayMetrics(page: Page, documentSize: Size): Promise<DisplayMe
   };
 }
 
-/** The canvas element's own backing store — the document's pixel dimensions. */
+/** Waits for the workspace to publish a fit aligned with its current DOM geometry. */
+async function settledDisplayMetrics(page: Page, documentSize: Size): Promise<DisplayMetrics> {
+  let latest: DisplayMetrics | undefined;
+  await expect
+    .poll(async () => {
+      latest = await displayMetrics(page, documentSize);
+      return latest.fitValidation;
+    }, 'the app-published fit matches the current document and canvas')
+    .toMatchObject({ matches: true });
+  if (!latest) throw new Error('Display metrics were not read while waiting for the workspace fit');
+  return latest;
+}
+
+/** Physical pixel dimensions of the workspace canvas element. */
 async function backingStore(page: Page): Promise<Size> {
   return await getWorkspaceCanvas(page).evaluate((node) => {
     const canvas = node as HTMLCanvasElement;
     return { width: canvas.width, height: canvas.height };
   });
+}
+
+/** Logical document dimensions published by the app, independent of the display DPR. */
+async function logicalDocumentSize(page: Page): Promise<Size> {
+  const fit = await publishedFit(page);
+  return { width: fit.documentWidth, height: fit.documentHeight };
+}
+
+async function expectBackingStoreMatchesDocument(page: Page, documentSize: Size): Promise<void> {
+  const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+  await expect
+    .poll(() => backingStore(page), 'workspace canvas backing store matches the document at device scale')
+    .toEqual({
+      width: Math.round(documentSize.width * devicePixelRatio),
+      height: Math.round(documentSize.height * devicePixelRatio),
+    });
 }
 
 async function readDocumentPixel(page: Page, point: { x: number; y: number }, documentSize: Size): Promise<number[]> {
@@ -270,19 +319,21 @@ async function cropInDocument(
   page: Page,
   from: { x: number; y: number },
   to: { x: number; y: number },
-  documentSize: Size = { width: 800, height: 600 },
+  initialDocumentSize: Size = { width: 800, height: 600 },
   documentFrame: { x: number; y: number } = { x: 0, y: 0 }
 ): Promise<Size> {
   await clickToolButton(page, 'crop');
   await expect(page.locator('#aspect-ratio')).toBeVisible();
 
   const box = await canvasBox(page);
-  const start = documentToCanvasOffset(box, from.x, from.y, documentSize, documentFrame);
-  const end = documentToCanvasOffset(box, to.x, to.y, documentSize, documentFrame);
+  const start = documentToCanvasOffset(box, from.x, from.y, initialDocumentSize, documentFrame);
+  const end = documentToCanvasOffset(box, to.x, to.y, initialDocumentSize, documentFrame);
   await drawLine(page, box, start.x, start.y, end.x, end.y, { steps: 10 });
   await page.keyboard.press('Enter');
-  await expect.poll(() => backingStore(page), 'the crop changes the document frame').not.toEqual(documentSize);
-  return await backingStore(page);
+  await expect
+    .poll(() => logicalDocumentSize(page), 'the crop changes the document frame')
+    .not.toEqual(initialDocumentSize);
+  return await logicalDocumentSize(page);
 }
 
 /** Draws at local pixel coordinates in the current document frame, including after a crop. */
@@ -310,15 +361,17 @@ test.describe('document size across many tool commits', () => {
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     // The app boots with one bedrock background layer, so the row count starts at 1 and
     // each shape commit adds one.
     const baselineRows = await page.getByTestId('layer-row').count();
     console.log(
-      `[PW-PROBE] baseline backingStore=${JSON.stringify(baseline)} footer="${baselineFooter}" layerRows=${baselineRows}`
+      `[PW-PROBE] baseline document=${JSON.stringify(baseline)} backingStore=${JSON.stringify(baselineBackingStore)} footer="${baselineFooter}" layerRows=${baselineRows}`
     );
 
     const rows: Array<{ step: string; backingStore: Size; footer: string; layerRows: number }> = [];
@@ -339,7 +392,7 @@ test.describe('document size across many tool commits', () => {
       console.log(
         `[PW-PROBE] commit-${i + 1} backingStore=${JSON.stringify(size)} footer="${footer}" rows=${expectedRows}`
       );
-      expect(size, `backing store moved after commit ${i + 1}`).toEqual(baseline);
+      expect(size, `backing store moved after commit ${i + 1}`).toEqual(baselineBackingStore);
       expect(footer, `footer totalSize moved after commit ${i + 1}`).toBe(baselineFooter);
       await expect
         .poll(() => displayMetrics(page, baseline), `display geometry after commit ${i + 1}`)
@@ -355,7 +408,7 @@ test.describe('document size across many tool commits', () => {
       console.log(
         `[PW-PROBE] undo-${k + 1} backingStore=${JSON.stringify(size)} footer="${footer}" rows=${expectedRows}`
       );
-      expect(size, `backing store moved after undo ${k + 1}`).toEqual(baseline);
+      expect(size, `backing store moved after undo ${k + 1}`).toEqual(baselineBackingStore);
       expect(footer, `footer totalSize moved after undo ${k + 1}`).toBe(baselineFooter);
       await expect
         .poll(() => displayMetrics(page, baseline), `display geometry after undo ${k + 1}`)
@@ -371,14 +424,14 @@ test.describe('document size across many tool commits', () => {
       console.log(
         `[PW-PROBE] redo-${k + 1} backingStore=${JSON.stringify(size)} footer="${footer}" rows=${expectedRows}`
       );
-      expect(size, `backing store moved after redo ${k + 1}`).toEqual(baseline);
+      expect(size, `backing store moved after redo ${k + 1}`).toEqual(baselineBackingStore);
       expect(footer, `footer totalSize moved after redo ${k + 1}`).toBe(baselineFooter);
       await expect
         .poll(() => displayMetrics(page, baseline), `display geometry after redo ${k + 1}`)
         .toEqual(baselineDisplay);
     }
 
-    console.log(`[PW-PROBE-SUMMARY] ${JSON.stringify({ baseline, rows: rows.length })}`);
+    console.log(`[PW-PROBE-SUMMARY] ${JSON.stringify({ baseline, baselineBackingStore, rows: rows.length })}`);
   });
 
   test('12 Draw commits never expand the workspace row', async ({ page }) => {
@@ -388,10 +441,12 @@ test.describe('document size across many tool commits', () => {
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await clickToolButton(page, 'draw');
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     for (let i = 0; i < 12; i += 1) {
@@ -399,7 +454,9 @@ test.describe('document size across many tool commits', () => {
       const to = { x: from.x + 80, y: from.y + 12 };
       await dragInDocument(page, from, to);
       await expect(page.getByTestId('layer-row'), `Draw commit ${i + 1}`).toHaveCount(baselineRows + 1 + i);
-      await expect.poll(() => backingStore(page), `backing store after Draw commit ${i + 1}`).toEqual(baseline);
+      await expect
+        .poll(() => backingStore(page), `backing store after Draw commit ${i + 1}`)
+        .toEqual(baselineBackingStore);
       await expect.poll(() => footerDimensions(page), `Footer after Draw commit ${i + 1}`).toBe(baselineFooter);
       await expect
         .poll(() => displayMetrics(page, baseline), `display geometry after Draw commit ${i + 1}`)
@@ -415,13 +472,15 @@ test.describe('document size across many tool commits', () => {
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
     console.log(
-      `[PW-CROP] baseline backingStore=${JSON.stringify(baseline)} footer="${baselineFooter}" display=${JSON.stringify(baselineDisplay)}`
+      `[PW-CROP] baseline document=${JSON.stringify(baseline)} backingStore=${JSON.stringify(baselineBackingStore)} footer="${baselineFooter}" display=${JSON.stringify(baselineDisplay)}`
     );
 
     // The Crop tool commits with Enter (`src/components/Main/CropToolArea.tsx:53`); its bar
@@ -434,21 +493,23 @@ test.describe('document size across many tool commits', () => {
     const end = documentToCanvasOffset(box, 520, 420);
     await drawLine(page, box, start.x, start.y, end.x, end.y, { steps: 10 });
     await page.keyboard.press('Enter');
-    await expect.poll(() => backingStore(page), 'the crop changes the document frame').not.toEqual(baseline);
-    const afterCrop = await backingStore(page);
+    await expect.poll(() => logicalDocumentSize(page), 'the crop changes the document frame').not.toEqual(baseline);
+    const afterCrop = await logicalDocumentSize(page);
     expect(afterCrop.width).toBeGreaterThan(0);
     expect(afterCrop.height).toBeGreaterThan(0);
     expect(afterCrop.width).toBeLessThan(baseline.width);
     expect(afterCrop.height).toBeLessThan(baseline.height);
+    await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
     const cropFooter = await footerDimensions(page);
-    const cropDisplay = await displayMetrics(page, afterCrop);
+    const cropDisplay = await settledDisplayMetrics(page, afterCrop);
     expect(cropFooter).toContain(`${afterCrop.width} × ${afterCrop.height} px`);
     expect(await page.getByTestId('layer-row').count()).toBe(baselineRows);
     console.log(
-      `[PW-CROP] after-crop backingStore=${JSON.stringify(afterCrop)} footer="${cropFooter}" display=${JSON.stringify(cropDisplay)}`
+      `[PW-CROP] after-crop document=${JSON.stringify(afterCrop)} backingStore=${JSON.stringify(afterCropBackingStore)} footer="${cropFooter}" display=${JSON.stringify(cropDisplay)}`
     );
 
     for (let i = 0; i < 5; i += 1) {
@@ -457,7 +518,7 @@ test.describe('document size across many tool commits', () => {
       await dragInDocument(page, from, to, afterCrop);
       await expect(page.getByTestId('layer-row'), `post-crop commit ${i + 1}`).toHaveCount(baselineRows + 1 + i);
       const size = await backingStore(page);
-      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCrop);
+      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCropBackingStore);
       expect(await footerDimensions(page), `footer moved after post-crop commit ${i + 1}`).toBe(cropFooter);
       await expect
         .poll(() => displayMetrics(page, afterCrop), `display geometry after post-crop commit ${i + 1}`)
@@ -468,7 +529,9 @@ test.describe('document size across many tool commits', () => {
       await page.keyboard.press('ControlOrMeta+z');
       const expectedRows = baselineRows + 4 - k;
       await expect(page.getByTestId('layer-row'), `crop-flow undo ${k + 1}`).toHaveCount(expectedRows);
-      expect(await backingStore(page), `backing store moved after post-crop undo ${k + 1}`).toEqual(afterCrop);
+      expect(await backingStore(page), `backing store moved after post-crop undo ${k + 1}`).toEqual(
+        afterCropBackingStore
+      );
       expect(await footerDimensions(page), `footer moved after post-crop undo ${k + 1}`).toBe(cropFooter);
       await expect
         .poll(() => displayMetrics(page, afterCrop), `display geometry after post-crop undo ${k + 1}`)
@@ -480,8 +543,11 @@ test.describe('document size across many tool commits', () => {
       baselineRows
     );
     await expect
-      .poll(() => backingStore(page), 'undoing the crop restores the original document size')
+      .poll(() => logicalDocumentSize(page), 'undoing the crop restores the original document size')
       .toEqual(baseline);
+    await expect
+      .poll(() => backingStore(page), 'undoing the crop restores the original backing store')
+      .toEqual(baselineBackingStore);
     await expect
       .poll(() => footerDimensions(page), 'undoing the crop restores the original Footer size')
       .toBe(baselineFooter);
@@ -494,8 +560,11 @@ test.describe('document size across many tool commits', () => {
       baselineRows
     );
     await expect
-      .poll(() => backingStore(page), 'redoing the crop restores the cropped document size')
+      .poll(() => logicalDocumentSize(page), 'redoing the crop restores the cropped document size')
       .toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'redoing the crop restores the cropped backing store')
+      .toEqual(afterCropBackingStore);
     await expect
       .poll(() => footerDimensions(page), 'redoing the crop restores the cropped Footer size')
       .toBe(cropFooter);
@@ -507,7 +576,9 @@ test.describe('document size across many tool commits', () => {
       await page.keyboard.press('ControlOrMeta+Shift+z');
       const expectedRows = baselineRows + 1 + k;
       await expect(page.getByTestId('layer-row'), `crop-flow redo ${k + 1}`).toHaveCount(expectedRows);
-      expect(await backingStore(page), `backing store moved after post-crop redo ${k + 1}`).toEqual(afterCrop);
+      expect(await backingStore(page), `backing store moved after post-crop redo ${k + 1}`).toEqual(
+        afterCropBackingStore
+      );
       expect(await footerDimensions(page), `footer moved after post-crop redo ${k + 1}`).toBe(cropFooter);
       await expect
         .poll(() => displayMetrics(page, afterCrop), `display geometry after post-crop redo ${k + 1}`)
@@ -536,22 +607,24 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
     // The import is committed asynchronously, so the size is POLLED rather than read once:
     // a single read taken right after setFiles still sees the seeded 800x600.
     await expect
-      .poll(() => backingStore(page), 'the opened 64x64 document replaces the seeded one')
+      .poll(() => logicalDocumentSize(page), 'the opened 64x64 document replaces the seeded one')
       .toEqual({ width: 64, height: 64 });
     await expect(page.getByTestId('layer-row')).toHaveCount(1);
     const baselineRows = await page.getByTestId('layer-row').count();
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
+    await expectBackingStoreMatchesDocument(page, baseline);
     console.log(
-      `[PW-OPEN] after-open backingStore=${JSON.stringify(baseline)} footer="${baselineFooter}" layerRows=${baselineRows}`
+      `[PW-OPEN] after-open document=${JSON.stringify(baseline)} backingStore=${JSON.stringify(baselineBackingStore)} footer="${baselineFooter}" layerRows=${baselineRows}`
     );
     expect(baseline, 'the fixture is a 64x64 png').toEqual({ width: 64, height: 64 });
 
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
-    const baselineDisplay = await displayMetrics(page, baseline);
-    expect(await backingStore(page)).toEqual(baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
+    expect(await backingStore(page)).toEqual(baselineBackingStore);
     expect(await footerDimensions(page)).toBe(baselineFooter);
 
     for (let i = 0; i < 5; i += 1) {
@@ -563,7 +636,7 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
       console.log(
         `[PW-OPEN] commit-${i + 1} backingStore=${JSON.stringify(size)} footer="${await footerDimensions(page)}"`
       );
-      expect(size, `backing store moved after commit ${i + 1} on the opened document`).toEqual(baseline);
+      expect(size, `backing store moved after commit ${i + 1} on the opened document`).toEqual(baselineBackingStore);
       expect(await footerDimensions(page), `footer moved after commit ${i + 1} on the opened document`).toBe(
         baselineFooter
       );
@@ -580,7 +653,7 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
       console.log(
         `[PW-OPEN] undo-${k + 1} backingStore=${JSON.stringify(size)} footer="${await footerDimensions(page)}"`
       );
-      expect(size, `backing store moved after undo ${k + 1} on the opened document`).toEqual(baseline);
+      expect(size, `backing store moved after undo ${k + 1} on the opened document`).toEqual(baselineBackingStore);
       expect(await footerDimensions(page), `footer moved after undo ${k + 1} on the opened document`).toBe(
         baselineFooter
       );
@@ -597,7 +670,7 @@ test.describe('an opened image, then committed tools, then undo/redo', () => {
       console.log(
         `[PW-OPEN] redo-${k + 1} backingStore=${JSON.stringify(size)} footer="${await footerDimensions(page)}"`
       );
-      expect(size, `backing store moved after redo ${k + 1} on the opened document`).toEqual(baseline);
+      expect(size, `backing store moved after redo ${k + 1} on the opened document`).toEqual(baselineBackingStore);
       expect(await footerDimensions(page), `footer moved after redo ${k + 1} on the opened document`).toBe(
         baselineFooter
       );
@@ -615,10 +688,16 @@ test.describe('tablet transparent blank-layer pixels', () => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
     await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 15_000 });
 
     const documentSize = { width: 800, height: 600 };
+    await expect.poll(() => page.evaluate(() => window.devicePixelRatio), 'the tablet context uses DPR 2').toBe(2);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'the logical tablet document remains 800 by 600')
+      .toEqual(documentSize);
+    await expectBackingStoreMatchesDocument(page, documentSize);
     const baseline = await backingStore(page);
+    await expectBackingStoreMatchesDocument(page, documentSize);
     const baseRows = await page.getByTestId('layer-row').count();
     await page.getByTestId('mobile-bottom-bar').getByRole('button', { name: 'Draw Tool' }).tap();
     await dragInDocument(page, { x: 280, y: 300 }, { x: 520, y: 300 }, documentSize);
@@ -638,6 +717,9 @@ test.describe('tablet transparent blank-layer pixels', () => {
     for (let i = 0; i < 3; i += 1) {
       await page.getByTestId('mobile-add-layer-button').tap();
       await expect(page.getByTestId('layer-row'), `transparent layer ${i + 1}`).toHaveCount(rowsWithStroke + 1 + i);
+      await expect
+        .poll(() => logicalDocumentSize(page), 'logical document after transparent layer')
+        .toEqual(documentSize);
       await page.getByRole('button', { name: 'Close layers drawer' }).tap();
       await expect(page.getByTestId('mobile-layers-drawer')).toBeHidden();
       await expect.poll(() => readDocumentPixel(page, samplePoint, documentSize)).toEqual(referencePixel);
@@ -654,6 +736,7 @@ test.describe('tablet transparent blank-layer pixels', () => {
       await page.getByTestId('mobile-undo-button').tap();
       const expectedRows = rowsWithStroke + 2 - k;
       await expect(page.getByTestId('layer-row'), `tablet undo ${k + 1}`).toHaveCount(expectedRows);
+      await expect.poll(() => logicalDocumentSize(page), 'logical document after tablet undo').toEqual(documentSize);
       await expect.poll(() => readDocumentPixel(page, samplePoint, documentSize)).toEqual(referencePixel);
       const size = await backingStore(page);
       expect(size, `backing store moved after tablet undo ${k + 1}`).toEqual(baseline);
@@ -663,6 +746,7 @@ test.describe('tablet transparent blank-layer pixels', () => {
       await page.getByTestId('mobile-redo-button').tap();
       const expectedRows = rowsWithStroke + 1 + k;
       await expect(page.getByTestId('layer-row'), `tablet redo ${k + 1}`).toHaveCount(expectedRows);
+      await expect.poll(() => logicalDocumentSize(page), 'logical document after tablet redo').toEqual(documentSize);
       await expect.poll(() => readDocumentPixel(page, samplePoint, documentSize)).toEqual(referencePixel);
       const size = await backingStore(page);
       expect(size, `backing store moved after tablet redo ${k + 1}`).toEqual(baseline);
@@ -681,22 +765,26 @@ test.describe('crop growth and negative document origin', () => {
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     // Keep 50px from the left while including 100px beyond the right edge, growing the frame by 50px.
     const afterCrop = await cropInDocument(page, { x: 50, y: 100 }, { x: 900, y: 500 });
     expect(afterCrop).toEqual({ width: 850, height: 400 });
+    await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     // A commit after a growth must not re-derive the frame from the layer, which would silently
     // snap the document back to the layer's own size.
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
     const cropFooter = await footerDimensions(page);
-    const cropDisplay = await displayMetrics(page, afterCrop);
+    const cropDisplay = await settledDisplayMetrics(page, afterCrop);
     expect(cropFooter).toContain(`${afterCrop.width} × ${afterCrop.height} px`);
     expect(await page.getByTestId('layer-row').count()).toBe(baselineRows);
 
@@ -709,7 +797,7 @@ test.describe('crop growth and negative document origin', () => {
         await expectDarkDocumentPixel(page, { x: from.x + 25, y: from.y + 1 }, afterCrop);
       }
       const size = await backingStore(page);
-      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCrop);
+      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCropBackingStore);
       expect(await footerDimensions(page), `footer moved after post-crop commit ${i + 1}`).toBe(cropFooter);
       await expect
         .poll(() => displayMetrics(page, afterCrop), `display geometry after post-crop commit ${i + 1}`)
@@ -720,7 +808,10 @@ test.describe('crop growth and negative document origin', () => {
     await page.keyboard.press('ControlOrMeta+z');
     await expect(page.getByTestId('layer-row'), 'undoing last post-crop commit').toHaveCount(baselineRows + 4);
     // Document size should still be the cropped size (crop not undone yet)
-    await expect.poll(() => backingStore(page), 'undoing last commit keeps cropped size').toEqual(afterCrop);
+    await expect.poll(() => logicalDocumentSize(page), 'undoing last commit keeps cropped size').toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'undoing last commit keeps cropped backing store')
+      .toEqual(afterCropBackingStore);
     await expect.poll(() => footerDimensions(page), 'footer stays at cropped size').toBe(cropFooter);
     await expect.poll(() => displayMetrics(page, afterCrop), 'display stays at cropped size').toEqual(cropDisplay);
 
@@ -731,7 +822,12 @@ test.describe('crop growth and negative document origin', () => {
     await expect(page.getByTestId('layer-row'), 'undoing crop + all commits restores original layer stack').toHaveCount(
       baselineRows
     );
-    await expect.poll(() => backingStore(page), 'undoing crop restores the original document size').toEqual(baseline);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'undoing crop restores the original document size')
+      .toEqual(baseline);
+    await expect
+      .poll(() => backingStore(page), 'undoing crop restores the original backing store')
+      .toEqual(baselineBackingStore);
     await expect
       .poll(() => footerDimensions(page), 'undoing crop restores the original Footer size')
       .toBe(baselineFooter);
@@ -744,7 +840,12 @@ test.describe('crop growth and negative document origin', () => {
       await page.keyboard.press('ControlOrMeta+Shift+z');
     }
     await expect(page.getByTestId('layer-row'), 'redoing crop + all commits').toHaveCount(6);
-    await expect.poll(() => backingStore(page), 'redoing crop restores the grown document size').toEqual(afterCrop);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'redoing crop restores the grown document size')
+      .toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'redoing crop restores the grown backing store')
+      .toEqual(afterCropBackingStore);
     await expect.poll(() => footerDimensions(page), 'redoing crop restores the grown Footer size').toBe(cropFooter);
     await expect
       .poll(() => displayMetrics(page, afterCrop), 'redoing crop restores the grown display')
@@ -759,21 +860,25 @@ test.describe('crop growth and negative document origin', () => {
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     // The released rectangle spans from (-120,-80) through (500,400), so its extent proves the
     // committed origin is negative on both axes.
     const afterCrop = await cropInDocument(page, { x: 500, y: 400 }, { x: -120, y: -80 });
     expect(afterCrop).toEqual({ width: 620, height: 480 });
+    await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
 
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
     const cropFooter = await footerDimensions(page);
-    const cropDisplay = await displayMetrics(page, afterCrop);
+    const cropDisplay = await settledDisplayMetrics(page, afterCrop);
     expect(await page.getByTestId('layer-row').count()).toBe(baselineRows);
 
     for (let i = 0; i < 5; i += 1) {
@@ -785,7 +890,7 @@ test.describe('crop growth and negative document origin', () => {
         await expectDarkDocumentPixel(page, { x: from.x + 25, y: from.y + 1 }, afterCrop);
       }
       const size = await backingStore(page);
-      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCrop);
+      expect(size, `backing store moved after post-crop commit ${i + 1}`).toEqual(afterCropBackingStore);
       expect(await footerDimensions(page), `footer moved after post-crop commit ${i + 1}`).toBe(cropFooter);
       await expect
         .poll(() => displayMetrics(page, afterCrop), `display geometry after post-crop commit ${i + 1}`)
@@ -796,7 +901,10 @@ test.describe('crop growth and negative document origin', () => {
     await page.keyboard.press('ControlOrMeta+z');
     await expect(page.getByTestId('layer-row'), 'undoing last post-crop commit').toHaveCount(baselineRows + 4);
     // Document size should still be the cropped size (crop not undone yet)
-    await expect.poll(() => backingStore(page), 'undoing last commit keeps cropped size').toEqual(afterCrop);
+    await expect.poll(() => logicalDocumentSize(page), 'undoing last commit keeps cropped size').toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'undoing last commit keeps cropped backing store')
+      .toEqual(afterCropBackingStore);
     await expect.poll(() => footerDimensions(page), 'footer stays at cropped size').toBe(cropFooter);
     await expect.poll(() => displayMetrics(page, afterCrop), 'display stays at cropped size').toEqual(cropDisplay);
 
@@ -807,7 +915,12 @@ test.describe('crop growth and negative document origin', () => {
     await expect(page.getByTestId('layer-row'), 'undoing crop + all commits restores original layer stack').toHaveCount(
       baselineRows
     );
-    await expect.poll(() => backingStore(page), 'undoing crop restores the original document size').toEqual(baseline);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'undoing crop restores the original document size')
+      .toEqual(baseline);
+    await expect
+      .poll(() => backingStore(page), 'undoing crop restores the original backing store')
+      .toEqual(baselineBackingStore);
     await expect
       .poll(() => footerDimensions(page), 'undoing crop restores the original Footer size')
       .toBe(baselineFooter);
@@ -820,7 +933,12 @@ test.describe('crop growth and negative document origin', () => {
       await page.keyboard.press('ControlOrMeta+Shift+z');
     }
     await expect(page.getByTestId('layer-row'), 'redoing crop + all commits').toHaveCount(baselineRows + 5);
-    await expect.poll(() => backingStore(page), 'redoing crop restores the cropped document size').toEqual(afterCrop);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'redoing crop restores the cropped document size')
+      .toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'redoing crop restores the cropped backing store')
+      .toEqual(afterCropBackingStore);
     await expect.poll(() => footerDimensions(page), 'redoing crop restores the cropped Footer size').toBe(cropFooter);
     await expect
       .poll(() => displayMetrics(page, afterCrop), 'redoing crop restores the cropped display')
@@ -835,17 +953,22 @@ test.describe('crop growth and negative document origin', () => {
     await openToolFlyout(page, 'shape');
     await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
 
-    const baseline = await backingStore(page);
+    const baseline = await logicalDocumentSize(page);
+    await expectBackingStoreMatchesDocument(page, baseline);
+    const baselineBackingStore = await backingStore(page);
     const baselineFooter = await footerDimensions(page);
     expect(baselineFooter).toContain(`${baseline.width} × ${baseline.height} px`);
-    const baselineDisplay = await displayMetrics(page, baseline);
+    const baselineDisplay = await settledDisplayMetrics(page, baseline);
     const baselineRows = await page.getByTestId('layer-row').count();
 
     // Growth crop: keep 50px from the left while including 100px beyond the right edge.
     const afterCrop = await cropInDocument(page, { x: 50, y: 100 }, { x: 900, y: 500 });
     expect(afterCrop).toEqual({ width: 850, height: 400 });
-    const cropDisplay = await displayMetrics(page, afterCrop);
+    await expectBackingStoreMatchesDocument(page, afterCrop);
+    const afterCropBackingStore = await backingStore(page);
+    const cropDisplay = await settledDisplayMetrics(page, afterCrop);
     const cropFooter = await footerDimensions(page);
+    expect(cropFooter).toContain(`${afterCrop.width} × ${afterCrop.height} px`);
 
     // Verify layer count after crop (crop doesn't add a layer)
     await expect(page.getByTestId('layer-row'), 'crop does not add a layer').toHaveCount(baselineRows);
@@ -853,7 +976,12 @@ test.describe('crop growth and negative document origin', () => {
     // Undo the crop
     await page.keyboard.press('ControlOrMeta+z');
     await expect(page.getByTestId('layer-row'), 'undoing crop restores original layer stack').toHaveCount(baselineRows);
-    await expect.poll(() => backingStore(page), 'undoing crop restores the original document size').toEqual(baseline);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'undoing crop restores the original document size')
+      .toEqual(baseline);
+    await expect
+      .poll(() => backingStore(page), 'undoing crop restores the original backing store')
+      .toEqual(baselineBackingStore);
     await expect
       .poll(() => footerDimensions(page), 'undoing crop restores the original Footer size')
       .toBe(baselineFooter);
@@ -864,7 +992,12 @@ test.describe('crop growth and negative document origin', () => {
     // Redo the crop
     await page.keyboard.press('ControlOrMeta+Shift+z');
     await expect(page.getByTestId('layer-row'), 'redoing crop preserves layer stack').toHaveCount(baselineRows);
-    await expect.poll(() => backingStore(page), 'redoing crop restores the grown document size').toEqual(afterCrop);
+    await expect
+      .poll(() => logicalDocumentSize(page), 'redoing crop restores the grown document size')
+      .toEqual(afterCrop);
+    await expect
+      .poll(() => backingStore(page), 'redoing crop restores the grown backing store')
+      .toEqual(afterCropBackingStore);
     await expect.poll(() => footerDimensions(page), 'redoing crop restores the grown Footer size').toBe(cropFooter);
     await expect
       .poll(() => displayMetrics(page, afterCrop), 'redoing crop restores the grown display')

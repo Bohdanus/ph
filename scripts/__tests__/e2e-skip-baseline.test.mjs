@@ -28,6 +28,14 @@ const viewportDrawing = {
   projectName: 'Google Chrome',
 };
 
+const macKeyboard = {
+  specId: '42757e3da83148fb1086-08b5355407e8ffbf7bd3',
+  projectId: 'Google Chrome',
+  file: 'view-menu-keyboard-shortcuts.spec.ts',
+  titlePath: ['View menu keyboard shortcuts', 'Meta key variants work on macOS'],
+  projectName: 'Google Chrome',
+};
+
 function reportWith({ skipped = [photopea, viewportDrawing], statsSkipped = skipped.length } = {}) {
   const spec = (identity, status) => ({
     id: identity.specId,
@@ -94,7 +102,7 @@ function reportWith({ skipped = [photopea, viewportDrawing], statsSkipped = skip
   };
 }
 
-const baseline = (skippedTests = [photopea, viewportDrawing]) => ({ schemaVersion: 1, skippedTests });
+const baseline = (skippedTests = [photopea, viewportDrawing]) => ({ schemaVersion: 2, skippedTests });
 const execFileAsync = promisify(execFile);
 const scriptPath = join(process.cwd(), 'scripts', 'e2e-skip-baseline.mjs');
 
@@ -107,26 +115,31 @@ function reportsAcrossShards() {
 
 function appendSkippedSpec(report, identity) {
   report.stats.skipped += 1;
+  const spec = {
+    title: identity.titlePath.at(-1),
+    file: identity.file,
+    id: identity.specId,
+    tests: [
+      {
+        projectId: identity.projectId,
+        projectName: identity.projectName,
+        expectedStatus: 'skipped',
+        status: 'skipped',
+        results: [],
+      },
+    ],
+  };
+  let suites = [];
+  let specs = [spec];
+  for (let index = identity.titlePath.length - 2; index >= 0; index -= 1) {
+    suites = [{ title: identity.titlePath[index], file: identity.file, specs, suites }];
+    specs = [];
+  }
   report.suites.push({
     title: identity.file.split('/').at(-1),
     file: identity.file,
-    specs: [
-      {
-        title: identity.titlePath.at(-1),
-        file: identity.file,
-        id: identity.specId,
-        tests: [
-          {
-            projectId: identity.projectId,
-            projectName: identity.projectName,
-            expectedStatus: 'skipped',
-            status: 'skipped',
-            results: [],
-          },
-        ],
-      },
-    ],
-    suites: [],
+    specs,
+    suites,
   });
 }
 
@@ -160,6 +173,20 @@ describe('E2E skipped-test baseline', () => {
 
     expect(collectSkippedTests(report)).toEqual([photopea, viewportDrawing]);
     expect(assertE2ESkipBaseline(report, baseline())).toEqual([photopea, viewportDrawing]);
+  });
+
+  it.each([
+    ['interrupted', [{ retry: 0, status: 'interrupted' }]],
+    ['not started', []],
+  ])('rejects %s tests that the reporter marks skipped without a skip expectation', (_state, results) => {
+    const report = reportWith();
+    const skippedTest = report.suites[0].specs[0].tests[0];
+    skippedTest.expectedStatus = 'passed';
+    skippedTest.results = results;
+
+    expect(() => collectSkippedTests(report)).toThrow(
+      /marks a test skipped without a skip\/failure expectation: export\/photopea\.spec\.ts.*expectedStatus "passed"/
+    );
   });
 
   it('keeps the same skipped spec separate across projects', () => {
@@ -236,8 +263,43 @@ describe('E2E skipped-test baseline', () => {
     expect(() => assertE2ESkipBaseline(report, baseline([photopea, photopea]))).toThrow(/duplicate identity/);
   });
 
+  it('requires a platform when checking a baseline with platform-scoped entries', () => {
+    const scopedEntry = { ...macKeyboard, platforms: ['linux', 'windows'] };
+
+    expect(() => assertE2ESkipBaseline(reportWith(), baseline([photopea, viewportDrawing, scopedEntry]))).toThrow(
+      /A platform is required when the skip baseline contains platform-scoped entries/
+    );
+  });
+
+  it('rejects invalid platform scopes', () => {
+    const invalidEntry = { ...macKeyboard, platforms: ['linux', 'linux'] };
+
+    expect(() =>
+      assertE2ESkipBaselineAcrossShards(reportsAcrossShards(), baseline([photopea, viewportDrawing, invalidEntry]))
+    ).toThrow(/platforms contains duplicate platform "linux"/);
+  });
+
   it('matches the complete baseline after recombining all platform and shard reports', () => {
     expect(assertE2ESkipBaselineAcrossShards(reportsAcrossShards(), baseline())).toEqual([photopea, viewportDrawing]);
+  });
+
+  it('allows reviewed skips only on their declared platforms', () => {
+    const reports = reportsAcrossShards();
+    const scopedBaseline = baseline([photopea, viewportDrawing, { ...macKeyboard, platforms: ['linux', 'windows'] }]);
+    appendSkippedSpec(reports[1].report, macKeyboard);
+    appendSkippedSpec(reports[3].report, macKeyboard);
+
+    expect(assertE2ESkipBaselineAcrossShards(reports, scopedBaseline)).toEqual([
+      macKeyboard,
+      photopea,
+      viewportDrawing,
+    ]);
+
+    const missingLinuxSkip = reportsAcrossShards();
+    appendSkippedSpec(missingLinuxSkip[3].report, macKeyboard);
+    expect(() => assertE2ESkipBaselineAcrossShards(missingLinuxSkip, scopedBaseline)).toThrow(
+      /baseline entry no longer skipped on linux:.*Meta key variants work on macOS/
+    );
   });
 
   it('does not bind a reviewed skip to one shard when test distribution changes', () => {
@@ -250,6 +312,12 @@ describe('E2E skipped-test baseline', () => {
 
   it('requires every platform and shard report', () => {
     expect(() => assertE2ESkipBaselineAcrossShards(reportsAcrossShards().slice(1), baseline())).toThrow(
+      /Missing E2E shard report\(s\): linux shard 1/
+    );
+  });
+
+  it('fails closed when no shard reports exist, even with an empty baseline', () => {
+    expect(() => assertE2ESkipBaselineAcrossShards([], baseline([]))).toThrow(
       /Missing E2E shard report\(s\): linux shard 1/
     );
   });
@@ -355,6 +423,34 @@ describe('E2E skipped-test baseline', () => {
       ]);
 
       expect(result.stdout).toContain('E2E skip baseline matches (2 skipped identities across 6 reports).');
+    } finally {
+      await rm(tempDirectory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('checks a single-platform report against platform-scoped baseline entries', async () => {
+    const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));
+    const reportPath = join(tempDirectory, 'results.json');
+    const baselinePath = join(tempDirectory, 'skip-baseline.json');
+    const report = reportWith();
+    appendSkippedSpec(report, macKeyboard);
+
+    try {
+      await writeFile(reportPath, JSON.stringify(report));
+      await writeFile(
+        baselinePath,
+        JSON.stringify(baseline([photopea, viewportDrawing, { ...macKeyboard, platforms: ['linux', 'windows'] }]))
+      );
+
+      const result = await execFileAsync(process.execPath, [
+        scriptPath,
+        '--platform',
+        'linux',
+        reportPath,
+        baselinePath,
+      ]);
+
+      expect(result.stdout).toContain('E2E skip baseline matches (3 skipped tests).');
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }

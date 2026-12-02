@@ -47,13 +47,13 @@ function entry(
   id: string,
   operation: DurableHistoryEntry['operation'],
   enabled = true,
-  provenance?: DurableEntryProvenance
+  entryProvenance?: DurableEntryProvenance
 ): DurableHistoryEntry {
   return {
     id,
     schemaVersion: DURABLE_SCHEMA_VERSION,
     enabled,
-    ...(provenance ? { provenance } : {}),
+    ...(entryProvenance ? { provenance: entryProvenance } : {}),
     operation,
   };
 }

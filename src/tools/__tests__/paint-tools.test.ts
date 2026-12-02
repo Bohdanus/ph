@@ -375,7 +375,7 @@ describe('paint tool rasterization', () => {
     const expectedFullCoverage = createSelectionAlphaMask(snapshot, { width: 24, height: 20 }, snapshot);
     const actualAlpha = Array.from({ length: 64 }, (_, index) => image.data[index * 4 + 3]);
     const expectedAlpha = Array.from({ length: 8 }, (_, y) =>
-      Array.from({ length: 8 }, (_, x) => expectedFullCoverage[(y + cropOrigin.y) * 24 + x + cropOrigin.x])
+      Array.from({ length: 8 }, (__, x) => expectedFullCoverage[(y + cropOrigin.y) * 24 + x + cropOrigin.x])
     ).flat();
 
     expect(actualAlpha).toEqual(expectedAlpha);

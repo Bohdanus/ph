@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +14,7 @@ vi.setConfig({ testTimeout: 30_000 });
 const roots = [];
 const CHAT_ID = '123e4567-e89b-12d3-a456-426614174000';
 
-function createRepo() {
+function createRepo({ syncCandidate = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ph-landing-cas-'));
   roots.push(root);
   const git = (...args) =>
@@ -27,14 +27,23 @@ function createRepo() {
   writeFileSync(join(root, 'README.md'), 'base\n');
   git('add', '.gitignore', 'README.md');
   git('commit', '-qm', 'base');
-  const mainSha = git('rev-parse', 'refs/heads/main');
+  let mainSha = git('rev-parse', 'refs/heads/main');
 
   git('checkout', '-q', '-b', 'task/orchestration-test');
   writeFileSync(join(root, 'README.md'), 'candidate\n');
   git('commit', '-qam', 'candidate');
+  if (syncCandidate) {
+    git('checkout', '-q', 'main');
+    writeFileSync(join(root, 'main-only.txt'), 'main update\n');
+    git('add', 'main-only.txt');
+    git('commit', '-qm', 'advance main');
+    mainSha = git('rev-parse', 'refs/heads/main');
+    git('checkout', '-q', 'task/orchestration-test');
+    git('merge', '--quiet', '--no-ff', '--no-edit', 'main');
+  }
   const incomingSha = git('rev-parse', 'refs/heads/task/orchestration-test');
   git('checkout', '-q', 'main');
-  const treeSha = git('merge-tree', '--write-tree', mainSha, incomingSha).split(/\s+/)[0];
+  const treeSha = git('merge-tree', '--write-tree', '--merge-base=' + mainSha, mainSha, incomingSha).split(/\s+/)[0];
   const commonDir = resolve(root, git('rev-parse', '--git-common-dir'));
   const mainGitDir = git('rev-parse', '--absolute-git-dir');
   return {
@@ -209,6 +218,25 @@ describe('compare-and-swap main landing', () => {
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
 
+  it('lands and shadows a candidate synced with pinned main as a non-first parent', async () => {
+    const repo = createRepo({ syncCandidate: true });
+    const result = await landCas({
+      cwd: repo.root,
+      commonDir: repo.commonDir,
+      mainGitDir: repo.mainGitDir,
+      pins: repo.pins,
+      write: () => {},
+      error: () => {},
+    });
+
+    expect(result).toMatchObject({ exitCode: 0, status: 'landed', tree: repo.pins.treeSha });
+    expect(runCasShadow({ cwd: repo.root, pins: repo.pins, actualCommit: result.commit })).toMatchObject({
+      status: 'shadow-ok',
+      commit: result.commit,
+      tree: repo.pins.treeSha,
+    });
+  });
+
   it('loses a racing compare-and-swap without moving main to the landing commit', async () => {
     const repo = createRepo();
     const result = await landCas({
@@ -300,6 +328,49 @@ describe('compare-and-swap main landing', () => {
 
     expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/hard-linked file/);
     expect(statSync(alias).mode & 0o777).toBe(outsideMode);
+  });
+
+  it('refuses freeze-manifest paths that escape the checkout', () => {
+    const repo = createRepo();
+    const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-thaw-path-outside-'));
+    roots.push(outsideRoot);
+    const outsideFile = join(outsideRoot, 'outside.txt');
+    writeFileSync(outsideFile, 'preserve outside file\n', { mode: 0o444 });
+    const outsideMode = statSync(outsideFile).mode & 0o777;
+    for (const escapedPath of [relative(repo.root, outsideFile), outsideFile]) {
+      writeFileSync(
+        join(repo.mainGitDir, 'ph-freeze.json'),
+        JSON.stringify({
+          schema: 1,
+          worktreePath: repo.root,
+          entries: [{ path: escapedPath, writeBits: 0o200 }],
+        })
+      );
+
+      expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/escapes the checkout/);
+      expect(statSync(outsideFile).mode & 0o777).toBe(outsideMode);
+    }
+  });
+
+  it('refuses freeze-manifest paths that traverse a symlinked checkout parent', () => {
+    const repo = createRepo();
+    const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-thaw-symlink-outside-'));
+    roots.push(outsideRoot);
+    const outsideFile = join(outsideRoot, 'outside.txt');
+    writeFileSync(outsideFile, 'preserve symlink target\n', { mode: 0o444 });
+    const outsideMode = statSync(outsideFile).mode & 0o777;
+    symlinkSync(outsideRoot, join(repo.root, 'external'));
+    writeFileSync(
+      join(repo.mainGitDir, 'ph-freeze.json'),
+      JSON.stringify({
+        schema: 1,
+        worktreePath: repo.root,
+        entries: [{ path: 'external/outside.txt', writeBits: 0o200 }],
+      })
+    );
+
+    expect(() => thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).toThrow(/symbolic-link parent/);
+    expect(statSync(outsideFile).mode & 0o777).toBe(outsideMode);
   });
 
   it('freezes tracked hard links without changing outside files and never chmods symlink targets', () => {

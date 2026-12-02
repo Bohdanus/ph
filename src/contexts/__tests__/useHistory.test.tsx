@@ -21,8 +21,10 @@ import { getSortedLayersArray } from '../layer-utils.ts';
 import { updateHistoryTimeline } from '../history-timeline.ts';
 import { createMockCanvasContext } from '../../test/setup.ts';
 
+const devicePixelRatioMock = vi.hoisted(() => ({ value: 1 }));
+
 vi.mock('../../hooks/useDevicePixelRatio.ts', () => ({
-  useDevicePixelRatio: vi.fn(() => 1),
+  useDevicePixelRatio: vi.fn(() => devicePixelRatioMock.value),
 }));
 
 /**
@@ -132,7 +134,7 @@ vi.mock('../StoreContext.tsx', () => ({
   useStore: () => [storeStateMock, dispatchMock],
 }));
 
-const { useHistory } = await import('../useHistory.ts');
+const { useHistory, clearUndoRedoTimings, getUndoRedoTimingStats } = await import('../useHistory.ts');
 
 // The renderer now stages every presentation on a canvas created through
 // document.createElement, so a failing publication must be simulated through the
@@ -448,6 +450,7 @@ describe('useHistory undo replay', () => {
     replayControl.failure = null;
     replayControl.replayCount = 0;
     replayControl.calls = [];
+    devicePixelRatioMock.value = 1;
     historyPresentationEvents.length = 0;
     installCanvasContextStub();
     offscreenContexts.length = 0;
@@ -576,6 +579,57 @@ describe('useHistory undo replay', () => {
     expect(state.layers.shape.pos).toEqual(source.pos);
     expect(state.layers.shape.tmpCanvas).toBe(canvas);
     expect(state.historyIndex).toBe(1);
+  });
+
+  it('rebuilds tool-created history layers at the current device pixel ratio', async () => {
+    const canvas = new OffscreenCanvas(20, 30);
+    const pos = { x: 5, y: 10, width: 20, height: 30 };
+    const source = {
+      kind: 'tool',
+      args: { toolName: 'shape' },
+      pos,
+    } as ToolLayerSource & { pos: typeof pos };
+    const processor = vi
+      .spyOn(toolProcessors.shape, 'imageProcessor')
+      .mockReturnValue(() => [canvas, { width: 20, height: 30 }]);
+    const history = [
+      createHistory('layerSource')[0],
+      { id: 'tool', layerId: 'shape', actionName: NEW_LAYER_ACTION, layerSource: source },
+    ] as HistoryItem[];
+    resetStoreState(history);
+    dispatchMock.mockImplementation(createDispatch());
+    devicePixelRatioMock.value = 2;
+
+    await useHistory().resetHistoryTo(1);
+
+    expect(processor).toHaveBeenCalledWith({ size: pos, backingScale: 2 });
+    expect(storeStateMock.layers.shape.tmpCanvas).toBe(canvas);
+  });
+
+  it('replays a tool layer at its recorded backing scale after the active DPR changes', async () => {
+    const canvas = new OffscreenCanvas(40, 60);
+    const pos = { x: 5, y: 10, width: 20, height: 30 };
+    const source: ToolLayerSource & { pos: typeof pos } = {
+      kind: 'tool',
+      args: { toolName: 'shape' } as ToolLayerSource['args'],
+      pos,
+      backingScale: 2,
+    };
+    const processor = vi
+      .spyOn(toolProcessors.shape, 'imageProcessor')
+      .mockReturnValue(() => [canvas, { width: 20, height: 30 }]);
+    const history = [
+      createHistory('layerSource')[0],
+      { id: 'tool', layerId: 'shape', actionName: NEW_LAYER_ACTION, layerSource: source },
+    ] as HistoryItem[];
+    resetStoreState(history);
+    dispatchMock.mockImplementation(createDispatch());
+    devicePixelRatioMock.value = 1;
+
+    await useHistory().resetHistoryTo(1);
+
+    expect(processor).toHaveBeenLastCalledWith({ size: pos, backingScale: 2 });
+    expect(storeStateMock.layers.shape.tmpCanvas).toBe(canvas);
   });
 
   it.each([NEW_LAYER_ACTION, MERGE_ACTION] as const)(
@@ -1003,6 +1057,19 @@ describe('useHistory undo replay', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it('bounds development undo/redo timing samples', () => {
+    setup();
+    clearUndoRedoTimings();
+    const historyApi = useHistory();
+
+    try {
+      for (let index = 0; index < 600; index += 1) historyApi.resetHistoryTo(-1);
+      expect(getUndoRedoTimingStats().count).toBe(512);
+    } finally {
+      clearUndoRedoTimings();
+    }
+  });
+
   it('refuses navigation to a disabled opening row instead of publishing an empty state', () => {
     const disabledOpening: HistoryItem = {
       id: 'disabled-opening',
@@ -1283,6 +1350,7 @@ describe('useHistory undo replay', () => {
 
     it('does not overwrite a newer status when navigation publication is stale', async () => {
       const { state } = setup();
+      clearUndoRedoTimings();
       storeStateMock.publishDurableNavigationPresentation = vi.fn(async () => ({
         status: 'stale' as const,
         reason: 'stale' as const,
@@ -1296,6 +1364,8 @@ describe('useHistory undo replay', () => {
 
       expect(dispatchedTypes()).toEqual(['APPLY_HISTORY_REPLAY']);
       expect(state.historyIndex).toBe(0);
+      expect(getUndoRedoTimingStats().count).toBe(1);
+      clearUndoRedoTimings();
     });
 
     it('does not draw or clear previews from a replay after a typed source replacement commits', async () => {

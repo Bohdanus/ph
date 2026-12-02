@@ -36,6 +36,15 @@ npm run preview  # preview build
 
 WSL2: see [`docs/WSL-SETUP.md`](docs/WSL-SETUP.md).
 
+## Analytics (GTM)
+
+Vite injects Google Tag Manager only during `vite build`; development servers,
+Vitest, and the Playwright wrapper's dev server do not include it. The runtime
+loader skips WebDriver and localhost hosts. Production uses the existing
+`GTM-WBWSB9XS` container by default, so no environment change is required. Set
+`VITE_GTM_ID` to a valid container ID to override it for a build, or set it to an
+empty string to disable GTM for that build.
+
 ## Testing
 
 ```bash
@@ -62,14 +71,20 @@ npm run tsc          # type check
 
 GitHub Actions, read-only (`permissions: contents: read`, `persist-credentials: false`).
 
-| Job          | Purpose                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Check        | ESLint, Prettier, `npm audit --audit-level=high`, `tsc -b` (builds `tsconfig.e2e.json`), project include assertion, unit tests, production build |
-| Integration  | Collected by Check Job's full-suite run (no separate job)                                                                                        |
-| E2E Unit     | e2e helper tests + coverage; **blocking** gate for `e2e/`; reuses Check Job's `tsc -b`                                                           |
-| E2E (matrix) | Playwright in Chrome on Linux/Windows/macOS; **blocking** gate; `fail-fast: false`; Linux/Windows need baseline recordings                       |
+| Workflow job             | Purpose                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validate-dispatch`      | Validates repository-dispatch payloads and pins the source SHA used by the jobs.                                                                              |
+| `ci-checks`              | ESLint, Prettier, `tsc -b` (including the E2E TypeScript project), tracked TypeScript project assertion, full unit/performance suite, and production build.   |
+| `e2e-unit`               | E2E helper unit tests and coverage; **blocking** gate for `e2e/`; reuses `ci-checks` type-checking.                                                           |
+| `windows-platform-tests` | Script tests and E2E helper tests on Windows; **blocking** platform coverage.                                                                                 |
+| `audit`                  | `npm audit --audit-level=high`; separate `continue-on-error` job, so vulnerability findings are **non-blocking**. It does not check dependency license terms. |
+| `e2e`                    | Headless Playwright on Linux, Windows, and macOS (two shards per platform); **blocking**; `fail-fast: false`.                                                 |
+| `e2e-skip-baseline`      | Checks the complete six-shard reports against `e2e/skip-baseline.json`; **blocking**.                                                                         |
+| `ci`                     | Final required-status job; fails unless dispatch validation and all blocking checks, including Windows and the skip baseline, succeed.                        |
 
-Dependency licensing: not checked. Former allow/deny list retired. `npm audit` checks vulnerabilities only.
+The `ci-checks` full-suite run includes integration tests; there is no separate Integration job.
+
+Dependency licensing is not checked. `npm audit` checks vulnerability advisories only; the former allow/deny list is retired.
 
 ## Project Structure
 

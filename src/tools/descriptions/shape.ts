@@ -273,7 +273,10 @@ const CUSTOM_SHAPE_CHIPS = 'src/components/ToolbarsRight/toolbarPlaceholderConfi
  * is the only form that makes the property genuinely not exist, so `'appRef' in row` is false
  * and the generated table and the `Object.keys` walk both agree with the contract.
  */
-const withoutAppRef = ({ appRef: _appRef, ...control }: ToolControl): ToolControl => control;
+const withoutAppRef = ({ appRef, ...control }: ToolControl): ToolControl => {
+  void appRef;
+  return control;
+};
 
 export const shapeDescriptions: Record<
   'shape' | 'rectangle' | 'ellipse' | 'line' | 'triangle' | 'polygon' | 'star' | 'custom-shape',
@@ -632,3 +635,5 @@ export const shapeDescriptions: Record<
     ],
   },
 };
+
+shapeDescriptions.rectangle.appNotes = `${shapeDescriptions.rectangle.appNotes ?? ''} A click without a drag opens the Create Rectangle dialog instead of creating a 1 px shape; Width and Height must each be at least 1 px.`;

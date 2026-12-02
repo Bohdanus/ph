@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -14,7 +15,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { acquire, acquireMany, heavySlotCount, listHolders, parseLockDuration } from '../lib/ph-lock/index.mjs';
+import {
+  acquire,
+  acquireMany,
+  AMBIGUOUS_DARWIN_PROCESS_GROUP,
+  DARWIN_GROUP_IDENTITY_REQUIRED,
+  heavySlotCount,
+  listHolders,
+  parseLockDuration,
+} from '../lib/ph-lock/index.mjs';
+import {
+  createProcessGroupIdentity,
+  processGroupIdentityArgument,
+  processGroupIdentityTitle,
+  processTitleMatchesGroupIdentity,
+} from '../lib/ph-lock/group-identity.mjs';
+import { processStartToken } from '../lib/process-identity.mjs';
 import { recordRawPlaywrightInvocation } from '../../e2e/global-setup/lock-warning.ts';
 import { runPlaywright } from '../e2e-run/index.mjs';
 
@@ -25,6 +41,7 @@ const LOCK_MODULE = pathToFileURL(path.join(REPO_ROOT, 'scripts/lib/ph-lock/inde
 const E2E_MODULE = pathToFileURL(path.join(REPO_ROOT, 'scripts/e2e-run/index.mjs')).href;
 const GATED_HELPER = path.join(REPO_ROOT, 'scripts/lib/ph-lock/gated-command.mjs');
 const LAND_RUNNER = path.join(REPO_ROOT, 'scripts/ph-land-command.mjs');
+const HEAVY_RUNNER = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
 const LOCK_KEEPER = path.join(REPO_ROOT, 'scripts/lib/ph-lock/keeper.pl');
 const activeDirs = new Set();
 
@@ -89,16 +106,361 @@ async function expectGroupGone(pgid, timeoutMs = 8_000) {
   while (Date.now() < deadline) {
     try {
       process.kill(-pgid, 0);
+      if (onlyZombieGroupMembersRemain(pgid)) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
     } catch (error) {
       if (error?.code === 'ESRCH') return;
-      throw error;
+      if (error?.code === 'EPERM' && onlyZombieGroupMembersRemain(pgid)) return;
+      if (error?.code !== 'EPERM') throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
   throw new Error(`process group ${pgid} survived ${timeoutMs}ms`);
 }
 
+async function waitForGroupIdentity(pgid, identity, timeoutMs = 5_000) {
+  if (process.platform !== 'darwin') return;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = spawnSync('ps', ['-ww', '-p', String(pgid), '-o', 'pid=,pgid=,command='], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    if (result.status === 0 && processTitleMatchesGroupIdentity(result.stdout, pgid, pgid, identity)) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`process group ${pgid} did not expose its registered identity`);
+}
+
+async function waitForPath(target, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(target)) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${target}`);
+}
+
+function detachedChildGroup(parentPid) {
+  const result = spawnSync('ps', ['-axo', 'pid=,ppid=,pgid='], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) return null;
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)$/);
+    if (match && Number(match[2]) === parentPid && Number(match[1]) === Number(match[3])) return Number(match[1]);
+  }
+  return null;
+}
+
+function onlyZombieGroupMembersRemain(pgid) {
+  const result = spawnSync('ps', ['-axo', 'pid=,pgid=,uid=,stat='], { encoding: 'utf8' });
+  if (result.error || result.status !== 0 || typeof process.getuid !== 'function') return false;
+  const ownUid = String(process.getuid());
+  const members = String(result.stdout ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/, 4))
+    .filter((fields) => fields.length === 4 && fields[1] === String(pgid));
+  // `ps` successfully found no process in this group, or every remaining local
+  // member is inert. macOS can briefly report EPERM for a group containing only
+  // a just-killed zombie, even though no runnable process remains.
+  return members.length === 0 || members.every(([, , uid, state]) => uid === ownUid && /^(Z|X)/.test(state));
+}
+
 describe('ph-lock: kernel-owned queue', () => {
+  it('encodes and matches a validated process-group title identity', () => {
+    const identity = createProcessGroupIdentity();
+    const title = processGroupIdentityTitle(identity);
+    expect(processGroupIdentityArgument(identity)).toBe('--ph-lock-group-id=' + identity);
+    expect(processTitleMatchesGroupIdentity(`42 42 ${title}\n`, 42, 42, identity)).toBe(true);
+    expect(processTitleMatchesGroupIdentity(`43 42 ${title}\n`, 42, 42, identity)).toBe(false);
+    expect(processTitleMatchesGroupIdentity(`42 42 ${title}\n42 42 ${title}\n`, 42, 42, identity)).toBe(false);
+    expect(() => processGroupIdentityArgument('not-a-uuid')).toThrow(/must be a UUID/);
+  });
+
+  it.skipIf(process.platform === 'win32')('stores the registered group identity with the keeper record', async () => {
+    const fixture = lockFixture();
+    const lock = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+    const groupIdentityToken = createProcessGroupIdentity();
+    const childSource = `process.title = 'ph-lock-group-${groupIdentityToken}'; setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+    try {
+      expect(await lock.registerGroup(child.pid, groupIdentityToken)).toBe(true);
+      expect(lock.holders()[0]).toMatchObject({
+        pgid: child.pid,
+        groupStartToken: processStartToken(child.pid),
+        groupIdentityToken,
+      });
+      await waitForGroupIdentity(child.pid, groupIdentityToken);
+      if (process.platform === 'darwin') {
+        await expect(lock.registerGroup(child.pid)).rejects.toMatchObject({ code: DARWIN_GROUP_IDENTITY_REQUIRED });
+        await expect(lock.registerGroup(child.pid, createProcessGroupIdentity())).rejects.toMatchObject({
+          code: DARWIN_GROUP_IDENTITY_REQUIRED,
+        });
+        const result = spawnSync('ps', ['-ww', '-p', String(child.pid), '-o', 'pid=,pgid=,command='], {
+          encoding: 'utf8',
+          timeout: 5_000,
+          windowsHide: true,
+        });
+        expect(result.status).toBe(0);
+        expect(processTitleMatchesGroupIdentity(result.stdout, child.pid, child.pid, groupIdentityToken)).toBe(true);
+      }
+    } finally {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+      await lock.release();
+    }
+  });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'does not start a gated command after TERM arrives before START',
+    async () => {
+      const fixture = lockFixture();
+      const identity = createProcessGroupIdentity();
+      const startedPath = path.join(fixture.directory, 'started-after-term');
+      const command = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(startedPath)}, 'started'); setInterval(() => {}, 1000);`;
+      const child = spawn(
+        process.execPath,
+        [
+          GATED_HELPER,
+          processGroupIdentityArgument(identity),
+          '--',
+          process.execPath,
+          '--input-type=module',
+          '-e',
+          command,
+        ],
+        { cwd: REPO_ROOT, env: fixture.env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      const done = collect(child);
+      try {
+        await waitForGroupIdentity(child.pid, identity);
+        process.kill(-child.pid, 'SIGTERM');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        child.stdin.end('START\n');
+        expect(await done).toMatchObject({ code: 128 + 15, signal: null });
+        expect(existsSync(startedPath)).toBe(false);
+      } finally {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {}
+      }
+    }
+  );
+
+  for (const [label, runner, prefixArgs] of [
+    ['heavy', HEAVY_RUNNER, ['registration-signal-test', '--']],
+    ['land', LAND_RUNNER, ['--']],
+  ]) {
+    it.skipIf(process.platform !== 'darwin')(
+      `preserves TERM status when ${label} registration is interrupted before group identity`,
+      async () => {
+        const fixture = lockFixture();
+        const startedPath = path.join(fixture.directory, `${label}-started-after-term`);
+        const command = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(startedPath)}, 'started'); setInterval(() => {}, 1000);`;
+        const wrapperEnv = { ...fixture.env, PH_FAULT: 'before-group-identity' };
+        delete wrapperEnv.PH_HEAVY_HELD;
+        delete wrapperEnv.PH_LAND_HELD;
+        const wrapper = spawn(
+          process.execPath,
+          [runner, ...prefixArgs, process.execPath, '--input-type=module', '-e', command],
+          {
+            cwd: REPO_ROOT,
+            env: wrapperEnv,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          }
+        );
+        const done = collect(wrapper);
+        let pgid;
+        try {
+          expect(await waitForLine(wrapper, 'PH_FAULT_READY before-group-identity')).toBe(
+            'PH_FAULT_READY before-group-identity'
+          );
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          pgid = detachedChildGroup(wrapper.pid);
+          expect(pgid).toBeGreaterThan(1);
+          const className = label === 'heavy' ? 'heavy' : 'land';
+          const [holder] = listHolders({ className, cwd: REPO_ROOT, env: fixture.env });
+          expect(holder).toBeTruthy();
+          expect(holder.pgid).toBeFalsy();
+          wrapper.kill('SIGTERM');
+          expect(await done).toMatchObject({ code: 128 + 15, signal: null });
+          expect(existsSync(startedPath)).toBe(false);
+        } finally {
+          if (pgid) {
+            try {
+              process.kill(-pgid, 'SIGKILL');
+            } catch {}
+          }
+          if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+          await done;
+        }
+      }
+    );
+  }
+
+  it('releases earlier acquireMany slots and propagates ambiguous Darwin group identity', async () => {
+    const release = vi.fn(async () => {});
+    const error = Object.assign(new Error('ambiguous Darwin process group'), {
+      code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+    });
+    const acquireLock = vi.fn(async (className) => {
+      if (className === 'e2e') return { protected: true, release };
+      throw error;
+    });
+
+    await expect(acquireMany(['e2e', 'heavy'], { acquireLock, log: () => {} })).rejects.toBe(error);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the ambiguous-group failure if releasing an earlier slot also fails', async () => {
+    const primary = Object.assign(new Error('ambiguous Darwin process group'), {
+      code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+    });
+    const cleanup = new Error('simulated release failure');
+    const acquireLock = async (className) => {
+      if (className === 'e2e') {
+        return {
+          protected: true,
+          release: async () => {
+            throw cleanup;
+          },
+        };
+      }
+      throw primary;
+    };
+
+    await expect(acquireMany(['e2e', 'heavy'], { acquireLock, log: () => {} })).rejects.toMatchObject({
+      code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+      errors: [primary, cleanup],
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves process start tokens containing spaces', async () => {
+    const fixture = lockFixture();
+    const locks = path.join(fixture.directory, 'locks');
+    const lockPath = path.join(locks, 'e2e.lock');
+    const recordPath = path.join(locks, 'holders', 'e2e', 'whitespace-token.json');
+    mkdirSync(path.dirname(recordPath), { recursive: true, mode: 0o700 });
+    const startToken = 'darwin:Sun Nov 29 08:17:19 2026';
+    const groupIdentityToken = createProcessGroupIdentity();
+    const keeper = spawn(
+      'perl',
+      [
+        LOCK_KEEPER,
+        JSON.stringify([lockPath]),
+        recordPath,
+        JSON.stringify({ id: 'whitespace-token', class: 'e2e' }),
+        '0',
+        '',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    const keeperResult = collect(keeper);
+
+    try {
+      expect(await waitForLine(keeper, 'ACQUIRED')).toBe('ACQUIRED');
+      keeper.stdin.write(`PGID 12345 ${startToken} PHGROUP=${groupIdentityToken}\n`);
+      expect(await waitForLine(keeper, 'GROUPED')).toBe('GROUPED');
+      expect(JSON.parse(readFileSync(recordPath, 'utf8'))).toMatchObject({
+        pgid: 12345,
+        groupStartToken: startToken,
+        groupIdentityToken,
+      });
+      keeper.stdin.end('RELEASE\n');
+      expect((await keeperResult).code).toBe(0);
+    } finally {
+      if (keeper.exitCode === null) {
+        keeper.kill('SIGKILL');
+        await keeperResult;
+      }
+    }
+  });
+
+  for (const [label, tokenFor] of [
+    ['same coarse start token', (token) => token],
+    ['different start token', (token) => token + '-different'],
+  ]) {
+    it.skipIf(process.platform !== 'darwin')(`refuses to reap a live Darwin group with a ${label}`, async () => {
+      const fixture = lockFixture();
+      const holders = path.join(fixture.directory, 'locks', 'holders', 'e2e');
+      mkdirSync(holders, { recursive: true, mode: 0o700 });
+      const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      const orphanClosed = new Promise((resolve) => orphan.once('close', resolve));
+      const pgid = orphan.pid;
+      const token = processStartToken(pgid);
+      expect(token).toBeTruthy();
+      const staleRecordPath = path.join(holders, 'stale.json');
+      const record = {
+        id: 'stale-darwin-e2e',
+        class: 'e2e',
+        pid: -1,
+        startToken: null,
+        pgid,
+        groupStartToken: tokenFor(token),
+      };
+      writeFileSync(staleRecordPath, JSON.stringify(record));
+
+      try {
+        await expect(acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} })).rejects.toMatchObject({
+          code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+        });
+        expect(readFileSync(staleRecordPath, 'utf8')).toBe(JSON.stringify(record));
+        expect(
+          () => process.kill(-pgid, 0),
+          'the reaper leaves the unrelated or orphaned group untouched'
+        ).not.toThrow();
+      } finally {
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {}
+        await orphanClosed;
+      }
+    });
+  }
+
+  it.skipIf(process.platform !== 'darwin')(
+    'cleans a stale Darwin holder only after its process group is gone',
+    async () => {
+      const fixture = lockFixture();
+      const holders = path.join(fixture.directory, 'locks', 'holders', 'e2e');
+      mkdirSync(holders, { recursive: true, mode: 0o700 });
+      const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      const orphanClosed = new Promise((resolve) => orphan.once('close', resolve));
+      const pgid = orphan.pid;
+      const staleRecordPath = path.join(holders, 'stale.json');
+      writeFileSync(
+        staleRecordPath,
+        JSON.stringify({ id: 'stale-darwin-e2e', class: 'e2e', pid: -1, startToken: null, pgid, groupStartToken: null })
+      );
+
+      try {
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {}
+        await orphanClosed;
+        expect(() => process.kill(-pgid, 0)).toThrow();
+
+        const lock = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+        expect(lock.protected).toBe(true);
+        expect(existsSync(staleRecordPath)).toBe(false);
+        await lock.release();
+      } finally {
+        await orphanClosed;
+      }
+    }
+  );
+
   it.skipIf(process.platform === 'win32')(
     'ignores a holder record removed between the snapshot and Perl probe',
     async () => {
@@ -285,8 +647,9 @@ describe('ph-lock: kernel-owned queue', () => {
     mkdirSync(holders, { recursive: true, mode: 0o700 });
     const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
     const pgid = orphan.pid;
+    const staleRecordPath = path.join(holders, 'stale.json');
     writeFileSync(
-      path.join(holders, 'stale.json'),
+      staleRecordPath,
       JSON.stringify({
         id: 'stale-e2e',
         class: 'e2e',
@@ -330,9 +693,16 @@ describe('ph-lock: kernel-owned queue', () => {
       first.kill('SIGKILL');
       await collect(first);
       const result = await secondResult;
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain('ACQUIRED');
-      await expectGroupGone(pgid);
+      if (process.platform === 'darwin') {
+        expect(result.code).not.toBe(0);
+        expect(result.stderr).toContain('Darwin stale process group');
+        expect(existsSync(staleRecordPath), 'the ambiguous stale holder remains available for inspection').toBe(true);
+        expect(() => process.kill(-pgid, 0), 'the reaper did not signal the live process group').not.toThrow();
+      } else {
+        expect(result.code).toBe(0);
+        expect(result.stdout).toContain('ACQUIRED');
+        await expectGroupGone(pgid);
+      }
     } finally {
       first.kill('SIGKILL');
       second?.kill('SIGKILL');
@@ -520,9 +890,12 @@ describe('ph-lock: kernel-owned queue', () => {
     const worker = `
       import { spawn } from 'node:child_process';
       import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+      import { randomUUID } from 'node:crypto';
       const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'sigkill-wrapper-test' });
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-      await lock.registerGroup(child.pid);
+      const groupIdentityToken = randomUUID();
+      const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      await lock.registerGroup(child.pid, groupIdentityToken);
       console.log('READY ' + child.pid);
       setInterval(() => {}, 1000);
     `;
@@ -543,26 +916,143 @@ describe('ph-lock: kernel-owned queue', () => {
     const worker = `
       import { spawn } from 'node:child_process';
       import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+      import { randomUUID } from 'node:crypto';
       const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'sigkill-keeper-test' });
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-      await lock.registerGroup(child.pid);
+      const groupIdentityToken = randomUUID();
+      const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      await lock.registerGroup(child.pid, groupIdentityToken);
       const record = lock.holders()[0];
       console.log('READY ' + child.pid + ' ' + record.keeperPid);
       setInterval(() => {}, 1000);
     `;
     const wrapper = startNode(worker, fixture.env);
-    const ready = await waitForLine(wrapper, 'READY ');
-    const [, pgidText, keeperText] = ready.split(' ');
-    const pgid = Number(pgidText);
-    process.kill(Number(keeperText), 'SIGKILL');
+    let pgid;
+    try {
+      const ready = await waitForLine(wrapper, 'READY ');
+      const [, pgidText, keeperText] = ready.split(' ');
+      pgid = Number(pgidText);
+      const identity = listHolders({ className: 'e2e', cwd: REPO_ROOT, env: fixture.env })[0].groupIdentityToken;
+      await waitForGroupIdentity(pgid, identity);
+      process.kill(Number(keeperText), 'SIGKILL');
 
-    const next = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
-    expect(next.protected).toBe(true);
-    await expectGroupGone(pgid);
-    await next.release();
-    wrapper.kill('SIGKILL');
-    await new Promise((resolve) => wrapper.once('close', resolve));
+      const next = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+      expect(next.protected).toBe(true);
+      await expectGroupGone(pgid);
+      await next.release();
+    } finally {
+      let wrapperClosed;
+      if (wrapper.exitCode === null && wrapper.signalCode === null) {
+        wrapperClosed = new Promise((resolve) => wrapper.once('close', resolve));
+        wrapper.kill('SIGKILL');
+      }
+      if (pgid) {
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {}
+      }
+      await wrapperClosed;
+    }
   });
+
+  it.skipIf(process.platform !== 'darwin')(
+    'preserves a stale record when its group identity does not match the live leader',
+    async () => {
+      const fixture = lockFixture();
+      const lock = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+      const groupIdentityToken = createProcessGroupIdentity();
+      const childSource = `process.title = 'ph-lock-group-${groupIdentityToken}'; setInterval(() => {}, 1000);`;
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      let keeperPid;
+      try {
+        expect(await lock.registerGroup(child.pid, groupIdentityToken)).toBe(true);
+        const record = lock.holders()[0];
+        keeperPid = record.keeperPid;
+        await waitForGroupIdentity(child.pid, groupIdentityToken);
+        const recordPath = path.join(fixture.env.PH_LOCK_DIR, 'holders', 'e2e', record.id + '.json');
+        writeFileSync(recordPath, JSON.stringify({ ...record, groupIdentityToken: createProcessGroupIdentity() }));
+        process.kill(keeperPid, 'SIGKILL');
+
+        await expect(acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} })).rejects.toMatchObject({
+          code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+        });
+        expect(
+          () => process.kill(-child.pid, 0),
+          'the reaper must leave the mismatched live group alone'
+        ).not.toThrow();
+        expect(listHolders({ className: 'e2e', cwd: REPO_ROOT, env: fixture.env })).toHaveLength(1);
+      } finally {
+        if (keeperPid) {
+          try {
+            process.kill(keeperPid, 'SIGKILL');
+          } catch {}
+        }
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {}
+        await lock.release();
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== 'darwin')(
+    'preserves a surviving group after its identity-bearing leader dies',
+    async () => {
+      const fixture = lockFixture();
+      const lock = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+      const groupIdentityToken = createProcessGroupIdentity();
+      const childSource = `
+      import { spawn } from 'node:child_process';
+      process.title = 'ph-lock-group-${groupIdentityToken}';
+      const child = spawn(process.execPath, ['-e', 'process.on(\"SIGTERM\", () => {}); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      console.log('READY ' + child.pid);
+      setInterval(() => {}, 1000);
+    `;
+      const leader = spawn(process.execPath, ['--input-type=module', '-e', childSource], {
+        cwd: REPO_ROOT,
+        env: fixture.env,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const leaderDone = collect(leader);
+      let pgid;
+      let keeperPid;
+      try {
+        await waitForLine(leader, 'READY ');
+        pgid = leader.pid;
+        expect(await lock.registerGroup(pgid, groupIdentityToken)).toBe(true);
+        keeperPid = lock.holders()[0].keeperPid;
+        await waitForGroupIdentity(pgid, groupIdentityToken);
+        process.kill(pgid, 'SIGKILL');
+        await leaderDone;
+        process.kill(keeperPid, 'SIGKILL');
+
+        await expect(acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} })).rejects.toMatchObject({
+          code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+        });
+        expect(() => process.kill(-pgid, 0), 'the reaper leaves the surviving descendant group alone').not.toThrow();
+        expect(listHolders({ className: 'e2e', cwd: REPO_ROOT, env: fixture.env })).toHaveLength(1);
+      } finally {
+        if (keeperPid) {
+          try {
+            process.kill(keeperPid, 'SIGKILL');
+          } catch {}
+        }
+        if (pgid) {
+          try {
+            process.kill(-pgid, 'SIGKILL');
+          } catch {}
+        }
+        await lock.release();
+        if (leader.exitCode === null && leader.signalCode === null) leader.kill('SIGKILL');
+        await leaderDone;
+      }
+      await expectGroupGone(pgid);
+      const next = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+      expect(next.protected).toBe(true);
+      await next.release();
+    }
+  );
 
   it.skipIf(process.platform === 'win32')(
     'reaps a keeper that dies after a waiter has queued for its slot',
@@ -571,9 +1061,12 @@ describe('ph-lock: kernel-owned queue', () => {
       const worker = `
       import { spawn } from 'node:child_process';
       import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+      import { randomUUID } from 'node:crypto';
       const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'queued-sigkill-keeper-test' });
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-      await lock.registerGroup(child.pid);
+      const groupIdentityToken = randomUUID();
+      const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      await lock.registerGroup(child.pid, groupIdentityToken);
       const record = lock.holders()[0];
       console.log('READY ' + child.pid + ' ' + record.keeperPid);
       setInterval(() => {}, 1000);
@@ -582,10 +1075,11 @@ describe('ph-lock: kernel-owned queue', () => {
       const holderDone = collect(holder);
       let waiter;
       let waiterDone;
+      let pgid;
       try {
         const ready = await waitForLine(holder, 'READY ');
         const [, pgidText, keeperText] = ready.split(' ');
-        const pgid = Number(pgidText);
+        pgid = Number(pgidText);
         const waitingWorker = `
         import { acquire } from ${JSON.stringify(LOCK_MODULE)};
         const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'queued-waiter-test', onWait: () => console.log('QUEUED') });
@@ -601,6 +1095,11 @@ describe('ph-lock: kernel-owned queue', () => {
       } finally {
         holder.kill('SIGKILL');
         waiter?.kill('SIGKILL');
+        if (pgid) {
+          try {
+            process.kill(-pgid, 'SIGKILL');
+          } catch {}
+        }
         await Promise.all([holderDone, ...(waiterDone ? [waiterDone] : [])]);
       }
     }
@@ -631,9 +1130,12 @@ describe('ph-lock: kernel-owned queue', () => {
     const worker = `
       import { spawn } from 'node:child_process';
       import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+      import { randomUUID } from 'node:crypto';
       const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'max-hold-group-test' });
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-      await lock.registerGroup(child.pid);
+      const groupIdentityToken = randomUUID();
+      const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      await lock.registerGroup(child.pid, groupIdentityToken);
       lock.onLost((reason) => console.log('LOST ' + reason));
       console.log('READY ' + child.pid);
       setInterval(() => {}, 1000);
@@ -682,11 +1184,16 @@ describe('ph-lock: kernel-owned queue', () => {
       command: 'max-hold-test',
       log: () => {},
     });
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    expect(await lock.registerGroup(child.pid)).toBe(true);
+    const groupIdentityToken = randomUUID();
+    const child = spawn(
+      process.execPath,
+      ['-e', `process.title = 'ph-lock-group-${groupIdentityToken}'; setInterval(() => {}, 1000)`],
+      {
+        detached: true,
+        stdio: 'ignore',
+      }
+    );
+    expect(await lock.registerGroup(child.pid, groupIdentityToken)).toBe(true);
     const lost = new Promise((resolve) => lock.onLost(resolve));
     await expectGroupGone(child.pid);
     expect(await lost).toBe('max-hold');
@@ -697,14 +1204,133 @@ describe('ph-lock: kernel-owned queue', () => {
     await next.release();
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'stops the Playwright group when its lock keeper exits unexpectedly',
+    async () => {
+      const fixture = lockFixture();
+      const cli = path.join(fixture.directory, 'fake-playwright.mjs');
+      const started = path.join(fixture.directory, 'started');
+      const stopped = path.join(fixture.directory, 'stopped');
+      writeFileSync(
+        cli,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          'writeFileSync(' + JSON.stringify(started) + ", 'started');",
+          "process.on('SIGTERM', () => { writeFileSync(" +
+            JSON.stringify(stopped) +
+            ", 'stopped'); process.exit(0); });",
+          'setInterval(() => {}, 1000);',
+        ].join('\n')
+      );
+      const lock = await acquireMany(['e2e', 'heavy'], {
+        env: fixture.env,
+        cwd: REPO_ROOT,
+        command: 'playwright-keeper-loss-test',
+        log: () => {},
+      });
+      const env = {
+        ...fixture.env,
+        PH_E2E_LOCK_HELD: '1',
+        PH_HEAVY_HELD: '1',
+      };
+      let pgid = null;
+      const completion = runPlaywright([], { env, cwd: REPO_ROOT, cli, lock, quiet: true });
+      try {
+        await waitForPath(started);
+        const [holder] = listHolders({ className: 'e2e', cwd: REPO_ROOT, env: fixture.env });
+        expect(holder?.pgid).toBeGreaterThan(1);
+        expect(holder?.keeperPid).toBeGreaterThan(1);
+        pgid = Number(holder.pgid);
+        const keeper = spawnSync('ps', ['-ww', '-p', String(holder.keeperPid), '-o', 'command='], {
+          encoding: 'utf8',
+          timeout: 5_000,
+          windowsHide: true,
+        });
+        expect(keeper.status).toBe(0);
+        expect(keeper.stdout).toContain('keeper.pl');
+
+        process.kill(holder.keeperPid, 'SIGKILL');
+        await waitForPath(stopped);
+        expect(await completion).toBe(1);
+        await expectGroupGone(pgid);
+        pgid = null;
+      } finally {
+        if (pgid) {
+          try {
+            process.kill(-pgid, 'SIGKILL');
+          } catch {}
+        }
+        await lock.release();
+        await completion;
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'stops the guarded heavy command if its keeper exits unexpectedly',
+    async () => {
+      const fixture = lockFixture();
+      const command = [
+        "console.log('COMMAND_STARTED');",
+        "process.on('SIGTERM', () => { console.log('COMMAND_TERM'); process.exit(0); });",
+        'setInterval(() => {}, 1000);',
+      ].join('\n');
+      const wrapperEnv = { ...fixture.env };
+      delete wrapperEnv.PH_HEAVY_HELD;
+      delete wrapperEnv.PH_LAND_HELD;
+      const wrapper = spawn(
+        process.execPath,
+        [HEAVY_RUNNER, 'keeper-loss-test', '--', process.execPath, '--input-type=module', '-e', command],
+        { cwd: REPO_ROOT, env: wrapperEnv, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      const resultPromise = collect(wrapper);
+      let pgid = null;
+      try {
+        await waitForLine(wrapper, 'COMMAND_STARTED');
+        const holderDirectory = path.join(fixture.directory, 'locks', 'holders', 'heavy');
+        const [holderName] = readdirSync(holderDirectory);
+        const holder = JSON.parse(readFileSync(path.join(holderDirectory, holderName), 'utf8'));
+        pgid = Number(holder.pgid);
+        expect(pgid).toBeGreaterThan(1);
+        expect(holder.keeperPid).toBeGreaterThan(1);
+        const keeper = spawnSync('ps', ['-ww', '-p', String(holder.keeperPid), '-o', 'command='], {
+          encoding: 'utf8',
+          timeout: 5_000,
+          windowsHide: true,
+        });
+        expect(keeper.status).toBe(0);
+        expect(keeper.stdout).toContain('keeper.pl');
+
+        process.kill(holder.keeperPid, 'SIGKILL');
+        await waitForLine(wrapper, 'COMMAND_TERM');
+        const result = await resultPromise;
+        expect(result).toMatchObject({ code: 1, signal: null });
+        expect(result.stderr).toContain('heavy slot lost (keeper-exit-SIGKILL); stopping guarded command');
+        await expectGroupGone(pgid);
+        pgid = null;
+      } finally {
+        if (pgid) {
+          try {
+            process.kill(-pgid, 'SIGKILL');
+          } catch {}
+        }
+        if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+        await resultPromise;
+      }
+    }
+  );
+
   it('kills the guarded process group and releases the slot when the wrapper receives SIGTERM', async () => {
     const fixture = lockFixture();
     const worker = `
       import { spawn } from 'node:child_process';
       import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+      import { randomUUID } from 'node:crypto';
       const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'sigterm-wrapper-test' });
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-      await lock.registerGroup(child.pid);
+      const groupIdentityToken = randomUUID();
+      const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+      const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+      await lock.registerGroup(child.pid, groupIdentityToken);
       console.log('READY ' + child.pid);
       setInterval(() => {}, 1000);
     `;
@@ -728,9 +1354,12 @@ describe('ph-lock: kernel-owned queue', () => {
         const worker = `
         import { spawn } from 'node:child_process';
         import { acquire } from ${JSON.stringify(LOCK_MODULE)};
+        import { randomUUID } from 'node:crypto';
         const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), command: 'keeper-signal-test' });
-        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-        await lock.registerGroup(child.pid);
+        const groupIdentityToken = randomUUID();
+        const childSource = "process.title = 'ph-lock-group-' + " + JSON.stringify(groupIdentityToken) + "; setInterval(() => {}, 1000);";
+        const child = spawn(process.execPath, ['-e', childSource], { detached: true, stdio: 'ignore' });
+        await lock.registerGroup(child.pid, groupIdentityToken);
         const holder = lock.holders()[0];
         console.log('READY ' + child.pid + ' ' + holder.keeperPid);
         setInterval(() => {}, 1000);

@@ -4,7 +4,8 @@ import { constants } from 'node:os';
 import path from 'node:path';
 
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
-import { acquire } from './lib/ph-lock/index.mjs';
+import { acquire, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
+import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 
 const PREFIX = '[ph-land]';
@@ -23,11 +24,20 @@ if (separator !== 0 || separator === args.length - 1) {
   let killTimer = null;
   let signalCount = 0;
   let terminationRequested = false;
+  let terminationSignal = null;
 
   const forward = (signal) => () => {
     signalCount += 1;
     terminationRequested = true;
-    signalProcessTree(child, signalCount === 1 ? signal : 'SIGKILL');
+    if (signalCount === 1) {
+      terminationSignal = signal;
+      signalProcessTree(child, signal);
+      killTimer = setTimeout(() => signalProcessTree(child, 'SIGKILL'), 5_000);
+      killTimer.unref?.();
+    } else {
+      clearTimeout(killTimer);
+      signalProcessTree(child, 'SIGKILL');
+    }
   };
   const onInt = forward('SIGINT');
   const onTerm = forward('SIGTERM');
@@ -54,13 +64,23 @@ if (separator !== 0 || separator === args.length - 1) {
     if (!lock.protected) throw new Error('land lock is unavailable; refusing to change the main mirror');
 
     const env = { ...process.env, PH_LAND_HELD: '1' };
-    child = spawn(process.execPath, [GATED_CHILD, '--', ...command], {
-      cwd: process.cwd(),
-      env,
-      stdio: ['pipe', 'inherit', 'inherit'],
-      detached: true,
-      windowsHide: true,
-    });
+    const groupIdentityToken = process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+    child = spawn(
+      process.execPath,
+      [
+        GATED_CHILD,
+        ...(groupIdentityToken ? [processGroupIdentityArgument(groupIdentityToken)] : []),
+        '--',
+        ...command,
+      ],
+      {
+        cwd: process.cwd(),
+        env,
+        stdio: ['pipe', 'inherit', 'inherit'],
+        detached: true,
+        windowsHide: true,
+      }
+    );
     child.stdin?.on('error', () => {});
     const completion = new Promise((resolve) => {
       child.once('error', (error) => {
@@ -87,14 +107,26 @@ if (separator !== 0 || separator === args.length - 1) {
     process.on('SIGTERM', onTerm);
     process.on('SIGHUP', onHup);
 
-    if (!child.pid || (await lock.registerGroup(child.pid)) !== true) {
+    let registrationError = null;
+    try {
+      if (!child.pid || (await lock.registerGroup(child.pid, groupIdentityToken)) !== true) {
+        registrationError = new Error('land process group registration failed; refusing to start the main operation');
+      }
+    } catch (error) {
+      registrationError = error;
+    }
+    if (registrationError && !terminationRequested) {
       child.stdin.end();
       await completion;
-      throw new Error('land process group registration failed; refusing to start the main operation');
+      if (registrationError?.code === DARWIN_GROUP_IDENTITY_REQUIRED) throw registrationError;
+      throw new Error('land process group registration failed; refusing to start the main operation', {
+        cause: registrationError,
+      });
     }
-    child.stdin.end('START\n');
+    if (terminationRequested) child.stdin.end();
+    else child.stdin.end('START\n');
     const code = await completion;
-    process.exitCode = lockLost ? 1 : code;
+    process.exitCode = lockLost ? 1 : terminationRequested ? 128 + (constants.signals[terminationSignal] ?? 1) : code;
   } catch (error) {
     process.stderr.write(PREFIX + ' ' + (error instanceof Error ? error.message : String(error)) + '\n');
     process.exitCode = 1;

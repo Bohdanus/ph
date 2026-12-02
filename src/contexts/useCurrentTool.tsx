@@ -63,23 +63,23 @@ export function durableToolArgsForNavigation(
 
   const args = cloneDeep(source.args) as Record<string, unknown>;
   if (source.kind === 'text') {
-    const {
-      text: _text,
-      rect: _rect,
-      kind: _kind,
-      angle: _angle,
-      placeholderUntouched: _placeholderUntouched,
-      editingLayerId: _editingLayerId,
-      ...persisted
-    } = args;
+    const { text, rect, kind, angle, placeholderUntouched, editingLayerId, ...persisted } = args;
     // Keep an empty draft shape so Text.tsx cannot reopen a committed edit. The
     // committed text and layer-local rect are deliberately never rehydrated.
     // The source keeps its own rotation; selecting it is not an edit session and must not rotate
     // the next new draft. Explicit edit-entry handlers publish args from textLayerEditTarget.
+    void text;
+    void rect;
+    void kind;
+    void angle;
+    void placeholderUntouched;
+    void editingLayerId;
     return normalizeToolArgs(clearTextDraftArgs(persisted) as ToolArgs);
   }
 
-  const { start: _start, end: _end, ...persisted } = args;
+  const { start, end, ...persisted } = args;
+  void start;
+  void end;
   return normalizeToolArgs(persisted as ToolArgs);
 }
 
@@ -181,6 +181,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       requestTextEditFocus,
       textEditFocusRequest,
       toolArgs,
+      toolState.isDocumentBacked,
     ]
   );
 

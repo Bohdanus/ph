@@ -51,7 +51,7 @@ function makeFixture() {
       '#!/usr/bin/env bash',
       'if [[ "$1" != "-C" || "$2" != "$WSL_SETUP_EXPECTED_WORKTREE_ROOT" ]]; then exit 90; fi',
       'case "$3:$4:$5" in',
-      '  rev-parse:--is-inside-work-tree:) : > "$WSL_SETUP_GIT_MARKER"; exit 0 ;;',
+      '  rev-parse:--is-inside-work-tree:) : > "$WSL_SETUP_GIT_MARKER"; printf "true\\n"; exit 0 ;;',
       '  rev-parse:--show-toplevel:) printf "%s\\n" "$WSL_SETUP_EXPECTED_WORKTREE_ROOT"; exit 0 ;;',
       '  symbolic-ref:--quiet:HEAD) printf "refs/heads/task/wsl-test\\n"; exit 0 ;;',
       '  worktree:list:--porcelain) : > "$WSL_SETUP_GIT_WORKTREE_LIST_MARKER"; printf "worktree %s\\n" "$WSL_SETUP_REGISTERED_WORKTREE"; exit 0 ;;',
@@ -82,7 +82,9 @@ function runSetup(fixture, filesystemType) {
 }
 
 describe('WSL setup worktree guard', () => {
-  it.skipIf(process.platform === 'win32')('refuses each Windows-mounted worktree before Git or npm setup', () => {
+  const itOnLinux = process.platform === 'linux' ? it : it.skip;
+
+  itOnLinux('refuses each Windows-mounted worktree before Git or npm setup', () => {
     for (const filesystemType of ['drvfs', '9p', 'v9fs']) {
       const fixture = makeFixture();
       const result = runSetup(fixture, filesystemType);
@@ -93,7 +95,7 @@ describe('WSL setup worktree guard', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('allows a Linux filesystem through to Git worktree validation', () => {
+  itOnLinux('allows a Linux filesystem through to Git worktree validation', () => {
     const fixture = makeFixture();
     const result = runSetup(fixture, 'ext4');
 

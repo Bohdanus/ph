@@ -9,7 +9,7 @@ export function killAtFault(
     const child = spawn(command, args, {
       cwd,
       detached: true,
-      env: { ...env, PH_FAULT: point },
+      env: { ...process.env, ...env, PH_FAULT: point },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
