@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 function gitResult(args, { cwd, env = process.env, input, timeout = 60_000 } = {}) {
   const result = spawnSync('git', args, {
@@ -58,12 +58,12 @@ function gitPath(cwd, filePath) {
   if (typeof filePath !== 'string' || !filePath) throw new Error('freeze manifest path is invalid');
   const nativePath = sep === '\\' ? filePath.replaceAll('/', sep) : filePath;
   if (isAbsolute(nativePath) || nativePath.split(sep).includes('..')) {
-    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+    throw new Error('checkout path escapes the checkout: ' + filePath);
   }
   const absolute = resolve(cwd, nativePath);
   const relativePath = relative(cwd, absolute);
   if (relativePath === '..' || relativePath.startsWith('..' + sep) || isAbsolute(relativePath)) {
-    throw new Error('freeze manifest path escapes the checkout: ' + filePath);
+    throw new Error('checkout path escapes the checkout: ' + filePath);
   }
 
   let parent = cwd;
@@ -77,8 +77,8 @@ function gitPath(cwd, filePath) {
       if (error.code === 'ENOENT' || error.code === 'ENOTDIR') break;
       throw error;
     }
-    if (info.isSymbolicLink()) throw new Error('freeze manifest path traverses a symbolic-link parent: ' + filePath);
-    if (!info.isDirectory()) throw new Error('freeze manifest path has a non-directory parent: ' + filePath);
+    if (info.isSymbolicLink()) throw new Error('checkout path traverses a symbolic-link parent: ' + filePath);
+    if (!info.isDirectory()) throw new Error('checkout path has a non-directory parent: ' + filePath);
   }
   return absolute;
 }
@@ -748,6 +748,80 @@ function findCheckoutBase({ cwd, target, oldSha, env }) {
   return null;
 }
 
+function checkoutPathKey(filePath) {
+  return filePath.normalize('NFD').toUpperCase().toLowerCase().normalize('NFD');
+}
+
+function sameExistingCheckoutPath(cwd, leftPath, rightPath) {
+  const left = gitPath(cwd, leftPath);
+  const right = gitPath(cwd, rightPath);
+
+  let leftInfo;
+  let rightInfo;
+  try {
+    leftInfo = lstatSync(left);
+    rightInfo = lstatSync(right);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+  if (leftInfo.isSymbolicLink() || rightInfo.isSymbolicLink()) {
+    throw new Error('cannot safely compare filesystem-equivalent ignored paths through symbolic links');
+  }
+  if (left === right) return true;
+
+  const leftStats = lstatSync(left, { bigint: true });
+  const rightStats = lstatSync(right, { bigint: true });
+  if (leftStats.dev === 0n || leftStats.ino === 0n || rightStats.dev === 0n || rightStats.ino === 0n) {
+    throw new Error('cannot verify filesystem identity for ignored path collision: ' + leftPath);
+  }
+  if (leftStats.dev !== rightStats.dev || leftStats.ino !== rightStats.ino) return false;
+
+  const leftParent = dirname(left);
+  const rightParent = dirname(right);
+  const leftParentStats = statSync(leftParent, { bigint: true });
+  const rightParentStats = statSync(rightParent, { bigint: true });
+  if (!leftParentStats.isDirectory() || !rightParentStats.isDirectory()) return false;
+  if (leftParentStats.dev === 0n || leftParentStats.ino === 0n) {
+    throw new Error('cannot verify parent filesystem identity for ignored path collision: ' + leftPath);
+  }
+  if (leftParentStats.dev !== rightParentStats.dev || leftParentStats.ino !== rightParentStats.ino) return false;
+  if (checkoutPathKey(basename(left)) !== checkoutPathKey(basename(right))) return false;
+
+  const matchingEntries = readdirSync(leftParent).filter(
+    (entry) => checkoutPathKey(entry) === checkoutPathKey(basename(left))
+  );
+  if (matchingEntries.length > 1) return false;
+  if (matchingEntries.length === 0) {
+    throw new Error('cannot resolve filesystem entry for ignored path collision: ' + leftPath);
+  }
+  const entryStats = lstatSync(join(leftParent, matchingEntries[0]), { bigint: true });
+  if (entryStats.dev !== leftStats.dev || entryStats.ino !== leftStats.ino) {
+    throw new Error('filesystem entry identity is ambiguous for ignored path collision: ' + leftPath);
+  }
+  return true;
+}
+
+export function findIgnoredCheckoutConflicts({ cwd, ignoredPaths, trackedPaths }) {
+  return ignoredPaths.filter((ignoredPath) => {
+    const filePath = ignoredPath.replace(/\/+$/, '');
+    const ignoredParts = filePath.split('/');
+    const ignoredKeys = ignoredParts.map(checkoutPathKey);
+    return trackedPaths.some((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      const sharedDepth = Math.min(ignoredParts.length, trackedParts.length);
+      for (let index = 0; index < sharedDepth; index += 1) {
+        if (ignoredKeys[index] !== checkoutPathKey(trackedParts[index])) return false;
+      }
+
+      if (ignoredParts.length <= trackedParts.length) {
+        return sameExistingCheckoutPath(cwd, filePath, trackedParts.slice(0, ignoredParts.length).join('/'));
+      }
+      return sameExistingCheckoutPath(cwd, ignoredParts.slice(0, trackedParts.length).join('/'), trackedPath);
+    });
+  });
+}
+
 function ignoredCheckoutConflicts({ cwd, target, env }) {
   const ignoredPaths = gitPaths(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
     cwd,
@@ -756,20 +830,55 @@ function ignoredCheckoutConflicts({ cwd, target, env }) {
   if (ignoredPaths.length === 0) return [];
 
   const trackedPaths = gitPaths(['ls-tree', '-r', '--name-only', '-z', target], { cwd, env });
-  const tracked = new Set(trackedPaths);
-  return ignoredPaths.filter((ignoredPath) => {
-    const filePath = ignoredPath.replace(/\/+$/, '');
-    if (tracked.has(filePath) || trackedPaths.some((trackedPath) => trackedPath.startsWith(filePath + '/'))) {
-      return true;
+  const ignoredFiles = [];
+  for (const ignoredPath of ignoredPaths) {
+    if (!ignoredPath.endsWith('/')) {
+      ignoredFiles.push(ignoredPath);
+      continue;
     }
 
-    let parent = filePath;
-    while (parent.includes('/')) {
-      parent = parent.slice(0, parent.lastIndexOf('/'));
-      if (tracked.has(parent)) return true;
+    const directoryPath = ignoredPath.replace(/\/+$/, '');
+    const directoryParts = directoryPath.split('/');
+    const directoryKeys = directoryParts.map(checkoutPathKey);
+    const trackedAncestor = trackedPaths.find((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      if (trackedParts.length > directoryParts.length) return false;
+      for (let index = 0; index < trackedParts.length; index += 1) {
+        if (checkoutPathKey(trackedParts[index]) !== directoryKeys[index]) return false;
+      }
+      return sameExistingCheckoutPath(cwd, trackedPath, directoryParts.slice(0, trackedParts.length).join('/'));
+    });
+    if (trackedAncestor) {
+      ignoredFiles.push(directoryPath);
+      continue;
     }
-    return false;
-  });
+
+    const trackedDescendants = trackedPaths.filter((trackedPath) => {
+      const trackedParts = trackedPath.split('/');
+      if (trackedParts.length <= directoryParts.length) return false;
+      for (let index = 0; index < directoryParts.length; index += 1) {
+        if (directoryKeys[index] !== checkoutPathKey(trackedParts[index])) return false;
+      }
+      return sameExistingCheckoutPath(cwd, directoryPath, trackedParts.slice(0, directoryParts.length).join('/'));
+    });
+    if (trackedDescendants.length > 0) {
+      for (const trackedPath of trackedDescendants) {
+        try {
+          lstatSync(resolve(cwd, trackedPath));
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') continue;
+          throw error;
+        }
+
+        const ignoreResult = gitResult(['check-ignore', '--quiet', '--', trackedPath], { cwd, env });
+        if (ignoreResult.status === 0) ignoredFiles.push(trackedPath);
+        else if (ignoreResult.status !== 1) {
+          throw new Error((ignoreResult.stderr || 'git check-ignore failed for ' + trackedPath).trim());
+        }
+      }
+    }
+  }
+  return findIgnoredCheckoutConflicts({ cwd, ignoredPaths: ignoredFiles, trackedPaths });
 }
 
 // Preserve whatever the mirror holds under refs/archive/main-checkout/, then make
