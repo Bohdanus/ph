@@ -309,9 +309,9 @@ contributors with repository write access as trusted workflow authors.
   visual-regression baselines are committed; Linux capture is verified on
   `ubuntu-latest` and can be promoted only through the isolated writer in
   `.github/workflows/capture-linux-baselines.yml`.
-  The Windows install-time version probe uses `--disable-breakpad --no-sandbox`, matching
-  Playwright's default Chromium startup flags. Windows CI installs under `ProgramFiles`;
-  local Windows installs use `LOCALAPPDATA`.
+  The Windows install-time version probe uses `--disable-breakpad` and retains Playwright's
+  default sandbox. Windows CI installs under `ProgramFiles` so the sandbox can access the
+  executable; local Windows installs use `LOCALAPPDATA`.
 - `e2e-skip-baseline`: downloads all six Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,

@@ -16,7 +16,7 @@ describe('pinned Chrome for Testing target', () => {
   it.each([
     ['linux', ['--version']],
     ['darwin', ['--version']],
-    ['win32', ['--disable-breakpad', '--no-sandbox', '--version']],
+    ['win32', ['--disable-breakpad', '--version']],
   ])('uses the expected version probe arguments on %s', (platform, expectedArgs) => {
     expect(getChromeForTestingVersionProbeArgs(platform)).toEqual(expectedArgs);
   });
