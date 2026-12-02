@@ -72,6 +72,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../MODELS.md`](../MODELS.md)                                                                         | Everyday model/provider policy, safe routing, budget checks, and token-saving research               |
 | [`ORCHESTRATION.md`](ORCHESTRATION.md)                                                                 | Worktrees, delegation, the swarm board, dead-agent recovery                                          |
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                           | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
+| [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Handoffs between Notion's Dot coordinator and authorized Codex repository work                       |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`CHAT-ID.md`](CHAT-ID.md)                                                                             | Resolving the host-native chat ID used in commit trailers                                            |
 | [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                             | Using Notion as verified project context through the official MCP connector                          |
