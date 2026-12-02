@@ -54,7 +54,7 @@
     "free:web-research": "node scripts/free-web-research.mjs",
     "gate:verify:inner": "npm run --silent tsc && npm run --silent build",
     "gate:commit:inner": "node scripts/quiet-command.mjs lint-staged --fail-on-changes --no-stash && npm run --silent gate:verify",
-    "gate:push:inner": "node scripts/quiet-command.mjs npm run --silent test -- --silent && npm run --silent test:performance",
+    "gate:push:inner": "node scripts/gate-push.mjs",
     "main:landing": "node scripts/main-landing.mjs",
     "doctor:platform": "node scripts/doctor-platform.mjs",
     "main:converge": "node scripts/main-freeze.mjs converge",
