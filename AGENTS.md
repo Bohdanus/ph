@@ -1,11 +1,25 @@
 Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 
+## Runtime And Compute Defaults
+
+- On Windows, do routine repository editing, Git, Node/npm, package scripts, and checks in WSL2.
+  Keep checkouts in WSL's Linux filesystem, not under /mnt/c; see [WSL setup](docs/WSL-SETUP.md).
+- This machine has limited compute. Run only focused local checks, one at a time. Use the public Bohdanus/ph
+  mirror's standard GitHub-hosted Actions runners for full CI; open or update a PR targeting mirror main and
+  inspect its checks. See [testing](docs/TESTING.md) and [mirror instructions](docs/E2E-MIRROR.md).
+- The existing e2e EC2 host can run the unit and performance push gate or targeted Linux/ARM64
+  checks. It does not replace full CI; see [remote compute](docs/FREE-REMOTE-COMPUTE.md).
+- Do not use Cloud Build for this no-payment setup. Google requires billing enabled to set up Cloud
+  Build, and usage beyond its free allowance can be billed. No project, trigger, or build has been
+  verified; do not enable billing or start a build. See Google's [setup guide](https://docs.cloud.google.com/build/docs/set-up)
+  and [pricing](https://cloud.google.com/build/pricing).
+
 ## Repository Authority
 
-- `origin` (`drguz69/lightshopy.com`) is the canonical master repository. `origin/main` is the authoritative default branch.
-- `mirror` (`Bohdanus/ph`) is a secondary collaboration and compute mirror used to communicate with Sonnet. It follows accepted `origin/main` work; it never defines canonical code or overrides origin.
+- origin (drguz69/lightshopy.com) is the canonical master repository. origin/main is the authoritative default branch.
+- mirror (Bohdanus/ph) is a secondary collaboration and compute mirror used to communicate with Sonnet. It follows accepted origin/main work; it never defines canonical code or overrides origin.
 - Land and verify accepted changes on origin first, then fast-forward the mirror to that exact origin commit. Treat mirror-only commits as proposals to review and land on origin, not as permission to move origin or force-rewrite either remote.
-- The repository's phrase “read-only main mirror” means the designated local `main` worktree used by the landing machinery. It is not the GitHub `mirror` remote. See [`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md#repository-authority-and-sync-direction).
+- The repository's phrase "read-only main mirror" means the designated local main worktree used by the landing machinery. It is not the GitHub mirror remote. See docs/ORCHESTRATION.md#repository-authority-and-sync-direction.
 
 ## Mandatory Model Policy
 
