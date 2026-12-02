@@ -118,7 +118,8 @@ describe('pre-push stale branch detection', () => {
 
   it('runs unit tests and the single-worker performance suite in the push gate', () => {
     const scripts = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../package.json'), 'utf8')).scripts;
-    const gate = scripts['gate:push'];
+    expect(scripts['gate:push']).toContain('node scripts/ph-heavy.mjs gate:push -- npm run --silent gate:push:inner');
+    const gate = scripts['gate:push:inner'];
     const unitSuite = gate.indexOf('npm run --silent test -- --silent');
     const performanceSuite = gate.indexOf('npm run --silent test:performance');
 
