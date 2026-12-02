@@ -198,17 +198,22 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs Windows-only script and E2E helper tests from the source SHA and requires them for CI', () => {
+  it('runs Windows-compatible script and E2E helper tests from the source SHA and requires them for CI', () => {
     const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
     const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
     expect(job).toContain('runs-on: windows-latest');
     expect(job).toMatch(/^    needs: validate-dispatch$/m);
     expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
     expect(job).toContain('persist-credentials: false');
-    expect(runCommands).toEqual(['npm ci', 'npm run test -- scripts/__tests__', 'npm run test:e2e:unit']);
+    expect(runCommands).toEqual([
+      'npm ci',
+      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
+      'npm run test:e2e:unit',
+    ]);
     expect(job).toMatch(
-      /- name: Run script unit tests on Windows\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: npm run test -- scripts\/__tests__/
+      /- name: Run script unit tests on Windows\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: npm run test -- scripts\/__tests__ --exclude /
     );
+    expect(job).toContain('Native Windows orchestration is unsupported');
     expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
     expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
 
