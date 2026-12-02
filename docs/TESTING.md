@@ -317,10 +317,14 @@ contributors with repository write access as trusted workflow authors.
   use the event SHA.
 - `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
 - `e2e-unit`: e2e helper tests and coverage.
-- `windows-platform-tests`: all script tests and E2E helper unit tests on a Windows runner.
-  Linux skips Win32-only cases, and the Windows Playwright matrix does not run Vitest, so this
-  required job exercises Windows-specific path and process behavior. Only the script-test
-  step sets `PH_ALLOW_WIN32=1` to exercise orchestration internals; production commands
+- `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
+  Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
+  run Vitest, so this required job exercises Windows-specific path and process behavior.
+  The script-test step excludes `e2e-run`, `landing-cas`, `main-landing-alert`,
+  `main-worktree-guard`, `merge-takeover-guard`, `ownership-orchestration`, `ph-lock`,
+  and `task-start` suites because native Windows orchestration depends on POSIX locks,
+  process groups, or filesystem semantics. These suites still run in the full Linux
+  unit-test job. Only this test step sets `PH_ALLOW_WIN32=1`; production commands
   remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
 - `e2e`: headless Playwright on Linux, Windows, and macOS, split into two shards
