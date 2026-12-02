@@ -91,7 +91,7 @@ const REVIEWED = {
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3`,
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3 subprocess:spawnSync=1`,
   },
   'merge-takeover-guard-install.test.mjs': {
     scope: 'Subprocess invocation is part of the installer contract; review its command and cwd.',
@@ -251,7 +251,7 @@ const REVIEWED = {
   'landing-crash.test.mjs': {
     scope:
       'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=11 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=4 process-env-write:delete:PH_LANDING_MODE=2 subprocess:spawn=2 subprocess:spawnSync=6 filesystem-write:utimesSync=1`,
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=13 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=4 process-env-write:delete:PH_LANDING_MODE=2 subprocess:spawn=2 subprocess:spawnSync=7 filesystem-write:utimesSync=1`,
   },
   'main-landing-alert.test.mjs': {
     scope:
@@ -266,7 +266,7 @@ const REVIEWED = {
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=21 subprocess:execFileSync=3`,
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=29 subprocess:execFileSync=3`,
   },
   'codex-family.test.mjs': {
     scope:
@@ -447,6 +447,13 @@ describe('script-test resource boundary audit', () => {
 
   it('fails closed when a source file cannot be parsed', () => {
     expect(() => scanTestSource('const broken = ;', 'broken.test.mjs')).toThrow('Could not parse broken.test.mjs');
+  });
+
+  it('keeps the dist alias guarded and serialized like the primary build', () => {
+    const scripts = JSON.parse(readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8')).scripts;
+
+    expect(scripts.dist).toContain('ph-heavy.mjs dist -- vite build');
+    expect(scripts.predist).toContain('assert-worktree.mjs');
   });
 
   it('derives every script test and requires exact reviewed pattern classifications', { timeout: 30_000 }, () => {

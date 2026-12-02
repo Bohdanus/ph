@@ -309,28 +309,33 @@ export function freezeStatus({ cwd, gitDir, env = process.env } = {}) {
   }
 }
 
-function archiveDirtyCheckout({ cwd, env }) {
-  const dirty = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env });
-  if (!dirty) return null;
-
+function checkoutTree({ cwd, env }) {
   const temporary = mkdtempSync(join(tmpdir(), 'ph-main-archive-'));
   const index = join(temporary, 'index');
   const archiveEnv = { ...env, GIT_INDEX_FILE: index };
   try {
     gitText(['read-tree', 'HEAD'], { cwd, env: archiveEnv });
     gitText(['add', '-A', '--', '.'], { cwd, env: archiveEnv });
-    const tree = gitText(['write-tree'], { cwd, env: archiveEnv });
-    const date = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', 'Z');
-    const commit = gitText(
-      ['commit-tree', tree, '-p', 'HEAD', '-m', 'Archive main checkout before converge recovery ' + date],
-      { cwd, env: archiveEnv }
-    );
-    const ref = 'refs/archive/main-checkout/' + date + '-' + randomBytes(4).toString('hex');
-    gitText(['update-ref', ref, commit, ''], { cwd, env });
-    return ref;
+    return gitText(['write-tree'], { cwd, env: archiveEnv });
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
+}
+
+function archiveDirtyCheckout({ cwd, env }) {
+  const tree = checkoutTree({ cwd, env });
+  const headTree = gitText(['rev-parse', 'HEAD^{tree}'], { cwd, env });
+  const dirty = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env });
+  if (!dirty && tree === headTree) return { archiveRef: null, tree };
+
+  const date = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', 'Z');
+  const commit = gitText(
+    ['commit-tree', tree, '-p', 'HEAD', '-m', 'Archive main checkout before converge recovery ' + date],
+    { cwd, env }
+  );
+  const ref = 'refs/archive/main-checkout/' + date + '-' + randomBytes(4).toString('hex');
+  gitText(['update-ref', ref, commit, ''], { cwd, env });
+  return { archiveRef: ref, tree };
 }
 
 function recoveryOwnerIsDead(gitDir) {
@@ -589,7 +594,7 @@ export function recoverMainResidue({ cwd, gitDir, env = process.env } = {}) {
       operations.length > 1 ||
       operations.some((operation) => typeof operation.operation !== 'string' || abortCommand(operation) === null);
     if (unsafeOperation) {
-      const archiveRef = archiveDirtyCheckout({ cwd: root, env }) ?? marker.archiveRef ?? null;
+      const archiveRef = archiveDirtyCheckout({ cwd: root, env }).archiveRef ?? marker.archiveRef ?? null;
       marker = { ...marker, phase: 'blocked', archiveRef };
       writeResidueMarker(markerPath, marker);
       const frozen = refreezePreservedMain({ cwd: root, gitDir, env });
@@ -603,7 +608,7 @@ export function recoverMainResidue({ cwd, gitDir, env = process.env } = {}) {
     }
 
     let archiveRef = marker.archiveRef ?? null;
-    const newArchiveRef = archiveDirtyCheckout({ cwd: root, env });
+    const newArchiveRef = archiveDirtyCheckout({ cwd: root, env }).archiveRef;
     if (newArchiveRef) archiveRef = newArchiveRef;
     marker = { ...marker, phase: 'archived', archiveRef };
     writeResidueMarker(markerPath, marker);
@@ -703,6 +708,61 @@ function worktreeHasOnlyExpectedBase({ cwd, oldSha, env }) {
   return gitText(['ls-files', '--others', '--exclude-standard', '-z'], { cwd, env }) === '';
 }
 
+// How far back along main's first-parent chain a lagging mirror is looked up
+// before it is treated as unrecognisable and archived and reset instead.
+const LAGGING_MIRROR_SCAN_LIMIT = 500;
+
+// The mirror is a plain stale copy when its index holds the tree of a commit
+// the caller named or of a commit on main's first-parent chain. That lookup
+// needs no recorded position, so a mirror any number of landings behind (for
+// example after a lander died between the ref update and its converge) is
+// found the same way as one that is a single landing behind.
+function findCheckoutBase({ cwd, target, oldSha, env }) {
+  const indexTree = gitText(['write-tree'], { cwd, env });
+  const chain = gitResult(
+    ['log', '--first-parent', '-n', String(LAGGING_MIRROR_SCAN_LIMIT), '--format=%H %T', target],
+    {
+      cwd,
+      env,
+    }
+  );
+  if (chain.status !== 0) return null;
+  const lines = chain.stdout.split('\n').filter(Boolean);
+
+  if (oldSha) {
+    const named = gitResult(['rev-parse', '--verify', '--quiet', oldSha + '^{commit}'], { cwd, env });
+    if (named.status === 0) {
+      const commit = named.stdout.trim();
+      const behind = lines.findIndex((line) => {
+        const [sha, tree] = line.split(' ');
+        return sha === commit && tree === indexTree;
+      });
+      if (behind >= 0) return { sha: commit, behind };
+    }
+  }
+  for (let behind = 0; behind < lines.length; behind += 1) {
+    const [sha, tree] = lines[behind].split(' ');
+    if (tree === indexTree) return { sha, behind };
+  }
+  return null;
+}
+
+// Preserve whatever the mirror holds under refs/archive/main-checkout/, then make
+// it equal main. Used when the checkout is not a plain stale copy, and by the
+// resume path for an interrupted converge.
+function healCheckout({ cwd, gitDir, env, markerPath }) {
+  thawCheckout({ cwd, gitDir, env });
+  const archive = archiveDirtyCheckout({ cwd, env });
+  if (checkoutTree({ cwd, env }) !== archive.tree) {
+    throw new Error('main checkout changed after its recovery archive was created; preserve it before converge');
+  }
+  gitText(['reset', '--hard', 'refs/heads/main'], { cwd, env });
+  gitText(['clean', '-fd'], { cwd, env });
+  freezeCheckout({ cwd, gitDir, env });
+  rmSync(markerPath, { force: true });
+  return { ok: true, recovered: true, archiveRef: archive.archiveRef };
+}
+
 export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env = process.env } = {}) {
   const root = realpathSync(cwd);
   const residue = recoverMainResidue({ cwd: root, gitDir, env });
@@ -737,6 +797,21 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
+  const head = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: root, env });
+  const attached = gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd: root, env });
+  if (attached.status === 0 && attached.stdout.trim() !== 'refs/heads/main') {
+    return { ok: false, reason: 'designated main checkout is attached to a different branch' };
+  }
+  if (attached.status !== 0 && head !== target) {
+    const reachable = gitResult(['merge-base', '--is-ancestor', head, target], { cwd: root, env });
+    if (reachable.status !== 0) {
+      return {
+        ok: false,
+        reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+      };
+    }
+  }
+
   const markerExists = existsSync(markerPath);
   if (markerExists) {
     const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
@@ -744,13 +819,7 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
       return { ok: false, reason: 'converge marker is invalid; preserve it for inspection' };
     }
     try {
-      thawCheckout({ cwd: root, gitDir, env });
-      const archiveRef = archiveDirtyCheckout({ cwd: root, env });
-      gitText(['reset', '--hard', 'refs/heads/main'], { cwd: root, env });
-      gitText(['clean', '-fd'], { cwd: root, env });
-      freezeCheckout({ cwd: root, gitDir, env });
-      rmSync(markerPath);
-      return decorate({ ok: true, recovered: true, archiveRef });
+      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
     } catch (error) {
       try {
         freezeCheckout({ cwd: root, gitDir, env });
@@ -759,7 +828,6 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
-  const head = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: root, env });
   const headTree = gitText(['rev-parse', target + '^{tree}'], { cwd: root, env });
   const indexTree = gitText(['write-tree'], { cwd: root, env });
   const status = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd: root, env });
@@ -772,14 +840,23 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
-  const previous = oldSha ?? gitText(['rev-parse', '--verify', target + '^1'], { cwd: root, env });
-  if (!worktreeHasOnlyExpectedBase({ cwd: root, oldSha: previous, env })) {
-    return { ok: false, reason: 'main checkout differs from its expected old tree; preserve it before converge' };
+  // A plain stale mirror, however many landings behind, is converged in place.
+  // Anything else (a local edit, a staged file no commit contains, a base older
+  // than the scan limit) is archived first and then reset to main. The marker
+  // is written before the first change so an interrupted heal resumes.
+  const base = findCheckoutBase({ cwd: root, target, oldSha, env });
+  if (!base || !worktreeHasOnlyExpectedBase({ cwd: root, oldSha: base.sha, env })) {
+    writeConvergeMarker(markerPath, { old: null, new: target });
+    try {
+      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
+    } catch (error) {
+      try {
+        freezeCheckout({ cwd: root, gitDir, env });
+      } catch {}
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
   }
-  const attached = gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd: root, env });
-  if (attached.status === 0 && attached.stdout.trim() !== 'refs/heads/main') {
-    return { ok: false, reason: 'designated main checkout is attached to a different branch' };
-  }
+  const previous = base.sha;
 
   writeConvergeMarker(markerPath, { old: previous, new: target });
   try {
@@ -806,7 +883,7 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
     freezeCheckout({ cwd: root, gitDir, env });
     rmSync(markerPath);
-    return decorate({ ok: true, recovered: false });
+    return decorate({ ok: true, recovered: false, ...(base.behind === null ? {} : { landingsBehind: base.behind }) });
   } catch (error) {
     try {
       freezeCheckout({ cwd: root, gitDir, env });

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,7 @@ let repo;
 let boardDir;
 let clock;
 const openBoards = [];
+const MERGE_RELEASE_CLI = join(import.meta.dirname, '../merge-release.mjs');
 
 const git = (args, cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const isGitAncestor = (ancestor, descendant, cwd = repo) => {
@@ -396,6 +397,163 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
 
     expect(row.releasedClaims).toEqual([id]);
     expect(owner.listIssues({ claimedBy: 'feat/fast-forward' })).toEqual([]);
+  });
+
+  describe('a pinned transition, as a compare-and-swap landing supplies it', () => {
+    // A CAS landing moves main with update-ref and runs no merge in the checkout, so
+    // ORIG_HEAD still names something older and the hook-style proof is unavailable.
+    const landByUpdateRef = (branch) => {
+      const previous = git(['rev-parse', 'main']);
+      const next = git(['rev-parse', branch]);
+      git(['update-ref', 'refs/heads/main', next, previous]);
+      return { previous, next };
+    };
+
+    it('releases the landed branch’s claim and leaves a branch that has not landed', () => {
+      const landed = makeWorktree('cas-landed', { commit: true });
+      const pending = makeWorktree('cas-pending', { commit: true, fileName: 'other.txt' });
+      const landedOwner = boardFor('feat/cas-landed', landed);
+      const pendingOwner = boardFor('feat/cas-pending', pending);
+      const landedId = landedOwner.createIssue({ title: 'cas landing' }).id;
+      const pendingId = pendingOwner.createIssue({ title: 'not landed' }).id;
+      landedOwner.claimIssue(landedId, { leaseMs: 60_000 });
+      pendingOwner.claimIssue(pendingId, { leaseMs: 60_000 });
+      const { previous, next } = landByUpdateRef('feat/cas-landed');
+
+      // Without the transition the release cannot prove the step and holds the claim.
+      const unproven = releaseMerged({ repoRoot: repo, base: 'main', board: landedOwner });
+      expect(unproven.find((r) => r.branch === 'feat/cas-landed')).toMatchObject({
+        skipCode: 'base-transition-unproven',
+      });
+      expect(landedOwner.listIssues({ claimedBy: 'feat/cas-landed' }).map((i) => i.id)).toEqual([landedId]);
+
+      const results = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: landedOwner,
+        transition: { previousBase: previous, newBase: next },
+      });
+      const byBranch = Object.fromEntries(results.map((r) => [r.branch, r]));
+
+      expect(byBranch['feat/cas-landed'].releasedClaims).toEqual([landedId]);
+      expect(byBranch['feat/cas-pending']).toMatchObject({ skipCode: 'not-on-base' });
+      expect(landedOwner.listIssues({ claimedBy: 'feat/cas-landed' })).toEqual([]);
+      expect(pendingOwner.listIssues({ claimedBy: 'feat/cas-pending' }).map((i) => i.id)).toEqual([pendingId]);
+    });
+
+    it('works when the designated main checkout is detached', () => {
+      const landed = makeWorktree('cas-detached', { commit: true });
+      const owner = boardFor('feat/cas-detached', landed);
+      const id = owner.createIssue({ title: 'detached main landing' }).id;
+      owner.claimIssue(id, { leaseMs: 60_000 });
+      git(['checkout', '-q', '--detach'], repo);
+      const { previous, next } = landByUpdateRef('feat/cas-detached');
+
+      const results = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: owner,
+        transition: { previousBase: previous, newBase: next },
+      });
+
+      expect(results.find((r) => r.branch === 'feat/cas-detached').releasedClaims).toEqual([id]);
+    });
+
+    it('skips a branch that was already on main before this landing', () => {
+      const older = makeWorktree('cas-older', { commit: true });
+      const newer = makeWorktree('cas-newer', { commit: true, fileName: 'newer.txt' });
+      const olderOwner = boardFor('feat/cas-older', older);
+      const newerOwner = boardFor('feat/cas-newer', newer);
+      const olderId = olderOwner.createIssue({ title: 'landed earlier' }).id;
+      const newerId = newerOwner.createIssue({ title: 'landing now' }).id;
+      olderOwner.claimIssue(olderId, { leaseMs: 60_000 });
+      newerOwner.claimIssue(newerId, { leaseMs: 60_000 });
+      git(['merge', '-q', '--no-ff', '-m', 'land older branch', 'feat/cas-older'], repo);
+      const previous = git(['rev-parse', 'main']);
+      // A landing commit with main and the branch as parents, written without a merge in the checkout.
+      const tree = git(['merge-tree', '--write-tree', previous, 'feat/cas-newer']);
+      const merged = git(['commit-tree', tree, '-p', previous, '-p', 'feat/cas-newer', '-m', 'cas land newer']);
+      git(['update-ref', 'refs/heads/main', merged, previous]);
+
+      const results = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: newerOwner,
+        transition: { previousBase: previous, newBase: merged },
+      });
+      const byBranch = Object.fromEntries(results.map((r) => [r.branch, r]));
+
+      expect(byBranch['feat/cas-older']).toMatchObject({ skipCode: 'already-on-base' });
+      expect(byBranch['feat/cas-newer'].releasedClaims).toEqual([newerId]);
+      expect(olderOwner.listIssues({ claimedBy: 'feat/cas-older' }).map((i) => i.id)).toEqual([olderId]);
+    });
+
+    it('refuses a transition that is not a step on main and releases nothing', () => {
+      const landed = makeWorktree('cas-bogus', { commit: true });
+      const owner = boardFor('feat/cas-bogus', landed);
+      const id = owner.createIssue({ title: 'bogus transition' }).id;
+      owner.claimIssue(id, { leaseMs: 60_000 });
+      const { previous, next } = landByUpdateRef('feat/cas-bogus');
+
+      for (const transition of [
+        { previousBase: next, newBase: previous }, // backwards
+        { previousBase: previous, newBase: '0'.repeat(40) }, // unknown commit
+      ]) {
+        const results = releaseMerged({ repoRoot: repo, base: 'main', board: owner, transition });
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({ skipCode: 'pinned-transition-invalid' });
+      }
+      expect(owner.listIssues({ claimedBy: 'feat/cas-bogus' }).map((i) => i.id)).toEqual([id]);
+    });
+
+    it('requires the pinned new base to be the current tip and the previous base to be its first parent', () => {
+      git(['commit', '--allow-empty', '-q', '-m', 'advance base before CAS']);
+      const landed = makeWorktree('cas-exact-tip', { commit: true });
+      const owner = boardFor('feat/cas-exact-tip', landed);
+      const id = owner.createIssue({ title: 'exact transition' }).id;
+      owner.claimIssue(id, { leaseMs: 60_000 });
+      const { previous, next } = landByUpdateRef('feat/cas-exact-tip');
+      const tree = git(['rev-parse', `${next}^{tree}`]);
+      const later = git(['commit-tree', tree, '-p', next, '-m', 'later main tip']);
+      git(['update-ref', 'refs/heads/main', later, next]);
+
+      const staleTip = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: owner,
+        transition: { previousBase: previous, newBase: next },
+      });
+      expect(staleTip).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
+
+      const earlier = git(['rev-parse', `${previous}^1`]);
+      const nonAdjacent = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: owner,
+        transition: { previousBase: earlier, newBase: later },
+      });
+      expect(nonAdjacent).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
+      expect(owner.listIssues({ claimedBy: 'feat/cas-exact-tip' }).map((issue) => issue.id)).toEqual([id]);
+    });
+
+    it('returns a nonzero exit code for malformed pinned transition arguments', () => {
+      for (const args of [
+        ['--previous-base'],
+        ['--previous-base', 'a'.repeat(40), '--new-base'],
+        ['--previous-base', 'a'.repeat(40), '--new-base', 'b'.repeat(40), '--new-base', 'c'.repeat(40)],
+        ['--previous-base='],
+        ['--previous-base=' + 'a'.repeat(40), '--previous-base=' + 'b'.repeat(40), '--new-base=' + 'c'.repeat(40)],
+      ]) {
+        const result = spawnSync(process.execPath, [MERGE_RELEASE_CLI, ...args], {
+          cwd: repo,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain('merge-release:');
+      }
+    });
   });
 
   it('never releases the main worktree’s own claim', () => {

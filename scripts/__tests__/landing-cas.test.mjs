@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
@@ -237,6 +247,26 @@ describe('compare-and-swap main landing', () => {
     });
   });
 
+  it('hands the exact replaced and new main tips to the claim release', async () => {
+    const repo = createRepo();
+    const seen = [];
+    const result = await landCas({
+      cwd: repo.root,
+      commonDir: repo.commonDir,
+      mainGitDir: repo.mainGitDir,
+      pins: repo.pins,
+      converge: ({ oldSha, newSha }) =>
+        convergeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir, commonDir: repo.commonDir, oldSha, newSha }),
+      releaseClaims: async (transition) => seen.push(transition),
+      write: () => {},
+      error: () => {},
+    });
+
+    expect(result).toMatchObject({ exitCode: 0, status: 'landed' });
+    expect(seen).toEqual([{ previousBase: repo.pins.mainSha, newBase: result.commit }]);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
   it('loses a racing compare-and-swap without moving main to the landing commit', async () => {
     const repo = createRepo();
     const result = await landCas({
@@ -308,6 +338,184 @@ describe('compare-and-swap main landing', () => {
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
+
+  // A lander that dies after update-ref leaves the mirror one landing behind;
+  // a second route that moves main (an override, a hand-made ref move) leaves it
+  // further behind. Converge must find the base from the checkout itself.
+  function createLaggingMirror({ landings, detach = false }) {
+    const repo = createConvergeRepo();
+    const shas = [repo.base];
+    repo.git('checkout', '-q', 'task/tree-change');
+    for (let step = 1; step < landings; step += 1) {
+      writeFileSync(join(repo.root, 'nested', 'deep', 'fresh.sh'), 'landing ' + step + '\n');
+      repo.git('commit', '-qam', 'landing ' + step);
+      shas.push(repo.git('rev-parse', 'HEAD'));
+    }
+    shas.splice(1, 0, repo.target);
+    repo.git('checkout', '-q', 'main');
+    if (detach) repo.git('checkout', '-q', '--detach');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    repo.git('update-ref', 'refs/heads/main', shas.at(-1), repo.base);
+    return { ...repo, shas };
+  }
+
+  it('converges a mirror that is several landings behind without a recorded position', () => {
+    const repo = createLaggingMirror({ landings: 3 });
+    expect(repo.git('status', '--porcelain=v1')).not.toBe('');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.shas.at(-2),
+      newSha: repo.shas.at(-1),
+    });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, recovered: false });
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.shas.at(-1));
+    expect(() => repo.git('cat-file', '-e', 'HEAD:delete.txt')).toThrow();
+    expect(repo.git('ls-tree', 'HEAD', 'mode.sh')).toMatch(/^100755 /);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('converges a lagging detached designated main checkout', () => {
+    const repo = createLaggingMirror({ landings: 3, detach: true });
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+    });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.shas.at(-1));
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses to move a detached local commit that is not reachable from main', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '-b', 'local/detached-main');
+    writeFileSync(join(repo.root, 'local-only.txt'), 'preserve this commit\n');
+    repo.git('add', 'local-only.txt');
+    repo.git('commit', '-qm', 'local detached commit');
+    const localCommit = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '--detach');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: localCommit,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+    });
+    expect(repo.git('rev-parse', 'HEAD')).toBe(localCommit);
+    expect(repo.git('show', 'HEAD:local-only.txt')).toBe('preserve this commit');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+  });
+
+  it('preserves a detached local commit when resuming an interrupted converge marker', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '-b', 'local/interrupted-converge');
+    writeFileSync(join(repo.root, 'local-only.txt'), 'preserve this commit\n');
+    repo.git('add', 'local-only.txt');
+    repo.git('commit', '-qm', 'local detached commit');
+    const localCommit = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '--detach');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const markerPath = join(repo.mainGitDir, 'ph-converge.json');
+    const marker = JSON.stringify({ schema: 1, new: repo.target });
+    writeFileSync(markerPath, marker);
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: localCommit,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+    });
+    expect(repo.git('rev-parse', 'HEAD')).toBe(localCommit);
+    expect(repo.git('show', 'HEAD:local-only.txt')).toBe('preserve this commit');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(readFileSync(markerPath, 'utf8')).toBe(marker);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+  });
+
+  it('archives a locally edited lagging mirror before resetting it to main', () => {
+    const repo = createLaggingMirror({ landings: 2 });
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+    writeFileSync(join(repo.root, 'stray.txt'), 'stray file\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.shas.at(-2),
+      newSha: repo.shas.at(-1),
+    });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, recovered: true });
+    expect(result.archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(repo.git('show', result.archiveRef + ':mode.sh')).toBe('local edit');
+    expect(repo.git('show', result.archiveRef + ':stray.txt')).toBe('stray file');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses to reset if the checkout changes after its recovery archive is written', () => {
+    const repo = createLaggingMirror({ landings: 2 });
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nwhile IFS=" " read -r old new ref; do\n' +
+        '  case "$ref" in refs/archive/main-checkout/*) printf "late edit\\n" > late-edit.txt; break;; esac\n' +
+        'done\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+    const checkoutHead = repo.git('rev-parse', 'HEAD');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'main checkout changed after its recovery archive was created; preserve it before converge',
+    });
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:late-edit.txt`)).toThrow();
+    expect(readFileSync(join(repo.root, 'late-edit.txt'), 'utf8')).toBe('late edit\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(checkoutHead);
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
   it('refuses to thaw a reintroduced hard link without changing its outside alias', () => {
     const repo = createRepo();
     const outsideRoot = mkdtempSync(join(tmpdir(), 'ph-thaw-outside-'));
