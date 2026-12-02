@@ -465,7 +465,7 @@ describe('BMP decoding of stored pixel formats', () => {
     expect(Array.from(decoded.data)).toEqual(expected);
   });
 
-  it('expands the palette to a full 2^bpp table when colorsUsed is zero', () => {
+  it('expands the palette to a full 2^bpp table when colorsUsed is zero for 1-bit', () => {
     const buffer = buildBmp({
       width: 1,
       height: 1,
@@ -478,6 +478,30 @@ describe('BMP decoding of stored pixel formats', () => {
     });
 
     expect(Array.from(decodeBmp(buffer).data)).toEqual([44, 55, 66, 255]);
+  });
+
+  it('expands the palette to a full 2^bpp table when colorsUsed is zero for 4-bit', () => {
+    const buffer = buildBmp({
+      width: 1,
+      height: 1,
+      bitsPerPixel: 4,
+      palette: Array.from({ length: 16 }, (_, index) => [index * 16, index * 8, index * 4]),
+      indices: [[15]],
+    });
+
+    expect(Array.from(decodeBmp(buffer).data)).toEqual([240, 120, 60, 255]);
+  });
+
+  it('expands the palette to a full 2^bpp table when colorsUsed is zero for 8-bit', () => {
+    const buffer = buildBmp({
+      width: 1,
+      height: 1,
+      bitsPerPixel: 8,
+      palette: Array.from({ length: 256 }, (_, index) => [index, 255 - index, 128]),
+      indices: [[200]],
+    });
+
+    expect(Array.from(decodeBmp(buffer).data)).toEqual([200, 55, 128, 255]);
   });
 
   it('rejects an index that falls outside the declared palette', () => {
@@ -724,6 +748,232 @@ describe('loadBmpFile', () => {
     view.setUint32(30, 1, true);
     view.setUint32(34, compressedBytes, true);
     view.setUint32(46, 256, true);
+    const headerBlob = new Blob([header], { type: 'image/bmp' });
+    const boundedBlob = new Blob([], { type: 'image/bmp' });
+    const slice = vi.fn((_start: number, end: number) => (end === 54 ? headerBlob : boundedBlob));
+    const file = { size: fileSize, type: 'image/bmp', slice } as unknown as Blob;
+
+    await expect(preflightBmpFile(file, { allowNativeCompression: true })).resolves.toBe(boundedBlob);
+    expect(slice).toHaveBeenNthCalledWith(1, 0, 54);
+    expect(slice).toHaveBeenNthCalledWith(2, 0, fileSize, 'image/bmp');
+  });
+
+  it('loads a top-down BMP through loadBmpFile', async () => {
+    // Build a top-down 32-bit BMP manually since encodeBmp only writes bottom-up
+    const bmp = buildBmp({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 32,
+      topDown: true,
+      rows: [
+        [
+          [1, 2, 3, 255],
+          [4, 5, 6, 255],
+        ],
+        [
+          [7, 8, 9, 255],
+          [10, 11, 12, 255],
+        ],
+      ],
+    });
+    installImageHarness();
+
+    const pending = loadBmpFile(new Blob([bmp], { type: 'image/bmp' }));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+
+    await expect(pending).resolves.toBe(imageStub);
+    const image = putImageData.mock.calls[0][0];
+    // Top-down: first row in file is top row (y=0)
+    expect(Array.from(image.data)).toEqual([1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]);
+  });
+
+  it('rejects RLE8 compression in loadBmpFile (native compression not allowed)', async () => {
+    const bmp = buildBmp({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 8,
+      compression: 1,
+      indices: [
+        [0, 0],
+        [0, 0],
+      ],
+    });
+    const blob = new Blob([bmp], { type: 'image/bmp' });
+
+    await expect(loadBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
+  });
+
+  it('rejects RLE4 compression in loadBmpFile (native compression not allowed)', async () => {
+    const bmp = buildBmp({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 4,
+      compression: 2,
+      indices: [
+        [0, 0],
+        [0, 0],
+      ],
+    });
+    const blob = new Blob([bmp], { type: 'image/bmp' });
+
+    await expect(loadBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
+  });
+
+  it('rejects BI_ALPHABITFIELDS in loadBmpFile (native compression not allowed)', async () => {
+    const blob = new Blob(
+      [
+        buildBmp({
+          width: 1,
+          height: 1,
+          bitsPerPixel: 32,
+          compression: 6,
+          dibSize: 56,
+          rows: [[[1, 2, 3, 255]]],
+        }),
+      ],
+      { type: 'image/bmp' }
+    );
+
+    await expect(loadBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
+  });
+});
+
+describe('preflightBmpFile RLE8/RLE4 rejection and size bounding', () => {
+  it('rejects RLE8 compression when native compression is not allowed', async () => {
+    const bmp = buildBmp({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 8,
+      compression: 1,
+      indices: [
+        [0, 0],
+        [0, 0],
+      ],
+    });
+    const blob = new Blob([bmp], { type: 'image/bmp' });
+
+    await expect(preflightBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
+  });
+
+  it('rejects RLE4 compression when native compression is not allowed', async () => {
+    const bmp = buildBmp({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 4,
+      compression: 2,
+      indices: [
+        [0, 0],
+        [0, 0],
+      ],
+    });
+    const blob = new Blob([bmp], { type: 'image/bmp' });
+
+    await expect(preflightBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
+  });
+
+  it('allows RLE8 when native compression is allowed', async () => {
+    const width = 100;
+    const height = 100;
+    const pixelOffset = 14 + 40 + 256 * 4;
+    const compressedBytes = width * height * 2 + height * 2 + 2;
+    const fileSize = pixelOffset + compressedBytes;
+    const header = new Uint8Array(54);
+    const view = new DataView(header.buffer);
+    view.setUint16(0, 0x4d42, true);
+    view.setUint32(2, fileSize, true);
+    view.setUint32(10, pixelOffset, true);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 8, true);
+    view.setUint32(30, 1, true); // BI_RLE8
+    view.setUint32(34, compressedBytes, true);
+    view.setUint32(46, 256, true);
+    const headerBlob = new Blob([header], { type: 'image/bmp' });
+    const boundedBlob = new Blob([], { type: 'image/bmp' });
+    const slice = vi.fn((_start: number, end: number) => (end === 54 ? headerBlob : boundedBlob));
+    const file = { size: fileSize, type: 'image/bmp', slice } as unknown as Blob;
+
+    await expect(preflightBmpFile(file, { allowNativeCompression: true })).resolves.toBe(boundedBlob);
+  });
+
+  it('allows RLE4 when native compression is allowed', async () => {
+    const width = 100;
+    const height = 100;
+    const pixelOffset = 14 + 40 + 16 * 4;
+    const compressedBytes = width * height + height * 2 + 2;
+    const fileSize = pixelOffset + compressedBytes;
+    const header = new Uint8Array(54);
+    const view = new DataView(header.buffer);
+    view.setUint16(0, 0x4d42, true);
+    view.setUint32(2, fileSize, true);
+    view.setUint32(10, pixelOffset, true);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 4, true);
+    view.setUint32(30, 2, true); // BI_RLE4
+    view.setUint32(34, compressedBytes, true);
+    view.setUint32(46, 16, true);
+    const headerBlob = new Blob([header], { type: 'image/bmp' });
+    const boundedBlob = new Blob([], { type: 'image/bmp' });
+    const slice = vi.fn((_start: number, end: number) => (end === 54 ? headerBlob : boundedBlob));
+    const file = { size: fileSize, type: 'image/bmp', slice } as unknown as Blob;
+
+    await expect(preflightBmpFile(file, { allowNativeCompression: true })).resolves.toBe(boundedBlob);
+  });
+
+  it('rejects an oversized RLE4 payload', async () => {
+    const width = 10_000;
+    const height = 1_000;
+    const pixelOffset = 14 + 40 + 16 * 4;
+    const compressedBytes = width * height * 4 + height * 2 + 2; // Exceeds maxCompressedBytes bound
+    const fileSize = pixelOffset + compressedBytes;
+    const header = new Uint8Array(54);
+    const view = new DataView(header.buffer);
+    view.setUint16(0, 0x4d42, true);
+    view.setUint32(2, fileSize, true);
+    view.setUint32(10, pixelOffset, true);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 4, true);
+    view.setUint32(30, 2, true); // BI_RLE4
+    view.setUint32(34, compressedBytes, true);
+    view.setUint32(46, 16, true);
+    const headerBlob = new Blob([header], { type: 'image/bmp' });
+    const boundedBlob = new Blob([], { type: 'image/bmp' });
+    const slice = vi.fn((_start: number, end: number) => (end === 54 ? headerBlob : boundedBlob));
+    const file = { size: fileSize, type: 'image/bmp', slice } as unknown as Blob;
+
+    await expect(preflightBmpFile(file, { allowNativeCompression: true })).rejects.toThrow(
+      'Invalid BMP pixel data range'
+    );
+  });
+
+  it('accepts a bounded worst-case RLE4 payload up to the document pixel limit', async () => {
+    const width = 10_000;
+    const height = 1_000;
+    const pixelOffset = 14 + 40 + 16 * 4;
+    const compressedBytes = width * height + height * 2 + 2;
+    const fileSize = pixelOffset + compressedBytes;
+    const header = new Uint8Array(54);
+    const view = new DataView(header.buffer);
+    view.setUint16(0, 0x4d42, true);
+    view.setUint32(2, fileSize, true);
+    view.setUint32(10, pixelOffset, true);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, height, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 4, true);
+    view.setUint32(30, 2, true); // BI_RLE4
+    view.setUint32(34, compressedBytes, true);
+    view.setUint32(46, 16, true);
     const headerBlob = new Blob([header], { type: 'image/bmp' });
     const boundedBlob = new Blob([], { type: 'image/bmp' });
     const slice = vi.fn((_start: number, end: number) => (end === 54 ? headerBlob : boundedBlob));

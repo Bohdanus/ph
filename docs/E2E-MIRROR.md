@@ -1,11 +1,16 @@
 # E2E Mirror
 
-`Bohdanus/ph` is the compute mirror; it is currently public. `drguz69/lightshopy.com`
-is the source. Repository visibility remains operator-controlled; workflow target guards
-bind to the repository name, not its visibility.
-The mirror is a separate repository, not a GitHub fork, and does not sync automatically.
-A green mirror run does not establish that source-repository CI is green; source changes
-must be landed there separately.
+`drguz69/lightshopy.com` (`origin`) is the canonical master repository. `origin/main`
+owns accepted code. `Bohdanus/ph` (`mirror`) is the secondary collaboration and compute
+repository used to communicate with Sonnet. It must follow accepted origin changes; work
+made on the mirror is a proposal until reviewed and landed on origin. Repository visibility
+remains operator-controlled; workflow target guards bind to the repository name, not its
+visibility.
+
+The GitHub mirror is a separate repository, not a GitHub fork, and does not sync
+automatically. Do not confuse it with the designated local `main` worktree, which the
+landing machinery calls a protected read-only mirror. A green mirror run does not establish
+that source-repository CI is green; source changes must be landed on origin first.
 These workflows use standard GitHub-hosted runners; GitHub currently documents
 runner-minute usage for public repositories as free. Artifact storage is separate
 and shares the account's Actions/GitHub Packages allowance; usage beyond the
@@ -34,11 +39,13 @@ permissions and are treated as trusted workflow authors. Focused and full CLI jo
 read-only; failed-run artifacts go under
 `test-results/remote-e2e/` for inspection.
 
-Syncing the default branch is separate from this CLI. Only advance mirror `main` after
-its observed tip is an ancestor of the locally landed `main`; if the refs diverge,
-reconcile the mirror-only commits in a task branch and land that reviewed merge through
-the pinned procedure. Use the explicit `mirror` remote and `refs/heads/main` refspec,
-with no force option, so Git rejects any concurrent non-fast-forward update.
+Syncing the default branch is separate from this CLI. First verify the live `origin/main`
+tip and that the accepted change is present there. Advance `mirror/main` to that exact SHA
+only when the mirror tip is its ancestor, using the explicit `mirror` remote and
+`refs/heads/main` refspec with no force option. If the refs diverge, audit every
+mirror-only commit; review selected work on an origin-based task branch, land it on origin,
+then retry the fast-forward. Keep other mirror-only commits preserved and record their
+disposition. See [Repository authority and sync direction](ORCHESTRATION.md#repository-authority-and-sync-direction).
 
 Linux baselines are captured and verified on `ubuntu-latest`. An isolated
 `contents:write` job promotes only the seven Linux PNGs to that same mirror branch,

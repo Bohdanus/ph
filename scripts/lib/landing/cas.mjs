@@ -351,7 +351,7 @@ export async function landCas({
 
     try {
       faultPoint('before-merge-release');
-      await releaseClaims();
+      await releaseClaims({ previousBase: pins.mainSha, newBase: newCommit });
     } catch (caught) {
       error(
         '[main-landing:cas] merge claim cleanup failed: ' + (caught instanceof Error ? caught.message : String(caught))
