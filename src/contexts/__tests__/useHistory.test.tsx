@@ -134,7 +134,7 @@ vi.mock('../StoreContext.tsx', () => ({
   useStore: () => [storeStateMock, dispatchMock],
 }));
 
-const { useHistory } = await import('../useHistory.ts');
+const { useHistory, clearUndoRedoTimings, getUndoRedoTimingStats } = await import('../useHistory.ts');
 
 // The renderer now stages every presentation on a canvas created through
 // document.createElement, so a failing publication must be simulated through the
@@ -1057,6 +1057,19 @@ describe('useHistory undo replay', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it('bounds development undo/redo timing samples', () => {
+    setup();
+    clearUndoRedoTimings();
+    const historyApi = useHistory();
+
+    try {
+      for (let index = 0; index < 600; index += 1) historyApi.resetHistoryTo(-1);
+      expect(getUndoRedoTimingStats().count).toBe(512);
+    } finally {
+      clearUndoRedoTimings();
+    }
+  });
+
   it('refuses navigation to a disabled opening row instead of publishing an empty state', () => {
     const disabledOpening: HistoryItem = {
       id: 'disabled-opening',
@@ -1337,6 +1350,7 @@ describe('useHistory undo replay', () => {
 
     it('does not overwrite a newer status when navigation publication is stale', async () => {
       const { state } = setup();
+      clearUndoRedoTimings();
       storeStateMock.publishDurableNavigationPresentation = vi.fn(async () => ({
         status: 'stale' as const,
         reason: 'stale' as const,
@@ -1350,6 +1364,8 @@ describe('useHistory undo replay', () => {
 
       expect(dispatchedTypes()).toEqual(['APPLY_HISTORY_REPLAY']);
       expect(state.historyIndex).toBe(0);
+      expect(getUndoRedoTimingStats().count).toBe(1);
+      clearUndoRedoTimings();
     });
 
     it('does not draw or clear previews from a replay after a typed source replacement commits', async () => {
