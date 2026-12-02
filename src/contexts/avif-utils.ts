@@ -5,8 +5,7 @@ import { MAX_AVIF_PIXELS } from '../util/raster-limits.ts';
 /**
  * Refuse to rasterise an image larger than this many pixels — 80 MP, which is 320 MB of RGBA
  * on the canvas, the ImageData copy and the data URL. The 80 MP value is a product limit, not a
- * security constant; HANDOFF.md §45 records the decision to keep it below the 100 MP the New Image
- * dialog can create.
+ * security constant; it currently sits below the 100 MP document-creation ceiling (HANDOFF.md §45).
  * `assertPixelBudget` is the single place the rule lives, so the encoder cannot drift from the
  * decoder and write a file this build then refuses to reopen. Above the ceiling the file is
  * rejected, never clamped or
