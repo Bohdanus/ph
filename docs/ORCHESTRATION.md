@@ -176,7 +176,7 @@ hooks.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
 - Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
 - Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
-- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the current orchestration design and its staged rollout. The older recovery machinery remains relevant while status reports `legacy`.
+- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
 
 **HARD RULE: 100% of work that changes a tracked file is done in its own
 worktree under `.kilo/worktrees/`, on its own branch. The main worktree is for
