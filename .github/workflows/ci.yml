@@ -147,7 +147,7 @@ jobs:
         # This upload only preserves the report; it adds no threshold of its own
         # and fails when the report is missing.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: app-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -210,7 +210,7 @@ jobs:
       - name: Upload e2e helper coverage
         # `always()`, for the reason the `e2e` job's report upload states in full.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-helper-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -484,7 +484,7 @@ jobs:
         # check reads. So the new red lands on a run nobody reads, and it is a true
         # statement about it: that run produced no report.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
