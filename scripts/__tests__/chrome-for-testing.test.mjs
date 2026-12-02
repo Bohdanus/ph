@@ -9,9 +9,35 @@ import {
   getChromeForTestingInstallDirectory,
   getChromeForTestingTarget,
   getChromeForTestingUrl,
+  getChromeForTestingVersionProbe,
 } from '../chrome-for-testing.ts';
 
 describe('pinned Chrome for Testing target', () => {
+  it.each([
+    ['linux', '/usr/bin/chrome'],
+    ['darwin', '/Applications/Google Chrome for Testing'],
+  ])('uses the browser version command on %s', (platform, executablePath) => {
+    expect(getChromeForTestingVersionProbe(executablePath, platform)).toEqual({
+      command: executablePath,
+      args: ['--version'],
+    });
+  });
+
+  it('reads Windows executable version metadata without launching Chrome', () => {
+    const executablePath = "C:\\Program Files\\O'Brien & Co\\chrome.exe";
+    const probe = getChromeForTestingVersionProbe(executablePath, 'win32', { Path: 'C:\\Windows' });
+
+    expect(probe.command).toBe('powershell.exe');
+    expect(probe.args.slice(0, 4)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']);
+    expect(probe.args[4]).toContain('FileVersionInfo');
+    expect(probe.args[4]).toContain('ProductVersion');
+    expect(probe.args[4]).not.toContain(executablePath);
+    expect(probe.env).toEqual({
+      Path: 'C:\\Windows',
+      PHOTOPEA_CHROME_FOR_TESTING_EXECUTABLE: executablePath,
+    });
+  });
+
   it('uses the reviewed exact browser version in every platform URL', () => {
     expect(CHROME_FOR_TESTING_VERSION).toBe('156.0.8078.80');
     expect(getChromeForTestingUrl('linux', 'x64')).toBe(
