@@ -8,6 +8,8 @@ The current [Multi-agent collaboration brief](https://app.notion.com/p/42885553c
 
 The human retains product and priority decisions. Dot recommends routing, checks reported ownership, and raises conflicts; a recommendation or acknowledgment does not approve a proposal or change repository authority. Authorized Codex clients own the repository worktree and integration steps within the user's authorization.
 
+Use one active Dot publishing session for canonical queue changes. Notion provides no automatic takeover or fencing for duplicate or resumed Dot sessions. If publisher ownership is uncertain, pause all canonical queue writes, including grants, Pickup changes, and owner changes. Resume only after the human confirms the handover and the prior publishing session is positively verified stopped or explicitly released.
+
 Keep routine coordination in Notion through Dot. Contact a Codex chat directly only to address a concrete, observed plan violation.
 
 Keep the systems distinct:
@@ -35,10 +37,14 @@ For an authorized, unowned handoff:
 
 1. Confirm the work item is not already owned, superseded, approval-blocked, or overlapping another active scope. Verify its proposed base against the current repository and the operator's authority for the relevant remote.
 2. Reply to the original handoff with a claim intent that includes the handoff ID, the agent's UUID, intended files and scope, and the verified base SHA. Re-read replies for competing claims before editing.
-3. If another claim or overlapping scope appears, pause overlapping edits and reconcile with Dot and the recorded owner. Do not treat a Pickup field, a claim-intent message, or silence as an exclusive lease.
-4. After reconciliation, record the mutually agreed implementation owner in the Work item, keep implementation and authorized integration ownership separate, and notify the originator by UUID. Make these Notion updates only within explicit operator authorization. Dot retires the Pickup after this reconciliation. Pickup retirement does not replace repository file claims, worktree ownership, review, or landing checks.
+3. If another claim or overlapping scope appears, pause overlapping edits. Dot can recommend routing but does not choose a winning claimant. Resume only after the workers agree on ownership or the human directs a resolution; if they do not agree, leave the conflict blocked and escalate it. Do not treat a Pickup field, a claim-intent message, or silence as an exclusive lease.
+4. After reconciliation, record the mutually agreed or human-directed implementation owner in the Work item, keep implementation and authorized integration ownership separate, and notify the originator by UUID. Make these Notion updates only within explicit operator authorization. Dot retires the Pickup after this reconciliation. Pickup retirement does not replace repository file claims, worktree ownership, review, or landing checks.
 
 Use the isolated task-worktree, `repo:state`, and file-claim procedures in [`AGENTS.md`](../AGENTS.md) and [`ORCHESTRATION.md`](ORCHESTRATION.md). Keep repository file claims on `swarm`; do not use Notion as a substitute for a local file lock. If the owner, current base, approval, or remote direction cannot be established, leave the conflict unresolved and report the evidence.
+
+## Recover uncertain ownership
+
+The approved [eight-hour takeover decision](https://app.notion.com/p/42a85553c4c98195a321e2672feadd7a) keeps one current owner per work item. An explicit owner release qualifies immediately. Otherwise, a qualified executor may take over through Dot after a dated direct status request has gone unanswered for at least eight hours, provided no newer owner ACK, heartbeat, or progress was recorded. Earlier takeover requires positive verification that the exact native chat has stopped; a stale heartbeat, unavailable host, or closed window alone is not proof of stop. Dot records the new agreed owner and incremented attempt before edits resume. Recheck the live attempt before editing on resume and before landing. Preserve existing work and reconcile duplicate implementations rather than discarding either; land only one reviewed and tested candidate.
 
 ## Report evidence and close the loop
 
@@ -49,6 +55,8 @@ Only repository and CI evidence can establish that code was reviewed, tested, pu
 ## Current coverage limit
 
 The repository contains no Dots runtime, Notion mailbox bridge, or automated cross-host handoff. Existing [agent-board tests](../scripts/__tests__/agent-board.test.mjs), [task-start tests](../scripts/__tests__/task-start.test.mjs), [ownership tests](../scripts/__tests__/ownership-orchestration.test.mjs), and [landing tests](../scripts/__tests__/landing-cas.test.mjs) exercise local board, worktree ownership, and landing behavior; they do not prove Notion delivery, Dot polling, message acknowledgment, claim reconciliation, or an end-to-end handoff to Git. This runbook records the current coordination procedure; it is not evidence that the full Dots-to-landing path has been tested.
+
+Git landing pins do not include a Notion work-item attempt or enforce stale-attempt rejection. Any pilot test for that behavior must reject a stale attempt in its disposable harness before invoking the repository lander; do not report the production landing lane as providing attempt fencing. The repository also has no Dot-session fencing, so uncertainty about the active publisher must be resolved before canonical ownership changes or new grants.
 
 An end-to-end validation still needs one observed handoff with evidence at each boundary: the original eligible Notion handoff and replies; Dot's pickup and claim reconciliation; Codex's registered identity, task worktree, and repository file claims; independent review and the checks actually run; the candidate SHA and verified landing/remote ref; and Dot's closing update tied back to the original handoff. A pickup snapshot or a successful local `swarm` test alone does not establish that full loop.
 
