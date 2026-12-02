@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import type { Selection } from './general-types.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
@@ -14,6 +15,7 @@ import { preflightBmpFile } from './bmp-utils.ts';
 import { readImageFromClipboard } from '../util/clipboard.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
+type DocumentRequestScope = { documentId: string; documentRevision: number };
 const BMP_CLIPBOARD_MIME_TYPES = new Set(['image/bmp', 'image/x-bmp', 'image/x-ms-bmp']);
 // Clipboard decoding only accepts formats with bounded file-import preflights.
 // AVIF and TIFF stay out until their decoders can enforce this budget before allocating pixels.
@@ -82,6 +84,10 @@ export const useSelectionClipboard = () => {
     {
       activeSelectionId,
       canvasRef,
+      getCurrentState,
+      isStoreMounted,
+      documentId: renderedDocumentId,
+      documentRevision: renderedDocumentRevision,
       layers = {},
       selectionClipboard,
       selections,
@@ -92,6 +98,25 @@ export const useSelectionClipboard = () => {
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { createLayerFromBitmap } = useLayers();
+  const createLayerFromBitmapRef = useRef(createLayerFromBitmap);
+  useLayoutEffect(() => {
+    createLayerFromBitmapRef.current = createLayerFromBitmap;
+  }, [createLayerFromBitmap]);
+
+  const captureDocumentRequestScope = (): DocumentRequestScope => {
+    const state = getCurrentState();
+    return { documentId: state.documentId, documentRevision: state.documentRevision };
+  };
+  const isDocumentRequestCurrent = (scope: DocumentRequestScope): boolean => {
+    const state = getCurrentState();
+    return (
+      state.documentId === scope.documentId &&
+      state.documentRevision === scope.documentRevision &&
+      isStoreMounted() &&
+      renderedDocumentId === scope.documentId &&
+      renderedDocumentRevision === scope.documentRevision
+    );
+  };
 
   const activeSelection = getActiveSelection(selections, activeSelectionId);
 
@@ -139,26 +164,29 @@ export const useSelectionClipboard = () => {
     return true;
   }
 
-  async function pasteSelectionClipboard(): Promise<boolean> {
-    if (!selectionClipboard) return false;
+  async function pasteSelectionClipboardForScope(scope: DocumentRequestScope): Promise<boolean> {
+    if (!isDocumentRequestCurrent(scope)) return false;
+    const currentState = getCurrentState();
+    const currentClipboard = currentState.selectionClipboard;
+    if (!currentClipboard) return false;
 
     try {
-      const width = selectionClipboard.pos.width || selectionClipboard.bitmap.width;
-      const height = selectionClipboard.pos.height || selectionClipboard.bitmap.height;
+      const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
+      const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
       assertWithinDocumentPixelBudget({ width, height }, 'Clipboard image');
       // `createLayerFromBitmap` reaches `createLayerSource` with a non-bedrock source, which
       // copies `pos` onto the layer verbatim — so `pos` is DOCUMENT space and the centre must
       // be computed there. Adding the frame origin here would offset the layer twice, since
       // the renderer already translates document space onto the frame.
       const centerPos = {
-        x: Math.max(0, Math.round((totalSize.width - width) / 2)),
-        y: Math.max(0, Math.round((totalSize.height - height) / 2)),
+        x: Math.max(0, Math.round((currentState.totalSize.width - width) / 2)),
+        y: Math.max(0, Math.round((currentState.totalSize.height - height) / 2)),
         width,
         height,
       };
-      const created = await createLayerFromBitmap({
-        bitmap: cloneBitmapToCanvas(selectionClipboard.bitmap),
-        name: getNextLayerName(Object.values(layers)),
+      const created = await createLayerFromBitmapRef.current({
+        bitmap: cloneBitmapToCanvas(currentClipboard.bitmap),
+        name: getNextLayerName(Object.values(currentState.layers ?? {})),
         pos: centerPos,
       });
       if (!created) return false;
@@ -170,20 +198,35 @@ export const useSelectionClipboard = () => {
     return true;
   }
 
-  async function pasteSystemClipboardImage(): Promise<boolean> {
+  async function pasteSelectionClipboard(): Promise<boolean> {
+    return pasteSelectionClipboardForScope(captureDocumentRequestScope());
+  }
+
+  async function pasteSystemClipboardImage(scope = captureDocumentRequestScope()): Promise<boolean> {
+    if (!isDocumentRequestCurrent(scope)) return false;
     const image = await readImageFromClipboard({ decodeImage: decodePreflightedClipboardImage });
     if (!image) return false;
+
+    if (!isDocumentRequestCurrent(scope)) {
+      image.bitmap.close();
+      return false;
+    }
 
     try {
       const { bitmap } = image;
       assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
+      const currentSize = getCurrentState().totalSize;
       const pos = {
-        x: Math.max(0, Math.round((totalSize.width - bitmap.width) / 2)),
-        y: Math.max(0, Math.round((totalSize.height - bitmap.height) / 2)),
+        x: Math.max(0, Math.round((currentSize.width - bitmap.width) / 2)),
+        y: Math.max(0, Math.round((currentSize.height - bitmap.height) / 2)),
         width: bitmap.width,
         height: bitmap.height,
       };
-      const created = await createLayerFromBitmap({ bitmap, name: getNextLayerName(Object.values(layers)), pos });
+      const created = await createLayerFromBitmapRef.current({
+        bitmap,
+        name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
+        pos,
+      });
       if (!created) {
         bitmap.close();
         return false;
@@ -197,7 +240,8 @@ export const useSelectionClipboard = () => {
     return true;
   }
 
-  async function layerViaCopy(): Promise<boolean> {
+  async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
+    if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
 
     const snapshot = copySelectionSnapshot(activeSelection);

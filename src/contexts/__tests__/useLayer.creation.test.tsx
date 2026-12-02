@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
+import { replayHistory } from '../history-replay.ts';
+import { createLayerSource } from '../layer-utils.ts';
 import type { Layer, LayerSource, LayersRecord } from '../layer-types.ts';
 import type { BlankImageParams, ToolArgs } from '../tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../tools/toolProcessors.ts';
@@ -74,6 +76,19 @@ function useLayerHarness() {
   return { store, dispatch, layers: useLayers() };
 }
 
+function useLayerPairHarness() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, firstLayers: useLayers(), secondLayers: useLayers() };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 function setup({
   layers = {},
   activeLayerId = null,
@@ -87,7 +102,8 @@ function setup({
   totalSize?: { width: number; height: number };
   documentFrame?: DocumentFrame;
 } = {}) {
-  const { result } = renderHook(useLayerHarness, { wrapper: StoreProvider });
+  const hook = renderHook(useLayerHarness, { wrapper: StoreProvider });
+  const { result } = hook;
 
   act(() => {
     result.current.store.canvasRef.current = canvas;
@@ -105,7 +121,7 @@ function setup({
     });
   });
 
-  return { result };
+  return { result, unmount: hook.unmount };
 }
 
 function shapeArgs(overrides: Partial<ToolArgs> = {}): ToolArgs {
@@ -298,6 +314,390 @@ describe('useLayers createBlankLayer', () => {
 
     expect(Object.keys(result.current.store.layers)).toEqual([]);
     expect(result.current.store.history).toEqual([]);
+  });
+});
+
+describe('useLayers concurrent bitmap append', () => {
+  it('rebases out-of-order raster materialization on the latest legacy timeline', async () => {
+    const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const firstMaterialization = deferred<ImageBitmap>();
+    const secondMaterialization = deferred<ImageBitmap>();
+    const createImageBitmapSpy = vi
+      .fn()
+      .mockResolvedValue({ width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap)
+      .mockImplementationOnce(() => firstMaterialization.promise)
+      .mockImplementationOnce(() => secondMaterialization.promise);
+    vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
+
+    const { result } = renderHook(useLayerPairHarness, { wrapper: StoreProvider });
+    act(() => {
+      result.current.dispatch({
+        type: 'BATCH_UPDATES',
+        payload: { totalSize: size, documentFrame: frame, hasImage: true },
+      });
+    });
+
+    let firstCreate!: Promise<boolean>;
+    let secondCreate!: Promise<boolean>;
+    act(() => {
+      firstCreate = result.current.firstLayers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'First pasted image',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+      secondCreate = result.current.secondLayers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Second pasted image',
+        pos: { x: 12, y: 0, width: 12, height: 8 },
+      });
+    });
+    expect(createImageBitmapSpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      secondMaterialization.resolve(secondRaster);
+      await secondCreate;
+    });
+    await act(async () => {
+      firstMaterialization.resolve(firstRaster);
+      await firstCreate;
+    });
+
+    const store = result.current.store;
+    const layers = Object.values(store.layers).sort((a, b) => a.order - b.order);
+    expect(layers.map(({ name, order, bitmap }) => ({ name, order, bitmap }))).toEqual([
+      { name: 'Second pasted image 1', order: 1, bitmap: secondRaster },
+      { name: 'First pasted image 2', order: 2, bitmap: firstRaster },
+    ]);
+    expect(store.history).toHaveLength(2);
+    const replayed = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers: previousLayers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers: previousLayers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      },
+      store.documentFrame ?? frame
+    );
+    expect(Object.keys(replayed.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(
+      Object.values(replayed.layers)
+        .sort((a, b) => a.order - b.order)
+        .map(({ id, name, order }) => ({ id, name, order }))
+    ).toEqual(layers.map(({ id, name, order }) => ({ id, name, order })));
+    for (const layer of layers) {
+      expect(replayed.layers[layer.id]?.bitmap).toBe(layer.bitmap);
+      expect(replayed.layers[layer.id]?.pos).toEqual(layer.pos);
+    }
+    expect(firstRaster.close).not.toHaveBeenCalled();
+    expect(secondRaster.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps sequential clean appends started by the same render', async () => {
+    const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const { result } = setup();
+    const appendFromSameRender = result.current.layers.createLayerFromBitmap;
+
+    await act(async () => {
+      await expect(
+        appendFromSameRender({
+          bitmap: firstRaster,
+          name: 'First pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+      await expect(
+        appendFromSameRender({
+          bitmap: secondRaster,
+          name: 'Second pasted image',
+          pos: { x: 12, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+    });
+
+    const layers = Object.values(result.current.store.layers).sort((a, b) => a.order - b.order);
+    expect(layers.map(({ name, order, bitmap }) => ({ name, order, bitmap }))).toEqual([
+      { name: 'First pasted image 1', order: 1, bitmap: firstRaster },
+      { name: 'Second pasted image 2', order: 2, bitmap: secondRaster },
+    ]);
+    expect(result.current.store.history).toHaveLength(2);
+  });
+
+  it('keeps sequential clean appends from one render while Text is selected without a draft', async () => {
+    const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const { result } = setup();
+    act(() => {
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'text' });
+      result.current.store.currentArgs.current = { toolName: 'text' } as ToolArgs;
+    });
+    const appendFromSameRender = result.current.layers.createLayerFromBitmap;
+
+    await act(async () => {
+      await expect(
+        appendFromSameRender({
+          bitmap: firstRaster,
+          name: 'First pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+      await expect(
+        appendFromSameRender({
+          bitmap: secondRaster,
+          name: 'Second pasted image',
+          pos: { x: 12, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+    });
+
+    expect(Object.values(result.current.store.layers).map(({ name }) => name)).toEqual([
+      'First pasted image 1',
+      'Second pasted image 2',
+    ]);
+    expect(result.current.store.history).toHaveLength(2);
+  });
+
+  it('keeps sequential appends when the first dirty flush only publishes an existing raster cache', async () => {
+    const cachedRaster = { width: 40, height: 20, close: vi.fn() } as unknown as ImageBitmap;
+    const cachedLayer = makeLayer('cached', 0, { tmpCanvas: new OffscreenCanvas(40, 20) });
+    const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(cachedRaster));
+    const { result } = setup({ layers: { cached: cachedLayer }, activeLayerId: 'cached' });
+    const appendFromSameRender = result.current.layers.createLayerFromBitmap;
+
+    await act(async () => {
+      await expect(
+        appendFromSameRender({
+          bitmap: firstRaster,
+          name: 'First pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+      await expect(
+        appendFromSameRender({
+          bitmap: secondRaster,
+          name: 'Second pasted image',
+          pos: { x: 12, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+    });
+
+    const layers = Object.values(result.current.store.layers).sort((a, b) => a.order - b.order);
+    expect(layers.map(({ name }) => name)).toEqual(['cached', 'First pasted image 1', 'Second pasted image 2']);
+    expect(result.current.store.history).toHaveLength(2);
+  });
+
+  it('keeps a synchronous layer create that lands while a raster is materializing', async () => {
+    const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const materialization = deferred<ImageBitmap>();
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi
+        .fn()
+        .mockResolvedValue(materialized)
+        .mockImplementationOnce(() => materialization.promise)
+    );
+    const { result } = setup();
+
+    let importPromise!: Promise<boolean>;
+    act(() => {
+      importPromise = result.current.layers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Imported.png',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+    act(() => {
+      result.current.layers.createBlankLayer({
+        color: '#ffffff',
+        opacity: 1,
+        isBedrock: false,
+        pos: { x: 16, y: 0, width: 8, height: 8 },
+      });
+    });
+
+    await act(async () => {
+      materialization.resolve(materialized);
+      await importPromise;
+    });
+
+    const store = result.current.store;
+    const replayed = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers: previousLayers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers: previousLayers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      },
+      store.documentFrame ?? frame
+    );
+    expect(store.history).toHaveLength(2);
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(replayed.layers).sort());
+    expect(
+      Object.values(store.layers)
+        .sort((a, b) => a.order - b.order)
+        .map(({ name, order }) => ({ name, order }))
+    ).toEqual([
+      { name: 'Blank 1', order: 1 },
+      { name: 'Imported.png 2', order: 2 },
+    ]);
+  });
+
+  it('refuses a dirty commit from a stale render after a synchronous layer edit', async () => {
+    const existing = makeLayer('existing', 0);
+    const { result } = setup({ layers: { existing }, activeLayerId: 'existing' });
+    const staleCreateLayerFromBitmap = result.current.layers.createLayerFromBitmap;
+    const createImageBitmapSpy = vi.fn().mockResolvedValue({ width: 8, height: 8, close: vi.fn() });
+    vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
+    let importPromise!: Promise<boolean>;
+    let presentationCallCount = 0;
+
+    act(() => {
+      result.current.layers.createBlankLayer({
+        color: '#ffffff',
+        opacity: 1,
+        isBedrock: false,
+        pos: { x: 16, y: 0, width: 8, height: 8 },
+      });
+      presentationCallCount = createImageBitmapSpy.mock.calls.length;
+      const current = result.current.store.getCurrentState();
+      result.current.store.previewLayers.current = {
+        existing: {
+          layer: { ...current.layers.existing!, name: 'Dirty preview' },
+          toolArgs: { toolName: 'color', grayscale: 50, sepia: 0, saturation: 0 },
+        },
+      };
+      importPromise = staleCreateLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Stale.png',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+
+    await expect(importPromise).resolves.toBe(false);
+    expect(result.current.store.layers).toHaveProperty(result.current.store.activeLayerId!);
+    expect(Object.values(result.current.store.layers).map(({ name }) => name)).toEqual(['existing', 'Blank 1']);
+    expect(result.current.store.history).toHaveLength(1);
+    expect(createImageBitmapSpy).toHaveBeenCalledTimes(presentationCallCount);
+  });
+
+  it('refuses a callback from the outgoing document before React renders its replacement', async () => {
+    const { result } = setup({ layers: { outgoing: makeLayer('outgoing', 0) } });
+    const staleCreateLayerFromBitmap = result.current.layers.createLayerFromBitmap;
+    const createImageBitmapSpy = vi.fn();
+    vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
+    let importPromise!: Promise<boolean>;
+
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'incoming-document',
+          history: [],
+          historyIndex: -1,
+          updates: {
+            layers: {},
+            totalSize: size,
+            documentFrame: frame,
+            hasImage: true,
+          },
+        },
+      });
+      importPromise = staleCreateLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Outgoing.png',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+
+    await expect(importPromise).resolves.toBe(false);
+    expect(result.current.store.documentId).toBe('incoming-document');
+    expect(result.current.store.layers).toEqual({});
+    expect(result.current.store.history).toEqual([]);
+    expect(createImageBitmapSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { incomingDocumentId: 'incoming-document', replacement: 'a different id' },
+    { incomingDocumentId: 'uninitialized', replacement: 'the same id with a new revision' },
+  ])('discards a raster that resolves after replacement using $replacement', async ({ incomingDocumentId }) => {
+    const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const materialization = deferred<ImageBitmap>();
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn().mockImplementationOnce(() => materialization.promise)
+    );
+    const { result } = setup();
+    const previousRevision = result.current.store.documentRevision;
+
+    let importPromise!: Promise<boolean>;
+    act(() => {
+      importPromise = result.current.layers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Stale.png',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: incomingDocumentId,
+          history: [],
+          historyIndex: -1,
+          updates: {
+            layers: {},
+            totalSize: size,
+            documentFrame: frame,
+            hasImage: true,
+          },
+        },
+      });
+    });
+
+    await act(async () => {
+      materialization.resolve(materialized);
+      await importPromise;
+    });
+
+    expect(result.current.store.documentId).toBe(incomingDocumentId);
+    expect(result.current.store.documentRevision).toBe(previousRevision + 1);
+    expect(result.current.store.layers).toEqual({});
+    expect(result.current.store.history).toEqual([]);
+    expect(materialized.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes a materialized raster if the StoreProvider unmounts while it is pending', async () => {
+    const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const materialization = deferred<ImageBitmap>();
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn().mockImplementationOnce(() => materialization.promise)
+    );
+    const { result, unmount } = setup();
+
+    let importPromise!: Promise<boolean>;
+    act(() => {
+      importPromise = result.current.layers.createLayerFromBitmap({
+        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        name: 'Pending.png',
+        pos: { x: 0, y: 0, width: 12, height: 8 },
+      });
+    });
+    unmount();
+
+    await act(async () => {
+      materialization.resolve(materialized);
+      await expect(importPromise).resolves.toBe(false);
+    });
+
+    expect(materialized.close).toHaveBeenCalledOnce();
   });
 });
 

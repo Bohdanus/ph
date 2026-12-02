@@ -128,7 +128,18 @@ function cycleToolGroup(currentTool: ToolName, group: readonly ToolName[]) {
 
 export const AppKeyboardShortcuts = () => {
   const [
-    { fileName, totalSize, documentFrame, hasImage, toolName, viewState, setViewState, activeLayerId, layers },
+    {
+      fileName,
+      totalSize,
+      documentFrame,
+      getCurrentState,
+      hasImage,
+      toolName,
+      viewState,
+      setViewState,
+      activeLayerId,
+      layers,
+    },
     dispatch,
   ] = useStore();
   const fitScale = useWorkspaceFitScale();
@@ -594,8 +605,21 @@ export const AppKeyboardShortcuts = () => {
     preventDefault: true,
     enabled: hasImage,
     onKeyDown: () => {
+      const requestState = getCurrentState();
+      const requestScope = {
+        documentId: requestState.documentId,
+        documentRevision: requestState.documentRevision,
+      };
+      const hasSelectionClipboard = requestState.selectionClipboard !== null;
       void pasteSelectionClipboard().then((pasted) => {
-        if (!pasted) void pasteSystemClipboardImage();
+        if (pasted || hasSelectionClipboard) return;
+        const latestState = getCurrentState();
+        if (
+          latestState.documentId === requestScope.documentId &&
+          latestState.documentRevision === requestScope.documentRevision
+        ) {
+          void pasteSystemClipboardImage(requestScope);
+        }
       });
     },
   });

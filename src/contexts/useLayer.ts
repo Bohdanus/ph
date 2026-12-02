@@ -407,6 +407,8 @@ export const useLayers = () => {
   const [
     {
       canvasRef,
+      getCurrentState,
+      isStoreMounted,
       toolOverlayRef,
       layers,
       deletedLayers,
@@ -596,15 +598,65 @@ export const useLayers = () => {
     replaceDocument = false,
     isCurrentRequest?: () => boolean
   ) => {
-    const currentLayers = replaceDocument ? {} : commitDirtyTool();
-    if (currentLayers === null) return false;
+    const requestState = getCurrentState();
+    const requestDocumentId = requestState.documentId;
+    const requestDocumentRevision = requestState.documentRevision;
+    if (!replaceDocument) {
+      // `commitDirtyTool` publishes a complete layer record captured by this
+      // render, so it must match the synchronous store snapshot before it runs.
+      const requestDocumentFrame = requestState.documentFrame ?? documentFrameFromSize(requestState.totalSize);
+      const renderDocumentScopeIsCurrent =
+        requestState.documentId === documentId && requestState.documentRevision === documentRevision;
+      const currentHistoryMatchesRender =
+        requestState.history.length === history.length &&
+        requestState.history.every((entry, index) => entry === history[index]);
+      const currentLayersMatchRender =
+        Object.keys(requestState.layers).length === Object.keys(layers).length &&
+        Object.entries(requestState.layers).every(([id, layer]) => layers[id] === layer);
+      const renderSnapshotIsCurrent =
+        renderDocumentScopeIsCurrent &&
+        currentLayersMatchRender &&
+        currentHistoryMatchesRender &&
+        requestState.historyIndex === historyIndex &&
+        (requestState.branchRevision ?? 0) === branchRevision &&
+        requestState.activeLayerId === activeLayerId &&
+        requestState.toolName === toolName &&
+        requestState.totalSize.width === totalSize.width &&
+        requestState.totalSize.height === totalSize.height &&
+        documentFrameEquals(requestDocumentFrame, documentFrame);
+      const hasPendingDirtyToolState =
+        Object.keys(previewLayersRef.current).length > 0 ||
+        (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
+      if (
+        !isStoreMounted() ||
+        !renderDocumentScopeIsCurrent ||
+        (!renderSnapshotIsCurrent && hasPendingDirtyToolState)
+      ) {
+        return false;
+      }
+      // When the render is stale but there is no staged tool work, the dirty
+      // commit would be a no-op. Skip that stale closure and let the append below
+      // use the live layer record after raster materialization. A staged preview
+      // still requires a current render because its writer publishes a full map.
+      if (renderSnapshotIsCurrent && commitDirtyTool() === null) return false;
+    }
 
     const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
     const bitmap = await immutableRaster(params.bitmap);
-    if (isCurrentRequest && !isCurrentRequest()) {
+    const latestState = getCurrentState();
+    const requestIsCurrent =
+      latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
+    if (!isStoreMounted() || (isCurrentRequest && !isCurrentRequest()) || (!replaceDocument && !requestIsCurrent)) {
       if (ownsMaterializedBitmap) (bitmap as ImageBitmap).close();
       return false;
     }
+
+    // Bitmap preparation yields, so the render snapshot captured when the request
+    // started may no longer be the document's layer set. Rebase the create against
+    // the dispatcher's synchronous state immediately before publishing its history
+    // row; otherwise two successful imports can append both entries while the
+    // second full layer-map update erases the first layer.
+    const currentLayers = replaceDocument ? {} : latestState.layers;
     const source: ImageLayerSource = {
       kind: 'image',
       ...params,
