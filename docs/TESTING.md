@@ -317,6 +317,11 @@ contributors with repository write access as trusted workflow authors.
   use the event SHA.
 - `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
 - `e2e-unit`: e2e helper tests and coverage.
+- `windows-platform-tests`: all script tests and E2E helper unit tests on a Windows runner.
+  Linux skips Win32-only cases, and the Windows Playwright matrix does not run Vitest, so this
+  required job exercises Windows-specific path and process behavior. Only the script-test
+  step sets `PH_ALLOW_WIN32=1` to exercise orchestration internals; production commands
+  remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
 - `e2e`: headless Playwright on Linux, Windows, and macOS, split into two shards
   per platform (`--shard=1/2` and `--shard=2/2`) with `fail-fast: false` and
@@ -326,10 +331,15 @@ contributors with repository write access as trusted workflow authors.
   visual-regression baselines are committed; Linux capture is verified on
   `ubuntu-latest` and can be promoted only through the isolated writer in
   `.github/workflows/capture-linux-baselines.yml`.
+  The Windows install-time version check reads the executable's `ProductVersion` metadata
+  with PowerShell instead of starting Chrome; Linux and macOS continue using `--version`.
+  Playwright retains its default sandbox when launching the browser. Windows CI installs
+  under `ProgramFiles` so the sandbox can access the executable; local Windows installs
+  use `LOCALAPPDATA`.
 - `e2e-skip-baseline`: downloads all six Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
-  `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
+  `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
   existing `ci` status context.
 - **Dependency licences are not checked by CI.** The `audit` job checks
