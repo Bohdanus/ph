@@ -1747,7 +1747,8 @@ describe('text processor', () => {
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.ctx.fillText).not.toHaveBeenCalled();
     expect(canvas.width).toBe(300);
-    expect(result).toBeTruthy();
+    expect(canvas.height).toBe(150);
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('survives a degenerate document size and still returns one canvas', () => {
@@ -1759,7 +1760,7 @@ describe('text processor', () => {
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
-    expect(result).toBeTruthy();
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('returns a blank canvas when the platform provides no 2D context', () => {
@@ -1797,8 +1798,9 @@ describe('text processor', () => {
 
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.width).toBe(200);
+    expect(canvas.height).toBe(120);
     expect(canvas.ctx.fillText).not.toHaveBeenCalled();
-    expect(result).toBeTruthy();
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('does not reuse an unrotated raster for a rotated replay', () => {

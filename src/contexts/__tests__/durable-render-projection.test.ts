@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { DurableCompositionRefusal } from '../durable-compositor.ts';
 import { documentFrameSize } from '../document-frame.ts';
 import type { DocumentFrame } from '../document-frame.ts';
-import { projectDurableRender } from '../durable-render-projection.ts';
+import { projectDurableRender, durableLayerPresentationMismatch } from '../durable-render-projection.ts';
 import type { DurableReplayLayer, DurableReplayResult } from '../durable-replay.ts';
-import type { DurableLayerSnapshot, DurableOperation } from '../history-model.ts';
+import type { AssetId, DurableLayerSnapshot, DurableOperation } from '../history-model.ts';
 import type { MaterializedLayer } from '../materialization.ts';
 import type { BitmapSource, Pos } from '../general-types.ts';
+import type { Layer } from '../layer-types.ts';
 
 const frame: DocumentFrame = { x: 2, y: 3, width: 120, height: 80 };
 
@@ -232,5 +233,177 @@ describe('projectDurableRender', () => {
     expect(() => projectDurableRender(replay, { status: 'durable', materializedLayers: materialized })).toThrow(
       DurableCompositionRefusal
     );
+  });
+});
+
+describe('durableLayerPresentationMismatch', () => {
+  const assetId = 'test-asset' as AssetId;
+
+  const pos: Pos = { x: 0, y: 0, width: 20, height: 10 };
+
+  function makeLayer(id: string, visible: boolean, order: number, layerPos: Pos): Layer {
+    return Object.freeze({
+      id,
+      name: `name-${id}`,
+      isBedrock: false,
+      visible,
+      opacity: 0.8,
+      fillOpacity: 1,
+      locked: false,
+      blendMode: 'screen' as const,
+      order,
+      pos: layerPos,
+      source: Object.freeze({
+        kind: 'blank' as const,
+        color: '#fff',
+        opacity: 1,
+        pos: { x: layerPos.x, y: layerPos.y, width: layerPos.width, height: layerPos.height },
+        isBedrock: false,
+      }),
+      bitmap: null,
+      tmpCanvas: null,
+      presentationBounds: null,
+      operations: [],
+    } satisfies Layer);
+  }
+
+  function makeReplayLayer(
+    id: string,
+    visible: boolean,
+    order: number,
+    layerPos: Pos,
+    operations: readonly DurableOperation[] = []
+  ): DurableReplayLayer {
+    return Object.freeze({
+      snapshot: Object.freeze({
+        id,
+        name: `name-${id}`,
+        isBedrock: false,
+        visible,
+        opacity: 0.8,
+        fillOpacity: 1,
+        locked: false,
+        blendMode: 'screen' as const,
+        order,
+        pos: layerPos,
+        source: Object.freeze({
+          kind: 'blank' as const,
+          color: '#fff',
+          opacity: 1,
+          size: { width: layerPos.width, height: layerPos.height },
+          isBedrock: false,
+        }),
+      }),
+      operations: Object.freeze([...operations]),
+    });
+  }
+
+  it('returns null when durable snapshot matches legacy layer exactly', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+
+    expect(durableLayerPresentationMismatch(replay, existing, existing.pos)).toBeNull();
+  });
+
+  it('returns mismatch when source kind is unsupported (legacy-tool)', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+    const replayWithLegacyTool = Object.freeze({
+      ...replay,
+      snapshot: Object.freeze({
+        ...replay.snapshot,
+        source: Object.freeze({
+          kind: 'legacy-tool' as const,
+          toolName: 'some-tool',
+          args: {},
+          size: { width: pos.width, height: pos.height },
+          isBedrock: false,
+        }),
+      }),
+    });
+
+    expect(durableLayerPresentationMismatch(replayWithLegacyTool, existing, existing.pos)).toContain(
+      'source kind legacy-tool is unsupported'
+    );
+  });
+
+  it('returns mismatch when durable layer has operations', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const filterOp: DurableOperation = Object.freeze({
+      kind: 'apply-filter',
+      layerId: 'layer-a',
+      filter: Object.freeze({ toolName: 'blur', version: 1, args: Object.freeze({ radius: 3 }) }),
+    });
+    const replay = makeReplayLayer('layer-a', true, 0, pos, [filterOp]);
+
+    expect(durableLayerPresentationMismatch(replay, existing, existing.pos)).toContain(
+      'durable layer operations are not pixel-parity approved'
+    );
+  });
+
+  it('returns mismatch when metadata differs (opacity)', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+    const replayWithDifferentOpacity = Object.freeze({
+      ...replay,
+      snapshot: Object.freeze({
+        ...replay.snapshot,
+        opacity: 0.5,
+      }),
+    });
+
+    expect(durableLayerPresentationMismatch(replayWithDifferentOpacity, existing, existing.pos)).toBe(
+      'durable layer metadata differs from the legacy layer record'
+    );
+  });
+
+  it('returns mismatch when materialized bounds differ from legacy pos', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+
+    expect(durableLayerPresentationMismatch(replay, existing, { x: 5, y: 5, width: 20, height: 10 })).toBe(
+      'materialized bounds differ from the untransformed layer position'
+    );
+  });
+
+  it('accepts supported source kinds (raster)', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+    const replayWithRaster = Object.freeze({
+      ...replay,
+      snapshot: Object.freeze({
+        ...replay.snapshot,
+        source: Object.freeze({
+          kind: 'raster' as const,
+          assetId,
+          width: pos.width,
+          height: pos.height,
+          isBedrock: false,
+        }),
+      }),
+    });
+
+    expect(durableLayerPresentationMismatch(replayWithRaster, existing, existing.pos)).toBeNull();
+  });
+
+  it('accepts supported source kinds (vector)', () => {
+    const existing = makeLayer('layer-a', true, 0, pos);
+    const replay = makeReplayLayer('layer-a', true, 0, pos);
+    const replayWithVector = Object.freeze({
+      ...replay,
+      snapshot: Object.freeze({
+        ...replay.snapshot,
+        source: Object.freeze({
+          kind: 'vector' as const,
+          toolName: 'line' as const,
+          args: {},
+          size: { width: pos.width, height: pos.height },
+          sourcePos: { x: 0, y: 0, width: pos.width, height: pos.height },
+          isBedrock: false,
+        }),
+      }),
+    });
+
+    expect(durableLayerPresentationMismatch(replayWithVector, existing, existing.pos)).toBeNull();
   });
 });

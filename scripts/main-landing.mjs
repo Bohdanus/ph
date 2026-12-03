@@ -1399,6 +1399,17 @@ function assertMainAvailable(paths) {
   }
 }
 
+function assertMainMirrorReady(paths) {
+  assertMainAvailable(paths);
+  const checkout = mainCheckoutStatus(paths);
+  if (!checkout.head || !checkout.ref || checkout.head !== checkout.ref) {
+    throw new Error('designated main checkout is not converged to refs/heads/main');
+  }
+  if (checkout.freezeState !== 'frozen') {
+    throw new Error('designated main checkout is not frozen after converge');
+  }
+}
+
 export function newOwner(pins, mode = 'landing', mainPath = null, { startToken = processStartToken } = {}) {
   const now = new Date().toISOString();
   if (!isNativeChatId(pins.chatId)) {
@@ -1865,8 +1876,9 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     // Converge it here, under the land lock this landing already holds, instead
     // of refusing the next landing until somebody runs main:landing status. A
     // mirror that cannot be converged stays dirty, and the check below refuses.
-    await selfHealMainMirror(paths);
-    assertMainAvailable(paths);
+    const convergeError = await selfHealMainMirror(paths);
+    if (convergeError) throw new Error('main mirror recovery failed: ' + convergeError);
+    assertMainMirrorReady(paths);
     if (existsSync(paths.lockDir))
       throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
     const result = await landCas({

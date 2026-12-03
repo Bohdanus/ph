@@ -1,5 +1,5 @@
 import { buildLevelsFilter, normalizeLevelsFilterArgs } from './functions.ts';
-import type { ProcessorToolParams } from './toolProcessors.ts';
+import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 
 export type LevelsToolArgs = { brightness: number; contrast: number; toolName: 'levels' };
@@ -14,7 +14,7 @@ export function normalizeLevelsToolArgs(args: LevelsToolArgs): LevelsToolArgs {
 
 export const levels =
   ({ bitmap, size }: ProcessorToolParams) =>
-  (args: LevelsToolArgs) => {
+  (args: LevelsToolArgs): ToolResult => {
     requireCanvasFilter('levels');
     const normalizedArgs = normalizeLevelsToolArgs(args);
 

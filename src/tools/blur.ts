@@ -1,4 +1,4 @@
-import type { ProcessorToolParams } from './toolProcessors.ts';
+import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import { BLUR_RADIUS_SLIDER_RANGE, buildBlurFilter, normalizeBlurRadius } from './functions.ts';
 
@@ -12,7 +12,7 @@ export function normalizeBlurToolArgs(args: BlurToolArgs): BlurToolArgs {
 
 export const blur =
   ({ bitmap, size }: ProcessorToolParams) =>
-  (args: BlurToolArgs) => {
+  (args: BlurToolArgs): ToolResult => {
     if (!bitmap) throw new Error('Blur tool requires a source bitmap');
 
     requireCanvasFilter('blur');

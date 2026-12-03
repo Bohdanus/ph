@@ -11,6 +11,8 @@ import {
 } from '../../../contexts/view-state.ts';
 import { Hand, RotateView, Zoom } from './View.tsx';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const viewHarness = vi.hoisted(() => ({
   fitScale: 0.1,
   devicePixelRatio: 1,
@@ -41,7 +43,7 @@ const viewHarness = vi.hoisted(() => ({
 const store = viewHarness.store;
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [store],
+  useStore: () => [store, mockDispatch],
 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({
   useWorkspaceFitScale: () => viewHarness.fitScale,

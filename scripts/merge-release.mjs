@@ -315,7 +315,7 @@ export function releaseMerged({
     // The claim is released only for a branch this exact landing brought in, so the
     // pinned tips must still describe the current single landing: the previous tip is
     // the new commit's first parent, and the new tip equals the current base.
-    if (!tip || !previous || tip !== currentBase || firstParent !== previous) {
+    if (!tip || !previous || !currentBase || tip !== currentBase || firstParent !== previous) {
       return [
         {
           worktree: path.basename(repoRoot),
@@ -452,17 +452,28 @@ function main() {
   const base = baseArg >= 0 && args[baseArg + 1] ? args[baseArg + 1] : 'main';
   const dryRun = flag('dry-run');
   const json = flag('json');
-  const valueOf = (name) => {
-    const at = args.indexOf(`--${name}`);
-    return at >= 0 && args[at + 1] && !args[at + 1].startsWith('--') ? args[at + 1] : null;
+  const readOption = (name) => {
+    const option = `--${name}`;
+    const matches = args.flatMap((arg, index) => (arg === option || arg.startsWith(`${option}=`) ? [index] : []));
+    if (matches.length > 1) throw new Error(`--${name} may be provided only once`);
+    if (matches.length === 0) return null;
+    const argument = args[matches[0]];
+    const value = argument === option ? args[matches[0] + 1] : argument.slice(option.length + 1);
+    if (!value || value.startsWith('--')) throw new Error(`--${name} requires a commit`);
+    return value;
   };
-  const previousBase = valueOf('previous-base');
-  const newBase = valueOf('new-base');
-  if (flag('previous-base') !== flag('new-base') || (flag('previous-base') && !(previousBase && newBase))) {
-    console.error('merge-release: --previous-base and --new-base must be given together, each with a commit');
-    return 0;
+  let transition;
+  try {
+    const previousBase = readOption('previous-base');
+    const newBase = readOption('new-base');
+    if ((previousBase === null) !== (newBase === null)) {
+      throw new Error('--previous-base and --new-base must be provided together');
+    }
+    transition = previousBase === null ? null : { previousBase, newBase };
+  } catch (error) {
+    console.error(`merge-release: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
   }
-  const transition = previousBase && newBase ? { previousBase, newBase } : null;
 
   let results;
   try {

@@ -55,6 +55,26 @@ function resetToolArgs(overrides: Partial<typeof toolArgs> = {}) {
 /** The last transient preview payload published to the layer store. */
 const previewArgs = () => mockTempUpdateLayer.mock.lastCall?.[0] as { toolArgs: Record<string, unknown> };
 
+function rotateLeftButton() {
+  return screen.getByRole('button', { name: '-90°' });
+}
+
+function rotate180Button() {
+  return screen.getByRole('button', { name: '180°' });
+}
+
+function rotateRightButton() {
+  return screen.getByRole('button', { name: '+90°' });
+}
+
+function mirrorHButton() {
+  return screen.getByRole('button', { name: '↔' });
+}
+
+function mirrorVButton() {
+  return screen.getByRole('button', { name: '↕' });
+}
+
 describe('Transform toolbar', () => {
   beforeEach(() => {
     resetToolArgs();
@@ -69,9 +89,9 @@ describe('Transform toolbar', () => {
   it('renders rotate buttons and sliders', () => {
     render(<Transform />);
 
-    expect(screen.getByTitle('Rotate 90° Left')).toBeInTheDocument();
-    expect(screen.getByTitle('Rotate 180°')).toBeInTheDocument();
-    expect(screen.getByTitle('Rotate 90° Right')).toBeInTheDocument();
+    expect(rotateLeftButton()).toBeInTheDocument();
+    expect(rotate180Button()).toBeInTheDocument();
+    expect(rotateRightButton()).toBeInTheDocument();
     expect(screen.getByText('Skew X')).toBeInTheDocument();
     expect(screen.getByText('Skew Y')).toBeInTheDocument();
     expect(screen.getByText('Trapezoid')).toBeInTheDocument();
@@ -82,8 +102,8 @@ describe('Transform toolbar', () => {
   it('has mirror toggle buttons', () => {
     render(<Transform />);
 
-    expect(screen.getByTitle('Mirror Horizontal')).toBeInTheDocument();
-    expect(screen.getByTitle('Mirror Vertical')).toBeInTheDocument();
+    expect(mirrorHButton()).toBeInTheDocument();
+    expect(mirrorVButton()).toBeInTheDocument();
   });
 
   it('renders icon buttons only — no Cancel, no Apply, no Reset All', () => {
@@ -126,7 +146,7 @@ describe('Transform toolbar', () => {
     it('falls back to the icon glyph as the accessible name, with the tooltip only as title', () => {
       render(<Transform />);
 
-      const rotateLeft = screen.getByTitle('Rotate 90° Left');
+      const rotateLeft = rotateLeftButton();
       // The buttons carry a `title` but no `aria-label`, so a screen reader announces the glyph
       // ("-90°") rather than the intent ("Rotate 90° Left"). Documented rather than fixed here
       // because Transform.tsx is production code.
@@ -134,10 +154,17 @@ describe('Transform toolbar', () => {
       expect(rotateLeft).toHaveAttribute('title', 'Rotate 90° Left');
       expect(rotateLeft).not.toHaveAttribute('aria-label');
 
-      expect(screen.getByTitle('Rotate 180°')).toHaveAccessibleName('180°');
-      expect(screen.getByTitle('Rotate 90° Right')).toHaveAccessibleName('+90°');
-      expect(screen.getByTitle('Mirror Horizontal')).toHaveAccessibleName('↔');
-      expect(screen.getByTitle('Mirror Vertical')).toHaveAccessibleName('↕');
+      expect(rotate180Button()).toHaveAccessibleName('180°');
+      expect(rotate180Button()).toHaveAttribute('title', 'Rotate 180°');
+
+      expect(rotateRightButton()).toHaveAccessibleName('+90°');
+      expect(rotateRightButton()).toHaveAttribute('title', 'Rotate 90° Right');
+
+      expect(mirrorHButton()).toHaveAccessibleName('↔');
+      expect(mirrorHButton()).toHaveAttribute('title', 'Mirror Horizontal');
+
+      expect(mirrorVButton()).toHaveAccessibleName('↕');
+      expect(mirrorVButton()).toHaveAttribute('title', 'Mirror Vertical');
     });
 
     it.fails('names the rotate and mirror icon buttons after their action (Transform.tsx:155-175, 277-294)', () => {
@@ -245,10 +272,10 @@ describe('Transform toolbar', () => {
       resetToolArgs({ rotate: 30, trapezoid: 25 });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 90° Right'));
+      fireEvent.click(rotateRightButton());
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 120, trapezoid: 0 });
 
-      fireEvent.click(screen.getByTitle('Mirror Horizontal'));
+      fireEvent.click(mirrorHButton());
       expect(previewArgs().toolArgs).toMatchObject({ mirrorH: true, trapezoid: 0 });
     });
   });
@@ -319,10 +346,10 @@ describe('Transform toolbar', () => {
     it('commits the rotate buttons and the mirror toggles as finished gestures', () => {
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 90° Right'));
+      fireEvent.click(rotateRightButton());
       expect(mockCommitDirtyTool, 'a rotate button is a completed gesture').toHaveBeenCalledTimes(1);
 
-      fireEvent.click(screen.getByTitle('Mirror Horizontal'));
+      fireEvent.click(mirrorHButton());
       expect(mockCommitDirtyTool, 'a mirror toggle is a completed gesture').toHaveBeenCalledTimes(2);
     });
 
@@ -368,7 +395,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ rotate: 10 });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 90° Left'));
+      fireEvent.click(rotateLeftButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 280, trapezoid: 0 });
     });
@@ -377,7 +404,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ rotate: 350 });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 90° Right'));
+      fireEvent.click(rotateRightButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 80, trapezoid: 0 });
     });
@@ -386,7 +413,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ rotate: 350 });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 90° Left'));
+      fireEvent.click(rotateLeftButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 260 });
     });
@@ -395,7 +422,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ rotate: 180 });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Rotate 180°'));
+      fireEvent.click(rotate180Button());
 
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 0, trapezoid: 0 });
     });
@@ -406,7 +433,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ mirrorH: false, mirrorV: false });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Mirror Horizontal'));
+      fireEvent.click(mirrorHButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ mirrorH: true, mirrorV: false, trapezoid: 0 });
     });
@@ -415,7 +442,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ mirrorH: true, mirrorV: false });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Mirror Vertical'));
+      fireEvent.click(mirrorVButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ mirrorH: true, mirrorV: true });
     });
@@ -424,7 +451,7 @@ describe('Transform toolbar', () => {
       resetToolArgs({ mirrorH: true });
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Mirror Horizontal'));
+      fireEvent.click(mirrorHButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ mirrorH: false });
     });
@@ -436,8 +463,8 @@ describe('Transform toolbar', () => {
       // accumulate behaviour documents the gap without touching the component.
       render(<Transform />);
 
-      fireEvent.click(screen.getByTitle('Mirror Horizontal'));
-      fireEvent.click(screen.getByTitle('Mirror Vertical'));
+      fireEvent.click(mirrorHButton());
+      fireEvent.click(mirrorVButton());
 
       expect(previewArgs().toolArgs).toMatchObject({ mirrorH: true, mirrorV: true });
     });
@@ -521,26 +548,26 @@ describe('Transform toolbar', () => {
       render(<Transform />);
       const user = userEvent.setup();
 
-      const rotateLeftButton = screen.getByTitle('Rotate 90° Left');
-      const rotate180Button = screen.getByTitle('Rotate 180°');
-      const rotateRightButton = screen.getByTitle('Rotate 90° Right');
+      const rlBtn = rotateLeftButton();
+      const r180Btn = rotate180Button();
+      const rrBtn = rotateRightButton();
       const rotateSlider = document.getElementById('rotate-slider') as HTMLInputElement;
       const skewXSlider = screen.getByRole('slider', { name: /Skew X/ });
       const skewYSlider = screen.getByRole('slider', { name: /Skew Y/ });
       const trapezoidSlider = screen.getByRole('slider', { name: /Trapezoid/ });
       const resizeXSlider = screen.getByRole('slider', { name: /Resize X/ });
       const resizeYSlider = screen.getByRole('slider', { name: /Resize Y/ });
-      const mirrorHButton = screen.getByTitle('Mirror Horizontal');
-      const mirrorVButton = screen.getByTitle('Mirror Vertical');
+      const mhBtn = mirrorHButton();
+      const mvBtn = mirrorVButton();
 
-      rotateLeftButton.focus();
-      expect(rotateLeftButton).toHaveFocus();
-
-      await user.tab();
-      expect(rotate180Button).toHaveFocus();
+      rlBtn.focus();
+      expect(rlBtn).toHaveFocus();
 
       await user.tab();
-      expect(rotateRightButton).toHaveFocus();
+      expect(r180Btn).toHaveFocus();
+
+      await user.tab();
+      expect(rrBtn).toHaveFocus();
 
       await user.tab();
       expect(rotateSlider).toHaveFocus();
@@ -561,16 +588,16 @@ describe('Transform toolbar', () => {
       expect(resizeYSlider).toHaveFocus();
 
       await user.tab();
-      expect(mirrorHButton).toHaveFocus();
+      expect(mhBtn).toHaveFocus();
 
       await user.tab();
-      expect(mirrorVButton).toHaveFocus();
+      expect(mvBtn).toHaveFocus();
 
       await user.tab();
       expect(document.body).toHaveFocus();
 
       await user.tab({ shift: true });
-      expect(mirrorVButton).toHaveFocus();
+      expect(mvBtn).toHaveFocus();
     });
 
     it('allows arrow key navigation on rotate slider', () => {
@@ -662,19 +689,19 @@ describe('Transform toolbar', () => {
     it('allows enter/space to trigger rotate buttons', async () => {
       const user = userEvent.setup();
       render(<Transform />);
-      const rotateLeftButton = screen.getByTitle('Rotate 90° Left');
-      const rotate180Button = screen.getByTitle('Rotate 180°');
-      const rotateRightButton = screen.getByTitle('Rotate 90° Right');
+      const rlBtn = rotateLeftButton();
+      const r180Btn = rotate180Button();
+      const rrBtn = rotateRightButton();
 
-      rotateLeftButton.focus();
+      rlBtn.focus();
       await user.keyboard('{Enter}');
       expect(previewArgs().toolArgs.rotate).toBe(270);
 
-      rotate180Button.focus();
+      r180Btn.focus();
       await user.keyboard(' ');
       expect(previewArgs().toolArgs.rotate).toBe(180);
 
-      rotateRightButton.focus();
+      rrBtn.focus();
       await user.keyboard('{Enter}');
       expect(previewArgs().toolArgs.rotate).toBe(90);
 
@@ -685,15 +712,15 @@ describe('Transform toolbar', () => {
     it('allows enter/space to toggle mirror buttons', async () => {
       const user = userEvent.setup();
       render(<Transform />);
-      const mirrorHButton = screen.getByTitle('Mirror Horizontal');
-      const mirrorVButton = screen.getByTitle('Mirror Vertical');
+      const mhBtn = mirrorHButton();
+      const mvBtn = mirrorVButton();
 
-      mirrorHButton.focus();
+      mhBtn.focus();
       await user.keyboard('{Enter}');
       expect(previewArgs().toolArgs.mirrorH).toBe(true);
       expect(previewArgs().toolArgs.mirrorV).toBe(false);
 
-      mirrorVButton.focus();
+      mvBtn.focus();
       await user.keyboard(' ');
       expect(previewArgs().toolArgs.mirrorV).toBe(true);
 
@@ -717,9 +744,9 @@ describe('Transform toolbar', () => {
     it('escape key still discards when a control holds focus', async () => {
       const user = userEvent.setup();
       render(<Transform />);
-      const mirrorVButton = screen.getByTitle('Mirror Vertical');
+      const mvBtn = mirrorVButton();
 
-      mirrorVButton.focus();
+      mvBtn.focus();
       await user.keyboard('{Escape}');
 
       expect(mockSetToolArgs).toHaveBeenCalledWith(
