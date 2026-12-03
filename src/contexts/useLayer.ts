@@ -413,7 +413,6 @@ export const useLayers = () => {
       isStoreMounted,
       toolOverlayRef,
       layers,
-      deletedLayers,
       activeLayerId,
       totalSize,
       documentFrame: currentDocumentFrame,
@@ -1361,22 +1360,37 @@ export const useLayers = () => {
 
   const activeTextEditArgs = () => {
     const args = currentArgsRef.current;
-    return toolName === 'text' && args?.toolName === 'text' && args.rect ? args : null;
+    return args?.toolName === 'text' && args.rect ? args : null;
+  };
+
+  const getCurrentLayerWriteState = () => {
+    const current = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      isDocumentGestureOpen()
+    ) {
+      return null;
+    }
+    return current;
   };
 
   const removeLayer = (id: LayerId) => {
-    const layer = layers[id];
+    const current = getCurrentLayerWriteState();
+    if (!current) return;
+    const layer = current.layers[id];
     if (!layer || isLayerLocked(layer)) return;
     if (activeTextEditArgs()?.editingLayerId === id) return;
 
-    const { [id]: removedLayer, ...remainingLayers } = layers;
+    const { [id]: removedLayer, ...remainingLayers } = current.layers;
     const deletedLayer = { ...removedLayer, bitmap: null, tmpCanvas: null };
     delete previewLayersRef.current[id];
-    const newDeletedLayers = { ...deletedLayers, [id]: deletedLayer };
+    const newDeletedLayers = { ...current.deletedLayers, [id]: deletedLayer };
 
     const sorted = getSortedLayersArray(remainingLayers);
     const nextActiveLayerId =
-      activeLayerId === id ? (sorted.length > 0 ? sorted[sorted.length - 1].id : null) : activeLayerId;
+      current.activeLayerId === id ? (sorted.length > 0 ? sorted[sorted.length - 1].id : null) : current.activeLayerId;
     const updates = {
       layers: remainingLayers,
       deletedLayers: newDeletedLayers,
@@ -1387,8 +1401,12 @@ export const useLayers = () => {
     try {
       const { entry, durableEntry, diagnostics } = planHistoryAppend({
         item,
-        timeline: { entries: history, cursor: historyIndex, branchRevision },
-        currentFrame: documentFrame,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: current.branchRevision,
+        },
+        currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
       });
       dispatch({
         type: 'COMMIT_DOCUMENT_EDIT',
@@ -1411,7 +1429,9 @@ export const useLayers = () => {
   };
 
   const updateLayer = (id: LayerId, patch: Partial<Layer>, actionName: ActionType) => {
-    const layer = layers[id];
+    const current = getCurrentLayerWriteState();
+    if (!current) return;
+    const layer = current.layers[id];
     if (!layer) return;
     if (
       (actionName === SET_LAYER_OPACITY_ACTION ||
@@ -1445,8 +1465,12 @@ export const useLayers = () => {
     const planned = isSetLayerPropertiesAction(actionName)
       ? planHistoryAppend({
           item,
-          timeline: { entries: history, cursor: historyIndex, branchRevision },
-          currentFrame: documentFrame,
+          timeline: {
+            entries: current.history,
+            cursor: current.historyIndex,
+            branchRevision: current.branchRevision,
+          },
+          currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
         })
       : null;
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
@@ -1456,7 +1480,7 @@ export const useLayers = () => {
     // derivation refused, which keeps the pre-derivation behaviour for a
     // malformed rename.
     const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? patch;
-    const newLayers = { ...layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
+    const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
