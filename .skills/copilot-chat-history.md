@@ -12,6 +12,7 @@ Use this skill to find, search, summarize, or export historical GitHub Copilot C
 - Open every database read-only with `sqlite3 -readonly`; never run `INSERT`, `UPDATE`, `DELETE`, `VACUUM`, migrations, or repair commands during a search.
 - Copilot databases may use WAL. If a writer is active, query the live database read-only or stop the writer before making a forensic copy. A copy must include the `.db`, `.db-wal`, and `.db-shm` files together.
 - Treat transcripts as sensitive. Redact tokens, API keys, credentials, connection strings, private URLs, and secrets before showing or exporting results.
+- Do not send local transcript content or database rows to external services. Use local read-only queries and share only minimal, redacted excerpts in the authorized destination.
 - Search only the documented user-data roots and the workspace roots relevant to the request. Do not scan an entire home directory by default.
 - `state.vscdb` is an index, not a transcript. Copilot Agent metadata and any persisted turns or edits may be in the agent-host registry and per-session database; their contents and completeness vary by version.
 
@@ -28,7 +29,7 @@ An empty Chronicle search does not prove the Copilot session is absent. Check th
 
 ## Discover the Stores
 
-### Current Chronicle Store (SQLite) — v0.35+
+### Current Chronicle Store (SQLite)
 
 The current Copilot Chat extension uses a normalized SQLite store with FTS5:
 
@@ -51,6 +52,8 @@ copilot_db="~/Library/Application Support/Code/User/globalStorage/github.copilot
 sqlite3 -readonly "$copilot_db" ".tables"
 sqlite3 -readonly "$copilot_db" ".schema"
 ```
+
+The current upstream implementation uses `SCHEMA_VERSION = 3`; installed databases can lag or differ. The database's own `schema_version` and table definitions take precedence.
 
 Observed schema includes (varies by version):
 
@@ -75,28 +78,28 @@ Observed schema includes (varies by version):
 
 Before raw SQLite inspection, prefer Chronicle commands in the chat input:
 
-| Command                     | Description                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------- |
-| `/chronicle:search <query>` | Search sessions by keyword, file path, or PR/issue reference                    |
-| `/chronicle:standup`        | Summarize recent coding sessions into a standup report (last 24h default)       |
-| `/chronicle:tips`           | Analyze recent session history and suggest ways to use Copilot more effectively |
-| `/chronicle:cost-tips`      | Identify opportunities to reduce token usage and Copilot cost                   |
-| `/chronicle:reindex`        | Rebuild the local session index and sync session data to your account           |
+| Command                     | Description                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `/chronicle:search <query>` | Search sessions by keyword, file path, or PR/issue reference                                                           |
+| `/chronicle:standup`        | Summarize recent coding sessions into a standup report (last 24h default)                                              |
+| `/chronicle:tips`           | Analyze recent session history and suggest ways to use Copilot more effectively                                        |
+| `/chronicle:cost-tips`      | Identify opportunities to reduce token usage and Copilot cost                                                          |
+| `/chronicle:reindex`        | Rebuild the local index and sync session data to your account; run only with the user's explicit authorization to sync |
 
 Relevant settings:
 
 - `github.copilot.chat.localIndex.enabled` (default `true`) — enable local session tracking (prerequisite for sync)
-- `chat.sessionSync.enabled` (default `false`, per the current VS Code settings reference) — sync sessions to GitHub account
+- `chat.sessionSync.enabled` (documented default `false`) — opt in to syncing sessions to your GitHub account
 - `chat.sessionSync.excludeRepositories` — repository patterns to exclude from sync
 
 ### File Stores (fallback when Chronicle DB absent/incomplete)
 
 **Priority order — check each until you find content:**
 
-1. **Extension Transcripts (BEST — readable event stream)**  
+1. **Extension Transcripts (readable event stream)**
    `<User>/globalStorage/github.copilot-chat/transcripts/*.jsonl`  
-   Newer event-stream format written at the user-global level (not per-workspace). Events: `session.start`, `user.message`, `assistant.message`, `tool.execution_start`, `tool.execution_complete`, `assistant.turn_start`, `assistant.turn_end`. The `data` object contains content.
-   **Known issue:** Many extensions and tools don't read this format — it may be silently ignored by older tooling.
+   The Copilot Chat writer uses the extension's `storageUri`; this commonly resolves under user `globalStorage`, but verify the active product/profile and actual path. Each JSONL entry has a type and data payload. The current upstream writer uses transcript version 1 and producer `copilot-agent`; its cleanup targets 20 files, oldest first, but skips active sessions, so more than 20 files may remain. Cleanup runs when a session starts.
+   This store is separate from Chronicle's SQLite index; presence or absence in one does not prove presence or absence in the other.
 
 2. **chatSessions Delta Journals (append-only, must replay)**  
    `<User>/workspaceStorage/<hash>/chatSessions/*.jsonl`  
@@ -114,6 +117,8 @@ Relevant settings:
 
 - **VS Code #298602 (March 2026):** After VS Code/Copilot Chat updates, recent sessions may vanish from `globalStorage/github.copilot-chat` entirely. Check `state.vscdb` for orphaned session indexes.
 - **VS Code #305818 (March 2026):** Renamed/moved workspaces generate a new `workspaceStorage/<hash>`, orphaning prior sessions. The old hash's `chatSessions/` files (and any older `GitHub.copilot-chat/transcripts/` under that hash) remain readable on disk.
+- **VS Code #345833 (closed, milestone 1.147):** Reported Copilot SDK sessions unavailable after a Dev Container rebuild. The issue discussion notes that SDK state was stored in the container; when investigating a similar report, verify the actual remote VS Code data and SDK state paths rather than assuming the registry is the transcript. See [the issue](https://github.com/microsoft/vscode/issues/345833).
+- **VS Code #343406 (open as of Dec 3, 2026):** A Remote SSH report describes existing Copilot CLI sessions being tombstoned after a switch to an untitled multi-root workspace, with their session databases left empty. Treat it as a diagnostic report, not proof of the cause in another installation. See [the issue](https://github.com/microsoft/vscode/issues/343406).
 
 ## Query Chronicle SQLite
 
@@ -365,12 +370,13 @@ macOS, `~/.config/Code` on Linux, and `%APPDATA%\Code` on Windows. The macOS loc
 observed locally; verify the actual root for Insiders, VSCodium, remote, and profile-specific
 installations. `<User>` is `<Code>/User`.
 
-| Store                | Common location                                | What it can provide                                    |
-| -------------------- | ---------------------------------------------- | ------------------------------------------------------ |
-| Agent registry       | `<User>/globalStorage/agent-host.db`           | Session/chat registry and chat metadata                |
-| Workspace index      | `<User>/workspaceStorage/<hash>/state.vscdb`   | Cached `agentSessions.model.cache` cards               |
-| Per-session database | `<Code>/agentSessionData/<uuid>/session.db`    | Session metadata, turns/checkpoints, file edits, usage |
-| Recent-session index | `<User>/globalStorage/agent-host-storage.json` | Recent session URIs and modification times             |
+| Store                | Common location                                                    | What it can provide                                      |
+| -------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
+| Agent registry       | `<User>/globalStorage/agent-host.db`                               | Session/chat registry and chat metadata                  |
+| Workspace index      | `<User>/workspaceStorage/<hash>/state.vscdb`                       | Cached `agentSessions.model.cache` cards                 |
+| Per-session database | `<Code>/agentSessionData/<uuid>/session.db`                        | Session metadata, turns/checkpoints, file edits, usage   |
+| Recent-session index | `<User>/globalStorage/agent-host-storage.json`                     | Recent session URIs and modification times               |
+| Copilot SDK state    | SDK session-state directory (commonly `~/.copilot/session-state/`) | Persisted events for SDK-backed sessions, when available |
 
 The UUID directory under `agentSessionData` matches the UUID in a session URI such as
 `copilotcli:/<uuid>` or a resource such as `agent-host-copilotcli:/<uuid>`. Strip the prefix only
@@ -386,7 +392,8 @@ before querying `sessions_v2`. Do not infer the provider from `ahp-session`, str
 or query the registry with the runtime URI verbatim. Historical provider-scheme sessions may have
 no identity record and keep their original address; absence of a record does not prove a session is
 missing. This local mapping does not apply to remote or third-party host resources, whose advertised
-URIs should be preserved. See the official Agent Host session-provider documentation in References.
+URIs should be preserved. See the current Agent Host provider contract and `SessionStorageIdentity`
+implementation in References.
 
 ### Inspect The Registry
 
@@ -435,8 +442,8 @@ WHERE key >= 'sessionStorageIdentity:'
 Replace `<uuid>` with the validated UUID. Match `runtime_uri` exactly, then use `storage_uri` for
 `sessions_v2.session_uri`. Do not infer the stored address by changing URI schemes.
 
-List recorded default chats (the URI filter avoids returning hidden subagent chats as duplicate
-top-level sessions in the observed schema):
+List recorded session/chat rows. This returns one row per chat; inspect chat URI, parent, and origin
+fields to distinguish default chats from subagent chats. Do not infer the role from an opaque URI.
 
 ```sql
 SELECT
@@ -444,6 +451,10 @@ SELECT
   s.provider,
   s.start_time,
   s.modified_time,
+  c.chat_uri,
+  c.parent_chat,
+  c.chat_order,
+  c.origin,
   json_extract(c.metadata, '$.data.summary') AS title,
   json_extract(c.metadata, '$.data.titleSource') AS title_source,
   c.working_directories,
@@ -452,19 +463,17 @@ SELECT
 FROM sessions_v2 AS s
 JOIN chats_v2 AS c ON c.owner_session_uri = s.session_uri
 WHERE s.provider = 'copilotcli'
-  AND c.chat_uri LIKE 'ahp-chat://default/%'
   AND c.tombstoned = 0
 ORDER BY s.modified_time DESC
 LIMIT 50;
 ```
 
-This list query uses the observed default-chat URI form to omit hidden subagents. If it returns no
-candidate or the inspected schema uses another URI form, rerun without that filter before concluding
-the session is absent. The title-search query below intentionally has no URI filter.
+The query deliberately does not filter on a chat URI shape: current Agent Host implementations can
+use opaque chat URIs, and the URI format is not a stable way to identify a chat's role.
 
 Search a title by replacing `TERM` with an SQL-escaped literal, or bind it through the calling
-SQLite API. For the reported example, use `Linux Snapshot CI Fix` as the term. This query searches
-all chat URI kinds so a changed URI prefix or a subagent title is not silently skipped:
+SQLite API. Replace the placeholder with the title you are looking for; avoid copying private chat
+titles into this skill. This query searches all chat URI kinds:
 
 ```sql
 SELECT
@@ -491,7 +500,7 @@ workspace/repository fields are empty, inspect `session_folder_state` for the ma
 ```sql
 SELECT folder_key, kind, value
 FROM session_folder_state
-WHERE session_uri = 'copilotcli:/<uuid>';
+WHERE session_uri = '<stored-session-uri>';
 ```
 
 ### Workspace Index (`state.vscdb`)
@@ -528,15 +537,16 @@ try:
 except json.JSONDecodeError as error:
     raise SystemExit(f'Invalid agentSessions.model.cache JSON: {error}')
 entries = data if isinstance(data, list) else []
+term = 'TERM'.casefold()
 for entry in entries:
     if not isinstance(entry, dict):
         continue
-    if 'Linux Snapshot CI Fix'.casefold() in str(entry.get('label', '')).casefold():
+    if term in str(entry.get('label', '')).casefold():
         print(json.dumps({k: entry.get(k) for k in ('label', 'resource', 'status', 'archived', 'isRead', 'timing', 'changes', 'metadata')}, indent=2))
 "
 ```
 
-Replace the example title with the search term. The `status` value is included for observation
+Replace `TERM` with the search term. The `status` value is included for observation
 only; its enum is undocumented and must not be treated as a running-state guarantee.
 
 ### Per-Session Database
@@ -557,7 +567,7 @@ sqlite3 -readonly "$sdb" ".schema turns"
 sqlite3 -readonly "$sdb" ".schema file_edits"
 sqlite3 -readonly "$sdb" ".schema turn_usage"
 sqlite3 -readonly "$sdb" ".schema local_turns"
-sqlite3 -readonly "$sdb" "SELECT key, value FROM session_metadata WHERE key IN ('customTitle','isArchived','copilot.workingDirectory','copilot.project.uri');"
+sqlite3 -readonly "$sdb" "SELECT key, value FROM session_metadata WHERE key IN ('customTitle','isArchived','copilot.workingDirectory','copilot.project.uri','defaultChatProviderData');"
 sqlite3 -readonly "$sdb" "SELECT id, event_id, checkpoint_ref FROM turns ORDER BY id;"
 sqlite3 -readonly "$sdb" "SELECT tool_call_id, substr(file_path,1,90), edit_type, added_lines, removed_lines FROM file_edits ORDER BY turn_id LIMIT 40;"
 sqlite3 -readonly "$sdb" "SELECT substr(turn_id,1,24), json_extract(usage,'$.model'), json_extract(usage,'$.inputTokens'), json_extract(usage,'$.outputTokens'), json_extract(usage,'$.cacheReadTokens') FROM turn_usage ORDER BY turn_id LIMIT 40;"
@@ -565,10 +575,18 @@ sqlite3 -readonly "$sdb" "SELECT turn_id, chat_uri, seq, kind, length(payload) A
 ```
 
 Observed tables include `session_metadata`, `turns`, `local_turns`, `file_edits`, and `turn_usage`;
-fields and tables vary. Empty `local_turns` or `chat_row_mirror` means that source has no replayable
+fields and tables vary. In some schemas, `defaultChatProviderData` holds opaque provider backing
+data; follow it only when the value explicitly identifies an SDK session ID, and do not assume it
+matches the Agent Host session ID. Empty `local_turns` or `chat_row_mirror` means that source has no replayable
 turns, not that the session never existed. Treat `file_edits` and `turn_usage` as partial persisted
 evidence, not a complete transcript. `local_turns.payload` may contain private conversation data;
 inspect only a relevant turn and redact sensitive content before reporting it.
+
+### Copilot SDK Session State
+
+The Copilot SDK persists session state separately from the Agent Host registry and the per-session VS Code database. Its default state root is commonly `~/.copilot/session-state/`; the SDK can report the actual `sessionStatePath` for a live session. Prefer that reported path when available instead of deriving one from a VS Code session URI. Configuration and host locations can differ, and not every Copilot session uses this store. SDK state may contain `events.jsonl`; inspect the relevant entries only and redact sensitive content.
+
+The SDK persistence guide describes saving session state after the first message and resuming it later. A Dev Container rebuild can remove state kept only inside the container; see the historical report in [VS Code issue #345833](https://github.com/microsoft/vscode/issues/345833).
 
 ### Recent Activity Is Not Running State
 
@@ -583,7 +601,7 @@ the observed timestamps and say that running state could not be determined from 
 
 For each relevant result, report:
 
-- Source: Copilot Chronicle DB, Copilot JSONL journal/transcript, agent-host registry, workspace index, or per-session database
+- Source: Copilot Chronicle DB, Copilot JSONL journal/transcript, agent-host registry, workspace index, per-session database, or Copilot SDK state
 - Session ID, title or summary, workspace/cwd, repository, branch, and date
 - The matching user/assistant text or a concise summary
 - Whether the result came from a normalized table, FTS5, a replayed journal, transcript, or agent-host store
@@ -605,8 +623,11 @@ Do not dump entire databases or unrelated sessions. If a session is missing from
 ## References
 
 - VS Code session history and Chronicle: https://code.visualstudio.com/docs/agents/run/sessions/session-history
-- VS Code Agent Host session-provider addressing: https://github.com/microsoft/vscode/blob/main/src/vs/sessions/contrib/providers/agentHost/AGENT_HOST_SESSIONS_PROVIDER.md
+- VS Code Agent Host session-provider addressing: https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/sessions/providers/agentHost/AGENT_HOST_SESSIONS_PROVIDER.md
 - VS Code Agent Host session identity storage: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/agentHostDatabase.ts
+- VS Code Agent Host session identity mapping: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/sessionStorageIdentity.ts
 - VS Code chat-session storage implementation: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/platform/chronicle/node/sessionStore.ts
 - Copilot transcript writer: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts
+- Copilot SDK session persistence: https://github.com/github/copilot-sdk/blob/main/docs/features/session-persistence.md
+- Copilot SDK session management and reported state paths: https://github.com/github/copilot-sdk/blob/main/docs/session-management.md
 - Engram (VS Code Copilot Chat indexer): https://github.com/aasis21/engram
