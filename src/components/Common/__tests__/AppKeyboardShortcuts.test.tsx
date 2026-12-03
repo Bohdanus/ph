@@ -18,7 +18,7 @@ const pasteSelectionClipboard = vi.hoisted(() => vi.fn());
 const pasteSystemClipboardImage = vi.hoisted(() => vi.fn());
 const layerViaCopy = vi.hoisted(() => vi.fn());
 const arrangeLayer = vi.hoisted(() => vi.fn());
-const updateLayerByTool = vi.hoisted(() => vi.fn(async () => undefined));
+const nudgeLayerByKeyboard = vi.hoisted(() => vi.fn(() => true));
 const undo = vi.hoisted(() => vi.fn());
 const redo = vi.hoisted(() => vi.fn());
 const canUndo = vi.hoisted(() => vi.fn(() => false));
@@ -106,7 +106,7 @@ vi.mock('../../../contexts/useFile.tsx', () => ({
 }));
 
 vi.mock('../../../contexts/useLayer.ts', () => ({
-  useLayers: () => ({ arrangeLayer, commitDirtyTool, updateLayerByTool }),
+  useLayers: () => ({ arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard }),
 }));
 
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
@@ -206,18 +206,20 @@ describe('Move tool layer nudge shortcuts', () => {
   };
 
   it.each([
-    ['ArrowLeft', {}, { x: 19, y: 30 }],
-    ['ArrowRight', {}, { x: 21, y: 30 }],
-    ['ArrowUp', {}, { x: 20, y: 29 }],
-    ['ArrowDown', {}, { x: 20, y: 31 }],
-  ] as const)('%s nudges the active layer by one document pixel', (key, modifiers, move) => {
+    ['ArrowLeft', {}, -1, 0],
+    ['ArrowRight', {}, 1, 0],
+    ['ArrowUp', {}, 0, -1],
+    ['ArrowDown', {}, 0, 1],
+  ] as const)('%s requests a one-pixel live nudge', (key, modifiers, deltaX, deltaY) => {
     enableNudging();
     renderShortcuts();
 
     expect(press(key, modifiers)).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move, toolName: 'reposition' },
+      deltaX,
+      deltaY,
+      distance: 1,
     });
   });
 
@@ -226,9 +228,11 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowDown', { shiftKey: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 20, y: 40 }, toolName: 'reposition' },
+      deltaX: 0,
+      deltaY: 1,
+      distance: 10,
     });
   });
 
@@ -237,9 +241,11 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 21, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -248,43 +254,67 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft', { shiftKey: true, repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 10, y: 30 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 10,
     });
   });
 
-  it('accumulates repeated arrow events before React renders the updated layer position', () => {
+  it('routes both repeated arrow events to the live writer before React renders', () => {
     enableNudging();
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true })).toBe(true);
 
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(1, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(1, {
       id: 'layer-1',
-      toolArgs: { move: { x: 21, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(2, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(2, {
       id: 'layer-1',
-      toolArgs: { move: { x: 22, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
-  it('accumulates repeated Shift+Arrow events before React renders the updated layer position', () => {
+  it('routes both repeated Shift+Arrow events as ten-pixel live steps', () => {
     enableNudging();
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
 
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(1, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(1, {
       id: 'layer-1',
-      toolArgs: { move: { x: 30, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 10,
     });
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(2, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(2, {
       id: 'layer-1',
-      toolArgs: { move: { x: 40, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 10,
+    });
+  });
+
+  it('leaves the browser default available when the live writer refuses a nudge', () => {
+    enableNudging();
+    renderShortcuts();
+    nudgeLayerByKeyboard.mockReturnValueOnce(false);
+
+    expect(press('ArrowRight')).toBe(false);
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
+      id: 'layer-1',
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -293,7 +323,7 @@ describe('Move tool layer nudge shortcuts', () => {
     const view = renderShortcuts();
 
     expect(press('ArrowRight')).toBe(true);
-    updateLayerByTool.mockClear();
+    nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-2'] = {
       id: 'layer-2',
       pos: { x: 40, y: 50 },
@@ -308,18 +338,20 @@ describe('Move tool layer nudge shortcuts', () => {
     );
 
     expect(press('ArrowLeft', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-2',
-      toolArgs: { move: { x: 39, y: 50 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
-  it('re-seeds the nudge position when the active layer moves between renders', () => {
+  it('uses the active layer after it moves between renders', () => {
     enableNudging();
     const view = renderShortcuts();
 
     press('ArrowRight');
-    updateLayerByTool.mockClear();
+    nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-1']!.pos = { x: 50, y: 70 };
     view.rerender(
       <KeyboardEventsProvider>
@@ -328,9 +360,11 @@ describe('Move tool layer nudge shortcuts', () => {
     );
 
     expect(press('ArrowLeft', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 49, y: 70 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -338,7 +372,7 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft')).toBe(false);
-    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
   });
 
   it('allows native modified and editable-target arrow keys', () => {
@@ -350,7 +384,7 @@ describe('Move tool layer nudge shortcuts', () => {
     try {
       expect(press('ArrowLeft', { ctrlKey: true })).toBe(false);
       expect(press('ArrowRight', {}, input)).toBe(false);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       input.remove();
     }
@@ -365,7 +399,7 @@ describe('Move tool layer nudge shortcuts', () => {
 
     try {
       expect(press('ArrowRight', {}, control)).toBe(true);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       control.remove();
     }
@@ -378,7 +412,7 @@ describe('Move tool layer nudge shortcuts', () => {
 
     try {
       expect(press('ArrowLeft')).toBe(false);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       releaseDocumentGesture('brush-stroke', 1);
     }
@@ -402,7 +436,7 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft')).toBe(false);
-    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
   });
 });
 

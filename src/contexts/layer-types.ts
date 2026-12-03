@@ -115,6 +115,8 @@ export type LayersRecord = Record<LayerId, Layer>;
 
 export type LayerPreviewRecord = {
   layer: Layer;
+  /** Logical layer inputs from which this tool preview was materialized. */
+  baseLayer?: Layer;
   toolArgs?: ToolArgs;
   previewType?: 'small-caps-text-draft';
 };

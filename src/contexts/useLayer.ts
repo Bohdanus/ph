@@ -21,7 +21,7 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
-import { drawLayersToCanvas } from './layer-renderer.ts';
+import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
@@ -35,12 +35,16 @@ import {
 } from '../tools/toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import { clearCanvasBackingStore } from '../util/canvas.ts';
-import { layersDifferOnlyByPresentation, sameLayerExceptPresentation } from './layer-presentation.ts';
+import {
+  layersDifferOnlyByPresentation,
+  sameLayerExceptPresentation,
+  sameLayerMaterializationInputs,
+} from './layer-presentation.ts';
 import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
 import { isValidTextLayerGeometry } from './text-layer-edit.ts';
-import { selectionPointPathsToContours } from '../util/selection.ts';
+import { getActiveSelection, selectionPointPathsToContours } from '../util/selection.ts';
 import {
   type ActionType,
   HIDE_LAYER_ACTION,
@@ -67,7 +71,7 @@ import type { TransformToolArgs } from '../tools/transform.ts';
 import type { EraserToolArgs } from '../tools/eraser.ts';
 import type { DodgeBurnToolArgs } from '../tools/dodgeBurn.ts';
 import type { SpongeToolArgs } from '../tools/sponge.ts';
-import type { NewHistoryItem } from './history-types.ts';
+import type { HistoryItem, NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction } from './history-adapter.ts';
@@ -76,6 +80,7 @@ import {
   drawEvaluatedPresentation,
   evaluatePresentation,
   operationsRetainedAfterBake,
+  retainedPresentationOperations,
   stageProcessorInputForTool,
 } from './presentation-evaluator.ts';
 import {
@@ -266,6 +271,10 @@ function normalizeCommittedToolArgs(layer: Layer, args: ToolArgs): ToolArgs | ob
   return retained ?? args;
 }
 
+function sameHistoryEntries(left: readonly HistoryItem[], right: readonly HistoryItem[]): boolean {
+  return left.length === right.length && left.every((entry, index) => entry === right[index]);
+}
+
 async function immutableRaster(bitmap: ImageLayerSource['bitmap']): Promise<ImageLayerSource['bitmap']> {
   if (typeof (bitmap as { close?: unknown }).close === 'function') return bitmap;
   if (!globalThis.createImageBitmap) {
@@ -405,6 +414,19 @@ export const MAX_DOCUMENT_FRAME_AREA = 16777216;
 
 export type ArrangeLayerCommand = 'bring-to-front' | 'bring-forward' | 'send-backward' | 'send-to-back';
 
+type KeyboardNudgeContinuation = {
+  documentId: string;
+  documentRevision: number;
+  layerId: LayerId;
+  renderHistory: readonly HistoryItem[];
+  renderHistoryIndex: number;
+  renderBranchRevision: number;
+  expectedHistory: readonly HistoryItem[];
+  expectedHistoryIndex: number;
+  expectedBranchRevision: number;
+  expectedLayers: LayersRecord;
+};
+
 export const useLayers = () => {
   const [
     {
@@ -441,6 +463,8 @@ export const useLayers = () => {
   const smallCapsDraftLayerIdRef = useRef<LayerId | null>(null);
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
+  const bedrockConversionClaimsRef = useRef(new Set<string>());
+  const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
   useEffect(
@@ -594,6 +618,7 @@ export const useLayers = () => {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
     let currentLayers: LayersRecord;
+    let currentState: ReturnType<typeof getCurrentState> | null = null;
     if (replaceDocument) {
       currentLayers = {};
     } else {
@@ -603,6 +628,7 @@ export const useLayers = () => {
       if (isDocumentGestureOpen()) return;
 
       const current = getCurrentState();
+      currentState = current;
       if (!isStoreMounted() || current.documentId !== documentId || current.documentRevision !== documentRevision) {
         return;
       }
@@ -620,7 +646,11 @@ export const useLayers = () => {
     }
 
     const source: BlankLayerSource = { kind: 'blank', ...params };
-    const layerInsertionAnchor = replaceDocument ? undefined : insertAfterLayerId;
+    let layerInsertionAnchor = replaceDocument ? undefined : insertAfterLayerId;
+    if (layerInsertionAnchor && !currentLayers[layerInsertionAnchor]) {
+      const liveActiveLayerId = currentState?.activeLayerId;
+      layerInsertionAnchor = liveActiveLayerId && currentLayers[liveActiveLayerId] ? liveActiveLayerId : undefined;
+    }
     const newLayer = createLayerSource({ layers: currentLayers, source, insertAfterLayerId: layerInsertionAnchor });
 
     _addLayer(
@@ -774,7 +804,18 @@ export const useLayers = () => {
     return { newLayer, source };
   };
 
-  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>, currentLayers: LayersRecord = layers) => {
+  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>) => {
+    const current = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      isDocumentGestureOpen() ||
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(current)
+    ) {
+      return null;
+    }
+    const currentLayers = current.layers;
     const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
     // `_addLayer` publishes the layer and requests its presentation cache.
@@ -832,11 +873,18 @@ export const useLayers = () => {
     };
   };
 
-  const replaceLayerSource = (
-    id: LayerId,
-    source: EditableToolLayerSource,
-    currentLayers: LayersRecord = layers
-  ): Layer | null => {
+  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource): Layer | null => {
+    const current = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      isDocumentGestureOpen() ||
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(current)
+    ) {
+      return null;
+    }
+    const currentLayers = current.layers;
     const layer = currentLayers[id];
     const nextLayer = buildReplacementLayerSource(id, source, currentLayers);
     if (!layer || !nextLayer) return null;
@@ -856,8 +904,12 @@ export const useLayers = () => {
     try {
       planned = planHistoryAppend({
         item,
-        timeline: { entries: history, cursor: historyIndex, branchRevision },
-        currentFrame: documentFrame,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: current.branchRevision ?? 0,
+        },
+        currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
         currentLayer: layer,
       });
     } catch (error) {
@@ -866,7 +918,7 @@ export const useLayers = () => {
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
-        updates: { layers: { ...currentLayers, [id]: nextLayer } },
+        updates: { layers: { ...current.layers, [id]: nextLayer } },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
@@ -1004,6 +1056,173 @@ export const useLayers = () => {
     return true;
   };
 
+  /**
+   * Commit one keyboard Move nudge against the synchronous store state. Arrow
+   * repeats can arrive before React publishes the previous dispatch, so this
+   * path rebases only a sequence of its own nudges while keeping tool gestures
+   * and arbitrary stale layer writes behind the normal snapshot guard.
+   */
+  const nudgeLayerByKeyboard = ({
+    id,
+    deltaX,
+    deltaY,
+    distance,
+  }: {
+    id: LayerId;
+    deltaX: number;
+    deltaY: number;
+    distance: number;
+  }): boolean => {
+    const reject = () => {
+      keyboardNudgeContinuationRef.current = null;
+      return false;
+    };
+    const current = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      isDocumentGestureOpen() ||
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      !current.hasImage ||
+      current.toolName !== 'reposition' ||
+      current.activeLayerId !== id ||
+      current.totalSize.width !== totalSize.width ||
+      current.totalSize.height !== totalSize.height ||
+      !documentFrameEquals(current.documentFrame ?? documentFrameFromSize(current.totalSize), documentFrame) ||
+      getActiveSelection(current.selections, current.activeSelectionId) !== null ||
+      !Number.isFinite(deltaX) ||
+      !Number.isFinite(deltaY) ||
+      !Number.isFinite(distance) ||
+      distance <= 0
+    ) {
+      return reject();
+    }
+
+    const layer = current.layers[id];
+    if (!layer || layer.isBedrock || isLayerLocked(layer)) return reject();
+
+    const preview = previewLayersRef.current[id];
+    if (preview) {
+      const previewArgs = preview.toolArgs;
+      const isNoOpMovePreview =
+        previewArgs?.toolName === 'reposition' &&
+        'move' in previewArgs &&
+        !!previewArgs.move &&
+        previewArgs.move.x === layer.pos.x &&
+        previewArgs.move.y === layer.pos.y &&
+        !('resize' in previewArgs && previewArgs.resize) &&
+        preview.layer.pos.x === layer.pos.x &&
+        preview.layer.pos.y === layer.pos.y &&
+        preview.layer.pos.width === layer.pos.width &&
+        preview.layer.pos.height === layer.pos.height &&
+        sameLayerExceptPresentation(layer, preview.layer);
+      if (!isNoOpMovePreview) return reject();
+      // Move's final repaint can stage an identity geometry preview after its
+      // no-displacement release. It owns no edit and must not block a later key
+      // nudge or be flushed as a history row.
+      delete previewLayersRef.current[id];
+    }
+
+    const currentBranchRevision = current.branchRevision ?? 0;
+    const timelineMatchesRender =
+      sameHistoryEntries(current.history, history) &&
+      current.historyIndex === historyIndex &&
+      currentBranchRevision === branchRevision;
+    let sequence: KeyboardNudgeContinuation;
+    if (timelineMatchesRender) {
+      if (!layersDifferOnlyByPresentation(layers, current.layers)) return reject();
+      sequence = {
+        documentId,
+        documentRevision,
+        layerId: id,
+        renderHistory: history,
+        renderHistoryIndex: historyIndex,
+        renderBranchRevision: branchRevision,
+        expectedHistory: current.history,
+        expectedHistoryIndex: current.historyIndex,
+        expectedBranchRevision: currentBranchRevision,
+        expectedLayers: current.layers,
+      };
+    } else {
+      const continuation = keyboardNudgeContinuationRef.current;
+      if (
+        !continuation ||
+        continuation.documentId !== documentId ||
+        continuation.documentRevision !== documentRevision ||
+        continuation.layerId !== id ||
+        continuation.renderHistory !== history ||
+        continuation.renderHistoryIndex !== historyIndex ||
+        continuation.renderBranchRevision !== branchRevision ||
+        !sameHistoryEntries(continuation.expectedHistory, current.history) ||
+        continuation.expectedHistoryIndex !== current.historyIndex ||
+        continuation.expectedBranchRevision !== currentBranchRevision ||
+        !layersDifferOnlyByPresentation(continuation.expectedLayers, current.layers)
+      ) {
+        return reject();
+      }
+      sequence = continuation;
+    }
+
+    const x = layer.pos.x + deltaX * distance;
+    const y = layer.pos.y + deltaY * distance;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || (x === layer.pos.x && y === layer.pos.y)) return reject();
+    const nextLayer: Layer = {
+      ...layer,
+      pos: { ...layer.pos, x, y },
+      // A baked raster and its bounds are one presentation cache. Translate both
+      // together so retained operations stay skipped for that cache; an
+      // unpromoted raster without baked bounds remains available for rendering.
+      presentationBounds: layer.presentationBounds
+        ? {
+            ...layer.presentationBounds,
+            x: layer.presentationBounds.x + deltaX * distance,
+            y: layer.presentationBounds.y + deltaY * distance,
+          }
+        : null,
+    };
+    const item = {
+      layerId: id,
+      actionName: TOOL_ACTION,
+      args: { toolName: 'reposition', move: { x, y } },
+    } as const;
+
+    let planned: ReturnType<typeof planHistoryAppend> | undefined;
+    try {
+      planned = planHistoryAppend({
+        item,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: currentBranchRevision,
+        },
+        currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
+        currentLayer: nextLayer,
+      });
+    } catch (error) {
+      console.error('Unable to plan durable history for a keyboard layer nudge', error);
+    }
+
+    dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: { layers: { ...current.layers, [id]: nextLayer } },
+        historyItem: planned?.entry ?? createHistoryItem(item),
+        durableEntry: planned?.durableEntry,
+        ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
+      },
+    });
+
+    const committed = getCurrentState();
+    keyboardNudgeContinuationRef.current = {
+      ...sequence,
+      expectedHistory: committed.history,
+      expectedHistoryIndex: committed.historyIndex,
+      expectedBranchRevision: committed.branchRevision ?? 0,
+      expectedLayers: committed.layers,
+    };
+    return true;
+  };
+
   // honestly, the only dirty tool that needs saving is text and maybe crop
   /**
    * `ownedLayerId` is the ownership scope, and `undefined` is "every preview the map holds".
@@ -1028,9 +1247,14 @@ export const useLayers = () => {
     ownedLayerId?: LayerId,
     {
       preservePreviewState = false,
-      baseLayers = layers,
+      baseLayers: requestedBaseLayers = layers,
     }: { preservePreviewState?: boolean; baseLayers?: LayersRecord } = {}
   ): LayersRecord | null => {
+    const requestState = getCurrentState();
+    const requestIsCurrentDocument =
+      requestState.documentId === documentId && requestState.documentRevision === documentRevision;
+    if (!isStoreMounted() || !requestIsCurrentDocument) return null;
+    const baseLayers = requestIsCurrentDocument ? requestState.layers : requestedBaseLayers;
     // can be run safely if no dirty layer
 
     // special case
@@ -1058,15 +1282,11 @@ export const useLayers = () => {
 
         const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
         delete replacementArgs.editingLayerId;
-        const replaced = replaceLayerSource(
-          activeLayer.id,
-          {
-            kind: 'tool',
-            args: replacementArgs,
-            pos: { ...originalPos },
-          },
-          baseLayers
-        );
+        const replaced = replaceLayerSource(activeLayer.id, {
+          kind: 'tool',
+          args: replacementArgs,
+          pos: { ...originalPos },
+        });
         if (!replaced) return null;
 
         const { editingLayerId, ...persistedArgs } = args;
@@ -1152,7 +1372,7 @@ export const useLayers = () => {
             },
             pos,
           };
-          const replaced = replaceLayerSource(activeLayer.id, source, baseLayers);
+          const replaced = replaceLayerSource(activeLayer.id, source);
           if (!replaced) return null;
 
           const { editingLayerId, ...persistedArgs } = args;
@@ -1168,7 +1388,8 @@ export const useLayers = () => {
 
       const { editingLayerId, ...persistedArgs } = args;
       void editingLayerId;
-      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, baseLayers);
+      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } });
+      if (!layer) return null;
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
         setToolArgs(cleared);
@@ -1200,6 +1421,21 @@ export const useLayers = () => {
         console.error(previewRefusal);
         continue;
       }
+      const liveLayer = baseLayers[id];
+      if (!liveLayer) {
+        if (!preservePreviewState) delete previewLayersRef.current[id];
+        continue;
+      }
+      if (
+        preview.toolArgs &&
+        (!preview.baseLayer ||
+          !sameLayerMaterializationInputs(preview.baseLayer, liveLayer) ||
+          isLayerLocked(liveLayer))
+      ) {
+        console.error('Unable to commit a tool preview after its layer inputs or lock state changed');
+        if (!preservePreviewState) delete previewLayersRef.current[id];
+        continue;
+      }
       const previewToolArgs = preview.toolArgs as ToolArgs | undefined;
       const previewProcessor = previewToolName ? findToolProcessor(previewToolName) : null;
       const retainsSourceRaster =
@@ -1208,10 +1444,19 @@ export const useLayers = () => {
         (previewToolArgs !== undefined && isTransformArgs(previewToolArgs) && previewToolArgs.trapezoid === 0);
       const layer = {
         ...preview.layer,
+        // A preview owns pixels and geometry, while the store owns the latest
+        // independent layer properties. Rebase those properties so a same-turn
+        // hide, rename, opacity, blend, or reorder cannot be undone by flushing
+        // a callback retained from the preview's render.
+        name: liveLayer.name,
+        isBedrock: liveLayer.isBedrock,
+        visible: liveLayer.visible,
+        opacity: liveLayer.opacity,
+        ...(Object.hasOwn(liveLayer, 'fillOpacity') ? { fillOpacity: liveLayer.fillOpacity } : {}),
+        locked: liveLayer.locked,
+        blendMode: liveLayer.blendMode,
+        order: liveLayer.order,
         ...(retainsSourceRaster && baseLayers[id] ? { bitmap: baseLayers[id].bitmap } : {}),
-        // Text edit previews have no tool args. Their visibility override hides retained source
-        // pixels during editing, but must never replace the committed layer's visibility.
-        ...(!preview.toolArgs && baseLayers[id] ? { visible: baseLayers[id].visible } : {}),
         pos: { ...preview.layer.pos },
         operations: [...preview.layer.operations],
       };
@@ -1256,10 +1501,25 @@ export const useLayers = () => {
           } as const;
           let planned: ReturnType<typeof planHistoryAppend> | undefined;
           try {
+            // A prior preview in this same flush may already have dispatched an
+            // append. Always plan against the store's synchronous live timeline
+            // so redo truncation, cursor, revision, and frame are exact.
+            const appendState = getCurrentState();
+            if (
+              !isStoreMounted() ||
+              appendState.documentId !== documentId ||
+              appendState.documentRevision !== documentRevision
+            ) {
+              return null;
+            }
             planned = planHistoryAppend({
               item,
-              timeline: { entries: history, cursor: historyIndex, branchRevision },
-              currentFrame: documentFrame,
+              timeline: {
+                entries: appendState.history,
+                cursor: appendState.historyIndex,
+                branchRevision: appendState.branchRevision ?? 0,
+              },
+              currentFrame: appendState.documentFrame ?? documentFrameFromSize(appendState.totalSize),
               currentLayer: committedLayers[pendingEdit.layerId],
             });
           } catch (error) {
@@ -1579,6 +1839,8 @@ export const useLayers = () => {
     const { toolName: toolArgsToolName } = toolArgs;
     const processor = findToolProcessor(toolArgsToolName);
     if (!processor) return false;
+    const preview = previewLayersRef.current[id];
+    const previewBaseLayer = preview?.baseLayer ?? layer;
 
     // A `ctx.filter` assignment the engine discards leaves the layer unchanged, so the tool is
     // refused here rather than previewed as a no-op that `commitDirtyTool` later records. Above
@@ -1611,7 +1873,7 @@ export const useLayers = () => {
           tmpCanvas: null,
           presentationBounds: null,
         };
-        previewLayersRef.current[id] = { layer: previewLayer, toolArgs };
+        previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
         drawAllLayers();
         return true;
       } catch (error) {
@@ -1627,7 +1889,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, toolArgs };
+      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
       drawAllLayers();
       return true;
     }
@@ -1642,12 +1904,10 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, toolArgs };
+      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
       drawAllLayers();
       return true;
     }
-
-    const preview = previewLayersRef.current[id];
 
     // Check for incremental eraser brush-mode
     let incrementalEraserArgs: EraserToolArgs | null = null;
@@ -1743,7 +2003,7 @@ export const useLayers = () => {
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    previewLayersRef.current[id] = { layer: previewLayer, toolArgs };
+    previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
 
     drawAllLayers();
     return true;
@@ -2078,6 +2338,17 @@ export const useLayers = () => {
   }
 
   const applyDocumentCrop = (rect: { x1: number; y1: number; x2: number; y2: number }, angle = 0): boolean => {
+    const current = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(current)
+    ) {
+      return false;
+    }
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+
     if (![rect.x1, rect.y1, rect.x2, rect.y2, angle].every((value) => Number.isFinite(value))) {
       console.warn('applyDocumentCrop refused a non-finite crop rectangle');
       return false;
@@ -2105,7 +2376,7 @@ export const useLayers = () => {
       return false;
     }
 
-    const nextFrame = canvasRectToDocumentFrame({ x, y, width, height }, documentFrame);
+    const nextFrame = canvasRectToDocumentFrame({ x, y, width, height }, currentFrame);
     if (!isValidDocumentFrame(nextFrame)) return false;
     const transform =
       angle === 0
@@ -2115,7 +2386,7 @@ export const useLayers = () => {
             y: nextFrame.y + nextFrame.height / 2,
           });
     const documentTransform = transform && !isIdentityAffineTransform(transform) ? transform : undefined;
-    if (!documentTransform && documentFrameEquals(documentFrame, nextFrame)) return false;
+    if (!documentTransform && documentFrameEquals(currentFrame, nextFrame)) return false;
 
     // The append boundary derives the same durable entry as the adapter. The
     // store publishes it only when its preconditions prove the durable shadow
@@ -2125,19 +2396,23 @@ export const useLayers = () => {
         layerId: 'document',
         actionName: SET_DOCUMENT_FRAME_ACTION,
         args: {
-          previousFrame: documentFrame,
+          previousFrame: currentFrame,
           nextFrame,
           ...(documentTransform ? { transform: documentTransform } : {}),
         },
       },
-      timeline: { entries: history, cursor: historyIndex, branchRevision },
-      currentFrame: documentFrame,
+      timeline: {
+        entries: current.history,
+        cursor: current.historyIndex,
+        branchRevision: current.branchRevision ?? 0,
+      },
+      currentFrame,
     });
-    let nextLayers = layers;
+    let nextLayers = current.layers;
     if (documentTransform) {
       try {
         nextLayers = Object.fromEntries(
-          Object.values(layers).map((layer) => [
+          Object.values(current.layers).map((layer) => [
             layer.id,
             transformLayerForDocument(layer, documentTransform, `${entry.id}:${layer.id}`),
           ])
@@ -2164,42 +2439,94 @@ export const useLayers = () => {
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
-    const currentLayers = commitDirtyTool();
+    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    const requestState = getCurrentState();
+    if (
+      requestState.documentId !== documentId ||
+      requestState.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(requestState) ||
+      renderSelector.source === 'pending'
+    ) {
+      return null;
+    }
+
+    const currentLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
     if (currentLayers === null) return null;
 
-    // getBitmap of the canvas
-    if (!canvasRef.current) return null;
-    const canvasBitmap = await createImageBitmap(canvasRef.current);
-    const source = {
-      kind: 'image',
-      bitmap: canvasBitmap,
-      name,
-      pos: { x: documentFrame.x, y: documentFrame.y, ...totalSize },
-      isBedrock: false,
-    } satisfies ImageLayerSource;
+    const mergeState = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      isDocumentGestureOpen() ||
+      mergeState.documentId !== requestState.documentId ||
+      hasPendingDirtyToolState() ||
+      !layersDifferOnlyByPresentation(currentLayers, mergeState.layers)
+    ) {
+      return null;
+    }
 
-    const layer = createLayerSource({
-      layers: currentLayers,
-      source,
-    });
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const mergeFrame = mergeState.documentFrame ?? documentFrameFromSize(mergeState.totalSize);
+    const canvasBitmap = await createImageBitmap(canvas);
+    let published = false;
+    try {
+      const latestState = getCurrentState();
+      const timelineUnchanged =
+        sameHistoryEntries(mergeState.history, latestState.history) &&
+        mergeState.historyIndex === latestState.historyIndex &&
+        (mergeState.branchRevision ?? 0) === (latestState.branchRevision ?? 0);
+      const documentGeometryUnchanged =
+        mergeState.totalSize.width === latestState.totalSize.width &&
+        mergeState.totalSize.height === latestState.totalSize.height &&
+        documentFrameEquals(mergeFrame, latestState.documentFrame ?? documentFrameFromSize(latestState.totalSize));
+      if (
+        !isStoreMounted() ||
+        isDocumentGestureOpen() ||
+        latestState.documentId !== mergeState.documentId ||
+        latestState.documentRevision !== mergeState.documentRevision ||
+        !timelineUnchanged ||
+        !documentGeometryUnchanged ||
+        hasPendingDirtyToolState() ||
+        canvasRef.current !== canvas ||
+        !layersDifferOnlyByPresentation(mergeState.layers, latestState.layers)
+      ) {
+        return null;
+      }
 
-    const newLayers = { [layer.id]: layer } as LayersRecord;
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
-      payload: {
-        updates: { layers: newLayers, activeLayerId: layer.id },
-        historyItem: createHistoryItem({
-          layerId: layer.id,
-          actionName: MERGE_ACTION,
-          args: source,
-        }),
-      },
-    });
-    // The merged raster is created by a bare `createImageBitmap`, so this is the only
-    // registration it will ever get. It is aliased by `layer.bitmap`,
-    // `layer.source.bitmap` and the merge entry's `args` at once.
-    adoptLayerBitmaps([source.bitmap]);
-    return layer;
+      const source = {
+        kind: 'image',
+        bitmap: canvasBitmap,
+        name,
+        pos: { x: mergeFrame.x, y: mergeFrame.y, ...mergeState.totalSize },
+        isBedrock: false,
+      } satisfies ImageLayerSource;
+
+      const layer = createLayerSource({
+        layers: latestState.layers,
+        source,
+      });
+
+      const newLayers = { [layer.id]: layer } as LayersRecord;
+      dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: newLayers, activeLayerId: layer.id },
+          historyItem: createHistoryItem({
+            layerId: layer.id,
+            actionName: MERGE_ACTION,
+            args: source,
+          }),
+        },
+      });
+      published = true;
+      // The merged raster is created by a bare `createImageBitmap`, so this is the only
+      // registration it will ever get. It is aliased by `layer.bitmap`,
+      // `layer.source.bitmap` and the merge entry's `args` at once.
+      adoptLayerBitmaps([source.bitmap]);
+      return layer;
+    } finally {
+      if (!published && typeof (canvasBitmap as { close?: unknown }).close === 'function') canvasBitmap.close();
+    }
   }
 
   async function mergeAllLayers(): Promise<Layer | null> {
@@ -2240,47 +2567,195 @@ export const useLayers = () => {
    */
   async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    // Every refusal is decided before anything is committed or dispatched, so a
-    // conversion that cannot be done leaves the document exactly as it was.
-    if (!bedrockId) return null;
-    const bedrock = layers[bedrockId];
-    if (!bedrock?.isBedrock) return null;
-    if (Object.keys(layers).length !== 1) return null;
+    if (!bedrockId || !isStoreMounted() || isDocumentGestureOpen()) return null;
 
-    const pixels = bedrock.bitmap ?? bedrock.tmpCanvas;
-    if (!pixels) return null;
+    // This action can await raster materialization. Admit it only from a current
+    // logical snapshot; a cache-only promotion is safe, but a pending edit,
+    // replacement, or concurrent history write must not be captured and replayed
+    // as a conversion.
+    const requestState = getCurrentState();
+    const requestLayer = requestState.layers[bedrockId];
+    if (
+      requestState.documentId !== documentId ||
+      requestState.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(requestState) ||
+      renderSelector.source === 'pending' ||
+      !requestLayer?.isBedrock ||
+      !requestLayer.visible ||
+      Object.keys(requestState.layers).length !== 1
+    ) {
+      return null;
+    }
 
-    const currentLayers = commitDirtyTool();
-    if (currentLayers === null) return null;
+    const claimKey = `${requestState.documentId}:${bedrockId}`;
+    if (bedrockConversionClaimsRef.current.has(claimKey)) return null;
+    bedrockConversionClaimsRef.current.add(claimKey);
 
-    // Through `immutableRaster`, so the editable layer can never alias a mutable
-    // surface: a `File > New` backing image is an OffscreenCanvas, and aliasing it
-    // would let a later pixel edit write through the layer that replaced it. An
-    // ImageBitmap is immutable already and is shared, which is the aliasing
-    // `createLayerFromBitmap` already performs against a document's first entry.
-    const bitmap = await immutableRaster(pixels);
+    let bitmap: ImageLayerSource['bitmap'] | null = null;
+    let ownsBitmap = false;
+    let adopted = false;
+    let rasterCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
+    let sourcePosition: Layer['pos'] | null = null;
+    try {
+      // Flush a completed preview before capturing the source pixels. An open
+      // gesture was refused above because its draft still belongs to its owner.
+      const committedLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
+      if (committedLayers === null) return null;
 
-    const source: ImageLayerSource = {
-      kind: 'image',
-      bitmap,
-      name: bedrock.name,
-      pos: { ...bedrock.pos },
-      isBedrock: false,
-    };
+      // A dirty commit can synchronously append its own history row. Capture the
+      // resulting state, not the pre-flush render snapshot, for the async guard.
+      const conversionState = getCurrentState();
+      const bedrock = conversionState.layers[bedrockId];
+      if (
+        !isStoreMounted() ||
+        isDocumentGestureOpen() ||
+        hasPendingDirtyToolState() ||
+        conversionState.documentId !== requestState.documentId ||
+        conversionState.documentRevision !== requestState.documentRevision ||
+        Object.keys(conversionState.layers).length !== 1 ||
+        !bedrock?.isBedrock ||
+        !layersDifferOnlyByPresentation(committedLayers, conversionState.layers)
+      ) {
+        return null;
+      }
 
-    const converted = createLayerSource({ layerId: bedrockId, layers: currentLayers, source });
+      // A filter with spatial spill such as Blur has no finite source bound in
+      // the layer-operation model. Baking only the current frame would discard
+      // pixels that a later canvas expansion should reveal, so keep that
+      // operation on the editable Background until history can retain its full
+      // footprint.
+      if (
+        bedrock.operations.some(
+          (operation) => operation.enabled && operation.kind === 'filter' && operation.args.toolName === 'blur'
+        )
+      ) {
+        console.error('Unable to convert a Background with a retained Blur operation');
+        return null;
+      }
 
-    _addLayer(
-      converted,
-      { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
-      undefined,
-      currentLayers
-    );
-    // One registration covers all three aliases the raster now has:
-    // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
-    adoptLayerBitmaps([bitmap]);
-    drawAllLayers();
-    return converted;
+      let pixels = bedrock.tmpCanvas ?? bedrock.bitmap;
+      if (!pixels) return null;
+      sourcePosition = { ...(bedrock.presentationBounds ?? bedrock.pos) };
+
+      const hasVisibleRetainedOperations = bedrock.operations.some((operation) => operation.enabled);
+      if (!bedrock.presentationBounds && hasVisibleRetainedOperations) {
+        // Freeze the same retained operations the renderer displays. Include both
+        // the full evaluated layer extent and the current frame: the frame is a
+        // viewport, while filters can paint beyond the source edge into it.
+        try {
+          for (const operation of bedrock.operations) {
+            if (!operation.enabled || operation.kind === 'affine-transform') continue;
+            const refusal = canvasFilterRefusal(operation.args.toolName);
+            if (refusal) {
+              console.error(refusal);
+              return null;
+            }
+          }
+
+          const presentation = evaluatePresentation({
+            position: bedrock.pos,
+            sourceSize: { width: bedrock.pos.width, height: bedrock.pos.height },
+            operations: retainedPresentationOperations(bedrock),
+          });
+          const frame = conversionState.documentFrame ?? documentFrameFromSize(conversionState.totalSize);
+          const bounds = presentation.bounds;
+          const left = frame.x - Math.ceil(frame.x - Math.min(frame.x, bounds.x));
+          const top = frame.y - Math.ceil(frame.y - Math.min(frame.y, bounds.y));
+          const right = frame.x + Math.ceil(Math.max(frame.x + frame.width, bounds.x + bounds.width) - frame.x);
+          const bottom = frame.y + Math.ceil(Math.max(frame.y + frame.height, bounds.y + bounds.height) - frame.y);
+          const rasterFrame = { x: left, y: top, width: right - left, height: bottom - top };
+          const rasterSize = documentFrameSize(rasterFrame);
+          assertWithinDocumentPixelBudget(rasterSize, 'Background layer conversion');
+          rasterFrame.width = rasterSize.width;
+          rasterFrame.height = rasterSize.height;
+          rasterCanvas = createPresentationCanvas(rasterSize.width, rasterSize.height);
+          const context = rasterCanvas.getContext('2d');
+          if (!context) return null;
+          if (!drawLayerSource(context as CanvasRenderingContext2D, bedrock, bedrock.pos, rasterFrame)) return null;
+
+          pixels = rasterCanvas;
+          sourcePosition = { ...rasterFrame };
+          ownsBitmap = true;
+        } catch (error) {
+          console.error('Unable to materialize the Background layer presentation', error);
+          return null;
+        }
+      } else {
+        // A raster tool writes its newest pixels to tmpCanvas while the older
+        // source bitmap remains attached for cache and replay purposes. The
+        // renderer reads tmpCanvas first, so conversion must do the same.
+        ownsBitmap = typeof (pixels as { close?: unknown }).close !== 'function';
+      }
+
+      // Through `immutableRaster`, so the editable layer can never alias a
+      // mutable surface. The request keeps the original pixels alive until this
+      // copy settles; only a copy owned by this conversion may be closed on
+      // refusal below.
+      bitmap = await immutableRaster(pixels);
+      if (rasterCanvas) {
+        rasterCanvas.width = 0;
+        rasterCanvas.height = 0;
+        rasterCanvas = null;
+      }
+
+      const latestState = getCurrentState();
+      const latestBedrock = latestState.layers[bedrockId];
+      const timelineUnchanged =
+        latestState.history === conversionState.history &&
+        latestState.historyIndex === conversionState.historyIndex &&
+        (latestState.branchRevision ?? 0) === (conversionState.branchRevision ?? 0);
+      const documentGeometryUnchanged =
+        latestState.totalSize.width === conversionState.totalSize.width &&
+        latestState.totalSize.height === conversionState.totalSize.height &&
+        documentFrameEquals(
+          latestState.documentFrame ?? documentFrameFromSize(latestState.totalSize),
+          conversionState.documentFrame ?? documentFrameFromSize(conversionState.totalSize)
+        );
+      if (
+        !isStoreMounted() ||
+        isDocumentGestureOpen() ||
+        hasPendingDirtyToolState() ||
+        latestState.documentId !== conversionState.documentId ||
+        latestState.documentRevision !== conversionState.documentRevision ||
+        !timelineUnchanged ||
+        !documentGeometryUnchanged ||
+        Object.keys(latestState.layers).length !== 1 ||
+        !latestBedrock?.isBedrock ||
+        !layersDifferOnlyByPresentation(conversionState.layers, latestState.layers)
+      ) {
+        return null;
+      }
+
+      const source: ImageLayerSource = {
+        kind: 'image',
+        bitmap,
+        name: latestBedrock.name,
+        pos: { ...sourcePosition! },
+        isBedrock: false,
+      };
+
+      const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
+
+      _addLayer(
+        converted,
+        { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
+        undefined,
+        latestState.layers
+      );
+      // One registration covers all three aliases the raster now has:
+      // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
+      adoptLayerBitmaps([bitmap]);
+      adopted = true;
+      drawAllLayers();
+      return converted;
+    } finally {
+      bedrockConversionClaimsRef.current.delete(claimKey);
+      if (rasterCanvas) {
+        rasterCanvas.width = 0;
+        rasterCanvas.height = 0;
+      }
+      if (bitmap && ownsBitmap && !adopted) (bitmap as ImageBitmap).close();
+    }
   }
 
   return {
@@ -2291,6 +2766,7 @@ export const useLayers = () => {
 
     tempUpdateLayer,
     updateLayerByTool,
+    nudgeLayerByKeyboard,
     commitDirtyTool,
     getLayersForAutosave,
     cancelLayerPreview,

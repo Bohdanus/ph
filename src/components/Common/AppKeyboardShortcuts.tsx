@@ -150,7 +150,7 @@ export const AppKeyboardShortcuts = () => {
   const { copyActiveSelection, hasActiveSelection, pasteSelectionClipboard, pasteSystemClipboardImage, layerViaCopy } =
     useSelectionClipboard();
   const { openSaveImageDialog } = useFile();
-  const { arrangeLayer, commitDirtyTool, updateLayerByTool } = useLayers();
+  const { arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard } = useLayers();
   const { layersVisible, toggleLayersVisibility } = usePanelLayout();
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const canNudgeActiveLayer =
@@ -182,13 +182,6 @@ export const AppKeyboardShortcuts = () => {
     mutatesDocument: false,
     onKeyDown: toggleLayersPanel,
   });
-  // Shortcut closures share this pending position until React renders the committed layer.
-  // A render seeds a fresh value from the store, including external layer moves or a new active layer.
-  const nudgeState = {
-    position: activeLayer ? { layerId: activeLayer.id, x: activeLayer.pos.x, y: activeLayer.pos.y } : null,
-    requestSequence: 0,
-  };
-
   const selectBrushTool = (shiftKey = false) => {
     if (shiftKey) {
       const current = brushGroup.includes(toolName as (typeof brushGroup)[number]) ? toolName : 'brush';
@@ -383,37 +376,10 @@ export const AppKeyboardShortcuts = () => {
   const handleLayerNudge = (deltaX: number, deltaY: number) => (event: KeyboardEvent) => {
     // Preserve arrow keys already claimed by a focused toolbar or other control.
     if (event.defaultPrevented) return;
-    event.preventDefault();
     if (!activeLayer || !canNudgeActiveLayer) return;
 
     const distance = event.shiftKey ? MOVE_NUDGE_SHIFT_STEP : MOVE_NUDGE_STEP;
-    const currentPosition =
-      nudgeState.position?.layerId === activeLayer.id
-        ? nudgeState.position
-        : { layerId: activeLayer.id, x: activeLayer.pos.x, y: activeLayer.pos.y };
-    const nextPosition = {
-      layerId: activeLayer.id,
-      x: currentPosition.x + deltaX * distance,
-      y: currentPosition.y + deltaY * distance,
-    };
-    nudgeState.position = nextPosition;
-    const requestSequence = ++nudgeState.requestSequence;
-
-    void updateLayerByTool({
-      id: activeLayer.id,
-      toolArgs: {
-        move: { x: nextPosition.x, y: nextPosition.y },
-        toolName: 'reposition',
-      },
-    }).catch((error: unknown) => {
-      if (nudgeState.requestSequence === requestSequence) {
-        // A previous rapid nudge may already be queued for the store but not reflected in this
-        // render's `activeLayer`. Roll back only this failed step, preserving the prior pending
-        // position so the next key event cannot overwrite an earlier successful nudge.
-        nudgeState.position = { ...currentPosition };
-      }
-      console.error('Unable to nudge the active layer', error);
-    });
+    if (nudgeLayerByKeyboard({ id: activeLayer.id, deltaX, deltaY, distance })) event.preventDefault();
   };
 
   /** `0` is Opacity 100% and `1` is Opacity 10%, exactly as Adobe documents them. */
