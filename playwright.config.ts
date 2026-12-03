@@ -205,7 +205,7 @@ export default defineConfig({
     // above. `--strictPort` makes a port clash a hard failure rather than Vite's
     // default silent hop to 5174, which would leave the tests pointed at a server
     // this run never started.
-    command: `npm run dev -- --port ${port} --strictPort`,
+    command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
     url: baseUrl,
     // NEVER TRUE, AND NOT CONFIGURABLE. There is no environment variable, no
     // argument and no field to turn this on, and that is the point.

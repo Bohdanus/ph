@@ -1174,6 +1174,13 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     expect(JSON.stringify(config.reporter)).toContain(expectedCi ? 'github' : 'list');
   });
 
+  it('binds the Playwright server to the configured loopback probe address', () => {
+    expect(playwrightConfig.webServer).toMatchObject({
+      command: expect.stringContaining('--host 127.0.0.1'),
+      url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+    });
+  });
+
   it('turns flaky tests into failures on every run, not only under CI', () => {
     expect(
       playwrightConfig.failOnFlakyTests,
