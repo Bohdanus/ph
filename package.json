@@ -8,7 +8,7 @@
     "start": "vite",
     "dev": "vite",
     "build": "node scripts/ph-heavy.mjs build -- vite build --logLevel silent",
-    "dist": "vite build",
+    "dist": "node scripts/ph-heavy.mjs dist -- vite build",
     "swarm": "node scripts/agent-board.mjs",
     "repo:state": "node scripts/repo-state-gate.mjs",
     "repo:state:recover-auto-merge": "node scripts/recover-stale-auto-merge.mjs",
@@ -71,6 +71,7 @@
     "pregate:verify": "node scripts/assert-worktree.mjs",
     "pregate:commit": "node scripts/assert-worktree.mjs",
     "pregate:push": "node scripts/assert-worktree.mjs",
+    "predist": "node scripts/assert-worktree.mjs",
     "main:freeze": "node scripts/main-freeze.mjs freeze"
   },
   "engines": {
