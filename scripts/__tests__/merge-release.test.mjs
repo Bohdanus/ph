@@ -533,6 +533,15 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
         transition: { previousBase: earlier, newBase: later },
       });
       expect(nonAdjacent).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
+
+      const spanningResults = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: owner,
+        transition: { previousBase: previous, newBase: later },
+      });
+
+      expect(spanningResults).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
       expect(owner.listIssues({ claimedBy: 'feat/cas-exact-tip' }).map((issue) => issue.id)).toEqual([id]);
     });
 

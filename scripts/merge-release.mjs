@@ -310,10 +310,12 @@ export function releaseMerged({
       ['rev-parse', '--verify', '--end-of-options', `${transition.previousBase}^{commit}`],
       repoRoot
     );
-    const currentTip = git(['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], repoRoot);
+    const currentBase = git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${base}^{commit}`], repoRoot);
     const firstParent = tip ? git(['rev-parse', '--verify', '--end-of-options', `${tip}^1`], repoRoot) : null;
-    // The claim is released only for work introduced by this exact update-ref step.
-    if (!tip || !previous || !currentTip || tip !== currentTip || firstParent !== previous) {
+    // The claim is released only for a branch this exact landing brought in, so the
+    // pinned tips must still describe the current single landing: the previous tip is
+    // the new commit's first parent, and the new tip equals the current base.
+    if (!tip || !previous || !currentBase || tip !== currentBase || firstParent !== previous) {
       return [
         {
           worktree: path.basename(repoRoot),

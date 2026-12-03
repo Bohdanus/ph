@@ -593,7 +593,6 @@ crashDescribe('real CLI landing crash matrix', () => {
     expect(git(repo.root, 'rev-parse', 'HEAD')).toBe(finalMain);
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
   });
-
   it('refuses a follow-up landing when mirror recovery fails and preserves the evidence', () => {
     const repo = createCrashRepo();
     const followupPins = addFollowupCandidate(repo);

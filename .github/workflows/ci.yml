@@ -239,12 +239,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Scope the migration bypass to this test process so Windows-only internals
-      # can be exercised without weakening production orchestration guards.
+      # Native Windows orchestration is unsupported; these integration suites
+      # exercise POSIX locks, process groups, and filesystem semantics.
       - name: Run script unit tests on Windows
         env:
           PH_ALLOW_WIN32: '1'
-        run: npm run test -- scripts/__tests__
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
 
       - name: Run E2E helper unit tests on Windows
         run: npm run test:e2e:unit
@@ -382,7 +382,7 @@ jobs:
         # `scripts/chrome-for-testing.ts` holds one reviewed version for all
         # platforms; the installer verifies the executable version before Playwright
         # launches it. Linux also installs Chromium's shared system dependencies.
-        # The probe disables breakpad but keeps the default Windows sandbox enabled.
+        # Windows reads the executable version resource without starting Chrome.
         # Windows CI installs under ProgramFiles so the sandbox can access the executable.
         run: ${{ matrix.install-command }}
 

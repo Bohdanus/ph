@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -11,12 +12,18 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { landCas, runCasShadow } from '../lib/landing/cas.mjs';
-import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
+import {
+  convergeCheckout,
+  findIgnoredCheckoutConflicts,
+  freezeCheckout,
+  freezeStatus,
+  thawCheckout,
+} from '../lib/landing/converge.mjs';
 import { withWritableMainMirror } from '../main-landing.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -65,7 +72,7 @@ function createRepo({ syncCandidate = false } = {}) {
   };
 }
 
-function createConvergeRepo() {
+function createConvergeRepo({ trackedPath = 'nested/deep/fresh.sh', ignorePattern = trackedPath } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ph-converge-'));
   roots.push(root);
   const git = (...args) =>
@@ -74,6 +81,7 @@ function createConvergeRepo() {
   git('init', '-q', '-b', 'main');
   git('config', 'user.name', 'Orchestration Test');
   git('config', 'user.email', 'orchestration-test@example.invalid');
+  writeFileSync(join(root, '.gitignore'), ignorePattern + '\n');
   writeFileSync(join(root, 'delete.txt'), 'delete this\n');
   writeFileSync(join(root, 'rename.txt'), 'move this\n');
   writeFileSync(join(root, 'mode.sh'), 'mode change\n');
@@ -84,11 +92,12 @@ function createConvergeRepo() {
   git('checkout', '-q', '-b', 'task/tree-change');
   git('rm', '-q', 'delete.txt');
   git('mv', 'rename.txt', 'moved.txt');
-  mkdirSync(join(root, 'nested', 'deep'), { recursive: true });
-  writeFileSync(join(root, 'nested', 'deep', 'fresh.sh'), 'new executable\n');
+  const trackedAbsolutePath = join(root, trackedPath);
+  mkdirSync(dirname(trackedAbsolutePath), { recursive: true });
+  writeFileSync(trackedAbsolutePath, 'new executable\n');
   chmodSync(join(root, 'mode.sh'), 0o755);
-  chmodSync(join(root, 'nested', 'deep', 'fresh.sh'), 0o755);
-  git('add', '-A');
+  chmodSync(trackedAbsolutePath, 0o755);
+  git('add', '-A', '-f');
   git('commit', '-qm', 'add delete rename and modes');
   const target = git('rev-parse', 'refs/heads/task/tree-change');
   git('checkout', '-q', 'main');
@@ -512,6 +521,321 @@ describe('compare-and-swap main landing', () => {
     expect(readFileSync(join(repo.root, 'late-edit.txt'), 'utf8')).toBe('late edit\n');
     expect(repo.git('rev-parse', 'HEAD')).toBe(checkoutHead);
     expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses checkout when an ignored collision appears after the recovery archive', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nif [ "$1" = committed ]; then\n' +
+        '  while IFS=" " read -r old new ref; do\n' +
+        '    if [ "$ref" = HEAD ]; then mkdir -p nested/deep; printf "late ignored data\\n" > nested/deep/fresh.sh; break; fi\n' +
+        '  done\nfi\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+    expect(result.reason).toContain('untracked working tree files would be overwritten');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toThrow();
+    expect(repo.git('rev-parse', 'refs/heads/main')).toBe(repo.target);
+    expect(repo.git('rev-parse', 'HEAD')).not.toBe(repo.target);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const retry = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(retry).toMatchObject({ ok: false });
+    expect(retry.reason).toContain('new ignored collision appeared during safe converge');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('preserves a late replacement of an already archived ignored collision', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nif [ "$1" = committed ]; then\n' +
+        '  while IFS=" " read -r old new ref; do\n' +
+        '    if [ "$ref" = HEAD ]; then mkdir -p nested/deep; printf "replacement ignored data\\n" > nested/deep/fresh.sh; break; fi\n' +
+        '  done\nfi\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+    mkdirSync(join(repo.root, 'nested/deep'), { recursive: true });
+    writeFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'archived ignored data\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+    expect(result.reason).toContain('would be overwritten by checkout');
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toBe('archived ignored data');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('replacement ignored data\n');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const retry = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(retry).toMatchObject({ ok: false });
+    expect(retry.reason).toContain('ignored collision changed after its recovery archive was created');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('replacement ignored data\n');
+    expect(repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toBe('archived ignored data');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('archives an ignored collision even when status reports a clean checkout', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    mkdirSync(join(repo.root, 'nested', 'deep'), { recursive: true });
+    writeFileSync(join(repo.root, 'nested', 'deep', 'fresh.sh'), 'ignored local data\n');
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, recovered: true });
+    expect(repo.git('show', result.archiveRef + ':nested/deep/fresh.sh')).toBe('ignored local data');
+    expect(repo.git('show', 'HEAD:nested/deep/fresh.sh')).toBe('new executable');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses recovery when a new ignored collision appears after the archive is written', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nwhile IFS=" " read -r old new ref; do\n' +
+        '  case "$ref" in refs/archive/main-checkout/*) mkdir -p nested/deep; printf "late ignored data\\n" > nested/deep/fresh.sh; break;; esac\n' +
+        'done\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'main checkout changed after its recovery archive was created; preserve it before converge',
+    });
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.base);
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toThrow();
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it.each([
+    {
+      description: 'case-insensitive',
+      ignoredPath: 'nested/deep/foo.txt',
+      trackedPath: 'nested/deep/Foo.txt',
+    },
+    {
+      description: 'Unicode-normalization',
+      ignoredPath: 'nested/deep/cafe\u0301.txt',
+      trackedPath: 'nested/deep/caf\u00e9.txt',
+    },
+  ])('detects ignored $description path aliases', ({ ignoredPath, trackedPath }) => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-path-alias-'));
+    roots.push(root);
+    mkdirSync(dirname(join(root, ignoredPath)), { recursive: true });
+    writeFileSync(join(root, ignoredPath), 'ignored local data\n');
+    const expected = existsSync(join(root, trackedPath)) ? [ignoredPath] : [];
+
+    expect(
+      findIgnoredCheckoutConflicts({ cwd: root, ignoredPaths: [ignoredPath], trackedPaths: [trackedPath] })
+    ).toEqual(expected);
+  });
+
+  it('does not treat case-fold-equivalent hard links as one directory entry', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-hardlink-path-'));
+    roots.push(root);
+    const ignoredPath = 'Stra\u00dfe.txt';
+    const trackedPath = 'STRASSE.txt';
+    writeFileSync(join(root, ignoredPath), 'ignored local data\n');
+    if (existsSync(join(root, trackedPath))) {
+      expect(
+        findIgnoredCheckoutConflicts({ cwd: root, ignoredPaths: [ignoredPath], trackedPaths: [trackedPath] })
+      ).toEqual([ignoredPath]);
+      return;
+    }
+    linkSync(join(root, ignoredPath), join(root, trackedPath));
+
+    expect(
+      findIgnoredCheckoutConflicts({ cwd: root, ignoredPaths: [ignoredPath], trackedPaths: [trackedPath] })
+    ).toEqual([]);
+  });
+
+  it('fails closed when an ignored path comparison traverses a symlinked parent', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-symlink-path-'));
+    roots.push(root);
+    const realDirectory = join(root, 'real');
+    mkdirSync(realDirectory);
+    writeFileSync(join(realDirectory, 'foo.txt'), 'ignored local data\n');
+    symlinkSync(realDirectory, join(root, 'alias'), 'dir');
+
+    expect(() =>
+      findIgnoredCheckoutConflicts({
+        cwd: root,
+        ignoredPaths: ['alias/foo.txt'],
+        trackedPaths: ['alias/Foo.txt'],
+      })
+    ).toThrow(/symbolic-link parent/);
+  });
+
+  it.each([
+    {
+      description: 'case-insensitive',
+      trackedPath: 'nested/deep/Foo.txt',
+      ignoredPath: 'nested/deep/foo.txt',
+    },
+    {
+      description: 'Unicode-normalization',
+      trackedPath: 'nested/deep/caf\u00e9.txt',
+      ignoredPath: 'nested/deep/cafe\u0301.txt',
+    },
+    {
+      description: 'case-fold expansion that may remain distinct',
+      trackedPath: 'nested/deep/STRASSE.txt',
+      ignoredPath: 'nested/deep/Stra\u00dfe.txt',
+    },
+  ])('handles ignored $description paths according to filesystem identity', ({ trackedPath, ignoredPath }) => {
+    const repo = createConvergeRepo({ trackedPath, ignorePattern: 'nested/deep/*' });
+    repo.git('checkout', '-q', '--detach', repo.base);
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    mkdirSync(join(repo.root, 'nested', 'deep'), { recursive: true });
+    writeFileSync(join(repo.root, ignoredPath), 'ignored local data\n');
+    writeFileSync(join(repo.root, 'nested', 'deep', 'unrelated.txt'), 'unrelated ignored data\n');
+    const pathAlias = existsSync(join(repo.root, trackedPath));
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, recovered: pathAlias });
+    if (pathAlias) {
+      expect(result.archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+      const archivePaths = execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', result.archiveRef], {
+        cwd: repo.root,
+        encoding: 'utf8',
+      })
+        .split('\0')
+        .filter(Boolean);
+      const archivedAlias = archivePaths.find(
+        (filePath) => repo.git('show', result.archiveRef + ':' + filePath) === 'ignored local data'
+      );
+      expect(archivedAlias).toBeDefined();
+      expect(archivePaths).not.toContain('nested/deep/unrelated.txt');
+    } else {
+      expect(result.archiveRef).toBeNull();
+      expect(readFileSync(join(repo.root, ignoredPath), 'utf8')).toBe('ignored local data\n');
+    }
+    expect(readFileSync(join(repo.root, 'nested', 'deep', 'unrelated.txt'), 'utf8')).toBe('unrelated ignored data\n');
+    expect(readFileSync(join(repo.root, trackedPath), 'utf8')).toBe('new executable\n');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses to replace an ignored directory with a tracked file', () => {
+    const repo = createConvergeRepo({ trackedPath: 'nested', ignorePattern: 'nested/' });
+    repo.git('checkout', '-q', '--detach', repo.base);
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    mkdirSync(join(repo.root, 'nested'), { recursive: true });
+    writeFileSync(join(repo.root, 'nested', 'local.txt'), 'ignored local data\n');
+    writeFileSync(join(repo.root, 'nested', 'sibling.txt'), 'unrelated ignored data\n');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({ ok: false });
+    expect(result.reason).toMatch(/would replace ignored directory data/);
+    expect(statSync(join(repo.root, 'nested')).isDirectory()).toBe(true);
+    expect(readFileSync(join(repo.root, 'nested', 'local.txt'), 'utf8')).toBe('ignored local data\n');
+    expect(readFileSync(join(repo.root, 'nested', 'sibling.txt'), 'utf8')).toBe('unrelated ignored data\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.base);
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout')).toBe('');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
