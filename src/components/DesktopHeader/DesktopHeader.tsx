@@ -20,6 +20,7 @@ import {
   MAX_SLIDER_ZOOM,
   MIN_VIEW_ZOOM,
   relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
 } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
@@ -206,7 +207,7 @@ const DesktopHeader = () => {
   };
 
   const handleFitOnScreen = () => {
-    setViewState(DEFAULT_VIEW_STATE);
+    setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE));
     closeMenus();
   };
 
