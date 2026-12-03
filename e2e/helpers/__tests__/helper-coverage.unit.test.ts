@@ -337,11 +337,17 @@ describe('the reachability walk', () => {
   });
 
   it('reaches a module that only a transitive import reaches', () => {
-    // The global setup imports lock-warning.ts, so this module is reached through the
-    // setup entry point rather than directly by a unit test.
+    // `lock-warning.ts` is reached through the global-setup entry point rather than
+    // directly by a unit test.
+    //
+    // TRIPWIRE. This asserts that the live graph still exercises the transitive path.
+    // The moment every module has a unit test of its own the assertion fails, and the
+    // honest response is to say so rather than to delete it: it means the live tree no
+    // longer demonstrates the property the case above exists to prove.
     const reachedOnlyTransitively = WALKED_MODULES.filter(
       (module) => reachableFromUnitTests.has(module) && !importedDirectlyByUnitTests.has(module)
     );
+    expect(reachedOnlyTransitively.length, 'no module is reached only transitively any more').toBeGreaterThan(0);
     expect(reachedOnlyTransitively).toContain('e2e/global-setup/lock-warning.ts');
   });
 });

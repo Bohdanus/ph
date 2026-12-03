@@ -9,8 +9,8 @@ import {
   expectNoDiscardPrompt,
 } from '../discard-prompt';
 
-const { calls, playwrightExpect, PlaywrightTimeoutError } = vi.hoisted(() => {
-  const calls_: Array<{
+const { calls, checksToUse, playwrightExpect, PlaywrightTimeoutError } = vi.hoisted(() => {
+  const calls: Array<{
     locator: unknown;
     message: string | undefined;
     checks: {
@@ -18,19 +18,23 @@ const { calls, playwrightExpect, PlaywrightTimeoutError } = vi.hoisted(() => {
       toHaveCount: ReturnType<typeof vi.fn>;
     };
   }> = [];
+  const checksToUse: Array<{
+    toBeVisible: ReturnType<typeof vi.fn>;
+    toHaveCount: ReturnType<typeof vi.fn>;
+  }> = [];
 
-  class PlaywrightTimeoutError_ extends Error {}
+  class PlaywrightTimeoutError extends Error {}
 
-  const playwrightExpect_ = vi.fn((locator: unknown, message?: string) => {
-    const checks = {
+  const playwrightExpect = vi.fn((locator: unknown, message?: string) => {
+    const checks = checksToUse.shift() ?? {
       toBeVisible: vi.fn(async () => undefined),
       toHaveCount: vi.fn(async (_count: number) => undefined),
     };
-    calls_.push({ locator, message, checks });
+    calls.push({ locator, message, checks });
     return checks;
   });
 
-  return { calls: calls_, playwrightExpect: playwrightExpect_, PlaywrightTimeoutError: PlaywrightTimeoutError_ };
+  return { calls, checksToUse, playwrightExpect, PlaywrightTimeoutError };
 });
 
 vi.mock('@playwright/test', () => ({
@@ -57,9 +61,18 @@ function createPage() {
   return { page, locators };
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe('discard-prompt helpers', () => {
   beforeEach(() => {
     calls.length = 0;
+    checksToUse.length = 0;
   });
 
   it('returns the dialog and message locators', () => {
@@ -73,6 +86,59 @@ describe('discard-prompt helpers', () => {
     const { page, locators } = createPage();
 
     await acceptDiscardPrompt(page);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ locator: locators.dialog, message: 'the unsaved-changes prompt was never shown' });
+    expect(calls[0]?.checks.toBeVisible).toHaveBeenCalledOnce();
+    expect(locators.confirm.click).toHaveBeenCalledOnce();
+    expect(calls[1]?.checks.toHaveCount).toHaveBeenCalledWith(0);
+  });
+
+  it('waits for visibility and dismissal checks to settle before completing', async () => {
+    const { page, locators } = createPage();
+    const visibility = deferred();
+    const dismissal = deferred();
+    let markDismissalCheckStarted!: () => void;
+    const dismissalCheckStarted = new Promise<void>((resolve) => {
+      markDismissalCheckStarted = resolve;
+    });
+    const visibilityChecks = {
+      toBeVisible: vi.fn(() => visibility.promise),
+      toHaveCount: vi.fn(async (_count: number) => undefined),
+    };
+    const dismissalChecks = {
+      toBeVisible: vi.fn(async () => undefined),
+      toHaveCount: vi.fn((_count: number) => {
+        markDismissalCheckStarted();
+        return dismissal.promise;
+      }),
+    };
+    checksToUse.push(visibilityChecks, dismissalChecks);
+
+    let completed = false;
+    const acceptance = acceptDiscardPrompt(page).then(() => {
+      completed = true;
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(visibilityChecks.toBeVisible).toHaveBeenCalledOnce();
+    expect(completed).toBe(false);
+    expect(locators.confirm.click).not.toHaveBeenCalled();
+
+    visibility.resolve();
+    await dismissalCheckStarted;
+
+    expect(calls).toHaveLength(2);
+    expect(locators.confirm.click).toHaveBeenCalledOnce();
+    expect(dismissalChecks.toHaveCount).toHaveBeenCalledWith(0);
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(completed).toBe(false);
+
+    dismissal.resolve();
+    await acceptance;
+    expect(completed).toBe(true);
 
     expect(calls).toHaveLength(2);
     expect(calls[0]).toMatchObject({ locator: locators.dialog, message: 'the unsaved-changes prompt was never shown' });

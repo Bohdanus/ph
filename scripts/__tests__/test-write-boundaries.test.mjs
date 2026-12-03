@@ -19,8 +19,13 @@ const REVIEWED = {
     patterns: `subprocess:execFileSync=1`,
   },
   'chat-search.test.mjs': {
-    scope: 'Search fixtures use per-test temporary directories and test-owned databases.',
-    patterns: `database-open:DatabaseSync:write-capable=8 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=4`,
+    scope:
+      'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
+    patterns: `database-open:DatabaseSync:write-capable=8 filesystem-write:mkdtempSync=18 filesystem-write:mkdirSync=5 filesystem-write:rmSync=18 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=4`,
+  },
+  'codex-family.test.mjs': {
+    scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
+    patterns: `filesystem-write:mkdtempSync=1 database-open:DatabaseSync:write-capable=1 filesystem-write:writeFileSync=11 filesystem-write:appendFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=2`,
   },
   'dispose-worktree.test.mjs': {
     scope:
@@ -107,8 +112,38 @@ const REVIEWED = {
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
   'orphan-branches.test.mjs': {
-    scope: 'Git fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=6 filesystem-write:writeFileSync=3 subprocess:execFileSync=12`,
+    scope:
+      'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=12 filesystem-write:writeFileSync=3 filesystem-write:rmSync=6`,
+  },
+  'ownership-orchestration.test.mjs': {
+    scope:
+      'Archive, owner, abandonment, self-disposal, and pruning fixtures use unique temporary Git repositories; injected unknown process scans fail closed and child Git/disposer commands stay inside those fixtures.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:utimesSync=2 filesystem-write:writeFileSync=8 subprocess:execFileSync=3 subprocess:spawnSync=1`,
+  },
+  'path-identity.test.mjs': {
+    scope:
+      'Git path identity is read from the current checkout; directory and symlink fixtures are created under unique OS temporary directories and removed after each test.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3`,
+  },
+  'pin-playwright-browser-config.test.mjs': {
+    scope:
+      'The apply/restore regression uses an isolated OS temporary directory and runs the helper as a child process; its config and symlink-target fixtures are confined to that directory.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=2 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1`,
+  },
+  'process-identity.test.mjs': {
+    scope:
+      'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
+    patterns: '',
+  },
+  'ph-lock.test.mjs': {
+    scope:
+      'Lock keeper, detached owner-group crash, process-group, and queue fixtures use a unique temporary directory and are removed after each test.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=6 subprocess:spawn=7`,
+  },
+  'platform.test.mjs': {
+    scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
+    patterns: '',
   },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
@@ -171,6 +206,16 @@ const REVIEWED = {
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',
     patterns: '',
+  },
+  'vitest-worker-policy.test.mjs': {
+    scope:
+      'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
+    patterns: '',
+  },
+  'task-start.test.mjs': {
+    scope:
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 subprocess:execFileSync=11`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -271,7 +316,7 @@ const REVIEWED = {
   'codex-family.test.mjs': {
     scope:
       'Codex family tests create temporary databases and rollout files under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `database-open:DatabaseSync:write-capable=1 filesystem-write:appendFileSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=8`,
+    patterns: `database-open:DatabaseSync:write-capable=1 filesystem-write:appendFileSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=11`,
   },
   'free-model-pool-state.test.mjs': {
     scope:
@@ -506,7 +551,8 @@ describe('script-test resource boundary audit', () => {
     }
   });
 
-  it('keeps process-wide environment mutation separate from filesystem writes', () => {
+  // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
+  it('keeps process-wide environment mutation separate from filesystem writes', { timeout: 30_000 }, () => {
     const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name, findings }) => [name, findings]));
     for (const { file, keys, evidence, rule } of PROCESS_ENV_WRITES) {
       const findings = tests.get(file);

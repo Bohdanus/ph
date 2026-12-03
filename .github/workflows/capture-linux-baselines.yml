@@ -16,6 +16,8 @@ jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    env:
+      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
     permissions:
       contents: read
     steps:
@@ -55,6 +57,29 @@ jobs:
           ref: ${{ github.event.client_payload.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -64,14 +89,44 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install pinned Chrome for Testing and Linux dependencies
-        run: npx playwright install-deps chromium && npm run test:e2e:install
+      - name: Install pinned Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        with:
+          chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}
+          install-dependencies: true
+
+      - name: Verify pinned Chrome version
+        if: ${{ steps.setup-chrome.outputs.chrome-version != env.PLAYWRIGHT_CHROME_VERSION || steps.setup-chrome.outputs.chrome-path == '' }}
+        run: exit 1
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Record Linux export baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e:update-baselines -- --workers=1
 
       - name: Verify recorded baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Validate exact Linux baseline set
         run: |

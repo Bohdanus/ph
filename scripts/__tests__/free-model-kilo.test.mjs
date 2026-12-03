@@ -6,6 +6,7 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path, { basename, delimiter, dirname, join } from 'node:path';
 import { MAX_KILO_OUTPUT_BYTES, resolveKiloCli, runKiloCompletion } from '../lib/free-model-kilo.mjs';
+import { samePath } from '../lib/path-identity.mjs';
 
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -21,6 +22,32 @@ async function writeExecutable(filePath, source, { windowsShim = process.platfor
   await writeFile(filePath, `#!/usr/bin/env node\n${source}\n`, { encoding: 'utf8', mode: 0o700 });
   return filePath;
 }
+
+async function sameFileIdentity(leftPath, rightPath) {
+  const [left, right] = await Promise.all([stat(leftPath, { bigint: true }), stat(rightPath, { bigint: true })]);
+  return left.isFile() && right.isFile() && left.dev === right.dev && left.ino !== 0n && left.ino === right.ino;
+}
+
+function commandShimPathFromArgument(commandArgument) {
+  if (typeof commandArgument !== 'string' || commandArgument.length < 2) return undefined;
+  const commandLine =
+    commandArgument.startsWith('"') && commandArgument.endsWith('"') ? commandArgument.slice(1, -1) : commandArgument;
+  if (commandLine.startsWith('"')) {
+    const closingQuote = commandLine.indexOf('"', 1);
+    return closingQuote === -1 ? undefined : commandLine.slice(1, closingQuote);
+  }
+  const firstArgumentEnd = commandLine.search(/\s/u);
+  return firstArgumentEnd === -1 ? commandLine : commandLine.slice(0, firstArgumentEnd);
+}
+
+describe('Windows command-shim path parsing', () => {
+  it.each([
+    ['"C:\\safe-bin\\kilo.cmd --pure"', 'C:\\safe-bin\\kilo.cmd'],
+    ['""C:\\safe bin\\kilo.cmd" --pure"', 'C:\\safe bin\\kilo.cmd'],
+  ])('extracts the shim path from a cmd.exe command argument', (commandArgument, expectedPath) => {
+    expect(commandShimPathFromArgument(commandArgument)).toBe(expectedPath);
+  });
+});
 
 describe('Kilo CLI discovery', () => {
   it('uses an explicit KILO_CLI override before searching local installations', async () => {
@@ -48,7 +75,12 @@ describe('Kilo CLI discovery', () => {
         home: join(directory, 'empty-home'),
       });
       expect(resolved).not.toBeNull();
-      expect(realpathSync(resolved)).toBe(realpathSync(trustedKilo));
+      expect(samePath(resolved, trustedKilo)).toBe(true);
+      expect(await sameFileIdentity(resolved, trustedKilo)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolved)).toBe(realpathSync(trustedKilo));
+      }
+
       expect(existsSync(callerKilo)).toBe(true);
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -257,6 +289,8 @@ describe('Kilo CLI discovery', () => {
         projectRoot,
       });
       expect(resolved).not.toBeNull();
+      expect(samePath(resolved, pathKilo)).toBe(true);
+      expect(await sameFileIdentity(resolved, pathKilo)).toBe(true);
       expect(realpathSync(resolved)).toBe(realpathSync(pathKilo));
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -284,7 +318,12 @@ describe('Kilo CLI discovery', () => {
         projectRoot,
       });
       expect(resolved).not.toBeNull();
-      expect(realpathSync(resolved)).toBe(realpathSync(externalKilo));
+      expect(samePath(resolved, externalKilo)).toBe(true);
+      expect(await sameFileIdentity(resolved, externalKilo)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolved)).toBe(realpathSync(externalKilo));
+      }
+
       await expect(
         resolveKiloCli({
           command: '',
@@ -365,11 +404,24 @@ describe('authenticated Kilo CLI completion', () => {
         });
         let [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
-        const resolvedShim = spawnArgs.at(-1).match(/^"([^"]+)"/)?.[1];
+        expect(spawnArgs.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+        expect(spawnArgs).toHaveLength(4);
+        const commandArgument = spawnArgs.at(-1);
+        const resolvedShim = commandArgument.match(/^""?(.+?\.cmd)"?(?:\s|$)/iu)?.[1];
+        const parsedShim = commandShimPathFromArgument(commandArgument);
         expect(resolvedShim).toBeDefined();
-        expect(realpathSync(resolvedShim)).toBe(realpathSync(safeShim));
-        expect(realpathSync(resolvedShim)).not.toBe(realpathSync(projectShim));
+        expect(parsedShim).toBe(resolvedShim);
+        expect(await sameFileIdentity(parsedShim, safeShim)).toBe(true);
+        expect(await sameFileIdentity(parsedShim, projectShim)).toBe(false);
+        expect(samePath(parsedShim, safeShim)).toBe(true);
+        expect(samePath(parsedShim, projectShim)).toBe(false);
+        if (process.platform !== 'win32') {
+          expect(realpathSync(resolvedShim)).toBe(realpathSync(safeShim));
+          expect(realpathSync(resolvedShim)).not.toBe(realpathSync(projectShim));
+        }
+
         expect(spawnArgs.at(-1)).not.toContain(safeExecutable);
+        expect(spawnArgs.at(-1).toLowerCase()).not.toContain(path.win32.basename(safeExecutable).toLowerCase());
         expect(spawnOptions.env.PATH).not.toContain(projectBin);
         expect(spawnOptions.env.PATHEXT).toBeUndefined();
         expect(spawnOptions.env.COMSPEC).toBe(isolatedComSpec);
@@ -380,7 +432,9 @@ describe('authenticated Kilo CLI completion', () => {
         ).resolves.toEqual({ error: 'Kilo CLI could not be started', exhaustSource: true });
         [spawnCommand, spawnArgs, spawnOptions] = spawnImpl.mock.calls.at(-1);
         expect(spawnCommand).toBe(isolatedComSpec);
+        const relativeResolvedShim = commandShimPathFromArgument(spawnArgs.at(-1));
         expect(spawnArgs.at(-1)).toContain(relativeShim);
+        expect(await sameFileIdentity(relativeResolvedShim, relativeShim)).toBe(true);
         expect(spawnOptions.cwd).not.toBe(callerCwd);
       } finally {
         vi.unstubAllEnvs();
@@ -451,12 +505,17 @@ const isolatedAuthStat = fs.lstatSync(isolatedAuthFile);
 const originalAuthFile = ${JSON.stringify(fixtureAuthFile)};
 if (fs.lstatSync(isolatedKiloData).isSymbolicLink()) process.exit(18);
 if (process.platform === 'win32') {
-  const originalAuthStat = fs.lstatSync(originalAuthFile);
+  const isolatedAuthIdentity = fs.lstatSync(isolatedAuthFile, { bigint: true });
+  const originalAuthIdentity = fs.lstatSync(originalAuthFile, { bigint: true });
   const validHardLink =
-    isolatedAuthStat.isFile() &&
-    !isolatedAuthStat.isSymbolicLink() &&
-    isolatedAuthStat.dev === originalAuthStat.dev &&
-    isolatedAuthStat.ino === originalAuthStat.ino;
+    isolatedAuthIdentity.isFile() &&
+    !isolatedAuthIdentity.isSymbolicLink() &&
+    isolatedAuthIdentity.dev !== 0n &&
+    originalAuthIdentity.dev !== 0n &&
+    isolatedAuthIdentity.ino !== 0n &&
+    originalAuthIdentity.ino !== 0n &&
+    isolatedAuthIdentity.dev === originalAuthIdentity.dev &&
+    isolatedAuthIdentity.ino === originalAuthIdentity.ino;
   const validSymlink =
     isolatedAuthStat.isSymbolicLink() &&
     path.resolve(

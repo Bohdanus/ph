@@ -130,10 +130,13 @@ jobs:
       - name: Test
         run: npm run test -- --coverage
 
+      - name: Flood-fill scaling guard
+        run: npm run test:performance
+
       - name: Upload app coverage
-        # The `Test` step above enforces the global 30% line, function, branch and
-        # statement floors in vitest.config.ts. This artifact preserves the report
-        # so coverage changes that remain above those floors are reviewable after
+        # The `Test` step above enforces the app coverage floors in vitest.config.ts.
+        # This artifact preserves the report so coverage changes that remain above
+        # those floors are reviewable after
         # the run. `reportOnFailure` keeps partial results available for failures.
         #
         # `always()` rather than `!cancelled()`, for the reason the `e2e` job's
@@ -215,9 +218,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Linux skips Win32-only cases and cannot exercise Windows path/process branches.
-  # The Playwright matrix does not run Vitest, so keep these helper suites as a required
-  # Windows-native gate rather than allowing those branches to be covered only by skips.
+  # Linux skips Win32-only cases, so run the Windows-compatible script and E2E helper
+  # tests on Windows for platform-specific path/process coverage. The broad script
+  # pass excludes mixed host-specific integration suites; focused steps below retain
+  # selected Windows file-ID, hook-dispatch, and process-tree contracts.
   windows-platform-tests:
     name: Windows platform tests
     needs: validate-dispatch
@@ -225,13 +229,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -239,12 +243,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Native Windows orchestration is unsupported; these integration suites
-      # exercise POSIX locks, process groups, and filesystem semantics.
+      # The excluded suites mix POSIX locks/process groups with Windows-specific
+      # and platform-independent assertions; focused Windows contracts run below.
       - name: Run script unit tests on Windows
         env:
           PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
+
+      - name: Keep Windows process-tree cleanup covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/e2e-run.test.mjs -t "signals the whole process tree so a dev server cannot outlive the runner"
+
+      - name: Keep Windows file-ID contract covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "compares Windows file IDs without rounding unsafe JavaScript numbers"
+
+      - name: Keep Windows Git hook dispatch covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
 
       - name: Run E2E helper unit tests on Windows
         run: npm run test:e2e:unit
@@ -369,6 +388,29 @@ jobs:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -385,6 +427,21 @@ jobs:
         # Windows reads the executable version resource without starting Chrome.
         # Windows CI installs under ProgramFiles so the sandbox can access the executable.
         run: ${{ matrix.install-command }}
+
+      - name: Export pinned Chrome executable path
+        shell: bash
+        run: |
+          node --input-type=module -e 'import { getChromeForTestingExecutablePath } from "./scripts/chrome-for-testing.ts"; console.log(`PLAYWRIGHT_CHROME_PATH=${getChromeForTestingExecutablePath()}`)' >> "$GITHUB_ENV"
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
@@ -405,7 +462,14 @@ jobs:
         # here is a new defect unless e2e/OPEN_PROBLEMS.md says otherwise, and
         # filtering failures out would hide the one signal this job now exists to
         # give.
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Upload Playwright report
         # `always()`, and NOT `!cancelled()`. `cancel-in-progress: true` at the top
@@ -484,8 +548,7 @@ jobs:
 
   # Keep the existing `ci` status check as a final gate. The expensive jobs run
   # in parallel; this small job propagates any failure into the same check that
-  # branch protection already uses, including the cross-shard skip baseline and
-  # Windows-only script/helper tests.
+  # branch protection already uses, including Windows unit tests and the cross-shard skip baseline.
   ci:
     needs: [validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
     if: ${{ always() }}

@@ -43,10 +43,88 @@ breakage or unmaintainable. **P3** = cosmetic / robustness.
 
 ## Observed failures
 
-The latest full headless run recorded above had no failures. This is one machine's
-observation, not a baseline; run `npm run test:e2e` for the current result. The
-open findings below describe independent weaknesses in the suite and remain work
-even when a full run passes.
+The 2026-10-25 full headless run recorded above had no failures; later local and
+mirror observations below supersede that result.
+
+The latest local full headless run (2026-11-18) reported 695 passed and 9 failed. The
+text-overlay geometry assertion has since been corrected and its focused E2E passes;
+the seven export-baseline mismatches and the Windows cleanup failure remain
+unresolved. This is one machine's observation, not a baseline; run
+`npm run test:e2e` for the current result. The open findings below describe
+independent weaknesses in the suite and remain work even when a full run passes.
+
+The latest mirror CI run, [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898),
+tested `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` and failed the HiDPI Draw preview comparison
+and PNG save/re-import pixel comparison on all three operating systems, the Move replay raster
+signature check on all three, crop-history frame parity on macOS, and all seven export visual
+cases on Windows. The attempt reports show all three retries failed for each reported test.
+These are observations from that mirror run, not a current baseline or a root-cause diagnosis;
+the source-side CI workflow was unavailable for this run.
+
+### Cross-platform — HiDPI Draw comparison leaves one-channel mismatch count unbounded
+
+Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898)
+on old commit `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` failed the then-exact Draw
+preview/commit pixel comparison on Linux, macOS, and Windows. A Nov 22 local run on the
+older source measured 1,068 differing pixels with maximum channel delta 1. Since then,
+`src/tools/draw.ts` has rendered commit canvases at `backingScale` and the Draw overlay disables
+image smoothing. The `check-dpr.spec.ts` focused Google Chrome HiDPI run on current head `685f1ff` passed and
+measured 0 differing pixels with maximum channel delta 0 (`2026-11-29T16-02-08-613Z-28480`).
+That single current run does not reproduce a renderer mismatch.
+
+The current test deliberately allows a one-channel edge-rounding delta, but it computes
+`differingPixels` only for diagnostics and places no bound on that count. Therefore a
+regression with many one-level differences would still pass. Current-source cross-platform
+results are not available. Decide an evidence-based count bound only after rerunning the
+focused case on supported CI platforms; do not treat the old-source failure as a current
+renderer defect. Reproduce with `npm run test:e2e -- e2e/check-dpr.spec.ts`.
+
+### macOS-only — crop-history retained-affine parity fails for the blank source
+
+Focused mirror run [45024770598](https://github.com/Bohdanus/ph/actions/runs/45024770598)
+on candidate `8de043d527360399460da2fece066e15b6d53fb6` failed the
+`multi-step frame transitions retain byte parity across text, vector, blank, and paint sources`
+case on macOS. All three attempts failed for layer `blank-affine` at the
+`integer frame fixture retained affine` stage, with 88 differing frame bytes and the same sampled
+pixels. A baseline run
+[45026204451](https://github.com/Bohdanus/ph/actions/runs/45026204451) on
+`1a1486cba8c931cc1c250a9e6d55c07e93b77196` reproduced the same bytes and samples. That
+diagnostic commit is based on local `main` and changes only unrelated unit-test fixtures and
+classifications; the crop-history spec and renderer source are unchanged, so the repaint candidate
+did not introduce this failure. The candidate passed this focused spec on Linux
+([45023851588](https://github.com/Bohdanus/ph/actions/runs/45023851588)) and Windows
+([45024289894](https://github.com/Bohdanus/ph/actions/runs/45024289894)).
+
+The cause is unknown. This assertion compares the retained-affine diagnostic renderer with the
+legacy renderer; the current product still keeps legacy presentation authoritative while retained
+operation admission is closed, so these runs do not establish a user-visible output regression.
+Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898) reproduced the
+same test failure on macOS shard one, with all three retries failing at the blank-affine retained
+affine stage. Keep the exact-zero assertion and investigate the blank-layer materialization
+difference before claiming this parity cell passes across supported platforms.
+
+### Cross-platform — PNG save and re-import do not preserve every document pixel
+
+Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898) failed
+`file-roundtrip.spec.ts`'s `a PNG this app saves re-imports to the same pixels` test on Linux,
+macOS, and Windows, with all three retries failing on each platform. The first reported mismatch
+was at document pixel `(147, 145)`, green channel; the expected value varied between platform
+artifacts. The run proves the exact-pixel round trip check fails cross-platform, but does not
+identify whether the discrepancy comes from canvas capture, PNG export, import, or test timing.
+Reproduce the focused headless test and trace the pixel through save and re-import before changing
+the exact comparison or classifying the failure as a rendering or codec defect. The focused
+reproduction command is `npm run test:e2e -- e2e/file-roundtrip.spec.ts`.
+
+### Cross-platform — Move redo does not match the pre-move raster signature
+
+Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898) failed
+`zoom-coordinate-tools.spec.ts`'s `Move translates the selected layer by document pixels under
+zoom and rotation and replays exactly` test on Linux, macOS, and Windows, with all three retries
+failing at the redo raster-signature assertion. The expected and received hashes differ. The
+assertion uses a 5-second polling timeout; the report does not show a Playwright timeout or prove a
+synchronous hang. Reproduce the focused headless test and compare the before-move, undo, and redo
+rasters before changing its polling budget or expected signature. The focused reproduction command
+is `npm run test:e2e -- e2e/zoom-coordinate-tools.spec.ts`.
 
 ### Invariant — headless is the default, and the refusal is structural
 
@@ -513,6 +591,15 @@ The full suite has not been remeasured at 2x since that run, so the current fail
 unknown. Some test-scoped touch/mobile cases exist, but there is no dedicated project and coverage
 remains sparse across controls and gestures. Adding a project multiplies every run's cost and is a
 coverage decision, not a one-line change to `playwright.config.ts`.
+
+A focused candidate run while `Google Chrome HiDPI` was declared in the config, on
+`2026-12-02T10-39-16-558Z-43340` exercised `cdp-helpers`, `erase-fill-eyedropper`,
+`keyboard-shortcuts`, and `responsive-shell`: 71 passed and 3 failed. The failures were
+`the eraser cuts transparency out of the active layer` and `the eraser mode select offers all
+three Photoshop modes, and the select is live`, which remained on the start page instead of
+opening the workspace, plus `captures a visible viewport clip at a non-zero document scroll`,
+which sampled a blended pixel at a quadrant boundary. This selected run is not a full-suite
+measurement and does not change the unknown full-suite failure count above.
 
 `e2e/check-dpr.spec.ts` also asserts that the four presentation canvases' backing-store
 width and height equal the document dimensions multiplied by the expected device scale

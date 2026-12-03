@@ -5,6 +5,31 @@ gates, the traps, and the browser-window ban. `AGENTS.md` carries the rules that
 apply to every task and a one-line pointer here; read this file when you are
 running or changing a check.
 
+## Where Checks Run
+
+This host has limited compute. Agents should use WSL2 for routine Git and Node work,
+but run only the smallest focused local check needed for a change, one at a time. Do
+not run the full unit suite, full Playwright suite, or push gate on this machine.
+
+The full required pipeline runs on the public `Bohdanus/ph` mirror with standard
+GitHub-hosted runners. Standard runner minutes are free for public repositories;
+artifact storage has a separate account allowance and may incur charges above it.
+Open or update a PR targeting mirror `main`, then inspect its GitHub Actions checks. The command
+`npm run test:e2e:mirror -- --full` dispatches the full Playwright suite only; it
+does not run every CI job. See [E2E-MIRROR.md](E2E-MIRROR.md).
+
+The existing `e2e` EC2 host can run `npm run test:ec2:unit` or
+`npm run test:ec2:unit:commit -- <full-sha-or-local-branch>` for the unit and
+performance push gate, or targeted Linux/ARM64 reproduction. It does not run the
+full pipeline's typecheck, build, and Playwright jobs. See
+[FREE-REMOTE-COMPUTE.md](FREE-REMOTE-COMPUTE.md).
+
+Cloud Build is outside this no-payment setup: Google requires billing enabled for
+Cloud Build setup, and charges can apply beyond the free allowance. No project,
+trigger, or build has been verified. Do not enable billing, connect a repository,
+or start a build. See Google's [setup guide](https://docs.cloud.google.com/build/docs/set-up)
+and [pricing](https://cloud.google.com/build/pricing).
+
 ## NEVER OPEN A BROWSER WINDOW
 
 A headed browser takes over the operator's screen, and their input reaches the
@@ -110,6 +135,28 @@ drop.
   timing-sensitive measurement, so its dedicated spec is excluded from the parallel suite
   and run through `npm run test:performance` with one Vitest worker after the unit suite in
   the push gate and Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
+
+### Windows / WSL test execution
+
+**Do not run `npm run test` (full unit suite) on Windows or WSL.** The suite
+contains ~13,600 tests and takes 2+ hours due to process spawn overhead,
+file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+
+**Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
+
+- Push to a branch and let GitHub Actions run the full `ci` workflow
+- Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
+- For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
+
+The pre-push hook runs the full suite by default. On Windows this will hang.
+Options:
+
+1. Skip locally with `HUSKY=0 git push` and rely on CI
+2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+
+The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
+only lint, typecheck, and build. This is the correct local gate.
+
 - `npm run test:e2e` is a WRAPPER (`scripts/e2e-run.mjs`), not `playwright test`:
   it starts its **own** dev server on a port it picks, makes attaching to any other
   server impossible, writes the run's output to its own directory, records its
@@ -300,10 +347,13 @@ contributors with repository write access as trusted workflow authors.
   run Vitest, so this required job exercises Windows-specific path and process behavior.
   The script-test step excludes `e2e-run`, `landing-cas`, `main-landing-alert`,
   `main-worktree-guard`, `merge-takeover-guard`, `ownership-orchestration`, `ph-lock`,
-  and `task-start` suites because native Windows orchestration depends on POSIX locks,
-  process groups, or filesystem semantics. These suites still run in the full Linux
-  unit-test job. Only this test step sets `PH_ALLOW_WIN32=1`; production commands
-  remain guarded.
+  and `task-start` suites because they mix POSIX lock/process-group operations with
+  host-specific integration behavior; not every assertion in them is POSIX-only.
+  Three focused Windows steps retain the `e2e-run` `taskkill` process-tree cleanup,
+  `main-landing-alert` Windows file-ID handling, and Git-for-Windows hook dispatcher
+  coverage. Other tests in these excluded suites run in the full Linux unit-test job
+  and are not all cross-validated on Windows. The script and focused steps set
+  `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
 - `e2e`: headless Playwright on Linux, Windows, and macOS, split into two shards
   per platform (`--shard=1/2` and `--shard=2/2`) with `fail-fast: false` and

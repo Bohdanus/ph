@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 
 import {
@@ -272,6 +272,59 @@ describe('Codex Chat trailer ownership', () => {
     expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({ status: 'unproven', chatId: ROOT });
   });
 
+  it('rejects relative rollout paths that escape the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const externalRollout = join(external, ROOT + '.jsonl');
+    writeFileSync(externalRollout, completeRollout());
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, relative(directory, externalRollout), null);
+    db.close();
+
+    expect(inspectCodexFamily(ROOT, { dbPath: path })).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({
+          status: 'unproven',
+          reason: expect.stringContaining('outside the state directory'),
+        }),
+      ],
+    });
+  });
+
+  it('rejects WSL-mapped Windows rollout paths outside the Codex state directory', () => {
+    const directory = tempDir();
+    const external = tempDir();
+    const externalRollout = join(external, ROOT + '.jsonl');
+    writeFileSync(externalRollout, completeRollout());
+    const windowsRollout = 'C:\\Users\\2025\\.codex\\sessions\\rollout.jsonl';
+    const { path, db } = createCodexDb(directory);
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?)').run(ROOT, windowsRollout, null);
+    db.close();
+
+    expect(
+      inspectCodexFamily(ROOT, {
+        dbPath: path,
+        rolloutPathOptions: {
+          platform: 'linux',
+          env: { WSL_DISTRO_NAME: 'Ubuntu' },
+          convertWindowsPath: (value) => {
+            expect(value).toBe(windowsRollout);
+            return externalRollout;
+          },
+        },
+      })
+    ).toMatchObject({
+      status: 'unproven',
+      family: [
+        expect.objectContaining({
+          status: 'unproven',
+          reason: expect.stringContaining('outside the state directory'),
+        }),
+      ],
+    });
+  });
+
   it('refuses rollout symlinks that resolve outside the Codex state directory', () => {
     const directory = tempDir();
     const external = tempDir();
@@ -343,6 +396,24 @@ describe('Codex Chat trailer ownership', () => {
     });
     expect(result.status).toBe('unproven');
     expect(result.family[0].reason).toContain('changed while its tail was being read');
+  });
+
+  it('rejects compressed input above the size limit before starting the decoder', () => {
+    const directory = tempDir();
+    const rollout = join(directory, ROOT + '.jsonl.zst');
+    writeFileSync(rollout, 'compressed fixture');
+    let decoderStarted = false;
+
+    expect(() =>
+      readCodexRollout(rollout, directory, {
+        stat: () => ({ size: 512n * 1024n * 1024n + 1n, isFile: () => true }),
+        decompress: () => {
+          decoderStarted = true;
+          return { status: 0, stdout: Buffer.from(completeRollout()) };
+        },
+      })
+    ).toThrow('Compressed Codex rollout exceeds the 512 MiB safety limit');
+    expect(decoderStarted).toBe(false);
   });
 
   it('caps compressed rollout output and treats decompression overflow as unproven', () => {
