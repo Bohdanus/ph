@@ -156,7 +156,7 @@ jobs:
           NODE
 
       - name: Upload Linux export baselines
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-export-baselines-${{ github.event.client_payload.request_id }}-${{ github.run_id }}
           path: e2e/export/visual-regression.spec.ts-snapshots/export-baselines/linux/
@@ -166,7 +166,7 @@ jobs:
 
       - name: Upload Playwright diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-baseline-diagnostics-${{ github.event.client_payload.request_id }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
