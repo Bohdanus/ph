@@ -1580,10 +1580,15 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
                     layerId: string;
                     directVsCached: ReturnType<typeof compareAccumulatedPixels>;
                   }>;
+                  const layerForAccumulationPath = (layer: Layer, forceCachedPaint: boolean): Layer =>
+                    layer.id === paintLayerId && !forceCachedPaint ? { ...layer, bitmap: null } : layer;
                   const renderHtmlPrefix = (layersThroughCurrent: readonly Layer[], forceCachedPaint: boolean) => {
                     const canvas = document.createElement('canvas');
                     const previewLayerIds = forceCachedPaint ? new Set([paintLayerId]) : undefined;
-                    if (!drawLayersToCanvas(canvas, layersThroughCurrent, frame, previewLayerIds)) {
+                    const renderedLayers = layersThroughCurrent.map((layer) =>
+                      layerForAccumulationPath(layer, forceCachedPaint)
+                    );
+                    if (!drawLayersToCanvas(canvas, renderedLayers, frame, previewLayerIds)) {
                       throw new Error(`Unable to render HTML accumulation prefix at ${stage}`);
                     }
                     const context = canvas.getContext('2d');
@@ -1593,10 +1598,11 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
                   const renderOffscreenPrefix = (layersThroughCurrent: readonly Layer[], forceCachedPaint: boolean) => {
                     const target = createDiagnosticContext();
                     for (const layer of layersThroughCurrent) {
+                      const renderedLayer = layerForAccumulationPath(layer, forceCachedPaint);
                       if (
                         !drawLayer(
                           target as unknown as CanvasRenderingContext2D,
-                          layer,
+                          renderedLayer,
                           frame,
                           forceCachedPaint && layer.id === paintLayerId
                         )
@@ -1666,7 +1672,7 @@ async function compareCropRenderers(page: Page, caseFixture: CropParityFixture) 
                       sourcePos: paintSource.pos,
                       layerPos: paintLayer.pos,
                       bitmapSize: { width: paintLayer.bitmap.width, height: paintLayer.bitmap.height },
-                      directBranchEligible: true,
+                      directBranchForcedByNullBitmap: true,
                       cachedPath: 'layer.bitmap via getLayerBitmap after bypassing direct Draw',
                     },
                     renderer: {
