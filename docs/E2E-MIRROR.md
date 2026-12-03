@@ -1,16 +1,21 @@
 # E2E Mirror
 
-`drguz69/lightshopy.com` (`origin`) is the canonical master repository. `origin/main`
-owns accepted code. `Bohdanus/ph` (`mirror`) is the secondary collaboration and compute
-repository used to communicate with Sonnet. It must follow accepted origin changes; work
+drguz69/lightshopy.com (origin) is the canonical master repository. origin/main
+owns accepted code. Bohdanus/ph (mirror) is the secondary collaboration and compute
+repository used to communicate with Sonnet. It follows accepted origin changes; work
 made on the mirror is a proposal until reviewed and landed on origin. Repository visibility
 remains operator-controlled; workflow target guards bind to the repository name, not its
 visibility.
 
 The GitHub mirror is a separate repository, not a GitHub fork, and does not sync
-automatically. Do not confuse it with the designated local `main` worktree, which the
+automatically. Do not confuse it with the designated local main worktree, which the
 landing machinery calls a protected read-only mirror. A green mirror run does not establish
 that source-repository CI is green; source changes must be landed on origin first.
+
+For agent validation, use the mirror's PR checks as the full-pipeline runner. The
+--full CLI option below dispatches the full Playwright suite only; it does not run
+every CI job.
+
 These workflows use standard GitHub-hosted runners; GitHub currently documents
 runner-minute usage for public repositories as free. Artifact storage is separate
 and shares the account's Actions/GitHub Packages allowance; usage beyond the
