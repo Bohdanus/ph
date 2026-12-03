@@ -5,19 +5,6 @@ import { MAX_TIFF_BYTES, MAX_TIFF_PIXELS } from '../util/raster-limits.ts';
 type IfdTags = Record<string, unknown>;
 
 /**
- * The budget for the **page** buffer `UTIF.decodeImage` builds: `Math.min(32, t258[0])` bits per
- * sample (`UTIF.js` — `UTIF.decodeImage()`) times the four samples an RGBA page carries, so 16 bytes
- * per pixel. The byte ceiling is that product; the pixel ceiling is the same budget read at 8 bytes
- * per pixel, the largest per-pixel buffer a displayable 16-bit RGBA page declares, so the two agree
- * by construction. An 8-bit RGBA document of the app's own maximum needs a quarter of it, and the
- * 64 GB allocation a 510-byte file can ask for is 40× the ceiling.
- *
- * It is a budget on the page term, not on every byte UTIF can allocate: a tiled page adds a second
- * buffer sized by its tile tags rather than by the page, which is why `predictDecodeBytes` predicts
- * the two together and why that sum, not this number, is what the ceiling is compared against. A
- * page small enough to be nowhere near this figure can still exceed it through `t322`/`t323` alone.
- */
-/**
  * The smallest tile a TIFF is allowed to declare. TileWidth (322) and TileLength (323) are
  * specified as multiples of 16, so this is a format floor rather than a tuned budget, and it is
  * what bounds the one cost a byte budget cannot see: `UTIF.decodeImage`'s tile loop runs
@@ -34,9 +21,19 @@ function assertPixelBudget(width: number, height: number, action: 'open' | 'save
 }
 
 /**
- * Decode-side only: this is the budget for a buffer `UTIF.decodeImage` is about to build from a
- * file's own tags, so there is no `save` to name. `encodeTiff` is bounded by the pixel ceiling
- * instead — see the comment above its call.
+ * Decode-side only: this is the budget for a buffer UTIF.decodeImage is about to build from a
+ * file's own tags, so there is no save to name. encodeTiff is bounded by the pixel ceiling instead.
+ *
+ * The byte ceiling budgets the page buffer UTIF.decodeImage builds: Math.min(32, t258[0]) bits per
+ * sample (UTIF.js, UTIF.decodeImage) times four samples per RGBA page, or 16 bytes per pixel. The
+ * pixel ceiling is the same budget read at 8 bytes per pixel, the largest per-pixel buffer a
+ * displayable 16-bit RGBA page declares. An 8-bit RGBA document at the app's own maximum needs a
+ * quarter of the byte ceiling; the 64 GB allocation a 510-byte file can request is 40 times it.
+ *
+ * This budget covers the page term, not every byte UTIF can allocate. A tiled page adds a second
+ * buffer sized by its tile tags. predictDecodeBytes predicts both terms, and the ceiling is applied
+ * to that sum. A page small enough to be nowhere near this figure can still exceed it through
+ * t322/t323 alone.
  */
 function assertByteBudget(bytes: number | null, width: number, height: number) {
   // `null` is "the IFD does not yield a finite prediction", which is not evidence of a small

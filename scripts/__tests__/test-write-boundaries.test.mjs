@@ -281,7 +281,7 @@ const REVIEWED = {
   'ph-lock.test.mjs': {
     scope:
       'Lock integration tests spawn temporary Node processes and create temporary lock directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawn=16 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=13 subprocess:spawn=16 subprocess:spawnSync=6`,
   },
   'reference-transaction.test.mjs': {
     scope:

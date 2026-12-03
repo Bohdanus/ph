@@ -32,7 +32,7 @@ import {
 } from '../lib/ph-lock/group-identity.mjs';
 import { processStartToken } from '../lib/process-identity.mjs';
 import { recordRawPlaywrightInvocation } from '../../e2e/global-setup/lock-warning.ts';
-import { runPlaywright } from '../e2e-run/index.mjs';
+import { run as runE2E, runPlaywright } from '../e2e-run/index.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -850,39 +850,95 @@ describe('ph-lock: kernel-owned queue', () => {
     const worker = `
       import { acquireMany } from ${JSON.stringify(LOCK_MODULE)};
       const lock = await acquireMany(['e2e', 'heavy'], { env: process.env, cwd: process.cwd(), command: 'fake-e2e' });
-      const start = Date.now(); console.log('START ' + start);
+      const start = process.hrtime.bigint(); console.log('START ' + start);
       await new Promise((resolve) => setTimeout(resolve, 500));
-      const end = Date.now(); console.log('END ' + end);
+      const end = process.hrtime.bigint(); console.log('END ' + end);
       await lock.release();
     `;
     const children = [startNode(worker, fixture.env), startNode(worker, fixture.env)];
     const results = await Promise.all(children.map(collect));
     expect(results.map(({ code }) => code)).toEqual([0, 0]);
     const intervals = results.map(({ stdout }) => ({
-      start: Number(stdout.match(/START (\d+)/)?.[1]),
-      end: Number(stdout.match(/END (\d+)/)?.[1]),
+      start: BigInt(stdout.match(/START (\d+)/)?.[1]),
+      end: BigInt(stdout.match(/END (\d+)/)?.[1]),
     }));
-    expect(intervals.every(({ start, end }) => Number.isFinite(start) && Number.isFinite(end))).toBe(true);
-    expect(Math.max(intervals[0].start, intervals[1].start)).toBeGreaterThanOrEqual(
-      Math.min(intervals[0].end, intervals[1].end)
-    );
+    expect(intervals.every(({ start, end }) => typeof start === 'bigint' && typeof end === 'bigint')).toBe(true);
+    const intervalsDoNotOverlap = intervals[0].end <= intervals[1].start || intervals[1].end <= intervals[0].start;
+    const intervalsDescription = intervals.map(({ start, end }) => '[' + start + ', ' + end + ']').join(', ');
+    if (!intervalsDoNotOverlap) {
+      throw new Error('expected E2E runs to serialize; intervals=' + intervalsDescription);
+    }
     expect(listHolders({ cwd: REPO_ROOT, env: fixture.env })).toEqual([]);
   });
 
-  it('shows that the concurrency regression is observable when the explicit bypass is used', async () => {
+  it('allows concurrent wrapper runs through the explicit --no-lock bypass', async () => {
     const fixture = lockFixture();
-    const worker = `
-      const start = Date.now(); console.log('START ' + start);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const end = Date.now(); console.log('END ' + end);
-    `;
-    const results = await Promise.all([startNode(worker, fixture.env), startNode(worker, fixture.env)].map(collect));
-    const intervals = results.map(({ stdout }) => ({
-      start: Number(stdout.match(/START (\d+)/)?.[1]),
-      end: Number(stdout.match(/END (\d+)/)?.[1]),
-    }));
-    expect(intervals[0].start).toBeLessThan(intervals[1].end);
-    expect(intervals[1].start).toBeLessThan(intervals[0].end);
+    const releasePath = path.join(fixture.directory, 'bypass-release');
+    const startedPaths = [0, 1].map((index) => path.join(fixture.directory, 'bypass-started-' + index));
+    const runRecordPaths = [0, 1].map((index) => path.join(fixture.directory, 'run-record-' + index + '.json'));
+    const intervals = [];
+    let suiteCall = 0;
+    const runSuite = async (args, { env, lock }) => {
+      const index = suiteCall++;
+      expect(args).not.toContain('--no-lock');
+      expect(lock).toBeNull();
+      expect(env.PH_E2E_LOCK_HELD).toBe('0');
+      expect(env.PH_HEAVY_HELD).toBe('0');
+
+      const start = process.hrtime.bigint();
+      intervals[index] = { start };
+      writeFileSync(startedPaths[index], start.toString());
+      while (!existsSync(releasePath)) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      intervals[index].end = process.hrtime.bigint();
+      return 0;
+    };
+    const env = {
+      ...fixture.env,
+      CI: '0',
+      E2E_SKIP_LOCK: '',
+      PLAYWRIGHT_PORT: '4173',
+      PLAYWRIGHT_BASE_URL: '',
+      PLAYWRIGHT_REUSE_EXISTING_SERVER: '',
+    };
+    const runs = startedPaths.map((_, index) =>
+      runE2E(['--no-lock', '--output', path.join(fixture.directory, 'output-' + index)], {
+        env,
+        log: () => {},
+        runPlaywright: runSuite,
+        runRecordPath: runRecordPaths[index],
+      })
+    );
+    const resultsPromise = Promise.all(runs);
+
+    try {
+      // Do not release either callback until both explicit bypass runs have entered it.
+      await Promise.all(startedPaths.map((startedPath) => waitForPath(startedPath, 10_000)));
+      writeFileSync(releasePath, 'release');
+      expect(await resultsPromise).toEqual([0, 0]);
+
+      const intervalsOverlap = intervals[0].start < intervals[1].end && intervals[1].start < intervals[0].end;
+      const intervalsDescription = intervals.map(({ start, end }) => '[' + start + ', ' + end + ']').join(', ');
+      if (!intervalsOverlap) {
+        throw new Error('expected bypassed E2E runs to overlap; intervals=' + intervalsDescription);
+      }
+
+      for (const runRecordPath of runRecordPaths) {
+        const runRecord = JSON.parse(readFileSync(runRecordPath, 'utf8'));
+        expect(runRecord.lock).toMatchObject({
+          status: 'skipped',
+          reason: '--no-lock',
+          classes: {
+            e2e: { status: 'skipped', reason: '--no-lock' },
+            heavy: { status: 'skipped', reason: '--no-lock' },
+          },
+        });
+      }
+    } finally {
+      writeFileSync(releasePath, 'release');
+      await resultsPromise.catch(() => {});
+    }
   });
 
   it('kills the guarded process group and releases the slot when the wrapper receives SIGKILL', async () => {
@@ -1140,11 +1196,11 @@ describe('ph-lock: kernel-owned queue', () => {
       console.log('READY ' + child.pid);
       setInterval(() => {}, 1000);
     `;
-    const wrapper = startNode(worker, { ...fixture.env, PH_LOCK_MAX_HOLD: '1s' });
+    const wrapper = startNode(worker, { ...fixture.env, PH_LOCK_MAX_HOLD: '10s' });
     try {
       const ready = await waitForLine(wrapper, 'READY ');
       const pgid = Number(ready.slice('READY '.length));
-      expect(await waitForLine(wrapper, 'LOST ')).toBe('LOST max-hold');
+      expect(await waitForLine(wrapper, 'LOST ', 20_000)).toBe('LOST max-hold');
       await expectGroupGone(pgid);
     } finally {
       wrapper.kill('SIGKILL');
@@ -1154,55 +1210,145 @@ describe('ph-lock: kernel-owned queue', () => {
 
   it('starts the max-hold timer only after a waiter acquires its slot', async () => {
     const fixture = lockFixture();
-    const held = await acquire('e2e', {
-      env: { ...fixture.env, PH_LOCK_MAX_HOLD: '5s' },
-      cwd: REPO_ROOT,
-      log: () => {},
-    });
-    const pending = acquire('e2e', {
-      env: { ...fixture.env, PH_LOCK_MAX_HOLD: '250ms' },
-      cwd: REPO_ROOT,
-      log: () => {},
-    });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await held.release();
+    // Keep short watchdogs in a child: before group registration, the keeper
+    // signals its owner PID, which must never be the shared Vitest process.
+    const worker = startNode(
+      [
+        'import { acquire } from ' + JSON.stringify(LOCK_MODULE) + ';',
+        'const repoRoot = ' + JSON.stringify(REPO_ROOT) + ';',
+        'const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));',
+        'const held = await acquire("e2e", {',
+        '  env: { ...process.env, PH_LOCK_MAX_HOLD: "20s" },',
+        '  cwd: repoRoot,',
+        '  log: () => {},',
+        '});',
+        'if (!held.protected) throw new Error("first lock was not protected");',
+        'let queued = false;',
+        'let markQueued;',
+        'const queueEntered = new Promise((resolve) => { markQueued = resolve; });',
+        'let pendingSettled = false;',
+        'const pending = acquire("e2e", {',
+        '  env: { ...process.env, PH_LOCK_MAX_HOLD: "2s" },',
+        '  cwd: repoRoot,',
+        '  log: () => {},',
+        '  onWait: () => { if (!queued) { queued = true; markQueued(); } },',
+        '}).then((waiter) => {',
+        '  pendingSettled = true;',
+        '  return waiter;',
+        '});',
+        'await queueEntered;',
+        'await sleep(2500);',
+        'if (!held.protected) throw new Error("waiter did not remain queued behind the first lock");',
+        'if (pendingSettled) throw new Error("waiter settled before the first lock was released");',
+        'await held.release();',
+        'const waiter = await pending;',
+        'let lost = false;',
+        'waiter.onLost(() => { lost = true; });',
+        'const protectedAfterAcquire = waiter.protected;',
+        'await sleep(100);',
+        'const protectedBeforeRelease = waiter.protected;',
+        'const lostBeforeRelease = lost;',
+        'await waiter.release();',
+        'console.log("RESULT " + JSON.stringify({ queued, protectedAfterAcquire, protectedBeforeRelease, lostBeforeRelease }));',
+      ].join('\n'),
+      fixture.env
+    );
+    const workerResult = collect(worker);
 
-    const waiter = await pending;
-    const lost = vi.fn();
-    waiter.onLost(lost);
-    expect(waiter.protected).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(lost).not.toHaveBeenCalled();
-    await waiter.release();
+    try {
+      const resultLine = await waitForLine(worker, 'RESULT ', 20_000);
+      const actual = JSON.parse(resultLine.slice('RESULT '.length));
+      expect(actual).toEqual({
+        queued: true,
+        protectedAfterAcquire: true,
+        protectedBeforeRelease: true,
+        lostBeforeRelease: false,
+      });
+      expect(await workerResult).toMatchObject({ code: 0, signal: null });
+    } finally {
+      if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
+      await workerResult;
+    }
   });
 
-  it('kills the guarded process group when the max-hold watchdog expires', async () => {
-    const fixture = lockFixture();
-    const lock = await acquire('e2e', {
-      env: { ...fixture.env, PH_LOCK_MAX_HOLD: '250ms' },
-      cwd: REPO_ROOT,
-      command: 'max-hold-test',
-      log: () => {},
-    });
-    const groupIdentityToken = randomUUID();
-    const child = spawn(
-      process.execPath,
-      ['-e', `process.title = 'ph-lock-group-${groupIdentityToken}'; setInterval(() => {}, 1000)`],
-      {
+  it.skipIf(process.platform === 'win32')(
+    'kills the guarded process group when the max-hold watchdog expires',
+    async () => {
+      const fixture = lockFixture();
+      const groupIdentityToken = randomUUID();
+      const targetSource =
+        'process.title = ' + JSON.stringify('ph-lock-group-' + groupIdentityToken) + '; setInterval(() => {}, 1000);';
+      const target = spawn(process.execPath, ['-e', targetSource], {
         detached: true,
         stdio: 'ignore',
+      });
+      const targetExit = new Promise((resolve) => {
+        let timer;
+        const finish = (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        };
+        timer = setTimeout(() => resolve({ timedOut: true }), 20_000);
+        target.once('error', (error) => finish({ error }));
+        target.once('exit', (code, signal) => finish({ code, signal }));
+      });
+      try {
+        await waitForGroupIdentity(target.pid, groupIdentityToken);
+      } catch (error) {
+        if (target.exitCode === null && target.signalCode === null) target.kill('SIGKILL');
+        await targetExit;
+        throw error;
       }
-    );
-    expect(await lock.registerGroup(child.pid, groupIdentityToken)).toBe(true);
-    const lost = new Promise((resolve) => lock.onLost(resolve));
-    await expectGroupGone(child.pid);
-    expect(await lost).toBe('max-hold');
-    expect(lock.protected).toBe(false);
+      const worker = startNode(
+        [
+          'import { acquire } from ' + JSON.stringify(LOCK_MODULE) + ';',
+          'const repoRoot = ' + JSON.stringify(REPO_ROOT) + ';',
+          'const groupPid = ' + target.pid + ';',
+          'const groupIdentityToken = ' + JSON.stringify(groupIdentityToken) + ';',
+          'const lock = await acquire("e2e", {',
+          '  env: { ...process.env, PH_LOCK_MAX_HOLD: "10s" },',
+          '  cwd: repoRoot,',
+          '  command: "max-hold-test",',
+          '  log: () => {},',
+          '});',
+          'const lost = new Promise((resolve) => lock.onLost(resolve));',
+          'const registered = await lock.registerGroup(groupPid, groupIdentityToken);',
+          'if (!registered) throw new Error("lock group registration failed");',
+          'const lostReason = await lost;',
+          'const protectedAfterExpiry = lock.protected;',
+          'const next = await acquire("e2e", { env: { ...process.env, PH_LOCK_MAX_HOLD: "5s" }, cwd: repoRoot, log: () => {} });',
+          'const nextProtected = next.protected;',
+          'await next.release();',
+          'console.log("RESULT " + JSON.stringify({ registered, lostReason, protectedAfterExpiry, nextProtected }));',
+        ].join('\n'),
+        fixture.env
+      );
+      const workerResult = collect(worker);
 
-    const next = await acquire('e2e', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
-    expect(next.protected).toBe(true);
-    await next.release();
-  });
+      try {
+        const resultLine = await waitForLine(worker, 'RESULT ', 20_000);
+        const actual = JSON.parse(resultLine.slice('RESULT '.length));
+        expect(actual.registered).toBe(true);
+        expect(actual.lostReason).toBe('max-hold');
+        expect(actual.protectedAfterExpiry).toBe(false);
+        expect(actual.nextProtected).toBe(true);
+        const exited = await targetExit;
+        expect(exited.timedOut).toBeUndefined();
+        expect(exited.error).toBeUndefined();
+        await expectGroupGone(target.pid);
+        expect(await workerResult).toMatchObject({ code: 0, signal: null });
+      } finally {
+        if (worker.exitCode === null && worker.signalCode === null) worker.kill('SIGKILL');
+        if (target.exitCode === null && target.signalCode === null) {
+          try {
+            if (process.platform === 'win32') target.kill('SIGKILL');
+            else process.kill(-target.pid, 'SIGKILL');
+          } catch {}
+        }
+        await Promise.all([workerResult, targetExit]);
+      }
+    }
+  );
 
   it.skipIf(process.platform === 'win32')(
     'stops the Playwright group when its lock keeper exits unexpectedly',
