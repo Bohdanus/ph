@@ -2595,7 +2595,9 @@ export const useLayers = () => {
       return null;
     }
 
-    const claimKey = `${requestState.documentId}:${bedrockId}`;
+    // A replacement may reuse both ids; revision-scoping keeps an outgoing async raster from
+    // blocking a conversion against the replacement's live pixels.
+    const claimKey = `${requestState.documentId}:${requestState.documentRevision}:${bedrockId}`;
     if (bedrockConversionClaimsRef.current.has(claimKey)) return null;
     bedrockConversionClaimsRef.current.add(claimKey);
 

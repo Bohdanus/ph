@@ -209,6 +209,88 @@ describe('useLayers convertBedrockLayer', () => {
     expect(mockDrawLayersToCanvas).toHaveBeenCalledTimes(1);
   });
 
+  it('lets a same-id replacement convert while the outgoing Background raster is pending', async () => {
+    const result = setup();
+    const documentId = 'same-id-background-replacement';
+    const oldSource = {
+      kind: 'image',
+      bitmap: new OffscreenCanvas(size.width, size.height),
+      name: 'Old Background',
+      isBedrock: true,
+      size,
+    } as const;
+    const oldBackground = createLayerSource({ layerId: 'background', layers: {}, source: oldSource });
+    const replaceWithBackground = (source: typeof oldSource, layer: Layer) =>
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId,
+          history: [createHistoryItem({ layerId: layer.id, actionName: NEW_LAYER_ACTION, layerSource: source })],
+          updates: { layers: { [layer.id]: layer }, activeLayerId: layer.id },
+        },
+      });
+
+    act(() => replaceWithBackground(oldSource, oldBackground));
+    const previousRevision = result.current.store.documentRevision;
+    let resolveOld!: (bitmap: ImageBitmap) => void;
+    let resolveCurrent!: (bitmap: ImageBitmap) => void;
+    const oldMaterialization = new Promise<ImageBitmap>((resolve) => {
+      resolveOld = resolve;
+    });
+    const currentMaterialization = new Promise<ImageBitmap>((resolve) => {
+      resolveCurrent = resolve;
+    });
+    const oldBitmap = { ...size, close: vi.fn() } as ImageBitmap;
+    const currentBitmap = { ...size, close: vi.fn() } as ImageBitmap;
+    const createImageBitmap = vi
+      .fn()
+      .mockImplementationOnce(() => oldMaterialization)
+      .mockImplementationOnce(() => currentMaterialization);
+    vi.stubGlobal('createImageBitmap', createImageBitmap);
+
+    let outgoingConversion!: Promise<Layer | null>;
+    act(() => {
+      outgoingConversion = result.current.layers.convertBedrockLayer(oldBackground.id);
+    });
+    expect(createImageBitmap).toHaveBeenCalledTimes(1);
+
+    const currentSource = {
+      kind: 'image',
+      bitmap: new OffscreenCanvas(size.width, size.height),
+      name: 'Old Background',
+      isBedrock: true,
+      size,
+    } as const;
+    const currentBackground = createLayerSource({ layerId: oldBackground.id, layers: {}, source: currentSource });
+    act(() => replaceWithBackground(currentSource, currentBackground));
+    expect(result.current.store.documentRevision).toBe(previousRevision + 1);
+
+    let currentConversion!: Promise<Layer | null>;
+    act(() => {
+      currentConversion = result.current.layers.convertBedrockLayer(currentBackground.id);
+    });
+    expect(createImageBitmap).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveCurrent(currentBitmap);
+      await expect(currentConversion).resolves.toMatchObject({ id: currentBackground.id, isBedrock: false });
+    });
+    const acceptedHistory = result.current.store.history;
+
+    await act(async () => {
+      resolveOld(oldBitmap);
+      await expect(outgoingConversion).resolves.toBeNull();
+    });
+
+    expect(result.current.store.history).toBe(acceptedHistory);
+    expect(result.current.store.layers[currentBackground.id]?.isBedrock).toBe(false);
+    expect(result.current.store.layers[currentBackground.id]?.source).toMatchObject({ bitmap: currentBitmap });
+    expect(mockStoreAdoptLayerBitmaps).toHaveBeenCalledTimes(1);
+    expect(mockStoreAdoptLayerBitmaps).toHaveBeenCalledWith([currentBitmap]);
+    expect(oldBitmap.close).toHaveBeenCalledOnce();
+    expect(currentBitmap.close).not.toHaveBeenCalled();
+  });
+
   it('preserves a layer appended while the backing raster is materializing', async () => {
     const result = setup();
     const source = {
