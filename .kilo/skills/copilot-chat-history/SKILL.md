@@ -78,13 +78,13 @@ Observed schema includes (varies by version):
 
 Before raw SQLite inspection, prefer Chronicle commands in the chat input:
 
-| Command                     | Description                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------- |
-| `/chronicle:search <query>` | Search sessions by keyword, file path, or PR/issue reference                    |
-| `/chronicle:standup`        | Summarize recent coding sessions into a standup report (last 24h default)       |
-| `/chronicle:tips`           | Analyze recent session history and suggest ways to use Copilot more effectively |
-| `/chronicle:cost-tips`      | Identify opportunities to reduce token usage and Copilot cost                   |
-| `/chronicle:reindex`        | Rebuild the local session index and sync session data to your account           |
+| Command                     | Description                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `/chronicle:search <query>` | Search sessions by keyword, file path, or PR/issue reference                                                           |
+| `/chronicle:standup`        | Summarize recent coding sessions into a standup report (last 24h default)                                              |
+| `/chronicle:tips`           | Analyze recent session history and suggest ways to use Copilot more effectively                                        |
+| `/chronicle:cost-tips`      | Identify opportunities to reduce token usage and Copilot cost                                                          |
+| `/chronicle:reindex`        | Rebuild the local index and sync session data to your account; run only with the user's explicit authorization to sync |
 
 Relevant settings:
 
