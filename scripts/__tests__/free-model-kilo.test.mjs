@@ -291,7 +291,10 @@ describe('Kilo CLI discovery', () => {
       expect(resolved).not.toBeNull();
       expect(samePath(resolved, pathKilo)).toBe(true);
       expect(await sameFileIdentity(resolved, pathKilo)).toBe(true);
-      expect(realpathSync(resolved)).toBe(realpathSync(pathKilo));
+      // Win32 can expose one file through either its short (8.3) or long path spelling.
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolved)).toBe(realpathSync(pathKilo));
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -337,9 +340,14 @@ describe('Kilo CLI discovery', () => {
           },
         })
       ).resolves.toBeNull();
-      await expect(resolveKiloCli({ command: '', pathValue: '', home: join(directory, 'home') })).resolves.toBe(
-        realpathSync(extensionKilo)
-      );
+      // Check the returned file's identity; Windows realpath spellings can use 8.3 aliases.
+      const resolvedExtension = await resolveKiloCli({ command: '', pathValue: '', home: join(directory, 'home') });
+      expect(resolvedExtension).not.toBeNull();
+      expect(samePath(resolvedExtension, extensionKilo)).toBe(true);
+      expect(await sameFileIdentity(resolvedExtension, extensionKilo)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(realpathSync(resolvedExtension)).toBe(realpathSync(extensionKilo));
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
