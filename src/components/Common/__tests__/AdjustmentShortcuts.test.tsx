@@ -7,10 +7,11 @@ import { claimDocumentGesture, releaseDocumentGesture } from '../../../hooks/doc
 /** The real `KeyboardEventsProvider`, so the guards under test are production's. */
 
 const invertActiveLayer = vi.hoisted(() => vi.fn(async () => undefined));
+const mockDispatch = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({ hasImage: true }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, vi.fn()],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../hooks/useInvertLayer.ts', () => ({

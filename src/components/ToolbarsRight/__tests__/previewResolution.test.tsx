@@ -110,6 +110,8 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   }),
 }));
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
@@ -117,6 +119,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       containerRef: { current: null },
       totalSize: { width: 100, height: 100 },
     },
+    mockDispatch,
   ],
 }));
 

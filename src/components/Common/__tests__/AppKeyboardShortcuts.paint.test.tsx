@@ -37,10 +37,12 @@ const storeState = vi.hoisted(
     }) as { hasImage: boolean; toolName: ToolName }
 );
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const toolState = vi.hoisted(() => ({ toolArgs: { toolName: 'eraser' } as ToolArgs }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, vi.fn()],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => ({ canUndo, undo, canRedo, redo }) }));
