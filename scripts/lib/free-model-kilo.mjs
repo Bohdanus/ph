@@ -150,6 +150,14 @@ function sameRegularFileIdentity(candidateStat, expectedStat) {
   return (
     candidateStat.isFile() &&
     !candidateStat.isSymbolicLink() &&
+    typeof candidateStat.dev === 'bigint' &&
+    typeof candidateStat.ino === 'bigint' &&
+    typeof expectedStat.dev === 'bigint' &&
+    typeof expectedStat.ino === 'bigint' &&
+    candidateStat.dev !== 0n &&
+    expectedStat.dev !== 0n &&
+    candidateStat.ino !== 0n &&
+    expectedStat.ino !== 0n &&
     candidateStat.dev === expectedStat.dev &&
     candidateStat.ino === expectedStat.ino
   );
@@ -164,7 +172,10 @@ async function createWindowsAuthLink(originalAuthFile, isolatedAuthFile, expecte
   }
 
   if (!hardLinkError) {
-    const [sourceStat, isolatedStat] = await Promise.all([lstat(originalAuthFile), lstat(isolatedAuthFile)]);
+    const [sourceStat, isolatedStat] = await Promise.all([
+      lstat(originalAuthFile, { bigint: true }),
+      lstat(isolatedAuthFile, { bigint: true }),
+    ]);
     if (!sameRegularFileIdentity(sourceStat, expectedAuthStat) || !sameRegularFileIdentity(isolatedStat, sourceStat)) {
       throw new Error('Kilo auth hard link did not preserve the original file identity');
     }
@@ -179,8 +190,8 @@ async function createWindowsAuthLink(originalAuthFile, isolatedAuthFile, expecte
   }
 
   const [sourceStat, isolatedStat, target] = await Promise.all([
-    lstat(originalAuthFile),
-    lstat(isolatedAuthFile),
+    lstat(originalAuthFile, { bigint: true }),
+    lstat(isolatedAuthFile, { bigint: true }),
     readlink(isolatedAuthFile),
   ]);
   if (
@@ -214,7 +225,7 @@ async function createIsolatedKiloDataHome(environment, isolatedHome, platform) {
     const originalAuthFile = join(originalKiloData, 'auth.json');
     let authStat;
     try {
-      authStat = await lstat(originalAuthFile);
+      authStat = await lstat(originalAuthFile, { bigint: platform === 'win32' });
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
     }
