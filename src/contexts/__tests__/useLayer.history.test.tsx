@@ -1160,6 +1160,36 @@ describe('useLayers layer-property writers', () => {
     expect(store.durableDocument!.cursor).toBeLessThan(store.historyIndex);
   });
 
+  it('rebases repeated retained visibility toggles against the live layer state', () => {
+    const result = setupWithDocument();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const toggleFromThisRender = result.current.layers.toggleVisibility;
+
+    act(() => {
+      toggleFromThisRender(id);
+      toggleFromThisRender(id);
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]?.visible).toBe(true);
+    expect(store.history.slice(1).map((entry) => entry.actionName)).toEqual([HIDE_LAYER_ACTION, SHOW_LAYER_ACTION]);
+    expect(store.history.slice(1).map((entry) => entry.args)).toEqual([{ visible: false }, { visible: true }]);
+    expect(
+      replayHistory(
+        store.history,
+        store.historyIndex,
+        store.totalSize,
+        {
+          createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+            createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+          applyRasterTool: (layer) => layer,
+        },
+        store.documentFrame
+      ).layers[id]?.visible
+    ).toBe(true);
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.visible).toBe(true);
+  });
+
   it('applies only the derived property to the runtime layer, not every field the caller passed', () => {
     const result = setupWithDocument();
     const id = Object.keys(result.current.store.layers)[0]!;

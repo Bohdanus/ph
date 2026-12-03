@@ -1801,7 +1801,9 @@ export const useLayers = () => {
   const setActiveLayer = (id?: LayerId | null) => dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
 
   const toggleVisibility = (id: LayerId) => {
-    const isVisible = layers[id]?.visible;
+    const current = getCurrentLayerWriteState();
+    const isVisible = current?.layers[id]?.visible;
+    if (typeof isVisible !== 'boolean') return;
     updateLayer(id, { visible: !isVisible }, isVisible ? HIDE_LAYER_ACTION : SHOW_LAYER_ACTION);
   };
 
