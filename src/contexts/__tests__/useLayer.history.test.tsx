@@ -460,6 +460,49 @@ describe('useLayers removeLayer', () => {
     expect(store.durableStatus).toBe('current');
   });
 
+  it('keeps a removal and rename from retained same-render callbacks consistent', () => {
+    const initialLayers = {
+      a: documentLayer('a', 0, false),
+      b: documentLayer('b', 1, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const removeFromThisRender = result.current.layers.removeLayer;
+    const updateFromThisRender = result.current.layers.updateLayer;
+
+    act(() => {
+      removeFromThisRender('a');
+      updateFromThisRender('b', { name: 'Renamed B' }, RENAME_LAYER_ACTION);
+    });
+
+    const store = result.current.store;
+    expect(store.layers).toMatchObject({ b: { id: 'b', name: 'Renamed B' } });
+    expect(store.layers.a).toBeUndefined();
+    expect(store.deletedLayers.a).toMatchObject({ id: 'a', bitmap: null, tmpCanvas: null });
+    expect(store.history).toHaveLength(3);
+    expect(store.history.slice(1)).toMatchObject([
+      { actionName: REMOVE_ACTION, layerId: 'a' },
+      { actionName: RENAME_LAYER_ACTION, layerId: 'b', args: { name: 'Renamed B' } },
+    ]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(legacyReplay.layers).sort());
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(durableReplay.layers).sort());
+    expect(legacyReplay.layers.b?.name).toBe('Renamed B');
+    expect(durableReplay.layers.b?.snapshot.name).toBe('Renamed B');
+    expect(store.durableStatus).toBe('current');
+  });
+
   it('refuses a retained removal callback after the document is replaced', () => {
     const result = setupWithDocument({
       base: documentLayer('base', 0),
