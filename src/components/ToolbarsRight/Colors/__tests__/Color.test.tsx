@@ -15,6 +15,8 @@ const mockCancelLayerPreview = vi.hoisted(() => vi.fn());
 const mockMergeAllLayers = vi.hoisted(() => vi.fn());
 const mockUndo = vi.hoisted(() => vi.fn());
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 // The discard is gated on a live preview for the active layer, so the store's
 // preview map has to be part of the mock. `commitDirtyTool` clears this map and
 // bakes the adjustment into the layer plus a `TOOL_ACTION` entry; the map is only
@@ -25,7 +27,7 @@ const store = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ activeLayerId: store.activeLayerId, previewLayers: store.previewLayers }],
+  useStore: () => [{ activeLayerId: store.activeLayerId, previewLayers: store.previewLayers }, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useLayer.ts', () => ({

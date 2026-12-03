@@ -48,8 +48,8 @@ describe('HistoryControls rendering', () => {
   it('exposes the same names through the title attributes', () => {
     render(<HistoryControls />);
 
-    expect(screen.getByTitle('Undo')).toBe(undoButton());
-    expect(screen.getByTitle('Redo')).toBe(redoButton());
+    expect(undoButton()).toHaveAttribute('title', 'Undo');
+    expect(redoButton()).toHaveAttribute('title', 'Redo');
   });
 
   it('renders the supplied undo and redo SVGs', () => {

@@ -31,8 +31,10 @@ const mockSetToolArgs = vi.hoisted(() => vi.fn());
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
 const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {

@@ -5,6 +5,8 @@ import type { DurableDocumentStatus } from '../../../contexts/StoreContext.tsx';
 import type { MigrationDiagnostic } from '../../../contexts/history-adapter.ts';
 import { LAYER_TRANSPARENCY_ACTION, type ActionType } from '../../../util/constants.ts';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 // `Partial`, not the full `StoreData`: the test below deletes `durableDiagnostics` to stand in for
 // a hand-built store slice, and the property is what makes that assignment a legal expression.
 const storeState = vi.hoisted(
@@ -15,7 +17,7 @@ const storeState = vi.hoisted(
     }) as Partial<{ durableStatus: DurableDocumentStatus; durableDiagnostics: readonly MigrationDiagnostic[] }>
 );
 
-vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
+vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, mockDispatch] }));
 
 // React 19 only accepts a component whose return type is `ReactNode`, and a bare
 // `throw` body infers `void`. The `never` annotation states what the function

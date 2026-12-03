@@ -237,7 +237,8 @@ describe('CreateShapeDialog', () => {
       expect(dialog).toHaveAttribute('aria-modal', 'true');
 
       const labelledBy = dialog.getAttribute('aria-labelledby');
-      expect(labelledBy).toBeTruthy();
+      expect(labelledBy).not.toBeNull();
+      expect(labelledBy!.length).toBeGreaterThan(0);
       expect(document.getElementById(labelledBy!)?.tagName).toBe('H2');
     });
 
