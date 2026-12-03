@@ -195,6 +195,52 @@ describe('useLayers createBlankLayer', () => {
     expect(store.hasUnsavedChanges).toBe(true);
   });
 
+  it('keeps sequential blank-layer appends started by the same render', async () => {
+    const { result } = setup();
+    const createFromSameRender = result.current.layers.createBlankLayer;
+    const firstParams: BlankImageParams = {
+      color: '#ff0000',
+      opacity: 1,
+      isBedrock: false,
+      pos: { x: 8, y: 12, width: 24, height: 24 },
+    };
+    const secondParams: BlankImageParams = {
+      color: '#00ff00',
+      opacity: 1,
+      isBedrock: false,
+      pos: { x: 40, y: 12, width: 24, height: 24 },
+    };
+
+    act(() => {
+      createFromSameRender(firstParams);
+      createFromSameRender(secondParams);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const store = result.current.store;
+    const createdIds = store.history.map(({ layerId }) => layerId).filter((id): id is string => !!id);
+    expect(store.history.map(({ actionName }) => actionName)).toEqual([NEW_LAYER_ACTION, NEW_LAYER_ACTION]);
+    expect(createdIds).toHaveLength(2);
+    expect(new Set(createdIds).size).toBe(2);
+    expect(Object.keys(store.layers).sort()).toEqual([...createdIds].sort());
+    expect(store.activeLayerId).toBe(createdIds[1]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      },
+      store.documentFrame ?? frame
+    );
+    expect(Object.keys(legacyReplay.layers).sort()).toEqual([...createdIds].sort());
+  });
+
   it('creates a new layer directly above the selected layer in one history entry', async () => {
     const layers = {
       bottom: makeLayer('bottom', 0),
