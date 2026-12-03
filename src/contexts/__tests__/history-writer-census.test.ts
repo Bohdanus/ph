@@ -56,6 +56,13 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
   },
   {
     file: 'src/contexts/useLayer.ts',
+    symbol: 'nudgeLayerByKeyboard',
+    action: 'COMMIT_DOCUMENT_EDIT',
+    writerClass: 'conversion-only',
+    reason: 'keyboard Move nudge keeps the legacy append when durable planning refuses',
+  },
+  {
+    file: 'src/contexts/useLayer.ts',
     symbol: 'commitDirtyTool',
     action: 'COMMIT_DOCUMENT_EDIT',
     writerClass: 'conversion-only',
@@ -356,7 +363,7 @@ describe('history writer census', () => {
       'conversion-only': writers.filter((writer) => writer.writerClass === 'conversion-only').length,
       'reconverts entirely': writers.filter((writer) => writer.writerClass === 'reconverts entirely').length,
     };
-    expect(counts).toEqual({ 'durable-routed': 6, 'conversion-only': 8, 'reconverts entirely': 5 });
+    expect(counts).toEqual({ 'durable-routed': 6, 'conversion-only': 9, 'reconverts entirely': 5 });
     console.info(`S9 history-writer census: ${writers.length} writers`, counts);
   });
 
