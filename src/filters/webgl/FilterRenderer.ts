@@ -466,6 +466,7 @@ export class WebGLFilterRenderer {
       'extended.filter-gallery': 'filter-gallery',
       'extended.adaptive-wide-angle': 'adaptive-wide-angle',
       'extended.camera-raw': 'camera-raw',
+      'extended.lens-correction': 'lens-correction',
       'extended.liquify': 'liquify',
       'extended.vanishing-point': 'vanishing-point',
       'other.custom': 'custom',
