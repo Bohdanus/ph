@@ -3166,9 +3166,9 @@ Sources:
 
 `zoom` · **Z**
 
-Click or scrub to zoom around the pointer, or turn Scrubby Zoom off to drag a marquee. Common presets and the Pixel Grid toggle are available.
+Click or scrub to zoom around the pointer, or turn Scrubby Zoom off to drag a marquee. Hold Space during the drag to reposition it. Common presets and the Pixel Grid toggle are available.
 
-The Zoom tool changes only the displayed scale of the canvas and keeps the selected point under the pointer. Click to zoom in, hold Alt or Option to zoom out, and drag horizontally for Scrubby Zoom. Turn Scrubby Zoom off to drag a rectangular marquee that fits the selected region in the workspace. The options bar provides common percentage presets, a continuous zoom slider and readout, Fit On Screen and 100% buttons, plus a Pixel Grid toggle. When enabled, the Pixel Grid appears above 500% physical magnification. Zoom never changes image pixels or adds a History entry.
+The Zoom tool changes only the displayed scale of the canvas and keeps the selected point under the pointer. Click to zoom in, hold Alt or Option to zoom out, and drag horizontally for Scrubby Zoom. Turn Scrubby Zoom off to drag a rectangular marquee that fits the selected region in the workspace. Hold Space during the marquee drag to move its rectangle, then release Space to resume resizing. The options bar provides common percentage presets, a continuous zoom slider and readout, Fit On Screen and 100% buttons, plus a Pixel Grid toggle. When enabled, the Pixel Grid appears above 500% physical magnification. Zoom never changes image pixels or adds a History entry.
 
 **Options bar**
 
@@ -3192,10 +3192,11 @@ The Zoom tool changes only the displayed scale of the canvas and keeps the selec
 - `Click` — Zoom in (1.25x step) at the click point.
 - `Alt/Option + Click` — Zoom out (0.8x step) at the click point.
 - `Drag horizontally` — Scrubby zoom (continuous zoom proportional to drag distance).
+- `Space-drag with Scrubby Zoom off` — Repositions the active zoom marquee before pointer release.
 - `Ctrl/Cmd + Wheel` — Zoom around cursor.
 - `Wheel` — Pan (when Zoom tool is active and no modifier).
 
-**In this app:** `implemented` — The view percentage stays stable when the workspace is resized or moved between displays with different pixel density; pan and zoom remain outside document history. The zoom slider uses a non-linear mapping to magnification (`VIEW_ZOOM_SLIDER_STEPS` = 1000 steps) with a dynamic minimum zoom that ensures the shorter document edge reaches at least one physical display pixel. The slider interaction freezes the minimum zoom floor (`interactionMinimumZoom`) during drag/keyboard interaction so the slider doesn't jump when the floor changes. The minimum zoom floor is derived from `minimumSliderZoomForCurrentView` which accounts for document frame size, current magnification, and any `minimumZoomOverride` from prior crops. Marquee zoom is available when Scrubby Zoom is off. The Pixel Grid appears above 500% physical magnification when enabled. Double-click on the Zoom surface does not reset (only Hand and Rotate View do).
+**In this app:** `implemented` — The view percentage stays stable when the workspace is resized or moved between displays with different pixel density; pan and zoom remain outside document history. The zoom slider uses a non-linear mapping to magnification (`VIEW_ZOOM_SLIDER_STEPS` = 1000 steps) with a dynamic minimum zoom that ensures the shorter document edge reaches at least one physical display pixel. The slider interaction freezes the minimum zoom floor (`interactionMinimumZoom`) during drag/keyboard interaction so the slider doesn't jump when the floor changes. The minimum zoom floor is derived from `minimumSliderZoomForCurrentView` which accounts for document frame size, current magnification, and any `minimumZoomOverride` from prior crops. Marquee zoom is available when Scrubby Zoom is off, and Space moves the active marquee without switching tools. The Pixel Grid appears above 500% physical magnification when enabled. Double-click on the Zoom surface does not reset (only Hand and Rotate View do).
 
 Implementation:
 

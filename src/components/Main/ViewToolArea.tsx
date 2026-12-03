@@ -12,6 +12,7 @@ import {
   type ViewState,
 } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { preservesNativeSpaceAction } from '../../hooks/temporary-hand.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { readClientViewportRect } from '../../util/client-viewport.ts';
 
@@ -35,6 +36,11 @@ type ViewGesture = {
   minimumZoom: number;
   alternate: boolean;
   scrubbyZoomEnabled: boolean;
+  lastPointerX: number;
+  lastPointerY: number;
+  currentX: number;
+  currentY: number;
+  marqueeSpacePressed: boolean;
 };
 
 type ZoomMarquee = { left: number; top: number; width: number; height: number };
@@ -54,6 +60,60 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
   const [dragging, setDragging] = useState(false);
   const [zoomMarquee, setZoomMarquee] = useState<ZoomMarquee | null>(null);
 
+  useEffect(() => {
+    const handleSpaceKeyDown = (event: KeyboardEvent) => {
+      const gesture = gestureRef.current;
+      if (
+        event.code !== 'Space' ||
+        !gesture ||
+        mode !== 'zoom' ||
+        gesture.scrubbyZoomEnabled ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        preservesNativeSpaceAction(event.target)
+      ) {
+        return;
+      }
+
+      // Photoshop uses Space during an active zoom marquee to move the box. Stop
+      // Main's window-level temporary-Hand shortcut from taking over this drag.
+      event.preventDefault();
+      event.stopPropagation();
+      gesture.marqueeSpacePressed = true;
+    };
+    const handleSpaceKeyUp = (event: KeyboardEvent) => {
+      const gesture = gestureRef.current;
+      if (
+        event.code !== 'Space' ||
+        !gesture ||
+        mode !== 'zoom' ||
+        gesture.scrubbyZoomEnabled ||
+        !gesture.marqueeSpacePressed
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      gesture.marqueeSpacePressed = false;
+    };
+    const handleWindowBlur = () => {
+      if (gestureRef.current) gestureRef.current.marqueeSpacePressed = false;
+    };
+
+    document.addEventListener('keydown', handleSpaceKeyDown, true);
+    document.addEventListener('keyup', handleSpaceKeyUp, true);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      document.removeEventListener('keydown', handleSpaceKeyDown, true);
+      document.removeEventListener('keyup', handleSpaceKeyUp, true);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [mode]);
+
   const relativeZoomAtMagnification = (magnification: number, compensation: number) =>
     relativeViewZoomForMagnification(magnification, fitScale, compensation, devicePixelRatio);
   const angleAboutCenter = (clientX: number, clientY: number, rect: DOMRect) =>
@@ -71,21 +131,50 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
     setZoomMarquee(null);
   };
 
-  const marqueeForPointer = (event: ReactPointerEvent<HTMLDivElement>, gesture: ViewGesture) => {
-    const rect = readClientViewportRect(event.currentTarget);
+  const marqueeForGesture = (gesture: ViewGesture, surface: HTMLDivElement) => {
+    const rect = readClientViewportRect(surface);
     if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const clampX = (value: number) => Math.min(rect.width, Math.max(0, value - rect.x));
     const clampY = (value: number) => Math.min(rect.height, Math.max(0, value - rect.y));
     const startX = clampX(gesture.startX);
     const startY = clampY(gesture.startY);
-    const endX = clampX(event.clientX);
-    const endY = clampY(event.clientY);
+    const endX = clampX(gesture.currentX);
+    const endY = clampY(gesture.currentY);
     return {
       left: Math.min(startX, endX),
       top: Math.min(startY, endY),
       width: Math.abs(endX - startX),
       height: Math.abs(endY - startY),
     };
+  };
+
+  const updateMarqueePointer = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    gesture: ViewGesture,
+    surface: HTMLDivElement
+  ) => {
+    if (gesture.marqueeSpacePressed) {
+      const rect = readClientViewportRect(surface);
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const deltaX = event.clientX - gesture.lastPointerX;
+        const deltaY = event.clientY - gesture.lastPointerY;
+        const left = Math.min(gesture.startX, gesture.currentX);
+        const right = Math.max(gesture.startX, gesture.currentX);
+        const top = Math.min(gesture.startY, gesture.currentY);
+        const bottom = Math.max(gesture.startY, gesture.currentY);
+        const moveX = Math.min(rect.x + rect.width - right, Math.max(rect.x - left, deltaX));
+        const moveY = Math.min(rect.y + rect.height - bottom, Math.max(rect.y - top, deltaY));
+        gesture.startX += moveX;
+        gesture.currentX += moveX;
+        gesture.startY += moveY;
+        gesture.currentY += moveY;
+      }
+    } else {
+      gesture.currentX = event.clientX;
+      gesture.currentY = event.clientY;
+    }
+    gesture.lastPointerX = event.clientX;
+    gesture.lastPointerY = event.clientY;
   };
 
   const reset = () => setViewState(DEFAULT_VIEW_STATE);
@@ -105,6 +194,11 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       minimumZoom,
       alternate: event.altKey,
       scrubbyZoomEnabled: currentViewState.scrubbyZoomEnabled !== false,
+      lastPointerX: event.clientX,
+      lastPointerY: event.clientY,
+      currentX: event.clientX,
+      currentY: event.clientY,
+      marqueeSpacePressed: false,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragging(true);
@@ -129,7 +223,8 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       return;
     }
     if (!gesture.scrubbyZoomEnabled) {
-      setZoomMarquee(marqueeForPointer(event, gesture));
+      updateMarqueePointer(event, gesture, event.currentTarget);
+      setZoomMarquee(marqueeForGesture(gesture, event.currentTarget));
       return;
     }
     const factor = Math.pow(2, dx / 160);
@@ -167,6 +262,9 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (mode === 'zoom' && !gesture.scrubbyZoomEnabled) {
+      updateMarqueePointer(event, gesture, event.currentTarget);
+    }
     const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
     if (mode !== 'zoom') {
       onPointerMove(event);
@@ -181,8 +279,8 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       return;
     }
 
-    if (distance >= 4 && !gesture.scrubbyZoomEnabled) {
-      const marquee = marqueeForPointer(event, gesture);
+    if (!gesture.scrubbyZoomEnabled) {
+      const marquee = marqueeForGesture(gesture, event.currentTarget);
       const rect = readClientViewportRect(event.currentTarget);
       if (marquee && rect && marquee.width >= 4 && marquee.height >= 4) {
         // A resize can change fitScale (and StoreContext may update fit compensation) while the
