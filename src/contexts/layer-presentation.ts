@@ -87,6 +87,20 @@ function isSameSource(left: LayerSource | undefined, right: LayerSource | undefi
 }
 
 /**
+ * Compares one runtime layer while ignoring only its disposable presentation
+ * caches. Gesture ownership and stale-render checks use this so async cache
+ * promotion cannot look like a logical edit or cancel an otherwise valid stroke.
+ */
+export function sameLayerExceptPresentation(previous: Layer | undefined, candidate: Layer | undefined): boolean {
+  if (!previous || !candidate) return previous === candidate;
+  if (previous === candidate) return true;
+  return (
+    isEqual(logicalLayerState(previous), logicalLayerState(candidate)) &&
+    isSameSource(previous.source, candidate.source)
+  );
+}
+
+/**
  * Proves that publishing `next` changes only disposable presentation state.
  *
  * `bitmap` and `tmpCanvas` are caches: a promotion may replace them without
@@ -104,11 +118,7 @@ export function layersDifferOnlyByPresentation(current: LayersRecord, next: Laye
     if (!previous || !candidate) return false;
     // An untouched layer is the common case: one identity check replaces two
     // record allocations plus a walk.
-    if (previous === candidate) return true;
-    return (
-      isEqual(logicalLayerState(previous), logicalLayerState(candidate)) &&
-      isSameSource(previous.source, candidate.source)
-    );
+    return sameLayerExceptPresentation(previous, candidate);
   });
 }
 

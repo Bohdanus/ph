@@ -170,14 +170,6 @@ export const useHistory = () => {
       canvasRef,
       history,
       historyIndex,
-      layers,
-      deletedLayers,
-      activeLayerId,
-      selections,
-      activeSelectionId,
-      hasUnsavedChanges,
-      totalSize: currentSize,
-      documentFrame: currentDocumentFrame,
       branchRevision = 0,
       durableDocument,
       durableStatus,
@@ -198,21 +190,24 @@ export const useHistory = () => {
   const dpr = useDevicePixelRatio();
 
   function canUndo() {
-    return historyIndex > 0;
+    return getCurrentState().historyIndex > 0;
   }
 
   function undo() {
-    if (!canUndo()) return Promise.resolve();
-    return resetHistoryTo(historyIndex - 1);
+    const current = getCurrentState();
+    if (current.historyIndex <= 0) return Promise.resolve();
+    return resetHistoryTo(current.historyIndex - 1, current.history, current.branchRevision);
   }
 
   function canRedo() {
-    return historyIndex < history.length - 1;
+    const current = getCurrentState();
+    return current.historyIndex < current.history.length - 1;
   }
 
   function redo() {
-    if (!canRedo()) return Promise.resolve();
-    return resetHistoryTo(historyIndex + 1);
+    const current = getCurrentState();
+    if (current.historyIndex >= current.history.length - 1) return Promise.resolve();
+    return resetHistoryTo(current.historyIndex + 1, current.history, current.branchRevision);
   }
   //
   // function getLayerHistory(layerId: LayerId) {
@@ -225,34 +220,53 @@ export const useHistory = () => {
   }
 
   async function resetHistoryTo(
-    targetIndex: number,
-    _history: HistoryItem[] = history,
-    _branchRevision = branchRevision
+    requestedTarget: number | { historyId: string; documentId: string; documentRevision: number },
+    requestedHistory?: HistoryItem[],
+    requestedBranchRevision?: number
   ) {
+    const current = getCurrentState();
+    const stableTarget = typeof requestedTarget === 'number' ? null : requestedTarget;
+    const replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
+    const replayBranchRevision = stableTarget
+      ? current.branchRevision
+      : (requestedBranchRevision ?? current.branchRevision);
+    const targetIndex =
+      typeof requestedTarget === 'number'
+        ? requestedTarget
+        : current.documentId === requestedTarget.documentId &&
+            current.documentRevision === requestedTarget.documentRevision
+          ? replayEntries.findIndex((entry) => entry.id === requestedTarget.historyId)
+          : -1;
+    const replayDocumentId = current.documentId;
+    const replayDocumentRevision = current.documentRevision;
     const timingStart = collectUndoRedoTimings ? performance.now() : 0;
-    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= _history.length) {
+    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= replayEntries.length) {
       recordUndoRedoTiming(timingStart);
       return Promise.resolve();
     }
-    const target = _history[targetIndex];
+    const targetEntry = replayEntries[targetIndex];
     // A disabled opening row has no prior document state. Legacy replay skips
     // it, which would otherwise publish an empty canvas from a clickable row.
-    if (targetIndex === 0 && target?.disabled && target.actionName === OPEN_DOCUMENT_ACTION) {
+    if (targetIndex === 0 && targetEntry?.disabled && targetEntry.actionName === OPEN_DOCUMENT_ACTION) {
       recordUndoRedoTiming(timingStart);
       return Promise.resolve();
     }
     const previousReplay = {
       updates: {
-        layers,
-        deletedLayers,
-        activeLayerId,
-        totalSize: currentSize,
-        documentFrame: currentDocumentFrame,
-        selections,
-        activeSelectionId,
-        hasUnsavedChanges,
+        layers: current.layers,
+        deletedLayers: current.deletedLayers,
+        activeLayerId: current.activeLayerId,
+        totalSize: current.totalSize,
+        documentFrame: current.documentFrame,
+        selections: current.selections,
+        activeSelectionId: current.activeSelectionId,
+        hasUnsavedChanges: current.hasUnsavedChanges,
       },
-      timeline: { entries: history, cursor: historyIndex, branchRevision },
+      timeline: {
+        entries: current.history,
+        cursor: current.historyIndex,
+        branchRevision: current.branchRevision,
+      },
       preserveHasUnsavedChanges: true,
     };
     let replayDispatched = false;
@@ -261,23 +275,23 @@ export const useHistory = () => {
     const isReplayTimelineCurrent = () => {
       const latest = getCurrentState();
       return (
-        latest.documentId === documentId &&
-        latest.documentRevision === documentRevision &&
-        latest.branchRevision === _branchRevision &&
+        latest.documentId === replayDocumentId &&
+        latest.documentRevision === replayDocumentRevision &&
+        latest.branchRevision === replayBranchRevision &&
         latest.historyIndex === targetIndex &&
-        latest.history.length === _history.length &&
-        latest.history.every((entry, index) => entry === _history[index])
+        latest.history.length === replayEntries.length &&
+        latest.history.every((entry, index) => entry === replayEntries[index])
       );
     };
     // Legacy replay remains the structural substrate and complete fallback. The
     // durable publication paints the normal path when every identity, coverage,
     // and materialization gate succeeds.
     try {
-      const initialFrame = currentDocumentFrame ?? documentFrameFromSize(currentSize);
+      const initialFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
       const replay = replayHistory(
-        _history,
+        replayEntries,
         targetIndex,
-        currentSize,
+        current.totalSize,
         {
           // Replay layers keep their tmpCanvas: a cache is promoted only when the
           // user commits an edit, and the renderer draws from the canvas.
@@ -319,29 +333,29 @@ export const useHistory = () => {
       );
       const sortedLayers = getSortedLayersArray(replay.layers);
       const nextActiveLayerId =
-        activeLayerId && replay.layers[activeLayerId]
-          ? activeLayerId
+        current.activeLayerId && replay.layers[current.activeLayerId]
+          ? current.activeLayerId
           : (sortedLayers[sortedLayers.length - 1]?.id ?? null);
       dispatch({
         type: 'APPLY_HISTORY_REPLAY',
         payload: {
           updates: {
             layers: replay.layers,
-            deletedLayers: { ...deletedLayers },
+            deletedLayers: { ...current.deletedLayers },
             activeLayerId: nextActiveLayerId,
             totalSize: replay.totalSize,
             documentFrame: replay.documentFrame,
             selections: replay.selections,
             activeSelectionId: replay.activeSelectionId,
           },
-          timeline: { entries: _history, cursor: targetIndex, branchRevision: _branchRevision },
+          timeline: { entries: replayEntries, cursor: targetIndex, branchRevision: replayBranchRevision },
         },
       });
       replayDispatched = true;
       // The dispatch is synchronous. Starting the token immediately after it
       // keeps a dispatch failure from superseding an accepted async replay,
       // while still fencing that older publication before it can resume.
-      attemptId = beginHistoryReplayPresentation(documentId, documentRevision);
+      attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
@@ -395,9 +409,9 @@ export const useHistory = () => {
       clearPreviewLayers?.();
       const finalized = finalizeHistoryReplayPresentation?.({
         attemptId,
-        documentId,
-        documentRevision,
-        branchRevision: _branchRevision,
+        documentId: replayDocumentId,
+        documentRevision: replayDocumentRevision,
+        branchRevision: replayBranchRevision,
         historyIndex: targetIndex,
       });
       if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
@@ -425,7 +439,7 @@ export const useHistory = () => {
         if (attemptId !== null) cancelHistoryReplayPresentation?.(attemptId);
         return Promise.resolve();
       }
-      if (attemptId === null && hasPendingHistoryReplayPresentation?.(documentId, documentRevision)) {
+      if (attemptId === null && hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision)) {
         // A newer request failed while a previously accepted replay is still
         // composing. Its failure must not invalidate the replay already in
         // flight or publish a status against that replay's logical state.
@@ -438,7 +452,7 @@ export const useHistory = () => {
         // reporting the failed target as unavailable.
         dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
       }
-      const item = _history[targetIndex];
+      const item = replayEntries[targetIndex];
       const reason = error instanceof Error ? error.message : String(error);
       const diagnostic: MigrationDiagnostic = {
         historyId: item?.id,
@@ -452,8 +466,8 @@ export const useHistory = () => {
       if (attemptId !== null) {
         const finalized = finalizeHistoryReplayPresentation?.({
           attemptId,
-          documentId,
-          documentRevision,
+          documentId: replayDocumentId,
+          documentRevision: replayDocumentRevision,
           branchRevision: previousReplay.timeline.branchRevision,
           historyIndex: previousReplay.timeline.cursor,
         });
@@ -468,17 +482,18 @@ export const useHistory = () => {
 
   function toggleDisabled(historyId: string) {
     // todo commit dirty tool
-    const entry = history.find((item) => item.id === historyId);
-    if (entry && history[0] === entry && entry.actionName === OPEN_DOCUMENT_ACTION && !entry.disabled)
+    const current = getCurrentState();
+    const entry = current.history.find((item) => item.id === historyId);
+    if (entry && current.history[0] === entry && entry.actionName === OPEN_DOCUMENT_ACTION && !entry.disabled)
       return Promise.resolve();
     const timeline = updateHistoryTimeline(
-      { entries: history, cursor: historyIndex, branchRevision },
+      { entries: current.history, cursor: current.historyIndex, branchRevision: current.branchRevision },
       { type: 'toggle-disabled', entryId: historyId }
     );
-    if (timeline.entries === history) return Promise.resolve();
+    if (timeline.entries === current.history) return Promise.resolve();
 
     // recalculate current state
-    return resetHistoryTo(historyIndex, [...timeline.entries], timeline.branchRevision);
+    return resetHistoryTo(current.historyIndex, [...timeline.entries], timeline.branchRevision);
   }
 
   return {

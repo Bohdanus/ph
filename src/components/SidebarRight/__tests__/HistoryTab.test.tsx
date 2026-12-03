@@ -31,6 +31,8 @@ const mockHistory: HistoryItem[] = [
 ];
 
 const mockStore = {
+  documentId: 'doc-1',
+  documentRevision: 0,
   history: mockHistory,
   historyIndex: 1,
   layers: {
@@ -77,6 +79,7 @@ vi.mock('@/contexts/useHistory.ts', async (importOriginal) => {
 const renameTitle = getHistoryItemTitle(mockHistory[0]);
 const toolTitle = getHistoryItemTitle(mockHistory[1]);
 const hideTitle = getHistoryItemTitle(mockHistory[2]);
+const historyTarget = (historyId: string) => ({ historyId, documentId: 'doc-1', documentRevision: 0 });
 
 const emptySelectionSnapshot = (): SelectionSnapshot => ({ selections: [], activeSelectionId: null });
 
@@ -225,7 +228,7 @@ describe('HistoryTab', () => {
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
     fireEvent.click(items[0]);
-    expect(resetHistoryTo).toHaveBeenCalledWith(2);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
   });
 
   it('toggles disabled state on eye button click', () => {
@@ -337,10 +340,10 @@ describe('HistoryTab row behaviour', () => {
   });
 
   it.each([
-    [hideTitle, 2],
-    [toolTitle, 1],
-    [renameTitle, 0],
-  ])('resets history to the original store index behind %s', (title, expectedIndex) => {
+    [hideTitle, 'hist-3'],
+    [toolTitle, 'hist-2'],
+    [renameTitle, 'hist-1'],
+  ])('resets history to the stable row identity behind %s', (title, expectedHistoryId) => {
     const resetHistoryTo = vi.fn();
     useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
     render(<HistoryTab />);
@@ -348,7 +351,7 @@ describe('HistoryTab row behaviour', () => {
     fireEvent.click(getItemByTitle(title));
 
     expect(resetHistoryTo).toHaveBeenCalledTimes(1);
-    expect(resetHistoryTo).toHaveBeenCalledWith(expectedIndex);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget(expectedHistoryId));
   });
 
   it('still resets history when the clicked item is disabled', () => {
@@ -361,7 +364,7 @@ describe('HistoryTab row behaviour', () => {
 
     fireEvent.click(screen.getByRole('listitem'));
 
-    expect(resetHistoryTo).toHaveBeenCalledWith(0);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-1'));
   });
 
   it.each([
@@ -437,7 +440,7 @@ describe('HistoryTab row behaviour', () => {
 
     fireEvent.keyDown(row, { key: 'Enter' });
 
-    expect(resetHistoryTo).toHaveBeenCalledWith(1);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-2'));
   });
 });
 
@@ -523,7 +526,7 @@ describe('HistoryTab document gesture gate', () => {
     fireEvent.click(getItemByTitle(toolTitle));
 
     expect(resetHistoryTo).toHaveBeenCalledTimes(1);
-    expect(resetHistoryTo).toHaveBeenCalledWith(1);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-2'));
   });
 
   it('toggles with no gesture open, so the gate refuses only while a gesture owns the document', () => {
@@ -552,7 +555,7 @@ describe('HistoryTab document gesture gate', () => {
     fireEvent.click(getItemByTitle(toolTitle));
 
     expect(resetHistoryTo).toHaveBeenCalledTimes(1);
-    expect(resetHistoryTo).toHaveBeenCalledWith(1);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-2'));
   });
 });
 
@@ -594,7 +597,7 @@ describe('HistoryTab durable historyPanelProjection', () => {
 
     // Dispatch still flows through the row's own originalIndex and item id.
     fireEvent.click(items[0]);
-    expect(resetHistoryTo).toHaveBeenCalledWith(2);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
 
     fireEvent.click(within(items[0]).getByRole('button'));
     expect(toggleDisabled).toHaveBeenCalledWith('hist-3');
@@ -631,7 +634,7 @@ describe('HistoryTab durable historyPanelProjection', () => {
 
     // Rewind/toggle target the legacy originalIndex and the legacy item id.
     fireEvent.click(items[0]);
-    expect(resetHistoryTo).toHaveBeenCalledWith(2);
+    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
 
     fireEvent.click(within(items[0]).getByRole('button'));
     expect(toggleDisabled).toHaveBeenCalledWith('hist-3');

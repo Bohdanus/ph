@@ -5,6 +5,7 @@ import { QuickSelectionToolArea } from '../QuickSelectionToolArea.tsx';
 import { rasterizeSelectionState } from '../../../tools/quickSelection.ts';
 import * as quickSelectionUtil from '../../../tools/quickSelection.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../../../util/selection-mask.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 
 /**
  * The base mask and stroke seeds use frame-local coordinates, so the active selection must
@@ -90,6 +91,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
     {
       canvasRef: { current: sourceCanvas },
       containerRef: { current: document.createElement('div') },
+      getCurrentState: () => ({
+        documentId: storeState.documentId,
+        documentRevision: storeState.documentRevision,
+        historyIndex: storeState.historyIndex,
+        branchRevision: storeState.branchRevision,
+        activeSelectionId: storeState.activeSelectionId,
+        selections: storeState.selections,
+        totalSize: storeState.totalSize,
+        documentFrame: storeState.documentFrame,
+      }),
       selections: storeState.selections,
       activeSelectionId: storeState.activeSelectionId,
       selectionCleared: null,
@@ -203,6 +214,7 @@ describe('QuickSelectionToolArea', () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn> | null = null;
 
   beforeEach(() => {
+    resetDocumentGestures();
     dispatchMock.mockReset();
     dispatchOverride.current = null;
     createQuickSelectionPolygonMock.mockClear();
@@ -228,6 +240,7 @@ describe('QuickSelectionToolArea', () => {
   });
 
   afterEach(() => {
+    resetDocumentGestures();
     getContextSpy?.mockRestore();
     getContextSpy = null;
     growAlongStrokeSpy?.mockRestore();
@@ -386,9 +399,11 @@ describe('QuickSelectionToolArea', () => {
   it('cancels the draft and releases the pointer when unmounted mid-stroke', () => {
     const view = renderQuickSelectionView();
     fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    expect(isDocumentGestureOpen()).toBe(true);
 
     view.unmount();
 
+    expect(isDocumentGestureOpen()).toBe(false);
     const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string });
     expect(actions.filter((action) => action.type === 'START_SELECTION_DRAFT')).toHaveLength(1);
     expect(actions.filter((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toHaveLength(1);
@@ -568,6 +583,50 @@ describe('QuickSelectionToolArea', () => {
     expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
     expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(true);
     expect(pointerState.activePointerId).toBeNull();
+  });
+
+  it('cancels when the live document is replaced before React rerenders', () => {
+    const view = renderQuickSelectionView();
+
+    fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    storeState.documentId = 'replacement-document';
+    storeState.documentRevision += 1;
+    fireEvent.pointerUp(view.toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+
+    const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string });
+    expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
+    expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(true);
+    expect(pointerState.activePointerId).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('cancels the stroke and releases its claim on lost pointer capture', () => {
+    const view = renderQuickSelectionView();
+
+    fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.lostPointerCapture(view.toolArea, { pointerId: 1 });
+
+    const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string });
+    expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
+    expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(true);
+    expect(pointerState.activePointerId).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('cancels when the active selection changes before React rerenders', () => {
+    storeState.activeSelectionId = activeSelectionInFrame.id;
+    storeState.selections = [activeSelectionInFrame];
+    const view = renderQuickSelectionView();
+
+    fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    storeState.activeSelectionId = null;
+    fireEvent.pointerUp(view.toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+
+    const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string });
+    expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
+    expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(true);
+    expect(pointerState.activePointerId).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
   });
 
   it('clears a queued preview when document pixels change before the animation frame', () => {

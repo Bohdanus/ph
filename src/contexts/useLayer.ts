@@ -35,6 +35,7 @@ import {
 } from '../tools/toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import { clearCanvasBackingStore } from '../util/canvas.ts';
+import { layersDifferOnlyByPresentation } from './layer-presentation.ts';
 import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -559,6 +560,31 @@ export const useLayers = () => {
     requestPresentation(layer);
   };
 
+  const hasPendingDirtyToolState = () =>
+    Object.keys(previewLayersRef.current).length > 0 ||
+    (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
+
+  const renderSnapshotIsCurrent = (current = getCurrentState()) => {
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    const currentLayersMatchRender = layersDifferOnlyByPresentation(layers, current.layers);
+    const currentHistoryMatchesRender =
+      current.history.length === history.length && current.history.every((entry, index) => entry === history[index]);
+
+    return (
+      current.documentId === documentId &&
+      current.documentRevision === documentRevision &&
+      currentLayersMatchRender &&
+      currentHistoryMatchesRender &&
+      current.historyIndex === historyIndex &&
+      (current.branchRevision ?? 0) === branchRevision &&
+      current.activeLayerId === activeLayerId &&
+      current.toolName === toolName &&
+      current.totalSize.width === totalSize.width &&
+      current.totalSize.height === totalSize.height &&
+      documentFrameEquals(currentFrame, documentFrame)
+    );
+  };
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
@@ -568,8 +594,31 @@ export const useLayers = () => {
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
-    const currentLayers = replaceDocument ? {} : commitDirtyTool();
-    if (currentLayers === null) return;
+    let currentLayers: LayersRecord;
+    if (replaceDocument) {
+      currentLayers = {};
+    } else {
+      // A gesture owns its unpublished preview and target layer until it finishes.
+      // Creating a blank layer here would flush that preview mid-stroke and change
+      // the active target beneath the owner.
+      if (isDocumentGestureOpen()) return;
+
+      const current = getCurrentState();
+      if (!isStoreMounted() || current.documentId !== documentId || current.documentRevision !== documentRevision) {
+        return;
+      }
+
+      if (renderSnapshotIsCurrent(current)) {
+        const committed = commitDirtyTool(false, undefined, { baseLayers: current.layers });
+        if (committed === null) return;
+        currentLayers = committed;
+      } else {
+        // A stale render can safely append only when there is no staged tool state
+        // for its full layer map to publish. Rebase the new layer on the live map.
+        if (hasPendingDirtyToolState()) return;
+        currentLayers = current.layers;
+      }
+    }
 
     const source: BlankLayerSource = { kind: 'blank', ...params };
     const layerInsertionAnchor = replaceDocument ? undefined : insertAfterLayerId;
@@ -608,35 +657,15 @@ export const useLayers = () => {
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
     if (!replaceDocument) {
-      // `commitDirtyTool` publishes a complete layer record captured by this
-      // render, so it must match the synchronous store snapshot before it runs.
-      const requestDocumentFrame = requestState.documentFrame ?? documentFrameFromSize(requestState.totalSize);
-      const renderDocumentScopeIsCurrent =
-        requestState.documentId === documentId && requestState.documentRevision === documentRevision;
-      const currentHistoryMatchesRender =
-        requestState.history.length === history.length &&
-        requestState.history.every((entry, index) => entry === history[index]);
-      const currentLayersMatchRender =
-        Object.keys(requestState.layers).length === Object.keys(layers).length &&
-        Object.entries(requestState.layers).every(([id, layer]) => layers[id] === layer);
-      const renderSnapshotIsCurrent =
-        renderDocumentScopeIsCurrent &&
-        currentLayersMatchRender &&
-        currentHistoryMatchesRender &&
-        requestState.historyIndex === historyIndex &&
-        (requestState.branchRevision ?? 0) === branchRevision &&
-        requestState.activeLayerId === activeLayerId &&
-        requestState.toolName === toolName &&
-        requestState.totalSize.width === totalSize.width &&
-        requestState.totalSize.height === totalSize.height &&
-        documentFrameEquals(requestDocumentFrame, documentFrame);
-      const hasPendingDirtyToolState =
-        Object.keys(previewLayersRef.current).length > 0 ||
-        (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
+      // Staged tool state belongs to this render, but cache-only publications may
+      // have advanced the live layer records. Admit only the logical snapshot and
+      // commit onto the live record so unrelated caches are preserved.
+      const renderIsCurrent = renderSnapshotIsCurrent(requestState);
       if (
         !isStoreMounted() ||
-        !renderDocumentScopeIsCurrent ||
-        (!renderSnapshotIsCurrent && hasPendingDirtyToolState)
+        requestState.documentId !== documentId ||
+        requestState.documentRevision !== documentRevision ||
+        (!renderIsCurrent && hasPendingDirtyToolState())
       ) {
         return false;
       }
@@ -644,7 +673,8 @@ export const useLayers = () => {
       // commit would be a no-op. Skip that stale closure and let the append below
       // use the live layer record after raster materialization. A staged preview
       // still requires a current render because its writer publishes a full map.
-      if (renderSnapshotIsCurrent && commitDirtyTool() === null) return false;
+      if (renderIsCurrent && commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null)
+        return false;
     }
 
     const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
@@ -697,7 +727,11 @@ export const useLayers = () => {
     adoptLayerBitmaps([source.bitmap]);
     return true;
   };
-  const buildLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>, backingScale = 1) => {
+  const buildLayerFromTool = (
+    sourceArgs: Optional<FullArgs, 'pos'>,
+    backingScale = 1,
+    currentLayers: LayersRecord = layers
+  ) => {
     const { args, pos } = sourceArgs;
 
     let source: ToolLayerSource;
@@ -737,26 +771,35 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    const newLayer = createLayerSource({ layers, source, backingScale });
+    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale });
     return { newLayer, source };
   };
 
-  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>) => {
-    const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr);
+  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>, currentLayers: LayersRecord = layers) => {
+    const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
     // `_addLayer` publishes the layer and requests its presentation cache.
-    _addLayer(newLayer, {
-      layerId: newLayer.id,
-      actionName: NEW_LAYER_ACTION,
-      layerSource: source,
-    });
+    _addLayer(
+      newLayer,
+      {
+        layerId: newLayer.id,
+        actionName: NEW_LAYER_ACTION,
+        layerSource: source,
+      },
+      undefined,
+      currentLayers
+    );
 
     clearOverlay();
     return newLayer;
   };
 
-  const buildReplacementLayerSource = (id: LayerId, source: EditableToolLayerSource): Layer | null => {
-    const layer = layers[id];
+  const buildReplacementLayerSource = (
+    id: LayerId,
+    source: EditableToolLayerSource,
+    currentLayers: LayersRecord = layers
+  ): Layer | null => {
+    const layer = currentLayers[id];
     if (!layer || source.kind !== 'tool') return null;
     if (isLayerLocked(layer)) return null;
     const nextSource = { ...source, args: { ...source.args }, pos: { ...source.pos } };
@@ -774,7 +817,7 @@ export const useLayers = () => {
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
-      rebuilt = createLayerSource({ layerId: id, layers, source: nextSource });
+      rebuilt = createLayerSource({ layerId: id, layers: currentLayers, source: nextSource });
     } catch (error) {
       console.error('Unable to render a replacement layer source', error);
       return null;
@@ -790,9 +833,13 @@ export const useLayers = () => {
     };
   };
 
-  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource): Layer | null => {
-    const layer = layers[id];
-    const nextLayer = buildReplacementLayerSource(id, source);
+  const replaceLayerSource = (
+    id: LayerId,
+    source: EditableToolLayerSource,
+    currentLayers: LayersRecord = layers
+  ): Layer | null => {
+    const layer = currentLayers[id];
+    const nextLayer = buildReplacementLayerSource(id, source, currentLayers);
     if (!layer || !nextLayer) return null;
     if (nextLayer === layer) {
       delete previewLayersRef.current[id];
@@ -820,7 +867,7 @@ export const useLayers = () => {
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
-        updates: { layers: { ...layers, [id]: nextLayer } },
+        updates: { layers: { ...currentLayers, [id]: nextLayer } },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
@@ -829,20 +876,43 @@ export const useLayers = () => {
     return nextLayer;
   };
 
-  const updateLayerByTool = async ({ id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams) => {
+  const updateLayerByTool = async ({
+    id = activeLayerId,
+    toolArgs: inputToolArgs,
+  }: LayerEditParams): Promise<boolean> => {
+    let ownsStagedPreview = false;
+    const refuse = () => {
+      const current = getCurrentState();
+      if (
+        id &&
+        current.documentId === documentId &&
+        current.documentRevision === documentRevision &&
+        (ownsStagedPreview || previewLayersRef.current[id])
+      ) {
+        cancelLayerPreview(id);
+      }
+      return false;
+    };
+    // This writer publishes a complete layer record and appends against the
+    // render's history snapshot. If dispatch has already advanced the document
+    // before React renders that update, refusing is safer than overwriting the
+    // newer layer map or appending to an obsolete cursor.
+    const initialState = getCurrentState();
+    if (!isStoreMounted() || !renderSnapshotIsCurrent(initialState)) return refuse();
+
     const toolArgs = normalizeToolArgs(inputToolArgs);
     const toolArgsToolName = toolArgs.toolName;
     const processor = findToolProcessor(toolArgsToolName);
     // Statically enforced, not by convention: a tool with no processor (`PIXEL_FREE_TOOLS`) has no
     // pixel operation, so it is not reachable through this path at all.
-    if (!processor) return;
-    if (!id || !layers[id]) return;
+    if (!processor) return refuse();
+    if (!id || !layers[id]) return refuse();
     // Before `tempUpdateLayer`, not only inside it: this is the function that appends the
     // `TOOL_ACTION` history entry, so a locked layer refused only at the pixel write would still
     // get a history state with no pixel change behind it. Undo would then restore nothing, look
     // broken, and leave the user with a state they cannot reason about.
-    if (isLayerLocked(layers[id])) return;
-    if (processor.commit === 'document-operation') return;
+    if (isLayerLocked(layers[id])) return refuse();
+    if (processor.commit === 'document-operation') return refuse();
 
     // Same reason as the lock above, and checked here for the same reason: `updateLayerByTool` is
     // the function that appends the `TOOL_ACTION` history entry, so a tool refused only at the
@@ -850,7 +920,7 @@ export const useLayers = () => {
     const refusal = canvasFilterRefusal(toolArgsToolName);
     if (refusal) {
       console.error(refusal);
-      return;
+      return refuse();
     }
 
     // Whole-document merging is not a transparent step inside a tool, and there is
@@ -862,52 +932,77 @@ export const useLayers = () => {
     // runtime — a branch nothing verified.
 
     // should mark layer dirty
-    if (!tempUpdateLayer({ id, toolArgs })) return;
+    if (!tempUpdateLayer({ id, toolArgs })) return refuse();
+    ownsStagedPreview = true;
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
     // function records ONE `TOOL_ACTION` entry, for ONE layer, so no other layer's pixels may
     // ride out in the record it is about to publish.
     //
-    // That scope is safe for the whole window because NOTHING between `tempUpdateLayer` and the
-    // dispatch below awaits. This function is `async`, but the window is straight-line — no
-    // `await`, no promise — so it runs to completion inside the tick the pixel write happened in.
-    // No removal, no second document and no other commit can be dispatched into the store in
-    // between, so the `layers` this scope was chosen from is the same record `commitDirtyTool`
-    // reads, and the layer it publishes is the layer whose pixels were written.
-    const committedLayers = commitDirtyTool(true, id);
-    if (committedLayers === null) return;
-    const committedArgs = normalizeCommittedToolArgs(committedLayers[id] ?? layers[id], toolArgs);
-    if (!committedArgs) return;
+    // Nothing between preview creation and dispatch awaits, so no event can interleave inside this
+    // window. The synchronous store may still contain a presentation-only publication from a prior
+    // event; `renderSnapshotIsCurrent` admits that case, and the owned commit is rebased onto the
+    // latest layer record below so caches on unrelated layers are preserved.
+    const committedLayers = commitDirtyTool(true, id, { baseLayers: initialState.layers });
+    if (committedLayers === null) return refuse();
+    const latestState = getCurrentState();
+    if (
+      !isStoreMounted() ||
+      latestState.documentId !== documentId ||
+      latestState.documentRevision !== documentRevision ||
+      !renderSnapshotIsCurrent(latestState)
+    ) {
+      return refuse();
+    }
+    const committedLayer = committedLayers[id];
+    const latestLayer = latestState.layers[id];
+    if (!committedLayer || !latestLayer) return refuse();
+    // Retained geometry/layer operations invalidate presentation bounds but keep
+    // the source raster. If the render closure carried an older promoted bitmap,
+    // keep the current cache while publishing the new logical operation.
+    const keepsSourceRaster =
+      processor.commit === 'layer-operation' ||
+      processor.commit === 'geometry' ||
+      (isTransformArgs(toolArgs) && toolArgs.trapezoid === 0);
+    const committedLayerWithCurrentCache = keepsSourceRaster
+      ? { ...committedLayer, bitmap: latestLayer.bitmap }
+      : committedLayer;
+    // Merge the owned edit onto the live record so unrelated presentation-cache
+    // publications that landed during this synchronous window are preserved.
+    const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
+    const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs);
+    if (!committedArgs) return refuse();
     const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
         item,
-        timeline: { entries: history, cursor: historyIndex, branchRevision },
-        currentFrame: documentFrame,
+        timeline: {
+          entries: latestState.history,
+          cursor: latestState.historyIndex,
+          branchRevision: latestState.branchRevision ?? 0,
+        },
+        currentFrame: latestState.documentFrame ?? documentFrameFromSize(latestState.totalSize),
         // The closure's layer can be stale after a pointer move. The committed
         // record is the one the store is about to publish and the one affine
         // validation must grade.
-        currentLayer: committedLayers[id],
+        currentLayer: committedLayerWithCurrentCache,
       });
     } catch (error) {
       console.error('Unable to plan durable history for a tool commit', error);
     }
-    // The scope re-validated here, so it is never published out of a record this function can see
-    // has lost the layer. A TRIPWIRE rather than the protection the window above claims: `layers` is
-    // the snapshot this invocation destructured at its last render, and a resumed continuation keeps
-    // that snapshot, so an `await` in the window would hide a removal from this check as surely as
-    // from the guards above. `useLayers` reading live store state instead is what would make it
-    // load-bearing; until then it costs one lookup and breaks nothing.
-    if (!layers[id]) return;
+    // Recheck the live record at the publication boundary. This protects the layer set independently
+    // of the render closure used to stage the tool preview.
+    if (!latestState.layers[id]) return refuse();
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
-        updates: { layers: committedLayers },
+        updates: { layers: outgoingLayers },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
     });
+    return true;
   };
 
   // honestly, the only dirty tool that needs saving is text and maybe crop
@@ -932,7 +1027,10 @@ export const useLayers = () => {
   const commitDirtyTool = (
     deferDispatch = false,
     ownedLayerId?: LayerId,
-    { preservePreviewState = false }: { preservePreviewState?: boolean } = {}
+    {
+      preservePreviewState = false,
+      baseLayers = layers,
+    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord } = {}
   ): LayersRecord | null => {
     // can be run safely if no dirty layer
 
@@ -948,7 +1046,7 @@ export const useLayers = () => {
       // An empty existing edit is a source replacement, not a new empty layer. Keep its original
       // geometry and position so deleting all characters does not shrink the raster origin.
       if (!args.text && args.rect && args.editingLayerId) {
-        const activeLayer = layers[args.editingLayerId];
+        const activeLayer = baseLayers[args.editingLayerId];
         const activeTextArgs =
           activeLayer?.source?.kind === 'tool' && isTextToolArgs(activeLayer.source.args)
             ? activeLayer.source.args
@@ -961,11 +1059,15 @@ export const useLayers = () => {
 
         const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
         delete replacementArgs.editingLayerId;
-        const replaced = replaceLayerSource(activeLayer.id, {
-          kind: 'tool',
-          args: replacementArgs,
-          pos: { ...originalPos },
-        });
+        const replaced = replaceLayerSource(
+          activeLayer.id,
+          {
+            kind: 'tool',
+            args: replacementArgs,
+            pos: { ...originalPos },
+          },
+          baseLayers
+        );
         if (!replaced) return null;
 
         const { editingLayerId, ...persistedArgs } = args;
@@ -974,7 +1076,7 @@ export const useLayers = () => {
         if (setToolArgs) setToolArgs(cleared);
         else currentArgsRef.current = cleared;
         clearOverlay();
-        return { ...layers, [activeLayer.id]: replaced };
+        return { ...baseLayers, [activeLayer.id]: replaced };
       }
 
       // An emptied new draft has no source to replace. Close it on implicit commit rather than
@@ -988,9 +1090,9 @@ export const useLayers = () => {
         if (setToolArgs) setToolArgs(closed);
         else currentArgsRef.current = closed;
         clearOverlay();
-        return layers;
+        return baseLayers;
       }
-      if (!args.text || !args.rect) return layers;
+      if (!args.text || !args.rect) return baseLayers;
       // An UNTOUCHED placeholder is discarded, not committed. This is the implicit path — a tool
       // switch, or a click elsewhere on the canvas — and a box the user never typed into is not a
       // layer: clicking with the Type tool and then clicking away in Photoshop leaves the document
@@ -1007,14 +1109,14 @@ export const useLayers = () => {
         if (setToolArgs) setToolArgs(discarded);
         else currentArgsRef.current = discarded;
         clearOverlay();
-        return layers;
+        return baseLayers;
       }
 
       const requestedLayerId = (args as TextToolArgs).editingLayerId;
       const activeLayer = requestedLayerId
-        ? layers[requestedLayerId]
+        ? baseLayers[requestedLayerId]
         : activeLayerId
-          ? layers[activeLayerId]
+          ? baseLayers[activeLayerId]
           : undefined;
       if (
         requestedLayerId &&
@@ -1026,7 +1128,7 @@ export const useLayers = () => {
         if (setToolArgs) setToolArgs(cleared);
         else currentArgsRef.current = cleared;
         clearOverlay();
-        return layers;
+        return baseLayers;
       }
       if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
         const measuredRect = calculateNewRect(args, canvasRef, totalSize) ?? args.rect;
@@ -1051,7 +1153,7 @@ export const useLayers = () => {
             },
             pos,
           };
-          const replaced = replaceLayerSource(activeLayer.id, source);
+          const replaced = replaceLayerSource(activeLayer.id, source, baseLayers);
           if (!replaced) return null;
 
           const { editingLayerId, ...persistedArgs } = args;
@@ -1060,24 +1162,24 @@ export const useLayers = () => {
           if (setToolArgs) setToolArgs(cleared);
           else currentArgsRef.current = cleared;
           clearOverlay();
-          return { ...layers, [activeLayer.id]: replaced };
+          return { ...baseLayers, [activeLayer.id]: replaced };
         }
       }
       if (requestedLayerId) return null;
 
       const { editingLayerId, ...persistedArgs } = args;
       void editingLayerId;
-      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } });
+      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, baseLayers);
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
         setToolArgs(cleared);
       } else {
         currentArgsRef.current = cleared;
       }
-      return { ...layers, [layer.id]: layer };
+      return { ...baseLayers, [layer.id]: layer };
     }
 
-    const committedLayers = { ...layers } as LayersRecord;
+    const committedLayers = { ...baseLayers } as LayersRecord;
     let hasPreviewLayers = false;
     // Keyed by layer id so the record that is actually published is the one that
     // asks for a cache promotion.
@@ -1099,11 +1201,18 @@ export const useLayers = () => {
         console.error(previewRefusal);
         continue;
       }
+      const previewToolArgs = preview.toolArgs as ToolArgs | undefined;
+      const previewProcessor = previewToolName ? findToolProcessor(previewToolName) : null;
+      const retainsSourceRaster =
+        previewProcessor?.commit === 'layer-operation' ||
+        previewProcessor?.commit === 'geometry' ||
+        (previewToolArgs !== undefined && isTransformArgs(previewToolArgs) && previewToolArgs.trapezoid === 0);
       const layer = {
         ...preview.layer,
+        ...(retainsSourceRaster && baseLayers[id] ? { bitmap: baseLayers[id].bitmap } : {}),
         // Text edit previews have no tool args. Their visibility override hides retained source
         // pixels during editing, but must never replace the committed layer's visibility.
-        ...(!preview.toolArgs && layers[id] ? { visible: layers[id].visible } : {}),
+        ...(!preview.toolArgs && baseLayers[id] ? { visible: baseLayers[id].visible } : {}),
         pos: { ...preview.layer.pos },
         operations: [...preview.layer.operations],
       };

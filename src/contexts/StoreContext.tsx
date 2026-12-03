@@ -1539,6 +1539,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [reconcileViewScaleForWorkspace]);
   // ResizeObserver is a trigger; view-scale preservation must use the same client viewport as fit.
   useResizeObserverRAF(containerRef, () => reconcileViewScaleForWorkspace());
+  // Dispatch writes this ref before queuing each React update so later same-turn
+  // actions rebase on the logical state. A concurrent render can represent an
+  // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
   const isStoreMountedRef = useRef(true);
   const historyReplayAttemptRef = useRef(0);
@@ -1569,9 +1572,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const releasedDocumentId = storeState.documentId;
     return () => presentationScope.releaseDocument(releasedDocumentId);
   }, [presentationScope, storeState.documentId]);
-  useEffect(() => {
-    latestStateRef.current = storeState;
-  }, [storeState]);
 
   const publishDurablePresentation = async (
     state: StoreData,

@@ -319,7 +319,7 @@ describe('useSelectionClipboard', () => {
 
     storeState.documentId = 'incoming-document';
     storeState.documentRevision += 1;
-    storeState.selectionClipboard = null;
+    storeState.selectionClipboard = createClipboard({ name: 'Incoming selection' });
 
     await expect(paste()).resolves.toBe(false);
     expect(createLayerFromBitmapMock).not.toHaveBeenCalled();

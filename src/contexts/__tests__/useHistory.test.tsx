@@ -1057,6 +1057,26 @@ describe('useHistory undo replay', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it('resolves stable history targets against the live timeline and rejects stale document identity or revision', async () => {
+    resetStoreState(createHistory('layerSource'));
+    dispatchMock.mockImplementation(createDispatch());
+    const historyApi = useHistory();
+
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'document-1', documentRevision: 0 });
+
+    expect(dispatchedActions()).toContainEqual(
+      expect.objectContaining({
+        type: 'APPLY_HISTORY_REPLAY',
+        payload: expect.objectContaining({ timeline: expect.objectContaining({ cursor: 1 }) }),
+      })
+    );
+
+    dispatchMock.mockClear();
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'replacement-document', documentRevision: 0 });
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'document-1', documentRevision: 1 });
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('bounds development undo/redo timing samples', () => {
     setup();
     clearUndoRedoTimings();

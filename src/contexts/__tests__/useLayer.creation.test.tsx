@@ -1,10 +1,15 @@
 import { act, renderHook } from '@testing-library/react';
+import { startTransition } from 'react';
+import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
 import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
 import { replayHistory } from '../history-replay.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import type { Layer, LayerSource, LayersRecord } from '../layer-types.ts';
 import type { BlankImageParams, ToolArgs } from '../tool-types.ts';
@@ -75,6 +80,11 @@ function makeLayer(id: string, order: number, overrides: Partial<Layer> = {}): L
 function useLayerHarness() {
   const [store, dispatch] = useStore();
   return { store, dispatch, layers: useLayers() };
+}
+
+function useLayerHistoryHarness() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 
 function useLayerPairHarness() {
@@ -318,6 +328,25 @@ describe('useLayers createBlankLayer', () => {
     expect(Object.keys(result.current.store.layers)).toEqual([]);
     expect(result.current.store.history).toEqual([]);
   });
+
+  it('refuses blank-layer creation while a document gesture owns its preview', () => {
+    const existing = makeLayer('existing', 0);
+    const preview = makeLayer('existing', 0, {
+      tmpCanvas: new OffscreenCanvas(40, 20) as unknown as Layer['tmpCanvas'],
+    });
+    const { result } = setup({ layers: { existing }, activeLayerId: 'existing' });
+
+    act(() => {
+      result.current.store.previewLayers.current = { existing: { layer: preview, toolArgs: shapeArgs() } };
+      expect(claimDocumentGesture('patch-tool', 41)).toBe(true);
+      result.current.layers.createBlankLayer(blankParams);
+    });
+
+    expect(result.current.store.layers).toEqual({ existing });
+    expect(result.current.store.activeLayerId).toBe('existing');
+    expect(result.current.store.history).toEqual([]);
+    expect(result.current.store.previewLayers.current.existing?.layer).toBe(preview);
+  });
 });
 
 describe('useLayers concurrent bitmap append', () => {
@@ -432,6 +461,10 @@ describe('useLayers concurrent bitmap append', () => {
       { name: 'First pasted image 2', order: 2, bitmap: firstRaster },
     ]);
     expect(store.history).toHaveLength(2);
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument).not.toBeNull();
+    expect(store.durableDocument?.history.map(({ id }) => id)).toEqual(store.history.map(({ id }) => id));
+    expect(store.durableDocument?.cursor).toBe(store.historyIndex);
     const replayed = replayHistory(
       store.history,
       store.historyIndex,
@@ -453,8 +486,130 @@ describe('useLayers concurrent bitmap append', () => {
       expect(replayed.layers[layer.id]?.bitmap).toBe(layer.bitmap);
       expect(replayed.layers[layer.id]?.pos).toEqual(layer.pos);
     }
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(durableReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(
+      Object.values(durableReplay.layers)
+        .sort((left, right) => left.snapshot.order - right.snapshot.order)
+        .map(({ snapshot }) => ({ id: snapshot.id, name: snapshot.name, order: snapshot.order, pos: snapshot.pos }))
+    ).toEqual(layers.map(({ id, name, order, pos }) => ({ id, name, order, pos })));
+    for (const layer of layers) {
+      const durableSource = durableReplay.layers[layer.id]?.snapshot.source;
+      expect(durableSource?.kind).toBe('raster');
+      if (durableSource?.kind !== 'raster') continue;
+
+      const lease = await getAssetRegistry().resolve(durableSource.assetId);
+      try {
+        // Matching IDs, order, and bounds can still hide a cross-wired shadow.
+        // Resolve its asset reference and prove each durable layer points to
+        // the bitmap paired with that layer by authoritative legacy replay.
+        expect(lease.bitmap).toBe(layer.bitmap);
+      } finally {
+        lease.release();
+      }
+    }
     expect(firstRaster.close).not.toHaveBeenCalled();
     expect(secondRaster.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the synchronous dispatcher snapshot when a higher-priority render commits', () => {
+    const { result } = renderHook(useLayerHarness, { wrapper: StoreProvider });
+    const transitionedLayer = makeLayer('transitioned-layer', 1);
+
+    act(() => {
+      startTransition(() => {
+        result.current.dispatch({
+          type: 'BATCH_UPDATES',
+          payload: { layers: { [transitionedLayer.id]: transitionedLayer }, activeLayerId: transitionedLayer.id },
+        });
+      });
+      flushSync(() => {
+        result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'brush' });
+      });
+
+      // The urgent render may omit the transition update. The dispatcher's ref
+      // must still include it so a later async append rebases on the full state.
+      expect(result.current.store.getCurrentState().layers[transitionedLayer.id]).toBe(transitionedLayer);
+    });
+  });
+
+  it('undoes against the latest appended history row before React rerenders', async () => {
+    const { result } = renderHook(useLayerHistoryHarness, { wrapper: StoreProvider });
+    act(() => {
+      result.current.dispatch({
+        type: 'BATCH_UPDATES',
+        payload: { totalSize: size, documentFrame: frame, hasImage: true },
+      });
+    });
+
+    const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    await act(async () => {
+      await expect(
+        result.current.layers.createLayerFromBitmap({
+          bitmap: firstRaster,
+          name: 'First pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+      await expect(
+        result.current.layers.createLayerFromBitmap({
+          bitmap: secondRaster,
+          name: 'Second pasted image',
+          pos: { x: 12, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+    });
+    expect(result.current.store.history).toHaveLength(2);
+    expect(result.current.store.historyIndex).toBe(1);
+
+    const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const materialization = deferred<ImageBitmap>();
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => materialization.promise)
+    );
+    const appendCanvas = new OffscreenCanvas(12, 8) as unknown as ImageBitmap;
+    let append!: Promise<boolean>;
+
+    await act(async () => {
+      append = result.current.layers.createLayerFromBitmap({
+        bitmap: appendCanvas,
+        name: 'Third pasted image',
+        pos: { x: 24, y: 0, width: 12, height: 8 },
+      });
+      materialization.resolve(materialized);
+      await expect(append).resolves.toBe(true);
+      await result.current.history.undo();
+    });
+
+    expect(result.current.store.history).toHaveLength(3);
+    expect(result.current.store.historyIndex).toBe(1);
+    expect(result.current.store.durableStatus).toBe('current');
+    expect(result.current.store.durableDocument?.history.map(({ id }) => id)).toEqual(
+      result.current.store.history.map(({ id }) => id)
+    );
+    expect(result.current.store.durableDocument?.cursor).toBe(1);
+    expect(Object.values(result.current.store.layers).map(({ name }) => name)).toEqual([
+      'First pasted image 1',
+      'Second pasted image 2',
+    ]);
+    expect(result.current.history.canRedo()).toBe(true);
+
+    await act(async () => {
+      await result.current.history.redo();
+    });
+    expect(result.current.store.history).toHaveLength(3);
+    expect(result.current.store.historyIndex).toBe(2);
+    expect(result.current.store.durableDocument?.history.map(({ id }) => id)).toEqual(
+      result.current.store.history.map(({ id }) => id)
+    );
+    expect(result.current.store.durableDocument?.cursor).toBe(2);
+    expect(Object.values(result.current.store.layers).map(({ name }) => name)).toEqual([
+      'First pasted image 1',
+      'Second pasted image 2',
+      'Third pasted image 3',
+    ]);
   });
 
   it('keeps sequential clean appends started by the same render', async () => {
@@ -486,6 +641,57 @@ describe('useLayers concurrent bitmap append', () => {
       { name: 'Second pasted image 2', order: 2, bitmap: secondRaster },
     ]);
     expect(result.current.store.history).toHaveLength(2);
+  });
+
+  it('rebases a retained blank-layer callback after a bitmap append', async () => {
+    const raster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    const { result } = setup();
+    const createBlankLayerFromOldRender = result.current.layers.createBlankLayer;
+
+    await act(async () => {
+      await expect(
+        result.current.layers.createLayerFromBitmap({
+          bitmap: raster,
+          name: 'Pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        })
+      ).resolves.toBe(true);
+    });
+    const appendedLayerId = result.current.store.activeLayerId!;
+
+    const blankParams: BlankImageParams = {
+      color: '#ff0000',
+      opacity: 1,
+      isBedrock: true,
+      size: { width: 32, height: 16 },
+    };
+    act(() => {
+      createBlankLayerFromOldRender(blankParams);
+    });
+
+    const store = result.current.store;
+    expect(store.layers[appendedLayerId]?.bitmap).toBe(raster);
+    expect(Object.keys(store.layers)).toHaveLength(2);
+    expect(store.history).toHaveLength(2);
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument?.history.map(({ id }) => id)).toEqual(store.history.map(({ id }) => id));
+    expect(store.durableDocument?.cursor).toBe(store.historyIndex);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      },
+      store.documentFrame ?? frame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(legacyReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(Object.keys(durableReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(legacyReplay.layers[appendedLayerId]?.bitmap).toBe(raster);
   });
 
   it('keeps sequential clean appends from one render while Text is selected without a draft', async () => {
@@ -520,6 +726,50 @@ describe('useLayers concurrent bitmap append', () => {
       'Second pasted image 2',
     ]);
     expect(result.current.store.history).toHaveLength(2);
+  });
+
+  it('rebases a text no-draft append onto the current presentation cache', () => {
+    const blankParams: BlankImageParams = {
+      color: '#ff0000',
+      opacity: 1,
+      isBedrock: true,
+      size: { width: 32, height: 16 },
+    };
+    const sourceBitmap = new OffscreenCanvas(40, 20);
+    const presentationCanvas = new OffscreenCanvas(40, 20);
+    const promotedBitmap = new OffscreenCanvas(40, 20);
+    const { result } = setup({
+      layers: {
+        existing: makeLayer('existing', 0, {
+          bitmap: sourceBitmap as unknown as ImageBitmap,
+          tmpCanvas: presentationCanvas,
+        }),
+      },
+      activeLayerId: 'existing',
+    });
+
+    act(() => {
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'text' });
+      result.current.store.currentArgs.current = { toolName: 'text' } as ToolArgs;
+    });
+    const createBlankLayerFromTextRender = result.current.layers.createBlankLayer;
+
+    act(() => {
+      result.current.dispatch({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: {
+          promotions: [{ layerId: 'existing', canvas: presentationCanvas, bitmap: promotedBitmap }],
+        },
+      });
+    });
+
+    act(() => {
+      createBlankLayerFromTextRender(blankParams);
+    });
+
+    expect(result.current.store.layers.existing?.bitmap).toBe(promotedBitmap);
+    expect(result.current.store.layers.existing?.tmpCanvas).toBeNull();
+    expect(result.current.store.history).toHaveLength(1);
   });
 
   it('keeps sequential appends when the first dirty flush only publishes an existing raster cache', async () => {
@@ -1034,6 +1284,88 @@ describe('useLayers tempUpdateLayer defensive affine guards', () => {
 });
 
 describe('useLayers updateLayerByTool transform retention', () => {
+  it('clears an owned preview when a newer logical snapshot refuses the tool commit', async () => {
+    const processor = vi
+      .spyOn(toolProcessors.transform, 'imageProcessor')
+      .mockReturnValue((() => [new OffscreenCanvas(40, 20)]) as unknown as (args: ToolArgs) => ToolResult);
+    const { result } = setup({ layers: { edited: makeLayer('edited', 0) }, activeLayerId: 'edited' });
+    const staleCommit = result.current.layers.updateLayerByTool;
+    const args = { toolName: 'transform', trapezoid: 40 } as ToolArgs;
+
+    act(() => {
+      expect(result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: args })).toBe(true);
+    });
+    expect(result.current.store.previewLayers.current.edited).toBeDefined();
+    act(() => {
+      result.current.dispatch({ type: 'SET_ACTIVE_LAYER', payload: null });
+    });
+
+    let committed = true;
+    await act(async () => {
+      committed = await staleCommit({ id: 'edited', toolArgs: args });
+    });
+
+    expect(committed).toBe(false);
+    expect(result.current.store.previewLayers.current).toEqual({});
+    expect(result.current.store.history).toEqual([]);
+    processor.mockRestore();
+  });
+
+  it('accepts a tool commit after the store promotes the same layer presentation', async () => {
+    const sourceCanvas = new OffscreenCanvas(40, 20);
+    const promotedCanvas = new OffscreenCanvas(40, 20);
+    const { result } = setup({
+      layers: {
+        edited: makeLayer('edited', 0, {
+          bitmap: sourceCanvas as unknown as ImageBitmap,
+          tmpCanvas: sourceCanvas as unknown as Layer['tmpCanvas'],
+        }),
+      },
+      activeLayerId: 'edited',
+    });
+
+    act(() => {
+      result.current.dispatch({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: {
+          promotions: [
+            {
+              layerId: 'edited',
+              canvas: sourceCanvas,
+              bitmap: promotedCanvas as unknown as ImageBitmap,
+            },
+          ],
+        },
+      });
+    });
+    expect(result.current.store.layers.edited?.bitmap).toBe(promotedCanvas);
+    expect(result.current.store.layers.edited?.tmpCanvas).toBeNull();
+
+    let committed = false;
+    const args = {
+      toolName: 'transform',
+      trapezoid: 0,
+      rotate: 30,
+      mirrorH: false,
+      mirrorV: false,
+      skewX: 0,
+      skewY: 0,
+      resizeX: 100,
+      resizeY: 100,
+    } as ToolArgs;
+    await act(async () => {
+      committed = await result.current.layers.updateLayerByTool({
+        id: 'edited',
+        toolArgs: args,
+      });
+    });
+
+    expect(committed).toBe(true);
+    expect(result.current.store.history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'edited' });
+    expect(result.current.store.layers.edited?.bitmap).toBe(promotedCanvas);
+    expect(result.current.store.layers.edited?.operations).toHaveLength(1);
+  });
+
   it('records a trapezoid-only raster preview as a raw tool entry because no affine matrix can be retained', async () => {
     const raster = new OffscreenCanvas(40, 20);
     const processor = vi
