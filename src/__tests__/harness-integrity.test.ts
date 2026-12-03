@@ -1175,10 +1175,19 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   });
 
   it('binds the Playwright server to the configured loopback probe address', () => {
+    const webServer = playwrightConfig.webServer;
+    if (!webServer || Array.isArray(webServer)) {
+      throw new Error('Playwright webServer must be a single server configuration');
+    }
+    if (typeof webServer.command !== 'string' || typeof webServer.url !== 'string') {
+      throw new Error('Playwright webServer command and URL must be configured');
+    }
+
     expect(playwrightConfig.webServer).toMatchObject({
       command: expect.stringContaining('--host 127.0.0.1'),
       url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
     });
+    expect(webServer.command).toContain(`--port ${new URL(webServer.url).port}`);
   });
 
   it('turns flaky tests into failures on every run, not only under CI', () => {
