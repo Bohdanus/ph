@@ -454,6 +454,135 @@ describe('useLayers retained history commits', () => {
     ]);
   });
 
+  it('rebases repeated retained relative arrangements against the live order', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      a: documentLayer('a', 1, false),
+      b: documentLayer('b', 2, false),
+      c: documentLayer('c', 3, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    act(() => result.current.layers.setActiveLayer('a'));
+    const arrangeFromThisRender = result.current.layers.arrangeLayer;
+
+    act(() => {
+      arrangeFromThisRender('bring-forward');
+      arrangeFromThisRender('bring-forward');
+    });
+
+    const store = result.current.store;
+    const order = (layers: LayersRecord) =>
+      Object.values(layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id);
+    expect(order(store.layers)).toEqual(['base', 'b', 'c', 'a']);
+    expect(store.history.slice(1)).toMatchObject([
+      { actionName: REORDER_ACTION, args: { layerToMoveId: 'a', afterWhichLayerId: 'b' } },
+      { actionName: REORDER_ACTION, args: { layerToMoveId: 'a', afterWhichLayerId: 'c' } },
+    ]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(order(legacyReplay.layers)).toEqual(order(store.layers));
+    expect(
+      Object.entries(durableReplay.layers)
+        .sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order)
+        .map(([id]) => id)
+    ).toEqual(order(store.layers));
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('refuses a retained reorder when the live layer becomes locked in the same turn', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+      top: documentLayer('top', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const updateFromThisRender = result.current.layers.updateLayer;
+    const moveFromThisRender = result.current.layers.moveLayerAfter;
+
+    act(() => {
+      updateFromThisRender('target', { locked: true }, LOCK_LAYER_ACTION);
+      moveFromThisRender('target', 'top');
+    });
+
+    const store = result.current.store;
+    const order = (layers: LayersRecord) =>
+      Object.values(layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id);
+    expect(store.layers.target?.locked).toBe(true);
+    expect(order(store.layers)).toEqual(['base', 'target', 'top']);
+    expect(store.history.map((entry) => entry.actionName)).toEqual([OPEN_DOCUMENT_ACTION, LOCK_LAYER_ACTION]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(order(legacyReplay.layers)).toEqual(order(store.layers));
+    expect(
+      Object.entries(durableReplay.layers)
+        .sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order)
+        .map(([id]) => id)
+    ).toEqual(order(store.layers));
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('does not append a reorder after the moved layer is removed in the same turn', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+      top: documentLayer('top', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const removeFromThisRender = result.current.layers.removeLayer;
+    const moveFromThisRender = result.current.layers.moveLayerAfter;
+
+    act(() => {
+      removeFromThisRender('target');
+      moveFromThisRender('target', 'top');
+    });
+
+    const store = result.current.store;
+    expect(store.layers.target).toBeUndefined();
+    expect(store.history.map((entry) => entry.actionName)).toEqual([OPEN_DOCUMENT_ACTION, REMOVE_ACTION]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(legacyReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(Object.keys(durableReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(store.durableStatus).toBe('current');
+  });
+
   it('records a removal and leaves the deleted record without bitmaps', () => {
     const result = setup({ bottom: makeLayer('bottom', 0), top: makeLayer('top', 1) });
 

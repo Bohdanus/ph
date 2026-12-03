@@ -1754,8 +1754,12 @@ export const useLayers = () => {
   };
 
   const moveLayerAfter = (layerToMoveId: LayerId, afterWhichLayerId?: LayerId | null) => {
-    const layerToMove = layers[layerToMoveId];
+    const current = getCurrentLayerWriteState();
+    const layerToMove = current?.layers[layerToMoveId];
     if (!layerToMove || layerToMove.isBedrock || isLayerLocked(layerToMove)) return;
+    if ((afterWhichLayerId != null && !current?.layers[afterWhichLayerId]) || afterWhichLayerId === layerToMoveId) {
+      return;
+    }
     dispatch({
       type: 'REORDER_LAYERS',
       payload: { layerToMoveId, afterWhichLayerId },
@@ -1764,12 +1768,14 @@ export const useLayers = () => {
   };
 
   const arrangeLayer = (command: ArrangeLayerCommand) => {
-    if (!activeLayerId) return;
-    const layerToMove = layers[activeLayerId];
+    const current = getCurrentLayerWriteState();
+    const currentActiveLayerId = current?.activeLayerId;
+    if (!current || !currentActiveLayerId) return;
+    const layerToMove = current.layers[currentActiveLayerId];
     if (!layerToMove || layerToMove.isBedrock || isLayerLocked(layerToMove)) return;
 
-    const sortedLayers = getSortedLayersArray(layers);
-    const currentIndex = sortedLayers.findIndex((layer) => layer.id === activeLayerId);
+    const sortedLayers = getSortedLayersArray(current.layers);
+    const currentIndex = sortedLayers.findIndex((layer) => layer.id === currentActiveLayerId);
     if (currentIndex < 0) return;
 
     const bedrockIndex = sortedLayers.findIndex((layer) => layer.isBedrock);
@@ -1795,7 +1801,7 @@ export const useLayers = () => {
         break;
     }
 
-    moveLayerAfter(activeLayerId, afterWhichLayerId);
+    moveLayerAfter(currentActiveLayerId, afterWhichLayerId);
   };
 
   const setActiveLayer = (id?: LayerId | null) => dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });

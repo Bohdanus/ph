@@ -1918,6 +1918,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'REORDER_LAYERS') {
       const intent = { ...action.payload };
+      // Reordering is a domain mutation, so the store must enforce the live
+      // lock state even when a caller retained an older layer-map callback or
+      // dispatches the store action directly.
+      if (currentState.layers[intent.layerToMoveId]?.locked === true) return;
       const historyItem = action.historyItem ?? createReorderHistoryItem(intent);
       const prior = {
         entries: currentState.history,
