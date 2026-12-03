@@ -16,8 +16,10 @@ const state = vi.hoisted(() => ({
   previewLayers: { current: {} as Record<string, unknown> },
 }));
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ hasImage: state.hasImage, previewLayers: state.previewLayers }, vi.fn()],
+  useStore: () => [{ hasImage: state.hasImage, previewLayers: state.previewLayers }, mockDispatch],
 }));
 
 vi.mock('../../../hooks/useMediaQuery.ts', () => ({

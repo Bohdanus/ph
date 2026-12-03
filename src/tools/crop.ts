@@ -1,5 +1,5 @@
 import { trimRect } from '../util/rect.ts';
-import type { ProcessorToolParams } from './toolProcessors.ts';
+import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import type { RectXYSorted } from '../contexts/general-types.ts';
 
 export const CROP_OVERLAYS = ['ruleOfThirds', 'grid', 'diagonal', 'triangle', 'goldenRatio', 'goldenSpiral'] as const;
@@ -50,7 +50,7 @@ function hasFiniteRect(rect: RectXYSorted | null | undefined): rect is RectXYSor
 
 export const crop =
   ({ bitmap, size }: ProcessorToolParams) =>
-  ({ rect }: CropToolArgs) => {
+  ({ rect }: CropToolArgs): ToolResult => {
     // Crop is a document operation in the live path, but the processor remains part of the
     // registry and can still receive old or hand-edited records during replay. A missing,
     // non-finite, or degenerate rect cannot describe a bitmap and must not manufacture a 0x0

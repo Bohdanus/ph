@@ -31,13 +31,14 @@ const toolArgs = vi.hoisted(() => ({
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
 const applyDocumentCropResult = vi.hoisted(() => ({ value: true }));
 const mockApplyDocumentCrop = vi.hoisted(() => vi.fn());
+const mockDispatch = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useLayer.ts', () => ({

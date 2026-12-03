@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,7 @@ let repo;
 let boardDir;
 let clock;
 const openBoards = [];
+const MERGE_RELEASE_CLI = join(import.meta.dirname, '../merge-release.mjs');
 
 const git = (args, cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 const isGitAncestor = (ancestor, descendant, cwd = repo) => {
@@ -505,25 +506,33 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
       expect(owner.listIssues({ claimedBy: 'feat/cas-bogus' }).map((i) => i.id)).toEqual([id]);
     });
 
-    it('refuses a stale transition after main has advanced again', () => {
-      const landed = makeWorktree('cas-stale', { commit: true });
-      const owner = boardFor('feat/cas-stale', landed);
-      const id = owner.createIssue({ title: 'stale CAS transition' }).id;
+    it('requires the pinned new base to be the current tip and the previous base to be its first parent', () => {
+      git(['commit', '--allow-empty', '-q', '-m', 'advance base before CAS']);
+      const landed = makeWorktree('cas-exact-tip', { commit: true });
+      const owner = boardFor('feat/cas-exact-tip', landed);
+      const id = owner.createIssue({ title: 'exact transition' }).id;
       owner.claimIssue(id, { leaseMs: 60_000 });
-      const { previous, next } = landByUpdateRef('feat/cas-stale');
-      const laterTree = git(['rev-parse', `${next}^{tree}`]);
-      const later = git(['commit-tree', laterTree, '-p', next, '-m', 'later base transition']);
+      const { previous, next } = landByUpdateRef('feat/cas-exact-tip');
+      const tree = git(['rev-parse', `${next}^{tree}`]);
+      const later = git(['commit-tree', tree, '-p', next, '-m', 'later main tip']);
       git(['update-ref', 'refs/heads/main', later, next]);
 
-      const results = releaseMerged({
+      const staleTip = releaseMerged({
         repoRoot: repo,
         base: 'main',
         board: owner,
         transition: { previousBase: previous, newBase: next },
       });
+      expect(staleTip).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
 
-      expect(results).toHaveLength(1);
-      expect(results[0]).toMatchObject({ skipCode: 'pinned-transition-invalid' });
+      const earlier = git(['rev-parse', `${previous}^1`]);
+      const nonAdjacent = releaseMerged({
+        repoRoot: repo,
+        base: 'main',
+        board: owner,
+        transition: { previousBase: earlier, newBase: later },
+      });
+      expect(nonAdjacent).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
 
       const spanningResults = releaseMerged({
         repoRoot: repo,
@@ -532,9 +541,27 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
         transition: { previousBase: previous, newBase: later },
       });
 
-      expect(spanningResults).toHaveLength(1);
-      expect(spanningResults[0]).toMatchObject({ skipCode: 'pinned-transition-invalid' });
-      expect(owner.listIssues({ claimedBy: 'feat/cas-stale' }).map((issue) => issue.id)).toEqual([id]);
+      expect(spanningResults).toMatchObject([{ skipCode: 'pinned-transition-invalid' }]);
+      expect(owner.listIssues({ claimedBy: 'feat/cas-exact-tip' }).map((issue) => issue.id)).toEqual([id]);
+    });
+
+    it('returns a nonzero exit code for malformed pinned transition arguments', () => {
+      for (const args of [
+        ['--previous-base'],
+        ['--previous-base', 'a'.repeat(40), '--new-base'],
+        ['--previous-base', 'a'.repeat(40), '--new-base', 'b'.repeat(40), '--new-base', 'c'.repeat(40)],
+        ['--previous-base='],
+        ['--previous-base=' + 'a'.repeat(40), '--previous-base=' + 'b'.repeat(40), '--new-base=' + 'c'.repeat(40)],
+      ]) {
+        const result = spawnSync(process.execPath, [MERGE_RELEASE_CLI, ...args], {
+          cwd: repo,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain('merge-release:');
+      }
     });
   });
 

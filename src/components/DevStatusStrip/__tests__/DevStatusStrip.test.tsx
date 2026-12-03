@@ -64,50 +64,29 @@ const publishedDocument: DurableDocument = {
 };
 
 /**
- * `import.meta.env.DEV` is substituted by Vite at transform time, so this file
- * can only ever exercise the DEV branch — the component's own guard has no
- * producer for the `false` side under the test runner. A test asserting that the
- * strip is absent in production would therefore pass vacuously, and is not
- * written; the limitation is recorded here instead, the way
- * `src/contexts/__tests__/history-utils.test.ts` records the same substitution
- * for `history-utils.ts:99`.
- *
- * The same substitution is why the production half of the split is verified by
- * reading the built bundle and not by a test: what a production build drops is
- * the whole store reader, and a jsdom run has no production build to look at.
- * What IS observable here is the other half — that the DEV branch still mounts
- * the store reader — and every assertion below depends on it, since each one
- * reads its expected text out of the store slice the reader returned.
+ * `import.meta.env.DEV` is substituted by Vite at transform time, so this file can only exercise
+ * the DEV branch. An assertion that the strip is absent in production would pass vacuously.
+ * The production half is verified from the built bundle; the assertions below verify that the DEV
+ * branch mounts the store reader by reading the expected values from its returned store slice.
  */
+const mockDispatch = vi.hoisted(() => vi.fn());
 
-const storeState = vi.hoisted(
-  () =>
-    ({
-      durableStatus: 'current' as DurableDocumentStatus,
-      durableDiagnostics: [] as readonly MigrationDiagnostic[],
-      durableDocument: null as DurableDocument | null,
-      documentId: 'document-1',
-      documentRevision: 0,
-      branchRevision: 0,
-      historyIndex: 0,
-      durablePresentation: {
-        status: 'durable' as DurablePresentationStatus,
-        cursor: null,
-        reason: null,
-      } as DurablePresentationRecord,
-    }) as {
-      durableStatus: DurableDocumentStatus;
-      durableDiagnostics: readonly MigrationDiagnostic[];
-      durableDocument: DurableDocument | null;
-      documentId: string;
-      documentRevision: number;
-      branchRevision: number;
-      historyIndex: number;
-      durablePresentation: DurablePresentationRecord;
-    }
-);
+const storeState = vi.hoisted(() => ({
+  durableStatus: 'current' as DurableDocumentStatus,
+  durableDiagnostics: [] as readonly MigrationDiagnostic[],
+  durableDocument: null as DurableDocument | null,
+  documentId: 'document-1',
+  documentRevision: 0,
+  branchRevision: 0,
+  historyIndex: 0,
+  durablePresentation: {
+    status: 'durable' as DurablePresentationStatus,
+    cursor: null,
+    reason: null,
+  } as DurablePresentationRecord,
+}));
 
-vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
+vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, mockDispatch] }));
 
 function diagnostic(code: MigrationDiagnostic['code'], severity: MigrationDiagnostic['severity'] = 'error') {
   return { severity, code, message: `${code} happened` };
