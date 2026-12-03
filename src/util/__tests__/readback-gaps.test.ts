@@ -18,13 +18,15 @@ const toolState = vi.hoisted((): { toolArgs: QuickSelectionToolArgs | null } => 
  * about the read-back.
  */
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [
-    {
+  useStore: () => {
+    const store = {
       canvasRef: { current: sourceCanvas },
       containerRef: { current: document.createElement('div') },
       selections: [],
       activeSelectionId: null,
       selectionCleared: null,
+      documentId: 'readback-gap-test',
+      documentRevision: 0,
       totalSize: { width: 4, height: 4 },
       documentFrame: null,
       renderSelector: {
@@ -38,9 +40,10 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       history: [],
       historyIndex: 0,
       branchRevision: 0,
-    },
-    dispatchMock,
-  ],
+    };
+
+    return [{ ...store, getCurrentState: () => store }, dispatchMock];
+  },
 }));
 
 /**
