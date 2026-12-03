@@ -1284,6 +1284,43 @@ describe('useLayers tempUpdateLayer defensive affine guards', () => {
 });
 
 describe('useLayers updateLayerByTool transform retention', () => {
+  it('uses the promoted layer cache from a callback retained by an older render', () => {
+    const previousBitmap = { width: 40, height: 20 } as ImageBitmap;
+    const promotionCanvas = new OffscreenCanvas(40, 20);
+    const promotedBitmap = { width: 40, height: 20 } as ImageBitmap;
+    const { result } = setup({
+      layers: {
+        edited: makeLayer('edited', 0, {
+          bitmap: previousBitmap,
+          tmpCanvas: promotionCanvas as unknown as Layer['tmpCanvas'],
+        }),
+      },
+      activeLayerId: 'edited',
+    });
+    const staleTempUpdateLayer = result.current.layers.tempUpdateLayer;
+
+    act(() => {
+      result.current.dispatch({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: {
+          promotions: [{ layerId: 'edited', canvas: promotionCanvas, bitmap: promotedBitmap }],
+        },
+      });
+    });
+
+    act(() => {
+      expect(
+        staleTempUpdateLayer({
+          id: 'edited',
+          toolArgs: { toolName: 'reposition', move: { x: 4, y: 3 } } as ToolArgs,
+        })
+      ).toBe(true);
+    });
+
+    expect(result.current.store.previewLayers.current.edited?.layer.bitmap).toBe(promotedBitmap);
+    expect(result.current.store.layers.edited?.bitmap).toBe(promotedBitmap);
+  });
+
   it('clears an owned preview when a newer logical snapshot refuses the tool commit', async () => {
     const processor = vi
       .spyOn(toolProcessors.transform, 'imageProcessor')

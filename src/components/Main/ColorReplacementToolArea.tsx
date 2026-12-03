@@ -157,8 +157,10 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     return { x: documentPoint.x - (origin?.x ?? 0), y: documentPoint.y - (origin?.y ?? 0) };
   };
 
-  const isReplacementGestureCurrent = (gesture: NonNullable<typeof replaceGestureRef.current>) => {
-    const current = store.getCurrentState();
+  const isReplacementGestureCurrent = (
+    gesture: NonNullable<typeof replaceGestureRef.current>,
+    current = store.getCurrentState()
+  ) => {
     const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     return (
       current.documentId === gesture.documentId &&
@@ -284,7 +286,10 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const points = pointsRef.current;
     clearGesture();
     if (gestureMode !== 'replace' || !gesture?.toolArgs.sampleColor || points.length === 0) return;
-    if (!isReplacementGestureCurrent(gesture)) return;
+    const current = store.getCurrentState();
+    if (!isReplacementGestureCurrent(gesture, current)) return;
+    const layer = current.layers[gesture.layerId];
+    if (!layer) return;
     const gestureArgs = gesture.toolArgs;
     if (Number.isFinite(gestureArgs.alpha) && gestureArgs.alpha <= 0) return;
 
@@ -292,13 +297,13 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const lastPoint = points[points.length - 1];
     if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) points.push(coords);
 
-    const commitArgs: ColorReplacementToolArgs = { ...gestureArgs, color: store.getCurrentState().color, points };
+    const commitArgs: ColorReplacementToolArgs = { ...gestureArgs, color: current.color, points };
 
     // Whether the drag replaced anything is decided HERE, on the same pixels, with the same
     // predicate and the same settings the processor will use. A drag that matched nothing ends the
     // gesture with no `updateLayerByTool`, so no `TOOL_ACTION` and no history row that changed
     // nothing. The plan is pure, so the two answers cannot disagree.
-    const bitmap = gesture.layer.tmpCanvas ?? gesture.layer.bitmap;
+    const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap) {
       console.error(
         COLOR_REPLACEMENT_NO_LAYER_PIXELS,
@@ -308,7 +313,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     }
 
     const hasReplacementPlan = (): boolean => {
-      const staged = stageLayerPresentation(gesture.layer, bitmap);
+      const staged = stageLayerPresentation(layer, bitmap);
       if (!staged) return false;
 
       const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);

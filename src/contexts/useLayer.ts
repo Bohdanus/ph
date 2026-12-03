@@ -35,7 +35,7 @@ import {
 } from '../tools/toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import { clearCanvasBackingStore } from '../util/canvas.ts';
-import { layersDifferOnlyByPresentation } from './layer-presentation.ts';
+import { layersDifferOnlyByPresentation, sameLayerExceptPresentation } from './layer-presentation.ts';
 import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -1530,8 +1530,21 @@ export const useLayers = () => {
     const toolArgs = normalizeToolArgs(inputToolArgs);
     if (!id) return false;
 
-    const layer = layers[id];
-    if (!layer) return false;
+    const renderedLayer = layers[id];
+    const currentState = getCurrentState();
+    const layer = currentState.layers[id];
+    // Cache promotion is allowed to outlive this render, but the preview must
+    // read and retain the current cache. In particular, a presentation cache
+    // that promotion just replaced may already have been closed.
+    if (
+      !isStoreMounted() ||
+      currentState.documentId !== documentId ||
+      currentState.documentRevision !== documentRevision ||
+      !renderedLayer ||
+      !layer ||
+      !sameLayerExceptPresentation(renderedLayer, layer)
+    )
+      return false;
 
     // The ONE place a tool's pixels or geometry reach a layer, which is what makes this the guard
     // for all thirteen `commit: 'raster'` tools at once rather than thirteen copies of the check.

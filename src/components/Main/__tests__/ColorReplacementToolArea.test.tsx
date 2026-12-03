@@ -1136,6 +1136,28 @@ describe('gestureModeRef and pointsRef', () => {
     expect(committed[0].toolArgs.tolerance).toBe(3);
   });
 
+  it('reads the live cache when promotion replaces the gesture layer bitmap', () => {
+    const targetLayer = layerWith([200, 200, 10]);
+    setLayer(targetLayer);
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const view = render(<ColorReplacementToolArea className="area" />);
+    const area = view.container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 25, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { pointerId: 25, clientX: 5, clientY: 4 });
+
+    const promotedLayer = layerWith([200, 200, 10]);
+    storeState.layers = { [promotedLayer.id]: promotedLayer };
+    const retiredBitmap = targetLayer.bitmap as unknown as { pixels: Uint8ClampedArray };
+    retiredBitmap.pixels = new Uint8ClampedArray(SIZE * SIZE * 4);
+    view.rerender(<ColorReplacementToolArea className="area" />);
+
+    fireEvent.pointerUp(area, { button: 0, pointerId: 25, clientX: 6, clientY: 4 });
+
+    expect(committed).toHaveLength(1);
+    expect(committed[0].id).toBe(targetLayer.id);
+  });
+
   it('does nothing when gestureMode is not replace', () => {
     setLayer(layerWith([200, 200, 10]));
     toolState.toolArgs = { ...defaultSettings['color-replacement'], sampleColor: null };
