@@ -77,6 +77,8 @@ Central registry of all available filters with:
 
 ## Filter Categories
 
+## Filter Categories
+
 ### Adjustments
 
 | Filter                      | Type                                   | Parameters                                         | Shader                |
@@ -110,6 +112,16 @@ Central registry of all available filters with:
 | Unsharp Mask  | `sharpen.unsharp-mask`  | amount, radius, threshold                       | `unsharp-mask`  |
 | High Pass     | `sharpen.high-pass`     | (uses blurred texture)                          | `high-pass`     |
 
+### Blur Gallery
+
+| Filter       | Type                         | Parameters                                      | Shader         |
+| ------------ | ---------------------------- | ----------------------------------------------- | -------------- |
+| Field Blur   | `blur-gallery.field-blur`    | multiple pins with position/blur radius         | `field-blur`   |
+| Iris Blur    | `blur-gallery.iris-blur`     | elliptical region, blur amount, transition      | `iris-blur`    |
+| Tilt-Shift   | `blur-gallery.tilt-shift`    | gradient blur, start/end points                 | `tilt-shift`   |
+| Path Blur    | `blur-gallery.path-blur`     | path points, blur amount, taper                 | `path-blur`    |
+| Spin Blur    | `blur-gallery.spin-blur`     | center, angle, radius, strobe                   | `spin-blur`    |
+
 ### Noise
 
 | Filter    | Type        | Parameters                          | Shader      |
@@ -118,14 +130,160 @@ Central registry of all available filters with:
 
 ### Distort
 
-| Filter          | Type                      | Parameters                                                         | Shader            |
-| --------------- | ------------------------- | ------------------------------------------------------------------ | ----------------- |
-| Pinch           | `distort.pinch`           | center, amount                                                     | `pinch`           |
-| Twirl           | `distort.twirl`           | center, angle, radius                                              | `twirl`           |
-| Ripple          | `distort.ripple`          | (not yet implemented)                                              | `ripple`          |
-| Displace        | `distort.displace`        | map, horizontal/vertical scale                                     | `displace`        |
-| Perspective     | `distort.perspective`     | 3x3 matrix                                                         | `perspective`     |
-| Lens Correction | `distort.lens-correction` | geometric, horizontal/vertical perspective, angle, scale, vignette | `lens-correction` |
+| Filter            | Type                        | Parameters                                                         | Shader             |
+| ----------------- | --------------------------- | ------------------------------------------------------------------ | ------------------ |
+| Pinch             | `distort.pinch`             | center, amount                                                     | `pinch`            |
+| Twirl             | `distort.twirl`             | center, angle, radius                                              | `twirl`            |
+| Ripple            | `distort.ripple`            | amount, size, wavelength                                           | `ripple`           |
+| Displace          | `distort.displace`          | map, horizontal/vertical scale                                     | `displace`         |
+| Perspective       | `distort.perspective`       | 3x3 matrix                                                         | `perspective`      |
+| Lens Correction   | `distort.lens-correction`   | geometric, horizontal/vertical perspective, angle, scale, vignette | `lens-correction`  |
+| Glass             | `distort.glass`             | distortion, smoothness, scaling                                    | `glass`            |
+| Ocean Ripple      | `distort.ocean-ripple`      | ripple size, magnitude                                             | `ocean-ripple`     |
+| Polar Coordinates | `distort.polar-coords`      | rect-to-polar / polar-to-rect                                      | `polar-coords`     |
+| Shear             | `distort.shear`             | curve points                                                       | `shear`            |
+| Spherize          | `distort.spherize`          | amount, mode (normal/horizontal/vertical)                          | `spherize`         |
+| Wave              | `distort.wave`              | wavelength, amplitude, horizontal/vertical scale                   | `wave`             |
+| ZigZag            | `distort.zigzag`            | amount, ridges, style                                              | `zigzag`           |
+
+### Texture
+
+| Filter        | Type                       | Parameters                                                | Shader            |
+| ------------- | -------------------------- | --------------------------------------------------------- | ----------------- |
+| Craquelure    | `texture.craquelure`       | crack spacing, depth, brightness                          | `craquelure`      |
+| Grain         | `texture.grain`            | intensity, contrast, type (9 types)                       | `grain`           |
+| Mosaic Tiles  | `texture.mosaic-tiles`     | tile size, grout width, light direction                   | `mosaic-tiles`    |
+| Patchwork     | `texture.patchwork`        | square size, relief                                       | `patchwork`       |
+| Stained Glass | `texture.stained-glass`    | cell size, border thickness, light intensity              | `stained-glass`   |
+| Texturizer    | `texture.texturizer`       | texture (canvas/brick/burlap/sandstone), scaling, relief  | `texturizer`      |
+
+### Stylize
+
+| Filter         | Type                    | Parameters                                      | Shader            |
+| -------------- | ----------------------- | ----------------------------------------------- | ----------------- |
+| Diffuse        | `stylize.diffuse`       | mode (normal/dark/light/anisotropic)            | `diffuse`         |
+| Emboss         | `stylize.emboss`        | angle, height, amount                           | `emboss`          |
+| Find Edges     | `stylize.find-edges`    | (none)                                          | `find-edges`      |
+| Extrude        | `stylize.extrude`       | type (blocks/pyramids), size, depth             | `extrude`         |
+| Glowing Edges  | `stylize.glowing-edges` | edge width, brightness, smoothness              | `glowing-edges`   |
+| Oil Paint      | `stylize.oil-paint`     | stylization, cleanliness, scale, bristle detail | `oil-paint`       |
+| Solarize       | `stylize.solarize`      | (none)                                          | `solarize`        |
+| Tiles          | `stylize.tiles`         | number of tiles, offset                         | `tiles`           |
+| Trace Contour  | `stylize.trace-contour` | level, edge mode (lower/upper/center)           | `trace-contour`   |
+| Wind           | `stylize.wind`          | method (wind/blast/stagger), direction          | `wind`            |
+
+### Pixelate
+
+| Filter           | Type                       | Parameters                          | Shader            |
+| ---------------- | -------------------------- | ----------------------------------- | ----------------- |
+| Color Halftone   | `pixelate.color-halftone`  | max radius, channel angles/sizes    | `color-halftone`  |
+| Crystallize      | `pixelate.crystallize`     | cell size                           | `crystallize`     |
+| Facet            | `pixelate.facet`           | (none)                              | `facet`           |
+| Fragment         | `pixelate.fragment`        | (none)                              | `fragment`        |
+| Mezzotint        | `pixelate.mezzotint`       | type, pattern                       | `mezzotint`       |
+| Mosaic           | `pixelate.mosaic`          | cell size                           | `mosaic`          |
+| Pointillize      | `pixelate.pointillize`     | cell size, background color         | `pointillize`     |
+
+### Render
+
+| Filter             | Type                       | Parameters                                      | Shader             |
+| ------------------ | -------------------------- | ----------------------------------------------- | ------------------ |
+| Clouds             | `render.clouds`            | seed, detail                                    | `clouds`           |
+| Difference Clouds  | `render.difference-clouds` | iterations, scale                               | `difference-clouds`|
+| Fibers             | `render.fibers`            | variance, strength                              | `fibers`           |
+| Lens Flare         | `render.lens-flare`        | center, brightness, type                        | `lens-flare`       |
+| Lighting Effects   | `render.lighting-effects`  | light type, properties, texture                 | `lighting-effects` |
+| Flame              | `render.flame`             | flame type, complexity, turbulence              | `flame`            |
+| Picture Frame      | `render.picture-frame`     | frame style, size, color, texture               | `picture-frame`    |
+| Tree               | `render.tree`              | tree type, leaves, branches, light direction    | `tree`             |
+
+### Extended / Special
+
+| Filter               | Type                            | Parameters                                                                           | Shader                   |
+| -------------------- | ------------------------------- | ------------------------------------------------------------------------------------ | ------------------------ |
+| Filter Gallery       | `extended.filter-gallery`       | modal UI with multi-filter preview                                                   | `filter-gallery`         |
+| Adaptive Wide Angle  | `extended.adaptive-wide-angle`  | focal length, crop, distortion, as-shot profile                                      | `adaptive-wide-angle`    |
+| Camera Raw Filter    | `extended.camera-raw`           | exposure, contrast, highlights, shadows, whites, blacks, clarity, vibrance, temp/tint | `camera-raw`             |
+| Lens Correction      | `extended.lens-correction`      | geometric distortion, perspective, vignette, auto-correction                         | `lens-correction`        |
+| Liquify              | `extended.liquify`              | tool (warp/reconstruct/smooth/twirl/pucker/bloat/push), brush settings, mesh         | `liquify`                |
+| Vanishing Point      | `extended.vanishing-point`      | grid size, plane count/angles, heal                                                  | `vanishing-point`        |
+
+### Artistic (Filter Gallery)
+
+| Filter          | Type                          | Parameters                                            | Shader               |
+| --------------- | ----------------------------- | ----------------------------------------------------- | -------------------- |
+| Colored Pencil  | `artistic.colored-pencil`     | pencil width, stroke pressure, paper brightness       | `colored-pencil`     |
+| Cutout          | `artistic.cutout`             | levels, edge simplicity, edge fidelity                | `cutout`             |
+| Dry Brush       | `artistic.dry-brush`          | brush size, detail, texture                           | `dry-brush`          |
+| Film Grain      | `artistic.film-grain`         | grain, highlight area, intensity                      | `film-grain`         |
+| Fresco          | `artistic.fresco`             | brush size, detail, texture                           | `fresco`             |
+| Neon Glow       | `artistic.neon-glow`          | glow size, brightness, glow/foreground/background     | `neon-glow`          |
+| Paint Daubs     | `artistic.paint-daubs`        | brush size, sharpness, brush type                     | `paint-daubs`        |
+| Palette Knife   | `artistic.palette-knife`      | stroke size, detail, softness                         | `palette-knife`      |
+| Plastic Wrap    | `artistic.plastic-wrap`       | highlight strength, detail, smoothness                | `plastic-wrap`       |
+| Poster Edges    | `artistic.poster-edges`       | edge thickness, intensity, posterization              | `poster-edges`       |
+| Rough Pastels   | `artistic.rough-pastels`      | stroke length, detail, texture                        | `rough-pastels`      |
+| Smudge Stick    | `artistic.smudge-stick`       | stroke length, highlight area, intensity              | `smudge-stick`       |
+| Sponge          | `artistic.sponge`             | brush size, definition, smoothness                    | `sponge`             |
+| Underpainting   | `artistic.underpainting`      | brush size, texture coverage, texture, scaling, relief | `underpainting`     |
+| Watercolor      | `artistic.watercolor`         | brush detail, shadow intensity, texture               | `watercolor`         |
+
+### Brush Strokes (Filter Gallery)
+
+| Filter           | Type                              | Parameters                          | Shader                |
+| ---------------- | --------------------------------- | ----------------------------------- | --------------------- |
+| Accented Edges   | `artistic.accented-edges`         | edge width, brightness, smoothness  | `accented-edges`      |
+| Angled Strokes   | `artistic.angled-strokes`         | direction, stroke length, sharpness | `angled-strokes`      |
+| Crosshatch       | `artistic.crosshatch`             | stroke length, sharpness, strength  | `crosshatch`          |
+| Dark Strokes     | `artistic.dark-strokes`           | balance, black/white intensity      | `dark-strokes`        |
+| Ink Outlines     | `artistic.ink-outlines`           | stroke length, detail               | `ink-outlines`        |
+| Spatter          | `artistic.spatter`                | spray radius, smoothness            | `spatter`             |
+| Sprayed Strokes  | `artistic.sprayed-strokes`        | stroke length, direction, detail    | `sprayed-strokes`     |
+| Sumi-e           | `artistic.sumie`                  | stroke width, pressure, detail      | `sumie`               |
+
+### Sketch (Filter Gallery)
+
+| Filter           | Type                        | Parameters                          | Shader            |
+| ---------------- | --------------------------- | ----------------------------------- | ----------------- |
+| Bas Relief       | `sketch.bas-relief`         | detail, smoothness                  | `bas-relief`      |
+| Chalk & Charcoal | `sketch.chalk-charcoal`     | chalk/charcoal area, stroke pressure | `chalk-charcoal`  |
+| Charcoal         | `sketch.charcoal`           | charcoal/chalk area, stroke pressure | `charcoal`        |
+| Chrome           | `sketch.chrome`             | detail, smoothness                  | `chrome`          |
+| Conté Crayon     | `sketch.conte-crayon`       | detail, foreground/background       | `conte-crayon`    |
+| Graphic Pen      | `sketch.graphic-pen`        | stroke length, detail, ink density  | `graphic-pen`     |
+| Halftone Pattern | `sketch.halftone-pattern`   | size, contrast, pattern type        | `halftone-pattern`|
+| Note Paper       | `sketch.note-paper`         | image balance, grain, relief        | `note-paper`      |
+| Photocopy        | `sketch.photocopy`          | detail, darkness                    | `photocopy`       |
+| Plaster          | `sketch.plaster`            | image balance, smoothness, light    | `plaster`         |
+| Reticulation     | `sketch.reticulation`       | density, foreground/background      | `reticulation`    |
+| Stamp            | `sketch.stamp`              | light/dark balance, smoothness      | `stamp`           |
+| Torn Edges       | `sketch.torn-edges`         | image balance, smoothness, contrast | `torn-edges`      |
+| Water Paper      | `sketch.water-paper`        | fiber length, brightness, contrast  | `water-paper`     |
+
+### Other / Utility
+
+| Filter    | Type                | Parameters                          | Shader        |
+| --------- | ------------------- | ----------------------------------- | ------------- |
+| Custom    | `other.custom`      | 3x3 kernel, scale, offset           | `custom`      |
+| High Pass | `other.high-pass`   | (uses blurred texture)              | `high-pass`   |
+| Maximum   | `other.maximum`     | radius, shape (square/circle/cross) | `maximum`     |
+| Minimum   | `other.minimum`     | radius, shape (square/circle/cross) | `minimum`     |
+| Offset    | `other.offset`      | horizontal/vertical, wrap mode      | `offset`      |
+
+### Neural Filters (AI)
+
+| Filter                 | Type                         | Models                            | Description                        |
+| ---------------------- | ---------------------------- | --------------------------------- | ---------------------------------- |
+| Skin Smoothing         | `neural.skin-smoothing`      | MobileSAM/SAM2/EfficientSAM + Blur | Portrait skin retouching           |
+| JPEG Artifacts Removal | `neural.jpeg-removal`        | FFDNet/DnCNN/RIDNet               | Compression artifact removal       |
+| Style Transfer         | `neural.style-transfer`      | Mosaic/Candy/Starry Night         | Artistic style transfer            |
+| Colorize               | `neural.colorize`            | DDColor/InstColorization          | B&W photo colorization             |
+| Super Zoom             | `neural.super-zoom`          | Real-ESRGAN/SwinIR                | 2x/4x upscaling with face enhance  |
+| Depth Blur             | `neural.depth-blur`          | Depth Anything/MiDaS              | Depth-aware lens blur              |
+| Landscape Mixer        | `neural.landscape-mixer`     | Landscape Mixer/Sky Replacement   | Sky/terrain blending               |
+| Smart Portrait         | `neural.smart-portrait`      | Smart Portrait/Face Landmark      | Facial feature editing             |
+| Makeup Transfer        | `neural.makeup-transfer`     | Makeup Transfer/BeautyGAN         | Makeup application from reference  |
+| Harmonization          | `neural.harmonization`       | Harmonizer/Color Transfer         | Color matching between images      |
 
 ### AI Filters
 
@@ -211,13 +369,21 @@ value = clamp(value, 0, 1);
 
 ### Supported Models
 
-| Category         | Models                                                      |
-| ---------------- | ----------------------------------------------------------- |
-| Segmentation     | MobileSAM (45MB), SAM2 Tiny (151MB), EfficientSAM-Ti (40MB) |
-| Super-resolution | Real-ESRGAN 4x, Anime 4x, SwinIR 2x/4x                      |
-| Denoise          | FFDNet, DnCNN, RIDNet                                       |
-| Colorize         | DDColor, InstColorization                                   |
-| Inpaint          | LaMA                                                        |
+| Category         | Models                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Segmentation     | MobileSAM (45MB), SAM2 Tiny (151MB), EfficientSAM-Ti (40MB)                                                                         |
+| Super-resolution | Real-ESRGAN 4x, Real-ESRGAN Anime 4x, SwinIR 2x, SwinIR 4x                                                                          |
+| Denoise          | FFDNet, DnCNN, RIDNet                                                                                                               |
+| Colorize         | DDColor, InstColorization                                                                                                           |
+| Inpaint          | LaMA                                                                                                                                |
+| Depth Estimation | Depth Anything ViT-S, MiDaS Small                                                                                                   |
+| Landscape Mixer  | Landscape Mixer, Sky Replacement                                                                                                    |
+| Portrait         | Smart Portrait, Face Landmark                                                                                                       |
+| Makeup           | Makeup Transfer, BeautyGAN                                                                                                          |
+| Harmonization    | Harmonizer, Color Transfer                                                                                                          |
+| Style Transfer   | Mosaic, Candy, Starry Night                                                                                                         |
+
+Total: 28 models across 11 categories
 
 ## Serialization (PSF Format)
 
@@ -347,12 +513,12 @@ performanceMonitor.setCriticalThreshold(0.95);
 ```
 src/filters/
 ├── ai/
-│   ├── AIModelConfigs.ts      # Model configurations (13 models)
+│   ├── AIModelConfigs.ts      # Model configurations (28 models)
 │   ├── AIModelManager.ts      # ONNX session management
-│   └── AIFilters.ts           # AI filter implementations
+│   └── AIFilters.ts           # AI filter implementations (5 base + 10 neural)
 ├── graph/
 │   ├── FilterGraph.ts         # DAG implementation
-│   └── FilterTemplates.ts     # Filter registry (40+ filters)
+│   └── FilterTemplates.ts     # Filter registry (130+ filters)
 ├── integration/
 │   ├── LayerFilters.ts        # Layer filter state management
 │   ├── FilterSnapshots.ts     # Preview/apply/cancel snapshots
@@ -362,13 +528,13 @@ src/filters/
 ├── performance/
 │   └── PerformanceMonitor.ts  # GPU timing, memory budget
 ├── shaders/
-│   └── FilterShaders.ts       # All fragment shaders (40+)
+│   └── FilterShaders.ts       # All fragment shaders (55+)
 ├── transport/
 │   ├── protocol.ts            # Worker message types
 │   ├── client.ts              # FilterWorkerClient
 │   └── filter-worker.ts       # OffscreenCanvas worker
 ├── types/
-│   └── index.ts               # Type definitions
+│   └── index.ts               # Type definitions (196 filter types)
 ├── webgl/
 │   ├── FilterRenderer.ts      # WebGL rendering
 │   └── FilterPipeline.ts      # Pipeline orchestration
@@ -378,10 +544,12 @@ src/filters/
 ## Future Enhancements
 
 1. **WebGPU Support** - Migrate from WebGL2 to WebGPU for compute shaders
-2. **More AI Models** - Depth estimation, style transfer, face enhancement
+2. **More AI Models** - Video frame interpolation, audio-driven animation, 3D generation
 3. **Filter Presets** - Save/load named filter combinations
 4. **Batch Processing** - Apply filter graph to multiple layers
 5. **Scripting API** - JavaScript API for filter automation
 6. **GPU Timing Queries** - EXT_disjoint_timer_query for accurate GPU timing
-7. **Filter Gallery Modal** - Photoshop-style modal filter gallery
-8. **Mask Painting Tools** - Brush/gradient/selection mask editor
+7. **Mask Painting Tools** - Brush/gradient/selection mask editor
+8. **Video Filter Support** - Apply filter graphs to video frames
+9. **Collaborative Filtering** - Real-time multi-user filter editing
+10. **Cloud AI Offload** - Optional cloud inference for heavy models
