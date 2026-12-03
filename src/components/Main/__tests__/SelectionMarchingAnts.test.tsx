@@ -10,6 +10,8 @@ import { SelectionMarchingAnts } from '../SelectionMarchingAnts.tsx';
  * polygon selection tools are up.
  */
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const storeState = vi.hoisted(
   () =>
     ({
@@ -25,7 +27,7 @@ const storeState = vi.hoisted(
 );
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 function polygon(overrides: Partial<Selection> = {}): Selection {

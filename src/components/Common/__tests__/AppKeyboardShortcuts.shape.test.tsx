@@ -11,6 +11,8 @@ const goToToolMock = vi.hoisted(() => vi.fn());
 const patchToolArgsMock = vi.hoisted(() => vi.fn());
 const shortcutHandlers = vi.hoisted(() => [] as { key: string; shift: boolean; handler: () => void }[]);
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const storeState = vi.hoisted(
   () =>
     ({
@@ -27,7 +29,7 @@ const toolState = vi.hoisted(
 );
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, vi.fn()],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../contexts/useHistory.ts', () => ({

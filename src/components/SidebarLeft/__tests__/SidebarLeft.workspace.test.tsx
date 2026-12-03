@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SidebarLeft from '../SidebarLeft.tsx';
 import { PanelLayoutProvider } from '../../../contexts/PanelLayout.tsx';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ hasImage: true, toolName: 'draw', color: '#000000', backgroundColor: '#ffffff' }, vi.fn()],
+  useStore: () => [{ hasImage: true, toolName: 'draw', color: '#000000', backgroundColor: '#ffffff' }, mockDispatch],
 }));
 vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => ({ goToTool: vi.fn() }) }));
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({

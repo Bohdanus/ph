@@ -776,4 +776,12 @@ describe('FeatherMagneticLasso toolbar', () => {
       }
     });
   });
+
+  describe('negative paths', () => {
+    it('renders nothing when getToolArgs returns null', () => {
+      toolArgsAvailable.current = false;
+      const { container } = render(<FeatherMagneticLasso />);
+      expect(container).toBeEmptyDOMElement();
+    });
+  });
 });

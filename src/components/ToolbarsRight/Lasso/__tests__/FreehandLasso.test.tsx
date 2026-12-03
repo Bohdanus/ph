@@ -387,3 +387,11 @@ describe('FreehandLasso Mode toggle accessibility', () => {
     expect(screen.getByRole('group', { name: /mode/i })).toBeInTheDocument();
   });
 });
+
+describe('negative paths', () => {
+  it('renders nothing when getToolArgs returns null', () => {
+    getToolArgsResult.value = null;
+    const { container } = render(<FreehandLasso />);
+    expect(container).toBeEmptyDOMElement();
+  });
+});

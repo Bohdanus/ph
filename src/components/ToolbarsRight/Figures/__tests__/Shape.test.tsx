@@ -13,13 +13,12 @@ import { defaultSettings, savedArgsPerFigure } from '../../../../tools/settings.
  */
 const FAMILY_TOOL_NAMES = ['shape', 'rectangle', 'ellipse', 'triangle', 'polygon', 'line'] as const;
 
-const containerRef = { current: null as HTMLDivElement | null };
-const storeState = {
-  containerRef,
+const storeState = vi.hoisted(() => ({
+  containerRef: { current: null as HTMLDivElement | null },
   color: '#000000',
   backgroundColor: '#ffffff',
   totalSize: { width: 800, height: 600 },
-};
+}));
 
 const FIGURE_TYPE_VALUES = Object.keys(savedArgsPerFigure) as FigureType[];
 
@@ -48,8 +47,10 @@ const shapeSizeMock = vi.fn();
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
 const documentBacked = vi.hoisted(() => ({ value: false }));
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({

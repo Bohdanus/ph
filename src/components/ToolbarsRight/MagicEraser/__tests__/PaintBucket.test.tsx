@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PaintBucket from '../PaintBucket.tsx';
 import { FILL_TOLERANCE_MAX } from '../../../../tools/fill.ts';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 /** The store's foreground colour, the value the bucket commits and its `Fill` control displays. */
 const storeState = vi.hoisted(() => ({ color: '#00aa00' }));
 
@@ -18,7 +20,7 @@ const patchToolArgsMock = vi.hoisted(() =>
 );
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
