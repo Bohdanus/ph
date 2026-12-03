@@ -85,7 +85,7 @@ function createConvergeRepo({ trackedPath = 'nested/deep/fresh.sh', ignorePatter
   writeFileSync(join(root, 'delete.txt'), 'delete this\n');
   writeFileSync(join(root, 'rename.txt'), 'move this\n');
   writeFileSync(join(root, 'mode.sh'), 'mode change\n');
-  git('add', '.');
+  git('add', '-f', '--', '.gitignore', 'delete.txt', 'rename.txt', 'mode.sh');
   git('commit', '-qm', 'base tree');
   const base = git('rev-parse', 'refs/heads/main');
 
@@ -233,7 +233,7 @@ describe('compare-and-swap main landing', () => {
     expect(() => writeFileSync(join(repo.root, 'README.md'), 'stray edit\n')).toThrow();
     expect(() => writeFileSync(join(repo.root, 'stray.txt'), 'stray file\n')).toThrow();
     expect(repo.git('status', '--porcelain=v1')).toBe('');
-    expect(() => repo.git('rev-parse', 'refs/archive/main-checkout')).toThrow();
+    expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout')).toBe('');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
 
@@ -313,8 +313,8 @@ describe('compare-and-swap main landing', () => {
     expect(repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout')).toBe('');
   });
 
-  it('converges additions, deletion, rename, nested paths, and mode changes both ways', () => {
-    const repo = createConvergeRepo();
+  it('converges additions, deletion of a tracked ignored file, rename, and mode changes both ways', () => {
+    const repo = createConvergeRepo({ ignorePattern: 'nested/deep/fresh.sh\ndelete.txt' });
     repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
     const forward = convergeCheckout({
       cwd: repo.root,
@@ -330,6 +330,7 @@ describe('compare-and-swap main landing', () => {
     expect(repo.git('ls-tree', 'HEAD', 'mode.sh')).toMatch(/^100755 /);
     expect(repo.git('ls-tree', 'HEAD', 'nested/deep/fresh.sh')).toMatch(/^100755 /);
     expect(() => repo.git('cat-file', '-e', 'HEAD:delete.txt')).toThrow();
+    expect(existsSync(join(repo.root, 'delete.txt'))).toBe(false);
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
 
     repo.git('update-ref', 'refs/heads/main', repo.base, repo.target);
@@ -343,6 +344,7 @@ describe('compare-and-swap main landing', () => {
     expect(backward, JSON.stringify(backward)).toMatchObject({ ok: true });
     expect(repo.git('status', '--porcelain=v1')).toBe('');
     expect(repo.git('show', 'HEAD:rename.txt')).toBe('move this');
+    expect(readFileSync(join(repo.root, 'delete.txt'), 'utf8')).toBe('delete this\n');
     expect(() => repo.git('cat-file', '-e', 'HEAD:moved.txt')).toThrow();
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
@@ -403,11 +405,77 @@ describe('compare-and-swap main landing', () => {
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
 
-  it('archives a locally edited lagging mirror before resetting it to main', () => {
+  it('refuses to move a detached local commit that is not reachable from main', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '-b', 'local/detached-main');
+    writeFileSync(join(repo.root, 'local-only.txt'), 'preserve this commit\n');
+    repo.git('add', 'local-only.txt');
+    repo.git('commit', '-qm', 'local detached commit');
+    const localCommit = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '--detach');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: localCommit,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+    });
+    expect(repo.git('rev-parse', 'HEAD')).toBe(localCommit);
+    expect(repo.git('show', 'HEAD:local-only.txt')).toBe('preserve this commit');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+  });
+
+  it('preserves a detached local commit when resuming an interrupted converge marker', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '-b', 'local/interrupted-converge');
+    writeFileSync(join(repo.root, 'local-only.txt'), 'preserve this commit\n');
+    repo.git('add', 'local-only.txt');
+    repo.git('commit', '-qm', 'local detached commit');
+    const localCommit = repo.git('rev-parse', 'HEAD');
+    repo.git('checkout', '-q', '--detach');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const markerPath = join(repo.mainGitDir, 'ph-converge.json');
+    const marker = JSON.stringify({ schema: 1, new: repo.target });
+    writeFileSync(markerPath, marker);
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: localCommit,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+    });
+    expect(repo.git('rev-parse', 'HEAD')).toBe(localCommit);
+    expect(repo.git('show', 'HEAD:local-only.txt')).toBe('preserve this commit');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(readFileSync(markerPath, 'utf8')).toBe(marker);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+  });
+
+  it('archives staged and unstaged versions of a file in a locally edited lagging mirror', () => {
     const repo = createLaggingMirror({ landings: 2 });
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'staged edit\n');
+    repo.git('add', '--', 'mode.sh');
+    const originalIndex = repo.git('write-tree');
     writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
     writeFileSync(join(repo.root, 'stray.txt'), 'stray file\n');
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toContain('MM mode.sh');
 
     const result = convergeCheckout({
       cwd: repo.root,
@@ -421,7 +489,151 @@ describe('compare-and-swap main landing', () => {
     expect(result.archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
     expect(repo.git('show', result.archiveRef + ':mode.sh')).toBe('local edit');
     expect(repo.git('show', result.archiveRef + ':stray.txt')).toBe('stray file');
+    expect(repo.git('rev-parse', result.archiveRef + '^2^{tree}')).toBe(originalIndex);
+    expect(repo.git('show', result.archiveRef + '^2:mode.sh')).toBe('staged edit');
     expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses to reset if the checkout changes after its recovery archive is written', () => {
+    const repo = createLaggingMirror({ landings: 2 });
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nwhile IFS=" " read -r old new ref; do\n' +
+        '  case "$ref" in refs/archive/main-checkout/*) printf "late edit\\n" > late-edit.txt; break;; esac\n' +
+        'done\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+    const checkoutHead = repo.git('rev-parse', 'HEAD');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'main checkout changed after its recovery archive was created; preserve it before converge',
+    });
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:late-edit.txt`)).toThrow();
+    expect(readFileSync(join(repo.root, 'late-edit.txt'), 'utf8')).toBe('late edit\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(checkoutHead);
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses checkout when an ignored collision appears after the recovery archive', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nif [ "$1" = committed ]; then\n' +
+        '  while IFS=" " read -r old new ref; do\n' +
+        '    if [ "$ref" = HEAD ]; then mkdir -p nested/deep; printf "late ignored data\\n" > nested/deep/fresh.sh; break; fi\n' +
+        '  done\nfi\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+    expect(result.reason).toContain('untracked working tree files would be overwritten');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toThrow();
+    expect(repo.git('rev-parse', 'refs/heads/main')).toBe(repo.target);
+    expect(repo.git('rev-parse', 'HEAD')).not.toBe(repo.target);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const retry = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(retry).toMatchObject({ ok: false });
+    expect(retry.reason).toContain('new ignored collision appeared during safe converge');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('preserves a late replacement of an already archived ignored collision', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nif [ "$1" = committed ]; then\n' +
+        '  while IFS=" " read -r old new ref; do\n' +
+        '    if [ "$ref" = HEAD ]; then mkdir -p nested/deep; printf "replacement ignored data\\n" > nested/deep/fresh.sh; break; fi\n' +
+        '  done\nfi\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+    mkdirSync(join(repo.root, 'nested/deep'), { recursive: true });
+    writeFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'archived ignored data\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+    expect(result.reason).toContain('untracked working tree files would be overwritten by checkout');
+    expect(repo.git('ls-tree', '-r', 'HEAD', '--', 'nested/deep/fresh.sh')).toBe('');
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toBe('archived ignored data');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('replacement ignored data\n');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+
+    const retry = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    expect(retry).toMatchObject({ ok: false });
+    expect(retry.reason).toContain('ignored collision changed after its recovery archive was created');
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('replacement ignored data\n');
+    expect(repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toBe('archived ignored data');
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });
@@ -447,6 +659,44 @@ describe('compare-and-swap main landing', () => {
     expect(repo.git('show', result.archiveRef + ':nested/deep/fresh.sh')).toBe('ignored local data');
     expect(repo.git('show', 'HEAD:nested/deep/fresh.sh')).toBe('new executable');
     expect(repo.git('status', '--porcelain=v1')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('refuses recovery when a new ignored collision appears after the archive is written', () => {
+    const repo = createConvergeRepo();
+    repo.git('checkout', '-q', '--detach');
+    repo.git('update-ref', 'refs/heads/main', repo.target, repo.base);
+    const hooks = join(repo.mainGitDir, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'reference-transaction'),
+      '#!/bin/sh\nwhile IFS=" " read -r old new ref; do\n' +
+        '  case "$ref" in refs/archive/main-checkout/*) mkdir -p nested/deep; printf "late ignored data\\n" > nested/deep/fresh.sh; break;; esac\n' +
+        'done\n',
+      { mode: 0o755 }
+    );
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    writeFileSync(join(repo.root, 'mode.sh'), 'local edit\n');
+
+    const result = convergeCheckout({
+      cwd: repo.root,
+      gitDir: repo.mainGitDir,
+      commonDir: repo.commonDir,
+      oldSha: repo.base,
+      newSha: repo.target,
+    });
+
+    const archiveRef = repo.git('for-each-ref', '--format=%(refname)', 'refs/archive/main-checkout/');
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'main checkout changed after its recovery archive was created; preserve it before converge',
+    });
+    expect(archiveRef).toMatch(/^refs\/archive\/main-checkout\//);
+    expect(readFileSync(join(repo.root, 'nested/deep/fresh.sh'), 'utf8')).toBe('late ignored data\n');
+    expect(repo.git('rev-parse', 'HEAD')).toBe(repo.base);
+    expect(repo.git('show', `${archiveRef}:mode.sh`)).toBe('local edit');
+    expect(() => repo.git('show', `${archiveRef}:nested/deep/fresh.sh`)).toThrow();
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
   });

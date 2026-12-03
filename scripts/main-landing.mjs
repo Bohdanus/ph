@@ -1122,6 +1122,7 @@ function mainCheckoutStatus(paths, convergeError = null) {
 async function selfHealMainMirror(paths) {
   const operations = readOperations(paths.mainGitDir);
   const indexLockPath = join(paths.mainGitDir, 'index.lock');
+  const convergeMarkerPath = join(paths.mainGitDir, 'ph-converge.json');
   const headResult = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
   const refResult = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
   // A registered but unborn repository is valid during initialization and in
@@ -1131,7 +1132,11 @@ async function selfHealMainMirror(paths) {
   const initialRef = refResult.stdout.trim();
   const initialFreeze = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
   const needsConverge =
-    initialHead !== initialRef || initialFreeze !== 'frozen' || operations.length > 0 || existsSync(indexLockPath);
+    initialHead !== initialRef ||
+    initialFreeze !== 'frozen' ||
+    operations.length > 0 ||
+    existsSync(indexLockPath) ||
+    existsSync(convergeMarkerPath);
 
   if (!needsConverge) {
     const state = mainGitState(paths);
@@ -1396,6 +1401,17 @@ function assertMainAvailable(paths) {
   if (state.branch !== 'main') throw new Error('designated main checkout is not on the main branch');
   if (state.operations.length > 0 || state.dirty || state.unmerged.length > 0) {
     throw new Error('main is already occupied or dirty; run npm run main:landing -- status and preserve its state');
+  }
+}
+
+function assertMainMirrorReady(paths) {
+  assertMainAvailable(paths);
+  const checkout = mainCheckoutStatus(paths);
+  if (!checkout.head || !checkout.ref || checkout.head !== checkout.ref) {
+    throw new Error('designated main checkout is not converged to refs/heads/main');
+  }
+  if (checkout.freezeState !== 'frozen') {
+    throw new Error('designated main checkout is not frozen after converge');
   }
 }
 
@@ -1865,8 +1881,9 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     // Converge it here, under the land lock this landing already holds, instead
     // of refusing the next landing until somebody runs main:landing status. A
     // mirror that cannot be converged stays dirty, and the check below refuses.
-    await selfHealMainMirror(paths);
-    assertMainAvailable(paths);
+    const convergeError = await selfHealMainMirror(paths);
+    if (convergeError) throw new Error('main mirror recovery failed: ' + convergeError);
+    assertMainMirrorReady(paths);
     if (existsSync(paths.lockDir))
       throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
     const result = await landCas({

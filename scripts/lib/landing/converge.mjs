@@ -317,15 +317,12 @@ export function freezeStatus({ cwd, gitDir, env = process.env } = {}) {
   }
 }
 
-function archiveDirtyCheckout({ cwd, env, additionalPaths = [] }) {
-  const dirty = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env });
-  if (!dirty && additionalPaths.length === 0) return null;
-
+function checkoutTree({ cwd, env, indexBase = 'HEAD', additionalPaths = [] }) {
   const temporary = mkdtempSync(join(tmpdir(), 'ph-main-archive-'));
   const index = join(temporary, 'index');
   const archiveEnv = { ...env, GIT_INDEX_FILE: index };
   try {
-    gitText(['read-tree', 'HEAD'], { cwd, env: archiveEnv });
+    gitText(['read-tree', indexBase], { cwd, env: archiveEnv });
     gitText(['add', '-A', '--', '.'], { cwd, env: archiveEnv });
     if (additionalPaths.length > 0) {
       gitText(['add', '-f', '-A', '--', ...additionalPaths.map((filePath) => `:(literal)${filePath}`)], {
@@ -333,17 +330,115 @@ function archiveDirtyCheckout({ cwd, env, additionalPaths = [] }) {
         env: archiveEnv,
       });
     }
-    const tree = gitText(['write-tree'], { cwd, env: archiveEnv });
-    const date = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', 'Z');
-    const commit = gitText(
-      ['commit-tree', tree, '-p', 'HEAD', '-m', 'Archive main checkout before converge recovery ' + date],
-      { cwd, env: archiveEnv }
-    );
-    const ref = 'refs/archive/main-checkout/' + date + '-' + randomBytes(4).toString('hex');
-    gitText(['update-ref', ref, commit, ''], { cwd, env });
-    return ref;
+    return gitText(['write-tree'], { cwd, env: archiveEnv });
   } finally {
     rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+function archiveDirtyCheckout({ cwd, env, indexBase, cleanTree, additionalPaths = [] }) {
+  const tree = checkoutTree({ cwd, env, indexBase, additionalPaths });
+  if (additionalPaths.length === 0) {
+    if (tree === cleanTree) return { archiveRef: null, tree };
+
+    const headTree = gitText(['rev-parse', 'HEAD^{tree}'], { cwd, env });
+    const dirty = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env });
+    if (!dirty && tree === headTree) return { archiveRef: null, tree };
+  }
+
+  const date = new Date().toISOString().replace(/[-:.]/g, '').replace('T', '-').replace('Z', 'Z');
+  const parents = ['-p', 'HEAD'];
+  if (indexBase && indexBase !== tree) {
+    // Keep the staged tree reachable through the same durable ref as the working files.
+    const staged = gitText(['commit-tree', indexBase, '-p', 'HEAD', '-m', 'Archive main index ' + date], { cwd, env });
+    parents.push('-p', staged);
+  }
+  const commit = gitText(
+    ['commit-tree', tree, ...parents, '-m', 'Archive main checkout before converge recovery ' + date],
+    { cwd, env }
+  );
+  const ref = 'refs/archive/main-checkout/' + date + '-' + randomBytes(4).toString('hex');
+  gitText(['update-ref', ref, commit, ''], { cwd, env });
+  return { archiveRef: ref, tree };
+}
+
+function treeWithoutPaths({ cwd, env, tree, paths }) {
+  const temporary = mkdtempSync(join(tmpdir(), 'ph-main-checkout-'));
+  const index = join(temporary, 'index');
+  const indexEnv = { ...env, GIT_INDEX_FILE: index };
+  try {
+    gitText(['read-tree', tree], { cwd, env: indexEnv });
+    if (paths.length > 0) {
+      gitText(['update-index', '--force-remove', '-z', '--stdin'], {
+        cwd,
+        env: indexEnv,
+        input: paths.join('\0') + '\0',
+      });
+    }
+    return gitText(['write-tree'], { cwd, env: indexEnv });
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+function blobAtPath({ cwd, env, tree, filePath, physicalPath = filePath }) {
+  const result = gitResult(['ls-tree', '-r', '-z', tree], { cwd, env });
+  if (result.status !== 0)
+    throw new Error((result.stderr || result.stdout || 'could not inspect archived path').trim());
+  const entries = result.stdout
+    .split('\0')
+    .filter(Boolean)
+    .map((entry) => {
+      const separator = entry.indexOf('\t');
+      const [mode, type, oid] = entry.slice(0, separator).split(' ');
+      return { mode, type, oid, path: entry.slice(separator + 1) };
+    });
+  const entry =
+    entries.find((candidate) => candidate.path === filePath) ??
+    entries.find((candidate) => sameExistingCheckoutPath(cwd, physicalPath, candidate.path));
+  if (!entry) throw new Error('recovery archive is missing ignored collision: ' + filePath);
+  if (entry.type !== 'blob' || !entry.oid) {
+    throw new Error('recovery archive has an invalid ignored collision entry: ' + filePath);
+  }
+  return { mode: entry.mode, oid: entry.oid, path: entry.path };
+}
+
+function preserveArchivedCollision({ cwd, env, tree, filePath, backupPath, archivePath, archiveOid }) {
+  const original = gitPath(cwd, filePath);
+  const backup = gitPath(cwd, backupPath);
+  const originalExists = existsSync(original);
+  const backupExists = existsSync(backup);
+  if (originalExists && backupExists) {
+    throw new Error('both original and recovery backup exist for ignored collision: ' + filePath);
+  }
+  if (!originalExists && !backupExists) return;
+  const archived = blobAtPath({ cwd, env, tree, filePath: archivePath });
+  if (archived.oid !== archiveOid) {
+    throw new Error('recovery archive entry changed for ignored collision: ' + filePath);
+  }
+  if (originalExists) renameSync(original, backup);
+
+  const actual = gitText(['hash-object', `--path=${filePath}`, '--', backup], { cwd, env });
+  if (actual !== archived.oid) {
+    if (!existsSync(original)) renameSync(backup, original);
+    throw new Error('ignored collision changed after its recovery archive was created; preserve it before converge');
+  }
+  rmSync(backup);
+}
+
+function removeArchivedCollisionBackups({ cwd, env, tree, target, moves }) {
+  for (const move of moves) {
+    const backup = gitPath(cwd, move.backup);
+    if (!existsSync(backup)) continue;
+
+    const archived = blobAtPath({ cwd, env, tree, filePath: move.archivePath });
+    const targetBlob = blobAtPath({ cwd, env, tree: target, filePath: move.path });
+    const backupOid = gitText(['hash-object', `--path=${move.path}`, '--', backup], { cwd, env });
+    const originalOid = gitText(['hash-object', `--path=${move.path}`, '--', gitPath(cwd, move.path)], { cwd, env });
+    if (archived.oid !== move.archiveOid || backupOid !== move.archiveOid || originalOid !== targetBlob.oid) {
+      throw new Error('cannot verify archived collision and restored target before cleanup: ' + move.path);
+    }
+    rmSync(backup);
   }
 }
 
@@ -603,7 +698,7 @@ export function recoverMainResidue({ cwd, gitDir, env = process.env } = {}) {
       operations.length > 1 ||
       operations.some((operation) => typeof operation.operation !== 'string' || abortCommand(operation) === null);
     if (unsafeOperation) {
-      const archiveRef = archiveDirtyCheckout({ cwd: root, env }) ?? marker.archiveRef ?? null;
+      const archiveRef = archiveDirtyCheckout({ cwd: root, env }).archiveRef ?? marker.archiveRef ?? null;
       marker = { ...marker, phase: 'blocked', archiveRef };
       writeResidueMarker(markerPath, marker);
       const frozen = refreezePreservedMain({ cwd: root, gitDir, env });
@@ -617,7 +712,7 @@ export function recoverMainResidue({ cwd, gitDir, env = process.env } = {}) {
     }
 
     let archiveRef = marker.archiveRef ?? null;
-    const newArchiveRef = archiveDirtyCheckout({ cwd: root, env });
+    const newArchiveRef = archiveDirtyCheckout({ cwd: root, env }).archiveRef;
     if (newArchiveRef) archiveRef = newArchiveRef;
     marker = { ...marker, phase: 'archived', archiveRef };
     writeResidueMarker(markerPath, marker);
@@ -728,10 +823,6 @@ const LAGGING_MIRROR_SCAN_LIMIT = 500;
 // found the same way as one that is a single landing behind.
 function findCheckoutBase({ cwd, target, oldSha, env }) {
   const indexTree = gitText(['write-tree'], { cwd, env });
-  if (oldSha) {
-    const named = gitResult(['rev-parse', '--verify', '--quiet', oldSha + '^{tree}'], { cwd, env });
-    if (named.status === 0 && named.stdout.trim() === indexTree) return { sha: oldSha, behind: null };
-  }
   const chain = gitResult(
     ['log', '--first-parent', '-n', String(LAGGING_MIRROR_SCAN_LIMIT), '--format=%H %T', target],
     {
@@ -741,6 +832,18 @@ function findCheckoutBase({ cwd, target, oldSha, env }) {
   );
   if (chain.status !== 0) return null;
   const lines = chain.stdout.split('\n').filter(Boolean);
+
+  if (oldSha) {
+    const named = gitResult(['rev-parse', '--verify', '--quiet', oldSha + '^{commit}'], { cwd, env });
+    if (named.status === 0) {
+      const commit = named.stdout.trim();
+      const behind = lines.findIndex((line) => {
+        const [sha, tree] = line.split(' ');
+        return sha === commit && tree === indexTree;
+      });
+      if (behind >= 0) return { sha: commit, behind };
+    }
+  }
   for (let behind = 0; behind < lines.length; behind += 1) {
     const [sha, tree] = lines[behind].split(' ');
     if (tree === indexTree) return { sha, behind };
@@ -880,18 +983,207 @@ function ignoredCheckoutConflicts({ cwd, target, env }) {
   return findIgnoredCheckoutConflicts({ cwd, ignoredPaths: ignoredFiles, trackedPaths });
 }
 
-// Preserve whatever the mirror holds under refs/archive/main-checkout/, then make
-// it equal main. Used when the checkout is not a plain stale copy, and by the
-// resume path for an interrupted converge.
-function healCheckout({ cwd, gitDir, env, markerPath }) {
+function checkoutMatchesTree({ cwd, env, tree }) {
+  return (
+    gitText(['write-tree'], { cwd, env }) === tree &&
+    !gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd, env })
+  );
+}
+
+function healCheckout({
+  cwd,
+  gitDir,
+  env,
+  markerPath,
+  target,
+  marker = null,
+  attached = false,
+  old = null,
+  plainStale = false,
+  landingsBehind = null,
+}) {
   thawCheckout({ cwd, gitDir, env });
-  const ignoredCollisions = ignoredCheckoutConflicts({ cwd, target: 'refs/heads/main', env });
-  const archiveRef = archiveDirtyCheckout({ cwd, env, additionalPaths: ignoredCollisions });
-  gitText(['reset', '--hard', 'refs/heads/main'], { cwd, env });
-  gitText(['clean', '-fd'], { cwd, env });
+  faultPoint('converge-after-thaw');
+  if (marker?.new && marker.new !== target) {
+    throw new Error('refs/heads/main moved during safe converge; preserve it before recovery');
+  }
+  if (gitText(['rev-parse', 'refs/heads/main^{commit}'], { cwd, env }) !== target) {
+    throw new Error('refs/heads/main moved during safe converge; preserve it before recovery');
+  }
+
+  const targetTree = gitText(['rev-parse', target + '^{tree}'], { cwd, env });
+  // An attached HEAD advances with main. For old journals without a phase, require the
+  // index and working files to match before treating that HEAD as a completed checkout.
+  if (
+    marker?.method === 'safe-checkout' &&
+    gitText(['rev-parse', 'HEAD^{commit}'], { cwd, env }) === target &&
+    (marker.phase === 'checking-out' ||
+      (marker.phase === undefined && checkoutMatchesTree({ cwd, env, tree: targetTree })))
+  ) {
+    const archiveTree = marker.archiveRef
+      ? gitText(['rev-parse', marker.archiveRef + '^{tree}'], { cwd, env })
+      : gitText(['rev-parse', `${marker.safeCommit}^{tree}`], { cwd, env });
+    removeArchivedCollisionBackups({
+      cwd,
+      env,
+      tree: archiveTree,
+      target: targetTree,
+      moves: marker.collisionMoves,
+    });
+    if (!checkoutMatchesTree({ cwd, env, tree: targetTree })) {
+      throw new Error('main checkout changed after safe converge checkout; preserve it before recovery');
+    }
+    if (marker.attached && gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd, env }).status !== 0) {
+      gitText(['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd, env });
+    }
+    freezeCheckout({ cwd, gitDir, env });
+    rmSync(markerPath, { force: true });
+    return { ok: true, recovered: true, archiveRef: marker.archiveRef ?? null };
+  }
+
+  let state = marker;
+  if (!state?.safeCommit) {
+    const sourceHead = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd, env });
+    // The local index still knows which paths were tracked before main advanced,
+    // including files in ignored locations that the new tree deletes.
+    const indexBase = gitText(['write-tree'], { cwd, env });
+    const previous = marker?.old ?? old;
+    const cleanTree = previous && worktreeHasOnlyExpectedBase({ cwd, env, oldSha: previous }) ? indexBase : undefined;
+    const ignoredCollisions = ignoredCheckoutConflicts({ cwd, target, env });
+    const archive = archiveDirtyCheckout({ cwd, env, indexBase, cleanTree, additionalPaths: ignoredCollisions });
+    const currentIgnoredCollisions = ignoredCheckoutConflicts({ cwd, target, env });
+    if (
+      gitText(['write-tree'], { cwd, env }) !== indexBase ||
+      currentIgnoredCollisions.join('\0') !== ignoredCollisions.join('\0') ||
+      checkoutTree({ cwd, env, indexBase, additionalPaths: currentIgnoredCollisions }) !== archive.tree
+    ) {
+      throw new Error('main checkout changed after its recovery archive was created; preserve it before converge');
+    }
+
+    const collisionMoves = ignoredCollisions.map((filePath) => {
+      const archived = blobAtPath({ cwd, env, tree: archive.tree, filePath, physicalPath: filePath });
+      return {
+        path: filePath,
+        backup: filePath + '.ph-converge-' + randomBytes(8).toString('hex'),
+        archivePath: archived.path,
+        archiveOid: archived.oid,
+      };
+    });
+    const safeTree = treeWithoutPaths({
+      cwd,
+      env,
+      tree: archive.tree,
+      paths: collisionMoves.map((move) => move.archivePath),
+    });
+    const safeCommit = gitText(
+      ['commit-tree', safeTree, '-p', sourceHead, '-m', 'Prepare main checkout for safe converge'],
+      { cwd, env }
+    );
+    state = {
+      old: marker?.old ?? old,
+      new: target,
+      method: 'safe-checkout',
+      phase: 'prepared',
+      sourceHead,
+      indexBase,
+      safeCommit,
+      archiveRef: archive.archiveRef,
+      attached: marker?.attached ?? attached,
+      collisionMoves,
+    };
+    writeConvergeMarker(markerPath, state);
+    faultPoint('converge-after-safe-marker');
+  }
+
+  if (
+    state.method !== 'safe-checkout' ||
+    typeof state.sourceHead !== 'string' ||
+    typeof state.safeCommit !== 'string' ||
+    !Array.isArray(state.collisionMoves) ||
+    state.collisionMoves.some(
+      (move) =>
+        !move ||
+        typeof move.path !== 'string' ||
+        typeof move.backup !== 'string' ||
+        typeof move.archivePath !== 'string' ||
+        typeof move.archiveOid !== 'string'
+    )
+  ) {
+    throw new Error('safe converge marker is invalid; preserve it for inspection');
+  }
+  if (gitText(['rev-parse', 'refs/heads/main^{commit}'], { cwd, env }) !== target) {
+    throw new Error('refs/heads/main moved during safe converge; preserve it before recovery');
+  }
+  const knownCollisions = new Set(state.collisionMoves.map((move) => move.path));
+  const unarchivedCollisions = ignoredCheckoutConflicts({ cwd, target, env }).filter(
+    (filePath) => !knownCollisions.has(filePath)
+  );
+  if (unarchivedCollisions.length > 0) {
+    throw new Error(
+      'new ignored collision appeared during safe converge; preserve it before retry: ' + unarchivedCollisions[0]
+    );
+  }
+
+  const archiveTree = state.archiveRef
+    ? gitText(['rev-parse', state.archiveRef + '^{tree}'], { cwd, env })
+    : gitText(['rev-parse', `${state.safeCommit}^{tree}`], { cwd, env });
+  for (const move of state.collisionMoves ?? []) {
+    preserveArchivedCollision({
+      cwd,
+      env,
+      tree: archiveTree,
+      filePath: move.path,
+      backupPath: move.backup,
+      archivePath: move.archivePath,
+      archiveOid: move.archiveOid,
+    });
+  }
+
+  const currentHead = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd, env });
+  if (currentHead === state.sourceHead) {
+    gitText(['update-ref', '--no-deref', 'HEAD', state.safeCommit, state.sourceHead], { cwd, env });
+  } else if (currentHead !== state.safeCommit) {
+    throw new Error('main checkout HEAD changed during safe converge; preserve it before recovery');
+  }
+  const currentIndex = gitText(['write-tree'], { cwd, env });
+  const safeTree = gitText(['rev-parse', `${state.safeCommit}^{tree}`], { cwd, env });
+  if (currentIndex !== safeTree) {
+    if (state.indexBase && currentIndex !== state.indexBase) {
+      throw new Error('main index changed after its recovery archive was created; preserve it before converge');
+    }
+    // A previous implementation only archived the worktree. If such a journal
+    // resumes with an index that belongs to neither tree nor main history, preserve it now.
+    if (!state.indexBase && !findCheckoutBase({ cwd, env, target, oldSha: state.old })) {
+      archiveDirtyCheckout({ cwd, env, indexBase: currentIndex });
+      if (gitText(['write-tree'], { cwd, env }) !== currentIndex) {
+        throw new Error('main index changed after its recovery archive was created; preserve it before converge');
+      }
+    }
+  }
+  gitText(['read-tree', '--reset', state.safeCommit], { cwd, env });
+  faultPoint('converge-after-read-tree');
+  if (state.phase !== 'checking-out') {
+    state = { ...state, phase: 'checking-out' };
+    writeConvergeMarker(markerPath, state);
+  }
+  gitText(['checkout', '--no-overwrite-ignore', '--detach', target], { cwd, env });
+  if (state.attached) gitText(['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd, env });
+
+  if (
+    gitText(['rev-parse', 'HEAD^{commit}'], { cwd, env }) !== target ||
+    !checkoutMatchesTree({ cwd, env, tree: targetTree })
+  ) {
+    throw new Error('main checkout did not converge to a clean target tree');
+  }
   freezeCheckout({ cwd, gitDir, env });
+  faultPoint('converge-after-freeze');
   rmSync(markerPath, { force: true });
-  return { ok: true, recovered: true, archiveRef };
+  return {
+    ok: true,
+    recovered: !plainStale || (state.collisionMoves?.length ?? 0) > 0,
+    archiveRef: state.archiveRef ?? null,
+    ...(plainStale && landingsBehind !== null ? { landingsBehind } : {}),
+  };
 }
 
 export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env = process.env } = {}) {
@@ -928,14 +1220,70 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
+  const head = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: root, env });
+  const attached = gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd: root, env });
+  if (attached.status === 0 && attached.stdout.trim() !== 'refs/heads/main') {
+    return { ok: false, reason: 'designated main checkout is attached to a different branch' };
+  }
   const markerExists = existsSync(markerPath);
+  let marker = null;
   if (markerExists) {
-    const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
-    if (marker.schema !== 1 || typeof marker.new !== 'string') {
+    try {
+      marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+    } catch {
+      return { ok: false, reason: 'converge marker is unreadable; preserve it for inspection' };
+    }
+    if (
+      !marker ||
+      marker.schema !== 1 ||
+      typeof marker.new !== 'string' ||
+      (marker.method === 'safe-checkout' &&
+        ((marker.phase !== undefined && marker.phase !== 'prepared' && marker.phase !== 'checking-out') ||
+          typeof marker.sourceHead !== 'string' ||
+          (marker.indexBase !== undefined && typeof marker.indexBase !== 'string') ||
+          typeof marker.safeCommit !== 'string' ||
+          !Array.isArray(marker.collisionMoves) ||
+          marker.collisionMoves.some(
+            (move) =>
+              !move ||
+              typeof move.path !== 'string' ||
+              typeof move.backup !== 'string' ||
+              !move.backup.startsWith(move.path + '.ph-converge-') ||
+              !/^[a-f0-9]{16}$/.test(move.backup.slice((move.path + '.ph-converge-').length)) ||
+              typeof move.archivePath !== 'string' ||
+              typeof move.archiveOid !== 'string'
+          )))
+    ) {
       return { ok: false, reason: 'converge marker is invalid; preserve it for inspection' };
     }
+  }
+  if (marker?.method === 'safe-checkout' && marker.new !== target) {
+    return { ok: false, reason: 'refs/heads/main moved during safe converge; preserve it before recovery' };
+  }
+  const safeMarkerHead = marker?.method === 'safe-checkout' && [marker.sourceHead, marker.safeCommit].includes(head);
+  if (attached.status !== 0 && head !== target && !safeMarkerHead) {
+    const reachable = gitResult(['merge-base', '--is-ancestor', head, target], { cwd: root, env });
+    if (reachable.status !== 0) {
+      return {
+        ok: false,
+        reason: 'detached main checkout HEAD is not reachable from refs/heads/main; preserve it before converge',
+      };
+    }
+  }
+
+  if (markerExists) {
     try {
-      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
+      return decorate(
+        healCheckout({
+          cwd: root,
+          gitDir,
+          env,
+          markerPath,
+          target,
+          marker,
+          attached: attached.status === 0,
+        })
+      );
     } catch (error) {
       try {
         freezeCheckout({ cwd: root, gitDir, env });
@@ -944,7 +1292,6 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
-  const head = gitText(['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: root, env });
   const headTree = gitText(['rev-parse', target + '^{tree}'], { cwd: root, env });
   const indexTree = gitText(['write-tree'], { cwd: root, env });
   const status = gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd: root, env });
@@ -957,61 +1304,32 @@ export function convergeCheckout({ cwd, gitDir, commonDir, oldSha, newSha, env =
     }
   }
 
-  const attached = gitResult(['symbolic-ref', '-q', 'HEAD'], { cwd: root, env });
-  if (attached.status === 0 && attached.stdout.trim() !== 'refs/heads/main') {
-    return { ok: false, reason: 'designated main checkout is attached to a different branch' };
-  }
-
-  // A plain stale mirror, however many landings behind, is converged in place.
-  // Anything else (a local edit, a staged file no commit contains, a base older
-  // than the scan limit) is archived first and then reset to main. The marker
-  // is written before the first change so an interrupted heal resumes.
   const base = findCheckoutBase({ cwd: root, target, oldSha, env });
-  let ignoredCollisions;
+  let plainStale = false;
   try {
-    ignoredCollisions = ignoredCheckoutConflicts({ cwd: root, target, env });
+    plainStale = Boolean(base && worktreeHasOnlyExpectedBase({ cwd: root, oldSha: base.sha, env }));
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
-  if (!base || !worktreeHasOnlyExpectedBase({ cwd: root, oldSha: base.sha, env }) || ignoredCollisions.length > 0) {
-    writeConvergeMarker(markerPath, { old: null, new: target });
-    try {
-      return decorate(healCheckout({ cwd: root, gitDir, env, markerPath }));
-    } catch (error) {
-      try {
-        freezeCheckout({ cwd: root, gitDir, env });
-      } catch {}
-      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-    }
-  }
-  const previous = base.sha;
-
-  writeConvergeMarker(markerPath, { old: previous, new: target });
+  writeConvergeMarker(markerPath, {
+    old: base?.sha ?? null,
+    new: target,
+    attached: attached.status === 0,
+  });
   try {
-    thawCheckout({ cwd: root, gitDir, env });
-    faultPoint('converge-after-thaw');
-    // Chmod during freeze/thaw invalidates Git's cached stat data. Refresh it
-    // while the expected base is still on disk so read-tree does not mistake
-    // unchanged mode-only entries for worktree edits. Recheck the tree too,
-    // because an external edit during the thaw window must stop convergence.
-    if (!worktreeHasOnlyExpectedBase({ cwd: root, oldSha: previous, env })) {
-      throw new Error('main checkout changed while it was being thawed; preserve it before converge');
-    }
-    gitText(['update-index', '--refresh'], { cwd: root, env });
-    if (attached.status !== 0 && head !== target) {
-      gitText(['update-ref', '--no-deref', 'HEAD', target, head], { cwd: root, env });
-    }
-    gitText(['read-tree', '-m', '-u', previous, target], { cwd: root, env });
-    faultPoint('converge-after-read-tree');
-    if (
-      gitText(['rev-parse', 'HEAD^{tree}'], { cwd: root, env }) !== gitText(['write-tree'], { cwd: root, env }) ||
-      gitText(['status', '--porcelain=v1', '--untracked-files=all'], { cwd: root, env })
-    ) {
-      throw new Error('main checkout did not converge to a clean target tree');
-    }
-    freezeCheckout({ cwd: root, gitDir, env });
-    rmSync(markerPath);
-    return decorate({ ok: true, recovered: false, ...(base.behind === null ? {} : { landingsBehind: base.behind }) });
+    const result = healCheckout({
+      cwd: root,
+      gitDir,
+      env,
+      markerPath,
+      target,
+      marker: JSON.parse(readFileSync(markerPath, 'utf8')),
+      attached: attached.status === 0,
+      old: base?.sha ?? null,
+      plainStale,
+      landingsBehind: base?.behind ?? null,
+    });
+    return decorate(result);
   } catch (error) {
     try {
       freezeCheckout({ cwd: root, gitDir, env });

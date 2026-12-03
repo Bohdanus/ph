@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -36,6 +37,8 @@ const faultPoints = [
   'before-update-ref',
   'after-update-ref',
   'converge-after-thaw',
+  'converge-after-safe-marker',
+  'legacy-converge-after-safe-marker',
   'converge-after-read-tree',
   'before-merge-release',
 ];
@@ -192,7 +195,7 @@ function addFollowupCandidate(repo) {
 }
 
 function expectNoGitOperationResidue(repo) {
-  for (const marker of ['MERGE_HEAD', 'AUTO_MERGE', 'index.lock']) {
+  for (const marker of ['MERGE_HEAD', 'AUTO_MERGE', 'index.lock', 'ph-converge.json']) {
     const gitPath = git(repo.root, 'rev-parse', '--git-path', marker);
     expect(existsSync(resolve(repo.root, gitPath)), marker).toBe(false);
   }
@@ -529,8 +532,10 @@ crashDescribe('real CLI landing crash matrix', () => {
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
   });
 
-  it.each(faultPoints)('recovers and lands again after SIGKILL at %s', async (point) => {
+  it.each(faultPoints)('recovers and lands again after SIGKILL at %s', async (scenario) => {
     const repo = createCrashRepo();
+    const legacyJournal = scenario === 'legacy-converge-after-safe-marker';
+    const point = legacyJournal ? 'converge-after-safe-marker' : scenario;
     const killed = await killAtFault(
       process.execPath,
       [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(repo.firstPins)],
@@ -541,6 +546,19 @@ crashDescribe('real CLI landing crash matrix', () => {
       }
     );
     expect(killed.signal).toBe('SIGKILL');
+    if (point === 'converge-after-safe-marker') {
+      expect(git(repo.root, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
+      expect(git(repo.root, 'rev-parse', 'HEAD')).not.toBe(repo.mainSha);
+      expect(git(repo.root, 'write-tree')).toBe(git(repo.root, 'rev-parse', repo.mainSha + '^{tree}'));
+      if (legacyJournal) {
+        const markerPath = join(repo.commonDir, 'ph-converge.json');
+        const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+        expect(marker.phase).toBe('prepared');
+        delete marker.phase;
+        delete marker.indexBase;
+        writeFileSync(markerPath, JSON.stringify(marker));
+      }
+    }
 
     const recovered = runCli(FREEZE_CLI, ['converge'], repo.root, repo.env);
     expect(recovered).toContain('"ok":true');
@@ -569,27 +587,65 @@ crashDescribe('real CLI landing crash matrix', () => {
 
   // I12: no explicit converge runs between the kill and the next landing, so the
   // next landing must heal the stale mirror itself instead of being refused.
-  it('heals a mirror left behind by a lander killed after update-ref when the next landing converges', async () => {
-    const repo = createCrashRepo();
-    const killed = await killAtFault(
-      process.execPath,
-      [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(repo.firstPins)],
-      { cwd: repo.root, env: repo.env, point: 'after-update-ref' }
-    );
-    expect(killed.signal).toBe('SIGKILL');
-    const firstLanding = git(repo.root, 'rev-parse', 'refs/heads/main');
-    expectValidLanding(repo, firstLanding, repo.firstPins);
-    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+  it.each(['after-update-ref', 'converge-after-freeze'])(
+    'heals the mirror before the next landing after %s',
+    async (point) => {
+      const repo = createCrashRepo();
+      const killed = await killAtFault(
+        process.execPath,
+        [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(repo.firstPins)],
+        { cwd: repo.root, env: repo.env, point }
+      );
+      expect(killed.signal).toBe('SIGKILL');
+      const firstLanding = git(repo.root, 'rev-parse', 'refs/heads/main');
+      expectValidLanding(repo, firstLanding, repo.firstPins);
+      const status = git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all');
+      if (point === 'converge-after-freeze') {
+        expect(status).toBe('');
+        expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+        expect(existsSync(join(repo.commonDir, 'ph-converge.json'))).toBe(true);
+      } else {
+        expect(status).not.toBe('');
+      }
 
+      const followupPins = addFollowupCandidate(repo);
+      const landed = runCli(LANDING_CLI, landingArgs(followupPins), repo.root, repo.env);
+      expect(landed).toContain('"status":"landed"');
+      expect(landed).not.toContain('deferred');
+      const finalMain = git(repo.root, 'rev-parse', 'refs/heads/main');
+      expectValidLanding(repo, finalMain, followupPins);
+      expectNoGitOperationResidue(repo);
+      expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+      expect(git(repo.root, 'rev-parse', 'HEAD')).toBe(finalMain);
+      expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+    }
+  );
+  it('refuses a follow-up landing when mirror recovery fails and preserves the evidence', () => {
+    const repo = createCrashRepo();
     const followupPins = addFollowupCandidate(repo);
-    const landed = runCli(LANDING_CLI, landingArgs(followupPins), repo.root, repo.env);
-    expect(landed).toContain('"status":"landed"');
-    expect(landed).not.toContain('deferred');
-    const finalMain = git(repo.root, 'rev-parse', 'refs/heads/main');
-    expectValidLanding(repo, finalMain, followupPins);
-    expectNoGitOperationResidue(repo);
-    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
-    expect(git(repo.root, 'rev-parse', 'HEAD')).toBe(finalMain);
-    expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+    const markerPath = join(repo.commonDir, 'ph-converge.json');
+    const invalidMarker = JSON.stringify({ schema: 2, new: 'invalid' });
+    writeFileSync(markerPath, invalidMarker);
+    thawCheckout({ cwd: repo.root, gitDir: repo.commonDir });
+    writeFileSync(join(repo.root, 'README.md'), 'operator recovery evidence\n');
+
+    const result = spawnSync(
+      process.execPath,
+      [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(followupPins)],
+      {
+        cwd: repo.root,
+        env: { ...process.env, ...repo.env },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      }
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr + result.stdout).toContain('main mirror recovery failed');
+    expect(git(repo.root, 'rev-parse', 'refs/heads/main')).toBe(repo.mainSha);
+    expect(git(repo.root, 'diff', '--', 'README.md')).toContain('operator recovery evidence');
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+    expect(readFileSync(markerPath, 'utf8')).toBe(invalidMarker);
   });
 });

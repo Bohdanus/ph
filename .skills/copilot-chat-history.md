@@ -86,7 +86,7 @@ Before raw SQLite inspection, prefer Chronicle commands in the chat input:
 Relevant settings:
 
 - `github.copilot.chat.localIndex.enabled` (default `true`) — enable local session tracking (prerequisite for sync)
-- `chat.sessionSync.enabled` (default `true`) — sync sessions to GitHub account
+- `chat.sessionSync.enabled` (default `false`, per the current VS Code settings reference) — sync sessions to GitHub account
 - `chat.sessionSync.excludeRepositories` — repository patterns to exclude from sync
 
 ### File Stores (fallback when Chronicle DB absent/incomplete)
@@ -376,6 +376,18 @@ The UUID directory under `agentSessionData` matches the UUID in a session URI su
 `copilotcli:/<uuid>` or a resource such as `agent-host-copilotcli:/<uuid>`. Strip the prefix only
 after checking that a UUID was extracted.
 
+Current VS Code Agent Host can expose a newly allocated session at runtime as
+`ahp-session:/<uuid>`. This provider-neutral URI identifies the host session; provider metadata
+selects the agent. For local compatibility-backed sessions, `agent-host.db` may store that same
+session under a provider-specific URI, such as runtime `ahp-session:/abc` and stored
+`copilotcli:/abc`. Inspect the immutable `sessionStorageIdentity:` records in the database's
+`metadata` table (their JSON values contain runtime, storage, and provider) to find the stored URI
+before querying `sessions_v2`. Do not infer the provider from `ahp-session`, strip the URI prefix,
+or query the registry with the runtime URI verbatim. Historical provider-scheme sessions may have
+no identity record and keep their original address; absence of a record does not prove a session is
+missing. This local mapping does not apply to remote or third-party host resources, whose advertised
+URIs should be preserved. See the official Agent Host session-provider documentation in References.
+
 ### Inspect The Registry
 
 Open the live database with `sqlite3 -readonly`; do not copy a database while it has a writer. If a
@@ -391,6 +403,7 @@ sqlite3 -readonly "$agent_db" ".tables"
 sqlite3 -readonly "$agent_db" ".schema sessions_v2"
 sqlite3 -readonly "$agent_db" ".schema chats_v2"
 sqlite3 -readonly "$agent_db" ".schema session_folder_state"
+sqlite3 -readonly "$agent_db" ".schema metadata"
 ```
 
 In the observed schema, `sessions_v2` contains `session_uri`, `provider`, `start_time`,
@@ -401,7 +414,26 @@ JSON `metadata`. Observed metadata placed a display summary at `$.data.summary`,
 compatibility guarantee. `session_folder_state` may carry repository and branch data;
 `session_chat_state` and `chats_v2.working_directories` may be empty. `chat_row_mirror` can point to
 mirrored draft/local-turn data but may have no row. The `metadata` key/value table contains
-reconciliation state, not transcript text.
+reconciliation and identity records, not transcript text.
+
+For a local runtime URI using `ahp-session:/<uuid>`, inspect its immutable storage-identity record
+before querying the session row. In current local Agent Host schemas, the value records runtime URI,
+stored URI, and provider; this bounded lookup returns only those records:
+
+```sql
+SELECT
+  key,
+  json_extract(value, '$.runtime') AS runtime_uri,
+  json_extract(value, '$.storage') AS storage_uri,
+  json_extract(value, '$.provider') AS provider
+FROM metadata
+WHERE key >= 'sessionStorageIdentity:'
+  AND key < 'sessionStorageIdentity;'
+  AND json_extract(value, '$.runtime') = 'ahp-session:/<uuid>';
+```
+
+Replace `<uuid>` with the validated UUID. Match `runtime_uri` exactly, then use `storage_uri` for
+`sessions_v2.session_uri`. Do not infer the stored address by changing URI schemes.
 
 List recorded default chats (the URI filter avoids returning hidden subagent chats as duplicate
 top-level sessions in the observed schema):
@@ -573,6 +605,8 @@ Do not dump entire databases or unrelated sessions. If a session is missing from
 ## References
 
 - VS Code session history and Chronicle: https://code.visualstudio.com/docs/agents/run/sessions/session-history
+- VS Code Agent Host session-provider addressing: https://github.com/microsoft/vscode/blob/main/src/vs/sessions/contrib/providers/agentHost/AGENT_HOST_SESSIONS_PROVIDER.md
+- VS Code Agent Host session identity storage: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/agentHostDatabase.ts
 - VS Code chat-session storage implementation: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/platform/chronicle/node/sessionStore.ts
 - Copilot transcript writer: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts
 - Engram (VS Code Copilot Chat indexer): https://github.com/aasis21/engram
