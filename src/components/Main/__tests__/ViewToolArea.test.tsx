@@ -1,7 +1,12 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ViewToolArea, type ViewToolMode } from '../ViewToolArea.tsx';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  beginTemporaryHandFromSpace,
+  isTemporaryHandActive,
+  setTemporaryHandActive,
+} from '../../../hooks/temporary-hand.ts';
 import type { ViewState } from '../../../contexts/view-state.ts';
 
 const state = vi.hoisted(() => ({
@@ -41,8 +46,10 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   ],
 }));
 
+const fitScaleHarness = vi.hoisted(() => ({ value: 0.5 }));
+
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({
-  useWorkspaceFitScale: () => 0.5,
+  useWorkspaceFitScale: () => fitScaleHarness.value,
 }));
 
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({
@@ -70,8 +77,8 @@ const renderArea = (mode: ViewToolMode = 'hand') => {
   return { ...view, container, surface };
 };
 
-const setSurfaceBounds = (surface: HTMLDivElement) => {
-  surface.getBoundingClientRect = () => ({ x: 0, y: 0, width: 800, height: 600 }) as DOMRect;
+const setSurfaceBounds = (surface: HTMLDivElement, width = 800, height = 600) => {
+  surface.getBoundingClientRect = () => ({ x: 0, y: 0, width, height }) as DOMRect;
 };
 
 describe('ViewToolArea', () => {
@@ -85,11 +92,13 @@ describe('ViewToolArea', () => {
       fitToScreen: true,
     };
     state.viewStateRef.current = { ...state.viewState };
+    fitScaleHarness.value = 0.5;
     state.setViewState.mockClear();
     resetDocumentGestures();
   });
 
   afterEach(() => {
+    setTemporaryHandActive(false);
     vi.clearAllMocks();
   });
 
@@ -211,6 +220,8 @@ describe('ViewToolArea', () => {
         panX: 0,
         panY: 0,
         fitToScreen: true,
+        scrubbyZoomEnabled: true,
+        showPixelGrid: true,
       });
     });
   });
@@ -271,6 +282,227 @@ describe('ViewToolArea', () => {
       expect(call.zoom).toBeLessThan(1);
     });
 
+    it('marquee mode fits the selected rectangle and centers its midpoint', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, queryByTestId, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+
+      expect(getByTestId('zoom-marquee')).toHaveStyle({
+        left: '200px',
+        top: '150px',
+        width: '200px',
+        height: '150px',
+      });
+      expect(state.setViewState).not.toHaveBeenCalled();
+
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 400, clientY: 300 });
+
+      expect(queryByTestId('zoom-marquee')).toBeNull();
+      const call = state.setViewState.mock.calls[0][0] as ViewState;
+      expect(call.zoom).toBeCloseTo(4);
+      expect(call.panX).toBeCloseTo(300);
+      expect(call.panY).toBeCloseTo(225);
+      expect(call.fitToScreen).toBe(false);
+    });
+
+    it('moves an active marquee with Space and resumes resizing when Space is released', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+      const onGlobalSpaceDown = vi.fn((event: KeyboardEvent) => beginTemporaryHandFromSpace(event, true, 'zoom'));
+      window.addEventListener('keydown', onGlobalSpaceDown);
+
+      try {
+        fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+
+        const spaceDown = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+        act(() => document.dispatchEvent(spaceDown));
+        expect(spaceDown.defaultPrevented).toBe(true);
+        expect(onGlobalSpaceDown).not.toHaveBeenCalled();
+        expect(isTemporaryHandActive()).toBe(false);
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 420, clientY: 320 });
+        expect(getByTestId('zoom-marquee')).toHaveStyle({
+          left: '220px',
+          top: '170px',
+          width: '200px',
+          height: '150px',
+        });
+
+        const spaceUp = new KeyboardEvent('keyup', { bubbles: true, cancelable: true, code: 'Space' });
+        act(() => document.dispatchEvent(spaceUp));
+        expect(spaceUp.defaultPrevented).toBe(true);
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 500, clientY: 400 });
+        const resizedMarquee = getByTestId('zoom-marquee').style;
+        expect(resizedMarquee.left).toBe('220px');
+        expect(resizedMarquee.top).toBe('170px');
+        expect(resizedMarquee.width).toBe('280px');
+        expect(resizedMarquee.height).toBe('230px');
+
+        fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 500, clientY: 400 });
+        const call = state.setViewState.mock.calls[0][0] as ViewState;
+        expect(call.zoom).toBeCloseTo(600 / 230);
+
+        const idleSpaceDown = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+        act(() => document.dispatchEvent(idleSpaceDown));
+        expect(onGlobalSpaceDown).toHaveBeenCalledTimes(1);
+        expect(isTemporaryHandActive()).toBe(true);
+      } finally {
+        window.removeEventListener('keydown', onGlobalSpaceDown);
+        setTemporaryHandActive(false);
+      }
+    });
+
+    it('preserves the marquee size while Space-dragging along the viewport edge', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+      const spaceDown = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+      act(() => document.dispatchEvent(spaceDown));
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 900, clientY: 300 });
+
+      const movedMarquee = getByTestId('zoom-marquee').style;
+      expect(movedMarquee.left).toBe('600px');
+      expect(movedMarquee.top).toBe('150px');
+      expect(movedMarquee.width).toBe('200px');
+      expect(movedMarquee.height).toBe('150px');
+
+      const spaceUp = new KeyboardEvent('keyup', { bubbles: true, cancelable: true, code: 'Space' });
+      act(() => document.dispatchEvent(spaceUp));
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 900, clientY: 300 });
+      const call = state.setViewState.mock.calls[0][0] as ViewState;
+      expect(call.zoom).toBeCloseTo(4);
+    });
+
+    it('keeps Space native for focused controls during an active marquee', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+      const button = document.createElement('button');
+      document.body.appendChild(button);
+      const onGlobalSpaceDown = vi.fn((event: KeyboardEvent) => beginTemporaryHandFromSpace(event, true, 'zoom'));
+      window.addEventListener('keydown', onGlobalSpaceDown);
+
+      try {
+        fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+
+        const spaceDown = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+        act(() => button.dispatchEvent(spaceDown));
+        expect(spaceDown.defaultPrevented).toBe(false);
+        expect(onGlobalSpaceDown).toHaveBeenCalledTimes(1);
+        expect(isTemporaryHandActive()).toBe(false);
+
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 420, clientY: 320 });
+        const marquee = getByTestId('zoom-marquee').style;
+        expect(marquee.left).toBe('200px');
+        expect(marquee.top).toBe('150px');
+        expect(marquee.width).toBe('220px');
+        expect(marquee.height).toBe('170px');
+      } finally {
+        window.removeEventListener('keydown', onGlobalSpaceDown);
+        button.remove();
+        setTemporaryHandActive(false);
+      }
+    });
+
+    it('clears Space repositioning after window blur', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+      const onGlobalSpaceDown = vi.fn((event: KeyboardEvent) => beginTemporaryHandFromSpace(event, true, 'zoom'));
+      window.addEventListener('keydown', onGlobalSpaceDown);
+
+      try {
+        fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+
+        const spaceDown = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+        act(() => document.dispatchEvent(spaceDown));
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 420, clientY: 320 });
+        expect(getByTestId('zoom-marquee').style.left).toBe('220px');
+
+        act(() => window.dispatchEvent(new Event('blur')));
+        fireEvent.pointerMove(surface, { pointerId: 1, clientX: 440, clientY: 340 });
+        const marquee = getByTestId('zoom-marquee').style;
+        expect(marquee.left).toBe('220px');
+        expect(marquee.top).toBe('170px');
+        expect(marquee.width).toBe('220px');
+        expect(marquee.height).toBe('170px');
+        expect(isTemporaryHandActive()).toBe(false);
+      } finally {
+        window.removeEventListener('keydown', onGlobalSpaceDown);
+        setTemporaryHandActive(false);
+      }
+    });
+
+    it('rebases marquee zoom against the live fit scale after a workspace resize', () => {
+      fitScaleHarness.value = 1;
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, rerender } = renderArea('zoom');
+      setSurfaceBounds(surface, 800, 600);
+
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+
+      // The canvas now fits at half its prior scale; the active drag still owns its original pointer.
+      fitScaleHarness.value = 0.5;
+      setSurfaceBounds(surface, 400, 300);
+      rerender(<ViewToolArea className="test-view" mode="zoom" />);
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 200, clientY: 175 });
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 175 });
+
+      const call = state.setViewState.mock.calls[0][0] as ViewState;
+      expect(call.zoom).toBeCloseTo(4);
+      expect(call.fitScaleCompensation).toBe(1);
+    });
+
+    it('clips marquee to the viewport and cancels without changing the view', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface, queryByTestId, getByTestId } = renderArea('zoom');
+      setSurfaceBounds(surface);
+
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 700, clientY: 550 });
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX: 900, clientY: 700 });
+
+      expect(getByTestId('zoom-marquee')).toHaveStyle({
+        left: '700px',
+        top: '550px',
+        width: '100px',
+        height: '50px',
+      });
+      fireEvent.pointerCancel(surface, { pointerId: 1 });
+
+      expect(queryByTestId('zoom-marquee')).toBeNull();
+      expect(state.setViewState).not.toHaveBeenCalled();
+    });
+
+    it('treats a narrow marquee drag as one click-to-zoom', () => {
+      state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+      state.viewStateRef.current = { ...state.viewState };
+      const { surface } = renderArea('zoom');
+      setSurfaceBounds(surface);
+
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 200, clientY: 102 });
+
+      expect(state.setViewState).toHaveBeenCalledTimes(1);
+      const call = state.setViewState.mock.calls[0][0] as ViewState;
+      expect(call.zoom).toBeCloseTo(1.25);
+    });
+
     it('does not click-zoom when movement >= 4px', () => {
       const { surface } = renderArea('zoom');
 
@@ -322,6 +554,8 @@ describe('ViewToolArea', () => {
         panX: 0,
         panY: 0,
         fitToScreen: true,
+        scrubbyZoomEnabled: true,
+        showPixelGrid: true,
       });
     });
   });
@@ -438,6 +672,8 @@ describe('ViewToolArea', () => {
         panX: 0,
         panY: 0,
         fitToScreen: true,
+        scrubbyZoomEnabled: true,
+        showPixelGrid: true,
       });
     });
   });

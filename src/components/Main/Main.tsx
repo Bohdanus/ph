@@ -44,8 +44,9 @@ import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { resizeCanvas } from '../../util/canvas.ts';
-import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
+import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/document-gesture.ts';
 import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
@@ -255,6 +256,7 @@ const Main = () => {
     SELECTION_INTERACTION_MODES.has(interactionMode) ||
     (SELECTION_PRESERVING_TOOL_NAMES.has(toolName) && selections.some((selection) => selection.isActive));
   const dpr = useDevicePixelRatio();
+  const fitScale = useWorkspaceFitScale();
 
   useEffect(() => {
     drawAllLayers();
@@ -322,6 +324,16 @@ const Main = () => {
       view.panX === 0 && view.panY === 0 && viewZoom === 1 && view.rotation === 0
         ? ''
         : `translate(${view.panX}px, ${view.panY}px) scale(${viewZoom}) rotate(${view.rotation}deg)`;
+    const showPixelGrid = hasImage && view.showPixelGrid !== false && absoluteViewZoom(view, fitScale, dpr) > 5;
+    const pixelGridLineWidth = 1 / Math.max(1e-12, viewZoom * dpr);
+    const pixelGridLine =
+      'rgba(0, 0, 0, 0.42) 0, rgba(0, 0, 0, 0.42) ' +
+      pixelGridLineWidth +
+      'px, transparent ' +
+      pixelGridLineWidth +
+      'px';
+    const pixelGridBackground =
+      'linear-gradient(to right, ' + pixelGridLine + '), linear-gradient(to bottom, ' + pixelGridLine + ')';
     type ToolAreaComponent =
       | typeof DummyToolArea
       | typeof MoveToolArea
@@ -391,21 +403,35 @@ const Main = () => {
     return (
       <div
         className={`absolute left-0 top-0 flex h-full w-full items-center justify-center ${theme === 'dark' ? 'chessboard-dark' : 'chessboard-light'}`}
+        data-testid="canvas-gesture-root"
+        onPointerDownCapture={touchNavigation.onPointerDownCapture}
+        onPointerMoveCapture={touchNavigation.onPointerMoveCapture}
+        onPointerUpCapture={touchNavigation.onPointerUpCapture}
+        onPointerCancelCapture={touchNavigation.onPointerCancelCapture}
+        onLostPointerCaptureCapture={touchNavigation.onLostPointerCaptureCapture}
         style={{ display: hasImage ? undefined : 'none' }}
       >
-        <div
-          className="zoom-container relative h-full w-full"
-          style={{ transform: viewTransform }}
-          onPointerDownCapture={touchNavigation.onPointerDownCapture}
-          onPointerMoveCapture={touchNavigation.onPointerMoveCapture}
-          onPointerUpCapture={touchNavigation.onPointerUpCapture}
-          onPointerCancelCapture={touchNavigation.onPointerCancelCapture}
-          onLostPointerCaptureCapture={touchNavigation.onLostPointerCaptureCapture}
-        >
+        <div className="zoom-container relative h-full w-full" style={{ transform: viewTransform }}>
           <canvas
             ref={canvasRef}
             data-testid="workspace-canvas"
             className="h-full w-full object-contain pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute"
+            data-testid="pixel-grid-overlay"
+            style={{
+              backgroundImage: pixelGridBackground,
+              backgroundRepeat: 'repeat',
+              backgroundSize: String(fitScale) + 'px ' + String(fitScale) + 'px',
+              display: showPixelGrid ? 'block' : 'none',
+              height: totalSize.height * fitScale,
+              left: '50%',
+              top: '50%',
+              transform: 'translate(-50%, -50%)',
+              width: totalSize.width * fitScale,
+            }}
           />
         </div>
         <canvas
