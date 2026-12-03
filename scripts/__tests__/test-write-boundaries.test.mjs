@@ -85,6 +85,11 @@ const REVIEWED = {
     scope: 'Research output fixtures use a unique OS temporary directory.',
     patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
   },
+  'gated-command.test.mjs': {
+    scope:
+      'A short Vitest version subprocess runs through gated-command using the test runner PATH; it does not write shared state.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'handoff-import-wiring.test.mjs': {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=16 filesystem-write:mkdirSync=2`,
