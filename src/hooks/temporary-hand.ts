@@ -38,7 +38,7 @@ function isContentEditableTarget(target: Element): boolean {
   return target instanceof HTMLElement && target.isContentEditable;
 }
 
-function preservesNativeSpaceAction(target: EventTarget | null): boolean {
+export function preservesNativeSpaceAction(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
 
   return isContentEditableTarget(target) || target.closest(SPACE_NATIVE_CONTROL_SELECTOR) !== null;
