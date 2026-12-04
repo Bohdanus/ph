@@ -90,6 +90,7 @@ const BUDGETED = [
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',
+  'gated-command.test.mjs',
   'landing-cas.test.mjs',
   'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
