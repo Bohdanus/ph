@@ -24,9 +24,9 @@ Landing to `main` remains blocked. `main:landing -- status --json` designates
 commit, with `dirty: true`, `freezeState: "thawed"`, no owner or lease, and no unmerged paths.
 `repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` blocks on three
 landing-relevant findings: the parent worktree `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`
-is in an active `git bisect`, and the designated main checkout is both dirty and thawed. Other
-worktree operation markers are classified as unrelated; all were preserved. No other worktree or
-the designated main checkout was modified.
+has an in-progress `git bisect` marker (`BISECT_LOG`); its owner and liveness are unverified. The
+designated main checkout is both dirty and thawed. Other worktree operation markers are classified
+as unrelated; all were preserved. No other worktree or the designated main checkout was modified.
 
 ### Verified document-replacement boundary
 
