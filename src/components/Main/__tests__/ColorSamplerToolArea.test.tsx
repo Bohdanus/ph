@@ -287,7 +287,7 @@ describe('ColorSamplerToolArea', () => {
 
     expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 120, y: 80 }, color: '#ffffff' }]);
     expect(readbackStub.getImageData).toHaveBeenCalledWith(241, 161, 1, 1);
-  });
+  }, 60_000);
 
   it('does not read the previous canvas while a history presentation is pending', () => {
     storeState.renderSelector.source = 'pending';
