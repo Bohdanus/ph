@@ -129,9 +129,17 @@ const storeStateMock = vi.hoisted(() => ({
 }));
 
 const dispatchMock = vi.hoisted(() => vi.fn());
+const commitDirtyToolMock = vi.hoisted(() => vi.fn(() => ({})));
 
 vi.mock('../StoreContext.tsx', () => ({
   useStore: () => [storeStateMock, dispatchMock],
+}));
+
+// This suite calls `useHistory()` directly against a deliberately mocked store,
+// rather than rendering a React hook tree. Keep the unrelated layer hook behind
+// a boundary; real StoreProvider commit behavior is covered in useLayer.text.
+vi.mock('../useLayer.ts', () => ({
+  useLayers: () => ({ commitDirtyTool: commitDirtyToolMock }),
 }));
 
 const { useHistory, clearUndoRedoTimings, getUndoRedoTimingStats } = await import('../useHistory.ts');

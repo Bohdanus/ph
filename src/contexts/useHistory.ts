@@ -1,4 +1,5 @@
 import { useStore } from './StoreContext.tsx';
+import { useLayers } from './useLayer.ts';
 import type { LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
@@ -20,6 +21,7 @@ import type { DurableDocument } from './history-model.ts';
 import { durableEntryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { isTextToolArgs } from '../util/typeGuards.ts';
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
 const undoRedoTimings: number[] = [];
@@ -168,6 +170,7 @@ export const useHistory = () => {
   const [
     {
       canvasRef,
+      currentArgs: currentArgsRef,
       history,
       historyIndex,
       branchRevision = 0,
@@ -187,7 +190,35 @@ export const useHistory = () => {
     dispatch,
   ] = useStore();
 
+  // History navigation shares the same synchronous draft commit boundary as
+  // tool changes and exports. Each useLayers scope reads the provider's live
+  // currentArgs/layer refs, and cross-scope commits are covered by useLayer tests.
+  const { commitDirtyTool } = useLayers();
   const dpr = useDevicePixelRatio();
+
+  function commitPendingTextDraft(): 'none' | 'committed' | 'blocked' {
+    const before = getCurrentState();
+    const args = currentArgsRef?.current;
+    if (!isTextToolArgs(args) || !args.rect) return 'none';
+    // A Text-shaped ref under another active tool is not safe to commit through
+    // the Text branch of commitDirtyTool. Leave it intact and refuse navigation.
+    if (before.toolName !== 'text') return 'blocked';
+    if (args.editingLayerId) {
+      const editedLayer = before.layers[args.editingLayerId];
+      if (!editedLayer || editedLayer.source?.kind !== 'tool' || !isTextToolArgs(editedLayer.source.args)) {
+        // commitDirtyTool's stale-target fallback clears this draft. Preflight
+        // synchronously against the same live store snapshot to preserve it.
+        return 'blocked';
+      }
+    }
+
+    if (commitDirtyTool() === null) return 'blocked';
+    const remainingArgs = currentArgsRef?.current;
+    // Catch a stale useLayers closure or any commit path that returned without
+    // consuming the active Text session. Navigation must not clear its preview.
+    if (isTextToolArgs(remainingArgs) && remainingArgs.rect) return 'blocked';
+    return 'committed';
+  }
 
   function canUndo() {
     return getCurrentState().historyIndex > 0;
@@ -196,7 +227,13 @@ export const useHistory = () => {
   function undo() {
     const current = getCurrentState();
     if (current.historyIndex <= 0) return Promise.resolve();
-    return resetHistoryTo(current.historyIndex - 1, current.history, current.branchRevision);
+    const target = current.history[current.historyIndex - 1];
+    if (!target) return Promise.resolve();
+    return resetHistoryTo({
+      historyId: target.id,
+      documentId: current.documentId,
+      documentRevision: current.documentRevision,
+    });
   }
 
   function canRedo() {
@@ -207,7 +244,13 @@ export const useHistory = () => {
   function redo() {
     const current = getCurrentState();
     if (current.historyIndex >= current.history.length - 1) return Promise.resolve();
-    return resetHistoryTo(current.historyIndex + 1, current.history, current.branchRevision);
+    const target = current.history[current.historyIndex + 1];
+    if (!target) return Promise.resolve();
+    return resetHistoryTo({
+      historyId: target.id,
+      documentId: current.documentId,
+      documentRevision: current.documentRevision,
+    });
   }
   //
   // function getLayerHistory(layerId: LayerId) {
@@ -224,13 +267,13 @@ export const useHistory = () => {
     requestedHistory?: HistoryItem[],
     requestedBranchRevision?: number
   ) {
-    const current = getCurrentState();
+    let current = getCurrentState();
     const stableTarget = typeof requestedTarget === 'number' ? null : requestedTarget;
-    const replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
-    const replayBranchRevision = stableTarget
+    let replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
+    let replayBranchRevision = stableTarget
       ? current.branchRevision
       : (requestedBranchRevision ?? current.branchRevision);
-    const targetIndex =
+    let targetIndex =
       typeof requestedTarget === 'number'
         ? requestedTarget
         : current.documentId === requestedTarget.documentId &&
@@ -250,6 +293,40 @@ export const useHistory = () => {
     if (targetIndex === 0 && targetEntry?.disabled && targetEntry.actionName === OPEN_DOCUMENT_ACTION) {
       recordUndoRedoTiming(timingStart);
       return Promise.resolve();
+    }
+
+    const targetHistoryId = targetEntry?.id;
+    const activeTextDraft = isTextToolArgs(currentArgsRef?.current) && Boolean(currentArgsRef.current.rect);
+    // A malformed sparse timeline can still be replayed for the existing
+    // diagnostic path, but it cannot safely anchor a commit-before-navigation.
+    if (!targetHistoryId && activeTextDraft) {
+      recordUndoRedoTiming(timingStart);
+      return Promise.resolve();
+    }
+    const pendingTextCommit = commitPendingTextDraft();
+    if (pendingTextCommit === 'blocked') {
+      recordUndoRedoTiming(timingStart);
+      return Promise.resolve();
+    }
+    if (pendingTextCommit === 'committed') {
+      if (!targetHistoryId) {
+        recordUndoRedoTiming(timingStart);
+        return Promise.resolve();
+      }
+      current = getCurrentState();
+      if (current.documentId !== replayDocumentId || current.documentRevision !== replayDocumentRevision) {
+        recordUndoRedoTiming(timingStart);
+        return Promise.resolve();
+      }
+      // Committing at a non-tip cursor prunes the redo suffix. Resolve the
+      // caller's original row by ID, never by its pre-commit numeric index.
+      replayEntries = current.history;
+      replayBranchRevision = current.branchRevision;
+      targetIndex = replayEntries.findIndex((entry) => entry.id === targetHistoryId);
+      if (targetIndex < 0) {
+        recordUndoRedoTiming(timingStart);
+        return Promise.resolve();
+      }
     }
     const previousReplay = {
       updates: {
@@ -481,16 +558,34 @@ export const useHistory = () => {
   }
 
   function toggleDisabled(historyId: string) {
-    // todo commit dirty tool
-    const current = getCurrentState();
+    let current = getCurrentState();
     const entry = current.history.find((item) => item.id === historyId);
     if (entry && current.history[0] === entry && entry.actionName === OPEN_DOCUMENT_ACTION && !entry.disabled)
       return Promise.resolve();
-    const timeline = updateHistoryTimeline(
+    let timeline = updateHistoryTimeline(
       { entries: current.history, cursor: current.historyIndex, branchRevision: current.branchRevision },
       { type: 'toggle-disabled', entryId: historyId }
     );
     if (timeline.entries === current.history) return Promise.resolve();
+
+    const pendingTextCommit = commitPendingTextDraft();
+    if (pendingTextCommit === 'blocked') return Promise.resolve();
+    if (pendingTextCommit === 'committed') {
+      current = getCurrentState();
+      const latestEntry = current.history.find((item) => item.id === historyId);
+      if (!latestEntry) return Promise.resolve();
+      if (
+        latestEntry === current.history[0] &&
+        latestEntry.actionName === OPEN_DOCUMENT_ACTION &&
+        !latestEntry.disabled
+      )
+        return Promise.resolve();
+      timeline = updateHistoryTimeline(
+        { entries: current.history, cursor: current.historyIndex, branchRevision: current.branchRevision },
+        { type: 'toggle-disabled', entryId: historyId }
+      );
+      if (timeline.entries === current.history) return Promise.resolve();
+    }
 
     // recalculate current state
     return resetHistoryTo(current.historyIndex, [...timeline.entries], timeline.branchRevision);
