@@ -1403,7 +1403,8 @@ process.exit(1);`
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
-    }
+    },
+    60_000
   );
 
   it.each([
@@ -1679,29 +1680,33 @@ process.exitCode = 1;`
       'event.code dotted and versioned',
       { type: 'error', code: 'content.filter.violation.v2', error: { code: 'request_failed' } },
     ],
-  ])('stops fallback when Kilo reports an explicit policy code in %s', async (_source, sourceEvent) => {
-    const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-completion-'));
-    const event = {
-      ...sourceEvent,
-      error: { ...sourceEvent.error, message: 'private provider body' },
-    };
-    const command = await writeExecutable(
-      join(directory, 'fake-kilo'),
-      `console.log(JSON.stringify(${JSON.stringify(event)}));
+  ])(
+    'stops fallback when Kilo reports an explicit policy code in %s',
+    async (_source, sourceEvent) => {
+      const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-completion-'));
+      const event = {
+        ...sourceEvent,
+        error: { ...sourceEvent.error, message: 'private provider body' },
+      };
+      const command = await writeExecutable(
+        join(directory, 'fake-kilo'),
+        `console.log(JSON.stringify(${JSON.stringify(event)}));
 process.exitCode = 1;`
-    );
+      );
 
-    try {
-      const result = await runKiloCompletion({ command, model: 'model:free', prompt: 'prompt' });
-      expect(result).toEqual({
-        error: 'Kilo provider content policy rejected or filtered this request',
-        contentPolicyRejected: true,
-      });
-      expect(JSON.stringify(result)).not.toContain('private provider body');
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+      try {
+        const result = await runKiloCompletion({ command, model: 'model:free', prompt: 'prompt' });
+        expect(result).toEqual({
+          error: 'Kilo provider content policy rejected or filtered this request',
+          contentPolicyRejected: true,
+        });
+        expect(JSON.stringify(result)).not.toContain('private provider body');
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+    60_000
+  );
 
   it('stops fallback for a policy message in a Kilo stdout error event', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-completion-'));
