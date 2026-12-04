@@ -6,7 +6,12 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { useLayers } from '../useLayer.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
-import { OPEN_DOCUMENT_ACTION, REMOVE_ACTION } from '../../util/constants.ts';
+import {
+  OPEN_DOCUMENT_ACTION,
+  REMOVE_ACTION,
+  RENAME_LAYER_ACTION,
+  SET_DOCUMENT_FRAME_ACTION,
+} from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
 type DrawLayersToCanvas = (canvas: HTMLCanvasElement, layers: readonly Layer[], frame: DocumentFrame) => boolean;
@@ -244,5 +249,62 @@ describe('useLayers removeLayer recovers from a failed plan', () => {
       beginTransaction.mockRestore();
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe('useLayers keeps legacy property and frame edits when durable planning throws', () => {
+  it('renames the layer and appends the legacy entry', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setupWithDocument();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const thrown = new Error('the durable property projection failed');
+    planHistoryAppend.mockImplementationOnce(() => {
+      throw thrown;
+    });
+
+    act(() => {
+      result.current.layers.updateLayer(id, { name: 'Renamed' }, RENAME_LAYER_ACTION);
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]?.name).toBe('Renamed');
+    expect(store.history).toHaveLength(2);
+    expect(store.history[1]).toMatchObject({
+      actionName: RENAME_LAYER_ACTION,
+      layerId: id,
+      args: { name: 'Renamed' },
+    });
+    expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+      'Unable to plan durable history for a layer property update',
+      thrown
+    );
+  });
+
+  it('applies the crop and appends the legacy frame entry', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setupWithDocument();
+    const previousFrame = result.current.store.documentFrame!;
+    const thrown = new Error('the durable frame projection failed');
+    planHistoryAppend.mockImplementationOnce(() => {
+      throw thrown;
+    });
+    let applied = false;
+
+    act(() => {
+      applied = result.current.layers.applyDocumentCrop({ x1: 10, y1: 10, x2: 790, y2: 590 });
+    });
+
+    const store = result.current.store;
+    expect(applied).toBe(true);
+    expect(store.documentFrame).toMatchObject({ x: 10, y: 10, width: 780, height: 580 });
+    expect(store.history).toHaveLength(2);
+    expect(store.history[1]).toMatchObject({
+      actionName: SET_DOCUMENT_FRAME_ACTION,
+      args: { previousFrame, nextFrame: { x: 10, y: 10, width: 780, height: 580 } },
+    });
+    expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+      'Unable to plan durable history for a document frame change',
+      thrown
+    );
   });
 });

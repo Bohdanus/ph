@@ -1722,8 +1722,10 @@ export const useLayers = () => {
       return;
     }
     const item = { layerId: id, actionName, args: patch };
-    const planned = isSetLayerPropertiesAction(actionName)
-      ? planHistoryAppend({
+    let planned: ReturnType<typeof planHistoryAppend> | undefined;
+    if (isSetLayerPropertiesAction(actionName)) {
+      try {
+        planned = planHistoryAppend({
           item,
           timeline: {
             entries: current.history,
@@ -1731,8 +1733,14 @@ export const useLayers = () => {
             branchRevision: current.branchRevision,
           },
           currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
-        })
-      : null;
+        });
+      } catch (error) {
+        // The durable translation is a shadow of the property edit. A planner
+        // failure must not prevent the legacy timeline and runtime layer from
+        // accepting the user's action.
+        console.error('Unable to plan durable history for a layer property update', error);
+      }
+    }
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
@@ -2399,23 +2407,33 @@ export const useLayers = () => {
     // The append boundary derives the same durable entry as the adapter. The
     // store publishes it only when its preconditions prove the durable shadow
     // still describes this legacy append; otherwise it rebuilds the shadow.
-    const { entry, durableEntry, diagnostics } = planHistoryAppend({
-      item: {
-        layerId: 'document',
-        actionName: SET_DOCUMENT_FRAME_ACTION,
-        args: {
-          previousFrame: currentFrame,
-          nextFrame,
-          ...(documentTransform ? { transform: documentTransform } : {}),
+    const item = {
+      layerId: 'document',
+      actionName: SET_DOCUMENT_FRAME_ACTION,
+      args: {
+        previousFrame: currentFrame,
+        nextFrame,
+        ...(documentTransform ? { transform: documentTransform } : {}),
+      },
+    } as const;
+    let planned: ReturnType<typeof planHistoryAppend> | undefined;
+    try {
+      planned = planHistoryAppend({
+        item,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: current.branchRevision ?? 0,
         },
-      },
-      timeline: {
-        entries: current.history,
-        cursor: current.historyIndex,
-        branchRevision: current.branchRevision ?? 0,
-      },
-      currentFrame,
-    });
+        currentFrame,
+      });
+    } catch (error) {
+      // Cropping is a legacy document edit. If its optional durable plan fails,
+      // still append the exact frame change and let StoreContext rebuild the
+      // shadow from the authoritative history.
+      console.error('Unable to plan durable history for a document frame change', error);
+    }
+    const entry = planned?.entry ?? createHistoryItem(item);
     let nextLayers = current.layers;
     if (documentTransform) {
       try {
@@ -2439,8 +2457,7 @@ export const useLayers = () => {
           ...(documentTransform ? { layers: nextLayers } : {}),
         },
         historyItem: entry,
-        durableEntry,
-        durableDiagnostics: diagnostics,
+        ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
       },
     });
     return true;
