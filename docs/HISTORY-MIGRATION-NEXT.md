@@ -9,19 +9,24 @@ current refs, ownership, and follow-up scope.
 
 ### Candidate refs and landing state
 
-The current candidate is `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+The source checkpoint is `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
 `task/history-raster-concurrency-20261203-20261203`, commit `0d795c0d08bfe088d109dc034c138d482c849d65`,
-tree `1fd24eb5b1d589483afbcccb3205616e4a0b3eb8`. The candidate is pushed to `origin` and is 19
-commits ahead of, 0 behind `origin/main` at `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. The
-normal push gate passed.
+tree `1fd24eb5b1d589483afbcccb3205616e4a0b3eb8`. Its pushed documentation checkpoint is
+`6f7b04e99626f4a521b6f2cd5759e0d4283c83ec`, tree `5da892c75ee6d41e0ad653f0b8cc16e36eec8d1b`;
+the branch tip was clean, pushed to `origin`, and 20 commits ahead of, 0 behind `origin/main` at
+`20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. A live `git ls-remote` confirmed both refs. The source
+and documentation commit gates passed, and the documentation push's normal full push gate passed.
+The Notion activity record naming `8b2b4d8c` is an earlier checkpoint: that commit is an ancestor of
+the live branch tip, not a newer remote ref.
 
 Landing to `main` remains blocked. `main:landing -- status --json` designates
 `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-recovered-20261112`, at the same `origin/main`
 commit, with `dirty: true`, `freezeState: "thawed"`, no owner or lease, and no unmerged paths.
-`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` also blocks on an
-unpaired `AUTO_MERGE` marker in the root `/Users/bkalynovskyi/ph` worktree and one in
-`land-unit-test-hardening-after-main-sync-20261125`. Those worktrees and the designated main checkout
-were left untouched.
+`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` blocks on three
+landing-relevant findings: the parent worktree `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`
+is in an active `git bisect`, and the designated main checkout is both dirty and thawed. Other
+worktree operation markers are classified as unrelated; all were preserved. No other worktree or
+the designated main checkout was modified.
 
 ### Verified document-replacement boundary
 
@@ -38,12 +43,22 @@ replacement and remains stable for ordinary timeline publications. The regressio
 same-ID path and verify both surface remount and outgoing text/focus reset. The change does not alter
 logical history authority or durable replay admission.
 
+Revalidation of earlier review leads against the pushed tree found the reported gaps already covered:
+the Background conversion affordance requires a visible, sole backing layer; Merge tests use distinct
+merge and presentation bitmap owners and cover both an append during materialization and a retained
+callback invoked after a same-turn append; Move no-op tests check that preview cancellation follows
+the final repaint; and keyboard nudge coverage pins bitmap/canvas identity and translated presentation
+bounds.
+
 Focused validation passed: 103 tests across the two changed suites, `npm run tsc -- --pretty false`,
 Prettier, targeted ESLint (0 errors; 2 existing Fast Refresh warnings), and `npm run build`. The
-commit gate and normal push gate passed. Hosted CI has not been checked. The migration contract stays
-unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority; exact parity thresholds stay
-strict; the mixed-source affine diagnostic still lacks a root cause and Photoshop oracle; multi-image
-per-page work remains separate and gated.
+commit gate and normal push gate passed. Hosted CI for the live branch tip has not been checked. The
+migration contract stays unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority; this
+branch changes no parity threshold or renderer-admission rule, and the currently approved thresholds
+and exact per-layer assertions remain in force. The mixed-source affine diagnostic still lacks a root
+cause and Photoshop oracle; multi-image per-page work remains separate and gated. The latest Notion
+parity-bar plan v4 is marked a proposal, not approved for implementation or landing; its approved Q1
+decision does not authorize changing this branch's parity gate.
 
 ## Latest continuation reconciliation — 2026-11-27 23:24 UTC
 
