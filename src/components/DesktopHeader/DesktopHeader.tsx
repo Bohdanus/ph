@@ -167,6 +167,7 @@ const DesktopHeader = () => {
   const viewMenuRef = useRef<HTMLLIElement>(null);
   const windowMenuRef = useRef<HTMLLIElement>(null);
   const selectMenuRef = useRef<HTMLLIElement>(null);
+  const helpMenuRef = useRef<HTMLLIElement>(null);
 
   // One toggle for both hosts, so the click that opens a menu is also the click that
   // collapses whatever submenu it had expanded.
@@ -177,7 +178,7 @@ const DesktopHeader = () => {
 
   const toggleSubmenu = (id: string) => setOpenSubmenu((current) => (current === id ? null : id));
 
-  // The six hosts, addressed by the same ids `openMenu` holds, so one close path can put
+  // The menu hosts, addressed by the same ids `openMenu` holds, so one close path can put
   // focus back on whichever button opened what it just closed.
   const menuHostRefs: Record<string, React.RefObject<HTMLLIElement | null>> = {
     file: fileMenuRef,
@@ -186,6 +187,7 @@ const DesktopHeader = () => {
     view: viewMenuRef,
     window: windowMenuRef,
     select: selectMenuRef,
+    help: helpMenuRef,
   };
 
   // The item that was activated unmounts with its dropdown, and nothing else holds focus,
@@ -271,6 +273,9 @@ const DesktopHeader = () => {
       if (openMenu === 'select' && selectMenuRef.current && !selectMenuRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
       }
+      if (openMenu === 'help' && helpMenuRef.current && !helpMenuRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
     },
     [openMenu]
   );
@@ -320,6 +325,12 @@ const DesktopHeader = () => {
           instead, which is the rule that caught it here. `sr-only` keeps it out of the
           visual design. `MobileHeader` carries the same heading for the mobile shell. */}
       <h1 className="sr-only">Photo App</h1>
+      <span
+        className="mr-3 flex h-8 w-16 items-center justify-center rounded border border-white/40 text-xs text-white/60"
+        aria-label="Logo placeholder"
+      >
+        Logo
+      </span>
       <ul className="mr-auto flex list-none items-center p-0">
         <li className="relative" ref={fileMenuRef}>
           <button
@@ -658,6 +669,50 @@ const DesktopHeader = () => {
                 >
                   Reset Workspace
                 </button>
+              </li>
+            </ul>
+          )}
+        </li>
+        <li className="relative" ref={helpMenuRef}>
+          <button
+            className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
+            type="button"
+            onClick={() => toggleMenu('help')}
+            aria-haspopup="true"
+            aria-expanded={openMenu === 'help'}
+            data-testid="header-help-menu-button"
+          >
+            Help
+          </button>
+          {openMenu === 'help' && (
+            <ul
+              className="absolute right-0 top-full z-10 m-0 min-w-[200px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
+              data-testid="header-help-menu"
+            >
+              <li>
+                <a className={`${MENU_ITEM_BUTTON} block`} href="/about.html" target="_blank" rel="noopener noreferrer">
+                  About
+                </a>
+              </li>
+              <li>
+                <a
+                  className={`${MENU_ITEM_BUTTON} block`}
+                  href="/ourTeam.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Our team
+                </a>
+              </li>
+              <li>
+                <a
+                  className={`${MENU_ITEM_BUTTON} block`}
+                  href="/termsAndConditions.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Terms and conditions
+                </a>
               </li>
             </ul>
           )}
