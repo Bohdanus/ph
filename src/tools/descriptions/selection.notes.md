@@ -761,12 +761,14 @@ the region or object you're trying to select, because if it's too large, it'll s
 don't want too." Adobe's own `Size` description ("Make the brush sensitive to pen pressure or
 stylus wheel") and its Learn tutorial's "Experiment with adjusting the size and hardness of the
 Quick Selection tool in the options bar" complete the chain. Photoshop Essentials says the cursor
-is resized with `[` and `]`, "the same way we'd resize a brush". That source is third-party; the
-current Adobe Quick Selection page does not list these keys, the 2019 Adobe PDF lists them for
-Brush/Stamp tools without naming Quick Selection, and Adobe’s current shortcut page directs readers
-to the customizable Keyboard Shortcuts dialog. The descriptor therefore treats `[` as directly
-demonstrated for Quick Selection in Adobe Learn's Compositing tutorial and `]` as a bounded
-inference from the generic brush-size binding; neither claim says the app implements the keys.
+is resized with `[` and `]`, "the same way we'd resize a brush". That source is third-party. Adobe
+Learn's Quick Selection tutorial directly demonstrates `]` increasing and `[` decreasing the
+Quick Selection brush size. The current desktop Quick Selection page does not list these keys, the
+2019 Adobe PDF lists them for Brush/Stamp tools without naming Quick Selection, and Adobe’s current
+shortcut page directs readers to the customizable Keyboard Shortcuts dialog. The two Adobe Learn
+demonstrations provide tool-specific evidence for both keys: the Quick Selection tutorial supports
+both, and the Compositing tutorial independently corroborates `[`. Neither claim says the app
+implements them.
 
 ### The sentence that distinguishes it from the Magic Wand
 
@@ -976,15 +978,12 @@ decrease/increase brush hardness"
 `Alt`-drag is not bound to brush size on either platform, so the row's `keys` is now `Ctrl+Alt` and
 its `action` states the macOS and Windows forms and says the plain-`Alt` gesture is not bound.
 
-**Bracket-size evidence is different for the two keys.** Adobe Learn's Compositing tutorial directly
-demonstrates `[` decreasing the Quick Selection brush size, so the opening-bracket row is a
-tool-specific Photoshop binding. The 2019 Adobe keyboard-shortcut PDF lists `]` as a generic
-brush-size increase for Brush and Stamp tools, but does not name Quick Selection. The closing-bracket
-row is therefore a bounded inference from the generic brush binding, not a Quick Selection-specific
-claim in that PDF; the current desktop Quick Selection page is silent on both keys. The source for
-the `[` row is
-`https://www.adobe.com/learn/photoshop/web/compositing`. The app does not bind either bracket key
-for Quick Selection, independently of what Photoshop's configurable defaults are.
+**Both bracket keys have Quick Selection-specific Adobe Learn evidence.** Adobe Learn's "How to
+quickly select and change part of an image" tutorial demonstrates `]` increasing and `[` decreasing
+the Quick Selection brush size. The Compositing tutorial independently demonstrates `[` decreasing
+it. The 2019 Adobe keyboard-shortcut PDF lists these bindings generically for Brush and Stamp tools,
+so that PDF alone does not establish Quick Selection behavior. The app does not bind either bracket
+key for Quick Selection, independently of what Photoshop's configurable defaults are.
 
 **The current Quick Selection hint names supported selection-mode modifiers.** In Add mode,
 the bar says Alt/Option temporarily subtracts; in Subtract mode it says Shift temporarily adds.
@@ -1006,6 +1005,7 @@ Marquee tools. The Quick Selection hint promises none of those gestures.
 - `https://helpx.adobe.com/photoshop/desktop/make-selections/refine-modify-selections/select-area-intersected-by-other-selections.html` (updated 2026-02-23) — any selection tool; Options-bar Intersect and Alt+Shift/Option+Shift gesture
 - `https://helpx.adobe.com/lt/photoshop/how-to/add-to-subtract-from-selections.html` — names Quick Selection among tools and gives Intersect instructions
 - `https://helpx.adobe.com/content/dam/help/en/photoshop/using/default-keyboard-shortcuts/photoshop-keyboard-shortcuts.pdf?TVGll=wnKKa` (2019) — excludes Quick Selection from the Intersect shortcut; lists brackets for Brush/Stamp tools without naming Quick Selection
+- `https://www.adobe.com/learn/photoshop/web/use-quick-selection-tool` — Adobe Learn tutorial directly demonstrates `]` increasing and `[` decreasing Quick Selection brush size
 - `https://www.adobe.com/learn/photoshop/web/compositing` — Adobe Learn tutorial directly demonstrates `[` decreasing Quick Selection brush size
 - `https://helpx.adobe.com/photoshop/desktop/get-started/settings-and-preferences/view-keyboard-shortcuts.html` (updated 2026-09-08) — directs users to the customizable Keyboard Shortcuts dialog for current defaults
 - `https://helpx.adobe.com/au/photoshop/desktop/get-started/settings-and-preferences/change-tool-pointers.html` (updated 2025-12-02) — Alt + right-click or Control + Option drag adjusts brush size and hardness

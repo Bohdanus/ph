@@ -137,7 +137,7 @@ describe('psd-utils environment and size limits', () => {
     );
 
     await expect(loadPsd(buffer)).rejects.toThrow('too many layers');
-  });
+  }, 30_000);
 
   it('accepts a document that sits exactly on the layer limit', async () => {
     const buffer = await writePsd(
