@@ -181,15 +181,27 @@ export const test = base.extend<{
   ],
   workspaceStartup: [
     async ({ page, initialEntry }, use) => {
-      if (initialEntry === 'workspace') {
-        await page.addInitScript((storageKey) => {
+      await page.addInitScript(
+        ({ landingPageViewedKey, defaultDocumentStorageKey, startsWithWorkspace }) => {
           try {
-            window.sessionStorage.setItem(storageKey, '1');
+            window.localStorage.setItem(landingPageViewedKey, 'true');
+          } catch {
+            // Opaque origins have no local storage to seed.
+          }
+
+          if (!startsWithWorkspace) return;
+          try {
+            window.sessionStorage.setItem(defaultDocumentStorageKey, '1');
           } catch {
             // Opaque origins have no session storage to seed.
           }
-        }, E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
-      }
+        },
+        {
+          landingPageViewedKey: 'lightshopy_landing_viewed',
+          defaultDocumentStorageKey: E2E_DEFAULT_DOCUMENT_STORAGE_KEY,
+          startsWithWorkspace: initialEntry === 'workspace',
+        }
+      );
       await use(null);
     },
     { auto: true },

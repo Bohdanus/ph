@@ -103,6 +103,11 @@ const REVIEWED = {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3 subprocess:spawnSync=1`,
   },
+  'install-no-hooks.test.mjs': {
+    scope:
+      'Fixture repositories, bare remotes and an empty global Git config live under unique OS temporary directories and are removed afterwards; child npm and Git run only inside them and no real remote is configured.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=3 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+  },
   'merge-takeover-guard-install.test.mjs': {
     scope: 'Subprocess invocation is part of the installer contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,

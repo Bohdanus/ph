@@ -48,6 +48,8 @@
     "free:chat-search": "node scripts/free-chat-search.mjs",
     "free:sweep": "node scripts/cron/free-model-sweep.mjs --report-only",
     "prepare": "node scripts/install-git-hooks.js && node scripts/install-tsc-guard.mjs",
+    "install:no-hooks": "node scripts/install-no-hooks.mjs",
+    "nohooks": "npm run install:no-hooks",
     "gate:verify": "node scripts/ph-heavy.mjs gate:verify -- npm run --silent gate:verify:inner",
     "gate:commit": "node scripts/ph-heavy.mjs gate:commit -- npm run --silent gate:commit:inner",
     "gate:push": "node scripts/ph-heavy.mjs gate:push -- npm run --silent gate:push:inner",
