@@ -3,6 +3,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
+import { createLayerSource } from '../layer-utils.ts';
+import { replayHistory } from '../history-replay.ts';
 import { useLayers } from '../useLayer.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
@@ -11,6 +14,7 @@ import {
   REMOVE_ACTION,
   RENAME_LAYER_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  TOOL_ACTION,
 } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
@@ -57,6 +61,20 @@ function documentLayer(id: string, order: number): Layer {
       opacity: 1,
       isBedrock: true,
       size: { width: 800, height: 600 },
+    },
+  } as Layer;
+}
+
+function editableDocumentLayer(id: string): Layer {
+  return {
+    ...documentLayer(id, 0),
+    isBedrock: false,
+    source: {
+      kind: 'blank',
+      color: '#ffffff',
+      opacity: 1,
+      isBedrock: false,
+      pos: { x: 0, y: 0, width: 800, height: 600 },
     },
   } as Layer;
 }
@@ -318,6 +336,61 @@ describe('useLayers keeps legacy property and frame edits when durable planning 
     ]);
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
       'Unable to plan durable history for a document frame change',
+      thrown
+    );
+  });
+});
+
+describe('useLayers keeps a legacy keyboard nudge when durable planning throws', () => {
+  it('updates runtime, legacy history, and the rebuilt durable shadow', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const layer = editableDocumentLayer('editable');
+    const result = setupWithDocument({ [layer.id]: layer });
+    const thrown = new Error('the durable nudge projection failed');
+    planHistoryAppend.mockImplementationOnce(() => {
+      throw thrown;
+    });
+
+    act(() => {
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'reposition' });
+    });
+
+    let applied = false;
+    act(() => {
+      applied = result.current.layers.nudgeLayerByKeyboard({
+        id: layer.id,
+        deltaX: 1,
+        deltaY: 0,
+        distance: 2,
+      });
+    });
+
+    const store = result.current.store;
+    expect(applied).toBe(true);
+    expect(store.layers[layer.id]?.pos.x).toBe(2);
+    expect(store.history).toHaveLength(2);
+    expect(store.history[1]).toMatchObject({
+      actionName: TOOL_ACTION,
+      layerId: layer.id,
+      args: { toolName: 'reposition', move: { x: 2, y: 0 } },
+    });
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    expect(legacyReplay.layers[layer.id]?.pos.x).toBe(2);
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument).not.toBeNull();
+    expect(replayDurableDocument(store.durableDocument!).layers[layer.id]?.snapshot.pos.x).toBe(2);
+    expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+      'Unable to plan durable history for a keyboard layer nudge',
       thrown
     );
   });
