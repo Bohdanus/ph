@@ -5,30 +5,38 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
-## Latest continuation reconciliation — 2026-12-04, live refs rechecked
+## Latest continuation reconciliation — 2026-12-04 19:18 CET, live refs rechecked
 
 ### Candidate refs and landing state
 
 The candidate worktree is `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
-`task/history-raster-concurrency-20261203-20261203`, commit `b17d753faa2451bf9342a71070ec243ce2e40e07`,
-tree `a78270e813d3f21b4076cf661309c0340600f67f`. The worktree is clean and live `origin` points the
-same-named branch to this exact commit. The public `mirror` branch is still at `4eb553bb8ad960ffb0db8432d1f393450ab55329`;
-it is an older ref and does not verify the current candidate publication.
+`task/history-raster-concurrency-20261203-20261203`. At the start of this reconciliation, the
+published topic tip was `7819cfb573638ba28a3035de8e953e29771be922`, tree
+`e8fc1ea19ec2d1715ccd2a8484333112dc9828ef`; the worktree was clean and `origin` pointed the
+same-named branch to that tip. The documentation checkpoint below records the updated live state;
+its own commit is necessarily newer than this source-and-ref observation. The public `mirror` topic
+branch remains at `4eb553bb8ad960ffb0db8432d1f393450ab55329` and does not verify the current private
+candidate publication.
 
-Live `origin/main` and `mirror/main` are both `b19f6a9c3a4f55d5fc2e34de136afbb782f7a781`. The
-candidate and main diverged from `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c` (`git rev-list --left-right
---count origin/main...HEAD` reports `25 22`). `git merge-tree --write-tree origin/main HEAD` found no
-conflicts and returned tree `6515f19a007cca8b9611d7104bef14304bab0b86`; no sync merge was committed.
-This establishes a clean structural merge only.
+Live `origin/main` and `mirror/main` are both `e9017933684a2fed2a5b2a4cb0dd6f6c4c094338`. The
+designated local main checkout at `/Users/bkalynovskyi/ph/.kilo/worktrees/main-clean-20261204` is
+clean and frozen at `aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`, a local merge of
+`task/help-menu-static-pages-20261204` whose first parent is `e9017933`; `aa644528` is not present on
+either remote at this check. The candidate and designated local main share base
+`20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`; `git rev-list --left-right --count aa644528...HEAD`
+reports `35 23`. `git merge-tree --write-tree aa644528 HEAD` found no conflicts and returned tree
+`8a506530423c39043eaff7eac1b34fe1092bdc88`. This is a structural preflight only; no main-to-topic
+sync merge or topic-to-main landing was committed.
 
-`main:landing -- status --json` designates
-`/Users/bkalynovskyi/ph/.kilo/worktrees/main-clean-20261204`, clean and frozen at
-`20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`, unoccupied and without a lease. The scoped
-`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` exits 1 with one
-landing-relevant finding: the parent worktree `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`
-has an in-progress `BISECT_LOG` and dirty edits. Its owner and liveness remain unverified. Preserve
-that worktree; do not clear its marker or land this candidate until its owner resolves the operation
-and the scoped gate passes. No changes were made to the parent or designated main worktree.
+`main:landing -- status --json` reports the designated local main checkout clean, frozen, unoccupied,
+and without a lease or operation. The scoped
+`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` still exits 1 with one
+landing-scope blocker: the parent worktree
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` has an in-progress `BISECT_LOG`
+and pre-existing dirty edits. Its owner and liveness remain unverified; no running bisect process
+would not establish release. Preserve that worktree and do not clear its marker or land this
+candidate until its owner resolves the operation and the scoped gate passes. No changes were made to
+the parent or designated main worktree.
 
 ### Verified document-replacement boundary
 
@@ -54,13 +62,14 @@ bounds.
 
 Focused source validation was recorded at `0d795c0d`: 103 tests across two changed suites,
 `npm run tsc -- --pretty false`, Prettier, targeted ESLint (0 errors; 2 existing Fast Refresh
-warnings), and `npm run build`; the normal push gate was also reported passing. Later commits only
-updated documentation. The public mirror returned no push-triggered workflow run for candidate
-`b17d753f`. Its [run `47373988679`, attempt 1](https://github.com/Bohdanus/ph/actions/runs/47373988679/attempts/1)
-tested public `main` at `b19f6a9c` and failed on Windows platform tests and cross-platform E2E jobs.
-That run is not candidate validation. The connected GitHub integration could not read the private
-canonical repository's runs, so exact canonical hosted CI remains unverified. An independent review
-pinned to the current candidate tree is also unverified; both remain open before landing.
+warnings), and `npm run build`; the normal push gate was also reported passing. The subsequent
+commits through `7819cfb5` only updated documentation. Public mirror run
+[#202](https://github.com/Bohdanus/ph/actions/runs/47392704540) tests public `main` at `e9017933`;
+it was still in progress at the latest check, with Windows platform tests and Linux E2E already
+reported failed and other jobs not yet complete. That is main-branch CI, not candidate validation.
+The connected GitHub integration cannot read the private canonical repository's runs, so exact
+canonical hosted CI remains unverified. An independent review pinned to the current candidate tree
+is also unverified; both remain open before landing.
 
 The migration contract stays unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority;
 this branch changes no parity threshold or renderer-admission rule, and the approved thresholds and
