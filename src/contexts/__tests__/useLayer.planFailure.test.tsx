@@ -274,6 +274,10 @@ describe('useLayers keeps legacy property and frame edits when durable planning 
       layerId: id,
       args: { name: 'Renamed' },
     });
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument?.history).toMatchObject([
+      { operation: { kind: 'set-layer-properties', layerId: id, patch: { name: 'Renamed' } } },
+    ]);
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
       'Unable to plan durable history for a layer property update',
       thrown
@@ -302,6 +306,16 @@ describe('useLayers keeps legacy property and frame edits when durable planning 
       actionName: SET_DOCUMENT_FRAME_ACTION,
       args: { previousFrame, nextFrame: { x: 10, y: 10, width: 780, height: 580 } },
     });
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument?.history).toMatchObject([
+      {
+        operation: {
+          kind: 'set-document-frame',
+          previous: previousFrame,
+          next: { x: 10, y: 10, width: 780, height: 580 },
+        },
+      },
+    ]);
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
       'Unable to plan durable history for a document frame change',
       thrown
