@@ -261,6 +261,17 @@ Hooks use a shared common-git entry rather than a per-worktree husky directory;
 `HUSKY=0` disables the hooks and bypasses these gates; do not use it to get around
 a failing check.
 
+To keep one clone out of the commit and push gates, install with `npm run nohooks` (alias of
+`npm run install:no-hooks`, `scripts/install-no-hooks.mjs`). It runs a normal `npm install`, then
+deletes only the generated `pre-commit` and `pre-push` entry points from
+`<git common dir>/hooks-gate`. `core.hooksPath` and every other hook are left alone, so
+`commit-msg`, `pre-merge-commit`, `post-merge` and `reference-transaction` still run, and CI and
+branch protection are unaffected. It refuses linked worktrees (`hooks-gate` is shared by all of
+them), a custom `core.hooksPath`, native hooks, and any launcher `install-git-hooks.js` did not
+generate. The opt-out lasts for one install: a later plain `npm install` or `npm run prepare`
+restores both entry points, so use `npm run nohooks` for every install that should stay opted
+out. To restore the gates now, run `npm run prepare` with `HUSKY` unset.
+
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
   `node scripts/stale-branch-files.mjs` and then `npm run gate:push`. Keep the gate line last in
   each of those two; `pre-commit`'s
