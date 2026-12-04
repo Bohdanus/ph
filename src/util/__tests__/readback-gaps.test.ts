@@ -12,10 +12,8 @@ const sourceCanvas = vi.hoisted(() => document.createElement('canvas'));
 const toolState = vi.hoisted((): { toolArgs: QuickSelectionToolArgs | null } => ({ toolArgs: null }));
 
 /**
- * The store mock carries every field both the tool area and `useSelectionHistory` destructure.
- * `useSelectionHistory` is NOT mocked, so its real destructuring runs against this object and a
- * missing field would arrive as `undefined` inside a history plan rather than as a test failure
- * about the read-back.
+ * `useSelectionHistory` is NOT mocked. Its real writer reads this mock's synchronous current-state
+ * getter, matching the provider boundary used by production same-turn commits.
  */
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => {

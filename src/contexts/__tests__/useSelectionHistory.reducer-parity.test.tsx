@@ -4,6 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { StoreProvider, useStore, type StoreData, type StoreDispatch } from '../StoreContext.tsx';
 import { useSelectionHistory } from '../useSelectionHistory.ts';
 import type { ClearedSelectionState, Selection, SelectionDraftState } from '../general-types.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
+import { replayHistory, type HistoryReplayDependencies } from '../history-replay.ts';
+import type { SelectionSnapshot } from '../history-model.ts';
+import { SELECTION_ACTION } from '../../util/constants.ts';
 
 /**
  * `committedSelectionUpdate` in `useSelectionHistory.ts` is a hand-written copy
@@ -195,5 +199,60 @@ describe('committedSelectionUpdate against the reducer arms', () => {
     // The edit it skipped is the one that would have dirtied the document, so
     // the guard is load-bearing rather than cosmetic.
     expect(result.current.store.hasUnsavedChanges).toBe(true);
+  });
+
+  it('rebases same-render selection commits through the live store and durable shadow', () => {
+    const { result } = renderHook(useWriterHarness, { wrapper: StoreProvider });
+    seedStore(result.current.dispatch, { selections: [], active: null });
+    const first = makeGesturePayload('first');
+    const second = makeGesturePayload('second');
+
+    // Both calls use callbacks from the same render. The store dispatcher still
+    // advances its logical state synchronously between them.
+    act(() => {
+      result.current.commitSelection(first, 'create');
+      result.current.commitSelection(second, 'create');
+    });
+
+    const store = result.current.store;
+    const selectionEntries = store.history.filter((entry) => entry.actionName === SELECTION_ACTION);
+    expect(store.selections.map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(store.activeSelectionId).toBe(second.id);
+    expect(store.historyIndex).toBe(store.history.length - 1);
+    expect(store.branchRevision).toBe(2);
+    expect(selectionEntries).toHaveLength(2);
+
+    const firstArgs = selectionEntries[0]!.args as { nextSelectionState: SelectionSnapshot };
+    const secondArgs = selectionEntries[1]!.args as {
+      previousSelectionState: SelectionSnapshot;
+      nextSelectionState: SelectionSnapshot;
+    };
+    expect(secondArgs.previousSelectionState).toEqual(firstArgs.nextSelectionState);
+    expect(secondArgs.nextSelectionState.selections.map(({ id }) => id)).toEqual([first.id, second.id]);
+
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument).not.toBeNull();
+    const durable = store.durableDocument!;
+    expect(durable.cursor).toBe(1);
+    expect(durable.history.map(({ id }) => id)).toEqual(selectionEntries.map(({ id }) => id));
+    const replayed = replayDurableDocument(durable);
+    expect(replayed.selections.selections.map(({ id }) => id)).toEqual(store.selections.map(({ id }) => id));
+    expect(replayed.selections.activeSelectionId).toBe(store.activeSelectionId);
+
+    const replayDependencies: HistoryReplayDependencies = {
+      createLayer: ({ layerId }) => {
+        throw new Error(`Unexpected layer creation in selection-only replay: ${layerId}`);
+      },
+      applyRasterTool: (layer) => layer,
+    };
+    const legacyAtFirstCommit = replayHistory(store.history, 0, store.totalSize, replayDependencies);
+    const durableAtFirstCommit = replayDurableDocument(durable, 0);
+    expect(legacyAtFirstCommit.selections.map(({ id }) => id)).toEqual(
+      durableAtFirstCommit.selections.selections.map(({ id }) => id)
+    );
+    expect(legacyAtFirstCommit.activeSelectionId).toBe(durableAtFirstCommit.selections.activeSelectionId);
+    const legacyAtTip = replayHistory(store.history, store.historyIndex, store.totalSize, replayDependencies);
+    expect(legacyAtTip.selections).toEqual(replayed.selections.selections);
+    expect(legacyAtTip.activeSelectionId).toBe(replayed.selections.activeSelectionId);
   });
 });

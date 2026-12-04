@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSelectionHistory } from '../useSelectionHistory.ts';
@@ -7,6 +7,7 @@ import type { DocumentFrame } from '../document-frame.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { DurableHistoryEntry, DurableOperation, SelectionSnapshot } from '../history-model.ts';
 import type { AppendBoundaryInput, AppendBoundaryResult } from '../history-append.ts';
+import { updateHistoryTimeline } from '../history-timeline.ts';
 import { SELECTION_ACTION } from '../../util/constants.ts';
 
 /**
@@ -47,7 +48,7 @@ const dispatchMock = vi.hoisted(() => vi.fn<(action: CommittedSelectionEdit) => 
 // survive the test environment, and the writer's contract is the action it
 // emits.
 vi.mock('../StoreContext.tsx', () => ({
-  useStore: () => [storeStateMock, dispatchMock],
+  useStore: () => [{ ...storeStateMock, getCurrentState: () => storeStateMock }, dispatchMock],
 }));
 
 /**
@@ -57,7 +58,7 @@ vi.mock('../StoreContext.tsx', () => ({
  */
 const appendControl = vi.hoisted(() => ({
   failure: null as unknown,
-  calls: [] as Array<{ id: string | null; result: AppendBoundaryResult | null }>,
+  calls: [] as Array<{ id: string | null; input: AppendBoundaryInput; result: AppendBoundaryResult | null }>,
 }));
 
 vi.mock('../history-append.ts', async (importOriginal) => {
@@ -66,11 +67,11 @@ vi.mock('../history-append.ts', async (importOriginal) => {
     ...actual,
     planHistoryAppend: (input: AppendBoundaryInput) => {
       if (appendControl.failure !== null) {
-        appendControl.calls.push({ id: input.id ?? null, result: null });
+        appendControl.calls.push({ id: input.id ?? null, input, result: null });
         throw appendControl.failure;
       }
       const result = actual.planHistoryAppend(input);
-      appendControl.calls.push({ id: input.id ?? null, result });
+      appendControl.calls.push({ id: input.id ?? null, input, result });
       return result;
     },
   };
@@ -151,8 +152,24 @@ function seedWithAppendableTimeline(selections: Selection[], activeSelectionId: 
   storeStateMock.historyIndex = 0;
 }
 
+function applyCommittedEditToMockStore(action: CommittedSelectionEdit) {
+  const { historyItem, updates } = action.payload;
+  const timeline = updateHistoryTimeline(
+    {
+      entries: storeStateMock.history,
+      cursor: storeStateMock.historyIndex,
+      branchRevision: storeStateMock.branchRevision,
+    },
+    { type: 'append', entry: historyItem }
+  );
+  storeStateMock.history = [...timeline.entries];
+  storeStateMock.historyIndex = timeline.cursor;
+  storeStateMock.branchRevision = timeline.branchRevision;
+  Object.assign(storeStateMock, updates);
+}
+
 beforeEach(() => {
-  dispatchMock.mockClear();
+  dispatchMock.mockReset();
   appendControl.calls = [];
   appendControl.failure = null;
   seed([], null);
@@ -443,6 +460,117 @@ describe('useSelectionHistory committed selection state', () => {
     const { updates, historyItem } = onlyDispatch().payload;
     const { next } = selectionArgs(historyItem);
     expect(next).toEqual({ selections: updates.selections, activeSelectionId: updates.activeSelectionId });
+  });
+
+  it('rebases consecutive same-render commits on the latest selection and history state', () => {
+    seedWithAppendableTimeline([], null);
+    dispatchMock.mockImplementation(applyCommittedEditToMockStore);
+
+    const writer = mountWriter();
+    const first = makeGesturePayload('first');
+    const second = makeGesturePayload('second');
+    act(() => {
+      writer.commitSelection(first, 'create');
+      writer.commitSelection(second, 'create');
+    });
+
+    const firstArgs = selectionArgs(dispatchMock.mock.calls[0][0].payload.historyItem);
+    const secondArgs = selectionArgs(dispatchMock.mock.calls[1][0].payload.historyItem);
+    expect(secondArgs.previous).toEqual(firstArgs.next);
+    expect(secondArgs.next).toMatchObject({
+      activeSelectionId: second.id,
+      selections: [{ id: first.id }, { id: second.id }],
+    });
+    expect(storeStateMock.selections.map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(storeStateMock.history).toHaveLength(3);
+    expect(storeStateMock.historyIndex).toBe(2);
+    expect(storeStateMock.branchRevision).toBe(2);
+    expect(appendControl.calls[1].input.timeline).toEqual({
+      entries: storeStateMock.history.slice(0, 2),
+      cursor: 1,
+      branchRevision: 1,
+    });
+  });
+
+  it('keeps the rebased second edit when its durable planner throws', () => {
+    seedWithAppendableTimeline([], null);
+    const failure = new Error('second shadow plan failed');
+    let dispatchCount = 0;
+    dispatchMock.mockImplementation((action) => {
+      applyCommittedEditToMockStore(action);
+      dispatchCount += 1;
+      if (dispatchCount === 1) appendControl.failure = failure;
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const writer = mountWriter();
+    const first = makeGesturePayload('first');
+    const second = makeGesturePayload('second');
+
+    act(() => {
+      writer.commitSelection(first, 'create');
+      writer.commitSelection(second, 'create');
+    });
+
+    const firstArgs = selectionArgs(dispatchMock.mock.calls[0][0].payload.historyItem);
+    const secondAction = dispatchMock.mock.calls[1][0];
+    const secondArgs = selectionArgs(secondAction.payload.historyItem);
+    expect(secondArgs.previous).toEqual(firstArgs.next);
+    expect(secondArgs.next).toMatchObject({
+      activeSelectionId: second.id,
+      selections: [{ id: first.id }, { id: second.id }],
+    });
+    expect(secondAction.payload).not.toHaveProperty('durableEntry');
+    expect(storeStateMock.selections.map(({ id }) => id)).toEqual([first.id, second.id]);
+    expect(storeStateMock.history).toHaveLength(3);
+    expect(storeStateMock.historyIndex).toBe(2);
+    expect(storeStateMock.branchRevision).toBe(2);
+    expect(appendControl.calls).toHaveLength(2);
+    expect(consoleError).toHaveBeenCalledExactlyOnceWith(
+      'Unable to plan durable history for a selection commit',
+      failure
+    );
+  });
+
+  it('does not append a duplicate same-render clear after the first clear lands', () => {
+    const existing = makeSelection('existing');
+    seedWithAppendableTimeline([existing], existing.id);
+    dispatchMock.mockImplementation(applyCommittedEditToMockStore);
+    const writer = mountWriter();
+
+    act(() => {
+      writer.clearSelections();
+      writer.clearSelections();
+    });
+
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(storeStateMock.selections).toEqual([]);
+    expect(storeStateMock.activeSelectionId).toBeNull();
+    expect(storeStateMock.selectionCleared).toEqual({ status: 'cleared', version: 1 });
+    expect(storeStateMock.history).toHaveLength(2);
+    expect(storeStateMock.historyIndex).toBe(1);
+    expect(storeStateMock.branchRevision).toBe(1);
+  });
+
+  it('builds Select All from the latest same-render selection and preserves its active id', () => {
+    seedWithAppendableTimeline([], null);
+    dispatchMock.mockImplementation(applyCommittedEditToMockStore);
+    const writer = mountWriter();
+    const first = makeGesturePayload('first');
+
+    act(() => {
+      writer.commitSelection(first, 'create');
+      writer.selectAll();
+    });
+
+    const secondArgs = selectionArgs(dispatchMock.mock.calls[1][0].payload.historyItem);
+    const selected = (secondArgs.next as SelectionSnapshot).selections;
+    expect(secondArgs.previous).toMatchObject({ activeSelectionId: first.id, selections: [{ id: first.id }] });
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.id).toBe(first.id);
+    expect(selected[0]?.pos).toEqual({ x: 0, y: 0, width: size.width, height: size.height });
+    expect(storeStateMock.selections.map(({ id }) => id)).toEqual([first.id]);
+    expect(storeStateMock.activeSelectionId).toBe(first.id);
+    expect(storeStateMock.history).toHaveLength(3);
   });
 });
 

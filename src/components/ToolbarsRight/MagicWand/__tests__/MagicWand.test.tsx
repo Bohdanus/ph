@@ -72,7 +72,13 @@ const storeState = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, dispatchMock],
+  useStore: () => [
+    {
+      ...storeState,
+      getCurrentState: () => ({ ...storeState, totalSize: { width: 800, height: 600 } }),
+    },
+    dispatchMock,
+  ],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({

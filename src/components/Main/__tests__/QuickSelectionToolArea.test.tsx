@@ -94,6 +94,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       getCurrentState: () => ({
         documentId: storeState.documentId,
         documentRevision: storeState.documentRevision,
+        history: [],
         historyIndex: storeState.historyIndex,
         branchRevision: storeState.branchRevision,
         activeSelectionId: storeState.activeSelectionId,
