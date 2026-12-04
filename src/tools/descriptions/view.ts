@@ -61,7 +61,7 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
   zoom: {
     photoshopName: 'Zoom Tool',
     summary:
-      'Click or scrub to zoom around the pointer, or turn Scrubby Zoom off to drag a marquee. Hold Space during the drag to reposition it. Common presets and the Pixel Grid toggle are available.',
+      'Click or scrub to zoom. Turn Scrubby Zoom off for a marquee, then hold Space to reposition it. Use presets and the Pixel Grid toggle.',
     purpose:
       'The Zoom tool changes only the displayed scale of the canvas and keeps the selected point under the pointer. Click to zoom in, hold Alt or Option to zoom out, and drag horizontally for Scrubby Zoom. Turn Scrubby Zoom off to drag a rectangular marquee that fits the selected region in the workspace. Hold Space during the marquee drag to move its rectangle, then release Space to resume resizing. The options bar provides common percentage presets, a continuous zoom slider and readout, Fit On Screen and 100% buttons, plus a Pixel Grid toggle. When enabled, the Pixel Grid appears above 500% physical magnification. Zoom never changes image pixels or adds a History entry.',
     options: [
@@ -70,7 +70,7 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
         detail:
           "Continuous zoom slider ranging from the document minimum zoom (shorter edge = 1 physical pixel) up to 3200% (32x). The slider maps non-linearly to magnification via `viewZoomToSliderPosition` / `sliderPositionToViewZoom`. The readout shows the current percentage. Photoshop's bar has a similar slider and a text field for typing an exact percentage.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:136',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx:174',
       },
       {
         control: 'Fit On Screen',
@@ -90,21 +90,21 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
         detail:
           'Selects a common percentage from 6.25% through 3200%. A Custom entry identifies scales between the presets.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx:209',
       },
       {
         control: 'Scrubby Zoom',
         detail:
           'When enabled, horizontal dragging continuously zooms. When disabled, dragging a rectangular marquee fits that region to the workspace.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx:228',
       },
       {
         control: 'Pixel Grid',
         detail:
           'Toggles document-pixel boundaries above 500% physical magnification. The grid remains view chrome and does not change image pixels.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx:238',
       },
     ],
     modifiers: [
