@@ -5,6 +5,46 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
+## Latest continuation reconciliation — 2026-12-04
+
+### Candidate refs and landing state
+
+The current candidate is `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`, commit `0d795c0d08bfe088d109dc034c138d482c849d65`,
+tree `1fd24eb5b1d589483afbcccb3205616e4a0b3eb8`. The candidate is pushed to `origin` and is 19
+commits ahead of, 0 behind `origin/main` at `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. The
+normal push gate passed.
+
+Landing to `main` remains blocked. `main:landing -- status --json` designates
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-recovered-20261112`, at the same `origin/main`
+commit, with `dirty: true`, `freezeState: "thawed"`, no owner or lease, and no unmerged paths.
+`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` also blocks on an
+unpaired `AUTO_MERGE` marker in the root `/Users/bkalynovskyi/ph` worktree and one in
+`land-unit-test-hardening-after-main-sync-20261125`. Those worktrees and the designated main checkout
+were left untouched.
+
+### Verified document-replacement boundary
+
+`REPLACE_DOCUMENT` resets store selection state, but lasso anchors and other active-tool gesture
+state live in component refs. A same-tool New Document action could therefore leave an old gesture
+mounted; finishing it would append a selection into the replacement document. Pending text arguments
+and focus requests were also held in `CurrentToolProvider`, where the navigation effect deliberately
+waits on pending text or an open gesture.
+
+`Main` now keys the active tool surface by `(documentId, documentRevision)`, which runs its existing
+abort cleanup for both new IDs and same-ID replacements. `CurrentToolProvider` clears outgoing text
+focus and rehydrates settings from the replacement in a layout effect. `documentRevision` advances on
+replacement and remains stable for ordinary timeline publications. The regressions exercise the
+same-ID path and verify both surface remount and outgoing text/focus reset. The change does not alter
+logical history authority or durable replay admission.
+
+Focused validation passed: 103 tests across the two changed suites, `npm run tsc -- --pretty false`,
+Prettier, targeted ESLint (0 errors; 2 existing Fast Refresh warnings), and `npm run build`. The
+commit gate and normal push gate passed. Hosted CI has not been checked. The migration contract stays
+unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority; exact parity thresholds stay
+strict; the mixed-source affine diagnostic still lacks a root cause and Photoshop oracle; multi-image
+per-page work remains separate and gated.
+
 ## Latest continuation reconciliation — 2026-11-27 23:24 UTC
 
 ### Current refs and ownership
