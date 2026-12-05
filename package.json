@@ -90,7 +90,7 @@
   },
   "dependencies": {
     "@jsquash/avif": "^2.1.1",
-    "ag-psd": "^31.0.2",
+    "ag-psd": "^34.2.3",
     "classnames": "^2.5.1",
     "css-tree": "^3.2.1",
     "gifenc": "^1.0.3",
