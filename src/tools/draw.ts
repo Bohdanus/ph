@@ -268,10 +268,8 @@ export function paintSelectionOverlapsRaster(selection: PaintSelectionSnapshot, 
 export const setupDrawCtx = (ctx: Ctx2D, args: DrawToolArgs) => {
   const { alpha, color, penType, lineDash, lineWidth } = args;
 
-  // Match the committed rendering path (draw function, presentation-evaluator) which uses
-  // imageSmoothingEnabled = false. Without this, the live tool overlay stroke has
-  // anti-aliasing (smoothing enabled by default) while the committed layer does not,
-  // causing a pixel mismatch in the HiDPI Draw preview/commit test.
+  // Keep the shared overlay sampling state aligned with the fresh commit canvas. This affects
+  // image resampling, not Canvas path antialiasing.
   ctx.imageSmoothingEnabled = false;
 
   // Assigned unconditionally rather than only when erasing: the overlay context is shared between
@@ -311,7 +309,22 @@ export function createSelectionMaskCanvas(selection: PaintSelectionSnapshot, siz
   const padding = Math.max(selection.antiAlias ? 1 : 0, Math.ceil(featherRadius));
   const expandedSize = { width: width + padding * 2, height: height + padding * 2 };
   const expandedSelection = rebasePaintSelectionSnapshot(selection, { x: -padding, y: -padding });
-  const expandedCoverage = createSelectionAlphaMask(expandedSelection, expandedSize, expandedSelection);
+  // Canvas edge coverage near an integer boundary can round differently when the same polygon is
+  // rebased to a preview tile versus a cropped commit raster. The feather distance transform treats
+  // coverage 1 and 0 as different distance seeds, so canonicalize polygon coordinates on a fixed
+  // subpixel grid before rasterizing. This moves an edge by at most 1/512 logical pixel and makes
+  // integer translations equivalent; packed raster masks retain their exact fractional origins.
+  const maskSubpixelsPerPixel = 256;
+  const rasterSelection = {
+    ...expandedSelection,
+    points: expandedSelection.points.map((contour) =>
+      contour.map(({ x, y }) => ({
+        x: Math.round(x * maskSubpixelsPerPixel) / maskSubpixelsPerPixel,
+        y: Math.round(y * maskSubpixelsPerPixel) / maskSubpixelsPerPixel,
+      }))
+    ),
+  };
+  const expandedCoverage = createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
   const image = context.createImageData(width, height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {

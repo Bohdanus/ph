@@ -749,12 +749,19 @@ const INK_WIDTH_TOLERANCE_CSS_PX = 4;
 
 /** The page region a box-relative rectangle covers, grown by `margin` on every side. */
 function regionOf(box: BoundingBox, rect: DraftRect, margin: number): PageRegion {
-  return {
-    left: box.x + rect.x1 - margin,
-    top: box.y + rect.y1 - margin,
-    right: box.x + rect.x2 + margin,
-    bottom: box.y + rect.y2 + margin,
+  const region = {
+    left: Math.max(box.x, box.x + rect.x1 - margin),
+    top: Math.max(box.y, box.y + rect.y1 - margin),
+    right: Math.min(box.x + box.width, box.x + rect.x2 + margin),
+    bottom: Math.min(box.y + box.height, box.y + rect.y2 + margin),
   };
+  if (region.left >= region.right || region.top >= region.bottom) {
+    throw new Error(
+      'Text ink measurement region does not intersect the workspace canvas: ' +
+        JSON.stringify({ box, rect, margin, region })
+    );
+  }
+  return region;
 }
 
 /**
@@ -796,6 +803,110 @@ async function inkWidthIn(
   const bounds = await inkBoundsIn(page, regionOf(box, rect, margin));
   if (!bounds) throw new Error(`${label}: no committed ink in the ${rect.x1},${rect.y1}..${rect.x2},${rect.y2} region`);
   return bounds.right - bounds.left;
+}
+
+/** Capture geometry and decoded ink bounds only when a committed-width oracle fails. */
+async function textInkWidthDiagnostics(
+  page: Page,
+  region: PageRegion,
+  box: BoundingBox,
+  fit: Fit,
+  referenceOrigin: { x: number; y: number }
+): Promise<string> {
+  const clip = {
+    x: region.left,
+    y: region.top,
+    width: region.right - region.left,
+    height: region.bottom - region.top,
+  };
+  let geometry: { viewport: { innerWidth: number; innerHeight: number } } | undefined;
+  try {
+    geometry = await page.evaluate(() => {
+      const rect = (element: Element | null) => {
+        if (!element) return null;
+        const { x, y, width, height, top, right, bottom, left } = element.getBoundingClientRect();
+        return { x, y, width, height, top, right, bottom, left };
+      };
+      const workspace = document.querySelector<HTMLElement>('[data-testid="workspace-container"]');
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+      const zoom = document.querySelector<HTMLElement>('.zoom-container');
+      const viewAttributes = workspace
+        ? Object.fromEntries(
+            Array.from(workspace.attributes)
+              .filter(({ name }) => name.startsWith('data-view-') || name.startsWith('data-fit-'))
+              .map(({ name, value }) => [name, value])
+          )
+        : {};
+      return {
+        viewport: {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          clientWidth: document.documentElement.clientWidth,
+          clientHeight: document.documentElement.clientHeight,
+          scrollX: window.scrollX,
+          scrollY: window.scrollY,
+          dpr: window.devicePixelRatio,
+        },
+        workspace: {
+          rect: rect(workspace),
+          scrollLeft: workspace?.scrollLeft,
+          scrollTop: workspace?.scrollTop,
+          viewAttributes,
+        },
+        canvas: {
+          rect: rect(canvas),
+          backingWidth: canvas?.width,
+          backingHeight: canvas?.height,
+          computedWidth: canvas ? getComputedStyle(canvas).width : null,
+          computedHeight: canvas ? getComputedStyle(canvas).height : null,
+          transform: canvas ? getComputedStyle(canvas).transform : null,
+        },
+        zoomContainer: {
+          rect: rect(zoom),
+          transform: zoom ? getComputedStyle(zoom).transform : null,
+        },
+      };
+    });
+    const image = await loadImageData(await page.screenshot({ clip }));
+    const rawBounds = await scanPixelsForBounds(image, isRedInk);
+    const cssBounds = rawBounds.found
+      ? imageBoundsToCss(
+          { width: image.width, height: image.height },
+          { x: region.left, y: region.top, width: clip.width, height: clip.height },
+          rawBounds
+        )
+      : null;
+    return JSON.stringify({
+      geometry,
+      fit,
+      canvasBox: box,
+      referenceOrigin,
+      requestedClip: clip,
+      clipInsideViewport: {
+        left: clip.x >= 0,
+        top: clip.y >= 0,
+        right: clip.x + clip.width <= geometry.viewport.innerWidth,
+        bottom: clip.y + clip.height <= geometry.viewport.innerHeight,
+      },
+      screenshot: {
+        width: image.width,
+        height: image.height,
+        imagePixelsPerCssPixelX: image.width / clip.width,
+        imagePixelsPerCssPixelY: image.height / clip.height,
+        rawInkBounds: rawBounds,
+        mappedCssInkBounds: cssBounds,
+      },
+    });
+  } catch (error) {
+    return JSON.stringify({
+      captureError: String(error),
+      geometry,
+      requestedClip: clip,
+      fit,
+      canvasBox: box,
+      referenceOrigin,
+    });
+  }
 }
 
 /**
@@ -1454,22 +1565,31 @@ test.describe('Text tool in-place editing', () => {
       origin: secondReferenceOrigin,
     });
 
-    for (const [region, own, label] of [
-      [FIRST_BOX_REGION, FIRST_TEXT, 'the committed first box'],
-      [SECOND_BOX_REGION, SECOND_TEXT, 'the committed second box'],
+    for (const [region, own, label, referenceOrigin] of [
+      [FIRST_BOX_REGION, FIRST_TEXT, 'the committed first box', firstReferenceOrigin],
+      [SECOND_BOX_REGION, SECOND_TEXT, 'the committed second box', secondReferenceOrigin],
     ] as const) {
       const references = own === FIRST_TEXT ? firstReferences : secondReferences;
       const measured = await inkWidthIn(page, box, region, REGION_MARGIN, label);
+      const ownDifference = Math.abs(measured - references[own]);
+      const otherCandidates = [FIRST_TEXT, SECOND_TEXT, PLACEHOLDER].filter((candidate) => candidate !== own);
+      const ambiguousOther = otherCandidates.some(
+        (candidate) => Math.abs(measured - references[candidate]) <= INK_WIDTH_TOLERANCE_CSS_PX
+      );
+      const diagnostic =
+        ownDifference > INK_WIDTH_TOLERANCE_CSS_PX || ambiguousOther
+          ? await textInkWidthDiagnostics(page, regionOf(box, region, REGION_MARGIN), box, fit, referenceOrigin)
+          : '';
       // Against the OTHER TWO strings, so a measurement that happened to fit more than one cannot pass.
-      for (const other of [FIRST_TEXT, SECOND_TEXT, PLACEHOLDER].filter((candidate) => candidate !== own)) {
+      for (const other of otherCandidates) {
         expect(
           Math.abs(measured - references[other]),
-          `${label} is ${measured.toFixed(1)} CSS px wide, which is also the width of "${other}" (${references[other].toFixed(1)})`
+          `${label} is ${measured.toFixed(1)} CSS px wide, which is also the width of "${other}" (${references[other].toFixed(1)}); capture=${diagnostic}`
         ).toBeGreaterThan(INK_WIDTH_TOLERANCE_CSS_PX);
       }
       expect(
-        Math.abs(measured - references[own]),
-        `${label} carries ${measured.toFixed(1)} CSS px of ink, which is not "${own}" (${references[own].toFixed(1)})`
+        ownDifference,
+        `${label} carries ${measured.toFixed(1)} CSS px of ink, which is not "${own}" (${references[own].toFixed(1)}); capture=${diagnostic}`
       ).toBeLessThanOrEqual(INK_WIDTH_TOLERANCE_CSS_PX);
     }
 

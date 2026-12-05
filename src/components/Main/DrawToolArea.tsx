@@ -206,11 +206,28 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       points: pointsRef.current,
       ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
+    const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
+    const rasterPosition = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
+    const canvasOrigin = {
+      x: rasterPosition.x - documentFrame.x,
+      y: rasterPosition.y - documentFrame.y,
+    };
+    const previewArgs = {
+      ...drawArgs,
+      points: documentPoints.map((point) => ({
+        x: point.x - rasterPosition.x,
+        y: point.y - rasterPosition.y,
+      })),
+    };
     ctx.save();
     try {
-      setupDrawCtx(ctx, drawArgs);
+      // Draw the preview from the same crop-local path coordinates that commit rasterizes, then
+      // place that cropped path at its document origin. Canvas can change endpoint antialiasing when
+      // a path is rasterized at full-canvas coordinates versus translated crop-local coordinates.
+      ctx.translate(canvasOrigin.x, canvasOrigin.y);
+      setupDrawCtx(ctx, previewArgs);
       drawLine({
-        args: drawArgs,
+        args: previewArgs,
         ctx,
       });
     } finally {
