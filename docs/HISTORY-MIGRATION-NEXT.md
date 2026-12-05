@@ -5,22 +5,24 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
-## Latest continuation reconciliation — 2026-12-05 10:15 CET, candidate pushed; sync held
+## Latest continuation reconciliation — 2026-12-05 10:23 CET, candidate pushed; sync held
 
 ### Candidate refs and landing state
 
-The candidate worktree remains
+At the 10:23 CET recheck, the candidate worktree was clean at
 `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
-`task/history-raster-concurrency-20261203-20261203`. It is clean at
-`df9e05c634aef1623e19435404148d20fd735dcb`, tree
-`e0e79a9b2db16f15581a59721d3e5486328e71fb`; the `origin` topic ref matches. The product/test change
-is `f31af6fafd33049016f820233f643c9ddbaf0f70`; `df9e05c` records its proof and handoff.
+`task/history-raster-concurrency-20261203-20261203`:
+`735ea871dfb644191418047b5ad817e5b4ea0aef`, tree
+`cfe89c52035fe0f07d85c346d6dfefcd3eb8c4ef`; the `origin` topic ref matches. The product/test
+change remains `f31af6fafd33049016f820233f643c9ddbaf0f70`; `df9e05c` is the prior handoff, and
+`735ea871` records this turn's refreshed checkpoint.
 
-Fetched canonical `origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`. The candidate is
-63 commits behind and 26 ahead, with common base
+At that recheck, fetched canonical `origin/main` was
+`aed12e4cebe2389e5f327e7dd728af088b852f6e`; the candidate was 63 commits behind and 27 ahead,
+with common base
 `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. The latest structural
 `git merge-tree --write-tree origin/main HEAD` found no text conflicts (tree
-`79bdf245254939b52118ccff9503a91e2b6e91dc`); it is not a synced candidate, test result, or landing
+`35298d283b751fd09866d28ae9a95ae742d6f112`); it is not a synced candidate, test result, or landing
 pin. The protected main checkout remains clean/frozen at `aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`,
 28 commits behind fetched `origin/main`. Its `main:landing status` `behind:false` compares local
 refs, not the live remote. The pinned landing path requires the exact current main SHA to be an
@@ -47,16 +49,17 @@ ancestor of the candidate, so the current candidate cannot land as-is.
 
 The last candidate receipt reports focused history validation at 4 files / 110 tests, targeted
 ESLint, Prettier, and `git diff --check`; commit gates passed TypeScript and production build; the
-normal push gate passed the full unit suite and isolated performance guard. Those results predate a
-sync to current `origin/main`; exact-candidate hosted CI remains unverified.
+normal push gate passed the full unit suite and isolated performance guard. The docs-only checkpoint
+`735ea871` also passed its commit TypeScript/build hook and full pre-push unit/performance gates.
+These results predate a sync to current `origin/main`; exact-candidate hosted CI remains unverified.
 
-A five-child Nemotron pass used only a fictional editor scenario; local session metadata confirms
-the exact OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` route and zero cost. It is architecture
-advice, not a source review. No unpublished repository source or diff was sent. A local read of the
-Text-draft-before-navigation implementation and its tests found no confirmed defect, but it is not
-a complete review of the candidate. Keep `HistoryItem[]` / `replayHistory()` as logical authority;
-renderer admission, export gates, and exact parity assertions remain unchanged. Multi-image-per-page
-work remains separate.
+Two five-child Nemotron passes used fictional editor scenarios only; local Kilo session metadata
+confirms all child routes were OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` at zero cost.
+Their advice is not a source review. No unpublished repository source or diff was sent. A local read
+of the Text-draft-before-navigation implementation and its tests found no confirmed defect, but it
+is not a complete review of the candidate. Keep `HistoryItem[]` / `replayHistory()` as logical
+authority; renderer admission, export gates, and exact parity assertions remain unchanged.
+Multi-image-per-page work remains separate.
 
 ### Next action
 
