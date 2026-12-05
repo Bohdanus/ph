@@ -522,7 +522,7 @@ describe('paint tool rasterization', () => {
     const alpha = Array.from({ length: 4 }, (_, index) => image.data[index * 4 + 3]);
 
     expect(alpha).toEqual([0, 0, 0, 255]);
-    expect(paintSelectionOverlapsRaster(tiled, { width: 2, height: 2 })).toBe(true);
+    expect(paintSelectionOverlapsRaster({ ...tiled, points: [] }, { width: 2, height: 2 })).toBe(true);
   });
 
   it('preserves feather coverage when a cropped paint raster begins outside the selection', () => {
