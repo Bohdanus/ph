@@ -348,7 +348,7 @@ function assertDecoderTagValues(page: IfdTags, width: number, height: number) {
   }
   const bitsPerSample = tagValues(page, 't258');
   const samplesPerPixel = tagValue(page, 't277') ?? 1;
-  const sampleBits = bitsPerSample?.[0] as number | undefined;
+  const sampleBits = bitsPerSample ? (bitsPerSample[0] as number | undefined) : 1;
   const sampleFormats = assertIntegerTagValues(page, 't339', { minimum: 1 });
   if (sampleFormats) {
     if (sampleFormats.length !== 1 && sampleFormats.length !== samplesPerPixel) {

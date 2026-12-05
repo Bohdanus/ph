@@ -527,33 +527,36 @@ describe('TIFF parser preflight', () => {
     }
   );
 
-  it('reverses raw one-bit data for TIFF FillOrder 2 before pixel conversion', async () => {
-    const bytes = makeTiff(
-      [
-        { tag: 256, type: 3, count: 1, value: 1 },
-        { tag: 257, type: 3, count: 1, value: 1 },
-        { tag: 258, type: 3, count: 1, value: 1 },
-        { tag: 259, type: 3, count: 1, value: 1 },
-        { tag: 262, type: 3, count: 1, value: 1 },
-        { tag: 266, type: 3, count: 1, value: 2 },
-        { tag: 273, type: 4, count: 1, value: 0 },
-        { tag: 277, type: 3, count: 1, value: 1 },
-        { tag: 278, type: 4, count: 1, value: 1 },
-        { tag: 279, type: 4, count: 1, value: 1 },
-        { tag: 284, type: 3, count: 1, value: 1 },
-      ],
-      new Uint8Array([0x01])
-    );
-    const originalToRgba = UTIF.toRGBA8;
-    const toRGBA8 = vi.spyOn(UTIF, 'toRGBA8').mockImplementation((page) => {
-      expect(page.data).toEqual(new Uint8Array([0x80]));
-      expect(originalToRgba(page)[0]).toBe(255);
-      throw new Error('raster reached');
-    });
+  it.each([true, false])(
+    'reverses raw one-bit data for TIFF FillOrder 2 with explicit BitsPerSample=%s',
+    async (includeBitsPerSample) => {
+      const bytes = makeTiff(
+        [
+          { tag: 256, type: 3, count: 1, value: 1 },
+          { tag: 257, type: 3, count: 1, value: 1 },
+          ...(includeBitsPerSample ? [{ tag: 258, type: 3, count: 1, value: 1 }] : []),
+          { tag: 259, type: 3, count: 1, value: 1 },
+          { tag: 262, type: 3, count: 1, value: 1 },
+          { tag: 266, type: 3, count: 1, value: 2 },
+          { tag: 273, type: 4, count: 1, value: 0 },
+          { tag: 277, type: 3, count: 1, value: 1 },
+          { tag: 278, type: 4, count: 1, value: 1 },
+          { tag: 279, type: 4, count: 1, value: 1 },
+          { tag: 284, type: 3, count: 1, value: 1 },
+        ],
+        new Uint8Array([0x01])
+      );
+      const originalToRgba = UTIF.toRGBA8;
+      const toRGBA8 = vi.spyOn(UTIF, 'toRGBA8').mockImplementation((page) => {
+        expect(page.data).toEqual(new Uint8Array([0x80]));
+        expect(originalToRgba(page)[0]).toBe(255);
+        throw new Error('raster reached');
+      });
 
-    await expect(loadTiffFile(blobFromBytes(bytes))).rejects.toThrow('raster reached');
-    expect(toRGBA8).toHaveBeenCalledOnce();
-  });
+      await expect(loadTiffFile(blobFromBytes(bytes))).rejects.toThrow('raster reached');
+      expect(toRGBA8).toHaveBeenCalledOnce();
+    }
+  );
 
   it.each([2, 3, 4])('rejects unsupported SampleFormat %i before raster decoding', async (format) => {
     const bytes = onePixelTiff(1, new Uint8Array([91]), 1, 1, 1, [{ tag: 339, type: 3, count: 1, value: format }]);

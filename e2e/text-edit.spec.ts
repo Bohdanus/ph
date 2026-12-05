@@ -775,21 +775,46 @@ function regionOf(box: BoundingBox, rect: DraftRect, margin: number): PageRegion
  * have found ink first, so a commit that put nothing on the canvas is a failure rather than a width
  * of zero.
  */
-async function inkBoundsIn(page: Page, region: PageRegion): Promise<CssBounds | null> {
+type InkCapture = {
+  region: PageRegion;
+  imageSize: { width: number; height: number };
+  rawBounds: Awaited<ReturnType<typeof scanPixelsForBounds>>;
+  cssBounds: CssBounds | null;
+  captureStartedAtMs: number;
+  captureCompletedAtMs: number;
+};
+
+async function captureInkBoundsIn(page: Page, region: PageRegion): Promise<InkCapture> {
   const clip = {
     x: region.left,
     y: region.top,
     width: region.right - region.left,
     height: region.bottom - region.top,
   };
-  const image = await loadImageData(await page.screenshot({ clip }));
-  const bounds = await scanPixelsForBounds(image, isRedInk);
-  if (!bounds.found) return null;
-  return imageBoundsToCss(
-    { width: image.width, height: image.height },
-    { x: region.left, y: region.top, width: clip.width, height: clip.height },
-    bounds
-  );
+  const captureStartedAtMs = Date.now();
+  const screenshot = await page.screenshot({ clip });
+  const captureCompletedAtMs = Date.now();
+  const image = await loadImageData(screenshot);
+  const rawBounds = await scanPixelsForBounds(image, isRedInk);
+  const cssBounds = rawBounds.found
+    ? imageBoundsToCss(
+        { width: image.width, height: image.height },
+        { x: region.left, y: region.top, width: clip.width, height: clip.height },
+        rawBounds
+      )
+    : null;
+  return {
+    region,
+    imageSize: { width: image.width, height: image.height },
+    rawBounds,
+    cssBounds,
+    captureStartedAtMs,
+    captureCompletedAtMs,
+  };
+}
+
+async function inkBoundsIn(page: Page, region: PageRegion): Promise<CssBounds | null> {
+  return (await captureInkBoundsIn(page, region)).cssBounds;
 }
 
 /** The measured width of a region of red ink. */
@@ -808,11 +833,12 @@ async function inkWidthIn(
 /** Capture geometry and decoded ink bounds only when a committed-width oracle fails. */
 async function textInkWidthDiagnostics(
   page: Page,
-  region: PageRegion,
+  capture: InkCapture,
   box: BoundingBox,
   fit: Fit,
   referenceOrigin: { x: number; y: number }
 ): Promise<string> {
+  const { region } = capture;
   const clip = {
     x: region.left,
     y: region.top,
@@ -820,6 +846,7 @@ async function textInkWidthDiagnostics(
     height: region.bottom - region.top,
   };
   let geometry: { viewport: { innerWidth: number; innerHeight: number } } | undefined;
+  let geometryCapturedAtMs: number | undefined;
   try {
     geometry = await page.evaluate(() => {
       const rect = (element: Element | null) => {
@@ -867,21 +894,18 @@ async function textInkWidthDiagnostics(
         },
       };
     });
-    const image = await loadImageData(await page.screenshot({ clip }));
-    const rawBounds = await scanPixelsForBounds(image, isRedInk);
-    const cssBounds = rawBounds.found
-      ? imageBoundsToCss(
-          { width: image.width, height: image.height },
-          { x: region.left, y: region.top, width: clip.width, height: clip.height },
-          rawBounds
-        )
-      : null;
+    geometryCapturedAtMs = Date.now();
+    // Ink pixels are from the same screenshot used by the failing width assertion. Geometry below
+    // is captured afterward and is diagnostic context, not a claim about the screenshot's exact frame.
     return JSON.stringify({
       geometry,
       fit,
       canvasBox: box,
       referenceOrigin,
       requestedClip: clip,
+      pixelCaptureStartedAtMs: capture.captureStartedAtMs,
+      pixelCaptureCompletedAtMs: capture.captureCompletedAtMs,
+      geometryCapturedAtMs,
       clipInsideViewport: {
         left: clip.x >= 0,
         top: clip.y >= 0,
@@ -889,12 +913,12 @@ async function textInkWidthDiagnostics(
         bottom: clip.y + clip.height <= geometry.viewport.innerHeight,
       },
       screenshot: {
-        width: image.width,
-        height: image.height,
-        imagePixelsPerCssPixelX: image.width / clip.width,
-        imagePixelsPerCssPixelY: image.height / clip.height,
-        rawInkBounds: rawBounds,
-        mappedCssInkBounds: cssBounds,
+        width: capture.imageSize.width,
+        height: capture.imageSize.height,
+        imagePixelsPerCssPixelX: capture.imageSize.width / clip.width,
+        imagePixelsPerCssPixelY: capture.imageSize.height / clip.height,
+        rawInkBounds: capture.rawBounds,
+        mappedCssInkBounds: capture.cssBounds,
       },
     });
   } catch (error) {
@@ -905,6 +929,15 @@ async function textInkWidthDiagnostics(
       fit,
       canvasBox: box,
       referenceOrigin,
+      pixelCaptureStartedAtMs: capture.captureStartedAtMs,
+      pixelCaptureCompletedAtMs: capture.captureCompletedAtMs,
+      geometryCapturedAtMs,
+      screenshot: {
+        width: capture.imageSize.width,
+        height: capture.imageSize.height,
+        rawInkBounds: capture.rawBounds,
+        mappedCssInkBounds: capture.cssBounds,
+      },
     });
   }
 }
@@ -1570,15 +1603,33 @@ test.describe('Text tool in-place editing', () => {
       [SECOND_BOX_REGION, SECOND_TEXT, 'the committed second box', secondReferenceOrigin],
     ] as const) {
       const references = own === FIRST_TEXT ? firstReferences : secondReferences;
-      const measured = await inkWidthIn(page, box, region, REGION_MARGIN, label);
-      const ownDifference = Math.abs(measured - references[own]);
+      const capture = await captureInkBoundsIn(page, regionOf(box, region, REGION_MARGIN));
+      const bounds = capture.cssBounds;
       const otherCandidates = [FIRST_TEXT, SECOND_TEXT, PLACEHOLDER].filter((candidate) => candidate !== own);
+      if (!bounds) {
+        const diagnostic = await textInkWidthDiagnostics(page, capture, box, fit, referenceOrigin);
+        throw new Error(
+          label +
+            ': no committed ink in the ' +
+            region.x1 +
+            ',' +
+            region.y1 +
+            '..' +
+            region.x2 +
+            ',' +
+            region.y2 +
+            ' region; capture=' +
+            diagnostic
+        );
+      }
+      const measured = bounds.right - bounds.left;
+      const ownDifference = Math.abs(measured - references[own]);
       const ambiguousOther = otherCandidates.some(
         (candidate) => Math.abs(measured - references[candidate]) <= INK_WIDTH_TOLERANCE_CSS_PX
       );
       const diagnostic =
         ownDifference > INK_WIDTH_TOLERANCE_CSS_PX || ambiguousOther
-          ? await textInkWidthDiagnostics(page, regionOf(box, region, REGION_MARGIN), box, fit, referenceOrigin)
+          ? await textInkWidthDiagnostics(page, capture, box, fit, referenceOrigin)
           : '';
       // Against the OTHER TWO strings, so a measurement that happened to fit more than one cannot pass.
       for (const other of otherCandidates) {

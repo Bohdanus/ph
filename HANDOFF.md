@@ -2115,3 +2115,20 @@ claim until a current Photoshop observation or authoritative source settles the 
 
 **Blocker.** The fixed-size click anchor needs a version-specific Photoshop observation or an
 authoritative source before this behavior can be accepted as a compatibility contract.
+
+## 234. TIFF import uses bounded codec and tile work limits
+
+**Behavior.** Plan A A1.2 only dispatches uncompressed TIFF (compression 1), LZW (5), Deflate (8),
+and PackBits (32773). CCITT Group 3/4, JPEG variants, and private compression identifiers fail
+closed before UTIF dispatch because their decoders do not have the same input, output, and work
+bounds. Tiled TIFFs are limited to 16,384 tiles and raster segments; some otherwise valid files with
+small tiles can exceed this work cap even when their pixel dimensions are modest.
+
+**Why.** The limits bound decoder loops and allocations. They are separate from the page pixel and
+decoded-byte budgets. Do not expand the allowlist or tile cap without bounding the corresponding
+decoder's allocations and worst-case work, and keep the supported-format tradeoff visible to users
+and maintainers.
+
+**Affected.** src/contexts/tiff-utils.ts — SUPPORTED_TIFF_COMPRESSION, MAX_TIFF_TILES,
+MAX_TIFF_SEGMENTS, and pre-dispatch validation; src/contexts/**tests**/tiff-utils-parser.test.ts
+— fail-closed codec coverage and tiled segment validation.
