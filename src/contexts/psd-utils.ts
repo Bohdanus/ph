@@ -6,6 +6,7 @@ import { LAYER_BLEND_MODES, type LayersRecord } from './layer-types.ts';
 import { drawLayerSource } from './layer-renderer.ts';
 import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
+import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
 
 export interface PsdDocument {
   size: Size;
@@ -17,9 +18,6 @@ const blendModes = Object.fromEntries(LAYER_BLEND_MODES.map(({ value, psd }) => 
   Record<BlendMode, GlobalCompositeOperation>
 >;
 
-// Bound both individual allocations and the total retained raster data.
-const maxPixels = 64 * 1024 * 1024;
-
 function validateSize({ width, height }: Size) {
   if (
     !Number.isInteger(width) ||
@@ -28,7 +26,7 @@ function validateSize({ width, height }: Size) {
     height < 1 ||
     width > 30000 ||
     height > 30000 ||
-    width * height > maxPixels
+    width * height > MAX_PSD_PIXELS
   )
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');
 }
@@ -124,7 +122,7 @@ export async function loadPsd(buffer: ArrayBuffer): Promise<PsdDocument> {
       if (width < 0 || height < 0) throw new Error(`Invalid PSD layer dimensions: ${name}`);
       validateSize({ width: Math.max(1, width), height: Math.max(1, height) });
       pixels += Math.max(1, width) * Math.max(1, height);
-      if (pixels > maxPixels) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+      if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
       const image = getLayerImageData(source);
       const { canvas, ctx } = canvas2d(image?.width || 1, image?.height || 1);
       if (image) {
@@ -236,7 +234,7 @@ export async function savePsd(
     const blendMode = LAYER_BLEND_MODES.find(({ value }) => value === layer.blendMode)?.psd as BlendMode | undefined;
     if (!blendMode) throw new Error(`Unsupported PSD export blend mode: ${layer.blendMode}`);
     pixels += width * height;
-    if (pixels > maxPixels) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+    if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
     return { layer, fillOpacity: layerFillOpacity, blendMode, left, top, width, height };
   });
   const { writePsd } = await import('ag-psd');

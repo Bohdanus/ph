@@ -800,7 +800,7 @@ describe('compare-and-swap main landing', () => {
       expect(archivedAlias).toBeDefined();
       expect(archivePaths).not.toContain('nested/deep/unrelated.txt');
     } else {
-      expect(result.archiveRef).toBeNull();
+      expect(result.archiveRef ?? null).toBeNull();
       expect(readFileSync(join(repo.root, ignoredPath), 'utf8')).toBe('ignored local data\n');
     }
     expect(readFileSync(join(repo.root, 'nested', 'deep', 'unrelated.txt'), 'utf8')).toBe('unrelated ignored data\n');

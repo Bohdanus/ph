@@ -1,7 +1,5 @@
-/**
- * The largest document this app can create: NewImageDialog caps both axes at 10,000 px.
- */
-export const MAX_CREATABLE_DOCUMENT_PIXELS = 100_000_000;
+import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
+export { MAX_CREATABLE_DOCUMENT_PIXELS };
 
 export type PixelDimensions = { width: number; height: number };
 

@@ -25,6 +25,9 @@ import { ScreenModeProvider, useScreenMode, type ChromeRegion } from './contexts
 import { edgePlacement } from './util/edge-placement.ts';
 import { useApp } from './hooks/useApp.ts';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from './testing/e2e-startup.ts';
+import { LandingPage } from './components/LandingPage/LandingPage.tsx';
+
+const LANDING_PAGE_VIEWED_KEY = 'lightshopy_landing_viewed';
 
 const E2E_DEFAULT_BLANK_IMAGE = {
   color: '#ffffff',
@@ -190,7 +193,7 @@ function AppContainer() {
   );
 }
 
-function App() {
+function EditorApp() {
   return (
     <FileProvider>
       <ThemeProvider>
@@ -219,6 +222,33 @@ function App() {
         </StoreProvider>
       </ThemeProvider>
     </FileProvider>
+  );
+}
+
+function App() {
+  const [showApp, setShowApp] = useState(() => {
+    try {
+      return window.localStorage.getItem(LANDING_PAGE_VIEWED_KEY) !== null;
+    } catch {
+      return false;
+    }
+  });
+
+  const handleStartClick = () => {
+    try {
+      window.localStorage.setItem(LANDING_PAGE_VIEWED_KEY, 'true');
+    } catch {
+      // Storage can be disabled. Let the visitor continue; the page may show again next visit.
+    }
+    setShowApp(true);
+  };
+
+  return showApp ? (
+    <EditorApp />
+  ) : (
+    <ThemeProvider>
+      <LandingPage onStart={handleStartClick} />
+    </ThemeProvider>
   );
 }
 
