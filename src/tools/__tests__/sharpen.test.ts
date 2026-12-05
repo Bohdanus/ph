@@ -546,12 +546,17 @@ describe('sharpen edge cases and guards', () => {
     vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas as unknown as typeof OffscreenCanvas);
   });
 
-  it('handles very large documents without overflow (performance path)', () => {
-    // A large but realistic document (4000x3000 = 12MP). The filter uses Float32Array for
-    // the horizontal pass (~192 MB) and processes row-by-row. This test ensures no
-    // integer overflow in buffer allocation or indexing.
+  it('preserves pixels at the 12MP allocation scale', () => {
+    // A 4000x3000 image exercises 12 million pixels and the 192 MB horizontal buffer.
+    // The assertions cover allocation dimensions and row-major edge addressing at this size;
+    // this fixture does not reach integer-overflow limits.
     const size: Size = { width: 4000, height: 3000 };
-    const pixels = fixture(size, (x, y) => (x === 2000 && y === 1500 ? BRIGHT : OPAQUE));
+    const pixels = new Uint8ClampedArray(size.width * size.height * 4);
+    const opaqueBytes = new Uint8Array([OPAQUE.r, OPAQUE.g, OPAQUE.b, OPAQUE.a]);
+    const opaqueWord = new Uint32Array(opaqueBytes.buffer)[0];
+    new Uint32Array(pixels.buffer).fill(opaqueWord);
+    const centerOffset = (1500 * size.width + 2000) * 4;
+    pixels.set([BRIGHT.r, BRIGHT.g, BRIGHT.b, BRIGHT.a], centerOffset);
     const bitmap = sourceBitmap(pixels, size);
 
     const [canvas] = sharpen({ size, bitmap })({ amount: 100, radius: 5, toolName: 'sharpen' });
@@ -561,8 +566,9 @@ describe('sharpen edge cases and guards', () => {
     // Spot-check the centre got the overshoot
     const result = canvas as unknown as RecordingOffscreenCanvas;
     expect(at(result.pixels, size, 2000, 1500)).toEqual({ r: 255, g: 255, b: 255, a: 255 });
-    // And a pixel far from centre is unchanged
+    // Pixels at both ends of the row-major buffer remain unchanged.
     expect(at(result.pixels, size, 0, 0)).toEqual(OPAQUE);
+    expect(at(result.pixels, size, size.width - 1, size.height - 1)).toEqual(OPAQUE);
   }, 30_000);
 
   it('handles maximum radius on a large document (max kernel width 201)', () => {
