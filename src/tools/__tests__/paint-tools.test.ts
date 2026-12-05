@@ -487,6 +487,44 @@ describe('paint tool rasterization', () => {
     expect(maskImage.data[(7 * documentSize.width + 7) * 4 + 3]).toBe(0);
   });
 
+  it('rebases a valid packed selection mask with the v2 paint snapshot', () => {
+    const selectedPixels = new Uint8Array(16);
+    selectedPixels[5] = 1;
+    const rasterMask = encodeRasterSelectionMask(selectedPixels, 4, 4, {
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+    })!;
+    const snapshot: PaintSelectionSnapshot = {
+      points: [
+        [
+          { x: 5, y: 4 },
+          { x: 7, y: 4 },
+          { x: 7, y: 6 },
+          { x: 5, y: 6 },
+        ],
+      ],
+      rasterMask: { ...rasterMask, x: 5, y: 4 },
+      featherRadius: 0,
+      antiAlias: false,
+      maskAlgorithmVersion: 2,
+    };
+    const cropped = rebasePaintSelectionSnapshot(snapshot, { x: 4, y: 3 });
+    const tiled = rebasePaintSelectionSnapshot(cropped, { x: 1, y: 1 });
+
+    expect(tiled.rasterMask).toEqual({ ...snapshot.rasterMask, x: 0, y: 0 });
+    createSelectionMaskCanvas(tiled, { width: 2, height: 2 });
+    const maskCanvas = RecordingOffscreenCanvas.instances
+      .filter((instance) => instance.ctx.putImageData.mock.calls.length > 0)
+      .at(-1)!;
+    const image = maskCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const alpha = Array.from({ length: 4 }, (_, index) => image.data[index * 4 + 3]);
+
+    expect(alpha).toEqual([0, 0, 0, 255]);
+    expect(paintSelectionOverlapsRaster(tiled, { width: 2, height: 2 })).toBe(true);
+  });
+
   it('preserves feather coverage when a cropped paint raster begins outside the selection', () => {
     const selection = {
       id: 'feathered-selection',
