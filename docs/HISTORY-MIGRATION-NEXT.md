@@ -2,8 +2,48 @@
 
 This is the restart guide for the durable-history migration. `docs/HISTORY-MIGRATION.md` remains the
 architecture map; this file records the live gates and the next bounded proof slice. Historical
-measurements retain their run timestamps. Use the latest continuation reconciliation below for
-current refs, ownership, and follow-up scope.
+measurements retain their run timestamps. The live checkpoint below supersedes older dated
+reconciliations for current refs, ownership, and follow-up scope.
+
+## Live checkpoint — 2026-12-05 23:13 CET
+
+### Candidate and landing state
+
+At the start of this checkpoint, the clean candidate was on branch
+`task/history-raster-concurrency-20261203-20261203` at
+`b534be856e88acc09225a3d13522c3a7ef37d2e0` (tree
+`9468bed109950ca4f23f58bccbace9eb753f55a9`), and the `origin` topic ref matches. Live
+`origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`; the candidate is 31 commits ahead and
+63 behind from common base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. It has not been synchronized
+to current `origin/main`. This checkpoint changes only migration documentation and a test-file
+comment; it does not change production behavior.
+
+The candidate-specific `repo:state` gate exits 1 with one landing blocker: parent
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` remains detached at `da837f3`,
+dirty, and has `BISECT_LOG`. Its owner and disposition are not verified. Preserve that worktree,
+marker, and nested task worktrees; do not clear or bypass them. The scoped gate must pass before the
+pinned landing workflow can run.
+
+PEWORK-14 remains NOT APPROVED / unverified, with its shared write window unresolved for
+`StoreContext.tsx` and `document-session.ts`. Do not synchronize or rebase this candidate across
+those reserved files until Dot reconciles the owner and write window. A clean branch, matching
+remote topic ref, or conflict-free merge preview does not satisfy the gate or establish landing
+readiness.
+
+### Coverage corrections
+
+The current `StoreContext.presentation.test.tsx` coverage does exercise a typed text replacement:
+it checks durable append metadata, the legacy render selector, unpublished append presentation, no
+durable compose, and navigation fallback with `ownership-unproven`. The ownership gate remains
+closed; this test does not prove production canvas/PNG/PSD pixel parity or authorize durable replay
+for logical undo/redo.
+
+`history-replay.scenarios.ts` is imported by `history-migration.pixel-parity.test.ts` only.
+`history-replay.parity.test.ts` keeps its own inline logical cases, so the two suites do not currently
+share one scenario corpus. Do not describe them as same-corpus logical and pixel differentials.
+
+No renderer admission, export gate, or history authority changed in this checkpoint. Keep
+`HistoryItem[]` and `replayHistory()` as logical authority and preserve exact pixel assertions.
 
 ## Latest continuation reconciliation — 2026-12-05 11:38 CET, candidate pushed; sync held
 
