@@ -5,7 +5,69 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
-## Latest continuation reconciliation — 2026-12-04 23:05 CET, source push pending
+## Latest continuation reconciliation — 2026-12-05 10:15 CET, candidate pushed; sync held
+
+### Candidate refs and landing state
+
+The candidate worktree remains
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`. It is clean at
+`df9e05c634aef1623e19435404148d20fd735dcb`, tree
+`e0e79a9b2db16f15581a59721d3e5486328e71fb`; the `origin` topic ref matches. The product/test change
+is `f31af6fafd33049016f820233f643c9ddbaf0f70`; `df9e05c` records its proof and handoff.
+
+Fetched canonical `origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`. The candidate is
+63 commits behind and 26 ahead, with common base
+`20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. The latest structural
+`git merge-tree --write-tree origin/main HEAD` found no text conflicts (tree
+`79bdf245254939b52118ccff9503a91e2b6e91dc`); it is not a synced candidate, test result, or landing
+pin. The protected main checkout remains clean/frozen at `aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`,
+28 commits behind fetched `origin/main`. Its `main:landing status` `behind:false` compares local
+refs, not the live remote. The pinned landing path requires the exact current main SHA to be an
+ancestor of the candidate, so the current candidate cannot land as-is.
+
+### Ownership gates
+
+- Scoped `repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` remains
+  blocked by the parent worktree
+  `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`, detached at `da837f3`, with
+  `BISECT_LOG` and dirty edits. Owner and liveness are unverified. Dot's existing acknowledgment
+  says preserve the parent and wait for an owner-directed disposition; no process observation or
+  clean child worktree releases that operation. Do not clear the marker or alter those files.
+- PEWORK-14 remains a separate direct human assignment in another Codex chat. Its proposed write
+  window includes `StoreContext.tsx`; the candidate already changes `StoreContext.tsx` and
+  `useLayer.ts`, and synchronizing it to live main would compose those paths. Dot's 10:00 CET
+  checkpoint records PEMSG-458/460 but has no explicit owner readback or acknowledgment and grants
+  no PEWORK-14 `StoreContext.tsx` writes. Do not sync/rebase the candidate until the exact write
+  window is reconciled; no sync or landing is authorized here.
+- These ownership blockers are distinct from the main-ancestry requirement. The Dec 5 public mirror
+  CI failure is against public `main` at `aed12e4`, not this candidate, and does not validate it.
+
+### Validation and authority boundary
+
+The last candidate receipt reports focused history validation at 4 files / 110 tests, targeted
+ESLint, Prettier, and `git diff --check`; commit gates passed TypeScript and production build; the
+normal push gate passed the full unit suite and isolated performance guard. Those results predate a
+sync to current `origin/main`; exact-candidate hosted CI remains unverified.
+
+A five-child Nemotron pass used only a fictional editor scenario; local session metadata confirms
+the exact OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` route and zero cost. It is architecture
+advice, not a source review. No unpublished repository source or diff was sent. A local read of the
+Text-draft-before-navigation implementation and its tests found no confirmed defect, but it is not
+a complete review of the candidate. Keep `HistoryItem[]` / `replayHistory()` as logical authority;
+renderer admission, export gates, and exact parity assertions remain unchanged. Multi-image-per-page
+work remains separate.
+
+### Next action
+
+Preserve both worktrees and wait for Dot's owner reconciliation. Once the parent bisect has an
+owner-directed safe disposition and PEWORK-14's write window is explicit, rerun the scoped landing
+gate, sync only against a fresh exact `origin/main`, re-review all semantic overlaps, and rerun the
+required gates on that exact candidate before using the pinned landing workflow. Do not treat the
+clean candidate, conflict-free `merge-tree`, prior validation, or public mirror results as a landing
+authorization.
+
+## Pre-push checkpoint — 2026-12-04 23:05 CET (superseded by the current refs above)
 
 ### Candidate refs and landing state
 
