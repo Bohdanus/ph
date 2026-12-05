@@ -5,7 +5,59 @@ architecture map; this file records the live gates and the next bounded proof sl
 measurements retain their run timestamps. Use the latest continuation reconciliation below for
 current refs, ownership, and follow-up scope.
 
-## Latest continuation reconciliation — 2026-12-05 10:23 CET, candidate pushed; sync held
+## Latest continuation reconciliation — 2026-12-05 11:38 CET, candidate pushed; sync held
+
+### Candidate refs and landing state
+
+At the 11:38 CET recheck, the clean candidate worktree is
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`, at
+`4fddf3eb301dc8bcd336ca8fe60275c14a122a7c`, tree
+`a4912387623dff7e501b3b2fa7b87d37600a65a3`. Live `origin` topic matches. Live
+`origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`; this branch is 63 commits behind and
+28 ahead from common base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`.
+
+`git merge-tree --write-tree origin/main HEAD` is text-conflict-free at tree
+`2668509daed57d95c07f182a08f0e28962156ec6`. Four paths changed on both sides need semantic review:
+`src/components/Common/__tests__/AppKeyboardShortcuts.test.tsx`, `src/components/Main/Main.tsx`,
+`src/components/Main/__tests__/Main.toolAreas.test.tsx`, and
+`src/contexts/__tests__/history-writer-census.test.ts`. Read-only comparison confirms the structural
+tree contains both sides' edits in these files. It is not a synchronized worktree, tested candidate,
+or landing pin.
+
+The designated main checkout remains clean, frozen, unoccupied, and at
+`aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`, 28 commits behind live `origin/main`. Its
+`main:landing status` `behind:false` compares its checked-out HEAD with its local `refs/heads/main`,
+not the fetched remote. The scoped candidate `repo:state` check exits 1 with one landing blocker: the
+separate parent worktree `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` is
+detached at `da837f3`, dirty, and has `BISECT_LOG`. No `git bisect` process was observed, but owner
+and liveness remain unverified; this is not a release. Preserve the parent and marker.
+
+PEWORK-14 overlap remains unresolved. Its v4 implementation proposal explicitly says NOT APPROVED;
+a separate direct assignment/reservation covers `StoreContext.tsx` and `document-session.ts`, so do
+not synchronize or rebase across the reserved history files until Dot reconciles the owner and write
+window. The latest Messages view has no reply to PEMSG-458 or PEMSG-460. PEMSG-466 belongs to a
+different active PEWORK-33 recovery executor and grants no landing or takeover authority here.
+PEMSG-462 is a distinct export-gate proposal with no claim or approval. The multi-image plan remains
+proposed and keeps functional switching behind a per-document session and history boundary; this
+candidate does not perform that authority cutover.
+
+The Notion custom-agent search route returned `entitlement_required` (Business plan required), so no
+Notion-backed review session could be started. Six pinned Kilo Nemotron calls this pass were
+generic/source-free completions, each nonempty with `finish_reason=stop` and reported cost `$0`.
+They are advisory checklists, not source review. No source changes or tests were made in this
+read-only recheck. Prior validation remains dated evidence; exact post-sync tests and hosted CI for a
+candidate based on current `origin/main` are still unverified. Keep `HistoryItem[]` and
+`replayHistory()` as logical authority and preserve current renderer/export gates.
+
+### Next action
+
+Continue bounded local review while preserving the candidate. Once the parent bisect has an
+owner-directed disposition and the PEWORK-14 write window is reconciled, rerun the scoped landing
+gate, sync only to exact live `origin/main`, review the four semantic overlaps, and rerun required
+validation on that exact composed candidate before using the pinned landing workflow.
+
+## Previous continuation reconciliation — 2026-12-05 10:23 CET, candidate pushed; sync held
 
 ### Candidate refs and landing state
 
