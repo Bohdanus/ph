@@ -314,10 +314,11 @@ merge, the next pre-commit clears the record only when the index has returned to
 the original `HEAD` tree and no `AUTO_MERGE` marker remains; otherwise, restore
 or inspect that worktree before committing. If the abort is confirmed but staged
 changes keep the old record from clearing, preserve the working-tree contents,
-run `git reset --mixed HEAD`, then run
+run `git reset --mixed HEAD` to unstage the index without changing those contents, then run
 `node scripts/commit-reviewed-landing-message-guard.mjs --discard-abandoned-prepared-merge`.
 That resets only the index; restage the intended changes after the record is
-discarded. The command refuses while merge markers remain or when `HEAD` is not
+discarded. Re-running the command after a successful discard is a no-op. The
+command refuses while merge markers remain or when `HEAD` is not
 the recorded parent. A leftover `MERGE_MSG` alone does not block an ordinary
 commit after a clean abort. If a prepared merge was already
 committed but its cleanup hook did not run, the next pre-commit clears the record

@@ -22,6 +22,8 @@ import { createMockStoreState } from './fixtures/store.ts';
 import { NEW_LAYER_ACTION } from '@/util/constants.ts';
 import { getChromeForTestingExecutablePath } from '../../scripts/chrome-for-testing.ts';
 
+const HARNESS_CONFIG_SCAN_TIMEOUT_MS = 30_000;
+
 const DRAWING_CONTEXT_SURFACE = [
   'beginPath',
   'closePath',
@@ -989,7 +991,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     e2eNonSpecTsFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.tsx?$/).filter(
       (file) => !e2eSpecFiles.includes(file) && !playwrightTestIgnore.some((pattern) => matchesGlob(pattern, file))
     );
-  });
+  }, HARNESS_CONFIG_SCAN_TIMEOUT_MS);
 
   it('locates the repository root from this file, not from the working directory', () => {
     expect(

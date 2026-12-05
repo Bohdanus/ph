@@ -1806,6 +1806,8 @@ describe('AppKeyboardShortcuts View navigation', () => {
       fitScaleCompensation: 1,
       rotation: 0,
       fitToScreen: true,
+      scrubbyZoomEnabled: true,
+      showPixelGrid: true,
     });
   });
 

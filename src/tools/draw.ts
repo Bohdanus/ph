@@ -3,7 +3,7 @@ import type { PaintBlendMode, PaintSettings, PaintToolName } from './brush.ts';
 import { drawLine } from '../util/draw.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../util/selection-mask.ts';
 import type { Ctx2D, Point, PositionedRasterSelectionMask, Selection, Size } from '../contexts/general-types.ts';
-import { createSelectionAlphaMask, getSelectionProcessorSnapshot } from '../util/selection.ts';
+import { alphaFromSignedDistance, createSelectionAlphaMask, getSelectionProcessorSnapshot } from '../util/selection.ts';
 
 export type PenType = 'pen' | 'pen-dashed' | 'spray';
 
@@ -75,6 +75,11 @@ export type PaintSelectionSnapshot = {
   rasterMask?: PositionedRasterSelectionMask;
   featherRadius: number;
   antiAlias: boolean;
+  /**
+   * Version 2 snapshots store polygon points on a 1/256 logical-pixel grid at capture time.
+   * Missing means legacy history whose original, unrounded geometry must be replayed as stored.
+   */
+  maskAlgorithmVersion?: 2;
 };
 
 /**
@@ -91,9 +96,25 @@ export type PaintToolArgs = Omit<DrawToolArgs, 'toolName' | 'smoothing' | 'blend
 
 export type DrawToolSettings = Omit<DrawToolArgs, 'color' | 'points' | 'pointTimes'>;
 
+const PAINT_MASK_SUBPIXELS_PER_PIXEL = 256;
+
 /** Capture selection geometry and options so later store changes cannot alter this stroke. */
 export function capturePaintSelectionSnapshot(selection: Selection): PaintSelectionSnapshot {
-  return getSelectionProcessorSnapshot(selection, { x: 0, y: 0 });
+  const snapshot = getSelectionProcessorSnapshot(selection, { x: 0, y: 0 });
+
+  // Canonicalize polygon geometry once, before tile/crop rebasing. Valid packed masks remain
+  // authoritative and byte-for-byte unchanged; their points are snapped only as a deterministic
+  // fallback if the packed mask later proves malformed. Legacy snapshots stay unmarked.
+  return {
+    ...snapshot,
+    points: snapshot.points.map((contour) =>
+      contour.map(({ x, y }) => ({
+        x: Math.round(x * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+        y: Math.round(y * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+      }))
+    ),
+    maskAlgorithmVersion: 2,
+  };
 }
 
 /** Rebase a captured document-space selection snapshot into a raster-local coordinate space. */
@@ -102,6 +123,7 @@ export function rebasePaintSelectionSnapshot(
   rasterOrigin: Point
 ): PaintSelectionSnapshot {
   return {
+    ...selection,
     points: selection.points.map((contour) =>
       contour.map((point) => ({ x: point.x - rasterOrigin.x, y: point.y - rasterOrigin.y }))
     ),
@@ -114,8 +136,6 @@ export function rebasePaintSelectionSnapshot(
           },
         }
       : {}),
-    featherRadius: selection.featherRadius,
-    antiAlias: selection.antiAlias,
   };
 }
 
@@ -184,7 +204,9 @@ function rasterMaskHasSelectedPixelNearRaster(
       if (distanceX === 0 && distanceY === 0) return true;
 
       const nearest = Math.max(distanceX, distanceY) + (Math.SQRT2 - 1) * Math.min(distanceX, distanceY);
-      if (nearest < featherRadius) return true;
+      // Match the committed feather mask's rounded alpha exactly. A distance strictly inside the
+      // radius can still round to zero, so a plain nearest < featherRadius check overcounts it.
+      if (alphaFromSignedDistance(-nearest, featherRadius, antiAlias) > 0) return true;
     }
   }
 
@@ -268,10 +290,8 @@ export function paintSelectionOverlapsRaster(selection: PaintSelectionSnapshot, 
 export const setupDrawCtx = (ctx: Ctx2D, args: DrawToolArgs) => {
   const { alpha, color, penType, lineDash, lineWidth } = args;
 
-  // Match the committed rendering path (draw function, presentation-evaluator) which uses
-  // imageSmoothingEnabled = false. Without this, the live tool overlay stroke has
-  // anti-aliasing (smoothing enabled by default) while the committed layer does not,
-  // causing a pixel mismatch in the HiDPI Draw preview/commit test.
+  // Keep the shared overlay sampling state aligned with the fresh commit canvas. This affects
+  // image resampling, not Canvas path antialiasing.
   ctx.imageSmoothingEnabled = false;
 
   // Assigned unconditionally rather than only when erasing: the overlay context is shared between
@@ -311,7 +331,22 @@ export function createSelectionMaskCanvas(selection: PaintSelectionSnapshot, siz
   const padding = Math.max(selection.antiAlias ? 1 : 0, Math.ceil(featherRadius));
   const expandedSize = { width: width + padding * 2, height: height + padding * 2 };
   const expandedSelection = rebasePaintSelectionSnapshot(selection, { x: -padding, y: -padding });
-  const expandedCoverage = createSelectionAlphaMask(expandedSelection, expandedSize, expandedSelection);
+  // Version 2 snapshots were canonicalized at capture time, before any tile/crop rebasing.
+  // Markerless history follows the old renderer and rounds after rebasing so saved pixels replay
+  // unchanged. Packed raster masks remain authoritative and retain their exact origins.
+  let rasterSelection = expandedSelection;
+  if (selection.maskAlgorithmVersion !== 2) {
+    rasterSelection = {
+      ...expandedSelection,
+      points: expandedSelection.points.map((contour) =>
+        contour.map(({ x, y }) => ({
+          x: Math.round(x * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+          y: Math.round(y * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+        }))
+      ),
+    };
+  }
+  const expandedCoverage = createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
   const image = context.createImageData(width, height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {

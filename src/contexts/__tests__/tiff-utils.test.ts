@@ -1,24 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deflate, gzip } from 'pako';
 import { encodeTiff, loadTiffFile } from '../tiff-utils.ts';
 
-const { decode, decodeImage, encodeImage, toRGBA8 } = vi.hoisted(() => ({
+const { decode, decodeImage, encodeImage, toRGBA8, readIfd } = vi.hoisted(() => ({
   decode: vi.fn(),
   decodeImage: vi.fn(),
   encodeImage: vi.fn(),
   toRGBA8: vi.fn(),
+  readIfd: vi.fn(() => 0),
 }));
 
-vi.mock('utif', () => ({ default: { decode, decodeImage, encodeImage, toRGBA8 } }));
+vi.mock('utif', () => ({
+  default: { decode, decodeImage, encodeImage, toRGBA8, _readIFD: readIfd },
+}));
+
+function blobFromBytes(bytes: Uint8Array, options?: BlobPropertyBag): Blob {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return new Blob([buffer], options);
+}
 
 type StubImage = HTMLImageElement;
 
 let imageStub: StubImage | null = null;
 let putImageData: ReturnType<typeof vi.fn<(imageData: ImageData) => void>>;
+const originalCanvasToBlobDescriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'toBlob');
+const originalCreateObjectURLDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+const originalRevokeObjectURLDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
 
 /**
- * `loadTiffFile` finishes in `raster-utils.imageDataToImage`, which needs a pixel-capable
- * canvas context, `toDataURL` and an `Image` that fires `onload` — none of which jsdom
- * provides. The stub is a real constructor so `new Image()` keeps its type identity.
+ * `loadTiffFile` finishes by encoding a bounded PNG Blob and loading it through an object URL.
+ * jsdom needs a pixel-capable canvas context and Image stub for this path. The image stub is a
+ * real constructor so `new Image()` keeps its type identity.
  */
 function recordImage(image: StubImage) {
   imageStub = image;
@@ -33,7 +46,61 @@ class ImageStub {
   }
 }
 
+function consumeStubSegments(buffer: ArrayBuffer, page: StubIfd) {
+  const width = (page.t256 as number[])[0];
+  const height = (page.t257 as number[])[0];
+  const bits = page.t258 as number[] | undefined;
+  const samples = (page.t277 as number[] | undefined)?.[0] ?? 1;
+  const bitsPerPixel = bits ? Math.min(32, bits[0]) * bits.length : samples;
+  const rowBytes = Math.ceil((width * bitsPerPixel) / 8);
+  const target = new Uint8Array(rowBytes * height);
+  const rowsPerStrip = Math.min((page.t278 as number[] | undefined)?.[0] ?? height, height);
+  const tileWidth = (page.t322 as number[] | undefined)?.[0];
+  const tileHeight = (page.t323 as number[] | undefined)?.[0];
+  const tiled = tileWidth !== undefined && tileHeight !== undefined;
+  const offsets = page[tiled ? 't324' : 't273'] as number[];
+  const counts = page[tiled ? 't325' : 't279'] as number[] | undefined;
+  const data = new Uint8Array(buffer);
+  page.width = width;
+  page.height = height;
+  page.data = target;
+  if (tiled) {
+    if (offsets.length !== 1 || tileWidth !== width || tileHeight !== height) {
+      throw new Error('The stub supports a single page-sized TIFF tile.');
+    }
+    decodeWithDecompressor._decompress!(
+      page,
+      undefined,
+      data,
+      offsets[0],
+      counts?.[0] ?? target.length,
+      (page.t259 as number[] | undefined)?.[0] ?? 1,
+      target,
+      0,
+      1
+    );
+    return;
+  }
+  for (let index = 0; index < offsets.length; index += 1) {
+    const rowCount = Math.min(rowsPerStrip, height - index * rowsPerStrip);
+    const expectedBytes = rowBytes * rowCount;
+    decodeWithDecompressor._decompress!(
+      page,
+      undefined,
+      data,
+      offsets[index],
+      counts?.[index] ?? expectedBytes,
+      (page.t259 as number[] | undefined)?.[0] ?? 1,
+      target,
+      index * rowsPerStrip * rowBytes,
+      1
+    );
+  }
+}
+
 function installImageHarness() {
+  decodeWithDecompressor._decompress ??= vi.fn<StubDecompressor>();
+  decodeImage.mockImplementation(consumeStubSegments);
   imageStub = null;
   putImageData = vi.fn<(imageData: ImageData) => void>();
   vi.stubGlobal('Image', ImageStub);
@@ -45,8 +112,101 @@ function installImageHarness() {
     }),
     putImageData,
   } as unknown as CanvasRenderingContext2D);
-  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,decoded');
+  Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+    configurable: true,
+    value: (callback: BlobCallback) => callback(new Blob(['decoded'], { type: 'image/png' })),
+  });
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: () => 'blob:decoded-tiff' });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: () => {} });
 }
+
+type StubIfd = { width?: number; height?: number; [key: string]: unknown };
+type StubDecompressor = (
+  image: StubIfd,
+  ifds: unknown,
+  data: Uint8Array,
+  sourceOffset: number,
+  compressedLength: number,
+  compression: number,
+  target: Uint8Array,
+  targetOffset: number,
+  fillOrder: number
+) => void;
+type DecodeWithDecompressor = typeof decode & { _decompress?: StubDecompressor };
+const decodeWithDecompressor = decode as DecodeWithDecompressor;
+
+type DeflateSegment = { sourceOffset: number; compressedLength: number; targetOffset: number };
+
+function installDeflateDecodeHarness(input: Uint8Array, width: number, height: number, segments: DeflateSegment[]) {
+  void input;
+  const target = new Uint8Array(width * height * 4);
+  const page: StubIfd = {
+    t256: [width],
+    t257: [height],
+    t258: [8, 8, 8, 8],
+    t259: [8],
+    t262: [2],
+    t338: [2],
+    t273: segments.map((segment) => segment.sourceOffset),
+    t277: [4],
+    t278: [segments.length === height ? 1 : height],
+    t279: segments.map((segment) => segment.compressedLength),
+  };
+  decode.mockReturnValue([page]);
+  toRGBA8.mockImplementation((decodedPage: StubIfd) => decodedPage.data as Uint8Array);
+  decodeImage.mockImplementation((buffer: ArrayBuffer, decodedPage: StubIfd) => {
+    decodedPage.width = width;
+    decodedPage.height = height;
+    decodedPage.data = target;
+    const data = new Uint8Array(buffer);
+    for (const segment of segments) {
+      decodeWithDecompressor._decompress!(
+        decodedPage,
+        undefined,
+        data,
+        segment.sourceOffset,
+        segment.compressedLength,
+        8,
+        target,
+        segment.targetOffset,
+        1
+      );
+    }
+  });
+
+  const originalDecompress = vi.fn<StubDecompressor>(
+    (_image, _ifds, data, sourceOffset, length, compression, target, targetOffset) => {
+      if (compression === 1 || (length === target.length && compression !== 32767)) {
+        for (let i = 0; i < length; i += 1) {
+          target[targetOffset + i] = data[sourceOffset + i];
+        }
+      }
+    }
+  );
+  decodeWithDecompressor._decompress = originalDecompress;
+  return { page, target, originalDecompress };
+}
+
+// UTIF calls its hidden decompressor only while decodeImage runs. The production wrapper must
+// restore it even when a malformed Deflate stream throws.
+afterEach(() => {
+  delete decodeWithDecompressor._decompress;
+  if (originalCanvasToBlobDescriptor) {
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', originalCanvasToBlobDescriptor);
+  } else {
+    delete (HTMLCanvasElement.prototype as unknown as { toBlob?: unknown }).toBlob;
+  }
+  if (originalCreateObjectURLDescriptor) {
+    Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURLDescriptor);
+  } else {
+    delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+  }
+  if (originalRevokeObjectURLDescriptor) {
+    Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURLDescriptor);
+  } else {
+    delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
+  }
+});
 
 describe('TIFF encoding and decoding', () => {
   beforeEach(() => {
@@ -63,12 +223,23 @@ describe('TIFF encoding and decoding', () => {
 
   it('decodes the first TIFF page into a browser image', async () => {
     installImageHarness();
-    const page = { width: 2, height: 1 };
+    const page = {
+      width: 2,
+      height: 1,
+      t256: [2],
+      t257: [1],
+      t258: [8, 8, 8, 8],
+      t259: [1],
+      t262: [2],
+      t338: [2],
+      t273: [0],
+      t277: [4],
+    };
     const rgba = new Uint8Array([255, 0, 0, 255, 0, 0, 255, 255]);
     decode.mockReturnValue([page]);
     toRGBA8.mockReturnValue(rgba);
 
-    const pending = loadTiffFile(new Blob(['tiff']));
+    const pending = loadTiffFile(new Blob([new Uint8Array(8)]));
     await vi.waitFor(() => expect(imageStub).not.toBeNull());
     imageStub!.onload!.call(imageStub!, new Event('load'));
 
@@ -81,14 +252,114 @@ describe('TIFF encoding and decoding', () => {
     expect(Array.from(image.data)).toEqual(Array.from(rgba));
   });
 
+  it('unpremultiplies associated RGB alpha before displaying pixels', async () => {
+    installImageHarness();
+    const page = {
+      t256: [1],
+      t257: [1],
+      t258: [8, 8, 8, 8],
+      t259: [1],
+      t262: [2],
+      t273: [0],
+      t277: [4],
+      t278: [1],
+      t279: [4],
+      t338: [1],
+    };
+    decode.mockReturnValue([page]);
+    toRGBA8.mockReturnValue(new Uint8Array([64, 32, 0, 64]));
+
+    const pending = loadTiffFile(new Blob([new Uint8Array(4)]));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await expect(pending).resolves.toBe(imageStub);
+
+    expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual([255, 128, 0, 64]);
+  });
+
+  // UTIF normalizes decoded 16-bit samples to little-endian for both source byte orders.
+  it.each([
+    {
+      littleEndian: true,
+      samples: new Uint8Array([0xff, 0x00, 0, 0, 0, 0, 0, 0x10]),
+    },
+    {
+      littleEndian: false,
+      samples: new Uint8Array([0xff, 0x00, 0, 0, 0, 0, 0, 0x10]),
+    },
+  ])(
+    'unpremultiplies associated RGBA16 samples before conversion (little-endian: $littleEndian)',
+    async ({ littleEndian, samples }) => {
+      installImageHarness();
+      const page = {
+        isLE: littleEndian,
+        t256: [1],
+        t257: [1],
+        t258: [16, 16, 16, 16],
+        t259: [1],
+        t262: [2],
+        t273: [0],
+        t277: [4],
+        t278: [1],
+        t279: [samples.length],
+        t338: [1],
+      };
+      decode.mockReturnValue([page]);
+      toRGBA8.mockReset();
+
+      const pending = loadTiffFile(blobFromBytes(samples));
+      await vi.waitFor(() => expect(imageStub).not.toBeNull());
+      imageStub!.onload!.call(imageStub!, new Event('load'));
+      await expect(pending).resolves.toBe(imageStub);
+
+      expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual([16, 0, 0, 16]);
+      expect(toRGBA8).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ignores unspecified fourth RGB samples instead of treating them as alpha', async () => {
+    installImageHarness();
+    const page = {
+      t256: [1],
+      t257: [1],
+      t258: [8, 8, 8, 8],
+      t259: [1],
+      t262: [2],
+      t273: [0],
+      t277: [4],
+      t278: [1],
+      t279: [4],
+      t338: [0],
+    };
+    decode.mockReturnValue([page]);
+    toRGBA8.mockReturnValue(new Uint8Array([64, 32, 16, 0]));
+
+    const pending = loadTiffFile(new Blob([new Uint8Array(4)]));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await expect(pending).resolves.toBe(imageStub);
+
+    expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual([64, 32, 16, 255]);
+  });
+
   it('passes the raw file bytes to the decoder rather than a re-wrapped buffer', async () => {
     installImageHarness();
     const payload = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]);
-    const page = { width: 1, height: 1 };
+    const page = {
+      width: 1,
+      height: 1,
+      t256: [1],
+      t257: [1],
+      t258: [8],
+      t259: [1],
+      t262: [1],
+      t273: [0],
+      t277: [1],
+    };
     decode.mockReturnValue([page]);
     toRGBA8.mockReturnValue(new Uint8Array([0, 0, 0, 255]));
 
-    const pending = loadTiffFile(new Blob([payload], { type: 'image/tiff' }));
+    const pending = loadTiffFile(blobFromBytes(payload, { type: 'image/tiff' }));
     await vi.waitFor(() => expect(imageStub).not.toBeNull());
     imageStub!.onload!.call(imageStub!, new Event('load'));
     await pending;
@@ -99,8 +370,18 @@ describe('TIFF encoding and decoding', () => {
 
   it('always decodes and converts only the first page of a multi-page TIFF', async () => {
     installImageHarness();
-    const first = { width: 1, height: 1 };
-    const second = { width: 4, height: 4 };
+    const first = {
+      width: 1,
+      height: 1,
+      t256: [1],
+      t257: [1],
+      t258: [8],
+      t259: [1],
+      t262: [1],
+      t273: [0],
+      t277: [1],
+    };
+    const second = { width: 4, height: 4, t256: [4], t257: [4] };
     decode.mockReturnValue([first, second]);
     toRGBA8.mockReturnValue(new Uint8Array([7, 7, 7, 255]));
 
@@ -114,19 +395,24 @@ describe('TIFF encoding and decoding', () => {
     expect(putImageData.mock.calls[0][0]).toMatchObject({ width: 1, height: 1 });
   });
 
-  it('reads the page geometry only after the page has been decoded', async () => {
+  it('uses IFD geometry before decoding the page', async () => {
     installImageHarness();
-    // utif leaves `width`/`height` undefined until `decodeImage` runs, so reading them
-    // before that call would reject a perfectly valid file.
-    const page: { width?: number; height?: number } = {};
+    // UTIF sets `width`/`height` during `decodeImage`; the IFD dimensions still let us
+    // validate the budget before that call.
+    const page: { width?: number; height?: number; [key: string]: unknown } = {
+      t256: [3],
+      t257: [2],
+      t258: [8],
+      t259: [1],
+      t262: [1],
+      t273: [0],
+      t277: [1],
+    };
     decode.mockReturnValue([page]);
-    decodeImage.mockImplementation(() => {
-      page.width = 3;
-      page.height = 2;
-    });
+    decodeImage.mockImplementation((buffer: ArrayBuffer) => consumeStubSegments(buffer, page));
     toRGBA8.mockReturnValue(new Uint8Array(24));
 
-    const pending = loadTiffFile(new Blob(['tiff']));
+    const pending = loadTiffFile(new Blob([new Uint8Array(6)]));
     await vi.waitFor(() => expect(imageStub).not.toBeNull());
     imageStub!.onload!.call(imageStub!, new Event('load'));
     await expect(pending).resolves.toBe(imageStub);
@@ -137,7 +423,19 @@ describe('TIFF encoding and decoding', () => {
 
   it('rejects when the browser cannot decode the rasterised TIFF', async () => {
     installImageHarness();
-    decode.mockReturnValue([{ width: 1, height: 1 }]);
+    decode.mockReturnValue([
+      {
+        width: 1,
+        height: 1,
+        t256: [1],
+        t257: [1],
+        t258: [8],
+        t259: [1],
+        t262: [1],
+        t273: [0],
+        t277: [1],
+      },
+    ]);
     toRGBA8.mockReturnValue(new Uint8Array([1, 2, 3, 255]));
 
     const pending = loadTiffFile(new Blob(['tiff']));
@@ -145,6 +443,38 @@ describe('TIFF encoding and decoding', () => {
     imageStub!.onerror!.call(imageStub!, new Event('error'));
 
     await expect(pending).rejects.toThrow('Failed to decode TIFF image');
+  });
+
+  it('revokes the PNG object URL when image construction throws', async () => {
+    installImageHarness();
+    decode.mockReturnValue([
+      {
+        t256: [1],
+        t257: [1],
+        t258: [8],
+        t259: [1],
+        t262: [1],
+        t273: [0],
+        t277: [1],
+      },
+    ]);
+    toRGBA8.mockReturnValue(new Uint8Array([1, 2, 3, 255]));
+    const createObjectURL = vi.fn(() => 'blob:constructor-failure');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+    vi.stubGlobal(
+      'Image',
+      class {
+        constructor() {
+          throw new Error('image constructor failure');
+        }
+      }
+    );
+
+    await expect(loadTiffFile(new Blob(['tiff']))).rejects.toThrow('image constructor failure');
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:constructor-failure');
   });
 
   it('encodes canvas RGBA pixels as a TIFF blob', async () => {
@@ -231,6 +561,160 @@ describe('TIFF encoding and decoding', () => {
   });
 });
 
+describe('TIFF Deflate output budget', () => {
+  beforeEach(() => {
+    decode.mockReset();
+    decodeImage.mockReset();
+    toRGBA8.mockReset();
+  });
+
+  it('streams valid Deflate output into the target and preserves UTIF postprocessing', async () => {
+    installImageHarness();
+    const pixels = new Uint8Array([10, 20, 30, 40]);
+    const stream = deflate(pixels);
+    const { originalDecompress } = installDeflateDecodeHarness(stream, 1, 1, [
+      { sourceOffset: 0, compressedLength: stream.length, targetOffset: 0 },
+    ]);
+
+    const pending = loadTiffFile(blobFromBytes(stream, { type: 'image/tiff' }));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await expect(pending).resolves.toBe(imageStub);
+
+    expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual(Array.from(pixels));
+    expect(originalDecompress).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      undefined,
+      expect.any(Uint8Array),
+      0,
+      0,
+      1,
+      expect.any(Uint8Array),
+      0,
+      1
+    );
+  });
+
+  it('rejects gzip-wrapped data for TIFF Deflate', async () => {
+    const stream = gzip(new Uint8Array([1, 2, 3, 4]));
+    const { target, originalDecompress } = installDeflateDecodeHarness(stream, 1, 1, [
+      { sourceOffset: 0, compressedLength: stream.length, targetOffset: 0 },
+    ]);
+
+    await expect(loadTiffFile(blobFromBytes(stream, { type: 'image/tiff' }))).rejects.toThrow(
+      'Failed to decode TIFF Deflate stream'
+    );
+    expect(Array.from(target)).toEqual([0, 0, 0, 0]);
+    expect(originalDecompress).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('accepts more than 1024 individually bounded Deflate strips', async () => {
+    installImageHarness();
+    const row = new Uint8Array([1, 2, 3, 4]);
+    const stream = deflate(row);
+    const rowCount = 1025;
+    const input = new Uint8Array(stream.length * rowCount);
+    const segments = Array.from({ length: rowCount }, (_, index) => {
+      const sourceOffset = index * stream.length;
+      input.set(stream, sourceOffset);
+      return { sourceOffset, compressedLength: stream.length, targetOffset: index * row.length };
+    });
+    const { target } = installDeflateDecodeHarness(input, 1, rowCount, segments);
+
+    const pending = loadTiffFile(blobFromBytes(input, { type: 'image/tiff' }));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await expect(pending).resolves.toBe(imageStub);
+
+    expect(Array.from(target.slice(0, 8))).toEqual([1, 2, 3, 4, 1, 2, 3, 4]);
+    expect(Array.from(target.slice(-4))).toEqual([1, 2, 3, 4]);
+  });
+
+  it('stops an expanding stream before any chunk can exceed its target', async () => {
+    const stream = deflate(new Uint8Array([1, 2, 3, 4, 5]));
+    const { target, originalDecompress } = installDeflateDecodeHarness(stream, 1, 1, [
+      { sourceOffset: 0, compressedLength: stream.length, targetOffset: 0 },
+    ]);
+
+    await expect(loadTiffFile(blobFromBytes(stream, { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF Deflate output exceeds its target buffer.'
+    );
+    expect(Array.from(target)).toEqual([1, 2, 3, 4]);
+    expect(originalDecompress).not.toHaveBeenCalled();
+    expect(decodeWithDecompressor._decompress).toBe(originalDecompress);
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('rejects equal-length bytes that are not a Deflate stream', async () => {
+    const raw = new Uint8Array([9, 8, 7, 6]);
+    const { originalDecompress } = installDeflateDecodeHarness(raw, 1, 1, [
+      { sourceOffset: 0, compressedLength: raw.length, targetOffset: 0 },
+    ]);
+
+    await expect(loadTiffFile(blobFromBytes(raw, { type: 'image/tiff' }))).rejects.toThrow(
+      'Failed to decode TIFF Deflate stream'
+    );
+    expect(originalDecompress).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('rejects a complete Deflate stream that produces too few strip bytes', async () => {
+    const shortStream = deflate(new Uint8Array([1, 2, 3]));
+    const { originalDecompress } = installDeflateDecodeHarness(shortStream, 1, 1, [
+      { sourceOffset: 0, compressedLength: shortStream.length, targetOffset: 0 },
+    ]);
+
+    await expect(loadTiffFile(blobFromBytes(shortStream, { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF Deflate output does not match its strip geometry.'
+    );
+    expect(originalDecompress).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('rejects a truncated stream even when Pako reports no inflate error', async () => {
+    const expected = new Uint8Array(100_000).fill(7);
+    const completeStream = deflate(expected);
+    const truncated = completeStream.subarray(0, completeStream.length - 1);
+    const { originalDecompress } = installDeflateDecodeHarness(truncated, 50, 500, [
+      { sourceOffset: 0, compressedLength: truncated.length, targetOffset: 0 },
+    ]);
+
+    await expect(loadTiffFile(blobFromBytes(truncated, { type: 'image/tiff' }))).rejects.toThrow(
+      'Failed to decode TIFF Deflate stream.'
+    );
+    expect(originalDecompress).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('decodes separately bounded strips into their own remaining target regions', async () => {
+    installImageHarness();
+    const firstPixels = new Uint8Array([1, 2, 3, 4]);
+    const secondPixels = new Uint8Array([5, 6, 7, 8]);
+    const firstStream = deflate(firstPixels);
+    const secondStream = deflate(secondPixels);
+    const input = new Uint8Array(firstStream.length + secondStream.length);
+    input.set(firstStream);
+    input.set(secondStream, firstStream.length);
+    const { originalDecompress } = installDeflateDecodeHarness(input, 1, 2, [
+      { sourceOffset: 0, compressedLength: firstStream.length, targetOffset: 0 },
+      { sourceOffset: firstStream.length, compressedLength: secondStream.length, targetOffset: 4 },
+    ]);
+
+    const pending = loadTiffFile(blobFromBytes(input, { type: 'image/tiff' }));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await expect(pending).resolves.toBe(imageStub);
+
+    expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(originalDecompress).toHaveBeenCalledTimes(2);
+    expect(originalDecompress.mock.calls.map((call) => [call[5], call[7]])).toEqual([
+      [1, 0],
+      [1, 4],
+    ]);
+  });
+});
+
 describe('TIFF error paths', () => {
   beforeEach(() => {
     decode.mockReset();
@@ -256,7 +740,7 @@ describe('TIFF error paths', () => {
     await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
       'TIFF image has invalid dimensions'
     );
-    expect(decodeImage).toHaveBeenCalled();
+    expect(decodeImage).not.toHaveBeenCalled();
     expect(toRGBA8).not.toHaveBeenCalled();
   });
 
@@ -318,6 +802,33 @@ describe('TIFF raster byte budget', () => {
     vi.unstubAllGlobals();
   });
 
+  it('rejects negative dimensions before UTIF converts a negative row width to an unsigned allocation', async () => {
+    decode.mockReturnValue([{ t256: [-100], t257: [1], t258: [8], t277: [1] }]);
+
+    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF file is malformed: tag t256 values must be safe integers greater than or equal to 1.'
+    );
+    expect(decodeImage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'negative BitsPerSample', width: 1000, tags: { t258: [-1, -1, -1, -1], t277: [4] } },
+    { label: 'zero BitsPerSample', width: 1000, tags: { t258: [0, 0, 0, 0], t277: [4] } },
+    { label: 'negative SamplesPerPixel', width: 1000, tags: { t277: [-1] } },
+    {
+      label: 'negative CFA strip byte count',
+      width: 1,
+      tags: { t258: [8, 8, 8, 8], t277: [4], t262: [2], t338: [2], t278: [1], t279: [-1] },
+    },
+  ])('rejects $label before UTIF can derive an unsigned row allocation', async ({ width, tags }) => {
+    decode.mockReturnValue([{ t256: [width], t257: [1], t259: [1], t262: [2], t338: [2], ...tags }]);
+
+    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
+      /must be (safe integers greater than or equal to 1|positive integers)/
+    );
+    expect(decodeImage).not.toHaveBeenCalled();
+  });
+
   it('refuses a 65535×65535 header before decodeImage reaches its own allocation', async () => {
     decode.mockReturnValue([{ t256: [65535], t257: [65535] }]);
 
@@ -331,12 +842,11 @@ describe('TIFF raster byte budget', () => {
   it('refuses a header whose dimensions only materialise after decodeImage', async () => {
     // utif leaves `width`/`height` unset until `decodeImage` copies them off the IFD, so the
     // IFD is the only place a budget can catch this before the allocation.
-    const page: { width?: number; height?: number } = {};
+    const page: { width?: number; height?: number; [key: string]: unknown } = {
+      t256: [40000],
+      t257: [40000],
+    };
     decode.mockReturnValue([page]);
-    decodeImage.mockImplementation(() => {
-      page.width = 40000;
-      page.height = 40000;
-    });
 
     await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
       'TIFF image is too large to open (40000×40000). Maximum is 200000000 pixels.'
@@ -358,9 +868,29 @@ describe('TIFF raster byte budget', () => {
     expect(toRGBA8).not.toHaveBeenCalled();
   });
 
+  it('requires byte counts for uncompressed images split across multiple strips', async () => {
+    decode.mockReturnValue([
+      {
+        t256: [1],
+        t257: [2],
+        t258: [8],
+        t259: [1],
+        t262: [1],
+        t273: [0, 1],
+        t277: [1],
+        t278: [1],
+      },
+    ]);
+
+    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF file is malformed: multiple strips need byte counts.'
+    );
+    expect(decodeImage).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
-      'the largest document the New Image dialog can create',
+      'the largest 8-bit RGBA document the New Image dialog can create',
       {
         width: 10000,
         height: 10000,
@@ -368,12 +898,15 @@ describe('TIFF raster byte budget', () => {
         t257: [10000],
         t258: [8, 8, 8, 8],
         t277: [4],
-        t259: [1],
+        t259: [8],
         t262: [2],
+        t338: [2],
+        t273: [0],
+        t279: [1],
       },
     ],
     [
-      'a 16-bit RGBA page of that same size',
+      'a 16-bit RGBA page at those dimensions',
       {
         width: 10000,
         height: 10000,
@@ -381,29 +914,42 @@ describe('TIFF raster byte budget', () => {
         t257: [10000],
         t258: [16, 16, 16, 16],
         t277: [4],
-        t259: [1],
+        t259: [8],
         t262: [2],
+        t338: [2],
+        t273: [0],
+        t279: [1],
       },
     ],
-    [
-      'a greyscale page that sits exactly on the cap',
-      { width: 10000, height: 20000, t256: [10000], t257: [20000], t258: [8], t277: [1], t259: [1], t262: [1] },
-    ],
-  ])('decodes %s', async (_label, ifd) => {
-    // A budget under the dialog's own maximum is a budget that refuses files the app just
-    // created, and the refusal is silent until someone saves a document and cannot reopen it.
+  ])('admits %s through raster preflight without allocating the full test raster', async (_label, ifd) => {
     installImageHarness();
     const page = { ...ifd };
     decode.mockReturnValue([page]);
-    toRGBA8.mockReturnValue(new Uint8Array(4));
+    decodeImage.mockImplementation(() => {
+      throw new Error('reached bounded raster decoder');
+    });
 
-    const pending = loadTiffFile(new Blob(['tiff']));
-    await vi.waitFor(() => expect(imageStub).not.toBeNull());
-    imageStub!.onload!.call(imageStub!, new Event('load'));
-
-    await expect(pending).resolves.toBe(imageStub);
+    await expect(loadTiffFile(new Blob(['tiff']))).rejects.toThrow('reached bounded raster decoder');
     expect(decodeImage).toHaveBeenCalledExactlyOnceWith(expect.any(ArrayBuffer), page);
-    expect(toRGBA8).toHaveBeenCalledExactlyOnceWith(page);
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('refuses a page at the pixel ceiling when its display pipeline exceeds the TIFF byte budget', async () => {
+    decode.mockReturnValue([
+      {
+        t256: [10000],
+        t257: [20000],
+        t258: [8],
+        t277: [1],
+        t259: [1],
+        t262: [1],
+        t273: [0],
+      },
+    ]);
+
+    await expect(loadTiffFile(new Blob(['tiff']))).rejects.toThrow(/Decoding it would need more than 1600 MB/);
+    expect(decodeImage).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
   });
 
   it('refuses a small page whose bits-per-sample list is the allocation lever', async () => {
@@ -422,36 +968,84 @@ describe('TIFF raster byte budget', () => {
     expect(toRGBA8).not.toHaveBeenCalled();
   });
 
-  it('refuses a page whose row length alone runs past the byte budget', async () => {
-    // The sample counts agree here and the page is comfortably inside the pixel cap, so only
-    // the predicted `height * ceil(width * bipp / 8)` refuses it: six 32-bit samples is 24
-    // bytes per pixel, 1.92 GB over 10000×8000.
+  it('refuses a 200M-pixel 16-bit RGBA page whose full decode pipeline exceeds the byte budget', async () => {
     decode.mockReturnValue([
-      { t256: [10000], t257: [8000], t258: new Array(6).fill(32), t277: [6], t259: [1], t262: [2] },
+      {
+        t256: [10000],
+        t257: [20000],
+        t258: [16, 16, 16, 16],
+        t277: [4],
+        t259: [1],
+        t262: [2],
+        t338: [2],
+      },
     ]);
 
     await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
-      'TIFF image is too large to open (10000×8000). ' +
+      'TIFF image is too large to open (10000×20000). ' +
         'Decoding it would need more than 1600 MB, over the TIFF budget.'
     );
     expect(decodeImage).not.toHaveBeenCalled();
     expect(toRGBA8).not.toHaveBeenCalled();
   });
 
-  it('refuses a page whose strip byte counts enlarge the row past the budget', async () => {
-    // The `t262 === 32803` branch at `UTIF.js:119-121` replaces bipp wholesale with
-    // `round(t279 * 8 / (width * t278))`, so a one-row strip carrying a 2 GB byte count
-    // declares 16 Mbit per pixel. Every other tag on this page is an ordinary 8-bit RGBA IFD.
+  it('rejects unsupported CFA photometric data before UTIF enters its camera decoder', async () => {
     decode.mockReturnValue([
       {
         t256: [1000],
         t257: [1000],
-        t258: [8, 8, 8, 8],
-        t277: [4],
+        t258: [8],
+        t277: [1],
         t259: [1],
         t262: [32803],
+        t273: [0],
         t278: [1],
         t279: [2_000_000_000],
+      },
+    ]);
+
+    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF PhotometricInterpretation 32803 is not supported.'
+    );
+    expect(decodeImage).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('admits a valid RGB16 page near the byte ceiling without allocating the full test raster', async () => {
+    installImageHarness();
+    const page = {
+      width: 10000,
+      height: 12700,
+      t256: [10000],
+      t257: [12700],
+      t258: [16, 16, 16, 16],
+      t277: [4],
+      t259: [8],
+      t262: [2],
+      t338: [2],
+      t273: [0],
+      t279: [1],
+    };
+    decode.mockReturnValue([page]);
+    decodeImage.mockImplementation(() => {
+      throw new Error('reached bounded raster decoder');
+    });
+
+    await expect(loadTiffFile(new Blob(['tiff']))).rejects.toThrow('reached bounded raster decoder');
+    expect(decodeImage).toHaveBeenCalledOnce();
+    expect(toRGBA8).not.toHaveBeenCalled();
+  });
+
+  it('rejects a valid RGB16 page above the TIFF byte ceiling', async () => {
+    decode.mockReturnValue([
+      {
+        t256: [10000],
+        t257: [12800],
+        t258: [16, 16, 16, 16],
+        t277: [4],
+        t259: [1],
+        t262: [2],
+        t338: [2],
       },
     ]);
 
@@ -462,52 +1056,16 @@ describe('TIFF raster byte budget', () => {
     expect(toRGBA8).not.toHaveBeenCalled();
   });
 
-  it('decodes a page predicting exactly the byte ceiling, because the check is strictly greater-than', async () => {
-    // Nothing else in the suite sits on `MAX_TIFF_BYTES`, so without this case flipping the
-    // comparison to `>=` is invisible — an off-by-one that would refuse a file the budget
-    // admits. 10000×8000 at five 32-bit samples is 160 bits per pixel, so the predicted buffer is
-    // `8000 × ceil(10000 × 160 / 8)` = 8000 × 200000 = 1,600,000,000 exactly: 8e7 pixels, a
-    // comfortable 40% of the pixel cap, on the byte cap itself.
-    installImageHarness();
-    const page = {
-      width: 10000,
-      height: 8000,
-      t256: [10000],
-      t257: [8000],
-      t258: new Array(5).fill(32),
-      t277: [5],
-      t259: [1],
-      t262: [2],
-    };
-    decode.mockReturnValue([page]);
-    toRGBA8.mockReturnValue(new Uint8Array(4));
-
-    const pending = loadTiffFile(new Blob(['tiff']));
-    await vi.waitFor(() => expect(imageStub).not.toBeNull());
-    imageStub!.onload!.call(imageStub!, new Event('load'));
-
-    await expect(pending).resolves.toBe(imageStub);
-  });
-
-  it('refuses the very next row, which is the smallest prediction over the byte ceiling', async () => {
-    decode.mockReturnValue([
-      { t256: [10000], t257: [8001], t258: new Array(5).fill(32), t277: [5], t259: [1], t262: [2] },
-    ]);
-
-    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
-      /Decoding it would need more than 1600 MB/
-    );
-    expect(decodeImage).not.toHaveBeenCalled();
-  });
-
-  it('refuses a header whose bit depth is unreadable rather than assuming it is small', async () => {
+  it('rejects a header whose bit depth is unreadable rather than assuming it is small', async () => {
     // `NaN > ceiling` is false, so an unparseable bit depth has to be refused on its own:
     // a budget that cannot read the value is not evidence of a small image.
     decode.mockReturnValue([
       { t256: [1000], t257: [1000], t258: [NaN, NaN, NaN, NaN], t277: [4], t259: [1], t262: [2] },
     ]);
 
-    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(/over the TIFF budget/);
+    await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
+      'TIFF file is malformed: tag t258 values must be safe integers greater than or equal to 1.'
+    );
     expect(decodeImage).not.toHaveBeenCalled();
   });
 
@@ -518,6 +1076,26 @@ describe('TIFF raster byte budget', () => {
    * tile buffer is added to the page buffer, not an alternative to it — and a tile is a tag pair,
    * so a ~200-byte file gets to choose its size independently of the page's geometry.
    */
+  it('accounts for PNG and browser image buffers before raster decoding', async () => {
+    decode.mockReturnValue([
+      {
+        t256: [20000],
+        t257: [10000],
+        t258: [1],
+        t277: [1],
+        t259: [1],
+        t262: [1],
+        t273: [0],
+        t279: [1],
+      },
+    ]);
+
+    await expect(loadTiffFile(new Blob([new Uint8Array(8)]))).rejects.toThrow(
+      /Decoding it would need more than 1600 MB/
+    );
+    expect(decodeImage).not.toHaveBeenCalled();
+  });
+
   describe('the tile buffer of a tiled page', () => {
     it('refuses a tiled page whose tile buffer alone runs past the byte budget', async () => {
       // 1000×1000 is 1/200th of the pixel cap and its page buffer is 4 MB, so neither the pixel
@@ -533,6 +1111,7 @@ describe('TIFF raster byte budget', () => {
           t277: [4],
           t259: [1],
           t262: [2],
+          t338: [2],
           t322: [23168],
           t323: [23168],
         },
@@ -558,6 +1137,7 @@ describe('TIFF raster byte budget', () => {
           t277: [4],
           t259: [1],
           t262: [2],
+          t338: [2],
           t322: [18000],
           t323: [18000],
         },
@@ -574,21 +1154,23 @@ describe('TIFF raster byte budget', () => {
       // a real tiled TIFF has, and it must not be refused by a rule built for the pathological one.
       installImageHarness();
       const page = {
-        width: 10000,
-        height: 10000,
-        t256: [10000],
-        t257: [10000],
-        t258: [8, 8, 8, 8],
-        t277: [4],
+        width: 16,
+        height: 16,
+        t256: [16],
+        t257: [16],
+        t258: [8],
+        t277: [1],
         t259: [1],
-        t262: [2],
-        t322: [256],
-        t323: [256],
+        t262: [1],
+        t322: [16],
+        t323: [16],
+        t324: [0],
+        t325: [256],
       };
       decode.mockReturnValue([page]);
-      toRGBA8.mockReturnValue(new Uint8Array(4));
+      toRGBA8.mockReturnValue(new Uint8Array(16 * 16 * 4));
 
-      const pending = loadTiffFile(new Blob(['tiff']));
+      const pending = loadTiffFile(new Blob([new Uint8Array(256)]));
       await vi.waitFor(() => expect(imageStub).not.toBeNull());
       imageStub!.onload!.call(imageStub!, new Event('load'));
 
@@ -602,33 +1184,29 @@ describe('TIFF raster byte budget', () => {
       // size instead — which is the same `null` an unreadable bit depth produces, and equally not
       // evidence of a small image. Paired with the 256×256-tile case above, which has both tags.
       decode.mockReturnValue([
-        { t256: [1000], t257: [1000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t322: [256] },
+        { t256: [1000], t257: [1000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t338: [2], t322: [256] },
       ]);
 
       await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
-        'TIFF file is malformed: it declares a 256×absent tile. TileWidth and TileLength are multiples of 16.'
+        'TIFF file is malformed: TileWidth and TileLength must be declared together.'
       );
       expect(decodeImage).not.toHaveBeenCalled();
     });
 
     it.each([
-      { label: 'a zero tile width', t322: [0], t323: [256], declared: '0×256' },
-      { label: 'a zero tile length', t322: [256], t323: [0], declared: '256×0' },
-      { label: 'both tile axes zero', t322: [0], t323: [0], declared: '0×0' },
-      { label: 'a negative tile width', t322: [-256], t323: [256], declared: '-256×256' },
-      { label: 'a negative tile length', t322: [256], t323: [-256], declared: '256×-256' },
-    ])('refuses $label, because UTIF divides by it', async ({ t322, t323, declared }) => {
-      // `ceil(0 * th * bipp / 8)` is 0, so a cost-based budget reads a zero tile as free and waves
-      // the page through. UTIF then computes `tx = Math.floor((width + tw - 1) / tw)`, which is
-      // `Infinity` for `tw === 0`, and `for (x = 0; x < tx; x++)` never terminates. This is the
-      // same ~200-byte file as the 2.15 GB case, and hanging the tab is worse than the allocation:
-      // the guard has to refuse a tile it cannot divide by rather than price it.
+      { label: 'a zero tile width', t322: [0], t323: [256] },
+      { label: 'a zero tile length', t322: [256], t323: [0] },
+      { label: 'both tile axes zero', t322: [0], t323: [0] },
+      { label: 'a negative tile width', t322: [-256], t323: [256] },
+      { label: 'a negative tile length', t322: [256], t323: [-256] },
+    ])('refuses $label, because UTIF divides by it', async ({ t322, t323 }) => {
       decode.mockReturnValue([
-        { t256: [1000], t257: [1000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t322, t323 },
+        { t256: [1000], t257: [1000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t338: [2], t322, t323 },
       ]);
 
+      const invalidTag = t322[0]! <= 0 ? 't322' : 't323';
       await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
-        `TIFF file is malformed: it declares a ${declared} tile.`
+        'TIFF file is malformed: tag ' + invalidTag + ' values must be safe integers greater than or equal to 1.'
       );
       expect(decodeImage).not.toHaveBeenCalled();
       expect(toRGBA8).not.toHaveBeenCalled();
@@ -646,23 +1224,14 @@ describe('TIFF raster byte budget', () => {
       // Per-tile work is proportional to the tile area, so the count dominates and the *cheapest*
       // tile to cost is the one that costs the most time. No buffer ceiling can see that.
       decode.mockReturnValue([
-        { t256: [10000], t257: [10000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t322, t323 },
+        { t256: [10000], t257: [10000], t258: [8, 8, 8, 8], t277: [4], t259: [1], t262: [2], t338: [2], t322, t323 },
       ]);
 
       await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(/multiples of 16/);
       expect(decodeImage).not.toHaveBeenCalled();
     });
 
-    it('sizes the tile buffer by the row length a 32803 page replaces bipp with', async () => {
-      // `t262 === 32803` with `t278`/`t279` replaces `bitsPerPixel` wholesale with
-      // `round(t279 * 8 / (width * t278))` — 100 here, against the 32 the `t258` list declares —
-      // and UTIF sizes `tbuff` by that same replaced value. So the tile term has to read
-      // `bitsPerPixel` *after* the replacement.
-      //
-      // The geometry is chosen so the two ordersings disagree rather than merely both refusing:
-      // at 100 bits per pixel the prediction is 2,136,579,200 and the page is refused, while at
-      // the `t258`-declared 32 it is 1,499,705,344 and the page is admitted. Reading `bitsPerPixel`
-      // before the replacement is therefore not a smaller refusal — it is no refusal at all.
+    it('rejects unsupported CFA photometric data before allocating a tile buffer', async () => {
       decode.mockReturnValue([
         {
           t256: [10000],
@@ -679,26 +1248,19 @@ describe('TIFF raster byte budget', () => {
       ]);
 
       await expect(loadTiffFile(new Blob(['tiff'], { type: 'image/tiff' }))).rejects.toThrow(
-        'TIFF image is too large to open (10000×9600). ' +
-          'Decoding it would need more than 1600 MB, over the TIFF budget.'
+        'TIFF PhotometricInterpretation 32803 is not supported.'
       );
       expect(decodeImage).not.toHaveBeenCalled();
+      expect(toRGBA8).not.toHaveBeenCalled();
     });
   });
 
-  it('leaves an IFD without usable geometry tags to the post-decode guard', async () => {
-    // `UTIF.decode` always writes t256/t257, but a page the mock hands over without them
-    // must not be rejected for the budget — only for the dimensions.
-    installImageHarness();
+  it('rejects an IFD without geometry tags before decoding the page', async () => {
     decode.mockReturnValue([{ width: 2, height: 1 }]);
-    toRGBA8.mockReturnValue(new Uint8Array(8));
 
-    const pending = loadTiffFile(new Blob(['tiff']));
-    await vi.waitFor(() => expect(imageStub).not.toBeNull());
-    imageStub!.onload!.call(imageStub!, new Event('load'));
-
-    await expect(pending).resolves.toBe(imageStub);
-    expect(toRGBA8).toHaveBeenCalledExactlyOnceWith({ width: 2, height: 1 });
+    await expect(loadTiffFile(new Blob(['tiff']))).rejects.toThrow('TIFF image has invalid dimensions');
+    expect(decodeImage).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
   });
 
   describe('the encoder obeys the same budget', () => {
@@ -733,19 +1295,23 @@ describe('TIFF raster byte budget', () => {
       expect(encodeImage).not.toHaveBeenCalled();
     });
 
-    it('encodes a canvas sitting exactly on the pixel cap, which is what makes the byte cap unreachable here', async () => {
-      // The pixel cap is `MAX_CREATABLE_DOCUMENT_PIXELS × 2`. A canvas on it rasterises to
-      // `200000000 × 4` = 800 MB, which is *half* the 1.6 GB byte cap — so a save-side byte guard
-      // would be a check no input can fail, and this case is the one that shows it: the ceiling
-      // that refuses is the pixel one, one order of magnitude below the byte one.
-      encodeImage.mockReturnValue(new ArrayBuffer(4));
+    it('refuses zero-sized canvas dimensions before reading pixels', async () => {
+      const getContext = vi.fn();
+      const canvas = { width: 0, height: 1, getContext } as unknown as HTMLCanvasElement;
 
-      const blob = await encodeTiff(canvasOf(20000, 10000));
+      await expect(encodeTiff(canvas)).rejects.toThrow('TIFF image has invalid dimensions');
+      expect(getContext).not.toHaveBeenCalled();
+    });
 
-      expect(encodeImage).toHaveBeenCalledExactlyOnceWith(expect.any(Uint8ClampedArray), 20000, 10000, {
-        t338: [2],
-      });
-      expect(blob.type).toBe('image/tiff');
+    it('refuses a canvas whose saved TIFF would exceed the decoder reopen budget', async () => {
+      const getContext = vi.fn();
+      const canvas = { width: 20000, height: 10000, getContext } as unknown as HTMLCanvasElement;
+
+      await expect(encodeTiff(canvas)).rejects.toThrow(
+        'TIFF image is too large to save (20000×10000). Saving it would exceed the 1600 MB TIFF reopen budget.'
+      );
+      expect(getContext).not.toHaveBeenCalled();
+      expect(encodeImage).not.toHaveBeenCalled();
     });
   });
 });

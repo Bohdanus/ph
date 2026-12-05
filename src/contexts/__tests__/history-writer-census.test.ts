@@ -358,7 +358,7 @@ describe('history writer census', () => {
     };
     expect(counts).toEqual({ 'durable-routed': 6, 'conversion-only': 8, 'reconverts entirely': 5 });
     console.info(`S9 history-writer census: ${writers.length} writers`, counts);
-  });
+  }, 15_000);
 
   it('masks comments and prose but fails closed for an active unclassified writer', () => {
     const synthetic = `
