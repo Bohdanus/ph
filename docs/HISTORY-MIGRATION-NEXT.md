@@ -57,6 +57,17 @@ owner-directed disposition and the PEWORK-14 write window is reconciled, rerun t
 gate, sync only to exact live `origin/main`, review the four semantic overlaps, and rerun required
 validation on that exact composed candidate before using the pinned landing workflow.
 
+### Post-push documentation receipt — 2026-12-05 11:47 CET
+
+The 11:38 CET reconciliation was committed as docs-only `3331817b6883ac273d19728dab9f9c673660b4a1`,
+tree `e58d17f2e39952d0e37677efae18e71d0053a2d0`, and pushed to the canonical topic branch. The
+normal commit hooks and normal pre-push gate completed successfully. Live `origin` reports the topic
+at `3331817b6` and `main` at `aed12e4c`. A post-push scoped `repo:state` recheck still exits 1 on the
+same single parent `BISECT_LOG` landing blocker. The merge-tree hash above was computed against the
+pre-doc-checkpoint candidate `4fddf3e`; recalculate it against the current candidate before sync.
+This checkpoint changes no source or tests and does not change any renderer or history-authority
+gate.
+
 ## Previous continuation reconciliation — 2026-12-05 10:23 CET, candidate pushed; sync held
 
 ### Candidate refs and landing state
