@@ -4,7 +4,7 @@ import DesktopHeader from '../DesktopHeader.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { createMockLayers } from '../../../__tests__/fixtures/layer.ts';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
-import { DEFAULT_VIEW_STATE } from '../../../contexts/view-state.ts';
+import { DEFAULT_VIEW_STATE, type ViewState } from '../../../contexts/view-state.ts';
 
 const committedLayers = createMockLayers(1);
 
@@ -22,7 +22,16 @@ const storeState = vi.hoisted(() => ({
   hasImage: true,
   selections: [] as Array<{ id: string }>,
   toolName: 'draw' as ToolName,
-  viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
+  viewState: {
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    fitScaleCompensation: 1,
+    rotation: 0,
+    fitToScreen: true,
+    scrubbyZoomEnabled: true,
+    showPixelGrid: true,
+  } as ViewState,
   setViewState: vi.fn(),
 }));
 
@@ -85,7 +94,16 @@ const defaultStore = {
   hasImage: true,
   selections: [] as Array<{ id: string }>,
   toolName: 'draw' as ToolName,
-  viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
+  viewState: {
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    fitScaleCompensation: 1,
+    rotation: 0,
+    fitToScreen: true,
+    scrubbyZoomEnabled: true,
+    showPixelGrid: true,
+  },
   setViewState: vi.fn(),
 };
 
@@ -1010,13 +1028,19 @@ describe('DesktopHeader View menu edge cases', () => {
       fitScaleCompensation: 1,
       rotation: 0,
       fitToScreen: false,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
     };
     renderHeader();
 
     openMenu('View');
     fireEvent.click(screen.getByTestId('view-menu-fit-on-screen-button'));
 
-    expect(storeState.setViewState).toHaveBeenCalledWith(DEFAULT_VIEW_STATE);
+    expect(storeState.setViewState).toHaveBeenCalledWith({
+      ...DEFAULT_VIEW_STATE,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    });
   });
 
   it('100% command works correctly with non-zero pan and rotation', () => {

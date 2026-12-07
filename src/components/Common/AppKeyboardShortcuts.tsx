@@ -13,7 +13,12 @@ import type { TonalRange } from '../../tools/dodgeBurn.ts';
 import type { SpongeMode } from '../../tools/sponge.ts';
 import type { FigureType } from '../../tools/shape.ts';
 import type { ToolName, ToolPatch } from '../../contexts/tool-types.ts';
-import { absoluteViewZoom, DEFAULT_VIEW_STATE, relativeViewZoomForMagnification } from '../../contexts/view-state.ts';
+import {
+  absoluteViewZoom,
+  DEFAULT_VIEW_STATE,
+  relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
+} from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { usePanelLayout } from '../../contexts/PanelLayout.tsx';
@@ -650,7 +655,7 @@ export const AppKeyboardShortcuts = () => {
     preventDefault: true,
     enabled: hasImage,
     mutatesDocument: false,
-    onKeyDown: () => setViewState(DEFAULT_VIEW_STATE),
+    onKeyDown: () => setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE)),
   });
 
   useKeyDownShortcut({
