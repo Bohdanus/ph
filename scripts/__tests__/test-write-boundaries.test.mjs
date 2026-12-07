@@ -37,6 +37,11 @@ const REVIEWED = {
       'A symlink to the real scripts directory is created in a unique temporary directory and removed afterwards; the spawned script is quiet-command.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
   },
+  'dispose-worktree-salvage-bytes.test.mjs': {
+    scope:
+      'The Git fixture is a unique temporary repository that is removed afterwards; Git is run with an explicit cwd.',
+    patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=1`,
+  },
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,

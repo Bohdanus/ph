@@ -86,6 +86,7 @@ const BUDGETED = [
   'agents-citations.test.mjs',
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
+  'dispose-worktree-salvage-bytes.test.mjs',
   'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
   'install-hook.test.mjs',
