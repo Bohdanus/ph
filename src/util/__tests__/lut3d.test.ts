@@ -85,8 +85,27 @@ describe('parseCubeLut', () => {
     ['bad domain', `DOMAIN_MIN 1 1 1\nDOMAIN_MAX 0 0 0\n${cubeText(2, identityFn)}`],
     ['extra rows', `${cubeText(2, identityFn)}\n0 0 0`],
     ['data before size', '0 0 0\nLUT_3D_SIZE 2'],
+    ['duplicate size', `LUT_3D_SIZE 3\n${cubeText(2, identityFn)}`],
+    ['size after data', `${cubeText(3, identityFn).split('\n').slice(0, 10).join('\n')}\nLUT_3D_SIZE 2`],
+    ['domain after data', `${cubeText(2, identityFn)}\nDOMAIN_MIN 0 0 0`],
+    ['short input range', `LUT_3D_INPUT_RANGE 0\n${cubeText(2, identityFn)}`],
   ])('rejects %s', (_name, text) => {
     expect(() => parseCubeLut(text)).toThrow(CubeLutParseError);
+  });
+
+  it("reads Resolve's LUT_3D_INPUT_RANGE as the domain on every channel", () => {
+    const lut = parseCubeLut(`LUT_3D_INPUT_RANGE -1 3\n${cubeText(2, identityFn)}`);
+    expect(lut.domainMin).toEqual([-1, -1, -1]);
+    expect(lut.domainMax).toEqual([3, 3, 3]);
+    expect(sampleLut3DTetrahedral(lut, [1, 1, 1])[0]).toBeCloseTo(0.5, 6);
+  });
+
+  it('clamps infinite input to its own edge and NaN to the domain minimum', () => {
+    const lut = buildLut3D(5, identityFn);
+    expect(sampleLut3DTetrahedral(lut, [Infinity, 0.5, 0.5])).toEqual([1, 0.5, 0.5]);
+    expect(sampleLut3DTetrahedral(lut, [-Infinity, 0.5, 0.5])).toEqual([0, 0.5, 0.5]);
+    expect(sampleLut3DTetrahedral(lut, [Number.NaN, 0.5, 0.5])).toEqual([0, 0.5, 0.5]);
+    expect(sampleLut3DTetrahedralExtrapolated(lut, [Infinity, 0.5, 0.5])[0]).toBe(1);
   });
 });
 
@@ -232,6 +251,12 @@ describe('mixLutStrength', () => {
 });
 
 describe('ACEScct shaper', () => {
+  it('pins the S-2016-001 reference points', () => {
+    expect(acesCctEncode(0)).toBeCloseTo(0.0729055341958355, 14);
+    expect(acesCctEncode(1)).toBeCloseTo(0.554794520547945, 14);
+    expect(acesCctEncode(0.0078125)).toBeCloseTo(0.155251141552511, 14);
+  });
+
   it('maps scene mid grey 0.18 to the published 0.4135884', () => {
     expect(acesCctEncode(0.18)).toBeCloseTo(0.4135884, 6);
   });

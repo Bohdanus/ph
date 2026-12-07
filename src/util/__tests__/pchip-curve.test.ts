@@ -260,4 +260,25 @@ describe('curve application modes', () => {
     ]);
     expect(applyShaperCurve(identity, 4)).toBeGreaterThan(3.9);
   });
+
+  it('continues past the shaper ceiling instead of clipping', () => {
+    const identity = bakeCurveLut([
+      [0, 0],
+      [1, 1],
+    ]);
+    const ceiling = 2 ** DEFAULT_LOG2_SHAPER.maxEv;
+    for (const value of [ceiling * 1.5, 100, 1000]) {
+      expect(applyShaperCurve(identity, value) / value).toBeCloseTo(1, 3);
+    }
+    // A roll-off whose top segment flattens still maps brighter input to brighter output.
+    const rollOff = bakeCurveLut([
+      [0, 0],
+      [0.5, 0.6],
+      [1, 0.9],
+    ]);
+    const outputs = [ceiling, 100, 1000].map((value) => applyShaperCurve(rollOff, value));
+    expect(outputs[1]!).toBeGreaterThan(outputs[0]!);
+    expect(outputs[2]!).toBeGreaterThan(outputs[1]!);
+    expect(outputs[2]!).toBeLessThan(1000);
+  });
 });

@@ -41,7 +41,11 @@ function parseTriple(tokens: string[], keyword: string, lineNumber: number): Rgb
   return [values[0]!, values[1]!, values[2]!];
 }
 
-/** Parse an Adobe/Resolve `.cube` 3D LUT. 1D LUTs are rejected. */
+/**
+ * Parse an Adobe/Resolve `.cube` 3D LUT. 1D LUTs are rejected. Resolve's
+ * `LUT_3D_INPUT_RANGE min max` is read as the same domain on all three channels. Header
+ * keywords must come before the first data row, and LUT_3D_SIZE may appear only once.
+ */
 export function parseCubeLut(text: string): Lut3D {
   let size = 0;
   let title: string | undefined;
@@ -62,7 +66,10 @@ export function parseCubeLut(text: string): Lut3D {
       title = line.slice(5).trim().replace(/^"|"$/g, '');
     } else if (keyword === 'LUT_1D_SIZE') {
       throw new CubeLutParseError('1D LUTs are not supported', lineNumber);
+    } else if (data !== null && !/^[-+.\d]/.test(keyword)) {
+      throw new CubeLutParseError(`Header keyword ${tokens[0]} after data rows`, lineNumber);
     } else if (keyword === 'LUT_3D_SIZE') {
+      if (size !== 0) throw new CubeLutParseError('Duplicate LUT_3D_SIZE', lineNumber);
       size = Number(tokens[1]);
       if (!Number.isInteger(size) || size < MIN_LUT3D_SIZE || size > MAX_LUT3D_SIZE) {
         throw new CubeLutParseError(
@@ -74,7 +81,14 @@ export function parseCubeLut(text: string): Lut3D {
       domainMin = parseTriple(tokens, 'DOMAIN_MIN', lineNumber);
     } else if (keyword === 'DOMAIN_MAX') {
       domainMax = parseTriple(tokens, 'DOMAIN_MAX', lineNumber);
-    } else if (/^[+-.\d]/.test(keyword)) {
+    } else if (keyword === 'LUT_3D_INPUT_RANGE') {
+      const range = tokens.slice(1).map(Number);
+      if (tokens.length !== 3 || range.some((value) => !Number.isFinite(value))) {
+        throw new CubeLutParseError('LUT_3D_INPUT_RANGE needs two numbers', lineNumber);
+      }
+      domainMin = [range[0]!, range[0]!, range[0]!];
+      domainMax = [range[1]!, range[1]!, range[1]!];
+    } else if (/^[-+.\d]/.test(keyword)) {
       if (size === 0) throw new CubeLutParseError('Data before LUT_3D_SIZE', lineNumber);
       if (data === null) data = new Float32Array(size * size * size * 3);
       const triple = parseTriple(['', ...tokens], 'data row', lineNumber);
@@ -125,7 +139,12 @@ export function buildLut3D(size: number, fn: (r: number, g: number, b: number) =
 function normalizeAxis(lut: Lut3D, value: number, axis: 0 | 1 | 2): number {
   const min = lut.domainMin[axis];
   const span = lut.domainMax[axis] - min;
-  return Number.isFinite(value) ? (value - min) / span : 0;
+  // NaN has no position, so it maps to the domain minimum. Infinities clamp to their own
+  // edge instead of folding onto the minimum.
+  if (Number.isNaN(value)) return 0;
+  if (value === Infinity) return 1;
+  if (value === -Infinity) return 0;
+  return (value - min) / span;
 }
 
 function clamp01(value: number): number {

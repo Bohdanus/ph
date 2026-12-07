@@ -71,7 +71,7 @@ export function normalizeCurveKnots(knots: ReadonlyArray<CurveKnot>): CurveKnot[
  * Build the monotone Hermite tangents (Fritsch & Carlson 1980). Steps: secant slopes;
  * a zero tangent at any local extremum or flat segment; the mean of neighbouring secants
  * elsewhere; end tangents equal to the adjoining secant; then shrink (alpha, beta) onto the
- * radius-3 circle wherever it leaves it, which is the necessary and sufficient region for
+ * radius-3 circle wherever it leaves it, which is a sufficient (not necessary) region for
  * a monotone segment once both tangents share the secant's sign.
  */
 export function buildPchipCurve(knots: ReadonlyArray<CurveKnot>): PchipCurve {
@@ -182,9 +182,21 @@ export function decodeLog2Shaper(t: number, shaper: Log2Shaper = DEFAULT_LOG2_SH
   return Math.max(0, 2 ** (shaper.minEv + clamp01(t) * range) - shaperFloor(shaper));
 }
 
-/** Apply a curve baked in shaper space to one linear-light value. Negative input maps to 0. */
+/**
+ * Apply a curve baked in shaper space to one linear-light value. Negative input maps to 0.
+ * Above the shaper ceiling (2^maxEv) the curve continues in log2 space along the slope of
+ * its last baked segment, so super-whites are not clipped: an identity curve passes them
+ * through and a highlight roll-off keeps compressing.
+ */
 export function applyShaperCurve(lut: Float32Array, linear: number, shaper: Log2Shaper = DEFAULT_LOG2_SHAPER): number {
-  return decodeLog2Shaper(sampleLut1D(lut, encodeLog2Shaper(linear, shaper)), shaper);
+  const range = shaper.maxEv - shaper.minEv;
+  const value = Math.max(0, Number.isFinite(linear) ? linear : linear === Infinity ? Number.MAX_VALUE : 0);
+  const t = (Math.log2(value + shaperFloor(shaper)) - shaper.minEv) / range;
+  if (!(t > 1) || lut.length < 2) return decodeLog2Shaper(sampleLut1D(lut, t), shaper);
+  const last = lut.length - 1;
+  const slope = (lut[last]! - lut[last - 1]!) * last;
+  const curved = lut[last]! + (t - 1) * Math.max(0, slope);
+  return Math.max(0, 2 ** (shaper.minEv + curved * range) - shaperFloor(shaper));
 }
 
 /** Film-like mode: curve the luminance and scale RGB by the ratio, which keeps hue. */
