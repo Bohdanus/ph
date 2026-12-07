@@ -34,24 +34,26 @@ vec3 blendDissolve(vec3 base, vec3 blend) { return blend; }
 vec3 blendDarken(vec3 base, vec3 blend) { return min(base, blend); }
 vec3 blendMultiply(vec3 base, vec3 blend) { return base * blend; }
 vec3 blendColorBurn(vec3 base, vec3 blend) {
-  return blend == vec3(0.0) ? vec3(0.0) : max(1.0 - (1.0 - base) / blend, 0.0);
+  vec3 safeBlend = max(blend, vec3(1e-6));
+  return max(1.0 - (1.0 - base) / safeBlend, 0.0);
 }
 vec3 blendLinearBurn(vec3 base, vec3 blend) { return max(base + blend - 1.0, 0.0); }
 vec3 blendDarkerColor(vec3 base, vec3 blend) {
-  float lb = dot(base, vec3(0.3, 0.59, 0.11));
-  float ll = dot(blend, vec3(0.3, 0.59, 0.11));
+  float lb = dot(base, vec3(0.2126, 0.7152, 0.0722));
+  float ll = dot(blend, vec3(0.2126, 0.7152, 0.0722));
   return ll < lb ? blend : base;
 }
 
 vec3 blendLighten(vec3 base, vec3 blend) { return max(base, blend); }
 vec3 blendScreen(vec3 base, vec3 blend) { return 1.0 - (1.0 - base) * (1.0 - blend); }
 vec3 blendColorDodge(vec3 base, vec3 blend) {
-  return blend == vec3(1.0) ? vec3(1.0) : min(base / (1.0 - blend), 1.0);
+  vec3 safeDenom = max(1.0 - blend, vec3(1e-6));
+  return min(base / safeDenom, vec3(1.0));
 }
 vec3 blendLinearDodge(vec3 base, vec3 blend) { return min(base + blend, 1.0); }
 vec3 blendLighterColor(vec3 base, vec3 blend) {
-  float lb = dot(base, vec3(0.3, 0.59, 0.11));
-  float ll = dot(blend, vec3(0.3, 0.59, 0.11));
+  float lb = dot(base, vec3(0.2126, 0.7152, 0.0722));
+  float ll = dot(blend, vec3(0.2126, 0.7152, 0.0722));
   return ll > lb ? blend : base;
 }
 
@@ -97,10 +99,11 @@ vec3 blendDifference(vec3 base, vec3 blend) { return abs(base - blend); }
 vec3 blendExclusion(vec3 base, vec3 blend) { return base + blend - 2.0 * base * blend; }
 vec3 blendSubtract(vec3 base, vec3 blend) { return max(base - blend, 0.0); }
 vec3 blendDivide(vec3 base, vec3 blend) {
-  return blend > vec3(0.0) ? min(vec3(1.0), base / blend) : vec3(1.0);
+  vec3 safeBlend = max(blend, vec3(1e-6));
+  return min(vec3(1.0), base / safeBlend);
 }
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec3 setLuminosity(vec3 c, float lum) {
   float d = lum - luminance(c);
@@ -137,7 +140,8 @@ vec3 blendLuminosity(vec3 base, vec3 blend) {
 }
 
 vec3 blendReflect(vec3 base, vec3 blend) {
-  return blend == vec3(1.0) ? vec3(1.0) : min(base * base / (1.0 - blend), 1.0);
+  vec3 safeDenom = max(1.0 - blend, vec3(1e-6));
+  return min(base * base / safeDenom, vec3(1.0));
 }
 vec3 blendGlow(vec3 base, vec3 blend) {
   return blendReflect(blend, base);
@@ -157,10 +161,10 @@ vec3 linearToSRGB(vec3 c) {
   return mix(low, high, step(vec3(0.0031308), c));
 }
 
-vec3 applyBlendMode(vec3 base, vec3 blend, int mode, float opacity) {
+vec3 applyBlendMode(vec3 base, vec3 blend, float baseAlpha, float blendAlpha, int mode, float opacity) {
   vec3 result;
   bool isSeparable = mode != 24 && mode != 25 && mode != 26 && mode != 27 &&
-                     mode != 28 && mode != 29 && mode != 30;
+                       mode != 28 && mode != 29 && mode != 30;
 
   vec3 baseSRGB = isSeparable ? base : sRGBToLinear(base);
   vec3 blendSRGB = isSeparable ? blend : sRGBToLinear(blend);
@@ -203,20 +207,33 @@ vec3 applyBlendMode(vec3 base, vec3 blend, int mode, float opacity) {
     result = linearToSRGB(result);
   }
 
-  return mix(base, result, opacity);
+  // Premultiplied alpha blending
+  vec3 basePM = base * baseAlpha;
+  vec3 blendPM = blend * blendAlpha;
+  
+  vec3 blended = mix(basePM, result * blendAlpha, opacity);
+  float outAlpha = baseAlpha + blendAlpha * (1.0 - baseAlpha);
+  
+  // Unpremultiply for output (if alpha > 0)
+  if (outAlpha > 0.0) {
+    blended /= outAlpha;
+  }
+  
+  return blended;
 }
 
 void main() {
   vec4 base = texture(u_base, v_texCoord);
   vec4 blend = texture(u_blend, v_texCoord);
-  vec3 blended = applyBlendMode(base.rgb, blend.rgb, u_mode, u_opacity);
+  vec3 blended = applyBlendMode(base.rgb, blend.rgb, base.a, blend.a, u_mode, u_opacity);
   
   if (u_hasMask) {
     float mask = texture(u_mask, v_texCoord).r;
-    blended = mix(base.rgb, blended, mask);
+    blended = mix(base.rgb * base.a, blended, mask);
   }
   
-  fragColor = vec4(blended, base.a);
+  float outAlpha = base.a + blend.a * (1.0 - base.a);
+  fragColor = vec4(blended, outAlpha);
 }
 `;
 
@@ -407,7 +424,7 @@ uniform vec3 u_midtones;
 uniform vec3 u_highlights;
 uniform bool u_preserveLuminosity;
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec3 applyColorBalance(vec3 color) {
   float lum = luminance(color);
@@ -589,7 +606,7 @@ void main() {
   vec3 result = rgb;
   
   if (u_monochrome) {
-    float gray = dot(rgb, vec3(0.3, 0.59, 0.11));
+    float gray = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     result = vec3(
       gray * (u_redSourceRed + u_greenSourceRed + u_blueSourceRed) / 300.0 + u_redConstant / 100.0,
       gray * (u_redSourceGreen + u_greenSourceGreen + u_blueSourceGreen) / 300.0 + u_greenConstant / 100.0,
@@ -640,7 +657,7 @@ float edgeStrength(vec2 uv, sampler2D tex) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Crosshatch pattern generator
@@ -797,7 +814,7 @@ float filmGrain(vec2 uv, float luminance) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -879,7 +896,7 @@ float textureOverlay(vec2 uv, int textureLevel) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -940,7 +957,7 @@ vec3 applyContrast(vec3 color, float amount) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -989,7 +1006,7 @@ uniform vec3 u_foregroundColor;
 uniform vec3 u_backgroundColor;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Edge detection for glow placement
@@ -1062,7 +1079,7 @@ uniform int u_sharpness;
 uniform int u_brushType;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Simple noise for brush texture
@@ -1111,7 +1128,7 @@ vec3 paintDaub(vec3 color, float size, float sharpness, int brushType, vec2 uv) 
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 int hashBrushType() {
@@ -1140,7 +1157,7 @@ uniform int u_strokeDetail;
 uniform int u_softness;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Color quantization for palette knife effect
@@ -1195,7 +1212,7 @@ uniform int u_detail;
 uniform int u_smoothness;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Height map from luminance
@@ -1222,7 +1239,7 @@ vec3 normalFromHeight(vec2 uv, int detail) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1284,7 +1301,7 @@ uniform int u_edgeIntensity;
 uniform int u_posterization;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Bilateral-style edge-preserving smoothing
@@ -1335,7 +1352,7 @@ vec3 posterize(vec3 color, int levels) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1389,7 +1406,7 @@ uniform int u_strokeDetail;
 uniform int u_texture;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Texture patterns
@@ -1420,7 +1437,7 @@ float pastelStroke(vec2 uv, float length, float detail) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1471,7 +1488,7 @@ uniform int u_highlightArea;
 uniform int u_intensity;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Diagonal smudge pattern
@@ -1483,7 +1500,7 @@ float smudgePattern(vec2 uv, float length) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1546,7 +1563,7 @@ uniform int u_definition;
 uniform int u_smoothness;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Sponge daub pattern
@@ -1574,7 +1591,7 @@ float spongeDaub(vec2 uv, float size, float definition) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1616,7 +1633,7 @@ uniform int u_light;
 uniform bool u_invert;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Texture pattern generator
@@ -1638,7 +1655,7 @@ float texturePattern(vec2 uv, int textureType, float scaling) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Light direction vector
@@ -1703,7 +1720,7 @@ uniform int u_shadowIntensity;
 uniform int u_texture;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Watercolor edge detection and color saturation
@@ -1731,7 +1748,7 @@ float paperTexture(vec2 uv, float textureLevel) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1798,7 +1815,7 @@ uniform float u_edgeWidth;
 uniform float u_smoothness;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Edge detection using Sobel operator
@@ -1857,7 +1874,7 @@ uniform float u_strokeLength;
 uniform float u_sharpness;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Angled stroke pattern
@@ -1869,7 +1886,7 @@ float strokePattern(vec2 uv, float length, float angle) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1921,7 +1938,7 @@ uniform float u_sharpness;
 uniform float u_strength;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Crosshatch pattern (two perpendicular stroke directions)
@@ -1933,7 +1950,7 @@ float crosshatchPattern(vec2 uv, float length, float angle) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -1976,7 +1993,7 @@ uniform float u_lightIntensity;
 uniform float u_strokeBalance;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Diagonal stroke pattern for dark strokes
@@ -1988,7 +2005,7 @@ float darkStrokePattern(vec2 uv, float length, float angle) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -2064,7 +2081,7 @@ uniform float u_darkIntensity;
 uniform float u_lightIntensity;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Ink stroke pattern
@@ -2076,7 +2093,7 @@ float inkStroke(vec2 uv, float length, float angle) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -2149,7 +2166,7 @@ float noise(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -2218,7 +2235,7 @@ float noise(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Dominant color extraction
@@ -2250,7 +2267,7 @@ float sprayPattern(vec2 uv, float radius, float density) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -2296,7 +2313,7 @@ uniform float u_inkDensity;
 uniform int u_paperTexture;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Sumi-e ink stroke pattern
@@ -2325,7 +2342,7 @@ float ricePaperTexture(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -2369,7 +2386,7 @@ export const BAS_RELIEF_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 v_texCoord; out vec4 fragColor;
 uniform sampler2D u_input; uniform float u_detail; uniform float u_smoothness; uniform float u_lightAngle;
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {
   vec4 color = texture(u_input, v_texCoord);
   float lum = luminance(color.rgb);
@@ -2382,7 +2399,7 @@ export const CHALK_CHARCOAL_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 v_texCoord; out vec4 fragColor;
 uniform sampler2D u_input; uniform float u_charcoalArea; uniform float u_chalkArea; uniform float u_strokePressure;
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {
   vec4 color = texture(u_input, v_texCoord);
   vec3 result = color.rgb;
@@ -2394,23 +2411,23 @@ export const CHARCOAL_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 v_texCoord; out vec4 fragColor;
 uniform sampler2D u_input; uniform float u_charcoalArea; uniform float u_chalkArea; uniform float u_strokePressure;
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 void main() {
   vec4 color = texture(u_input, v_texCoord);
-  float lum = dot(color.rgb, vec3(0.3, 0.59, 0.11));
+  float lum = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
   vec3 result = mix(color.rgb, vec3(0.2), 0.5);
   fragColor = vec4(clamp(result, 0.0, 1.0), color.a);
 }
 `;
 
 export const CHROME_FRAGMENT =
-  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_detail;\nuniform float u_smoothness;\nuniform float u_lightAngle;\nuniform float u_highlightStrength;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 inputColor = color.rgb;\n  float lum = luminance(inputColor);\n  vec3 result = mix(color.rgb, vec3(0.5), 0.5);\n  fragColor = vec4(result, color.a);\n}\n';
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_detail;\nuniform float u_smoothness;\nuniform float u_lightAngle;\nuniform float u_highlightStrength;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 inputColor = color.rgb;\n  float lum = luminance(inputColor);\n  vec3 result = mix(color.rgb, vec3(0.5), 0.5);\n  fragColor = vec4(result, color.a);\n}\n';
 
 export const CONTE_CRAYON_FRAGMENT =
-  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_foregroundLevel;\nuniform float u_backgroundLevel;\nuniform int u_texture;\nuniform int u_scaling;\nuniform int u_relief;\nuniform int u_light;\nuniform bool u_invert;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_foregroundLevel;\nuniform float u_backgroundLevel;\nuniform int u_texture;\nuniform int u_scaling;\nuniform int u_relief;\nuniform int u_light;\nuniform bool u_invert;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
 
 export const GRAPHIC_PEN_FRAGMENT =
-  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_strokeLength;\nuniform float u_lightDarkBalance;\nuniform int u_strokeDirection;\nuniform vec4 u_inkColor;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
+  '#version 300 es\nprecision highp float;\n\nin vec2 v_texCoord;\nout vec4 fragColor;\n\nuniform sampler2D u_input;\nuniform float u_strokeLength;\nuniform float u_lightDarkBalance;\nuniform int u_strokeDirection;\nuniform vec4 u_inkColor;\n\nfloat luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n\nvoid main() {\n  vec4 color = texture(u_input, v_texCoord);\n  vec3 result = color.rgb;\n  fragColor = vec4(result, color.a);\n}\n';
 
 export const INVERT_FRAGMENT = `#version 300 es
 precision highp float;
@@ -2453,7 +2470,7 @@ uniform float u_threshold;
 
 void main() {
   vec4 color = texture(u_input, v_texCoord);
-  float lum = dot(color.rgb, vec3(0.3, 0.59, 0.11));
+  float lum = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
   float result = lum > u_threshold / 255.0 ? 1.0 : 0.0;
   fragColor = vec4(vec3(result), color.a);
 }
@@ -2666,7 +2683,7 @@ void main() {
       float w = 1.0 - dist / maxDist;
       w = w * w * w * w;
       vec4 sample = texture(u_input, uv + offset);
-      float brightness = dot(sample.rgb, vec3(0.3, 0.59, 0.11));
+      float brightness = dot(sample.rgb, vec3(0.2126, 0.7152, 0.0722));
       if (brightness > u_threshold / 255.0) {
         w *= 1.0 + u_brightness / 100.0;
       }
@@ -3006,7 +3023,7 @@ uniform float u_vignetteAmount;
 uniform float u_vignetteMidpoint;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec3 sRGBToLinear(vec3 c) {
@@ -3098,7 +3115,7 @@ void main() {
   
   result = sRGBToLinear(result);
   
-  result *= pow(2.0, u_exposure / 100.0);
+  result *= pow(2.0, u_exposure);
   
   result = applyTemperatureTint(result, u_temperature, u_tint);
   
@@ -3321,7 +3338,7 @@ uniform float u_angle4;
 uniform bool u_heal;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec3 getPlaneColor(vec2 uv, float angle, float gridSize) {
@@ -3422,7 +3439,7 @@ uniform sampler2D u_gradient;
 uniform bool u_dither;
 uniform bool u_reverse;
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 void main() {
   vec4 color = texture(u_input, v_texCoord);
@@ -3704,7 +3721,7 @@ uniform float u_innerRadiusY;
 uniform float u_squareness;
 uniform float u_focus;
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 float superEllipse(vec2 p, float a, float b, float s) {
   return pow(abs(p.x / a), s) + pow(abs(p.y / b), s);
@@ -3826,7 +3843,7 @@ uniform float u_endPointSpeed;
 uniform float u_strobeStrength;
 uniform int u_strobeFlashes;
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec2 closestPointOnPath(vec2 p, int pathIdx) {
   float minDist = 1e10;
@@ -3911,7 +3928,7 @@ uniform float u_feather;
 uniform float u_strobeStrength;
 uniform int u_strobeFlashes;
 
-float luminance(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 void main() {
   vec2 uv = v_texCoord - u_center;
@@ -4004,7 +4021,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4097,7 +4114,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4155,7 +4172,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4209,7 +4226,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4264,7 +4281,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4341,7 +4358,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4404,7 +4421,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 float randomFloat(vec2 seed) {
@@ -4493,7 +4510,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4592,7 +4609,7 @@ float voronoi(vec2 uv, float spacing) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4669,7 +4686,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4747,7 +4764,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4810,7 +4827,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -4906,7 +4923,7 @@ vec2 voronoi(vec2 uv, float cellSize) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5036,7 +5053,7 @@ float texturePattern(vec2 uv, int type) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Light direction
@@ -5121,7 +5138,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5169,7 +5186,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5204,7 +5221,7 @@ out vec4 fragColor;
 uniform sampler2D u_input;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5288,7 +5305,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5351,7 +5368,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5440,7 +5457,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5515,7 +5532,7 @@ uniform sampler2D u_input;
 uniform float u_threshold;
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5562,7 +5579,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5621,7 +5638,7 @@ uniform float u_level;
 uniform int u_edgeType; // 0=lower, 1=upper
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5675,7 +5692,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5756,7 +5773,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Halftone pattern for a single channel
@@ -5840,7 +5857,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 // Voronoi diagram for crystallize effect
@@ -5911,7 +5928,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -5951,7 +5968,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6012,7 +6029,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6076,7 +6093,7 @@ float hash(vec2 p) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6122,7 +6139,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6209,7 +6226,7 @@ float fbm(vec2 uv, int octaves, float detail) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6273,7 +6290,7 @@ float fbm(vec2 uv, int octaves, float detail) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6333,7 +6350,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6398,7 +6415,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6475,7 +6492,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6577,7 +6594,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6668,7 +6685,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6788,7 +6805,7 @@ float fbm(vec2 uv, int octaves) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6879,7 +6896,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
@@ -6969,7 +6986,7 @@ float noise(vec2 uv) {
 }
 
 float luminance(vec3 c) {
-  return dot(c, vec3(0.3, 0.59, 0.11));
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 void main() {
