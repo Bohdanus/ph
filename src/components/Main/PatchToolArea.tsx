@@ -1,11 +1,15 @@
-import { useRef, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
-import type { Point, Selection } from '../../contexts/general-types.ts';
+import type { Point, Size } from '../../contexts/general-types.ts';
+import { documentFrameEquals, documentFrameFromSize, type DocumentFrame } from '../../contexts/document-frame.ts';
+import type { Layer } from '../../contexts/layer-types.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import type { PatchToolArgs } from '../../tools/patch.ts';
 
 type PatchToolAreaProps = {
@@ -14,11 +18,45 @@ type PatchToolAreaProps = {
   overlayCtxRef: RefObject<CanvasRenderingContext2D | null>;
 };
 
-type DragState = { pointerId: number; start: Point; selection: Selection };
+type DragState = {
+  pointerId: number;
+  layerId: string;
+  layer: Layer;
+  documentId: string;
+  documentRevision: number;
+  historyIndex: number;
+  branchRevision: number;
+  totalSize: Size;
+  documentFrame: DocumentFrame;
+  start: Point;
+  selectionPos: Point & Size;
+  origin: Point & Size;
+  args: PatchToolArgs;
+  pointerTarget: HTMLElement;
+};
 
 export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
-  const [{ containerRef, activeLayerId, activeSelectionId, layers, selections, totalSize }] = useStore();
+  const [
+    {
+      containerRef,
+      getCurrentState,
+      documentId,
+      documentRevision,
+      historyIndex,
+      branchRevision,
+      activeLayerId,
+      activeSelectionId,
+      layers,
+      selections,
+      totalSize,
+      documentFrame,
+    },
+  ] = useStore();
   const { cancelLayerPreview, tempUpdateLayer, updateLayerByTool } = useLayers();
+  const cancelLayerPreviewRef = useRef(cancelLayerPreview);
+  useLayoutEffect(() => {
+    cancelLayerPreviewRef.current = cancelLayerPreview;
+  }, [cancelLayerPreview]);
   const { toolArgs } = useCurrentTool();
   const args = toolArgs as PatchToolArgs;
   const dragRef = useRef<DragState | null>(null);
@@ -28,53 +66,183 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const origin = activeLayer ? processorPresentationBounds(activeLayer) : null;
   const enabled = Boolean(activeLayerId && activeLayer && !activeLayer.isBedrock && selection);
 
-  const buildArgs = (donorPoint: Point, target: Selection): PatchToolArgs => ({
-    ...args,
+  const buildArgs = (
+    toolSettings: PatchToolArgs,
+    donorPoint: Point,
+    selectionPos: Point & Size,
+    layerOrigin: Point & Size
+  ): PatchToolArgs => ({
+    ...toolSettings,
     sourceRect: {
-      x: target.pos.x - (origin?.x ?? 0),
-      y: target.pos.y - (origin?.y ?? 0),
-      width: target.pos.width,
-      height: target.pos.height,
+      x: selectionPos.x - layerOrigin.x,
+      y: selectionPos.y - layerOrigin.y,
+      width: selectionPos.width,
+      height: selectionPos.height,
     },
-    donorPoint: documentPointToLayerLocal(donorPoint, origin),
+    donorPoint: documentPointToLayerLocal(donorPoint, layerOrigin),
   });
 
   const donorForEvent = (event: PointerEvent<HTMLDivElement>, state: DragState) => {
     const current = getLocalCoords(event);
     return {
-      x: state.selection.pos.x + current.x - state.start.x,
-      y: state.selection.pos.y + current.y - state.start.y,
+      x: state.selectionPos.x + current.x - state.start.x,
+      y: state.selectionPos.y + current.y - state.start.y,
     };
   };
 
+  const isDragContextCurrent = (state: DragState) => {
+    const current = getCurrentState();
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    return (
+      current.documentId === state.documentId &&
+      current.documentRevision === state.documentRevision &&
+      current.historyIndex === state.historyIndex &&
+      current.branchRevision === state.branchRevision &&
+      current.totalSize.width === state.totalSize.width &&
+      current.totalSize.height === state.totalSize.height &&
+      currentFrame.x === state.documentFrame.x &&
+      currentFrame.y === state.documentFrame.y &&
+      currentFrame.width === state.documentFrame.width &&
+      currentFrame.height === state.documentFrame.height &&
+      sameLayerExceptPresentation(state.layer, current.layers[state.layerId])
+    );
+  };
+
+  const releaseCapturedPointer = (target: HTMLElement, pointerId: number) => {
+    try {
+      target.releasePointerCapture?.(pointerId);
+    } catch {
+      // The browser may already have canceled pointer capture.
+    }
+  };
+
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!enabled || event.button !== 0 || !selection || dragRef.current) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { pointerId: event.pointerId, start: getLocalCoords(event), selection };
+    if (!enabled || event.button !== 0 || !activeLayerId || !activeLayer || !selection || !origin || dragRef.current)
+      return;
+    if (isDocumentGestureOpen() || !claimDocumentGesture('patch-tool', event.pointerId)) return;
+    let pointerCaptured = false;
+    try {
+      const current = getCurrentState();
+      const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+      if (
+        current.documentId !== documentId ||
+        current.documentRevision !== documentRevision ||
+        current.historyIndex !== historyIndex ||
+        current.branchRevision !== branchRevision ||
+        current.activeLayerId !== activeLayerId ||
+        current.activeSelectionId !== activeSelectionId ||
+        current.selections !== selections ||
+        current.totalSize.width !== totalSize.width ||
+        current.totalSize.height !== totalSize.height ||
+        !documentFrameEquals(currentFrame, documentFrame ?? documentFrameFromSize(totalSize)) ||
+        !sameLayerExceptPresentation(activeLayer, current.layers[activeLayerId])
+      ) {
+        releaseDocumentGesture('patch-tool', event.pointerId);
+        return;
+      }
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pointerCaptured = true;
+      dragRef.current = {
+        pointerId: event.pointerId,
+        layerId: activeLayerId,
+        layer: activeLayer,
+        documentId: current.documentId,
+        documentRevision: current.documentRevision,
+        historyIndex: current.historyIndex,
+        branchRevision: current.branchRevision,
+        totalSize: { ...current.totalSize },
+        documentFrame: { ...currentFrame },
+        start: getLocalCoords(event),
+        selectionPos: { ...selection.pos },
+        origin: { ...origin },
+        args: { ...args },
+        pointerTarget: event.currentTarget,
+      };
+    } catch {
+      if (pointerCaptured) releaseCapturedPointer(event.currentTarget, event.pointerId);
+      releaseDocumentGesture('patch-tool', event.pointerId);
+      return;
+    }
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
-    if (!state || state.pointerId !== event.pointerId || !activeLayerId) return;
-    tempUpdateLayer({ id: activeLayerId, toolArgs: buildArgs(donorForEvent(event, state), state.selection) });
+    if (!state || state.pointerId !== event.pointerId) return;
+    if (!isDragContextCurrent(state)) {
+      cancel(event);
+      return;
+    }
+    tempUpdateLayer({
+      id: state.layerId,
+      toolArgs: buildArgs(state.args, donorForEvent(event, state), state.selectionPos, state.origin),
+    });
   };
 
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
-    if (!state || state.pointerId !== event.pointerId || !activeLayerId) return;
+    if (!state || state.pointerId !== event.pointerId) return;
+    if (!isDragContextCurrent(state)) {
+      cancel(event);
+      return;
+    }
     const donorPoint = donorForEvent(event, state);
     dragRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    await updateLayerByTool({ id: activeLayerId, toolArgs: buildArgs(donorPoint, state.selection) });
+    let committed = false;
+    try {
+      releaseCapturedPointer(state.pointerTarget, state.pointerId);
+      committed =
+        (await updateLayerByTool({
+          id: state.layerId,
+          toolArgs: buildArgs(state.args, donorPoint, state.selectionPos, state.origin),
+        })) !== false;
+    } finally {
+      if (!committed) cancelLayerPreview(state.layerId);
+      releaseDocumentGesture('patch-tool', state.pointerId);
+    }
   };
 
   const cancel = (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
     dragRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-    if (activeLayerId) cancelLayerPreview(activeLayerId);
+    try {
+      releaseCapturedPointer(state.pointerTarget, state.pointerId);
+      cancelLayerPreview(state.layerId);
+    } finally {
+      releaseDocumentGesture('patch-tool', state.pointerId);
+    }
   };
+
+  useEffect(
+    () => () => {
+      const state = dragRef.current;
+      if (!state) return;
+      dragRef.current = null;
+      try {
+        cancelLayerPreviewRef.current(state.layerId);
+      } finally {
+        releaseDocumentGesture('patch-tool', state.pointerId);
+      }
+    },
+    []
+  );
+
+  const documentScopeRef = useRef({ documentId, documentRevision });
+  useLayoutEffect(() => {
+    const previous = documentScopeRef.current;
+    documentScopeRef.current = { documentId, documentRevision };
+    if (previous.documentId === documentId && previous.documentRevision === documentRevision) return;
+
+    const state = dragRef.current;
+    if (!state || (state.documentId === documentId && state.documentRevision === documentRevision)) return;
+    dragRef.current = null;
+    try {
+      releaseCapturedPointer(state.pointerTarget, state.pointerId);
+      cancelLayerPreviewRef.current(state.layerId);
+    } finally {
+      releaseDocumentGesture('patch-tool', state.pointerId);
+    }
+  }, [documentId, documentRevision]);
 
   return (
     <div
@@ -83,6 +251,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       onPointerMove={onPointerMove}
       onPointerUp={finish}
       onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
       style={{ userSelect: 'none' }}
       data-testid="patch-tool-area"
     />

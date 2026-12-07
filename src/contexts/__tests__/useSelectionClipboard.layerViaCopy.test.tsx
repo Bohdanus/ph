@@ -18,6 +18,9 @@ const storeState = vi.hoisted(
   (): {
     activeSelectionId: string | null;
     canvasRef: { current: unknown };
+    documentId: string;
+    documentRevision: number;
+    isStoreMounted: boolean;
     documentFrame: DocumentFrame | undefined;
     layers: Record<string, { name: string }> | undefined;
     selectionClipboard: SelectionClipboard | null;
@@ -26,6 +29,9 @@ const storeState = vi.hoisted(
   } => ({
     activeSelectionId: null,
     canvasRef: { current: null },
+    documentId: 'document-1',
+    documentRevision: 0,
+    isStoreMounted: true,
     documentFrame: undefined,
     layers: undefined,
     selectionClipboard: null,
@@ -39,6 +45,10 @@ vi.mock('../StoreContext.tsx', () => ({
     {
       activeSelectionId: storeState.activeSelectionId,
       canvasRef: storeState.canvasRef,
+      getCurrentState: () => storeState,
+      isStoreMounted: () => storeState.isStoreMounted,
+      documentId: storeState.documentId,
+      documentRevision: storeState.documentRevision,
       documentFrame: storeState.documentFrame,
       layers: storeState.layers,
       selectionClipboard: storeState.selectionClipboard,
@@ -88,6 +98,9 @@ function polygonSelection(overrides: Partial<Selection> = {}): Selection {
 beforeEach(() => {
   dispatchMock.mockClear();
   createLayerFromBitmapMock.mockClear();
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
+  storeState.isStoreMounted = true;
   createLayerFromBitmapMock.mockImplementation(async () => true);
   storeState.activeSelectionId = null;
   storeState.canvasRef = { current: createMockCanvas({ width: 100, height: 100 }) };

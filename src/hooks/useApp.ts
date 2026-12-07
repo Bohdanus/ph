@@ -50,25 +50,16 @@ export const useApp = (): UseAppType => {
   const [
     {
       canvasRef,
+      getCurrentState,
       currentArgs: currentArgsRef,
       toolOverlayRef,
       rectOverlayRef,
-      toolName,
-      activeSelectionId,
-      selections,
-      selectionCleared,
-      totalSize,
-      documentFrame: currentFrame,
-      history,
-      historyIndex,
-      branchRevision = 0,
       clearPreviewLayers,
       adoptLayerBitmaps,
     },
     dispatch,
   ] = useStore();
   const { createBlankLayer, createLayerFromBitmap, commitDirtyTool } = useLayers();
-  const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
 
   function handleImageCreate(size: Size) {
     if (canvasRef.current) {
@@ -224,25 +215,21 @@ export const useApp = (): UseAppType => {
     // before the switch.
     if (!hasOpenDocumentGesture && commitDirtyTool() === null) return false;
 
+    // `commitDirtyTool` may itself publish a same-turn edit. Resolve the state
+    // afterward so the tool switch does not make its selection-clear decision
+    // from this hook's render snapshot.
+    const currentState = getCurrentState();
+
     // Keep a pixel selection for operations that read its mask and for non-destructive tools. A
     // pixel tool that does not apply selection coverage clears it before editing so its visible
     // boundary cannot promise a constraint that the operation ignores.
     if (
       !hasOpenDocumentGesture &&
-      nextToolName !== toolName &&
+      nextToolName !== currentState.toolName &&
       !preservesSelectionOnToolSwitch(nextToolName) &&
-      activeSelectionId
+      currentState.activeSelectionId
     ) {
-      appendSelectionClear({
-        selections,
-        activeSelectionId,
-        selectionCleared,
-        history,
-        historyIndex,
-        branchRevision,
-        documentFrame,
-        dispatch,
-      });
+      appendSelectionClear({ getCurrentState, dispatch });
     }
 
     dispatch({ type: 'SET_TOOL_NAME', payload: nextToolName });

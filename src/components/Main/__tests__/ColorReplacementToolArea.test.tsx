@@ -12,6 +12,7 @@ import { defaultSettings } from '../../../tools/settings.ts';
 import type { ColorReplacementToolArgs } from '../../../tools/colorReplacement.ts';
 import { COLOR_REPLACEMENT_TOLERANCE_MAX } from '../../../tools/colorReplacement.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import {
   fieldOf,
   luminanceOf,
@@ -28,7 +29,19 @@ const storeState = vi.hoisted(
     color: string;
     layers: LayersRecord;
     activeLayerId: string | null;
-  } => ({ color: '#ff0000', layers: {}, activeLayerId: null })
+    documentId: string;
+    documentRevision: number;
+    historyIndex: number;
+    branchRevision: number;
+  } => ({
+    color: '#ff0000',
+    layers: {},
+    activeLayerId: null,
+    documentId: 'color-replacement-document',
+    documentRevision: 0,
+    historyIndex: 0,
+    branchRevision: 0,
+  })
 );
 
 const toolState = vi.hoisted(
@@ -39,7 +52,9 @@ const toolState = vi.hoisted(
 );
 
 /** The `updateLayerByTool` calls the area made, each with the canvas the real processor returned. */
-const committed = vi.hoisted((): Array<{ toolArgs: Record<string, unknown>; canvas: PixelCanvas | null }> => []);
+const committed = vi.hoisted(
+  (): Array<{ id: string | null; toolArgs: Record<string, unknown>; canvas: PixelCanvas | null }> => []
+);
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
@@ -49,12 +64,33 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get layers() {
         return storeState.layers;
       },
-      get color() {
-        return storeState.color;
-      },
+      color: storeState.color,
       get activeLayerId() {
         return storeState.activeLayerId;
       },
+      get documentId() {
+        return storeState.documentId;
+      },
+      get documentRevision() {
+        return storeState.documentRevision;
+      },
+      get historyIndex() {
+        return storeState.historyIndex;
+      },
+      get branchRevision() {
+        return storeState.branchRevision;
+      },
+      getCurrentState: () => ({
+        color: storeState.color,
+        layers: storeState.layers,
+        activeLayerId: storeState.activeLayerId,
+        documentId: storeState.documentId,
+        documentRevision: storeState.documentRevision,
+        historyIndex: storeState.historyIndex,
+        branchRevision: storeState.branchRevision,
+        totalSize: { width: SIZE, height: SIZE },
+        documentFrame: null,
+      }),
       documentFrame: null,
     },
     vi.fn(),
@@ -68,12 +104,13 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
  */
 vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({
-    updateLayerByTool: ({ toolArgs }: { toolArgs: Record<string, unknown> }) => {
-      const layer = storeState.layers[storeState.activeLayerId ?? ''];
+    updateLayerByTool: ({ id, toolArgs }: { id?: string; toolArgs: Record<string, unknown> }) => {
+      const targetId = id ?? storeState.activeLayerId;
+      const layer = targetId ? storeState.layers[targetId] : undefined;
       const processor = findToolProcessor(toolArgs.toolName as never);
       if (!processor || !layer?.bitmap) return;
       const [canvas] = processor.imageProcessor({ bitmap: layer.bitmap, size: layer.pos })(toolArgs as never);
-      committed.push({ toolArgs, canvas: canvas as unknown as PixelCanvas });
+      committed.push({ id: targetId, toolArgs, canvas: canvas as unknown as PixelCanvas });
     },
   }),
 }));
@@ -97,6 +134,9 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
  * for the wrong reason.
  */
 const mouseDown = { current: false };
+const releaseMockPointer = () => {
+  mouseDown.current = false;
+};
 
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
@@ -109,6 +149,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
       mouseDown.current = false;
       return true;
     },
+    releasePointer: releaseMockPointer,
     isMouseDown: mouseDown,
     getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
   }),
@@ -160,16 +201,22 @@ const drag = (container: HTMLElement, from: Point2, to: Point2 = from) => {
 type Point2 = { x: number; y: number };
 
 beforeEach(() => {
+  resetDocumentGestures();
   stubPixelOffscreenCanvas();
   committed.length = 0;
   toolState.patches.length = 0;
   toolState.toolArgs = {};
   storeState.color = '#ff0000';
+  storeState.documentId = 'color-replacement-document';
+  storeState.documentRevision = 0;
+  storeState.historyIndex = 0;
+  storeState.branchRevision = 0;
   mouseDown.current = false;
   setLayer(null);
 });
 
 afterEach(() => {
+  resetDocumentGestures();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -310,6 +357,22 @@ describe('ColorReplacementToolArea', () => {
     expect(committed[0].toolArgs.color).toBe('#ff0000');
     const [r, , b] = pixelAt(committed[0].canvas!.ctx.getImageData(0, 0, SIZE, SIZE), 4, 4);
     expect(r).toBeGreaterThan(b + 30);
+  });
+
+  it('uses the live foreground value at pointer-up', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    storeState.color = '#ff0000';
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 31, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { pointerId: 31, clientX: 5, clientY: 4 });
+    storeState.color = '#0000ff';
+    fireEvent.pointerUp(area, { button: 0, pointerId: 31, clientX: 6, clientY: 4 });
+
+    expect(committed).toHaveLength(1);
+    expect(committed[0].toolArgs.color).toBe('#0000ff');
   });
 
   it("commits the points in the ACTIVE LAYER's own coordinates", () => {
@@ -560,18 +623,53 @@ describe('ColorReplacementToolArea', () => {
       expect(committed).toHaveLength(0);
     });
 
-    it('returns early when activeLayer is null', () => {
+    it('keeps the captured target when activeLayer becomes null', () => {
       setLayer(layerWith([200, 200, 10]));
       argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 } });
       const { container } = render(<ColorReplacementToolArea className="area" />);
       const area = container.firstElementChild as HTMLElement;
 
       fireEvent.pointerDown(area, { button: 0, clientX: 4, clientY: 4 });
-      // Simulate layer being removed during gesture
+      // Changing only the active row cannot retarget an in-flight stroke.
       storeState.activeLayerId = null;
       fireEvent.pointerUp(area, { clientX: 4, clientY: 4 });
 
+      expect(committed).toHaveLength(1);
+      expect(committed[0].id).toBe('layer-1');
+    });
+
+    it('refuses to commit when the captured layer is removed during the gesture', () => {
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 } });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+      const area = container.firstElementChild as HTMLElement;
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 4, clientY: 4 });
+      storeState.layers = {};
+      storeState.activeLayerId = null;
+      fireEvent.pointerUp(area, { pointerId: 7, clientX: 4, clientY: 4 });
+
       expect(committed).toHaveLength(0);
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('does not start a stroke from a stale active-layer render', () => {
+      const targetLayer = layerWith([200, 200, 10]);
+      const currentLayer = { ...layerWith([200, 200, 10]), id: 'layer-2' } as Layer;
+      storeState.layers = { [targetLayer.id]: targetLayer, [currentLayer.id]: currentLayer };
+      storeState.activeLayerId = targetLayer.id;
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 } });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+      const area = container.firstElementChild as HTMLElement;
+
+      // The dispatcher has switched layers, but React has not rendered that state yet.
+      storeState.activeLayerId = currentLayer.id;
+      fireEvent.pointerDown(area, { button: 0, pointerId: 8, clientX: 4, clientY: 4 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 8, clientX: 4, clientY: 4 });
+
+      expect(committed).toHaveLength(0);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(mouseDown.current).toBe(false);
     });
 
     it('returns early when layer has no bitmap', () => {
@@ -953,11 +1051,111 @@ describe('gestureModeRef and pointsRef', () => {
     const { container } = render(<ColorReplacementToolArea className="area" />);
     const area = container.firstElementChild as HTMLElement;
 
-    fireEvent.pointerDown(area, { button: 0, clientX: 4, clientY: 4 });
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 4, clientY: 4 });
+    expect(isDocumentGestureOpen()).toBe(true);
     fireEvent.pointerMove(area, { clientX: 5, clientY: 4 });
-    fireEvent.pointerUp(area, { clientX: 6, clientY: 4 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 7, clientX: 6, clientY: 4 });
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(committed).toHaveLength(1);
+  });
+
+  it('releases the document when a replace gesture is canceled or unmounted', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const view = render(<ColorReplacementToolArea className="area" />);
+    const area = view.container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 11, clientX: 4, clientY: 4 });
+    expect(isDocumentGestureOpen()).toBe(true);
+    fireEvent.pointerCancel(area, { pointerId: 11 });
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(mouseDown.current).toBe(false);
+    expect(committed).toHaveLength(0);
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 12, clientX: 4, clientY: 4 });
+    expect(isDocumentGestureOpen()).toBe(true);
+    view.unmount();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('releases the document and abandons the stroke on lost pointer capture', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 32, clientX: 4, clientY: 4 });
+    fireEvent.lostPointerCapture(area, { pointerId: 32 });
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(mouseDown.current).toBe(false);
+    expect(committed).toHaveLength(0);
+  });
+
+  it('discards a stroke if its document is replaced before React rerenders', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const view = render(<ColorReplacementToolArea className="area" />);
+    const { container } = view;
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 33, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { pointerId: 33, clientX: 5, clientY: 4 });
+    storeState.documentId = 'replacement-document';
+    storeState.documentRevision += 1;
+    view.rerender(<ColorReplacementToolArea className="area" />);
+
+    expect(isDocumentGestureOpen()).toBe(false);
+
+    fireEvent.pointerUp(area, { button: 0, pointerId: 33, clientX: 6, clientY: 4 });
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(committed).toHaveLength(0);
+  });
+
+  it('keeps the original layer and tool settings when they change during a replace stroke', () => {
+    const targetLayer = layerWith([200, 200, 10]);
+    const otherLayer = { ...layerWith([200, 200, 10]), id: 'layer-2' } as Layer;
+    storeState.layers = { [targetLayer.id]: targetLayer, [otherLayer.id]: otherLayer };
+    storeState.activeLayerId = targetLayer.id;
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0, tolerance: 3 });
+    const view = render(<ColorReplacementToolArea className="area" />);
+    const area = view.container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 21, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { pointerId: 21, clientX: 5, clientY: 4 });
+
+    storeState.activeLayerId = otherLayer.id;
+    toolState.toolArgs = { ...toolState.toolArgs, tolerance: 90 };
+    view.rerender(<ColorReplacementToolArea className="area" />);
+    fireEvent.pointerUp(area, { button: 0, pointerId: 21, clientX: 6, clientY: 4 });
 
     expect(committed).toHaveLength(1);
+    expect(committed[0].id).toBe(targetLayer.id);
+    expect(committed[0].toolArgs.tolerance).toBe(3);
+  });
+
+  it('reads the live cache when promotion replaces the gesture layer bitmap', () => {
+    const targetLayer = layerWith([200, 200, 10]);
+    setLayer(targetLayer);
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const view = render(<ColorReplacementToolArea className="area" />);
+    const area = view.container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 25, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { pointerId: 25, clientX: 5, clientY: 4 });
+
+    const promotedLayer = layerWith([200, 200, 10]);
+    storeState.layers = { [promotedLayer.id]: promotedLayer };
+    const retiredBitmap = targetLayer.bitmap as unknown as { pixels: Uint8ClampedArray };
+    retiredBitmap.pixels = new Uint8ClampedArray(SIZE * SIZE * 4);
+    view.rerender(<ColorReplacementToolArea className="area" />);
+
+    fireEvent.pointerUp(area, { button: 0, pointerId: 25, clientX: 6, clientY: 4 });
+
+    expect(committed).toHaveLength(1);
+    expect(committed[0].id).toBe(targetLayer.id);
   });
 
   it('does nothing when gestureMode is not replace', () => {

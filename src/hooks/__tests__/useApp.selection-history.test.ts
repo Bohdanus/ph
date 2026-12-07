@@ -40,6 +40,7 @@ function createSelection(): Selection {
 function createStoreState(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     canvasRef: { current: null },
+    getCurrentState: () => harness.state,
     toolOverlayRef: { current: null },
     rectOverlayRef: { current: null },
     currentArgs: { current: {} },
@@ -120,6 +121,22 @@ describe('goToTool selection persistence', () => {
       })
     );
     expect(harness.dispatch).toHaveBeenLastCalledWith({ type: 'SET_TOOL_NAME', payload: 'blur' });
+  });
+
+  it('uses the live selection when a retained tool-switch handler outlives its render snapshot', () => {
+    harness.state = createStoreState({ selections: [], activeSelectionId: null });
+    const app = useApp();
+    harness.state = createStoreState();
+
+    app.goToTool('blur');
+
+    expect(commitEdits()).toHaveLength(1);
+    expect(commitEdits()[0].payload.historyItem.args).toEqual(
+      expect.objectContaining({
+        previousSelectionState: expect.objectContaining({ activeSelectionId: 'sel-1' }),
+        nextSelectionState: { selections: [], activeSelectionId: null },
+      })
+    );
   });
 
   it('appends nothing when the switch has no live selection', () => {
