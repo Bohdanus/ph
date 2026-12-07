@@ -326,6 +326,29 @@ describe('recoverHighlightsCamera', () => {
     }
   });
 
+  it('stays finite when a sensor value sits a little below zero after black subtraction', () => {
+    const sensor: RgbImage = {
+      width: 4,
+      height: 1,
+      data: Float32Array.from([-0.001, 0.2, 0.1, 0.5, 0.5, 0.5, 1, 1, 0.6, 1, 1, 1]),
+    };
+    const { camera } = recoverHighlightsCamera(sensor, { gains: GAINS });
+    expect(Array.from(camera.data).every(Number.isFinite)).toBe(true);
+    // The unclipped pixels come back exactly as measured.
+    expect(camera.data[0]).toBeCloseTo(-0.001 * GAINS[0], 6);
+    expect(camera.data[4]).toBeCloseTo(0.5 * GAINS[1], 6);
+  });
+
+  it('keeps a non-finite pixel out of the fill for its neighbours', () => {
+    const sensor: RgbImage = {
+      width: 3,
+      height: 1,
+      data: Float32Array.from([Number.NaN, 0.2, 0.1, 0.4, 0.5, 0.3, 1, 1, 1]),
+    };
+    const { camera } = recoverHighlightsCamera(sensor, { gains: GAINS });
+    expect(Array.from(camera.data.slice(3)).every(Number.isFinite)).toBe(true);
+  });
+
   it('never lowers a channel and keeps every value finite', () => {
     const { sensor } = buildCloud();
     const { camera } = recoverHighlightsCamera(sensor, { gains: GAINS });

@@ -225,9 +225,13 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
     chi[i * 3 + 1] = chiG;
     chi[i * 3 + 2] = chiB;
     clipCount[i] = chiR + chiG + chiB;
-    validity[i] = (1 - chiR) * (1 - chiG) * (1 - chiB);
-    ratios[i * 2] = Math.log((r + LOG_EPSILON) / (g + LOG_EPSILON));
-    ratios[i * 2 + 1] = Math.log((b + LOG_EPSILON) / (g + LOG_EPSILON));
+    // Values a little below zero are normal after black-level subtraction. They clamp to 0 for the
+    // chroma ratio, so the log stays finite. A non-finite pixel gets no say in the fill, because one NaN
+    // would otherwise spread through the whole pull-push pyramid.
+    const finite = Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b);
+    validity[i] = finite ? (1 - chiR) * (1 - chiG) * (1 - chiB) : 0;
+    ratios[i * 2] = finite ? Math.log((Math.max(r, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
+    ratios[i * 2 + 1] = finite ? Math.log((Math.max(b, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
   }
 
   const filled = pullPushFill(ratios, validity, width, height, 2);

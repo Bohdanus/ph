@@ -17,6 +17,7 @@ import {
   buildCameraToAp1,
   estimateWhiteFromNeutral,
   interpolateColorMatrix,
+  interpolateXyzToCamera,
   mat3Apply,
   mat3Diagonal,
   mat3FromArray,
@@ -342,6 +343,64 @@ describe('develop-color camera to AP1', () => {
 
   it('rejects a neutral that is not positive', () => {
     expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.5, 0, 0.3])).toThrow(RangeError);
+  });
+});
+
+describe('develop-color CameraCalibration and AnalogBalance (DNG 1.6 chapter 6)', () => {
+  // A unit whose sensor reads AB * CC times what the reference camera reads. With the tags set,
+  // the transform applied to that unit's raw data must equal the reference transform: that is
+  // what CameraCalibration and AnalogBalance are for.
+  const calibration1 = mat3FromArray([1.08, 0.01, 0, 0, 0.97, 0.02, 0, 0.01, 0.93]);
+  const calibration2 = mat3FromArray([1.05, 0, 0.01, 0.02, 0.99, 0, 0, 0, 0.9]);
+  const analogBalance: Vec3 = [1.1, 1, 0.95];
+
+  it.each([
+    ['colour matrices', COLOR_ONLY_PROFILE],
+    ['forward matrices', profileWithForward()],
+  ])('makes a calibrated unit match the reference camera through the %s', (_path, reference) => {
+    const calibrated: DualIlluminantProfile = {
+      ...reference,
+      cameraCalibration1: calibration1,
+      cameraCalibration2: calibration2,
+      analogBalance,
+    };
+    for (const [temperatureK, tint] of [
+      [DNG_ILLUMINANT_A_K, 0],
+      [4300, 6],
+      [DNG_ILLUMINANT_D65_K, -4],
+    ] as const) {
+      // AB * CC at this temperature: XYZtoCamera with identity colour matrices.
+      const unit = interpolateXyzToCamera(
+        { ...calibrated, colorMatrix1: IDENTITY_MAT3, colorMatrix2: IDENTITY_MAT3 },
+        temperatureK
+      );
+      const expected = buildCameraToAp1(reference, temperatureK, tint).rawToAp1;
+      const actual = mat3Multiply(buildCameraToAp1(calibrated, temperatureK, tint).rawToAp1, unit);
+      for (let i = 0; i < 9; i += 1) {
+        expect(actual[i]).toBeCloseTo(expected[i]!, 10);
+      }
+    }
+  });
+
+  it('defaults both tags to identity', () => {
+    const plain = buildCameraToAp1(COLOR_ONLY_PROFILE, 5000, 3).rawToAp1;
+    const explicit = buildCameraToAp1(
+      {
+        ...COLOR_ONLY_PROFILE,
+        cameraCalibration1: IDENTITY_MAT3,
+        cameraCalibration2: IDENTITY_MAT3,
+        analogBalance: [1, 1, 1],
+      },
+      5000,
+      3
+    ).rawToAp1;
+    expect(explicit).toEqual(plain);
+  });
+
+  it('needs both calibration matrices or neither', () => {
+    expect(() => buildCameraToAp1({ ...COLOR_ONLY_PROFILE, cameraCalibration1: calibration1 }, 5000, 0)).toThrow(
+      RangeError
+    );
   });
 });
 

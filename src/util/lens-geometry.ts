@@ -130,10 +130,20 @@ export function undistortNormalized(
     const [dx, dy] = distortNormalized([px, py], g);
     return [dx - distorted[0], dy - distorted[1]];
   };
+  // A barrel model folds back past its maximum radius, so the residual has spurious roots. Between the
+  // fold and the radius where the radial factor turns negative, the Jacobian determinant is negative.
+  // Beyond that, both principal derivatives are negative, so the determinant is positive again, but the
+  // root is mirrored through the centre. Only a root with a positive determinant and on the same side as
+  // the input is the real inverse.
+  const onMonotoneBranch = (px: number, py: number): Vec2 | null => {
+    const [ja, jb, jc, jd] = distortionJacobian([px, py], g);
+    const sameSide = px * distorted[0] + py * distorted[1] >= 0;
+    return ja * jd - jb * jc > 0 && sameSide ? [px, py] : null;
+  };
   let [rx, ry] = residual(x, y);
   for (let iteration = 0; iteration < NEWTON_MAX_ITERATIONS; iteration += 1) {
     if (Math.hypot(rx, ry) < NEWTON_TOLERANCE) {
-      return [x, y];
+      return onMonotoneBranch(x, y);
     }
     const [a, b, c, d] = distortionJacobian([x, y], g);
     const det = a * d - b * c;
@@ -159,10 +169,10 @@ export function undistortNormalized(
       damping /= 2;
     }
     if (!accepted) {
-      return Math.hypot(rx, ry) < 1e-10 ? [x, y] : null;
+      return Math.hypot(rx, ry) < 1e-10 ? onMonotoneBranch(x, y) : null;
     }
   }
-  return Math.hypot(rx, ry) < 1e-10 ? [x, y] : null;
+  return Math.hypot(rx, ry) < 1e-10 ? onMonotoneBranch(x, y) : null;
 }
 
 export type ChannelPositions = Readonly<{ red: Vec2; green: Vec2; blue: Vec2 }>;

@@ -12,6 +12,9 @@
  *   Develop spec's interface comment calls these matrices XYZ_D50-relative; that reading would adapt
  *   twice, so it is not followed here.
  * - ForwardMatrix1/2 follow DNG semantics: white-balanced camera RGB straight to XYZ_D50.
+ * - CameraCalibration1/2 and AnalogBalance follow DNG 1.6 chapter 6 and default to identity:
+ *   XYZtoCamera = AB * CC * CM, ReferenceNeutral = (AB * CC)^-1 * CameraNeutral, and
+ *   CameraToXYZ_D50 = FM * diag(1 / ReferenceNeutral) * (AB * CC)^-1.
  * - The working white is ACEScg's D60. The spec composes XYZ_D50 directly into AP1, which leaves a
  *   neutral with unequal channels (blue about 0.82 against red about 1.06 for a D50 white). The chain
  *   here adapts to the D60 white first so a neutral lands on equal channels.
@@ -323,6 +326,11 @@ export type DualIlluminantProfile = Readonly<{
   /** Calibration illuminant temperatures; defaults are DNG StdA (2856 K) and D65 (6504 K). */
   calibrationTemperature1?: number;
   calibrationTemperature2?: number;
+  /** Optional per-unit CameraCalibration for each illuminant (DNG). Both or neither; identity when absent. */
+  cameraCalibration1?: Mat3;
+  cameraCalibration2?: Mat3;
+  /** Optional DNG AnalogBalance, as a vector of the diagonal. Identity when absent. */
+  analogBalance?: Vec3;
 }>;
 
 /** Interpolation weight toward illuminant 2, linear in mireds and clamped to [0, 1]. */
@@ -356,6 +364,28 @@ export function interpolateForwardMatrix(profile: DualIlluminantProfile, tempera
   return mixMat3(profile.forwardMatrix1, profile.forwardMatrix2, miredInterpolationWeight(temperatureK, t1, t2));
 }
 
+/** AB * CC for the requested temperature: the camera-to-reference-camera calibration product. */
+export function interpolateCalibration(profile: DualIlluminantProfile, temperatureK: number): Mat3 {
+  let calibration = IDENTITY_MAT3;
+  if (profile.cameraCalibration1 || profile.cameraCalibration2) {
+    if (!profile.cameraCalibration1 || !profile.cameraCalibration2) {
+      throw new RangeError('A profile needs both camera calibration matrices or neither');
+    }
+    const [t1, t2] = calibrationTemperatures(profile);
+    calibration = mixMat3(
+      profile.cameraCalibration1,
+      profile.cameraCalibration2,
+      miredInterpolationWeight(temperatureK, t1, t2)
+    );
+  }
+  return profile.analogBalance ? mat3Multiply(mat3Diagonal(profile.analogBalance), calibration) : calibration;
+}
+
+/** DNG XYZtoCamera = AB * CC * CM for the requested temperature. */
+export function interpolateXyzToCamera(profile: DualIlluminantProfile, temperatureK: number): Mat3 {
+  return mat3Multiply(interpolateCalibration(profile, temperatureK), interpolateColorMatrix(profile, temperatureK));
+}
+
 export type CameraToAp1 = Readonly<{
   /** Applies to raw (not white-balanced) linear camera RGB. A neutral at scene white maps to AP1 (1, 1, 1). */
   rawToAp1: Mat3;
@@ -376,23 +406,33 @@ export type CameraToAp1 = Readonly<{
 export function buildCameraToAp1(profile: DualIlluminantProfile, temperatureK: number, tint: number): CameraToAp1 {
   const whiteXy = temperatureTintToXy(temperatureK, tint);
   const whiteXyz = xyToXyz(whiteXy[0], whiteXy[1]);
-  const colorMatrix = interpolateColorMatrix(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
-  const cameraNeutral = mat3Apply(colorMatrix, whiteXyz);
+  const clampedK = clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K);
+  const calibration = interpolateCalibration(profile, clampedK);
+  const xyzToCamera = mat3Multiply(calibration, interpolateColorMatrix(profile, clampedK));
+  const cameraNeutral = mat3Apply(xyzToCamera, whiteXyz);
   if (cameraNeutral.some((value) => !(value > 0))) {
     throw new RangeError('The camera matrices produce a non-positive neutral for this white point');
   }
 
-  const forwardMatrix = interpolateForwardMatrix(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
+  const forwardMatrix = interpolateForwardMatrix(profile, clampedK);
   let rawToXyz: Mat3;
   let destinationAdaptation: Mat3;
   if (forwardMatrix) {
+    const inverseCalibration = mat3Inverse(calibration);
+    const referenceNeutral = mat3Apply(inverseCalibration, cameraNeutral);
+    if (referenceNeutral.some((value) => !(value > 0))) {
+      throw new RangeError('The camera calibration produces a non-positive reference neutral');
+    }
     rawToXyz = mat3Multiply(
       forwardMatrix,
-      mat3Diagonal([1 / cameraNeutral[0], 1 / cameraNeutral[1], 1 / cameraNeutral[2]])
+      mat3Multiply(
+        mat3Diagonal([1 / referenceNeutral[0], 1 / referenceNeutral[1], 1 / referenceNeutral[2]]),
+        inverseCalibration
+      )
     );
     destinationAdaptation = bradfordAdaptation(D50_XYZ, ACES_WHITE_XYZ);
   } else {
-    rawToXyz = mat3Inverse(colorMatrix);
+    rawToXyz = mat3Inverse(xyzToCamera);
     destinationAdaptation = bradfordAdaptation(whiteXyz, ACES_WHITE_XYZ);
   }
   const rawToAp1 = mat3Multiply(XYZ_D60_TO_AP1, mat3Multiply(destinationAdaptation, rawToXyz));
@@ -415,7 +455,7 @@ export function estimateWhiteFromNeutral(profile: DualIlluminantProfile, cameraN
   let tint = 0;
   let whiteXy: Vec2 = temperatureTintToXy(temperatureK, tint);
   for (let i = 0; i < 100; i += 1) {
-    const matrix = interpolateColorMatrix(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
+    const matrix = interpolateXyzToCamera(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
     const xyz = mat3Apply(mat3Inverse(matrix), cameraNeutral);
     const next = xyzToXy(xyz);
     const converged = Math.hypot(next[0] - whiteXy[0], next[1] - whiteXy[1]) < 1e-10;

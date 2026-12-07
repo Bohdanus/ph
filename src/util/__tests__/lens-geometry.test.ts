@@ -148,6 +148,44 @@ describe('Brown-Conrady model', () => {
     // (1 - 1.5 r^2) r peaks at about 0.314, so a distorted radius of 0.9 does not exist.
     expect(undistortNormalized([0.9, 0], geometry({ k1: -1.5 }))).toBeNull();
   });
+
+  it.each([
+    // (1 - 0.4 r^2) r peaks at 0.609, so 0.7 is out of reach; Newton used to land past the fold.
+    { distorted: [0.7, 0] as Vec2, overrides: { k1: -0.4 } },
+    { distorted: [1, 0] as Vec2, overrides: { k1: -0.67, k2: -0.05, k3: 0.01 } },
+  ])('never returns a root past the fold of a barrel model ($overrides)', ({ distorted, overrides }) => {
+    const g = geometry(overrides);
+    const ideal = undistortNormalized(distorted, g);
+    expect(ideal).toBeNull();
+  });
+
+  it('returns only monotone-branch roots across a barrel sweep', () => {
+    let rejected = 0;
+    for (let k1 = -2; k1 <= 0; k1 += 0.05) {
+      for (const k2 of [-0.05, 0, 0.05]) {
+        const g = geometry({ k1, k2, k3: 0.01 });
+        for (const distorted of [
+          [1, 0],
+          [0, 0.75],
+          [0.8, 0.6],
+          [-0.5, 0.3],
+        ] as Vec2[]) {
+          const ideal = undistortNormalized(distorted, g);
+          if (ideal === null) {
+            rejected += 1;
+            continue;
+          }
+          const [a, b, c, d] = distortionJacobian(ideal, g);
+          expect(a * d - b * c).toBeGreaterThan(0);
+          expect(ideal[0] * distorted[0] + ideal[1] * distorted[1]).toBeGreaterThanOrEqual(0);
+          const back = distortNormalized(ideal, g);
+          expect(Math.hypot(back[0] - distorted[0], back[1] - distorted[1])).toBeLessThan(1e-9);
+        }
+      }
+    }
+    // The sweep must actually reach the out-of-range region, or it proves nothing.
+    expect(rejected).toBeGreaterThan(20);
+  });
 });
 
 describe('sensor positions per channel', () => {
