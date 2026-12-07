@@ -34,7 +34,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
 import {
   baseRefName,
@@ -58,6 +57,7 @@ import { loadChatAudit } from './lib/worktree-inventory/chat-audit.mjs';
 import { buildInventory, serialise, formatCanonical } from './lib/worktree-inventory/assemble.mjs';
 import { resolveInventoryPath, resolveRepositoryRoot } from './lib/worktree-inventory/location.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const USAGE = `worktree inventory — regenerate WORKTREES.json
 
   (no flags)          write WORKTREES.json
@@ -787,4 +787,4 @@ export function describeDrift(currentText, nextText) {
 // module to test `equivalent`, and an unguarded `main()` made a unit test run
 // a full 78-worktree audit against the real session database — 48 seconds of
 // the real thing inside a test run.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (isEntryPoint(import.meta.url)) main();

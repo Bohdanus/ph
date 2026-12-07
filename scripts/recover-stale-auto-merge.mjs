@@ -8,11 +8,11 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, unlinkSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { resolvePaths } from './main-landing.mjs';
 import { samePath } from './lib/path-identity.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const USAGE = `Usage:
   node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> [--apply --confirm-owner-stopped]
   node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-matching-worktree
@@ -451,4 +451,4 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = run();
+if (isEntryPoint(import.meta.url)) process.exitCode = run();

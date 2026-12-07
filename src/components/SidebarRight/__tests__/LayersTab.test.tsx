@@ -1080,6 +1080,21 @@ describe('LayersTab', () => {
     expect(screen.getByTestId('layers-delete-active-button')).toBeEnabled();
   });
 
+  it('hides Layer from Background when the sole backing layer is hidden', () => {
+    const hiddenBackground = createMockLayer({
+      id: 'hidden-background',
+      name: 'Background',
+      order: 0,
+      isBedrock: true,
+      visible: false,
+    });
+    seed({ [hiddenBackground.id]: hiddenBackground }, hiddenBackground.id);
+
+    render(<LayersTab />);
+
+    expect(screen.queryByTestId('layers-convert-background-button')).not.toBeInTheDocument();
+  });
+
   it('uses the row itself as the drag target without an extra handle glyph', () => {
     render(<LayersTab />);
     const layerDivs = getLayerDivs();

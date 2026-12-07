@@ -59,6 +59,8 @@ const storeState = vi.hoisted(
       previewLayers: { current: {} },
       layers: {},
       selections: [],
+      documentId: 'document-1',
+      documentRevision: 0,
       toolName: 'reposition' as ToolName,
       viewState: {
         zoom: 1,
@@ -222,6 +224,8 @@ beforeEach(() => {
   storeState.hasImage = true;
   storeState.hasUnsavedChanges = false;
   storeState.previewLayers = { current: {} };
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
   storeState.toolName = 'reposition';
   devicePixelRatioHarness.value = 1;
   fitScaleHarness.value = 1;
@@ -416,6 +420,17 @@ describe('Main tool-area routing', () => {
     // than by a query of its own — an absent marker can only produce another index or `-1`, and
     // this row's index is neither — and the COUNT is the neighbouring test's claim.
     expect(toolAreaTestId(), toolName).toBe(expectedToolAreaIndex(expected));
+  });
+
+  it('remounts the selected tool area when the document is replaced with the same id', () => {
+    storeState.toolName = 'polygonal-lasso';
+    const { rerender } = render(<GuardedMain />);
+    const outgoingSurface = screen.getByTestId('tool-area-lasso');
+
+    storeState.documentRevision = 1;
+    rerender(<GuardedMain />);
+
+    expect(screen.getByTestId('tool-area-lasso')).not.toBe(outgoingSurface);
   });
 
   it('mounts exactly one tool area for every tool that has one', () => {

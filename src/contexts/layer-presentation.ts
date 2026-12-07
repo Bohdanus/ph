@@ -87,6 +87,38 @@ function isSameSource(left: LayerSource | undefined, right: LayerSource | undefi
 }
 
 /**
+ * Compares one runtime layer while ignoring only its disposable presentation
+ * caches. Gesture ownership and stale-render checks use this so async cache
+ * promotion cannot look like a logical edit or cancel an otherwise valid stroke.
+ */
+export function sameLayerExceptPresentation(previous: Layer | undefined, candidate: Layer | undefined): boolean {
+  if (!previous || !candidate) return previous === candidate;
+  if (previous === candidate) return true;
+  return (
+    isEqual(logicalLayerState(previous), logicalLayerState(candidate)) &&
+    isSameSource(previous.source, candidate.source)
+  );
+}
+
+/**
+ * Compares the inputs that determine a tool preview's pixels or geometry while
+ * allowing independent layer properties and disposable cache promotions to
+ * advance. A source-less raster layer owns its pixels in `bitmap`; source-backed
+ * layers own them through `source` plus retained operations.
+ */
+export function sameLayerMaterializationInputs(previous: Layer | undefined, candidate: Layer | undefined): boolean {
+  if (!previous || !candidate) return previous === candidate;
+  return (
+    previous.id === candidate.id &&
+    previous.isBedrock === candidate.isBedrock &&
+    isEqual(previous.pos, candidate.pos) &&
+    isEqual(previous.operations, candidate.operations) &&
+    isSameSource(previous.source, candidate.source) &&
+    (previous.source !== undefined || previous.bitmap === candidate.bitmap)
+  );
+}
+
+/**
  * Proves that publishing `next` changes only disposable presentation state.
  *
  * `bitmap` and `tmpCanvas` are caches: a promotion may replace them without
@@ -104,11 +136,7 @@ export function layersDifferOnlyByPresentation(current: LayersRecord, next: Laye
     if (!previous || !candidate) return false;
     // An untouched layer is the common case: one identity check replaces two
     // record allocations plus a walk.
-    if (previous === candidate) return true;
-    return (
-      isEqual(logicalLayerState(previous), logicalLayerState(candidate)) &&
-      isSameSource(previous.source, candidate.source)
-    );
+    return sameLayerExceptPresentation(previous, candidate);
   });
 }
 

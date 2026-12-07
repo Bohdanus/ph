@@ -1,9 +1,10 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { format, resolveConfig } from 'prettier';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 import { toolbarMap } from '../toolbar-mapping.ts';
 import { eyedropperDrawDescriptions } from '../src/tools/descriptions/eyedropper-draw.ts';
 import { focusDescriptions } from '../src/tools/descriptions/focus.ts';
@@ -295,7 +296,7 @@ export const descriptionKeyFor = (name: ToolName, figure?: FigureType): ToolName
 `;
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   writeFileSync(OUTPUT, await renderToolDocs());
   writeFileSync(
     TOOLTIPS_OUTPUT,

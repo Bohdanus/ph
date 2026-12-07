@@ -21,7 +21,8 @@ export interface MobileLayersDrawerProps {
 }
 
 export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, onClose }) => {
-  const [{ layers, activeLayerId, history, historyIndex, totalSize, documentFrame }] = useStore();
+  const [{ layers, activeLayerId, history, historyIndex, totalSize, documentFrame, documentId, documentRevision }] =
+    useStore();
   const {
     createBlankLayer,
     toggleVisibility,
@@ -249,9 +250,9 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   // is read at render time and the gesture slot raises no re-render, so it cannot
   // see a claim made after the last render, and a row disabled by a mid-gesture
   // render would stay disabled after the release.
-  const handleRewind = (index: number) => {
+  const handleRewind = (historyId: string) => {
     if (isDocumentGestureOpen()) return;
-    resetHistoryTo(index);
+    resetHistoryTo({ historyId, documentId, documentRevision });
   };
 
   // `stopPropagation` runs first and unconditionally, so a refused eye click reaches
@@ -561,7 +562,7 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
 
         {activeTab === 'history' && (
           <ul className="flex-1 overflow-y-auto p-3 space-y-1 max-h-[50vh]" aria-label="History">
-            {sortedHistory.map(({ item, originalIndex, isCurrent, isActive: isPast, title }) => {
+            {sortedHistory.map(({ item, isCurrent, isActive: isPast, title }) => {
               return (
                 <li key={item.id}>
                   {/* A plain `div`, NOT `role="button"` — the same call as the layer row
@@ -608,7 +609,7 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
                           button, so the nameless case is named. */}
                       <button
                         type="button"
-                        onClick={() => handleRewind(originalIndex)}
+                        onClick={() => handleRewind(item.id)}
                         aria-label={title ? undefined : 'Untitled history step'}
                         className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center truncate rounded px-1 text-left"
                       >

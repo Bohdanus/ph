@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolArgs } from '../tool-types.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { CurrentToolProvider, useCurrentTool } from '../useCurrentTool.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 
@@ -155,6 +156,69 @@ describe('useCurrentTool', () => {
       result.current.consumeTextEditFocusRequest(secondRequest!.id);
     });
     expect(result.current.textEditFocusRequest).toBeNull();
+  });
+
+  it('discards outgoing text draft args and focus requests on a same-id replacement', () => {
+    const rendered = renderWithStore();
+    const dispatch = rendered.result.current.store[1];
+
+    act(() => {
+      dispatch({ type: 'SET_TOOL_NAME', payload: 'text' });
+    });
+
+    const outgoingTextRect = { x1: 10, y1: 20, x2: 90, y2: 60 };
+    const outgoingTextArgs = {
+      ...seedTextSettings(),
+      text: 'Draft from the outgoing document',
+      rect: outgoingTextRect,
+      editingLayerId: 'outgoing-layer',
+    } as ToolArgs;
+    act(() => {
+      rendered.result.current.tool.setToolArgs(outgoingTextArgs);
+      rendered.result.current.tool.requestTextEditFocus({ kind: 'select-all', layerId: 'outgoing-layer' });
+    });
+
+    expect(rendered.result.current.tool.textEditFocusRequest?.target.layerId).toBe('outgoing-layer');
+    expect(rendered.result.current.tool.getToolArgs('text')).toMatchObject({
+      text: 'Draft from the outgoing document',
+      rect: outgoingTextRect,
+      editingLayerId: 'outgoing-layer',
+    });
+    const outgoingDocumentId = rendered.result.current.store[0].documentId;
+    const outgoingDocumentRevision = rendered.result.current.store[0].documentRevision;
+
+    act(() => {
+      dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: outgoingDocumentId,
+          history: [
+            {
+              id: 'replacement-baseline',
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: 'replacement-layer',
+              documentSource: {
+                layers: {},
+                size: { width: 1, height: 1 },
+                frame: { x: 0, y: 0, width: 1, height: 1 },
+              },
+            },
+          ],
+          updates: {},
+        },
+      });
+    });
+
+    expect(rendered.result.current.store[0].documentId).toBe(outgoingDocumentId);
+    expect(rendered.result.current.store[0].documentRevision).toBe(outgoingDocumentRevision + 1);
+    expect(rendered.result.current.tool.textEditFocusRequest).toBeNull();
+    expect(rendered.result.current.tool.getToolArgs('text')).toMatchObject({ fontSize: 64 });
+    expect(rendered.result.current.tool.getToolArgs('text')).not.toHaveProperty('text');
+    expect(rendered.result.current.tool.getToolArgs('text')).not.toHaveProperty('rect');
+    expect(rendered.result.current.tool.getToolArgs('text')).not.toHaveProperty('editingLayerId');
+    expect(rendered.result.current.store[0].currentArgs.current).toMatchObject({ fontSize: 64 });
+    expect(rendered.result.current.store[0].currentArgs.current).not.toHaveProperty('text');
+    expect(rendered.result.current.store[0].currentArgs.current).not.toHaveProperty('rect');
   });
 
   describe('setToolArgs', () => {
