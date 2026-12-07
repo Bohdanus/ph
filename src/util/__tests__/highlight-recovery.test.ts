@@ -478,14 +478,20 @@ describe('magenta-free blown highlights (spec acceptance gate 1, demosaiced synt
       recoverHighlightsCamera(scene.sensor, { gains: GAINS, strength: 0 }).camera,
       CAMERA.wbToAp1
     );
+    // Worst difference, asserted once: one toBeCloseTo per channel took about 4 s, close to the timeout.
+    // The bound is toBeCloseTo(_, 6)'s own: |difference| < 5e-7.
     let checked = 0;
+    let worst = 0;
     for (let i = 0; i < pixels; i += 1) {
       if (clipCount[i] !== 0) continue;
       checked += 1;
-      expect(neutral.ap1.data[i * 3]).toBeCloseTo(plain.data[i * 3], 6);
-      expect(neutral.ap1.data[i * 3 + 1]).toBeCloseTo(plain.data[i * 3 + 1], 6);
-      expect(neutral.ap1.data[i * 3 + 2]).toBeCloseTo(plain.data[i * 3 + 2], 6);
+      for (let k = 0; k < 3; k += 1) {
+        const difference = Math.abs(neutral.ap1.data[i * 3 + k]! - plain.data[i * 3 + k]!);
+        // Math.max keeps a NaN (a plain comparison would let the next finite value overwrite it).
+        worst = Math.max(worst, difference);
+      }
     }
+    expect(worst).toBeLessThan(5e-7);
     expect(checked).toBeGreaterThan(20000);
   });
 
@@ -515,5 +521,75 @@ describe('diffused chrominance on a strongly tinted cloud', () => {
     // The scene is clearly coloured, so a neutral reconstruction would be off by about the full chroma.
     expect(truthChroma).toBeGreaterThan(0.03);
     expect(worst).toBeLessThan(0.01);
+  });
+});
+
+describe('highlight recovery hardening', () => {
+  it('pullPushFill returns zero for a single pixel without confidence, like every larger image', () => {
+    expect(Array.from(pullPushFill(new Float32Array([5, 7]), new Float32Array([0]), 1, 1, 2))).toEqual([0, 0]);
+    expect(Array.from(pullPushFill(new Float32Array([5, 7]), new Float32Array([1]), 1, 1, 2))).toEqual([5, 7]);
+  });
+
+  it('pullPushFill treats non-finite samples as confidence 0 and clamps confidence to [0, 1]', () => {
+    const width = 4;
+    const height = 4;
+    const values = new Float32Array(width * height).fill(3);
+    const confidence = new Float32Array(width * height).fill(1);
+    values[5] = Number.NaN;
+    values[9] = Number.POSITIVE_INFINITY;
+    confidence[6] = Number.NaN;
+    confidence[10] = 7;
+    confidence[11] = -2;
+    const filled = pullPushFill(values, confidence, width, height, 1);
+    for (const value of filled) {
+      expect(value).toBeCloseTo(3, 5);
+    }
+  });
+
+  // Neighbours (0.9, 0.6, 0.6) carry a red:green ratio of 1.5. The target's red is clipped, so red is rebuilt as 1.5 x green.
+  function ratioScene(poison?: (data: Float32Array) => void): { data: Float32Array; target: number } {
+    const scene = image(8, 8, (x, y) => (x === 3 && y === 3 ? [1, 0.8, 0.8] : [0.9, 0.6, 0.6]));
+    poison?.(scene.data);
+    return { data: scene.data, target: (3 * 8 + 3) * 3 };
+  }
+
+  it('rebuilds a clipped red channel from the neighbour ratio (control for the poison tests)', () => {
+    const { data, target } = ratioScene();
+    const out = recoverHighlightsCamera({ width: 8, height: 8, data }, { gains: [1, 1, 1] }).camera.data;
+    expect(out[target]).toBeCloseTo(1.2, 2);
+  });
+
+  it('one NaN or infinite sensor pixel does not corrupt any other pixel', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const { data, target } = ratioScene((d) => {
+        const p = (6 * 8 + 6) * 3;
+        d[p] = bad;
+        d[p + 1] = bad;
+        d[p + 2] = bad;
+      });
+      const result = recoverHighlightsCamera({ width: 8, height: 8, data }, { gains: [1, 1, 1] });
+      const out = result.camera.data;
+      expect(out[target]).toBeCloseTo(1.2, 2);
+      // The corrupt sample counts as unclipped and is passed through as measured.
+      expect(result.clipCount[6 * 8 + 6]).toBe(0);
+      expect(Object.is(out[(6 * 8 + 6) * 3], bad)).toBe(true);
+      for (let i = 0; i < out.length; i += 1) {
+        if (i < (6 * 8 + 6) * 3 || i >= (6 * 8 + 6) * 3 + 3) {
+          expect(Number.isFinite(out[i])).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('a negative sample from black-level subtraction keeps the whole result finite', () => {
+    const { data, target } = ratioScene((d) => {
+      const p = (6 * 8 + 6) * 3;
+      d[p] = -0.02;
+      d[p + 1] = 0.3;
+      d[p + 2] = -0.01;
+    });
+    const out = recoverHighlightsCamera({ width: 8, height: 8, data }, { gains: [2.2, 1, 1.7] }).camera.data;
+    expect(out.every((value) => Number.isFinite(value))).toBe(true);
+    expect(out[target]).toBeGreaterThan(0);
   });
 });

@@ -346,6 +346,14 @@ describe('develop-color camera to AP1', () => {
   });
 });
 
+describe('develop-color estimateWhiteFromNeutral outside the physical range', () => {
+  it('names the problem when the neutral inverts to non-positive luminance', () => {
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.01, 0.01, 1])).toThrow(/no physical white/);
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.02, 0.02, 1])).toThrow(/no physical white/);
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.05, 0.05, 1])).not.toThrow();
+  });
+});
+
 describe('develop-color CameraCalibration and AnalogBalance (DNG 1.6 chapter 6)', () => {
   // A unit whose sensor reads AB * CC times what the reference camera reads. With the tags set,
   // the transform applied to that unit's raw data must equal the reference transform: that is
@@ -441,5 +449,63 @@ describe('develop-color Oklab', () => {
 
   it('orders chroma: a saturated colour has more than a mild one', () => {
     expect(ap1OklabChroma([0.9, 0.2, 0.1])).toBeGreaterThan(ap1OklabChroma([0.5, 0.4, 0.35]));
+  });
+});
+
+describe('develop-color hardening', () => {
+  it('rejects non-finite temperature, tint and chromaticity instead of returning NaN', () => {
+    expect(() => temperatureTintToXy(Number.NaN, 0)).toThrow(RangeError);
+    expect(() => temperatureTintToXy(5000, Number.NaN)).toThrow(RangeError);
+    expect(() => temperatureTintToXy(Number.POSITIVE_INFINITY, 0)).toThrow(RangeError);
+    expect(() => xyToTemperatureTint(Number.NaN, 0.3)).toThrow(RangeError);
+    expect(() => xyToTemperatureTint(0.3, 0)).toThrow(RangeError);
+    expect(() => miredInterpolationWeight(Number.NaN, 2856, 6504)).toThrow(RangeError);
+    expect(() => miredInterpolationWeight(-100, 2856, 6504)).toThrow(RangeError);
+    expect(() => interpolateColorMatrix(COLOR_ONLY_PROFILE, Number.NaN)).toThrow(RangeError);
+    expect(() => buildCameraToAp1(COLOR_ONLY_PROFILE, Number.NaN, 0)).toThrow(RangeError);
+  });
+
+  it('rejects infinite or non-positive calibration temperatures', () => {
+    for (const bad of [Number.POSITIVE_INFINITY, 0, -2856, Number.NaN]) {
+      expect(() => interpolateColorMatrix({ ...COLOR_ONLY_PROFILE, calibrationTemperature1: bad }, 5000)).toThrow(
+        RangeError
+      );
+      expect(() => interpolateColorMatrix({ ...COLOR_ONLY_PROFILE, calibrationTemperature2: bad }, 5000)).toThrow(
+        RangeError
+      );
+    }
+  });
+
+  it('stays within a documented distance of the Kim et al. locus up to 25000 K', () => {
+    // Kim et al. (2002) cubic-spline fit of the locus in xy, an independent published fit valid 4000-25000 K.
+    const kimXy = (kelvin: number): [number, number] => {
+      const x = -3.0258469e9 / kelvin ** 3 + 2.1070379e6 / kelvin ** 2 + 0.2226347e3 / kelvin + 0.24039;
+      const y = 3.081758 * x ** 3 - 5.8733867 * x ** 2 + 3.75112997 * x - 0.37001483;
+      return [x, y];
+    };
+    for (const [kelvin, tolerance] of [
+      [4000, 3e-4],
+      [5000, 3e-4],
+      [6500, 3e-4],
+      [10000, 3e-4],
+      [15000, 3e-4],
+      [20000, 7e-4],
+      [25000, 1.1e-3],
+    ] as const) {
+      const [kx, ky] = kimXy(kelvin);
+      const [px, py] = planckianXy(kelvin);
+      const [ku, kv] = xyToUvLocal(kx, ky);
+      const [pu, pv] = xyToUvLocal(px, py);
+      expect(Math.hypot(ku - pu, kv - pv)).toBeLessThan(tolerance);
+    }
+  });
+
+  it('keeps a saturated white estimate usable: out-of-range tint is reported, then saturated by the builder', () => {
+    // A camera neutral far off the locus pins the temperature to its end and reports a tint beyond the slider range.
+    const estimate = estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [1, 0.3, 1]);
+    expect(Number.isFinite(estimate.temperatureK) && Number.isFinite(estimate.tint)).toBe(true);
+    const built = buildCameraToAp1(COLOR_ONLY_PROFILE, estimate.temperatureK, estimate.tint);
+    expect(built.cameraNeutral.every((value) => value > 0)).toBe(true);
+    expectVecClose(mat3Apply(built.rawToAp1, built.cameraNeutral), [1, 1, 1], 6);
   });
 });

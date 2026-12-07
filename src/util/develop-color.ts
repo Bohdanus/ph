@@ -241,6 +241,9 @@ function isUsableWhite(x: number, y: number): boolean {
  * slider at its limit saturates instead of throwing.
  */
 export function temperatureTintToXy(temperatureK: number, tint: number): Vec2 {
+  if (!Number.isFinite(temperatureK) || !Number.isFinite(tint)) {
+    throw new RangeError('Temperature and tint must be finite numbers');
+  }
   const t = clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K);
   const tintClamped = clamp(tint, MIN_TINT, MAX_TINT);
   const [u0, v0] = planckianUv(t);
@@ -273,8 +276,17 @@ export function temperatureTintToXyz(temperatureK: number, tint: number): Vec3 {
 
 export type TemperatureTint = Readonly<{ temperatureK: number; tint: number }>;
 
-/** Nearest point on the Planckian locus (in uv) to a chromaticity, reported as temperature and tint. */
+/**
+ * Nearest point on the Planckian locus (in uv) to a chromaticity, reported as temperature and tint.
+ *
+ * The search is limited to MIN_TEMPERATURE_K..MAX_TEMPERATURE_K. A chromaticity beyond either end of that
+ * range reports the end temperature and a tint measured from that end point, which can lie outside
+ * MIN_TINT..MAX_TINT. Callers that drive sliders clamp; temperatureTintToXy saturates on its own.
+ */
 export function xyToTemperatureTint(x: number, y: number): TemperatureTint {
+  if (!Number.isFinite(x) || !(Number.isFinite(y) && y > 0)) {
+    throw new RangeError('xy chromaticity needs a finite x and a finite, positive y');
+  }
   const [u, v] = xyToUv(x, y);
   const distanceAtMired = (mired: number): number => {
     const [pu, pv] = planckianUv(1e6 / mired);
@@ -335,6 +347,9 @@ export type DualIlluminantProfile = Readonly<{
 
 /** Interpolation weight toward illuminant 2, linear in mireds and clamped to [0, 1]. */
 export function miredInterpolationWeight(temperatureK: number, temperature1: number, temperature2: number): number {
+  if (!(Number.isFinite(temperatureK) && temperatureK > 0)) {
+    throw new RangeError('Temperature must be a finite, positive number of kelvin');
+  }
   const denominator = 1 / temperature2 - 1 / temperature1;
   if (denominator === 0) {
     return 0;
@@ -345,8 +360,8 @@ export function miredInterpolationWeight(temperatureK: number, temperature1: num
 function calibrationTemperatures(profile: DualIlluminantProfile): [number, number] {
   const t1 = profile.calibrationTemperature1 ?? DNG_ILLUMINANT_A_K;
   const t2 = profile.calibrationTemperature2 ?? DNG_ILLUMINANT_D65_K;
-  if (!(t1 > 0) || !(t2 > 0)) {
-    throw new RangeError('Calibration temperatures must be positive');
+  if (!(Number.isFinite(t1) && t1 > 0) || !(Number.isFinite(t2) && t2 > 0)) {
+    throw new RangeError('Calibration temperatures must be finite and positive');
   }
   return [t1, t2];
 }
@@ -457,6 +472,11 @@ export function estimateWhiteFromNeutral(profile: DualIlluminantProfile, cameraN
   for (let i = 0; i < 100; i += 1) {
     const matrix = interpolateXyzToCamera(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
     const xyz = mat3Apply(mat3Inverse(matrix), cameraNeutral);
+    if (!(xyz[1] > 0) || !(xyz[0] + xyz[1] + xyz[2] > 0) || !xyz.every(Number.isFinite)) {
+      // The profile maps this neutral to non-positive luminance: no physical white produces it. Say
+      // so, rather than failing later with an xy error or reporting an arbitrary end of the locus.
+      throw new RangeError('This camera neutral corresponds to no physical white under the profile');
+    }
     const next = xyzToXy(xyz);
     const converged = Math.hypot(next[0] - whiteXy[0], next[1] - whiteXy[1]) < 1e-10;
     whiteXy = next;

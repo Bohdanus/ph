@@ -61,8 +61,11 @@ function assertGeometry(g: LensGeometry): void {
       throw new RangeError('Lens distortion coefficients must be finite');
     }
   }
-  if (!(g.tcaRedScale > 0) || !(g.tcaBlueScale > 0)) {
-    throw new RangeError('Chromatic aberration scales must be positive');
+  if (!(g.tcaRedScale > 0) || !(g.tcaBlueScale > 0) || !Number.isFinite(g.tcaRedScale + g.tcaBlueScale)) {
+    throw new RangeError('Chromatic aberration scales must be positive and finite');
+  }
+  if (g.principal && !(Number.isFinite(g.principal[0]) && Number.isFinite(g.principal[1]))) {
+    throw new RangeError('The principal point must be finite');
   }
 }
 
@@ -332,38 +335,71 @@ function centredRect(g: LensGeometry, scale: number): CropRect {
 
 /**
  * Largest centred rectangle with the output frame's aspect ratio that lies inside the warped sensor
- * outline. The outline is the sensor perimeter, sampled at `samplesPerSide` points per side (the spec's
- * 256 points is 64 per side), pushed through the float64 inverse distortion and the Upright homography.
- * Discretising the outline limits the result's accuracy to the chord sagitta between samples.
+ * outline of every colour channel. The outline is the sensor perimeter, sampled at `samplesPerSide` points
+ * per side (the spec's 256 points is 64 per side), pushed through the float64 inverse distortion and the
+ * Upright homography. Red and blue read the sensor at their own lateral-CA scale, so each channel has its
+ * own outline: the perimeter scaled by 1 / scale about the principal point before inverting. The crop
+ * must satisfy all three, otherwise red or blue would sample outside the sensor at the frame edge.
+ * `polygon` reports the green outline. Discretising the outline limits the result's accuracy to the
+ * chord sagitta between samples.
  */
 export function computeInscribedAutoCrop(g: LensGeometry, samplesPerSide = 64): AutoCrop {
   if (!Number.isInteger(samplesPerSide) || samplesPerSide < 2) {
     throw new RangeError('samplesPerSide must be an integer of at least 2');
   }
   const frame = frameOf(g);
-  const polygon: Vec2[] = [];
-  for (const [sx, sy] of sensorPerimeter(g.width, g.height, samplesPerSide)) {
-    const ideal = undistortNormalized([(sx - frame.cx) / frame.focal, (sy - frame.cy) / frame.focal], g);
-    if (!ideal) {
-      throw new RangeError('The lens model does not invert over the full sensor; check the distortion coefficients');
+  const outline = (channelScale: number): Vec2[] => {
+    const points: Vec2[] = [];
+    for (const [sx, sy] of sensorPerimeter(g.width, g.height, samplesPerSide)) {
+      const ideal = undistortNormalized(
+        [(sx - frame.cx) / frame.focal / channelScale, (sy - frame.cy) / frame.focal / channelScale],
+        g
+      );
+      if (!ideal) {
+        throw new RangeError('The lens model does not invert over the full sensor; check the distortion coefficients');
+      }
+      const px = frame.cx + frame.focal * ideal[0];
+      const py = frame.cy + frame.focal * ideal[1];
+      const warped = g.upright ? applyHomography(g.upright, px, py) : [px, py];
+      if (!Number.isFinite(warped[0]) || !Number.isFinite(warped[1])) {
+        throw new RangeError('The Upright homography sends part of the sensor outline to infinity');
+      }
+      points.push([warped[0], warped[1]]);
     }
-    const px = frame.cx + frame.focal * ideal[0];
-    const py = frame.cy + frame.focal * ideal[1];
-    polygon.push(g.upright ? applyHomography(g.upright, px, py) : [px, py]);
+    return points;
+  };
+
+  const polygon = outline(1);
+  const polygons = [polygon];
+  // A channel with scale s reads c + s (d - c), where d is green's sensor point and c the optical centre.
+  // When c is on the sensor and s <= 1, that point lies between two points of the (convex) sensor, so it
+  // can never bind, and only s > 1 needs its own outline. Building one for s < 1 would invert radii up to
+  // 1/s, past the corner, where a barrel model near its fold has no inverse, and the crop would throw
+  // for a lens it covers. With the centre off the sensor (a shift lens) the argument fails, so every
+  // channel other than green gets an outline.
+  const centreOnSensor = frame.cx >= 0 && frame.cx <= g.width && frame.cy >= 0 && frame.cy <= g.height;
+  for (const channelScale of [g.tcaRedScale, g.tcaBlueScale]) {
+    if (channelScale > 1 || (!centreOnSensor && channelScale !== 1)) {
+      polygons.push(outline(channelScale));
+    }
   }
 
   const contains = (scale: number): boolean => {
     const box = centredRect(g, scale);
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
-      if (segmentCrossesOpenBox(polygon[j], polygon[i], box)) {
-        return false;
+    for (const ring of polygons) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+        if (segmentCrossesOpenBox(ring[j], ring[i], box)) {
+          return false;
+        }
       }
     }
     return true;
   };
 
-  if (!pointInPolygon([g.width / 2, g.height / 2], polygon)) {
-    throw new RangeError('The warped sensor outline does not contain the frame centre');
+  for (const ring of polygons) {
+    if (!pointInPolygon([g.width / 2, g.height / 2], ring)) {
+      throw new RangeError('The warped sensor outline does not contain the frame centre');
+    }
   }
   if (contains(1)) {
     return { scale: 1, rect: centredRect(g, 1), polygon };
@@ -480,6 +516,9 @@ export function warpLensCorrected(
     !Number.isInteger(region.height)
   ) {
     throw new RangeError('The output region must use integer pixels');
+  }
+  if (region.width < 1 || region.height < 1) {
+    throw new RangeError('The output region must be at least one pixel wide and high');
   }
 
   const plane = (offset: number): Plane => ({ width: g.width, height: g.height, data: source.data, stride: 3, offset });
