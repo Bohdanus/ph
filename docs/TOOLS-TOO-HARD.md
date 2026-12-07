@@ -477,9 +477,9 @@ a black or a white point, cannot address one channel, cannot show the histogram 
 
 **Levels is one of the two commands the operator named on 2026-10-01**, so the suspension recorded on
 the Black-and-White entry above applies to this one too: the "why it is too hard" describes the
-CSS-filter mechanism being replaced, not a constraint on the replacement. The load-bearing question is
-still unanswered and is not this file's to answer — whether `Image ▸ Adjustments` bakes pixels or
-creates adjustment layers changes the durable schema, not the UI. `HANDOFF.md` §172 carries it.
+CSS-filter mechanism being replaced, not a constraint on the replacement. The current migration
+scope is settled in [ADR 0003](adr/0003-entry-mid-scope.md); this file describes the user-facing
+capability gap, not the document model.
 
 ### Curves — a spline over the tonal range
 
@@ -807,12 +807,11 @@ agent implementing from the requirement rather than from the app's current CSS-f
 implementing it correctly. The black-and-white entry above carries the same signal for the same
 reason.
 
-**One thing this file does not decide, because it is not a capability question.** Whether
-`Image ▸ Adjustments` bakes pixels or creates adjustment layers changes the durable schema, not the
-UI, and it is unanswered. `HANDOFF.md` §172 carries it, and `docs/PHOTOSHOP-UX.md`'s "No adjustment is
-a tool is too strong" bullet carries the separate fact that Adobe's Adjustment Brush is a real
-Tools-panel entry — which is why the rail decision and the general statement about adjustments are
-different claims.
+**One thing this file does not decide, because it is not a capability question.** The current
+migration scope is settled in [ADR 0003](adr/0003-entry-mid-scope.md). `docs/PHOTOSHOP-UX.md`'s
+"No adjustment is a tool is too strong" bullet carries the separate fact that Adobe's Adjustment
+Brush is a real Tools-panel entry — which is why the rail decision and the general statement about
+adjustments are different claims.
 
 ### Three invented controls on the Magnetic Lasso bar
 
