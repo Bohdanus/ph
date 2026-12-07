@@ -137,12 +137,34 @@ export function pullPushFill(
   if (values.length !== width * height * channels || confidence.length !== width * height) {
     throw new RangeError('pullPushFill buffers do not match the given dimensions');
   }
-  const levels: PullLevel[] = [{ width, height, value: values, confidence }];
+  // One non-finite sample would otherwise poison every coarser level, and so every filled pixel in the image.
+  // A sample with a non-finite value or confidence counts as confidence 0; confidence is clamped to [0, 1].
+  const cleanValues = new Float32Array(values.length);
+  const cleanConfidence = new Float32Array(confidence.length);
+  for (let i = 0; i < cleanConfidence.length; i += 1) {
+    let finite = Number.isFinite(confidence[i]);
+    for (let k = 0; k < channels && finite; k += 1) {
+      finite = Number.isFinite(values[i * channels + k]);
+    }
+    if (finite) {
+      cleanConfidence[i] = Math.min(1, Math.max(0, confidence[i]));
+      for (let k = 0; k < channels; k += 1) {
+        cleanValues[i * channels + k] = values[i * channels + k];
+      }
+    }
+  }
+  const levels: PullLevel[] = [{ width, height, value: cleanValues, confidence: cleanConfidence }];
   while (levels[levels.length - 1].width > 1 || levels[levels.length - 1].height > 1) {
     levels.push(pullLevel(levels[levels.length - 1], channels));
   }
 
   let result = levels[levels.length - 1].value.slice();
+  if (levels.length === 1) {
+    // A single pixel never goes through a pull step, so apply its confidence here: no confidence, no value.
+    for (let k = 0; k < channels; k += 1) {
+      result[k] = cleanConfidence[0] > 1e-9 ? result[k] : 0;
+    }
+  }
   for (let level = levels.length - 2; level >= 0; level -= 1) {
     const fine = levels[level];
     const coarse = levels[level + 1];
@@ -225,6 +247,10 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
     camera[i * 3] = r;
     camera[i * 3 + 1] = g;
     camera[i * 3 + 2] = b;
+    if (!(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))) {
+      // A dead or corrupt sample passes through untouched, counts as unclipped, and feeds nothing to its neighbours.
+      continue;
+    }
     const chiR = smoothstep(CLIP_SMOOTHSTEP_START, CLIP_SMOOTHSTEP_END, sensor.data[i * 3]);
     const chiG = smoothstep(CLIP_SMOOTHSTEP_START, CLIP_SMOOTHSTEP_END, sensor.data[i * 3 + 1]);
     const chiB = smoothstep(CLIP_SMOOTHSTEP_START, CLIP_SMOOTHSTEP_END, sensor.data[i * 3 + 2]);
@@ -233,14 +259,12 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
     chi[i * 3 + 2] = chiB;
     clipCount[i] = chiR + chiG + chiB;
     // Values a little below zero are normal after black-level subtraction. They clamp to 0 for the
-    // chroma ratio, so the log stays finite. A non-finite pixel gets no say in the fill, because one NaN
-    // would otherwise spread through the whole pull-push pyramid.
-    const finite = Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b);
+    // chroma ratio, so the log stays finite (non-finite pixels were skipped above).
     const darkest = Math.min(sensor.data[i * 3], sensor.data[i * 3 + 1], sensor.data[i * 3 + 2]);
     const signal = smoothstep(RATIO_NOISE_FLOOR_START, RATIO_NOISE_FLOOR_END, darkest);
-    validity[i] = finite ? (1 - chiR) * (1 - chiG) * (1 - chiB) * signal : 0;
-    ratios[i * 2] = finite ? Math.log((Math.max(r, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
-    ratios[i * 2 + 1] = finite ? Math.log((Math.max(b, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
+    validity[i] = (1 - chiR) * (1 - chiG) * (1 - chiB) * signal;
+    ratios[i * 2] = Math.log((Math.max(r, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON));
+    ratios[i * 2 + 1] = Math.log((Math.max(b, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON));
   }
 
   const filled = pullPushFill(ratios, validity, width, height, 2);

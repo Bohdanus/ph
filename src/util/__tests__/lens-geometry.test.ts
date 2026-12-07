@@ -594,3 +594,58 @@ describe('exaggerated dispersion shows the spec difference-plane failure plainly
     expect(lowest).toBeLessThan(-0.3);
   });
 });
+
+describe('lens geometry hardening: auto-crop, lateral CA and warp coverage together', () => {
+  function blankSource(g: LensGeometry): LensRgbImage {
+    return { width: g.width, height: g.height, data: new Float32Array(g.width * g.height * 3) };
+  }
+
+  /** The crop rectangle rounded inward to whole pixels, as a caller must do before warping it. */
+  function inwardRegion(rect: { x: number; y: number; width: number; height: number }) {
+    const x = Math.ceil(rect.x);
+    const y = Math.ceil(rect.y);
+    return { x, y, width: Math.floor(rect.x + rect.width) - x, height: Math.floor(rect.y + rect.height) - y };
+  }
+
+  function uncovered(g: LensGeometry): number {
+    const crop = computeInscribedAutoCrop(g);
+    const result = warpLensCorrected(blankSource(g), g, { region: inwardRegion(crop.rect) });
+    return result.coverage.reduce((count, value) => count + (value === 0 ? 1 : 0), 0);
+  }
+
+  it('crops so that red and blue also read only sensor pixels (lateral CA only, no distortion)', () => {
+    const g = geometry({ tcaRedScale: 1.003, tcaBlueScale: 0.997 });
+    const crop = computeInscribedAutoCrop(g);
+    // Red reads 0.3 percent beyond the sensor edge at the frame edge, so a green-only crop would be scale 1.
+    expect(crop.scale).toBeLessThan(1);
+    expect(crop.scale).toBeGreaterThan(0.99);
+    expect(uncovered(g)).toBe(0);
+  });
+
+  it('uses the channel scale in the right direction: both channels magnified is not the mirror of both reduced', () => {
+    const magnified = geometry({ tcaRedScale: 1.004, tcaBlueScale: 1.002 });
+    expect(computeInscribedAutoCrop(magnified).scale).toBeLessThan(0.997);
+    expect(uncovered(magnified)).toBe(0);
+    // Reduced scales read inside the sensor, so nothing needs cropping.
+    const reduced = geometry({ tcaRedScale: 0.996, tcaBlueScale: 0.998 });
+    expect(computeInscribedAutoCrop(reduced).scale).toBe(1);
+    expect(uncovered(reduced)).toBe(0);
+  });
+
+  it('keeps full coverage inside the crop for pincushion plus lateral CA and for an off-centre principal point', () => {
+    expect(uncovered(geometry({ k1: 0.06, tcaRedScale: 0.998, tcaBlueScale: 1.002 }))).toBe(0);
+    expect(uncovered(geometry({ k1: 0.05, tcaRedScale: 1.002, principal: [330, 190] }))).toBe(0);
+  });
+
+  it('rejects a non-finite principal point, a non-positive output region and non-finite CA scales', () => {
+    const g = geometry();
+    expect(() => computeInscribedAutoCrop(geometry({ principal: [Number.NaN, 200] }))).toThrow(RangeError);
+    expect(() => warpLensCorrected(blankSource(g), g, { region: { x: 0, y: 0, width: 0, height: 10 } })).toThrow(
+      RangeError
+    );
+    expect(() => warpLensCorrected(blankSource(g), g, { region: { x: 0, y: 0, width: 10, height: -3 } })).toThrow(
+      RangeError
+    );
+    expect(() => computeInscribedAutoCrop(geometry({ tcaRedScale: Number.POSITIVE_INFINITY }))).toThrow(RangeError);
+  });
+});
