@@ -663,6 +663,14 @@ describe('lens geometry hardening: auto-crop, lateral CA and warp coverage toget
     ).not.toThrow();
   });
 
+  it('still crops for a reducing channel when the optical centre is off the sensor (shift lens)', () => {
+    // With the centre outside the sensor, a channel scaled by 0.99 about it reads outside the sensor
+    // even where green reads inside, so the reducing channel can bind.
+    const g = geometry({ principal: [650, 200], tcaBlueScale: 0.99 });
+    expect(computeInscribedAutoCrop(g).scale).toBeLessThan(1);
+    expect(uncovered(g)).toBe(0);
+  });
+
   it('keeps full coverage inside the crop for pincushion plus lateral CA and for an off-centre principal point', () => {
     expect(uncovered(geometry({ k1: 0.06, tcaRedScale: 0.998, tcaBlueScale: 1.002 }))).toBe(0);
     expect(uncovered(geometry({ k1: 0.05, tcaRedScale: 1.002, principal: [330, 190] }))).toBe(0);

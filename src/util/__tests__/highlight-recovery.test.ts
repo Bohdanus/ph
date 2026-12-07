@@ -487,7 +487,8 @@ describe('magenta-free blown highlights (spec acceptance gate 1, demosaiced synt
       checked += 1;
       for (let k = 0; k < 3; k += 1) {
         const difference = Math.abs(neutral.ap1.data[i * 3 + k]! - plain.data[i * 3 + k]!);
-        if (!(difference <= worst)) worst = difference;
+        // Math.max keeps a NaN (a plain comparison would let the next finite value overwrite it).
+        worst = Math.max(worst, difference);
       }
     }
     expect(worst).toBeLessThan(5e-7);

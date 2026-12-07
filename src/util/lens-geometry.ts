@@ -372,11 +372,14 @@ export function computeInscribedAutoCrop(g: LensGeometry, samplesPerSide = 64): 
   const polygon = outline(1);
   const polygons = [polygon];
   // A channel with scale s reads c + s (d - c), where d is green's sensor point and c the optical centre.
-  // For s <= 1 that point lies between two points on the (convex) sensor, so it can never bind. Only
-  // s > 1 needs its own outline. Building one for s < 1 would invert radii up to 1/s, past the corner,
-  // where a barrel model near its fold has no inverse, and the crop would throw for a lens it covers.
+  // When c is on the sensor and s <= 1, that point lies between two points of the (convex) sensor, so it
+  // can never bind, and only s > 1 needs its own outline. Building one for s < 1 would invert radii up to
+  // 1/s, past the corner, where a barrel model near its fold has no inverse, and the crop would throw
+  // for a lens it covers. With the centre off the sensor (a shift lens) the argument fails, so every
+  // channel other than green gets an outline.
+  const centreOnSensor = frame.cx >= 0 && frame.cx <= g.width && frame.cy >= 0 && frame.cy <= g.height;
   for (const channelScale of [g.tcaRedScale, g.tcaBlueScale]) {
-    if (channelScale > 1) {
+    if (channelScale > 1 || (!centreOnSensor && channelScale !== 1)) {
       polygons.push(outline(channelScale));
     }
   }
