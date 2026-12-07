@@ -8359,6 +8359,56 @@ test.describe('Crop history', () => {
         .toEqual(committedPixels);
     });
 
+    test.describe('DPR 2 retained Brush history', () => {
+      test.use({ deviceScaleFactor: 2 });
+
+      test('a Brush stroke survives a rotated crop, undo, and redo pixel-for-pixel', async ({ page }) => {
+        await openDocument(page);
+        await clickToolButton(page, 'brush');
+        await setForegroundColor(page, '#ff8800');
+        await expect(getWorkspaceCanvas(page)).toHaveAttribute('data-hidpi-ratio', '2');
+
+        const paintFit = await readFit(page);
+        await dragOnCanvas(page, paintFit, { x: 230, y: 300 }, { x: 370, y: 300 });
+        await expect.poll(() => readCanvasColor(page, 300, 300)).toEqual({ red: 255, green: 136, blue: 0, alpha: 255 });
+        const originalPaintPixels = await readCanvasRegion(page, 'workspace-canvas', 220, 280, 160, 40);
+
+        const cropFit = await openCropTool(page);
+        await dragOnCanvas(page, cropFit, { x: 200, y: 200 }, { x: 400, y: 400 });
+        const surface = page.locator('.cursor-crop');
+        const rotation = await cropRotationGesturePoints(page);
+        await page.mouse.move(rotation.start.x, rotation.start.y);
+        await page.mouse.down();
+        await page.mouse.move(rotation.end.x, rotation.end.y, { steps: 12 });
+        await page.mouse.up();
+        await expect(surface).toHaveAttribute('data-rotation', /8[5-9]|9[0-5]/);
+
+        await applyCrop(page);
+        await expect.poll(() => documentSize(page)).toEqual({ width: 200, height: 200 });
+        await expect
+          .poll(() => readCanvasColor(page, 100, 100))
+          .toEqual({
+            red: 255,
+            green: 136,
+            blue: 0,
+            alpha: 255,
+          });
+        const committedPixels = await readCanvasRegion(page, 'workspace-canvas', 0, 0, 200, 200);
+
+        await page.getByTestId('undo-button').click();
+        await expect
+          .poll(() => documentSize(page))
+          .toEqual({ width: DEFAULT_DOCUMENT_WIDTH, height: DEFAULT_DOCUMENT_HEIGHT });
+        await expect
+          .poll(() => readCanvasRegion(page, 'workspace-canvas', 220, 280, 160, 40))
+          .toEqual(originalPaintPixels);
+
+        await page.getByTestId('redo-button').click();
+        await expect.poll(() => documentSize(page)).toEqual({ width: 200, height: 200 });
+        await expect.poll(() => readCanvasRegion(page, 'workspace-canvas', 0, 0, 200, 200)).toEqual(committedPixels);
+      });
+    });
+
     test('durable materialization matches legacy pixels for a quarter-turn crop without an extra edge pixel', async ({
       page,
     }) => {

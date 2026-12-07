@@ -6,6 +6,7 @@ import { documentAffineToLayerLocal, rotationAffineAroundPoint } from '../affine
 import type { Selection } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerSource } from '../layer-types.ts';
+import { defaultSettings } from '../../tools/settings.ts';
 import {
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
@@ -171,6 +172,53 @@ describe('replayHistory', () => {
         createDependencies()
       ).layers[layerId]!;
       expect(invalidated.tmpCanvas).toBeNull();
+    }
+  });
+
+  it('keeps only unpromoted retained-paint rasters through rotated crop replay', () => {
+    const raster = {} as NonNullable<Layer['tmpCanvas']>;
+    const previousFrame = { x: 0, y: 0, ...initialSize };
+    const nextFrame = { x: 40, y: 30, width: 160, height: 120 };
+    const transform = rotationAffineAroundPoint(-Math.PI / 6, {
+      x: nextFrame.x + nextFrame.width / 2,
+      y: nextFrame.y + nextFrame.height / 2,
+    });
+    const paintSource = {
+      kind: 'tool',
+      args: { ...defaultSettings.brush, toolName: 'brush' },
+      pos: { ...layerSource.pos },
+    } satisfies LayerSource;
+    const baselineLayer: Layer = { ...createTestLayer(layerId), source: paintSource, tmpCanvas: raster };
+    const baseline: HistoryItem = {
+      id: 'baseline',
+      actionName: OPEN_DOCUMENT_ACTION,
+      layerId,
+      documentSource: { layers: { [layerId]: baselineLayer }, size: initialSize, frame: previousFrame },
+    };
+    const crop: HistoryItem = {
+      id: 'rotated-crop',
+      actionName: SET_DOCUMENT_FRAME_ACTION,
+      layerId: 'document',
+      args: { previousFrame, nextFrame, transform },
+    };
+
+    const unpromoted = replayHistory([baseline, crop], 1, initialSize, createDependencies()).layers[layerId]!;
+    expect(unpromoted.tmpCanvas).toBe(raster);
+    expect(unpromoted.bitmap).toBeNull();
+    expect(unpromoted.presentationBounds).toBeNull();
+    expect(unpromoted.operations).toHaveLength(1);
+
+    for (const promotedLayer of [
+      { ...baselineLayer, bitmap: {} as NonNullable<Layer['bitmap']> },
+      { ...baselineLayer, presentationBounds: { x: 0, y: 0, width: 100, height: 80 } },
+    ]) {
+      const replayed = replayHistory(
+        [{ ...baseline, documentSource: { ...baseline.documentSource!, layers: { [layerId]: promotedLayer } } }, crop],
+        1,
+        initialSize,
+        createDependencies()
+      ).layers[layerId]!;
+      expect(replayed.tmpCanvas).toBeNull();
     }
   });
 
