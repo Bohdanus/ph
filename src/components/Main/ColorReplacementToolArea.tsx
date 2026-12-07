@@ -1,5 +1,6 @@
-import { type PointerEvent, useRef } from 'react';
+import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -12,12 +13,14 @@ import {
 } from '../../tools/colorReplacement.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
+import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import {
   processorPresentationBounds,
   stageProcessorInput,
   type ProcessorStaging,
 } from '../../contexts/presentation-evaluator.ts';
-import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
 
 type ColorReplacementToolAreaProps = {
   className?: string;
@@ -64,11 +67,52 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const args = toolArgs as ColorReplacementToolArgs;
   const pointsRef = useRef<Point[]>([]);
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
+  const gesturePointerIdRef = useRef<number | null>(null);
+  const claimedPointerIdRef = useRef<number | null>(null);
+  const claimedGestureRef = useRef(false);
+  const replaceGestureRef = useRef<{
+    pointerId: number;
+    layerId: string;
+    layer: Layer;
+    documentId: string;
+    documentRevision: number;
+    historyIndex: number;
+    branchRevision: number;
+    totalSize: { width: number; height: number };
+    rasterBounds: ReturnType<typeof processorPresentationBounds>;
+    documentFrame: DocumentFrame;
+    toolArgs: ColorReplacementToolArgs;
+  } | null>(null);
 
-  const { isPointerDownValid, isPointerMoveValid, isPointerUpValid, getLocalCoords, isMouseDown } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  const { isPointerDownValid, isPointerMoveValid, isPointerUpValid, getLocalCoords, isMouseDown, releasePointer } =
+    usePointerPosition({ ref: containerRef, imageSize: totalSize });
+
+  const clearGesture = useCallback(() => {
+    releasePointer();
+    if (claimedGestureRef.current) {
+      releaseDocumentGesture('color-replacement', claimedPointerIdRef.current);
+      claimedGestureRef.current = false;
+      claimedPointerIdRef.current = null;
+    }
+    gesturePointerIdRef.current = null;
+    replaceGestureRef.current = null;
+    gestureModeRef.current = 'idle';
+    pointsRef.current = [];
+  }, [releasePointer]);
+
+  const documentScopeRef = useRef({ documentId: store.documentId, documentRevision: store.documentRevision });
+  useLayoutEffect(() => {
+    const previous = documentScopeRef.current;
+    if (previous.documentId !== store.documentId || previous.documentRevision !== store.documentRevision) {
+      clearGesture();
+    }
+    documentScopeRef.current = { documentId: store.documentId, documentRevision: store.documentRevision };
+  }, [store.documentId, store.documentRevision, clearGesture]);
+
+  useEffect(() => clearGesture, [clearGesture]);
+  useEffect(() => {
+    if (args.toolName !== 'color-replacement') clearGesture();
+  }, [args.toolName, clearGesture]);
 
   // `isMouseDown` is READ, never written: `isPointerDownValid` sets it and `isPointerUpValid`
   // clears it in `usePointerPosition`, and the React compiler lint rules reject
@@ -107,25 +151,83 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   };
 
   /** Canvas space to the presented raster's local frame, the space the processor reads. */
-  const toLayerPoint = (point: Point, origin: { x: number; y: number } | null): Point => {
-    const documentPoint = canvasToDocumentPoint(point, documentFrame);
+  const toLayerPoint = (point: Point, origin: { x: number; y: number } | null, frame: DocumentFrame): Point => {
+    const documentPoint = canvasToDocumentPoint(point, frame);
 
     return { x: documentPoint.x - (origin?.x ?? 0), y: documentPoint.y - (origin?.y ?? 0) };
   };
 
+  const isReplacementGestureCurrent = (
+    gesture: NonNullable<typeof replaceGestureRef.current>,
+    current = store.getCurrentState()
+  ) => {
+    const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    return (
+      current.documentId === gesture.documentId &&
+      current.documentRevision === gesture.documentRevision &&
+      current.historyIndex === gesture.historyIndex &&
+      current.branchRevision === gesture.branchRevision &&
+      current.totalSize.width === gesture.totalSize.width &&
+      current.totalSize.height === gesture.totalSize.height &&
+      liveFrame.x === gesture.documentFrame.x &&
+      liveFrame.y === gesture.documentFrame.y &&
+      liveFrame.width === gesture.documentFrame.width &&
+      liveFrame.height === gesture.documentFrame.height &&
+      sameLayerExceptPresentation(gesture.layer, current.layers[gesture.layerId])
+    );
+  };
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'color-replacement') return;
+    if (gestureModeRef.current !== 'idle' || isDocumentGestureOpen()) return;
     if (!isPointerDownValid(event)) return;
-    gestureModeRef.current = 'idle';
+    gesturePointerIdRef.current = event.pointerId;
     pointsRef.current = [];
-    if (!activeLayer) return;
+    if (!activeLayer || !rasterBounds) return;
+
+    const current = store.getCurrentState();
+    if (
+      current.documentId !== store.documentId ||
+      current.documentRevision !== store.documentRevision ||
+      current.historyIndex !== store.historyIndex ||
+      current.branchRevision !== store.branchRevision ||
+      current.activeLayerId !== activeLayerId ||
+      current.totalSize.width !== totalSize.width ||
+      current.totalSize.height !== totalSize.height ||
+      !documentFrameEquals(current.documentFrame ?? documentFrameFromSize(current.totalSize), documentFrame) ||
+      !sameLayerExceptPresentation(activeLayer, current.layers[activeLayer.id])
+    ) {
+      releasePointer();
+      clearGesture();
+      return;
+    }
 
     event.preventDefault();
 
-    const layerPoint = toLayerPoint(getLocalCoords(event), rasterBounds);
+    const layerPoint = toLayerPoint(getLocalCoords(event), rasterBounds, documentFrame);
 
     // Sampled already: this press opens a drag, and the points accumulate on pointer-move.
     if (args.sampleColor) {
+      if (!claimDocumentGesture('color-replacement', event.pointerId)) {
+        releasePointer();
+        clearGesture();
+        return;
+      }
+      claimedPointerIdRef.current = event.pointerId;
+      claimedGestureRef.current = true;
+      replaceGestureRef.current = {
+        pointerId: event.pointerId,
+        layerId: activeLayer.id,
+        layer: activeLayer,
+        documentId: current.documentId,
+        documentRevision: current.documentRevision,
+        historyIndex: current.historyIndex,
+        branchRevision: current.branchRevision,
+        totalSize: { ...current.totalSize },
+        rasterBounds,
+        documentFrame: { ...documentFrame },
+        toolArgs: { ...args },
+      };
       gestureModeRef.current = 'replace';
       pointsRef.current = [layerPoint];
       return;
@@ -162,51 +264,64 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'color-replacement') return;
-    if (gestureModeRef.current !== 'replace' || !args.sampleColor) return;
+    const gesture = replaceGestureRef.current;
+    if (gestureModeRef.current !== 'replace' || !gesture?.toolArgs.sampleColor) return;
+    if (gesture.pointerId !== event.pointerId || gesturePointerIdRef.current !== event.pointerId) return;
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
-    if (!activeLayer) return;
+    if (!isReplacementGestureCurrent(gesture)) {
+      clearGesture();
+      return;
+    }
 
-    pointsRef.current.push(toLayerPoint(getLocalCoords(event), rasterBounds));
+    pointsRef.current.push(toLayerPoint(getLocalCoords(event), gesture.rasterBounds, gesture.documentFrame));
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'color-replacement') return;
+    if (gestureModeRef.current !== 'idle' && gesturePointerIdRef.current !== event.pointerId) return;
     if (!isPointerUpValid(event)) return;
 
     const gestureMode = gestureModeRef.current;
-    gestureModeRef.current = 'idle';
+    const gesture = replaceGestureRef.current;
     const points = pointsRef.current;
-    pointsRef.current = [];
-    if (gestureMode !== 'replace' || !args.sampleColor || points.length === 0) return;
-    if (Number.isFinite(args.alpha) && args.alpha <= 0) return;
-    if (!activeLayer) return;
+    clearGesture();
+    if (gestureMode !== 'replace' || !gesture?.toolArgs.sampleColor || points.length === 0) return;
+    const current = store.getCurrentState();
+    if (!isReplacementGestureCurrent(gesture, current)) return;
+    const layer = current.layers[gesture.layerId];
+    if (!layer) return;
+    const gestureArgs = gesture.toolArgs;
+    if (Number.isFinite(gestureArgs.alpha) && gestureArgs.alpha <= 0) return;
 
-    const coords = toLayerPoint(getLocalCoords(event), rasterBounds);
+    const coords = toLayerPoint(getLocalCoords(event), gesture.rasterBounds, gesture.documentFrame);
     const lastPoint = points[points.length - 1];
     if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) points.push(coords);
 
-    const commitArgs: ColorReplacementToolArgs = { ...args, color: store.color, points };
+    const commitArgs: ColorReplacementToolArgs = { ...gestureArgs, color: current.color, points };
 
     // Whether the drag replaced anything is decided HERE, on the same pixels, with the same
     // predicate and the same settings the processor will use. A drag that matched nothing ends the
     // gesture with no `updateLayerByTool`, so no `TOOL_ACTION` and no history row that changed
     // nothing. The plan is pure, so the two answers cannot disagree.
-    const bitmap = activeLayer.tmpCanvas ?? activeLayer.bitmap;
+    const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap) {
       console.error(
         COLOR_REPLACEMENT_NO_LAYER_PIXELS,
-        `the active layer ${activeLayer.id} has no bitmap to replace in`
+        `the active layer ${gesture.layerId} has no bitmap to replace in`
       );
       return;
     }
 
     const hasReplacementPlan = (): boolean => {
-      const staged = stageLayerPresentation(activeLayer, bitmap);
+      const staged = stageLayerPresentation(layer, bitmap);
       if (!staged) return false;
 
       const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);
       if (!imageData) {
-        console.error(COLOR_REPLACEMENT_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
+        console.error(
+          COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
+          `${gestureArgs.toolName} cannot read the active layer's pixels`
+        );
         return false;
       }
 
@@ -214,7 +329,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     };
     if (!hasReplacementPlan()) return;
 
-    updateLayerByTool({ toolArgs: commitArgs });
+    updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
+  };
+
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (gesturePointerIdRef.current !== event.pointerId) return;
+    clearGesture();
   };
 
   // No drag preview. Photoshop repaints the replaced pixels live on the overlay, and doing that
@@ -228,6 +348,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
     />
   );

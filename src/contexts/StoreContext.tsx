@@ -491,7 +491,7 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
-type StoreContextState = StoreData & { getCurrentState: () => StoreData };
+type StoreContextState = StoreData & { getCurrentState: () => StoreData; isStoreMounted: () => boolean };
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
@@ -1539,7 +1539,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [reconcileViewScaleForWorkspace]);
   // ResizeObserver is a trigger; view-scale preservation must use the same client viewport as fit.
   useResizeObserverRAF(containerRef, () => reconcileViewScaleForWorkspace());
+  // Dispatch writes this ref before queuing each React update so later same-turn
+  // actions rebase on the logical state. A concurrent render can represent an
+  // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  const isStoreMountedRef = useRef(true);
   const historyReplayAttemptRef = useRef(0);
   const historyReplayAttemptPendingRef = useRef(false);
   const historyReplayAttemptDocumentIdRef = useRef<string | null>(null);
@@ -1568,9 +1572,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const releasedDocumentId = storeState.documentId;
     return () => presentationScope.releaseDocument(releasedDocumentId);
   }, [presentationScope, storeState.documentId]);
-  useEffect(() => {
-    latestStateRef.current = storeState;
-  }, [storeState]);
 
   const publishDurablePresentation = async (
     state: StoreData,
@@ -1917,6 +1918,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'REORDER_LAYERS') {
       const intent = { ...action.payload };
+      // Reordering is a domain mutation, so the store must enforce the live
+      // lock state even when a caller retained an older layer-map callback or
+      // dispatches the store action directly.
+      if (currentState.layers[intent.layerToMoveId]?.locked === true) return;
       const historyItem = action.historyItem ?? createReorderHistoryItem(intent);
       const prior = {
         entries: currentState.history,
@@ -2422,11 +2427,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [storeState.documentId]
   );
+  useLayoutEffect(() => {
+    isStoreMountedRef.current = true;
+    return () => {
+      isStoreMountedRef.current = false;
+    };
+  }, []);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     getCurrentState: () => latestStateRef.current,
+    isStoreMounted: () => isStoreMountedRef.current,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,
