@@ -52,6 +52,12 @@ export type ToolLayerSource = {
 
 export type LayerSource = BlankLayerSource | ImageLayerSource | ToolLayerSource;
 
+export const RETAINED_PAINT_SOURCE_TOOL_NAMES: ReadonlySet<ToolArgs['toolName']> = new Set(['draw', 'brush', 'pencil']);
+
+export function isRetainedPaintToolSource(source: LayerSource | undefined): source is ToolLayerSource {
+  return source?.kind === 'tool' && RETAINED_PAINT_SOURCE_TOOL_NAMES.has(source.args.toolName);
+}
+
 export const RETAINED_VECTOR_TOOL_NAMES: ReadonlySet<ToolArgs['toolName']> = new Set([
   'shape',
   'rectangle',
@@ -110,6 +116,14 @@ export type Layer = {
 
   lastHistoryId?: string;
 };
+
+export function isUnpromotedCropRasterLayer(layer: Layer): boolean {
+  return (
+    layer.bitmap === null &&
+    (layer.presentationBounds === null || layer.presentationBounds === undefined) &&
+    (layer.source?.kind === 'blank' || isRetainedPaintToolSource(layer.source))
+  );
+}
 
 export type LayersRecord = Record<LayerId, Layer>;
 

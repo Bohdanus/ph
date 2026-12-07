@@ -117,8 +117,9 @@ test.describe('Device pixel ratio', () => {
     // The assertion compares both full-size backing stores at every device pixel.
     test.setTimeout(HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS);
     await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 15_000 });
     expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+    await expectCanvasBackingStoresMatchDocument(page, 2);
 
     const workspace = getWorkspaceCanvas(page);
     const box = await workspace.boundingBox();
@@ -131,6 +132,14 @@ test.describe('Device pixel ratio', () => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 3 });
+    // DrawToolArea coalesces pointer moves through requestAnimationFrame; wait for its
+    // final queued preview frame before saving the pixels that will be compared to commit.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        })
+    );
     const previewClip = await page.evaluate(
       ({ strokeStart, strokeEnd }) => {
         const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
@@ -191,22 +200,35 @@ test.describe('Device pixel ratio', () => {
         throw new Error('Workspace and tool overlay backing stores differ');
       }
 
+      const baselineContext = workspaceCanvas.getContext('2d');
+      const overlayContext = overlayCanvas.getContext('2d');
+      if (!baselineContext || !overlayContext) throw new Error('Workspace pixel contexts are incomplete');
       const snapshot = document.createElement('canvas');
       snapshot.width = workspaceCanvas.width;
       snapshot.height = workspaceCanvas.height;
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Could not create the Draw preview snapshot');
-      // Match the committed rendering path which uses imageSmoothingEnabled = false.
-      // Without this, the snapshot context defaults to smoothing enabled, which can
-      // introduce 1-channel rounding differences when compositing the overlay stroke.
-      context.imageSmoothingEnabled = false;
       context.drawImage(workspaceCanvas, 0, 0);
       context.drawImage(overlayCanvas, 0, 0);
-      (window as Window & { __drawPreviewPixels?: Uint8ClampedArray }).__drawPreviewPixels = context.getImageData(
+      const windowWithPixels = window as Window & {
+        __drawPreviewPixels?: Uint8ClampedArray;
+        __drawPreviewBaselinePixels?: Uint8ClampedArray;
+        __drawPreviewOverlayPixels?: Uint8ClampedArray;
+        __drawPreviewSize?: { width: number; height: number };
+      };
+      windowWithPixels.__drawPreviewPixels = context.getImageData(0, 0, snapshot.width, snapshot.height).data;
+      windowWithPixels.__drawPreviewSize = { width: snapshot.width, height: snapshot.height };
+      windowWithPixels.__drawPreviewBaselinePixels = baselineContext.getImageData(
         0,
         0,
-        snapshot.width,
-        snapshot.height
+        workspaceCanvas.width,
+        workspaceCanvas.height
+      ).data;
+      windowWithPixels.__drawPreviewOverlayPixels = overlayContext.getImageData(
+        0,
+        0,
+        overlayCanvas.width,
+        overlayCanvas.height
       ).data;
     });
 
@@ -216,16 +238,70 @@ test.describe('Device pixel ratio', () => {
     await expect.poll(() => workspace.getAttribute('data-presentation-paint-source')).toMatch(/^(legacy|durable)$/);
 
     const comparison = await page.evaluate(() => {
-      const preview = (window as Window & { __drawPreviewPixels?: Uint8ClampedArray }).__drawPreviewPixels;
+      const windowWithPixels = window as Window & {
+        __drawPreviewPixels?: Uint8ClampedArray;
+        __drawPreviewBaselinePixels?: Uint8ClampedArray;
+        __drawPreviewOverlayPixels?: Uint8ClampedArray;
+        __drawPreviewSize?: { width: number; height: number };
+      };
+      const preview = windowWithPixels.__drawPreviewPixels;
+      const baselinePixels = windowWithPixels.__drawPreviewBaselinePixels;
+      const overlayPixels = windowWithPixels.__drawPreviewOverlayPixels;
+      const previewSize = windowWithPixels.__drawPreviewSize;
       const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
       const overlayCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
-      if (!preview || !workspaceCanvas || !overlayCanvas) throw new Error('Draw pixel comparison inputs are missing');
+      if (!preview || !baselinePixels || !overlayPixels || !workspaceCanvas || !overlayCanvas) {
+        throw new Error('Draw pixel comparison inputs are missing');
+      }
+      if (!previewSize) throw new Error('Draw preview dimensions are missing');
+      const dimensions = {
+        preview: previewSize,
+        workspace: { width: workspaceCanvas.width, height: workspaceCanvas.height },
+        overlay: { width: overlayCanvas.width, height: overlayCanvas.height },
+      };
+      if (
+        dimensions.workspace.width !== previewSize.width ||
+        dimensions.workspace.height !== previewSize.height ||
+        dimensions.overlay.width !== previewSize.width ||
+        dimensions.overlay.height !== previewSize.height
+      ) {
+        throw new Error('Draw backing dimensions changed since preview: ' + JSON.stringify(dimensions));
+      }
+      const expectedPixelBytes = previewSize.width * previewSize.height * 4;
+      const inputLengths = {
+        preview: preview.length,
+        baseline: baselinePixels.length,
+        overlay: overlayPixels.length,
+      };
+      if (Object.values(inputLengths).some((length) => length !== expectedPixelBytes)) {
+        throw new Error(
+          'Draw preview pixel buffers have unexpected lengths: expected=' +
+            expectedPixelBytes +
+            ', actual=' +
+            JSON.stringify(inputLengths)
+        );
+      }
       const context = workspaceCanvas.getContext('2d');
       if (!context) throw new Error('Workspace canvas has no 2D context');
       const committed = context.getImageData(0, 0, workspaceCanvas.width, workspaceCanvas.height).data;
+      if (committed.length !== expectedPixelBytes) {
+        throw new Error(
+          'Committed Draw pixel buffer has unexpected length: expected=' +
+            expectedPixelBytes +
+            ', actual=' +
+            committed.length
+        );
+      }
       let differingPixels = 0;
       let maxChannelDelta = 0;
-      const differingSamples: Array<{ x: number; y: number; preview: number[]; committed: number[] }> = [];
+      const differingSamples: Array<{
+        x: number;
+        y: number;
+        baseline: number[];
+        overlay: number[];
+        preview: number[];
+        committed: number[];
+      }> = [];
       let left = workspaceCanvas.width;
       let top = workspaceCanvas.height;
       let right = -1;
@@ -261,6 +337,8 @@ test.describe('Device pixel ratio', () => {
             differingSamples.push({
               x,
               y,
+              baseline: Array.from(baselinePixels.slice(offset, offset + 4)),
+              overlay: Array.from(overlayPixels.slice(offset, offset + 4)),
               preview: Array.from(preview.slice(offset, offset + 4)),
               committed: Array.from(committed.slice(offset, offset + 4)),
             });

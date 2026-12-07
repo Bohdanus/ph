@@ -97,6 +97,7 @@ describe('App', () => {
     storeState.hasImage = false;
     useStoreMock.mockImplementation(() => [storeState, dispatch]);
     localStorage.clear();
+    localStorage.setItem('lightshopy_landing_viewed', 'true');
     setViewportWidth(1280, 800);
   });
 
@@ -135,6 +136,7 @@ describe('App shell layout', () => {
     storeState.hasImage = true;
     useStoreMock.mockImplementation(() => [storeState, dispatch]);
     localStorage.clear();
+    localStorage.setItem('lightshopy_landing_viewed', 'true');
   });
 
   it('keeps the desktop regions in their original DOM order', () => {
@@ -273,6 +275,7 @@ describe('App mobile surface reset', () => {
     storeState.hasImage = true;
     useStoreMock.mockImplementation(() => [storeState, dispatch]);
     localStorage.clear();
+    localStorage.setItem('lightshopy_landing_viewed', 'true');
   });
 
   afterEach(() => setViewportWidth(1280, 800));

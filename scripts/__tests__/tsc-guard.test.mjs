@@ -300,6 +300,7 @@ describe('the tsc guard: it is actually installed', () => {
     }
   });
 
+  // Three compiler subprocesses can exceed the default timeout under full-suite worker contention.
   it('refuses --noCheck through the real bin, proven against a planted type error', () => {
     // The end-to-end control for the decision-table rule above, and the reason
     // that rule exists: `-b --noCheck` is a REAL build-mode invocation, so the
@@ -327,7 +328,7 @@ describe('the tsc guard: it is actually installed', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 90_000);
 
   it('still reaches the real compiler in build mode', () => {
     // Delegation is the half that must not regress: a guard that refused

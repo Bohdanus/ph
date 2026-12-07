@@ -331,19 +331,19 @@ and a page nowhere near this figure can still exceed it.
 
 **Five ceilings exist and three are below what the dialog can create:**
 
-| ceiling                             | value       | where                                                |
-| ----------------------------------- | ----------- | ---------------------------------------------------- |
-| largest document the app can create | 100,000,000 | `MAX_CREATABLE_DOCUMENT_PIXELS` in `raster-utils.ts` |
-| affine transform                    | 67,108,864  | `MAX_AFFINE_PIXELS` in `affine-transform.ts`         |
-| PSD                                 | 67,108,864  | `maxPixels` in `psd-utils.ts`                        |
-| AVIF, open and save                 | 80,000,000  | `MAX_AVIF_PIXELS` in `avif-utils.ts`                 |
-| TIFF, open and save                 | 200,000,000 | `MAX_TIFF_PIXELS` in `tiff-utils.ts`                 |
+| ceiling                             | value       | where                                                 |
+| ----------------------------------- | ----------- | ----------------------------------------------------- |
+| largest document the app can create | 100,000,000 | `MAX_CREATABLE_DOCUMENT_PIXELS` in `raster-limits.ts` |
+| affine transform                    | 67,108,864  | `MAX_AFFINE_PIXELS` in `raster-limits.ts`             |
+| PSD                                 | 67,108,864  | `MAX_PSD_PIXELS` in `raster-limits.ts`                |
+| AVIF, open and save                 | 80,000,000  | `MAX_AVIF_PIXELS` in `raster-limits.ts`               |
+| TIFF, open and save                 | 200,000,000 | `MAX_TIFF_PIXELS` in `raster-limits.ts`               |
 
-The two 64 MP constants are the same number written twice, independently, in files that do not
-import each other. A 100 MP document can be saved as BMP, GIF, SVG and TIFF, but not as AVIF and not
-as PSD. "One exported `MAX_RASTER_PIXELS`" would have to reconcile **five** constants, not one. That
-consolidation remains an open decision; the BMP encoder now uses the existing 100 MP document cap
-without changing any other codec ceiling.
+These distinct ceilings are declared in `src/util/raster-limits.ts`; centralizing their declarations
+does not make their budgets interchangeable or change product behavior. The two 64 MP values remain
+separate budgets for affine output and PSD raster allocations. A 100 MP document can be saved as BMP,
+GIF, SVG and TIFF, but not as AVIF and not as PSD. The BMP encoder uses the existing 100 MP document
+cap without changing any other codec ceiling.
 
 **The GIF and SVG loaders preflight intrinsic dimensions against the document ceiling.**
 
@@ -2115,3 +2115,20 @@ claim until a current Photoshop observation or authoritative source settles the 
 
 **Blocker.** The fixed-size click anchor needs a version-specific Photoshop observation or an
 authoritative source before this behavior can be accepted as a compatibility contract.
+
+## 234. TIFF import uses bounded codec and tile work limits
+
+**Behavior.** Plan A A1.2 only dispatches uncompressed TIFF (compression 1), LZW (5), Deflate (8),
+and PackBits (32773). CCITT Group 3/4, JPEG variants, and private compression identifiers fail
+closed before UTIF dispatch because their decoders do not have the same input, output, and work
+bounds. Tiled TIFFs are limited to 16,384 tiles and raster segments; some otherwise valid files with
+small tiles can exceed this work cap even when their pixel dimensions are modest.
+
+**Why.** The limits bound decoder loops and allocations. They are separate from the page pixel and
+decoded-byte budgets. Do not expand the allowlist or tile cap without bounding the corresponding
+decoder's allocations and worst-case work, and keep the supported-format tradeoff visible to users
+and maintainers.
+
+**Affected.** src/contexts/tiff-utils.ts — SUPPORTED_TIFF_COMPRESSION, MAX_TIFF_TILES,
+MAX_TIFF_SEGMENTS, and pre-dispatch validation; src/contexts/**tests**/tiff-utils-parser.test.ts
+— fail-closed codec coverage and tiled segment validation.

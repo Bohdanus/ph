@@ -4,6 +4,7 @@ import { useStore } from './StoreContext.tsx';
 import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
+  isUnpromotedCropRasterLayer,
   isLayerBlendMode,
   type BlankLayerSource,
   type ImageLayerSource,
@@ -140,6 +141,10 @@ function transformLayerForDocument(
   const operations = [...layer.operations, createAffineLayerOperation(layerTransform, operationId)];
   if (!layer.tmpCanvas) {
     return { ...layer, operations, tmpCanvas: null, presentationBounds: null };
+  }
+
+  if (isUnpromotedCropRasterLayer(layer)) {
+    return { ...layer, operations, presentationBounds: null };
   }
 
   const position = layer.presentationBounds ?? layer.pos;

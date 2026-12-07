@@ -16,6 +16,7 @@ import {
   rebasePaintSelectionSnapshot,
   setupDrawCtx,
   type DrawToolArgs,
+  type PaintSelectionSnapshot,
   type PaintToolArgs,
   type PaintToolName,
 } from '../draw.ts';
@@ -286,6 +287,9 @@ describe('paint tool rasterization', () => {
     };
     const snapshot = capturePaintSelectionSnapshot(activeSelection);
 
+    expect(snapshot.maskAlgorithmVersion).toBe(2);
+    expect(snapshot.points[0]?.[0]).toEqual({ x: 2, y: 2 });
+
     activeSelection.points[0][0].x = 14;
     activeSelection.points[0][1].x = 19;
     activeSelection.points[0][2].x = 19;
@@ -303,6 +307,129 @@ describe('paint tool rasterization', () => {
     expect(canvas).toBeTruthy();
     expect(maskImage.data[(5 * documentSize.width + 5) * 4 + 3]).toBe(255);
     expect(maskImage.data[(5 * documentSize.width + 16) * 4 + 3]).toBe(0);
+  });
+
+  it('keeps captured vector mask coordinates canonical through rebasing', () => {
+    const activeSelection = {
+      id: 'fractional-selection',
+      points: [
+        [
+          { x: 0.501953125, y: 0.501953125 },
+          { x: 5.501953125, y: 0.501953125 },
+          { x: 5.501953125, y: 5.501953125 },
+          { x: 0.501953125, y: 5.501953125 },
+        ],
+      ],
+      pos: { x: 0, y: 0, width: 6, height: 6 },
+      isActive: true,
+      metadata: { featherRadius: 0, antiAlias: false },
+    };
+    const snapshot = capturePaintSelectionSnapshot(activeSelection);
+    const rebasedFar = rebasePaintSelectionSnapshot(snapshot, { x: 1_000_000, y: 1_000_000 });
+    const rebased = rebasePaintSelectionSnapshot(rebasedFar, { x: -999_999, y: -999_999 });
+
+    expect(snapshot.maskAlgorithmVersion).toBe(2);
+    expect(snapshot.points[0]?.[0]).toEqual({ x: 0.50390625, y: 0.50390625 });
+    expect(rebased.maskAlgorithmVersion).toBe(2);
+    expect(rebased.points[0]?.[0]).toEqual({ x: -0.49609375, y: -0.49609375 });
+
+    createSelectionMaskCanvas(rebased, { width: 2, height: 2 });
+    const maskCanvas = RecordingOffscreenCanvas.instances.find(
+      (instance) => instance.ctx.putImageData.mock.calls.length > 0
+    )!;
+    const image = maskCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const hasCommittedCoverage = image.data[3] > 0;
+    expect(paintSelectionOverlapsRaster(rebased, { width: 2, height: 2 })).toBe(hasCommittedCoverage);
+  });
+
+  it('canonicalizes polygon fallback points on snapshots with a malformed raster mask', () => {
+    const activeSelection = {
+      id: 'malformed-raster-with-fallback',
+      points: [
+        [
+          { x: 0.501953125, y: 0.25 },
+          { x: 2.75, y: 0.25 },
+          { x: 2.75, y: 2.75 },
+          { x: 0.501953125, y: 2.75 },
+        ],
+      ],
+      rasterMask: { x: 0, y: 0, width: 1, height: 1, data: 'invalid' },
+      pos: { x: 0, y: 0, width: 3, height: 3 },
+      isActive: true,
+      metadata: { featherRadius: 0, antiAlias: false },
+    };
+    const snapshot = capturePaintSelectionSnapshot(activeSelection);
+    const size = { width: 3, height: 3 };
+
+    expect(snapshot.maskAlgorithmVersion).toBe(2);
+    expect(snapshot.points[0]?.[0].x).toBe(0.50390625);
+    expect(snapshot.rasterMask?.data).toBe('invalid');
+
+    createSelectionMaskCanvas(snapshot, size);
+    const maskCanvas = RecordingOffscreenCanvas.instances.find(
+      (instance) => instance.ctx.putImageData.mock.calls.length > 0
+    )!;
+    const image = maskCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const actualAlpha = Array.from({ length: size.width * size.height }, (_, index) => image.data[index * 4 + 3]);
+    expect(actualAlpha.some((alpha) => alpha > 0)).toBe(true);
+    expect(paintSelectionOverlapsRaster(snapshot, size)).toBe(true);
+
+    createSelectionMaskCanvas({ ...snapshot, rasterMask: undefined }, size);
+    const polygonCanvas = RecordingOffscreenCanvas.instances
+      .filter((instance) => instance.ctx.putImageData.mock.calls.length > 0)
+      .at(-1)!;
+    const polygonImage = polygonCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const polygonAlpha = Array.from(
+      { length: size.width * size.height },
+      (_, index) => polygonImage.data[index * 4 + 3]
+    );
+    expect(polygonAlpha.some((alpha) => alpha > 0)).toBe(true);
+    expect(actualAlpha).toEqual(polygonAlpha);
+  });
+
+  it('keeps markerless legacy polygon snapshots on the old post-rebase rasterization path', () => {
+    const selection: PaintSelectionSnapshot = {
+      points: [
+        [
+          { x: 0.5001, y: 0.25 },
+          { x: 2.75, y: 0.25 },
+          { x: 2.75, y: 2.75 },
+          { x: 0.5001, y: 2.75 },
+        ],
+      ],
+      featherRadius: 0,
+      antiAlias: false,
+    };
+    const size = { width: 3, height: 3 };
+    const padding = 1;
+    const expandedSize = { width: size.width + padding * 2, height: size.height + padding * 2 };
+    const expandedSelection = rebasePaintSelectionSnapshot(selection, { x: -padding, y: -padding });
+    const legacyRasterSelection = {
+      ...expandedSelection,
+      points: expandedSelection.points.map((contour) =>
+        contour.map(({ x, y }) => ({
+          x: Math.round(x * 256) / 256,
+          y: Math.round(y * 256) / 256,
+        }))
+      ),
+    };
+    const expectedCoverage = createSelectionAlphaMask(legacyRasterSelection, expandedSize, legacyRasterSelection);
+    const unroundedCoverage = createSelectionAlphaMask(expandedSelection, expandedSize, expandedSelection);
+
+    expect(unroundedCoverage).not.toEqual(expectedCoverage);
+
+    createSelectionMaskCanvas(selection, size);
+    const maskCanvas = RecordingOffscreenCanvas.instances.find(
+      (instance) => instance.ctx.putImageData.mock.calls.length > 0
+    )!;
+    const image = maskCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const expectedAlpha = Array.from({ length: size.height }, (_, y) =>
+      Array.from({ length: size.width }, (__, x) => expectedCoverage[(y + padding) * expandedSize.width + x + padding])
+    ).flat();
+    const actualAlpha = Array.from({ length: size.width * size.height }, (_, index) => image.data[index * 4 + 3]);
+
+    expect(selection.maskAlgorithmVersion).toBeUndefined();
+    expect(actualAlpha).toEqual(expectedAlpha);
   });
 
   it('keeps a raster selection snapshot detached from later mask and position changes', () => {
@@ -326,6 +453,17 @@ describe('paint tool rasterization', () => {
     };
     const snapshot = capturePaintSelectionSnapshot(activeSelection);
 
+    expect(snapshot.maskAlgorithmVersion).toBe(2);
+    // A valid packed mask remains authoritative even if fallback polygon geometry later changes.
+    snapshot.points = [
+      [
+        { x: 7, y: 7 },
+        { x: 8, y: 7 },
+        { x: 8, y: 8 },
+        { x: 7, y: 8 },
+      ],
+    ];
+
     activeSelection.rasterMask.data = encodeRasterSelectionMask(selectedAtSeven, 10, 10, {
       x: 0,
       y: 0,
@@ -347,6 +485,44 @@ describe('paint tool rasterization', () => {
     expect(snapshot.rasterMask).not.toBe(activeSelection.rasterMask);
     expect(maskImage.data[(2 * documentSize.width + 2) * 4 + 3]).toBe(255);
     expect(maskImage.data[(7 * documentSize.width + 7) * 4 + 3]).toBe(0);
+  });
+
+  it('rebases a valid packed selection mask with the v2 paint snapshot', () => {
+    const selectedPixels = new Uint8Array(16);
+    selectedPixels[5] = 1;
+    const rasterMask = encodeRasterSelectionMask(selectedPixels, 4, 4, {
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 4,
+    })!;
+    const snapshot: PaintSelectionSnapshot = {
+      points: [
+        [
+          { x: 5, y: 4 },
+          { x: 7, y: 4 },
+          { x: 7, y: 6 },
+          { x: 5, y: 6 },
+        ],
+      ],
+      rasterMask: { ...rasterMask, x: 5, y: 4 },
+      featherRadius: 0,
+      antiAlias: false,
+      maskAlgorithmVersion: 2,
+    };
+    const cropped = rebasePaintSelectionSnapshot(snapshot, { x: 4, y: 3 });
+    const tiled = rebasePaintSelectionSnapshot(cropped, { x: 1, y: 1 });
+
+    expect(tiled.rasterMask).toEqual({ ...snapshot.rasterMask, x: 0, y: 0 });
+    createSelectionMaskCanvas(tiled, { width: 2, height: 2 });
+    const maskCanvas = RecordingOffscreenCanvas.instances
+      .filter((instance) => instance.ctx.putImageData.mock.calls.length > 0)
+      .at(-1)!;
+    const image = maskCanvas.ctx.putImageData.mock.calls[0][0] as ImageData;
+    const alpha = Array.from({ length: 4 }, (_, index) => image.data[index * 4 + 3]);
+
+    expect(alpha).toEqual([0, 0, 0, 255]);
+    expect(paintSelectionOverlapsRaster({ ...tiled, points: [] }, { width: 2, height: 2 })).toBe(true);
   });
 
   it('preserves feather coverage when a cropped paint raster begins outside the selection', () => {
@@ -513,6 +689,14 @@ describe('paint tool rasterization', () => {
       featherRadius: 3.2,
       antiAlias: false,
       expectedCoverage: true,
+    },
+    {
+      label: 'a diagonal pixel whose positive feather alpha rounds to zero',
+      x: 3,
+      y: 2,
+      featherRadius: 4,
+      antiAlias: false,
+      expectedCoverage: false,
     },
     {
       label: 'an adjacent pixel outside a hard integer-aligned selection',

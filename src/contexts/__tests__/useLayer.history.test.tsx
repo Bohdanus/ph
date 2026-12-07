@@ -1195,6 +1195,31 @@ describe('useLayers layer-property writers', () => {
     expect(result.current.store.layers[id].operations[0]?.kind).toBe('affine-transform');
   });
 
+  it('keeps the unpromoted blank raster through a live rotated crop', () => {
+    const id = 'blank-layer';
+    const raster = document.createElement('canvas');
+    const blankLayer: Layer = {
+      ...documentLayer(id, 0, false),
+      tmpCanvas: raster,
+      bitmap: null,
+      presentationBounds: null,
+    };
+    const result = setupWithDocument({ [id]: blankLayer });
+    let committed = false;
+
+    act(() => {
+      committed = result.current.layers.applyDocumentCrop({ x1: 30, y1: 40, x2: 300, y2: 250 }, 17);
+    });
+
+    expect(committed).toBe(true);
+    expect(result.current.store.layers[id]).toMatchObject({
+      tmpCanvas: raster,
+      bitmap: null,
+      presentationBounds: null,
+    });
+    expect(result.current.store.layers[id].operations).toHaveLength(1);
+  });
+
   it('keeps an unrotated crop as the existing frame-only history operation', () => {
     const result = setupWithEditableLayer();
     let committed = false;
