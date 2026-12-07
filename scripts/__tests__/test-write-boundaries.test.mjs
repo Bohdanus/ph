@@ -41,6 +41,11 @@ const REVIEWED = {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
   },
+  'e2e-run-grace.test.mjs': {
+    scope:
+      'Fake Playwright and wrapper scripts live in a unique temporary directory; the spawned runner is always killed in cleanup.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=2 subprocess:spawn=1 filesystem-write:rmSync=1`,
+  },
   'e2e-run.test.mjs': {
     scope:
       'Board, run-record, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
