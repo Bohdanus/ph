@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
+import { isEntryPoint } from './lib/entrypoint.mjs';
 import { resolveCommandShim } from './lib/windows-command-shim.mjs';
 
-import { isEntryPoint } from './lib/entrypoint.mjs';
 const GIT_REPOSITORY_CONTEXT = [
   'GIT_DIR',
   'GIT_WORK_TREE',
@@ -14,7 +14,75 @@ const GIT_REPOSITORY_CONTEXT = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
 ];
 const MAX_CAPTURE_BYTES = 1024 * 1024;
-const CAPTURE_TRUNCATED = Buffer.from(`\n[quiet-command: output truncated after ${MAX_CAPTURE_BYTES} bytes]\n`);
+// A failing run's cause is usually at the END of its output (the summary, the last error), so
+// keeping only the first megabyte discards exactly the part that is needed. Keep the start for
+// context and the end for the cause; what falls between is dropped and counted.
+const HEAD_BYTES = 64 * 1024;
+const TAIL_BYTES = MAX_CAPTURE_BYTES - HEAD_BYTES - 512;
+
+/** Bounded capture: the first HEAD_BYTES, then a ring holding the most recent TAIL_BYTES. */
+export class BoundedCapture {
+  constructor() {
+    this.head = Buffer.allocUnsafe(HEAD_BYTES);
+    this.headLength = 0;
+    this.tail = Buffer.allocUnsafe(TAIL_BYTES);
+    this.tailLength = 0;
+    this.tailStart = 0;
+    this.total = 0;
+  }
+
+  append(chunk) {
+    let bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    this.total += bytes.length;
+    const intoHead = Math.min(bytes.length, HEAD_BYTES - this.headLength);
+    if (intoHead > 0) {
+      bytes.copy(this.head, this.headLength, 0, intoHead);
+      this.headLength += intoHead;
+      bytes = bytes.subarray(intoHead);
+    }
+    if (bytes.length === 0) return;
+    if (bytes.length >= TAIL_BYTES) {
+      bytes.copy(this.tail, 0, bytes.length - TAIL_BYTES);
+      this.tailLength = TAIL_BYTES;
+      this.tailStart = 0;
+      return;
+    }
+    let writeAt = (this.tailStart + this.tailLength) % TAIL_BYTES;
+    for (let offset = 0; offset < bytes.length;) {
+      const count = Math.min(bytes.length - offset, TAIL_BYTES - writeAt);
+      bytes.copy(this.tail, writeAt, offset, offset + count);
+      offset += count;
+      writeAt = (writeAt + count) % TAIL_BYTES;
+    }
+    const overflow = this.tailLength + bytes.length - TAIL_BYTES;
+    if (overflow > 0) {
+      this.tailStart = (this.tailStart + overflow) % TAIL_BYTES;
+      this.tailLength = TAIL_BYTES;
+    } else {
+      this.tailLength += bytes.length;
+    }
+  }
+
+  get truncated() {
+    return this.total > this.headLength + this.tailLength;
+  }
+
+  /** Everything kept, in order, with a marker where bytes were dropped. */
+  toBuffer() {
+    const tail = Buffer.concat([
+      this.tail.subarray(this.tailStart, Math.min(this.tailStart + this.tailLength, TAIL_BYTES)),
+      this.tail.subarray(0, Math.max(0, this.tailStart + this.tailLength - TAIL_BYTES)),
+    ]);
+    const head = this.head.subarray(0, this.headLength);
+    if (!this.truncated) return Buffer.concat([head, tail]);
+    const dropped = this.total - this.headLength - this.tailLength;
+    const marker = Buffer.from(
+      `\n[quiet-command: output truncated after ${MAX_CAPTURE_BYTES} bytes]\n` +
+        `[quiet-command: ${dropped} bytes omitted here; the end of the output follows]\n`
+    );
+    return Buffer.concat([head, marker, tail]);
+  }
+}
 
 export function runQuiet(command, args, { cwd = process.cwd(), env = process.env } = {}) {
   return new Promise((resolve) => {
@@ -37,18 +105,10 @@ export function runQuiet(command, args, { cwd = process.cwd(), env = process.env
       shell: false,
       ...invocation.spawnOptions,
     });
-    const output = Buffer.allocUnsafe(MAX_CAPTURE_BYTES);
-    let outputBytes = 0;
-    let outputTruncated = false;
+    const output = new BoundedCapture();
     let finished = false;
 
-    const capture = (chunk) => {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      const count = Math.min(bytes.length, MAX_CAPTURE_BYTES - outputBytes);
-      if (count > 0) bytes.copy(output, outputBytes, 0, count);
-      outputBytes += count;
-      if (count < bytes.length) outputTruncated = true;
-    };
+    const capture = (chunk) => output.append(chunk);
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
 
@@ -57,10 +117,7 @@ export function runQuiet(command, args, { cwd = process.cwd(), env = process.env
       finished = true;
       const status = code ?? (signal ? 1 : 0);
       if (error) capture(Buffer.from(`${error.message}\n`));
-      if (status !== 0) {
-        process.stderr.write(output.subarray(0, outputBytes));
-        if (outputTruncated) process.stderr.write(CAPTURE_TRUNCATED);
-      }
+      if (status !== 0) process.stderr.write(output.toBuffer());
       resolve(status);
     };
 
