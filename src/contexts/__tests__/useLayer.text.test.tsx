@@ -9,9 +9,15 @@ import * as historyAdapter from '../history-adapter.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { CurrentToolProvider, useCurrentTool } from '../useCurrentTool.tsx';
 import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
 import { textLayerEditTarget } from '../text-layer-edit.ts';
-import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, REPLACE_LAYER_SOURCE_ACTION } from '../../util/constants.ts';
+import {
+  NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  RENAME_LAYER_ACTION,
+  REPLACE_LAYER_SOURCE_ACTION,
+} from '../../util/constants.ts';
 import { createLayerSource } from '../layer-utils.ts';
 
 // The cross-hook idempotency boundary is the DRAFT, not a hook-local guard: the
@@ -30,9 +36,10 @@ const drawLayersToCanvas = vi.hoisted(() => vi.fn<DrawLayersToCanvas>(() => true
 vi.mock('../layer-utils.ts', async (importActual) => {
   const actual = await importActual<typeof import('../layer-utils.ts')>();
   const mockCreateLayerSource = vi.fn((params: { source: unknown }): Layer => {
+    const requestedLayerId = (params as { layerId?: string }).layerId;
     const sourcePos = (params.source as { pos?: Layer['pos'] } | null)?.pos;
     return {
-      id: `mock-layer-${++mockLayerId.counter}`,
+      id: requestedLayerId ?? `mock-layer-${++mockLayerId.counter}`,
       name: 'Mock',
       isBedrock: false,
       tmpCanvas: null,
@@ -106,6 +113,11 @@ function useLayerHarness() {
   return { store, dispatch, layers: useLayers() };
 }
 
+function useLayerHistoryHarness() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, layers: useLayers(), history: useHistory() };
+}
+
 function useLayerCommitScopesHarness() {
   const [store, dispatch] = useStore();
   return { store, dispatch, publisher: useLayers(), committer: useLayers() };
@@ -126,6 +138,24 @@ function withCurrentTool({ children }: { children: ReactNode }) {
 
 function setupTextTool() {
   const { result } = renderHook(useLayerHarness, { wrapper: StoreProvider });
+  act(() => {
+    result.current.dispatch({
+      type: 'BATCH_UPDATES',
+      payload: {
+        totalSize: { width: 800, height: 600 },
+        documentFrame: documentFrameFromSize({ width: 800, height: 600 }),
+        hasImage: true,
+      },
+    });
+  });
+  act(() => {
+    result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'text' });
+  });
+  return result;
+}
+
+function setupTextToolWithHistory() {
+  const { result } = renderHook(useLayerHistoryHarness, { wrapper: StoreProvider });
   act(() => {
     result.current.dispatch({
       type: 'BATCH_UPDATES',
@@ -1653,6 +1683,262 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(vi.mocked(createLayerSource)).not.toHaveBeenCalled();
     expect(result.current.store.currentArgs.current).toBe(args);
     expect(result.current.store.history).toEqual([]);
+  });
+});
+
+describe('Text draft preservation during history navigation', () => {
+  beforeEach(() => {
+    vi.mocked(createLayerSource).mockClear();
+    mockLayerId.counter = 0;
+  });
+
+  function installTextDocument(result: ReturnType<typeof setupTextToolWithHistory>) {
+    const pos = { x: 0, y: 0, width: 100, height: 50 };
+    const size = { width: 800, height: 600 };
+    const frame = documentFrameFromSize(size);
+    const originalArgs = makeTextArgs({ placeholderUntouched: false }) as TextToolArgs;
+    const layer: Layer = {
+      id: 'history-text-layer',
+      name: 'Original text',
+      isBedrock: false,
+      tmpCanvas: new OffscreenCanvas(100, 50),
+      bitmap: null,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      blendMode: 'source-over',
+      order: 0,
+      pos,
+      presentationBounds: null,
+      operations: [],
+      source: { kind: 'tool', args: originalArgs, pos, isBedrock: false },
+    };
+    const layers = { [layer.id]: layer };
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'text-history-navigation',
+          history: [
+            {
+              id: 'text-history-opening',
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: layer.id,
+              documentSource: { layers, size, frame },
+            },
+            {
+              id: 'text-history-rename',
+              actionName: RENAME_LAYER_ACTION,
+              layerId: layer.id,
+              args: { name: 'Renamed' },
+            },
+          ],
+          historyIndex: 1,
+          updates: { layers, totalSize: size, documentFrame: frame, hasImage: true },
+        },
+      });
+    });
+    return { layer, frame };
+  }
+
+  it('commits a new Text draft before undo and leaves the new layer available to redo', async () => {
+    const result = setupTextToolWithHistory();
+    installTextDocument(result);
+    const draft = makeTextArgs({
+      text: 'New layer text',
+      rect: { x1: 220, y1: 120, x2: 340, y2: 180 },
+      placeholderUntouched: false,
+    });
+    act(() => {
+      result.current.store.currentArgs.current = draft;
+    });
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    const createdEntry = result.current.store.history.at(-1);
+    expect(createdEntry).toMatchObject({
+      actionName: NEW_LAYER_ACTION,
+      layerSource: { kind: 'tool', args: { text: 'New layer text' } },
+    });
+    expect(result.current.store.historyIndex).toBe(0);
+    expect(Object.values(result.current.store.layers)).toHaveLength(1);
+
+    if (!createdEntry) throw new Error('new Text layer was not recorded');
+    await act(async () => {
+      await result.current.history.resetHistoryTo({
+        historyId: createdEntry.id,
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+    expect(result.current.store.layers[createdEntry.layerId]?.source).toMatchObject({
+      kind: 'tool',
+      args: { text: 'New layer text' },
+    });
+  });
+
+  it('refuses history navigation when a Text-shaped draft belongs to another active tool', async () => {
+    const result = setupTextToolWithHistory();
+    const { layer } = installTextDocument(result);
+    const draft = makeTextArgs({ text: 'Preserve this draft', editingLayerId: layer.id }) as TextToolArgs;
+    act(() => {
+      result.current.store.currentArgs.current = draft;
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'brush' });
+    });
+    const beforeHistory = [...result.current.store.history];
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    expect(result.current.store.currentArgs.current).toBe(draft);
+    expect(result.current.store.history).toEqual(beforeHistory);
+    expect(result.current.store.historyIndex).toBe(1);
+  });
+
+  it('commits before undo, keeps the selected row by ID, and retains redo edits across branch pruning', async () => {
+    const result = setupTextToolWithHistory();
+    const { layer, frame } = installTextDocument(result);
+    act(() => result.current.layers.beginTextLayerEdit(layer.id));
+    const firstDraft = { ...editArgsForExistingLayer(layer, frame), text: 'Updated', editingLayerId: layer.id };
+    act(() => {
+      result.current.store.currentArgs.current = firstDraft;
+    });
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    const firstReplacement = result.current.store.history.at(-1);
+    expect(firstReplacement).toMatchObject({ actionName: REPLACE_LAYER_SOURCE_ACTION, layerId: layer.id });
+    expect(firstReplacement?.args).toMatchObject({ source: { args: { text: 'Updated' } } });
+    expect(result.current.store.historyIndex).toBe(0);
+    expect(result.current.store.history[0]?.id).toBe('text-history-opening');
+
+    if (!firstReplacement) throw new Error('history navigation did not persist the Text edit');
+    await act(async () => {
+      await result.current.history.resetHistoryTo({
+        historyId: firstReplacement.id,
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+    expect(result.current.store.layers[layer.id]?.source).toMatchObject({
+      kind: 'tool',
+      args: { text: 'Updated' },
+    });
+
+    // At the opening row, redo points to the old rename entry. A new edit
+    // commits on a fresh branch and prunes that row, so redo must not follow its
+    // stale numeric index and replay the newly appended Text entry by accident.
+    await act(async () => {
+      await result.current.history.resetHistoryTo({
+        historyId: 'text-history-opening',
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+    act(() => result.current.layers.beginTextLayerEdit(layer.id));
+    const branchDraft = { ...editArgsForExistingLayer(layer, frame), text: 'Branched edit', editingLayerId: layer.id };
+    act(() => {
+      result.current.store.currentArgs.current = branchDraft;
+    });
+    await act(async () => {
+      await result.current.history.redo();
+    });
+
+    expect(result.current.store.history).toHaveLength(2);
+    expect(result.current.store.history[0]?.id).toBe('text-history-opening');
+    expect(result.current.store.history[1]?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
+    expect(result.current.store.historyIndex).toBe(1);
+    expect(result.current.store.layers[layer.id]?.source).toMatchObject({
+      kind: 'tool',
+      args: { text: 'Branched edit' },
+    });
+  });
+
+  it('preserves a draft when its edited layer is missing instead of letting commitDirtyTool clear it', async () => {
+    const result = setupTextToolWithHistory();
+    const { layer } = installTextDocument(result);
+    const draft = makeTextArgs({ text: 'Keep this', editingLayerId: 'missing-text-layer' });
+    act(() => {
+      result.current.store.currentArgs.current = draft;
+    });
+    const beforeHistory = [...result.current.store.history];
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    expect(result.current.store.currentArgs.current).toBe(draft);
+    expect(result.current.store.history).toEqual(beforeHistory);
+    expect(result.current.store.historyIndex).toBe(1);
+    expect(result.current.store.layers[layer.id]?.source).toMatchObject({
+      kind: 'tool',
+      args: { text: 'Hello' },
+    });
+  });
+
+  it('commits Text before toggling a history entry and replays the post-commit branch revision', async () => {
+    const result = setupTextToolWithHistory();
+    const { layer, frame } = installTextDocument(result);
+    const initialBranchRevision = result.current.store.branchRevision;
+    act(() => result.current.layers.beginTextLayerEdit(layer.id));
+    act(() => {
+      result.current.store.currentArgs.current = {
+        ...editArgsForExistingLayer(layer, frame),
+        text: 'Toggle branch edit',
+        editingLayerId: layer.id,
+      };
+    });
+
+    await act(async () => {
+      await result.current.history.toggleDisabled('text-history-rename');
+    });
+
+    expect(result.current.store.history).toHaveLength(3);
+    expect(result.current.store.history[1]).toMatchObject({ id: 'text-history-rename', disabled: true });
+    expect(result.current.store.history[2]?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
+    expect(result.current.store.historyIndex).toBe(2);
+    expect(result.current.store.branchRevision).toBe(initialBranchRevision + 2);
+    expect(result.current.store.layers[layer.id]?.source).toMatchObject({
+      kind: 'tool',
+      args: { text: 'Toggle branch edit' },
+    });
+  });
+
+  it('commits an empty existing Text edit before navigating', async () => {
+    const result = setupTextToolWithHistory();
+    const { layer, frame } = installTextDocument(result);
+    act(() => result.current.layers.beginTextLayerEdit(layer.id));
+    act(() => {
+      result.current.store.currentArgs.current = {
+        ...editArgsForExistingLayer(layer, frame),
+        text: '',
+        editingLayerId: layer.id,
+      };
+    });
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    const replacement = result.current.store.history.at(-1);
+    expect(replacement).toMatchObject({ actionName: REPLACE_LAYER_SOURCE_ACTION, layerId: layer.id });
+    expect(replacement?.args).toMatchObject({ source: { args: { text: '' } } });
+    expect(result.current.store.historyIndex).toBe(0);
+
+    if (!replacement) throw new Error('empty Text replacement was not recorded');
+    await act(async () => {
+      await result.current.history.resetHistoryTo({
+        historyId: replacement.id,
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+    expect(result.current.store.layers[layer.id]?.source).toMatchObject({ kind: 'tool', args: { text: '' } });
   });
 });
 

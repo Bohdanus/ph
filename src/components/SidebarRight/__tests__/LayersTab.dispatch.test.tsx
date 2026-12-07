@@ -32,7 +32,11 @@ import { DURABLE_SCHEMA_VERSION } from '@/contexts/history-model.ts';
  * entries byte-for-byte comparable.
  */
 type DispatchRecord = { type: string; payload: Record<string, unknown> };
-type StoreWithDispatch = MockStoreState & { dispatch: ReturnType<typeof vi.fn> };
+type StoreWithDispatch = MockStoreState & {
+  dispatch: ReturnType<typeof vi.fn>;
+  getCurrentState: () => MockStoreState;
+  isStoreMounted: () => boolean;
+};
 
 const { storeRef, uuidMock } = vi.hoisted(() => ({
   storeRef: { current: null as unknown },
@@ -74,7 +78,9 @@ function seedStore(overrides: Partial<MockStoreState> = {}) {
     // the real store holds a ref here, not a plain record
     previewLayers: PREVIEW_LAYERS_REF as unknown as MockStoreState['previewLayers'],
     dispatch: vi.fn(),
+    isStoreMounted: () => true,
   } as unknown as StoreWithDispatch;
+  state.getCurrentState = () => state;
   storeRef.current = state;
   return state;
 }
