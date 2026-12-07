@@ -3,9 +3,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { assertWorktree } from './assert-worktree.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = 'e2e';
 const LOCK_PATH = 'e2e/.swarm-ec2-unit-offload';
@@ -245,5 +246,4 @@ async function main(argv) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
-  process.exitCode = await main(process.argv);
+if (isEntryPoint(import.meta.url)) process.exitCode = await main(process.argv);

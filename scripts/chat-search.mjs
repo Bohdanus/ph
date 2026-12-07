@@ -25,10 +25,10 @@
  * provider. Databases are opened read-only.
  */
 
-import { pathToFileURL } from 'node:url';
 import { executeChatSearch } from './lib/chat-search.mjs';
 import { sanitizeErrorMessage } from './lib/secrets.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const USAGE = `Usage: node scripts/chat-search.mjs --query "question" [options]
         node scripts/chat-search.mjs --prompt-file PATH [options]
 
@@ -200,7 +200,7 @@ export async function main(
   return code;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main()
     .then((code) => {
       process.exitCode = code;

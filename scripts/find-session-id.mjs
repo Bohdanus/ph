@@ -2,10 +2,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 
 import { resolveSessionDb } from './lib/worktree-inventory/chats.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * Resolve the Kilo session ID (`ses_…`) for the current chat, for use as a
  * `Chat:` commit trailer (see docs/CHAT-ID.md).
@@ -162,6 +162,6 @@ function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   main();
 }

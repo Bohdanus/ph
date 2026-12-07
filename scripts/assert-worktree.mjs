@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { isCi } from './lib/ci-flag.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { touchActivity } from './lib/ownership/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function git(cwd, ...args) {
   const result = spawnSync('git', args, {
     cwd,
@@ -78,4 +77,4 @@ export function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = main();
+if (isEntryPoint(import.meta.url)) process.exitCode = main();

@@ -7,7 +7,6 @@ import { readWindowsUserOpenRouterKey as readWindowsUserOpenRouterKeyFromHost } 
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { resolveKiloCli, runKiloCompletion } from './lib/free-model-kilo.mjs';
 import {
   freeModelProfile,
@@ -41,6 +40,7 @@ import {
   recordModelFailure,
 } from './lib/free-model-pool-state.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const KILO_MODELS = 'https://api.kilo.ai/api/gateway/models';
 const OPENROUTER_MODELS = 'https://openrouter.ai/api/v1/models';
 const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
@@ -2898,7 +2898,7 @@ export async function main(
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main()
     .then((code) => {
       process.exitCode = code;

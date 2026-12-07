@@ -9,7 +9,7 @@ import { AMBIGUOUS_DARWIN_PROCESS_GROUP, DARWIN_GROUP_IDENTITY_REQUIRED } from '
 import { createProcessGroupIdentity, processGroupIdentityArgument } from '../lib/ph-lock/group-identity.mjs';
 import { isCi } from '../lib/ci-flag.mjs';
 import { runOutputPaths, resolvePlaywrightCli } from './output.mjs';
-import { signalProcessTree } from './process-tree.mjs';
+import { drainProcessGroup, signalProcessTree } from './process-tree.mjs';
 import { assertSupportedPlatform } from '../lib/platform.mjs';
 import { faultPoint } from '../lib/fault-injection.mjs';
 
@@ -80,6 +80,7 @@ export async function runPlaywright(args, options = {}) {
   let terminationRequested = false;
   let terminationSignal = null;
   let killTimer = null;
+  let terminationDeadlineMs = 0;
   let lockLost = false;
   let unsubscribeLockLost = null;
   const forward = (signal, name) => () => {
@@ -87,6 +88,7 @@ export async function runPlaywright(args, options = {}) {
     if (signalled === 1) {
       terminationRequested = true;
       terminationSignal = signal;
+      terminationDeadlineMs = Date.now() + 5_000;
       if (!signalProcessTree(child, signal)) {
         console.error(PREFIX + ' could not signal the full Playwright process tree; a descendant may survive.');
       }
@@ -132,15 +134,21 @@ export async function runPlaywright(args, options = {}) {
   }
 
   const completion = new Promise((resolve, reject) => {
-    child.on('exit', () => {
-      if (terminationRequested && process.platform !== 'win32') signalProcessTree(child, 'SIGKILL');
-    });
+    // No force-kill here when the group leader exits. The leader is the gate, and on Linux it
+    // dies on the first SIGTERM while Playwright, one process below it in the same group, is
+    // still writing its report and stopping its web server. Killing the group at that moment
+    // turned the grace period into a no-op and orphaned the server. Descendants that ignore
+    // SIGTERM are still force-stopped: `killTimer` fires at the end of the grace period, and
+    // they hold the output pipes open, so `close` cannot fire before it does.
     child.on('error', (error) => {
       cleanup();
       if (quiet && captured.length > 0) process.stderr.write(Buffer.concat(captured));
       reject(error);
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
+      // A stop was requested: stay until the whole group is gone, or force-stop it at the end of
+      // the grace period. Handlers stay installed meanwhile so a second signal still forces it.
+      if (terminationRequested) await drainProcessGroup(child, { deadlineMs: terminationDeadlineMs });
       cleanup();
       const exitCode = lockLost
         ? 1

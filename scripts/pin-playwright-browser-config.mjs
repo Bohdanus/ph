@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isEntryPoint } from './lib/entrypoint.mjs';
 
 const LEGACY_CHANNEL = /^([ \t]*)channel: process\.env\.PLAYWRIGHT_CHANNEL \?\? 'chrome',(\r?)$/gm;
 const BROWSER_SELECTION_SPREAD = /^([ \t]*)\.\.\.browserSelection,(\r?)$/gm;
@@ -373,7 +373,7 @@ async function main() {
   throw new Error('Usage: node pin-playwright-browser-config.mjs <apply|restore|verify>');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   try {
     await main();
   } catch (error) {

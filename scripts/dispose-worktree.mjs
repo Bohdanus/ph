@@ -1503,7 +1503,7 @@ function anchor(cwd, gitState, { run = defaultRun } = {}) {
  * `--exclude-standard` above omits them by design and a `.env` is on no ref and
  * in no diff — so nothing else in this function would ever carry it.
  */
-function salvage(cwd, gitState, { run = defaultRun, fs = defaultFs, tar = defaultTar } = {}) {
+export function salvage(cwd, gitState, { run = defaultRun, fs = defaultFs, tar = defaultTar } = {}) {
   if (!gitState.commonDir) return null;
   // The salvage directory is named by the worktree's FULL PATH, slugged, not by
   // its basename. Two worktrees with the same basename are a real shape here —
@@ -1527,8 +1527,12 @@ function salvage(cwd, gitState, { run = defaultRun, fs = defaultFs, tar = defaul
   const failed = [];
 
   try {
-    const patch = run(gitState.absolutePath, ['diff', 'HEAD', '--binary']).stdout;
-    if (patch.trim()) {
+    // BYTES, not a string. `--binary` only protects binary files: a text file that is not valid
+    // UTF-8 (Latin-1, Windows-1252) is emitted as raw bytes, and decoding the output as UTF-8
+    // swaps each one for U+FFFD, leaving a patch that no longer applies.
+    const patch = run(gitState.absolutePath, ['diff', 'HEAD', '--binary'], { encoding: 'buffer' }).stdout;
+    const patchText = Buffer.isBuffer(patch) ? patch.toString('latin1') : String(patch);
+    if (patchText.trim()) {
       fs.writeFileSync(join(dir, 'tracked.patch'), patch);
       written.push('tracked.patch');
     }
@@ -1754,6 +1758,11 @@ export function dispose(
       };
     }
     try {
+      // The archive is the only copy once the reset runs, so prove it describes the tree first:
+      // reverse-applying it to the working tree succeeds only if it reproduces every tracked edit.
+      if (saved.written?.includes('tracked.patch')) {
+        run(gitState.absolutePath, ['apply', '--check', '--reverse', join(saved.dir, 'tracked.patch')]);
+      }
       run(gitState.absolutePath, ['reset', '--hard', 'HEAD']);
       run(gitState.absolutePath, ['clean', '-fd']);
       const remaining = run(gitState.absolutePath, ['status', '--porcelain']).stdout;
@@ -1911,11 +1920,11 @@ function realpathIfExists(p) {
 }
 
 /** The one command runner, so every effect is injectable. */
-function defaultRun(cwd, args, { input, env } = {}) {
+function defaultRun(cwd, args, { input, env, encoding = 'utf8' } = {}) {
   return {
     stdout: execFileSync('git', args, {
       cwd,
-      encoding: 'utf8',
+      encoding,
       input,
       ...(env ? { env: { ...process.env, ...env } } : {}),
       maxBuffer: 64 * 1024 * 1024,
