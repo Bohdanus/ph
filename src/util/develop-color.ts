@@ -472,6 +472,11 @@ export function estimateWhiteFromNeutral(profile: DualIlluminantProfile, cameraN
   for (let i = 0; i < 100; i += 1) {
     const matrix = interpolateXyzToCamera(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
     const xyz = mat3Apply(mat3Inverse(matrix), cameraNeutral);
+    if (!(xyz[1] > 0) || !xyz.every(Number.isFinite)) {
+      // The profile maps this neutral to non-positive luminance: no physical white produces it. Say
+      // so, rather than failing later with an xy error or reporting an arbitrary end of the locus.
+      throw new RangeError('This camera neutral corresponds to no physical white under the profile');
+    }
     const next = xyzToXy(xyz);
     const converged = Math.hypot(next[0] - whiteXy[0], next[1] - whiteXy[1]) < 1e-10;
     whiteXy = next;

@@ -632,6 +632,37 @@ describe('lens geometry hardening: auto-crop, lateral CA and warp coverage toget
     expect(uncovered(reduced)).toBe(0);
   });
 
+  it('is exactly as tight as the magnifying channel requires, no tighter', () => {
+    // With no distortion the binding channel is the most magnified one, at scale 1 / s.
+    expect(computeInscribedAutoCrop(geometry({ tcaRedScale: 1.003, tcaBlueScale: 0.997 })).scale).toBeCloseTo(
+      1 / 1.003,
+      5
+    );
+    expect(computeInscribedAutoCrop(geometry({ tcaRedScale: 0.997, tcaBlueScale: 1.003 })).scale).toBeCloseTo(
+      1 / 1.003,
+      5
+    );
+    expect(computeInscribedAutoCrop(geometry({ tcaRedScale: 1.004, tcaBlueScale: 1.002 })).scale).toBeCloseTo(
+      1 / 1.004,
+      5
+    );
+  });
+
+  it('crops tighter than green alone when a magnifying channel binds under pincushion', () => {
+    const greenOnly = computeInscribedAutoCrop(geometry({ k1: 0.06 })).scale;
+    expect(computeInscribedAutoCrop(geometry({ k1: 0.06, tcaBlueScale: 1.002 })).scale).toBeLessThan(greenOnly - 1e-4);
+  });
+
+  it('ignores a reducing channel near the barrel fold instead of failing to invert past the corner', () => {
+    // A channel with scale <= 1 reads between the centre and green's point, so it can never bind. An
+    // outline for it would invert radii past the corner, beyond this lens's fold.
+    const greenOnly = computeInscribedAutoCrop(geometry({ k1: -0.1475 })).scale;
+    expect(computeInscribedAutoCrop(geometry({ k1: -0.1475, tcaBlueScale: 0.997 })).scale).toBe(greenOnly);
+    expect(() =>
+      computeInscribedAutoCrop(geometry({ k1: -0.148, tcaRedScale: 1.003, tcaBlueScale: 0.999 }))
+    ).not.toThrow();
+  });
+
   it('keeps full coverage inside the crop for pincushion plus lateral CA and for an off-centre principal point', () => {
     expect(uncovered(geometry({ k1: 0.06, tcaRedScale: 0.998, tcaBlueScale: 1.002 }))).toBe(0);
     expect(uncovered(geometry({ k1: 0.05, tcaRedScale: 1.002, principal: [330, 190] }))).toBe(0);

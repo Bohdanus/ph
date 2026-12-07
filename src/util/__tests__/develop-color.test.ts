@@ -346,6 +346,14 @@ describe('develop-color camera to AP1', () => {
   });
 });
 
+describe('develop-color estimateWhiteFromNeutral outside the physical range', () => {
+  it('names the problem when the neutral inverts to non-positive luminance', () => {
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.01, 0.01, 1])).toThrow(/no physical white/);
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.02, 0.02, 1])).toThrow(/no physical white/);
+    expect(() => estimateWhiteFromNeutral(COLOR_ONLY_PROFILE, [0.05, 0.05, 1])).not.toThrow();
+  });
+});
+
 describe('develop-color CameraCalibration and AnalogBalance (DNG 1.6 chapter 6)', () => {
   // A unit whose sensor reads AB * CC times what the reference camera reads. With the tags set,
   // the transform applied to that unit's raw data must equal the reference transform: that is

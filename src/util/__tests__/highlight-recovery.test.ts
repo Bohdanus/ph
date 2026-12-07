@@ -478,14 +478,19 @@ describe('magenta-free blown highlights (spec acceptance gate 1, demosaiced synt
       recoverHighlightsCamera(scene.sensor, { gains: GAINS, strength: 0 }).camera,
       CAMERA.wbToAp1
     );
+    // Worst difference, asserted once: one toBeCloseTo per channel took about 4 s, close to the timeout.
+    // The bound is toBeCloseTo(_, 6)'s own: |difference| < 5e-7.
     let checked = 0;
+    let worst = 0;
     for (let i = 0; i < pixels; i += 1) {
       if (clipCount[i] !== 0) continue;
       checked += 1;
-      expect(neutral.ap1.data[i * 3]).toBeCloseTo(plain.data[i * 3], 6);
-      expect(neutral.ap1.data[i * 3 + 1]).toBeCloseTo(plain.data[i * 3 + 1], 6);
-      expect(neutral.ap1.data[i * 3 + 2]).toBeCloseTo(plain.data[i * 3 + 2], 6);
+      for (let k = 0; k < 3; k += 1) {
+        const difference = Math.abs(neutral.ap1.data[i * 3 + k]! - plain.data[i * 3 + k]!);
+        if (!(difference <= worst)) worst = difference;
+      }
     }
+    expect(worst).toBeLessThan(5e-7);
     expect(checked).toBeGreaterThan(20000);
   });
 
