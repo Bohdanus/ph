@@ -49,6 +49,29 @@ describe('isEntryPoint', () => {
   });
 });
 
+describe('isEntryPoint when real-path resolution fails', () => {
+  const failingRealpath = () => {
+    throw Object.assign(new Error('EISDIR: illegal operation on a directory, realpath'), { code: 'EISDIR' });
+  };
+  const real = join(SCRIPTS, 'lib', 'entrypoint.mjs');
+
+  it('still recognises the file itself instead of silently answering false', () => {
+    expect(isEntryPoint(pathToFileURL(real).href, real, { realpath: failingRealpath })).toBe(true);
+  });
+
+  it('stays false for a different file, so an importer never runs main()', () => {
+    expect(
+      isEntryPoint(pathToFileURL(real).href, join(SCRIPTS, 'quiet-command.mjs'), { realpath: failingRealpath })
+    ).toBe(false);
+  });
+
+  it('ignores letter case only on Windows', () => {
+    const upper = real.toUpperCase();
+    expect(isEntryPoint(pathToFileURL(real).href, upper, { realpath: failingRealpath, platform: 'win32' })).toBe(true);
+    expect(isEntryPoint(pathToFileURL(real).href, upper, { realpath: failingRealpath, platform: 'linux' })).toBe(false);
+  });
+});
+
 describe('a gate script reached through a symlink', () => {
   it('still runs the command and propagates its exit code instead of exiting 0 having done nothing', () => {
     if (!linkedScripts) return;

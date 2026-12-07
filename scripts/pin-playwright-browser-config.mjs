@@ -384,14 +384,18 @@ async function main() {
 
 // CI copies this file ALONE from the trusted workflow ref into $RUNNER_TEMP (sparse checkout of
 // this one path), so it must import nothing but `node:` built-ins. That is why the entry-point
-// check from scripts/lib/entrypoint.mjs is inlined here: compare real paths on both sides, so a
+// check from scripts/lib/entrypoint.mjs (including its fallback) is inlined here: compare real paths on both sides, so a
 // run through a symlinked directory still executes instead of exiting 0 having done nothing.
 function isEntryPoint(metaUrl, argv1 = process.argv[1]) {
   if (!argv1) return false;
+  const modulePath = fileURLToPath(metaUrl);
   try {
-    return realpathSync.native(argv1) === realpathSync.native(fileURLToPath(metaUrl));
+    return realpathSync.native(argv1) === realpathSync.native(modulePath);
   } catch {
-    return false;
+    // Same fallback as scripts/lib/entrypoint.mjs: real-path resolution can fail on some Windows
+    // volumes, and a silent exit 0 here would skip apply or verify without failing the step.
+    const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+    return fold(path.resolve(argv1)) === fold(path.resolve(modulePath));
   }
 }
 
