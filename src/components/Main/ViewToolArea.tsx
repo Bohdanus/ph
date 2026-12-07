@@ -6,6 +6,7 @@ import {
   DEFAULT_VIEW_STATE,
   minimumSliderZoomForCurrentView,
   minimumZoomOverrideForMagnification,
+  resetViewTransformPreservingPreferences,
   relativeViewZoomForMagnification,
   viewportCenter,
   zoomAroundViewportPoint,
@@ -153,31 +154,39 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
     gesture: ViewGesture,
     surface: HTMLDivElement
   ) => {
+    const deltaX = event.clientX - gesture.lastPointerX;
+    const deltaY = event.clientY - gesture.lastPointerY;
     if (gesture.marqueeSpacePressed) {
       const rect = readClientViewportRect(surface);
       if (rect && rect.width > 0 && rect.height > 0) {
-        const deltaX = event.clientX - gesture.lastPointerX;
-        const deltaY = event.clientY - gesture.lastPointerY;
-        const left = Math.min(gesture.startX, gesture.currentX);
-        const right = Math.max(gesture.startX, gesture.currentX);
-        const top = Math.min(gesture.startY, gesture.currentY);
-        const bottom = Math.max(gesture.startY, gesture.currentY);
+        // Translate only the visible box, including when resizing ended outside the viewport.
+        const clampX = (value: number) => Math.min(rect.x + rect.width, Math.max(rect.x, value));
+        const clampY = (value: number) => Math.min(rect.y + rect.height, Math.max(rect.y, value));
+        const startX = clampX(gesture.startX);
+        const endX = clampX(gesture.currentX);
+        const startY = clampY(gesture.startY);
+        const endY = clampY(gesture.currentY);
+        const left = Math.min(startX, endX);
+        const right = Math.max(startX, endX);
+        const top = Math.min(startY, endY);
+        const bottom = Math.max(startY, endY);
         const moveX = Math.min(rect.x + rect.width - right, Math.max(rect.x - left, deltaX));
         const moveY = Math.min(rect.y + rect.height - bottom, Math.max(rect.y - top, deltaY));
-        gesture.startX += moveX;
-        gesture.currentX += moveX;
-        gesture.startY += moveY;
-        gesture.currentY += moveY;
+        gesture.startX = startX + moveX;
+        gesture.currentX = endX + moveX;
+        gesture.startY = startY + moveY;
+        gesture.currentY = endY + moveY;
       }
     } else {
-      gesture.currentX = event.clientX;
-      gesture.currentY = event.clientY;
+      // Keep the handle where Space-drag left it even if the pointer continued past a viewport edge.
+      gesture.currentX += deltaX;
+      gesture.currentY += deltaY;
     }
     gesture.lastPointerX = event.clientX;
     gesture.lastPointerY = event.clientY;
   };
 
-  const reset = () => setViewState(DEFAULT_VIEW_STATE);
+  const reset = () => setViewState(resetViewTransformPreservingPreferences(currentViewState));
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || gestureRef.current) return;
@@ -300,14 +309,19 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
           currentMinimumZoom,
           currentState.minimumZoomOverride
         );
-        setViewState(
-          zoomAroundViewportPoint(
-            { ...currentState, minimumZoomOverride },
-            relativeZoomAtMagnification(magnification, currentState.fitScaleCompensation),
-            { x: marquee.left + marquee.width / 2, y: marquee.top + marquee.height / 2 },
-            viewportCenter(rect.width, rect.height)
-          )
+        const center = viewportCenter(rect.width, rect.height);
+        const marqueeCenter = { x: marquee.left + marquee.width / 2, y: marquee.top + marquee.height / 2 };
+        const zoomed = zoomAroundViewportPoint(
+          { ...currentState, minimumZoomOverride },
+          relativeZoomAtMagnification(magnification, currentState.fitScaleCompensation),
+          marqueeCenter,
+          center
         );
+        setViewState({
+          ...zoomed,
+          panX: zoomed.panX + center.x - marqueeCenter.x,
+          panY: zoomed.panY + center.y - marqueeCenter.y,
+        });
         finish(event);
         return;
       }

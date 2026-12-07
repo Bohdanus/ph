@@ -45,7 +45,14 @@ const storeState = vi.hoisted(
       hasImage: true,
       toolName: 'brush' as ToolName,
       activeLayerId: 'layer-1' as string | null,
-      viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
+      viewState: {
+        panX: 0,
+        panY: 0,
+        zoom: 1,
+        fitScaleCompensation: 1,
+        rotation: 0,
+        fitToScreen: true,
+      },
       setViewState: vi.fn(),
       layers: {
         'layer-1': {
@@ -72,6 +79,8 @@ const storeState = vi.hoisted(
         fitScaleCompensation: number;
         rotation: number;
         fitToScreen: boolean;
+        scrubbyZoomEnabled?: boolean;
+        showPixelGrid?: boolean;
       };
       setViewState: ReturnType<typeof vi.fn>;
       layers: Record<string, { id: string; pos: { x: number; y: number }; isBedrock: boolean; locked: boolean }>;
@@ -1871,7 +1880,16 @@ describe('AppKeyboardShortcuts View navigation', () => {
     ['macOS', { metaKey: true }],
     ['Windows and Linux', { ctrlKey: true }],
   ])('Ctrl+0 / Cmd+0 triggers Fit on Screen on %s', (_platform, modifiers) => {
-    storeState.viewState = { panX: 100, panY: 50, zoom: 2, fitScaleCompensation: 1, rotation: 0, fitToScreen: false };
+    storeState.viewState = {
+      panX: 100,
+      panY: 50,
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 0,
+      fitToScreen: false,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    };
     renderShortcuts();
 
     expect(press('0', modifiers)).toBe(true);
@@ -1882,8 +1900,8 @@ describe('AppKeyboardShortcuts View navigation', () => {
       fitScaleCompensation: 1,
       rotation: 0,
       fitToScreen: true,
-      scrubbyZoomEnabled: true,
-      showPixelGrid: true,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
     });
   });
 

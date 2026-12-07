@@ -65,6 +65,32 @@ describe('SidebarLeft primary tool selection', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it('preserves view preferences when double-clicking Hand to fit the view', () => {
+    storeState.viewState = {
+      ...storeState.viewState,
+      zoom: 2,
+      panX: 100,
+      panY: 50,
+      rotation: 30,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    };
+    render(<SidebarLeft />);
+
+    fireEvent.doubleClick(toolbarButtonByName('hand'));
+
+    expect(storeState.setViewState).toHaveBeenCalledWith({
+      panX: 0,
+      panY: 0,
+      zoom: 1,
+      fitScaleCompensation: 1,
+      rotation: 0,
+      fitToScreen: true,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    });
+  });
+
   it('selects a single-tool group on click without a flyout', () => {
     render(<SidebarLeft />);
 

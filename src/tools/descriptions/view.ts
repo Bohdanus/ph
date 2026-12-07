@@ -13,7 +13,7 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
       {
         control: 'Fit On Screen',
         detail:
-          'Restores the default centered view so the whole image fits the workspace (contain-fit). Implemented as a button that dispatches `DEFAULT_VIEW_STATE`.',
+          'Restores the default centered view so the whole image fits the workspace (contain-fit). Implemented as a button that resets pan, zoom and rotation to `DEFAULT_VIEW_STATE` while keeping the Scrubby Zoom and Pixel Grid preferences.',
         status: 'present',
         appRef: 'src/components/ToolbarsRight/View/View.tsx:32',
       },

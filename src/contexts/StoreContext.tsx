@@ -41,6 +41,7 @@ import {
   minimumSliderZoomForDocumentSize,
   preserveViewScaleCompensationAcrossDisplayScaleChange,
   relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
   viewStateRef,
   type ViewState,
 } from './view-state.ts';
@@ -2317,7 +2318,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         durableStatus: converted.status,
         durableDiagnostics: converted.diagnostics,
       };
-      viewStateRef.current = DEFAULT_VIEW_STATE;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch({
         type: 'REPLACE_DOCUMENT',
         payload: committedPayload,
