@@ -24,10 +24,13 @@ export function isEntryPoint(
   { realpath = realpathSync.native, platform = process.platform } = {}
 ) {
   if (!argv1) return false;
-  const modulePath = fileURLToPath(metaUrl);
+  let modulePath;
   try {
+    modulePath = fileURLToPath(metaUrl);
     return realpath(argv1) === realpath(modulePath);
   } catch {
+    // A URL that is not a local file cannot be the entry point.
+    if (modulePath === undefined) return false;
     const fold = (value) => (platform === 'win32' ? value.toLowerCase() : value);
     return fold(resolve(argv1)) === fold(resolve(modulePath));
   }

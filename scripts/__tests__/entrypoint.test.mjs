@@ -65,6 +65,10 @@ describe('isEntryPoint when real-path resolution fails', () => {
     ).toBe(false);
   });
 
+  it('answers false for a URL that is not a local file, as before', () => {
+    expect(isEntryPoint('https://example.invalid/x.mjs', real)).toBe(false);
+  });
+
   it('ignores letter case only on Windows', () => {
     const upper = real.toUpperCase();
     expect(isEntryPoint(pathToFileURL(real).href, upper, { realpath: failingRealpath, platform: 'win32' })).toBe(true);

@@ -388,10 +388,13 @@ async function main() {
 // run through a symlinked directory still executes instead of exiting 0 having done nothing.
 function isEntryPoint(metaUrl, argv1 = process.argv[1]) {
   if (!argv1) return false;
-  const modulePath = fileURLToPath(metaUrl);
+  let modulePath;
   try {
+    modulePath = fileURLToPath(metaUrl);
     return realpathSync.native(argv1) === realpathSync.native(modulePath);
   } catch {
+    // A URL that is not a local file cannot be the entry point.
+    if (modulePath === undefined) return false;
     // Same fallback as scripts/lib/entrypoint.mjs: real-path resolution can fail on some Windows
     // volumes, and a silent exit 0 here would skip apply or verify without failing the step.
     const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
