@@ -91,6 +91,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../.kilo/skills/adr-tracking/SKILL.md`](../.kilo/skills/adr-tracking/SKILL.md)                       | Kilo-local mirror of the ADR tracking procedure; keep identical to the repo skill                    |
 | [`../.kilo/skills/main-branch-sync/SKILL.md`](../.kilo/skills/main-branch-sync/SKILL.md)               | Kilo-local mirror of the main-branch diagnosis and safe landing procedure                            |
 | [`../.kilo/skills/pipeline-health/SKILL.md`](../.kilo/skills/pipeline-health/SKILL.md)                 | Kilo-local mirror of the pipeline-health procedure; keep identical to the repo skill                 |
+| [`../.kilo/skills/claude-desktop/SKILL.md`](../.kilo/skills/claude-desktop/SKILL.md)                   | Kilo-local mirror of the read-only Claude Desktop inspection procedure                               |
 | [`../README.md`](../README.md)                                                                         | Install, run, test, and the CI jobs — for a new clone                                                |
 | [`WSL-SETUP.md`](WSL-SETUP.md)                                                                         | Set up and run the project inside WSL2 on Windows                                                    |
 | [`../e2e/README.md`](../e2e/README.md)                                                                 | The Playwright suite: helpers, conventions, and how to add a spec                                    |
@@ -100,13 +101,15 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 ### Skills
 
 This is the entrypoint for repository procedures. Codex must open the selected `.skills/*.md`
-playbook explicitly; applicable Codex runtime skills live at
-`$CODEX_HOME/skills/<skill-name>/SKILL.md` (default `~/.codex/skills/`). Kilo runtime copies live
-under `.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
+playbook explicitly. Current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+are `.agents/skills/` in a repository and `~/.agents/skills/` for personal skills. Current
+[VS Code Copilot skill locations](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference)
+are project `.github/skills/` and personal `~/.copilot/skills/`. Kilo runtime copies live under
+`.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
 
 The tracked `.skills/` files are canonical for every procedure and its supporting files. General
-skills must be complete, byte-identical copies across `.skills/`, `.kilo/skills/`, and the Codex
-skill directory. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
+skills installed as runtime copies must be complete, byte-identical copies of their `.skills/`
+source. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
 host-specific skill in `.skills/` so it survives independently of ignored runtime copies. Kilo
 runtime skills are full copies, not abbreviated loaders. `AGENTS.md` states repository rules, a
 skill states a procedure, and an agent profile defines its tool permissions.
@@ -128,6 +131,7 @@ available in Kilo for Copilot workflows, but are not Codex skills.
 | [`../.skills/codex-chat-history.md`](../.skills/codex-chat-history.md)                 | Locate and query OpenAI Codex CLI session history from local SQLite state database and JSONL rollout files. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-chat-history.md`](../.skills/copilot-chat-history.md)             | Locate and query GitHub Copilot Chat panel and Agent sessions from Chronicle, agent-host, and JSONL stores. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-subagent-launch.md`](../.skills/copilot-subagent-launch.md)       | Launch and troubleshoot task-scoped subagents in GitHub Copilot Chat for VS Code                                                                                                                                                                                          |
+| [`../.skills/claude-desktop.md`](../.skills/claude-desktop.md)                         | Safely inspect Claude Desktop with supported workflows and read-only local access                                                                                                                                                                                         |
 | [`../.skills/free-model-agent-rotation.md`](../.skills/free-model-agent-rotation.md)   | Route bounded research, text-sweep, and simple review subtasks through currently free model providers without paid fallback                                                                                                                                               |
 | [`../.skills/free-model-chat-sweep.md`](../.skills/free-model-chat-sweep.md)           | Review Kilo and Codex history for free-model failure patterns, then apply evidence-backed expiring quarantine actions                                                                                                                                                     |
 | [`../.skills/hard-merge.md`](../.skills/hard-merge.md)                                 | Merge two branches with overlapping features, recovering requirements from chat history and arbitrating conflicts against Photoshop                                                                                                                                       |

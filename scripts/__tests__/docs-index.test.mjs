@@ -142,6 +142,7 @@ const ALLOWED_UNLISTED = new Map([
     '.kilo/skills/merge-preparation-research/SKILL.md',
     'skill loader for .skills/merge-preparation-research.md; not a standalone document',
   ],
+  ['.kilo/skills/notion-pool-work/SKILL.md', 'skill loader for .skills/notion-pool-work.md; not a standalone document'],
   ['.kilo/skills/overnight-sweep/SKILL.md', 'skill loader for .skills/overnight-sweep.md; not a standalone document'],
   [
     '.kilo/skills/photoshop-tool-creation/SKILL.md',
