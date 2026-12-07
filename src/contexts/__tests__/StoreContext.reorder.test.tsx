@@ -11,7 +11,13 @@ import type { HistoryItem } from '../history-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { getSortedLayersArray } from '../layer-utils.ts';
-import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, REORDER_ACTION } from '../../util/constants.ts';
+import {
+  LOCK_LAYER_ACTION,
+  NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  RENAME_LAYER_ACTION,
+  REORDER_ACTION,
+} from '../../util/constants.ts';
 
 /**
  * `buildDurableDocument` is the store's only conversion call, and a published
@@ -276,6 +282,23 @@ describe('StoreContext REORDER_LAYERS', () => {
     expect(batched.current.store.history.map(({ actionName, args }) => ({ actionName, args }))).toEqual(
       flushed.current.store.history.map(({ actionName, args }) => ({ actionName, args }))
     );
+  });
+
+  it('refuses a reorder of a layer locked earlier in the same store batch', () => {
+    const result = setup();
+    const updateFromThisRender = result.current.layers.updateLayer;
+
+    act(() => {
+      updateFromThisRender('bottom', { locked: true }, LOCK_LAYER_ACTION);
+      result.current.dispatch({
+        type: 'REORDER_LAYERS',
+        payload: { layerToMoveId: 'bottom', afterWhichLayerId: 'top' },
+      });
+    });
+
+    expect(orders(result.current.store.layers)).toEqual({ bottom: 0, middle: 1, top: 2 });
+    expect(result.current.store.layers.bottom?.locked).toBe(true);
+    expect(result.current.store.history.map(({ actionName }) => actionName)).toEqual([LOCK_LAYER_ACTION]);
   });
 
   it.each([

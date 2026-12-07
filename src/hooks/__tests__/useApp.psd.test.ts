@@ -98,7 +98,10 @@ function setup(warnings: string[] = []) {
     hasUnsavedChanges: true,
   };
   const dispatch = vi.fn();
-  mocks.useStore.mockReturnValue([{ ...state, adoptLayerBitmaps: mocks.adoptLayerBitmaps }, dispatch]);
+  mocks.useStore.mockReturnValue([
+    { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps },
+    dispatch,
+  ]);
   return { document, state, dispatch, adoptLayerBitmaps: mocks.adoptLayerBitmaps };
 }
 
@@ -371,7 +374,7 @@ describe('useApp PSD replacement', () => {
       selectionClipboard: null,
     };
     const dispatch = vi.fn();
-    mocks.useStore.mockReturnValue([state, dispatch]);
+    mocks.useStore.mockReturnValue([{ ...state, getCurrentState: () => state }, dispatch]);
 
     useApp().goToTool('paint-bucket');
 

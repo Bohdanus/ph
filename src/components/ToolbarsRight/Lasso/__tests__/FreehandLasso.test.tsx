@@ -34,7 +34,13 @@ const clipboardMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, mockDispatch],
+  useStore: () => [
+    {
+      ...storeState,
+      getCurrentState: () => ({ ...storeState, totalSize: { width: 800, height: 600 } }),
+    },
+    mockDispatch,
+  ],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({

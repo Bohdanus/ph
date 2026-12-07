@@ -78,6 +78,14 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // cursor as a diagnostic rather than refusing the edit.
       history: [],
       historyIndex: -1,
+      getCurrentState: () => ({
+        selections: storeState.selections,
+        activeSelectionId: storeState.selections.find((selection) => selection.isActive)?.id ?? null,
+        totalSize: { width: 800, height: 600 },
+        documentFrame: storeState.documentFrame,
+        history: [],
+        historyIndex: -1,
+      }),
     },
     dispatchMock,
   ],

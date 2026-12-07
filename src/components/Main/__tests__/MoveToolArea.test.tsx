@@ -177,6 +177,9 @@ describe('MoveToolArea', () => {
     h.isMouseDownRef.current = false;
     h.pointerIdRef.current = 1;
     h.useRectProps.current = null;
+    layers['layer-1'].pos = { x: 10, y: 20, width: 30, height: 40 };
+    layers['layer-2'].pos = { x: 100, y: 120, width: 50, height: 60 };
+    layers['bedrock-1'].pos = { x: 0, y: 0, width: 800, height: 600 };
     for (const layer of Object.values(layers)) {
       delete layer.source;
       delete layer.operations;
@@ -199,14 +202,23 @@ describe('MoveToolArea', () => {
     expect(h.tempUpdateLayer).not.toHaveBeenCalled();
   });
 
-  it('does not commit update when pointer up keeps the same rectangle', () => {
-    renderArea();
+  it('cancels the staged preview when pointer up keeps the same rectangle', async () => {
+    const toolArea = pressOn('layer-1');
+    const unchangedRect = { x1: 10, y1: 20, x2: 40, y2: 60 };
+    h.useRectPointerUp.mockImplementation(() => {
+      void h.useRectProps.current!.onChangeEnd(unchangedRect);
+      h.useRectProps.current!.onRepaint!(unchangedRect);
+    });
 
-    act(() => {
-      h.useRectProps.current!.onChangeEnd({ x1: 10, y1: 20, x2: 40, y2: 60 });
+    await act(async () => {
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1 });
     });
 
     expect(h.updateLayerByTool).not.toHaveBeenCalled();
+    expect(h.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+    expect(h.cancelLayerPreview.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      h.tempUpdateLayer.mock.invocationCallOrder.at(-1)!
+    );
   });
 
   describe('useRect wiring', () => {
@@ -544,13 +556,57 @@ describe('MoveToolArea', () => {
     });
 
     it('does not commit when the interaction ends on the rectangle it started from', async () => {
-      pressOn('layer-1');
+      const toolArea = pressOn('layer-1');
+      const unchangedRect = { x1: 10, y1: 20, x2: 40, y2: 60 };
+      h.useRectPointerUp.mockImplementation(() => {
+        void h.useRectProps.current!.onChangeEnd(unchangedRect);
+        h.useRectProps.current!.onRepaint!(unchangedRect);
+      });
 
       await act(async () => {
-        await h.useRectProps.current!.onChangeEnd({ x1: 10, y1: 20, x2: 40, y2: 60 });
+        fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1 });
       });
 
       expect(h.updateLayerByTool).not.toHaveBeenCalled();
+      expect(h.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(h.cancelLayerPreview.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+        h.tempUpdateLayer.mock.invocationCallOrder.at(-1)!
+      );
+    });
+
+    it('clears a no-op preview when affine frame arithmetic leaves a floating point residue', async () => {
+      layers['layer-1'].pos = { x: 0.1, y: 20, width: 30, height: 40 };
+      layers['layer-1'].operations = [
+        {
+          id: 'translated-layer',
+          kind: 'affine-transform',
+          transform: { a: 1, b: 0, c: 0, d: 1, e: 10, f: 0 },
+          enabled: true,
+        },
+      ];
+      storeState.documentFrame = { x: -10, y: 0, width: 800, height: 600 };
+      const unchangedPresentation = { x1: 20.1, y1: 20, x2: 50.1, y2: 60 };
+      const toolArea = pressOn('layer-1');
+      h.useRectPointerUp.mockImplementation(() => {
+        void h.useRectProps.current!.onChangeEnd(unchangedPresentation);
+        h.useRectProps.current!.onRepaint!(unchangedPresentation);
+      });
+
+      await act(async () => {
+        fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1 });
+      });
+
+      const previewArgs = h.tempUpdateLayer.mock.lastCall?.[0]?.toolArgs;
+      expect(previewArgs).toMatchObject({ toolName: 'reposition', move: { y: 20 } });
+      if (!previewArgs || !('move' in previewArgs))
+        throw new Error('Expected the final repaint to stage a move preview');
+      expect(previewArgs.move.x).toBeCloseTo(0.1, 13);
+      expect(previewArgs.move.x).not.toBe(0.1);
+      expect(h.updateLayerByTool).not.toHaveBeenCalled();
+      expect(h.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(h.cancelLayerPreview.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+        h.tempUpdateLayer.mock.invocationCallOrder.at(-1)!
+      );
     });
 
     it('commits shape rotation as one transform operation', async () => {

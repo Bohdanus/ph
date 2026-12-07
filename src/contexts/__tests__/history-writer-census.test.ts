@@ -42,10 +42,10 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
   },
   {
     file: 'src/contexts/useLayer.ts',
-    symbol: '_addLayer',
+    symbol: 'replaceLayerSource',
     action: 'COMMIT_DOCUMENT_EDIT',
-    writerClass: 'conversion-only',
-    reason: 'Background conversion replaces the lone bedrock record through legacy replay',
+    writerClass: 'durable-routed',
+    reason: 'tool-layer source replacement carries the planned durable entry when available',
   },
   {
     file: 'src/contexts/useLayer.ts',
@@ -53,6 +53,13 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
     action: 'COMMIT_DOCUMENT_EDIT',
     writerClass: 'conversion-only',
     reason: 'tool append is still accepted when durable planning refuses',
+  },
+  {
+    file: 'src/contexts/useLayer.ts',
+    symbol: 'nudgeLayerByKeyboard',
+    action: 'COMMIT_DOCUMENT_EDIT',
+    writerClass: 'conversion-only',
+    reason: 'keyboard Move nudge keeps the legacy append when durable planning refuses',
   },
   {
     file: 'src/contexts/useLayer.ts',
@@ -356,7 +363,7 @@ describe('history writer census', () => {
       'conversion-only': writers.filter((writer) => writer.writerClass === 'conversion-only').length,
       'reconverts entirely': writers.filter((writer) => writer.writerClass === 'reconverts entirely').length,
     };
-    expect(counts).toEqual({ 'durable-routed': 6, 'conversion-only': 8, 'reconverts entirely': 5 });
+    expect(counts).toEqual({ 'durable-routed': 7, 'conversion-only': 8, 'reconverts entirely': 5 });
     console.info(`S9 history-writer census: ${writers.length} writers`, counts);
   }, 15_000);
 

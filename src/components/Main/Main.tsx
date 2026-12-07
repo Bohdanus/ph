@@ -93,6 +93,8 @@ const Main = () => {
       toolOverlayRef,
       rectOverlayRef,
       hasImage,
+      documentId,
+      documentRevision,
       layers,
       toolName,
       selections,
@@ -516,7 +518,15 @@ const Main = () => {
         ) : (
           // Keep browser touch-action suppression on this selected tool surface. The in-place
           // text editor is a sibling, so it does not inherit the canvas gesture policy.
-          <EventHandler className="absolute inset-0 h-full w-full touch-none" overlayCtxRef={toolCtxRef} />
+          // Tool areas keep draft geometry and pointer state in refs. `documentId` plus
+          // `documentRevision` identifies each replacement, including a same-id reset, while
+          // staying stable across ordinary history edits. That runs the existing abort cleanup
+          // before a draft can publish into the replacement.
+          <EventHandler
+            key={`${documentId}:${documentRevision}`}
+            className="absolute inset-0 h-full w-full touch-none"
+            overlayCtxRef={toolCtxRef}
+          />
         )}
         {/*
          * LAST, by DOM order rather than by z-index: this app stacks nothing by z-index at all, so
