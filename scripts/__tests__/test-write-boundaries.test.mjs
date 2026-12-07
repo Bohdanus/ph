@@ -158,7 +158,7 @@ const REVIEWED = {
   'pin-playwright-browser-config.test.mjs': {
     scope:
       'The apply/restore regression uses an isolated OS temporary directory and runs the helper as a child process; its config and symlink-target fixtures are confined to that directory.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=2 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=3 filesystem-write:rmSync=3 filesystem-write:symlinkSync=1`,
   },
   'process-identity.test.mjs': {
     scope:
