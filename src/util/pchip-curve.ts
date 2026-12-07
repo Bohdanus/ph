@@ -186,16 +186,20 @@ export function decodeLog2Shaper(t: number, shaper: Log2Shaper = DEFAULT_LOG2_SH
  * Apply a curve baked in shaper space to one linear-light value. Negative input maps to 0.
  * Above the shaper ceiling (2^maxEv) the curve continues in log2 space along the slope of
  * its last baked segment, so super-whites are not clipped: an identity curve passes them
- * through and a highlight roll-off keeps compressing.
+ * through and a highlight roll-off keeps compressing. A steep top segment therefore grows
+ * fast above the ceiling (slope 5 sends 1000 to about 6e7); that is the curve's own slope.
  */
 export function applyShaperCurve(lut: Float32Array, linear: number, shaper: Log2Shaper = DEFAULT_LOG2_SHAPER): number {
+  if (lut.length < 2) {
+    throw new RangeError('A baked curve needs at least two entries');
+  }
   const range = shaper.maxEv - shaper.minEv;
   const value = Math.max(0, Number.isFinite(linear) ? linear : linear === Infinity ? Number.MAX_VALUE : 0);
   const t = (Math.log2(value + shaperFloor(shaper)) - shaper.minEv) / range;
-  if (!(t > 1) || lut.length < 2) return decodeLog2Shaper(sampleLut1D(lut, t), shaper);
   const last = lut.length - 1;
-  const slope = (lut[last]! - lut[last - 1]!) * last;
-  const curved = lut[last]! + (t - 1) * Math.max(0, slope);
+  // Decoded without clamping the curve output, so a hand-built table whose top entry exceeds 1 still
+  // meets its extension at the ceiling without a jump.
+  const curved = t > 1 ? lut[last]! + (t - 1) * Math.max(0, (lut[last]! - lut[last - 1]!) * last) : sampleLut1D(lut, t);
   return Math.max(0, 2 ** (shaper.minEv + curved * range) - shaperFloor(shaper));
 }
 

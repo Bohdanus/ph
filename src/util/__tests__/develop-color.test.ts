@@ -369,11 +369,15 @@ describe('develop-color CameraCalibration and AnalogBalance (DNG 1.6 chapter 6)'
       [4300, 6],
       [DNG_ILLUMINANT_D65_K, -4],
     ] as const) {
-      // AB * CC at this temperature: XYZtoCamera with identity colour matrices.
-      const unit = interpolateXyzToCamera(
-        { ...calibrated, colorMatrix1: IDENTITY_MAT3, colorMatrix2: IDENTITY_MAT3 },
-        temperatureK
-      );
+      // Independent oracle for AB * CC: the mired weight by hand, the mix by hand, AB on the left.
+      const w = (1 / temperatureK - 1 / DNG_ILLUMINANT_A_K) / (1 / DNG_ILLUMINANT_D65_K - 1 / DNG_ILLUMINANT_A_K);
+      const mixed = mat3FromArray(calibration1.map((value, i) => (1 - w) * value + w * calibration2[i]!));
+      const unit = mat3Multiply(mat3Diagonal(analogBalance), mixed);
+      const xyzToCamera = interpolateXyzToCamera(calibrated, temperatureK);
+      const expectedXyzToCamera = mat3Multiply(unit, interpolateColorMatrix(reference, temperatureK));
+      for (let i = 0; i < 9; i += 1) {
+        expect(xyzToCamera[i]).toBeCloseTo(expectedXyzToCamera[i]!, 12);
+      }
       const expected = buildCameraToAp1(reference, temperatureK, tint).rawToAp1;
       const actual = mat3Multiply(buildCameraToAp1(calibrated, temperatureK, tint).rawToAp1, unit);
       for (let i = 0; i < 9; i += 1) {

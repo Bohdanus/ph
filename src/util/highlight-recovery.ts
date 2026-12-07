@@ -32,6 +32,13 @@ export const BLOWOUT_START = 2.2;
 export const BLOWOUT_END = 2.95;
 
 const LOG_EPSILON = 1e-4;
+/**
+ * Chroma ratios from near-black pixels are mostly noise: log(0.05 / 1e-4) is a huge ratio from
+ * nothing. A pixel's say in the fill rises from 0 at 0.5% of clip to full at 2% of clip on its
+ * darkest sensor channel.
+ */
+export const RATIO_NOISE_FLOOR_START = 0.005;
+export const RATIO_NOISE_FLOOR_END = 0.02;
 const LUMINANCE_WEIGHT_EPSILON = 1e-5;
 const MIN_LOG_INPUT = 1e-6;
 
@@ -229,7 +236,9 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
     // chroma ratio, so the log stays finite. A non-finite pixel gets no say in the fill, because one NaN
     // would otherwise spread through the whole pull-push pyramid.
     const finite = Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b);
-    validity[i] = finite ? (1 - chiR) * (1 - chiG) * (1 - chiB) : 0;
+    const darkest = Math.min(sensor.data[i * 3], sensor.data[i * 3 + 1], sensor.data[i * 3 + 2]);
+    const signal = smoothstep(RATIO_NOISE_FLOOR_START, RATIO_NOISE_FLOOR_END, darkest);
+    validity[i] = finite ? (1 - chiR) * (1 - chiG) * (1 - chiB) * signal : 0;
     ratios[i * 2] = finite ? Math.log((Math.max(r, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
     ratios[i * 2 + 1] = finite ? Math.log((Math.max(b, 0) + LOG_EPSILON) / (Math.max(g, 0) + LOG_EPSILON)) : 0;
   }
@@ -243,7 +252,9 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
     const chiR = chi[i * 3];
     const chiG = chi[i * 3 + 1];
     const chiB = chi[i * 3 + 2];
-    if (chiR === 0 && chiG === 0 && chiB === 0) {
+    // A non-finite pixel is returned exactly as measured: recovery would only spread the bad value
+    // into its finite channels.
+    if ((chiR === 0 && chiG === 0 && chiB === 0) || !(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))) {
       out[i * 3] = r;
       out[i * 3 + 1] = g;
       out[i * 3 + 2] = b;
@@ -290,6 +301,16 @@ export function blowoutToNeutral(camera: RgbImage, clipCount: Float32Array, stre
     const b = camera.data[i * 3 + 2];
     const blend = strength * smoothstep(BLOWOUT_START, BLOWOUT_END, clipCount[i]);
     const peak = Math.max(r, g, b);
+    if (
+      !(Number.isFinite(peak) && Number.isFinite(blend)) ||
+      !(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))
+    ) {
+      // Leave a non-finite pixel as it is; Infinity - Infinity would turn its finite channels into NaN.
+      out[i * 3] = r;
+      out[i * 3 + 1] = g;
+      out[i * 3 + 2] = b;
+      continue;
+    }
     out[i * 3] = r + blend * (peak - r);
     out[i * 3 + 1] = g + blend * (peak - g);
     out[i * 3 + 2] = b + blend * (peak - b);

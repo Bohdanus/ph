@@ -153,10 +153,43 @@ describe('Brown-Conrady model', () => {
     // (1 - 0.4 r^2) r peaks at 0.609, so 0.7 is out of reach; Newton used to land past the fold.
     { distorted: [0.7, 0] as Vec2, overrides: { k1: -0.4 } },
     { distorted: [1, 0] as Vec2, overrides: { k1: -0.67, k2: -0.05, k3: 0.01 } },
+    // k2 > 0 makes the radial map rise again past its fold; the real branch ends near 0.53, and
+    // (2.21, 0) has a positive determinant and the right side, so only the branch test catches it.
+    { distorted: [1, 0] as Vec2, overrides: { k1: -0.6, k2: 0.1 } },
   ])('never returns a root past the fold of a barrel model ($overrides)', ({ distorted, overrides }) => {
     const g = geometry(overrides);
     const ideal = undistortNormalized(distorted, g);
     expect(ideal).toBeNull();
+  });
+
+  it('matches a ray-walk oracle, including models that rise again past the fold', () => {
+    // Oracle independent of the solver: walk outward along the ray until the radial map first stops
+    // rising. The inverse exists exactly when the target radius is reached before that.
+    for (const k1 of [-0.6, -0.4, -0.2, 0.1]) {
+      for (const k2 of [-0.05, 0.1, 0.3]) {
+        const g = geometry({ k1, k2, k3: 0 });
+        for (const radius of [0.3, 0.5, 0.8, 1, 1.3, 1.6]) {
+          let expected: number | null = null;
+          let previous = 0;
+          for (let u = 1e-3; u < 4; u += 1e-3) {
+            const d = distortNormalized([u, 0], g)[0];
+            if (d < previous) break;
+            previous = d;
+            if (d >= radius) {
+              expected = u;
+              break;
+            }
+          }
+          const ideal = undistortNormalized([radius, 0], g);
+          if (expected === null) {
+            expect(ideal).toBeNull();
+          } else {
+            expect(ideal).not.toBeNull();
+            expect(Math.abs(ideal![0] - expected)).toBeLessThan(2e-3);
+          }
+        }
+      }
+    }
   });
 
   it('returns only monotone-branch roots across a barrel sweep', () => {

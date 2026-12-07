@@ -49,6 +49,7 @@ function parseTriple(tokens: string[], keyword: string, lineNumber: number): Rgb
 export function parseCubeLut(text: string): Lut3D {
   let size = 0;
   let title: string | undefined;
+  const domainKeywords = new Set<string>();
   let domainMin: Rgb = [0, 0, 0];
   let domainMax: Rgb = [1, 1, 1];
   let data: Float32Array | null = null;
@@ -62,7 +63,7 @@ export function parseCubeLut(text: string): Lut3D {
 
     const tokens = line.split(/\s+/);
     const keyword = tokens[0]!.toUpperCase();
-    if (keyword === 'TITLE') {
+    if (keyword === 'TITLE' && data === null) {
       title = line.slice(5).trim().replace(/^"|"$/g, '');
     } else if (keyword === 'LUT_1D_SIZE') {
       throw new CubeLutParseError('1D LUTs are not supported', lineNumber);
@@ -77,11 +78,20 @@ export function parseCubeLut(text: string): Lut3D {
           lineNumber
         );
       }
+    } else if (
+      (keyword === 'DOMAIN_MIN' || keyword === 'DOMAIN_MAX' || keyword === 'LUT_3D_INPUT_RANGE') &&
+      (domainKeywords.has(keyword) ||
+        (keyword === 'LUT_3D_INPUT_RANGE' ? domainKeywords.size > 0 : domainKeywords.has('LUT_3D_INPUT_RANGE')))
+    ) {
+      throw new CubeLutParseError(`Duplicate or conflicting domain line ${tokens[0]}`, lineNumber);
     } else if (keyword === 'DOMAIN_MIN') {
+      domainKeywords.add(keyword);
       domainMin = parseTriple(tokens, 'DOMAIN_MIN', lineNumber);
     } else if (keyword === 'DOMAIN_MAX') {
+      domainKeywords.add(keyword);
       domainMax = parseTriple(tokens, 'DOMAIN_MAX', lineNumber);
     } else if (keyword === 'LUT_3D_INPUT_RANGE') {
+      domainKeywords.add(keyword);
       const range = tokens.slice(1).map(Number);
       if (tokens.length !== 3 || range.some((value) => !Number.isFinite(value))) {
         throw new CubeLutParseError('LUT_3D_INPUT_RANGE needs two numbers', lineNumber);
@@ -134,6 +144,16 @@ export function buildLut3D(size: number, fn: (r: number, g: number, b: number) =
     }
   }
   return { size, domainMin: [0, 0, 0], domainMax: [1, 1, 1], data };
+}
+
+/**
+ * Like normalizeAxis, but an infinity stays infinite so extrapolation is monotone all the way out:
+ * an identity LUT maps +Infinity to +Infinity, just as it maps 1e300 to 1e300. NaN maps to the minimum.
+ */
+function extrapolationAxis(lut: Lut3D, value: number, axis: 0 | 1 | 2): number {
+  if (Number.isNaN(value)) return 0;
+  const min = lut.domainMin[axis];
+  return (value - min) / (lut.domainMax[axis] - min);
 }
 
 function normalizeAxis(lut: Lut3D, value: number, axis: 0 | 1 | 2): number {
@@ -279,9 +299,9 @@ export function sampleLut3DTrilinear(lut: Lut3D, rgb: Rgb, out: number[] = [0, 0
  */
 export function sampleLut3DTetrahedralExtrapolated(lut: Lut3D, rgb: Rgb, out: number[] = [0, 0, 0]): number[] {
   const u: [number, number, number] = [
-    normalizeAxis(lut, rgb[0], 0),
-    normalizeAxis(lut, rgb[1], 1),
-    normalizeAxis(lut, rgb[2], 2),
+    extrapolationAxis(lut, rgb[0], 0),
+    extrapolationAxis(lut, rgb[1], 1),
+    extrapolationAxis(lut, rgb[2], 2),
   ];
   const clamped: [number, number, number] = [clamp01(u[0]), clamp01(u[1]), clamp01(u[2])];
   tetrahedralUnit(lut, clamped[0], clamped[1], clamped[2], out);
@@ -304,7 +324,9 @@ export function sampleLut3DTetrahedralExtrapolated(lut: Lut3D, rgb: Rgb, out: nu
     tetrahedralUnit(lut, high[0], high[1], high[2], edgeHigh);
     tetrahedralUnit(lut, low[0], low[1], low[2], edgeLow);
     for (let channel = 0; channel < 3; channel++) {
-      out[channel]! += ((edgeHigh[channel]! - edgeLow[channel]!) / step) * excess;
+      const slope = (edgeHigh[channel]! - edgeLow[channel]!) / step;
+      // A flat edge stays flat even for an infinite excess (0 * Infinity would be NaN).
+      if (slope !== 0) out[channel]! += slope * excess;
     }
   }
   return out;

@@ -89,6 +89,9 @@ describe('parseCubeLut', () => {
     ['size after data', `${cubeText(3, identityFn).split('\n').slice(0, 10).join('\n')}\nLUT_3D_SIZE 2`],
     ['domain after data', `${cubeText(2, identityFn)}\nDOMAIN_MIN 0 0 0`],
     ['short input range', `LUT_3D_INPUT_RANGE 0\n${cubeText(2, identityFn)}`],
+    ['title after data', `${cubeText(2, identityFn)}\nTITLE "late"`],
+    ['duplicate domain', `DOMAIN_MIN 0 0 0\nDOMAIN_MIN 0 0 0\n${cubeText(2, identityFn)}`],
+    ['mixed range and domain', `DOMAIN_MAX 2 2 2\nLUT_3D_INPUT_RANGE 0 1\n${cubeText(2, identityFn)}`],
   ])('rejects %s', (_name, text) => {
     expect(() => parseCubeLut(text)).toThrow(CubeLutParseError);
   });
@@ -105,7 +108,21 @@ describe('parseCubeLut', () => {
     expect(sampleLut3DTetrahedral(lut, [Infinity, 0.5, 0.5])).toEqual([1, 0.5, 0.5]);
     expect(sampleLut3DTetrahedral(lut, [-Infinity, 0.5, 0.5])).toEqual([0, 0.5, 0.5]);
     expect(sampleLut3DTetrahedral(lut, [Number.NaN, 0.5, 0.5])).toEqual([0, 0.5, 0.5]);
-    expect(sampleLut3DTetrahedralExtrapolated(lut, [Infinity, 0.5, 0.5])[0]).toBe(1);
+  });
+
+  it('extrapolates monotonically to infinity and never produces NaN from finite input', () => {
+    const identity = buildLut3D(5, identityFn);
+    expect(sampleLut3DTetrahedralExtrapolated(identity, [Infinity, 0.5, 0.5])[0]).toBe(Infinity);
+    expect(sampleLut3DTetrahedralExtrapolated(identity, [1e300, 0.5, 0.5])[0]).toBeCloseTo(1e300, -295);
+    // A flat top edge stays flat out to infinity instead of 0 * Infinity = NaN.
+    const flat = buildLut3D(5, (r, g, b) => [Math.min(r, 0.75), g, b]);
+    expect(sampleLut3DTetrahedralExtrapolated(flat, [Infinity, 0.5, 0.5])[0]).toBe(0.75);
+    // A narrow domain makes Number.MAX_VALUE overflow to Infinity when normalised.
+    const narrow = parseCubeLut(
+      `DOMAIN_MIN 0 0 0\nDOMAIN_MAX 0.5 0.5 0.5\n${cubeText(3, (r, g, b) => [Math.min(r, 0.5), g, b])}`
+    );
+    const out = sampleLut3DTetrahedralExtrapolated(narrow, [Number.MAX_VALUE, 0.25, 0.25]);
+    expect(out.every((value) => !Number.isNaN(value))).toBe(true);
   });
 });
 

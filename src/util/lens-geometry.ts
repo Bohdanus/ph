@@ -124,26 +124,77 @@ export function undistortNormalized(
   distorted: Vec2,
   g: Pick<LensGeometry, 'k1' | 'k2' | 'k3' | 'p1' | 'p2'>
 ): Vec2 | null {
-  let x = distorted[0];
-  let y = distorted[1];
+  // Newton straight from the input point usually lands on the real inverse. When it lands on a spurious
+  // root instead, retry by walking the target out from the centre along the ray, so each solve starts
+  // from the previous, monotone-branch solution.
+  const direct = newtonInverse(distorted, distorted, g);
+  if (direct !== null && onMonotoneBranch(direct, distorted, g)) {
+    return direct;
+  }
+  let guess: Vec2 = [0, 0];
+  for (let step = 1; step <= CONTINUATION_STEPS; step += 1) {
+    const t = step / CONTINUATION_STEPS;
+    const target: Vec2 = [distorted[0] * t, distorted[1] * t];
+    const next = newtonInverse(target, guess, g);
+    if (next === null || !onMonotoneBranch(next, target, g)) {
+      return null;
+    }
+    guess = next;
+  }
+  return guess;
+}
+
+const CONTINUATION_STEPS = 16;
+
+/**
+ * True when `root` lies on the branch of the model connected to the centre. A barrel model folds back
+ * past its maximum radius and, with k2 > 0, can rise again further out, so the residual has spurious
+ * roots. The radial map r * (1 + k1 r^2 + k2 r^4 + k3 r^6) must be increasing all the way from the
+ * centre to the root (its derivative 1 + 3 k1 s + 5 k2 s^2 + 7 k3 s^3, s = r^2, stays positive on
+ * [0, |root|^2]). The Jacobian determinant must also be positive there, which covers the tangential
+ * terms, and the root may not be mirrored through the centre.
+ */
+function onMonotoneBranch(root: Vec2, target: Vec2, g: Pick<LensGeometry, 'k1' | 'k2' | 'k3' | 'p1' | 'p2'>): boolean {
+  const [ja, jb, jc, jd] = distortionJacobian(root, g);
+  if (!(ja * jd - jb * jc > 0) || root[0] * target[0] + root[1] * target[1] < 0) {
+    return false;
+  }
+  const limit = root[0] * root[0] + root[1] * root[1];
+  const slope = (s: number) => 1 + 3 * g.k1 * s + 5 * g.k2 * s * s + 7 * g.k3 * s * s * s;
+  // The minimum of a cubic on [0, limit] is at an end or at a root of its derivative
+  // 3 k1 + 10 k2 s + 21 k3 s^2.
+  const candidates = [limit];
+  const a = 21 * g.k3;
+  const b = 10 * g.k2;
+  const c = 3 * g.k1;
+  if (a === 0) {
+    if (b !== 0) candidates.push(-c / b);
+  } else {
+    const discriminant = b * b - 4 * a * c;
+    if (discriminant >= 0) {
+      const sq = Math.sqrt(discriminant);
+      candidates.push((-b - sq) / (2 * a), (-b + sq) / (2 * a));
+    }
+  }
+  return candidates.every((s) => !(s > 0 && s <= limit) || slope(s) > 0);
+}
+
+/** Damped Newton for distortNormalized(u) = target from `start`. Returns the root or null; no branch check. */
+function newtonInverse(
+  target: Vec2,
+  start: Vec2,
+  g: Pick<LensGeometry, 'k1' | 'k2' | 'k3' | 'p1' | 'p2'>
+): Vec2 | null {
+  let x = start[0];
+  let y = start[1];
   const residual = (px: number, py: number): [number, number] => {
     const [dx, dy] = distortNormalized([px, py], g);
-    return [dx - distorted[0], dy - distorted[1]];
-  };
-  // A barrel model folds back past its maximum radius, so the residual has spurious roots. Between the
-  // fold and the radius where the radial factor turns negative, the Jacobian determinant is negative.
-  // Beyond that, both principal derivatives are negative, so the determinant is positive again, but the
-  // root is mirrored through the centre. Only a root with a positive determinant and on the same side as
-  // the input is the real inverse.
-  const onMonotoneBranch = (px: number, py: number): Vec2 | null => {
-    const [ja, jb, jc, jd] = distortionJacobian([px, py], g);
-    const sameSide = px * distorted[0] + py * distorted[1] >= 0;
-    return ja * jd - jb * jc > 0 && sameSide ? [px, py] : null;
+    return [dx - target[0], dy - target[1]];
   };
   let [rx, ry] = residual(x, y);
   for (let iteration = 0; iteration < NEWTON_MAX_ITERATIONS; iteration += 1) {
     if (Math.hypot(rx, ry) < NEWTON_TOLERANCE) {
-      return onMonotoneBranch(x, y);
+      return [x, y];
     }
     const [a, b, c, d] = distortionJacobian([x, y], g);
     const det = a * d - b * c;
@@ -169,10 +220,10 @@ export function undistortNormalized(
       damping /= 2;
     }
     if (!accepted) {
-      return Math.hypot(rx, ry) < 1e-10 ? onMonotoneBranch(x, y) : null;
+      break;
     }
   }
-  return Math.hypot(rx, ry) < 1e-10 ? onMonotoneBranch(x, y) : null;
+  return Math.hypot(rx, ry) < 1e-10 ? [x, y] : null;
 }
 
 export type ChannelPositions = Readonly<{ red: Vec2; green: Vec2; blue: Vec2 }>;

@@ -261,6 +261,10 @@ describe('curve application modes', () => {
     expect(applyShaperCurve(identity, 4)).toBeGreaterThan(3.9);
   });
 
+  it('refuses a table too short to sample', () => {
+    expect(() => applyShaperCurve(new Float32Array([0.5]), 1)).toThrow(RangeError);
+  });
+
   it('continues past the shaper ceiling instead of clipping', () => {
     const identity = bakeCurveLut([
       [0, 0],

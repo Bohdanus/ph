@@ -15,6 +15,7 @@ import {
 import {
   BLOWOUT_END,
   BLOWOUT_START,
+  blowoutToNeutral,
   cameraToAp1Image,
   developHighlightsToAp1,
   pullPushFill,
@@ -339,6 +340,25 @@ describe('recoverHighlightsCamera', () => {
     expect(camera.data[4]).toBeCloseTo(0.5 * GAINS[1], 6);
   });
 
+  it('does not take a chroma ratio from a near-black neighbour', () => {
+    // A near-black pixel's ratio is noise: log(0.05 / 1e-4). It used to push a clipped (1, 1, 1)
+    // neighbour's red to about 66.
+    const sensor: RgbImage = { width: 2, height: 1, data: Float32Array.from([0.005, 0, 0.005, 1, 1, 1]) };
+    const { camera } = recoverHighlightsCamera(sensor, { gains: [1, 1, 1] });
+    for (const value of camera.data.slice(3)) {
+      expect(value).toBeGreaterThanOrEqual(1);
+      expect(value).toBeLessThan(1.5);
+    }
+  });
+
+  it('returns a non-finite pixel as measured without poisoning its finite channels', () => {
+    const sensor: RgbImage = { width: 2, height: 1, data: Float32Array.from([Infinity, 1, 1, 0.4, 0.5, 0.3]) };
+    const { camera, clipCount } = recoverHighlightsCamera(sensor, { gains: [1, 1, 1] });
+    expect(Array.from(camera.data.slice(0, 3))).toEqual([Infinity, 1, 1]);
+    const blown = blowoutToNeutral(camera, clipCount);
+    expect(Array.from(blown.data.slice(0, 3))).toEqual([Infinity, 1, 1]);
+  });
+
   it('keeps a non-finite pixel out of the fill for its neighbours', () => {
     const sensor: RgbImage = {
       width: 3,
@@ -352,14 +372,15 @@ describe('recoverHighlightsCamera', () => {
   it('never lowers a channel and keeps every value finite', () => {
     const { sensor } = buildCloud();
     const { camera } = recoverHighlightsCamera(sensor, { gains: GAINS });
+    // Collect violations and assert once: one expect per value took about 4 s, near the timeout.
+    const nonFinite: number[] = [];
+    const lowered: number[] = [];
     for (let i = 0; i < sensor.data.length; i += 1) {
-      expect(Number.isFinite(camera.data[i])).toBe(true);
+      if (!Number.isFinite(camera.data[i])) nonFinite.push(i);
+      if (camera.data[i]! < sensor.data[i]! * GAINS[i % 3]! - 1e-5) lowered.push(i);
     }
-    for (let i = 0; i < CLOUD_SIZE * CLOUD_SIZE; i += 1) {
-      expect(camera.data[i * 3]).toBeGreaterThanOrEqual(sensor.data[i * 3] * GAINS[0] - 1e-5);
-      expect(camera.data[i * 3 + 1]).toBeGreaterThanOrEqual(sensor.data[i * 3 + 1] * GAINS[1] - 1e-5);
-      expect(camera.data[i * 3 + 2]).toBeGreaterThanOrEqual(sensor.data[i * 3 + 2] * GAINS[2] - 1e-5);
-    }
+    expect(nonFinite).toEqual([]);
+    expect(lowered).toEqual([]);
   });
 
   it('strength 0 is the plain white-balanced image and strength blends toward the reconstruction', () => {
