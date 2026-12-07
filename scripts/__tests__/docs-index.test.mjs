@@ -90,8 +90,6 @@ const ALLOWED_UNLISTED = new Map([
       'to main. The maintained repository-wide workflow is .skills/parallel-test-hardening.md, ' +
       'and this plan is not linked from docs/README.md.',
   ],
-  ['docs/adr/0002-everyday-parity-bar.md', 'ADR added by adr-fixes-implementation-20261130; pending index update.'],
-  ['docs/adr/0003-entry-mid-scope.md', 'ADR added by adr-fixes-implementation-20261130; pending index update.'],
   [
     'docs/FREE-COMPUTE.md',
     'broad dated research library, intentionally not linked from routine agent entry points ' +
