@@ -87,6 +87,7 @@ const BUDGETED = [
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
   'e2e-run.test.mjs',
+  'install-hook.test.mjs',
   'entrypoint.test.mjs',
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',

@@ -126,6 +126,10 @@ const REVIEWED = {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
+  'install-hook.test.mjs': {
+    scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
+  },
   'orphan-branches.test.mjs': {
     scope:
       'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',

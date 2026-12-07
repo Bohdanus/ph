@@ -24,7 +24,13 @@ import { entryKind, isGeneratedLauncher, removeLaunchers } from '../install-no-h
 vi.setConfig({ testTimeout: 60_000 });
 
 const SCRIPTS = path.resolve(import.meta.dirname, '..');
-const COPIED = ['install-git-hooks.js', 'main-worktree-guard.mjs', 'install-no-hooks.mjs', 'lib/path-identity.mjs'];
+const COPIED = [
+  'install-git-hooks.js',
+  'main-worktree-guard.mjs',
+  'install-no-hooks.mjs',
+  'lib/path-identity.mjs',
+  'lib/install-hook.mjs',
+];
 const ALL_HOOKS = ['commit-msg', 'post-merge', 'pre-commit', 'pre-merge-commit', 'pre-push', 'reference-transaction'];
 const KEPT_HOOKS = ALL_HOOKS.filter((name) => name !== 'pre-commit' && name !== 'pre-push');
 const WINDOWS = process.platform === 'win32';
