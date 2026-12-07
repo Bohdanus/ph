@@ -117,6 +117,14 @@ export type Layer = {
   lastHistoryId?: string;
 };
 
+export function isUnpromotedCropRasterLayer(layer: Layer): boolean {
+  return (
+    layer.bitmap === null &&
+    (layer.presentationBounds === null || layer.presentationBounds === undefined) &&
+    (layer.source?.kind === 'blank' || isRetainedPaintToolSource(layer.source))
+  );
+}
+
 export type LayersRecord = Record<LayerId, Layer>;
 
 export type LayerPreviewRecord = {

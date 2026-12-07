@@ -14,7 +14,7 @@ import {
   reorderLayers,
 } from './layer-utils.ts';
 import {
-  isRetainedPaintToolSource,
+  isUnpromotedCropRasterLayer,
   isLayerBlendMode,
   isToolSourceRematerializedAtBounds,
   type Layer,
@@ -132,21 +132,7 @@ function cloneLayers(layers: LayersRecord): LayersRecord {
 }
 
 function unpromotedBlankRaster(layer: Layer): Layer['tmpCanvas'] {
-  return layer.source?.kind === 'blank' && layer.bitmap === null && layer.presentationBounds === null
-    ? layer.tmpCanvas
-    : null;
-}
-
-function unbakedRetainedPaintRaster(layer: Layer): Layer['tmpCanvas'] {
-  return isRetainedPaintToolSource(layer.source) &&
-    layer.bitmap === null &&
-    (layer.presentationBounds === null || layer.presentationBounds === undefined)
-    ? layer.tmpCanvas
-    : null;
-}
-
-function unpromotedCropRaster(layer: Layer): Layer['tmpCanvas'] {
-  return unpromotedBlankRaster(layer) ?? unbakedRetainedPaintRaster(layer);
+  return layer.source?.kind === 'blank' && isUnpromotedCropRasterLayer(layer) ? layer.tmpCanvas : null;
 }
 
 export function replayHistory(
@@ -224,7 +210,7 @@ export function replayHistory(
                 operations: [...layer.operations, createAffineLayerOperation(localTransform, `${item.id}:${layer.id}`)],
                 // Unpromoted blank and retained-paint layers have no bitmap fallback yet.
                 // Keep their source raster as the base for the retained crop transform.
-                tmpCanvas: unpromotedCropRaster(layer),
+                tmpCanvas: isUnpromotedCropRasterLayer(layer) ? layer.tmpCanvas : null,
                 presentationBounds: null,
               };
             });

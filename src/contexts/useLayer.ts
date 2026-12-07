@@ -4,7 +4,7 @@ import { useStore } from './StoreContext.tsx';
 import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
-  isRetainedPaintToolSource,
+  isUnpromotedCropRasterLayer,
   isLayerBlendMode,
   type BlankLayerSource,
   type ImageLayerSource,
@@ -136,11 +136,7 @@ function transformLayerForDocument(
     return { ...layer, operations, tmpCanvas: null, presentationBounds: null };
   }
 
-  if (
-    layer.bitmap === null &&
-    (layer.presentationBounds === null || layer.presentationBounds === undefined) &&
-    isRetainedPaintToolSource(layer.source)
-  ) {
+  if (isUnpromotedCropRasterLayer(layer)) {
     return { ...layer, operations, presentationBounds: null };
   }
 
