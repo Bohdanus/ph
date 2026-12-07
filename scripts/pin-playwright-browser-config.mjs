@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { isEntryPoint } from './lib/entrypoint.mjs';
+import { fileURLToPath } from 'node:url';
 
 const LEGACY_CHANNEL = /^([ \t]*)channel: process\.env\.PLAYWRIGHT_CHANNEL \?\? 'chrome',(\r?)$/gm;
 const BROWSER_SELECTION_SPREAD = /^([ \t]*)\.\.\.browserSelection,(\r?)$/gm;
@@ -371,6 +380,19 @@ async function main() {
   if (mode === 'restore') return restoreConfig();
   if (mode === 'verify') return verifyResolvedBrowser();
   throw new Error('Usage: node pin-playwright-browser-config.mjs <apply|restore|verify>');
+}
+
+// CI copies this file ALONE from the trusted workflow ref into $RUNNER_TEMP (sparse checkout of
+// this one path), so it must import nothing but `node:` built-ins. That is why the entry-point
+// check from scripts/lib/entrypoint.mjs is inlined here: compare real paths on both sides, so a
+// run through a symlinked directory still executes instead of exiting 0 having done nothing.
+function isEntryPoint(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try {
+    return realpathSync.native(argv1) === realpathSync.native(fileURLToPath(metaUrl));
+  } catch {
+    return false;
+  }
 }
 
 if (isEntryPoint(import.meta.url)) {
