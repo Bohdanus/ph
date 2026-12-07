@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
 
 import { isCi } from './lib/ci-flag.mjs';
 import { samePath } from './lib/path-identity.mjs';
