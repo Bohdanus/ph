@@ -32,6 +32,11 @@ const REVIEWED = {
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
     patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
   },
+  'entrypoint.test.mjs': {
+    scope:
+      'A symlink to the real scripts directory is created in a unique temporary directory and removed afterwards; the spawned script is quiet-command.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,

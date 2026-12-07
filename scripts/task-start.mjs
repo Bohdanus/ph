@@ -2,7 +2,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { ensureOwnerRecord, currentGitDir, currentBranch } from './lib/ownership/index.mjs';
 import { samePath } from './lib/path-identity.mjs';
@@ -18,6 +17,7 @@ import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import { resolvePaths } from './main-landing.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function run(command, args, { cwd, env = process.env, timeout = 60_000 } = {}) {
   const result = spawnSync(command, args, {
     cwd,
@@ -365,7 +365,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   main().then((code) => {
     process.exitCode = code;
   });

@@ -3,10 +3,10 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { open, stat, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
-import { pathToFileURL } from 'node:url';
 import { completeWithFreeModel } from './free-model-pool.mjs';
 import { redactSensitiveText, sanitizeErrorMessage } from './lib/secrets.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * @typedef {Object} SearchSession
  * @property {string} session_id - Unique session identifier
@@ -1258,7 +1258,7 @@ export async function main(
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main()
     .then((code) => {
       process.exitCode = code;

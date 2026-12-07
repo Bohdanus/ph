@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { resolveCommandShim } from './lib/windows-command-shim.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const GIT_REPOSITORY_CONTEXT = [
   'GIT_DIR',
   'GIT_WORK_TREE',
@@ -69,7 +69,7 @@ export function runQuiet(command, args, { cwd = process.cwd(), env = process.env
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   if (!command) {
     process.stderr.write('quiet-command: expected a command\n');
