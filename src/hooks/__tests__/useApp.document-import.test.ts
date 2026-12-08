@@ -175,9 +175,9 @@ describe('useApp document import', () => {
     harness.state.rectOverlayRef.current = null;
     const canvas = harness.state.canvasRef.current!;
 
-    await expect(
-      useApp().setImageFromUpload({ fileName: 'partial.psd', document: documentOf({}) })
-    ).resolves.toBeUndefined();
+    await expect(useApp().setImageFromUpload({ fileName: 'partial.psd', document: documentOf({}) })).resolves.toBe(
+      true
+    );
 
     expect([canvas.width, canvas.height]).toEqual([20, 30]);
   });

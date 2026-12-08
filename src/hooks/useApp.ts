@@ -17,7 +17,8 @@ import { isDocumentGestureOpen } from './document-gesture.ts';
 
 export interface UseAppType {
   setBlankImage: (data: NewDocumentBlankParams, options?: { hasUnsavedChanges?: boolean }) => void;
-  setImageFromUpload: (data: ImageUploadResponse) => Promise<void>;
+  /** Resolves `true` when the document was replaced, `false` when the import was declined or superseded. */
+  setImageFromUpload: (data: ImageUploadResponse, options?: DocumentImportOptions) => Promise<boolean>;
 
   handleImageSave: (data: ImageSaveResponse) => void;
 
@@ -39,6 +40,21 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
 }
 
 let imageImportRevision = 0;
+
+export interface DocumentImportOptions {
+  /** Open a layered document as unsaved work instead of a clean file (crash recovery). */
+  hasUnsavedChanges?: boolean;
+  /**
+   * The `documentImportRevision()` observed when the caller decided to import. If any other
+   * document replacement has begun since, this import has been overtaken and opens nothing.
+   */
+  startedAtRevision?: number;
+}
+
+/** A token that changes whenever a document replacement (open, import, new) begins. */
+export function documentImportRevision(): number {
+  return imageImportRevision;
+}
 
 /**
  * Custom hook for accessing and managing application-level state and utilities.
@@ -88,12 +104,13 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  async function setImageFromUpload(data: ImageUploadResponse) {
+  async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
     const { fileName } = data;
+    if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
       const { size, layers, warnings } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
-        return;
+        return false;
       const importRevision = ++imageImportRevision;
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       const rasterResults = await Promise.allSettled(
@@ -113,7 +130,7 @@ export const useApp = (): UseAppType => {
       }
       if (importRevision !== imageImportRevision) {
         closeOwnedRasters(createdRasters);
-        return;
+        return false;
       }
       const immutableRasterById = new Map(
         imageLayers.map(([id], index) => [
@@ -167,7 +184,7 @@ export const useApp = (): UseAppType => {
               activeLayerId,
               deletedLayers: {},
               hasImage: true,
-              hasUnsavedChanges: false,
+              hasUnsavedChanges: options.hasUnsavedChanges ?? false,
               toolName: 'reposition',
               selections: [],
               activeSelectionId: null,
@@ -191,7 +208,7 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw error;
       }
-      return;
+      return true;
     }
     const importRevision = ++imageImportRevision;
     const { image } = data;
@@ -201,9 +218,10 @@ export const useApp = (): UseAppType => {
       true,
       () => importRevision === imageImportRevision
     );
-    if (!created) return;
+    if (!created) return false;
     handleImageCreate(size);
     _setFileName(fileName);
+    return true;
   }
 
   function goToTool(nextToolName: ToolName) {
