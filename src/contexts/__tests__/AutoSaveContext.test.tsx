@@ -913,6 +913,33 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(api.autosaveMetadata).toEqual(baseMetadata);
   });
 
+  it('does not delete an unseen copy when a clean document opens before the startup check ends', async () => {
+    let finishCheck: (record: unknown) => void = () => {};
+    loadAutosaveMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCheck = resolve;
+      })
+    );
+    const { api, rerender } = mount(() => {
+      storeState.hasImage = false;
+    });
+    expect(api.isCheckingAutosave).toBe(true);
+
+    storeState.hasImage = true;
+    storeState.hasUnsavedChanges = false;
+    storeState.documentId = 'opened-during-check';
+    await act(async () => {
+      rerender();
+    });
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishCheck({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
   it('keeps the recovered copy until the recovered document is saved', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     const { api, rerender } = mount(() => {
