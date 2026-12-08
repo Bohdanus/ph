@@ -1,13 +1,16 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -185,6 +188,39 @@ describe('task worktree provisioning', () => {
     expect(installDeps).not.toHaveBeenCalled();
     expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('lock-unavailable');
     expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
+  });
+
+  it('probes the designated main state without rewriting its index', async () => {
+    // The main-state probe is a read: `git status` without `--no-optional-locks`, and
+    // `git diff` in any form, rewrite the index under `index.lock` when an entry is
+    // merely stat-stale. An existing owner record makes provisioning refuse right after
+    // the probe, before anything that is allowed to write.
+    const repo = createRepo();
+    mkdirSync(join(repo.commonDir, 'main-landing-occupancy'));
+    const past = new Date(Date.now() - 3_600_000);
+    utimesSync(join(repo.root, 'README.md'), past, past);
+    const indexFile = join(repo.commonDir, 'index');
+    const sha = () => createHash('sha256').update(readFileSync(indexFile)).digest('hex');
+    const before = sha();
+    const release = vi.fn();
+
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        slug: 'readonly-probe',
+        host: 'codex',
+        nativeChatId: null,
+        acquireLock: async () => ({ protected: true, release }),
+        install: () => 'hooks installed',
+        installDeps: () => {},
+      })
+    ).rejects.toThrow(/existing landing owner record/);
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(sha()).toBe(before);
+    // Control: the fixture really is stale, so a plain `git status` does rewrite it.
+    repo.git('status', '--porcelain=v1');
+    expect(sha(), 'fixture is vacuous: a plain git status did not rewrite the stale index').not.toBe(before);
   });
 
   it('refuses direct mirror freezing when the landing lock is unprotected', async () => {
