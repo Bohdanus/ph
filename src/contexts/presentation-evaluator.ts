@@ -51,7 +51,8 @@ export type PresentationEvaluation = Readonly<{
 }>;
 
 export type PresentationDrawTarget =
-  Readonly<{ kind: 'document'; frame?: DocumentFrame }> | Readonly<{ kind: 'bounds' }>;
+  | Readonly<{ kind: 'document'; frame?: DocumentFrame }>
+  | Readonly<{ kind: 'bounds'; surfaceOffset?: { x: number; y: number } }>;
 
 /**
  * Scales a vector creator's coordinates from its recorded source rectangle to
@@ -308,8 +309,15 @@ export function drawEvaluatedPresentation(
   evaluation: PresentationEvaluation,
   target: PresentationDrawTarget
 ): void {
-  const x = target.kind === 'bounds' ? -evaluation.localBounds.x : evaluation.position.x - (target.frame?.x ?? 0);
-  const y = target.kind === 'bounds' ? -evaluation.localBounds.y : evaluation.position.y - (target.frame?.y ?? 0);
+  const surfaceOffset = target.kind === 'bounds' && target.surfaceOffset ? target.surfaceOffset : { x: 0, y: 0 };
+  const x =
+    target.kind === 'bounds'
+      ? -evaluation.localBounds.x + surfaceOffset.x
+      : evaluation.position.x - (target.frame?.x ?? 0);
+  const y =
+    target.kind === 'bounds'
+      ? -evaluation.localBounds.y + surfaceOffset.y
+      : evaluation.position.y - (target.frame?.y ?? 0);
 
   ctx.filter = evaluation.filter;
   // Paint-layer extents are pixel-addressed; never introduce a second, implicit

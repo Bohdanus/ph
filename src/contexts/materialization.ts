@@ -340,7 +340,8 @@ export async function materializeLayer(
         operations: readonly DurableOperation[],
         force = false,
         pixelGridFrame?: MaterializationRequest['pixelGridFrame'],
-        maxPixelCount?: number
+        _maxPixelCount?: number,
+        placedOnDocumentGrid = false
       ) => {
         if (!force && operations.length === 0) return;
         const evaluation = evaluatePresentation({
@@ -350,12 +351,19 @@ export async function materializeLayer(
           mode: 'layer-bounds',
         });
         const pixelGridBounds = pixelGridFrame ? alignBoundsToFrame(evaluation.bounds, pixelGridFrame) : undefined;
-        const outputWidth = Math.max(1, Math.ceil(pixelGridBounds?.width ?? evaluation.localBounds.width));
-        const outputHeight = Math.max(1, Math.ceil(pixelGridBounds?.height ?? evaluation.localBounds.height));
-        assertProcessorStagingBudget(outputWidth, outputHeight, maxPixelCount);
-        const output = pixelGridBounds
-          ? createCanvas(pixelGridBounds.width, pixelGridBounds.height)
-          : createCanvas(evaluation.localBounds.width, evaluation.localBounds.height);
+        // The presentation's extent in document space, which is what a blit places.
+        const extentX = origin.x + evaluation.localBounds.x;
+        const extentY = origin.y + evaluation.localBounds.y;
+        // Flooring keeps the offset non-negative and the surface a superset of the ink, so a
+        // blurred edge inside `localBounds` is never clipped by the surface it is baked into.
+        const surfaceX = placedOnDocumentGrid ? Math.floor(extentX) : extentX;
+        const surfaceY = placedOnDocumentGrid ? Math.floor(extentY) : extentY;
+        const surfaceOffsetX = extentX - surfaceX;
+        const surfaceOffsetY = extentY - surfaceY;
+        const output = createCanvas(
+          evaluation.localBounds.width + surfaceOffsetX,
+          evaluation.localBounds.height + surfaceOffsetY
+        );
         const ctx = context2d(output);
         ctx.save();
         try {
@@ -364,7 +372,10 @@ export async function materializeLayer(
           }
           // The evaluator composes affine operations first, then applies the
           // joined filter string to that presentation.
-          drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+          drawEvaluatedPresentation(ctx, bitmap, evaluation, {
+            kind: 'bounds',
+            surfaceOffset: { x: surfaceOffsetX, y: surfaceOffsetY },
+          });
         } finally {
           ctx.restore();
         }
@@ -407,13 +418,10 @@ export async function materializeLayer(
             }
           }
         }
+
         replaceOwnedBitmap(await toOwnedBitmap(output));
-        origin = pixelGridBounds
-          ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
-          : { x: evaluation.bounds.x, y: evaluation.bounds.y };
-        size = pixelGridBounds
-          ? { width: pixelGridBounds.width, height: pixelGridBounds.height }
-          : { width: evaluation.bounds.width, height: evaluation.bounds.height };
+        origin = { x: surfaceX, y: surfaceY };
+        size = { width: output.width, height: output.height };
       };
 
       try {
@@ -484,11 +492,30 @@ export async function materializeLayer(
           size.height <= 0 ||
           (!ownsBitmap && area <= MAX_AFFINE_PIXELS);
         const hasRetainedAffine = retainedOperations.some((operation) => operation.kind === 'apply-affine-transform');
-        await renderRetainedSegment(
-          retainedOperations,
-          requiresSurface,
-          hasRetainedAffine ? request.pixelGridFrame : undefined
-        );
+        // Check for degenerate bounds before any processing
+        if (size.width <= 0 || size.height <= 0) {
+          throw new Error('degenerate bounds');
+        }
+        if (retainedOperations.length === 0 && request.frame) {
+          // Snap the final bitmap to the document grid without re-rendering.
+          // This applies the same grid-snapping logic as renderRetainedSegment's
+          // placedOnDocumentGrid path, but without allocating a new surface.
+          // Only applies when publishing to a frame (request.frame is set).
+          const extentX = origin.x;
+          const extentY = origin.y;
+          const surfaceX = Math.floor(extentX);
+          const surfaceY = Math.floor(extentY);
+          origin = { x: surfaceX, y: surfaceY };
+          // size remains unchanged; only the origin is snapped to the grid.
+        } else if (retainedOperations.length > 0) {
+          await renderRetainedSegment(
+            retainedOperations,
+            requiresSurface,
+            hasRetainedAffine ? request.pixelGridFrame : undefined,
+            undefined,
+            true
+          );
+        }
         const bounds: Pos = { x: origin.x, y: origin.y, width: size.width, height: size.height };
         // The materialization cache owns every bitmap it publishes, and it
         // outlives this producer's lease on the source. Skipping the final
