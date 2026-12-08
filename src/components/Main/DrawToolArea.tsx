@@ -9,6 +9,7 @@ import {
   setupDrawCtx,
 } from '../../tools/draw.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -80,6 +81,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { createLayerFromTool } = useLayers();
   const { toolArgs } = useCurrentTool();
+  const dpr = useDevicePixelRatio();
 
   const args = toolArgs as DrawToolArgs;
   const isPaintTool = toolArgs.toolName === 'brush' || toolArgs.toolName === 'pencil';
@@ -201,21 +203,52 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
     clearCanvasBackingStore(ctx);
 
+    // Convert points to document coordinates (same as commit path)
+    const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
+
+    // Compute bounds using the same function as commit (pointsBoundingPosOutward)
+    const bounds = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
+    if (bounds.width === 0 || bounds.height === 0) return;
+
+    // Convert to layer-local coordinates (same as commit path)
+    const localPoints = documentPoints.map((point) => ({
+      x: point.x - bounds.x,
+      y: point.y - bounds.y,
+    }));
+
     const drawArgs = {
       ...args,
-      points: pointsRef.current,
+      points: localPoints,
       ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
-    ctx.save();
+
+    // Create a layer-sized HiDPI canvas (matching commit path exactly)
+    const layerCanvas = new OffscreenCanvas(Math.ceil(bounds.width) * dpr, Math.ceil(bounds.height) * dpr);
+    const layerCtx = layerCanvas.getContext('2d')!;
+    layerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    layerCtx.imageSmoothingEnabled = false;
+
+    layerCtx.save();
     try {
-      setupDrawCtx(ctx, drawArgs);
+      setupDrawCtx(layerCtx, drawArgs);
       drawLine({
         args: drawArgs,
-        ctx,
+        ctx: layerCtx,
       });
+    } finally {
+      layerCtx.restore();
+    }
+
+    // Composite the layer onto the overlay at the bounds position (matching commit)
+    ctx.save();
+    try {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(layerCanvas, bounds.x, bounds.y, bounds.width, bounds.height);
     } finally {
       ctx.restore();
     }
+
     clipPreviewToSelection(ctx);
 
     if (sprayStrokeActiveRef.current) {
