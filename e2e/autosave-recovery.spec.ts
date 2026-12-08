@@ -32,7 +32,7 @@ const hasRedPixelsWithMask = async (screenshot: Buffer | ImageDataResult, _mask:
   hasRedPixels(screenshot);
 
 /** SHA-256 of the stored autosave bytes plus its savedAt, or null when nothing is stored. */
-async function storedCopy(page: Page): Promise<{ digest: string; savedAt: number } | null> {
+async function storedCopy(page: Page): Promise<{ digest: string; savedAt: number; historyIndex: number } | null> {
   return page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('lightshop-autosave');
@@ -41,18 +41,19 @@ async function storedCopy(page: Page): Promise<{ digest: string; savedAt: number
     });
     try {
       if (!db.objectStoreNames.contains('documents')) return null;
-      const record = await new Promise<{ buffer: ArrayBuffer; metadata: { savedAt: number } } | undefined>(
-        (resolve, reject) => {
-          const request = db.transaction('documents', 'readonly').objectStore('documents').get('current');
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        }
-      );
+      const record = await new Promise<
+        { buffer: ArrayBuffer; metadata: { savedAt: number; historyIndex: number } } | undefined
+      >((resolve, reject) => {
+        const request = db.transaction('documents', 'readonly').objectStore('documents').get('current');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
       if (!record) return null;
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', record.buffer));
       return {
         digest: Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join(''),
         savedAt: record.metadata.savedAt,
+        historyIndex: record.metadata.historyIndex,
       };
     } finally {
       db.close();
@@ -73,7 +74,11 @@ async function drawRedLineAndWaitForAutosave(page: Page) {
   await waitForCanvasPixels(page, documentClipInBox(box, DOCUMENT_SIZE), hasRedPixelsWithMask, {
     description: 'red stroke',
   });
-  await expect.poll(() => storedCopy(page), { timeout: AUTOSAVE_TIMEOUT_MS }).not.toBeNull();
+  // A new preset document is itself unsaved and is autosaved, blank, at history step 0, possibly
+  // after this stroke started. Wait for the copy that includes the stroke's history step.
+  await expect
+    .poll(async () => (await storedCopy(page))?.historyIndex ?? -1, { timeout: AUTOSAVE_TIMEOUT_MS })
+    .toBeGreaterThan(0);
   const copy = await storedCopy(page);
   if (!copy) throw new Error('no autosave was stored');
   return copy;
