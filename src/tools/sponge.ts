@@ -4,6 +4,8 @@ import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/p
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+import { clipCoverageToSelection } from '../util/stroke-coverage.ts';
+import type { SelectionProcessorSnapshot } from '../util/selection.ts';
 
 /**
  * The Sponge: the third tool in Photoshop's toning flyout, beside the Dodge and the Burn,
@@ -114,10 +116,12 @@ export type SpongeToolArgs = {
   size: number;
   hardness: number;
   points: Point[];
+  /** The committed selection the stroke started under, in this raster's local space. */
+  selection?: SelectionProcessorSnapshot;
   toolName: 'sponge';
 };
 
-export type SpongeToolSettings = Omit<SpongeToolArgs, 'points'>;
+export type SpongeToolSettings = Omit<SpongeToolArgs, 'points' | 'selection'>;
 
 /**
  * Rec.709 luma of one pixel's STORED channels, 0-255, in the encoded sRGB this editor
@@ -376,7 +380,11 @@ const applySponge = (
   const extent = pixelExtent(size);
   if (extent.width === 0 || extent.height === 0) return [canvas];
 
-  const coverage = buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args));
+  const coverage = clipCoverageToSelection(
+    buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
+    extent,
+    args.selection
+  );
   if (!coverage) return [canvas];
 
   const imageData = ctx.getImageData(0, 0, extent.width, extent.height);

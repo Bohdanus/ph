@@ -29,6 +29,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -39,6 +40,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,7 +59,8 @@ import {
   scanRepository,
   unmergedPaths,
 } from '../lib/git-operation-state.mjs';
-import { run } from '../repo-state-gate.mjs';
+import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { mainCheckoutFindings, run } from '../repo-state-gate.mjs';
 
 /**
  * Spawn-heavy: every case below builds one or more real repositories, and `git init`
@@ -1663,5 +1666,123 @@ describe('the cross-check must not invent worktrees either', () => {
     rmSync(path, { recursive: true, force: true });
     const shapes = scanRepository(repo).worktrees;
     for (const shape of shapes) expect(Object.hasOwn(shape, 'bare')).toBe(true);
+  });
+});
+
+/**
+ * A report that only LOOKS must not write.
+ *
+ * `git status` and `git diff` both refresh the index's cached stat data and rewrite the
+ * file under `index.lock` when an entry is stat-stale. Nothing is staged by that, but a
+ * concurrent `git add` or `git commit` in the worktree being looked at can fail on the
+ * lock. `--no-optional-locks` stops `status` doing it; `diff` ignores the flag and
+ * `GIT_OPTIONAL_LOCKS=0` alike, so the unmerged-path read is `ls-files --unmerged`.
+ */
+describe('read-only reporting leaves every index byte-identical', () => {
+  const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+  /**
+   * Make `f.txt` stat-stale without changing a byte of it: an mtime an hour old no longer
+   * matches the entry the index recorded, and is not racily close to the index's own
+   * timestamp, so a refresh MUST rewrite the index.
+   */
+  function makeStatStale(worktree) {
+    const past = new Date(Date.now() - 3_600_000);
+    utimesSync(join(worktree, 'f.txt'), past, past);
+  }
+
+  /** The control: if a plain `git status` does not rewrite this index, the fixture proves nothing. */
+  function expectFixtureCanShowARewrite(worktree, indexFile, before) {
+    git(worktree, 'status', '--porcelain=v1');
+    expect(sha(indexFile), 'fixture is vacuous: a plain git status did not rewrite the stale index').not.toBe(before);
+  }
+
+  it('scanRepository reads unmerged paths from every worktree without rewriting its index', () => {
+    const repo = makeRepo();
+    const linked = addWorktree(repo, 'linked');
+    makeStatStale(repo);
+    makeStatStale(linked);
+    const mainIndex = join(resolveGitDir(repo), 'index');
+    const linkedIndex = join(resolveGitDir(linked), 'index');
+    const before = { main: sha(mainIndex), linked: sha(linkedIndex) };
+
+    const scan = scanRepository(repo);
+
+    expect(scan.worktrees.map((w) => w.readError)).toEqual([null, null]);
+    expect(existsSync(`${mainIndex}.lock`)).toBe(false);
+    expect(sha(mainIndex)).toBe(before.main);
+    expect(sha(linkedIndex)).toBe(before.linked);
+    expectFixtureCanShowARewrite(repo, mainIndex, before.main);
+    expectFixtureCanShowARewrite(linked, linkedIndex, before.linked);
+  });
+
+  it('the designated-main status probe does not rewrite the main checkout index', () => {
+    const repo = makeRepo();
+    expect(registerMainWorktree(repo, { required: true })).toBe(true);
+    // Scan BEFORE making the file stale, so this case measures only the main-checkout
+    // status probe and not the per-worktree unmerged read covered above.
+    const worktrees = scanRepository(repo).worktrees;
+    makeStatStale(repo);
+    const indexFile = join(resolveGitDir(repo), 'index');
+    const before = sha(indexFile);
+
+    const found = mainCheckoutFindings(repo, worktrees);
+
+    // The content is unchanged, so the probe must report nothing dirty; an unknown
+    // finding would mean the status probe never ran and the comparison is vacuous.
+    expect(found.map((finding) => finding.name)).not.toContain('main-checkout-unknown');
+    expect(found.map((finding) => finding.name)).not.toContain('main-checkout-dirty');
+    expect(sha(indexFile)).toBe(before);
+    expectFixtureCanShowARewrite(repo, indexFile, before);
+  });
+});
+
+describe('unmergedPaths returns exactly what `git diff --name-only --diff-filter=U` returned', () => {
+  /** The reader this module used to run, kept here as the oracle for path parity. */
+  const diffUnmerged = (cwd) => git(cwd, 'diff', '--name-only', '--diff-filter=U', '-z').split('\0').filter(Boolean);
+
+  /** A merge in which every one of `paths` conflicts as both-modified. */
+  function conflictOn(paths) {
+    const repo = makeRepo();
+    const put = (path, text) => {
+      mkdirSync(join(repo, path, '..'), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    };
+    for (const path of paths) put(path, 'base\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'paths');
+    git(repo, 'checkout', '-qb', 'theirs');
+    for (const path of paths) put(path, 'theirs\n');
+    git(repo, 'commit', '-qam', 'theirs');
+    git(repo, 'checkout', '-q', 'main');
+    for (const path of paths) put(path, 'ours\n');
+    git(repo, 'commit', '-qam', 'ours');
+    mergeThatConflicts(repo, 'theirs');
+    return repo;
+  }
+
+  it('lists a nested path once, root-relative, from the root and from a subdirectory', () => {
+    const nested = 'dir/sub/deep.txt';
+    const repo = conflictOn([nested, 'top.txt']);
+    const subdir = join(repo, 'dir', 'sub');
+
+    // Three index stages per path: the raw listing repeats each one, the reader must not.
+    expect(git(repo, 'ls-files', '--unmerged', '-z').split('\0').filter(Boolean)).toHaveLength(6);
+    expect(unmergedPaths(repo)).toEqual([nested, 'top.txt']);
+    expect(unmergedPaths(repo)).toEqual(diffUnmerged(repo));
+    // From a subdirectory the old reader still answered for the whole tree, relative to
+    // the root; `--full-name` and `:/` are what keep `ls-files` doing the same.
+    expect(diffUnmerged(subdir)).toEqual([nested, 'top.txt']);
+    expect(unmergedPaths(subdir)).toEqual(diffUnmerged(subdir));
+  });
+
+  // Windows filenames cannot contain tabs or newlines.
+  it.skipIf(process.platform === 'win32')('keeps a path containing a tab and a newline verbatim', () => {
+    const odd = 'dir/we\tird\nname.txt';
+    const repo = conflictOn([odd, 'dir/plain.txt']);
+
+    expect(unmergedPaths(repo)).toEqual(diffUnmerged(repo));
+    expect(unmergedPaths(repo)).toContain(odd);
+    expect(unmergedPaths(join(repo, 'dir'))).toEqual(diffUnmerged(repo));
   });
 });

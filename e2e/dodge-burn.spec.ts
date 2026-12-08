@@ -10,6 +10,7 @@ import {
   waitForFlyout,
 } from './helpers/toolbar-helpers';
 import { PAINT_TOOLS_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { waitForCommittedAnts } from './helpers/selection-ants';
 
 /**
  * Dodge and Burn tools (the Tonal bar), focusing on four gaps not covered by `paint-tools.spec.ts`:
@@ -266,6 +267,74 @@ test.describe('Dodge/Burn Tonal tools - gap coverage', () => {
    * `DodgeBurnToolArgs` has no field for it, so rendering the checkbox would be a control whose
    * state is silently dropped on the next commit. This test documents that absence as deliberate.
    */
+  /**
+   * PEWORK-78: a Dodge stroke that crosses the edge of an active selection lightens only the
+   * selected part, in the live preview and in the committed pixels, and undo/redo replays the
+   * clipped result. The OUTSIDE probe lies on the stroke path itself, so without the clip it
+   * would be lightened exactly like the INSIDE one.
+   */
+  test('Dodge stays inside the active selection in preview, commit and undo/redo', async ({ page }) => {
+    await paintGreyBand(page);
+
+    const geometry = await workspaceGeometry(page);
+    await clickToolButton(page, 'rectangular-selection');
+    const selectionStart = geometry.toCss({ x: 250, y: 150 });
+    const selectionEnd = geometry.toCss({ x: 330, y: 250 });
+    await page.mouse.move(selectionStart.x, selectionStart.y);
+    await page.mouse.down();
+    await page.mouse.move(selectionEnd.x, selectionEnd.y, { steps: 8 });
+    await page.mouse.up();
+    await waitForCommittedAnts(page, 'the dodge-constraining selection');
+
+    const dodged = await selectTonal(page, DODGE_ITEM);
+    // Dodge applies the selection, so choosing it keeps the selection rather than clearing it.
+    await waitForCommittedAnts(page, 'the selection kept across the switch to Dodge');
+    await setSlider(page, /^Size/, '30');
+    await setSlider(page, /^Exposure/, '60');
+    await page.getByRole('combobox', { name: 'Range' }).selectOption('midtones');
+
+    const inside = { x: 290, y: BAND_Y };
+    const outside = { x: 390, y: BAND_Y };
+    const insideBefore = await readWindow(page, dodged, inside);
+    const outsideBefore = await readWindow(page, dodged, outside);
+
+    const start = dodged.toCss({ x: 220, y: BAND_Y });
+    const end = dodged.toCss({ x: 430, y: BAND_Y });
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 20 });
+
+    await expect
+      .poll(async () => levelOf(await readWindow(page, dodged, inside)) > BAND_LEVEL, {
+        ...pollOptions,
+        message: 'the live preview lightens inside the selection',
+      })
+      .toBe(true);
+    expect(await readWindow(page, dodged, outside), 'the live preview leaves the outside untouched').toEqual(
+      outsideBefore
+    );
+
+    await page.mouse.up();
+    await expect
+      .poll(async () => levelOf(await readWindow(page, dodged, inside)) > BAND_LEVEL, {
+        ...pollOptions,
+        message: 'the committed dodge lightens inside the selection',
+      })
+      .toBe(true);
+    const insideCommitted = await readWindow(page, dodged, inside);
+    expect(await readWindow(page, dodged, outside), 'the commit leaves the outside untouched').toEqual(outsideBefore);
+
+    await page.getByTestId('undo-button').click();
+    await expect
+      .poll(async () => readWindow(page, dodged, inside), { ...pollOptions, message: 'undo restores the inside' })
+      .toEqual(insideBefore);
+    await page.getByTestId('redo-button').click();
+    await expect
+      .poll(async () => readWindow(page, dodged, inside), { ...pollOptions, message: 'redo replays the clip' })
+      .toEqual(insideCommitted);
+    expect(await readWindow(page, dodged, outside), 'redo leaves the outside untouched').toEqual(outsideBefore);
+  });
+
   test('the Tonal bar omits Protect Skin Tone because the args have no skin-tone field', async ({ page }) => {
     await selectTonal(page, DODGE_ITEM);
 

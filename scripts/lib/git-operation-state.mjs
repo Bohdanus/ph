@@ -211,7 +211,7 @@ export function abortCommand(operation) {
 }
 
 /**
- * The paths this worktree's INDEX cannot resolve: `git diff --name-only --diff-filter=U`.
+ * The paths this worktree's INDEX cannot resolve: `git ls-files --unmerged`.
  *
  * This is the signal every parser in this repository is missing. `workingTreeState`
  * counts a non-`??` porcelain line as modified, so a `UU` path is an ordinary
@@ -227,11 +227,22 @@ export function abortCommand(operation) {
  * containing one: this returns it verbatim where `git status --porcelain` returns the
  * quoted form.
  *
- * NOT CLAIMED AS THE ONLY SUCH QUERY. `git ls-files -u` also separates an unmerged
- * index entry from an ordinary edit, and on every conflicted shape built for this
- * module the two return the same paths. An earlier version of this comment and of the
- * documentation said "only", which is false; the choice between them is the shape of
- * their output, not a capability one has and the other lacks.
+ * WHY `ls-files --unmerged` AND NOT `diff --name-only --diff-filter=U`. The two return
+ * the same paths on every conflicted shape built for this module, so the choice is not
+ * about what they find. It is that this is a READ, and `git diff` is not: it refreshes
+ * the index's cached stat data and rewrites the file under `index.lock` whenever any
+ * entry is stat-stale, and neither `--no-optional-locks` nor `GIT_OPTIONAL_LOCKS=0`
+ * stops it (measured on git 2.43 and 2.50; `git status` honours both). A scan runs
+ * this against EVERY worktree, so the `diff` form rewrote every index in the
+ * repository, including ones whose owner was mid-`git add`, which then failed on the
+ * lock. `ls-files` opens the index and never writes it. A refresh stages nothing, so
+ * this does not explain staged paths appearing; it is why a report must not be able
+ * to collide with a writer.
+ *
+ * `--full-name` and the `:/` pathspec keep what `diff --name-only` gave: paths
+ * relative to the work-tree root, for the whole tree, whatever directory `cwd` is in.
+ * Each record is `<mode> <object> <stage>\t<path>` and a path appears once per conflict
+ * stage (up to three), so the result is de-duplicated in first-seen order.
  *
  * THROWS on a non-zero exit, deliberately. The caller decides whether that is fatal
  * — `scanRepository` records it and carries on, `readOperationState` records it as a
@@ -239,12 +250,17 @@ export function abortCommand(operation) {
  * by being unable to tell.
  */
 export function unmergedPaths(cwd) {
-  const out = execFileSync('git', ['diff', '--name-only', '--diff-filter=U', '-z'], {
+  const out = execFileSync('git', ['ls-files', '--unmerged', '--full-name', '-z', '--', ':/'], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return out.split('\0').filter(Boolean);
+  // A path may itself contain a tab, so split each record at the FIRST one only.
+  const paths = out
+    .split('\0')
+    .filter(Boolean)
+    .map((record) => record.slice(record.indexOf('\t') + 1));
+  return [...new Set(paths)];
 }
 
 /**
@@ -440,8 +456,8 @@ function realpathIfPresent(path) {
  * all. Verified on the git here for newline, space and non-ASCII paths.
  *
  * `bare` is read because a bare repository is a first-class git layout — what a mirror
- * lives in — and its only roster entry has no working tree, so `git diff
- * --diff-filter=U` answers "fatal: this operation must be run in a work tree" forever.
+ * lives in — and its only roster entry has no working tree, so the unmerged-path read
+ * answers "fatal: this operation must be run in a work tree" forever.
  * Without this the tool was permanently red in a valid configuration, which is how a
  * report gets bypassed.
  */
