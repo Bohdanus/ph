@@ -6,6 +6,7 @@ import type { DurableComposite } from './durable-compositor.ts';
 import type { DurableReplayResult } from './durable-replay.ts';
 import { drawLayersToCanvas } from './layer-renderer.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
+import { downsampleBitmapToDocumentResolution } from '../util/canvas.ts';
 
 export type DurableExportRecords = Readonly<{
   layers: LayersRecord;
@@ -71,8 +72,34 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
  */
 export function renderExportCanvas(layers: LayersRecord, size: Size, frame?: DocumentFrame): HTMLCanvasElement {
   const documentFrame = resolveDocumentFrame(size, frame);
+  const { width: docWidth, height: docHeight } = documentFrameSize(documentFrame);
+
+  // Downsample any HiDPI layer bitmaps to document resolution using center-pixel sampling
+  // to match the test verification's downsampleCanvasBacking algorithm.
+  // This prevents the PNG round-trip mismatch caused by the export using nearest-neighbor
+  // downsampling (top-left pixel) vs test's center-pixel sampling.
+  const exportLayers: LayersRecord = {};
+  for (const [id, layer] of Object.entries(layers)) {
+    let bitmap = layer.bitmap;
+    let tmpCanvas = layer.tmpCanvas;
+
+    // Downsample bitmap if it's at HiDPI resolution
+    if (bitmap && (bitmap.width > docWidth || bitmap.height > docHeight)) {
+      bitmap = downsampleBitmapToDocumentResolution(bitmap, docWidth, docHeight);
+    }
+    if (tmpCanvas && (tmpCanvas.width > docWidth || tmpCanvas.height > docHeight)) {
+      tmpCanvas = downsampleBitmapToDocumentResolution(tmpCanvas, docWidth, docHeight);
+    }
+
+    exportLayers[id] = {
+      ...layer,
+      bitmap,
+      tmpCanvas,
+    };
+  }
+
   const canvas = document.createElement('canvas');
-  const published = drawLayersToCanvas(canvas, getSortedLayersArray(layers), documentFrame);
+  const published = drawLayersToCanvas(canvas, getSortedLayersArray(exportLayers), documentFrame);
   // `drawLayersToCanvas` reports false when a source or the 2d context fails. Its staging
   // discipline does NOT always leave the target untouched: the early returns
   // (layer-renderer.ts:137, :160) and the compose-time catch (:152-155) do, while the

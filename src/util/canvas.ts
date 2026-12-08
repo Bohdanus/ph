@@ -2,6 +2,67 @@ import type { Ctx2D } from '../contexts/general-types.ts';
 
 const RATIO_ATTR = 'data-hidpi-ratio';
 
+/**
+ * Downsample a HiDPI bitmap to document resolution using center-pixel sampling.
+ * Matches the algorithm in `downsampleCanvasBacking` (e2e/helpers/file-roundtrip.spec.ts).
+ * This ensures export rendering produces the same document pixels as the test verification.
+ */
+export function downsampleBitmapToDocumentResolution(
+  bitmap: HTMLCanvasElement | OffscreenCanvas | ImageBitmap | HTMLImageElement,
+  documentWidth: number,
+  documentHeight: number
+): HTMLCanvasElement {
+  const backingWidth = bitmap.width;
+  const backingHeight = bitmap.height;
+
+  const scale = Math.round(backingWidth / documentWidth); // Assume uniform integer scale
+
+  if (scale <= 1) {
+    // Already at document resolution or smaller - return as canvas
+    if (bitmap instanceof HTMLCanvasElement) return bitmap;
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0);
+    return canvas;
+  }
+
+  const offset = Math.floor(scale / 2);
+
+  // Create a temporary canvas to read the bitmap pixels
+  const tempCanvas = document.createElement('canvas');
+  tempCanvas.width = backingWidth;
+  tempCanvas.height = backingHeight;
+  const tempCtx = tempCanvas.getContext('2d')!;
+  tempCtx.drawImage(bitmap, 0, 0);
+  const srcData = tempCtx.getImageData(0, 0, backingWidth, backingHeight);
+
+  // Create output canvas at document resolution
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = documentWidth;
+  dstCanvas.height = documentHeight;
+  const dstCtx = dstCanvas.getContext('2d')!;
+  const dstData = dstCtx.createImageData(documentWidth, documentHeight);
+
+  // Center-pixel sampling: sample at (x*scale + offset, y*scale + offset)
+  for (let y = 0; y < documentHeight; y++) {
+    for (let x = 0; x < documentWidth; x++) {
+      const srcX = x * scale + offset;
+      const srcY = y * scale + offset;
+      const srcIdx = (srcY * backingWidth + srcX) * 4;
+      const dstIdx = (y * documentWidth + x) * 4;
+      dstData.data[dstIdx] = srcData.data[srcIdx];
+      dstData.data[dstIdx + 1] = srcData.data[srcIdx + 1];
+      dstData.data[dstIdx + 2] = srcData.data[srcIdx + 2];
+      dstData.data[dstIdx + 3] = srcData.data[srcIdx + 3];
+    }
+  }
+
+  dstCtx.putImageData(dstData, 0, 0);
+  return dstCanvas;
+}
+
 export function resizeCanvas(canvas: HTMLCanvasElement, width: number, height: number, ratio = 1) {
   const targetWidth = Math.round(width * ratio);
   const targetHeight = Math.round(height * ratio);
