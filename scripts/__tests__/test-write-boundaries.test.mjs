@@ -58,7 +58,7 @@ const REVIEWED = {
   },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline and report fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=3 filesystem-write:mkdir=4 filesystem-write:writeFile=5 filesystem-write:rm=3`,
+    patterns: `filesystem-write:mkdtemp=4 filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:rm=4`,
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
