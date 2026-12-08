@@ -9,7 +9,6 @@ import {
   setupDrawCtx,
 } from '../../tools/draw.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -81,7 +80,6 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { createLayerFromTool } = useLayers();
   const { toolArgs } = useCurrentTool();
-  const dpr = useDevicePixelRatio();
 
   const args = toolArgs as DrawToolArgs;
   const isPaintTool = toolArgs.toolName === 'brush' || toolArgs.toolName === 'pencil';
@@ -203,25 +201,6 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
     clearCanvasBackingStore(ctx);
 
-    // Convert points to document coordinates (same as commit path)
-    const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
-
-    // Compute bounds using the same function as commit (pointsBoundingPosOutward)
-    const bounds = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
-    if (bounds.width === 0 || bounds.height === 0) return;
-
-    // Convert to layer-local coordinates (same as commit path)
-    const localPoints = documentPoints.map((point) => ({
-      x: point.x - bounds.x,
-      y: point.y - bounds.y,
-    }));
-
-    const drawArgs = {
-      ...args,
-      points: localPoints,
-      ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
-    };
-
     const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
     const rasterPosition = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
     const canvasOrigin = {
@@ -229,11 +208,12 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       y: rasterPosition.y - documentFrame.y,
     };
     const previewArgs = {
-      ...drawArgs,
+      ...args,
       points: documentPoints.map((point) => ({
         x: point.x - rasterPosition.x,
         y: point.y - rasterPosition.y,
       })),
+      ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
     ctx.save();
     try {
