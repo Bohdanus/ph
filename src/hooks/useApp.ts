@@ -17,8 +17,8 @@ import { isDocumentGestureOpen } from './document-gesture.ts';
 
 export interface UseAppType {
   setBlankImage: (data: NewDocumentBlankParams, options?: { hasUnsavedChanges?: boolean }) => void;
-  /** Resolves `true` when the document was opened, `false` when the import was declined or superseded. */
-  setImageFromUpload: (data: ImageUploadResponse, options?: { hasUnsavedChanges?: boolean }) => Promise<boolean>;
+  /** Resolves `true` when the document was replaced, `false` when the import was declined or superseded. */
+  setImageFromUpload: (data: ImageUploadResponse, options?: DocumentImportOptions) => Promise<boolean>;
 
   handleImageSave: (data: ImageSaveResponse) => void;
 
@@ -40,6 +40,21 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
 }
 
 let imageImportRevision = 0;
+
+export interface DocumentImportOptions {
+  /** Open a layered document as unsaved work instead of a clean file (crash recovery). */
+  hasUnsavedChanges?: boolean;
+  /**
+   * The `documentImportRevision()` observed when the caller decided to import. If any other
+   * document replacement has begun since, this import has been overtaken and opens nothing.
+   */
+  startedAtRevision?: number;
+}
+
+/** A token that changes whenever a document replacement (open, import, new) begins. */
+export function documentImportRevision(): number {
+  return imageImportRevision;
+}
 
 /**
  * Custom hook for accessing and managing application-level state and utilities.
@@ -89,11 +104,9 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  async function setImageFromUpload(
-    data: ImageUploadResponse,
-    options: { hasUnsavedChanges?: boolean } = {}
-  ): Promise<boolean> {
+  async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
     const { fileName } = data;
+    if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
       const { size, layers, warnings } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))

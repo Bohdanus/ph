@@ -1,6 +1,7 @@
 import { brushDabCenters, tipAlphaAt, type BrushTipSettings } from './brush-engine.ts';
 import { forEachPixelInRect } from './pixels.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
+import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from './selection.ts';
 
 /**
  * The per-pixel coverage field of a brush STROKE: a `Float32Array` of the size's pixel
@@ -61,6 +62,36 @@ export const buildStrokeCoverage = (size: Size, points: Point[], settings: Brush
         touched = true;
       }
     );
+  }
+
+  return touched ? coverage : null;
+};
+
+/**
+ * Scale a stroke's coverage field by the selection's own 0-255 coverage, in place, so a
+ * pixel outside the selection gets 0 and a feathered edge pixel gets the tip's weight times
+ * the edge's. This is the ONE place a coverage-driven tool (Dodge, Burn, Sponge) meets the
+ * selection: the tool's per-pixel amount is linear in the coverage it reads, so multiplying
+ * here applies the mask exactly once, and the Eraser's per-pixel blend against the selection
+ * mask is the reference for that arithmetic.
+ *
+ * Returns `null` when nothing is left to paint — no stroke, or a stroke the selection fully
+ * excludes — which the callers already treat as "hand back the source untouched".
+ */
+export const clipCoverageToSelection = (
+  coverage: Float32Array | null,
+  size: Size,
+  selection: SelectionProcessorSnapshot | undefined
+): Float32Array | null => {
+  if (!coverage || !selection) return coverage;
+
+  const mask = createSelectionAlphaMask(selection, size, selection);
+  let touched = false;
+  for (let index = 0; index < coverage.length; index++) {
+    if (!(coverage[index] > 0)) continue;
+    const clipped = coverage[index] * ((mask[index] ?? 0) / 255);
+    coverage[index] = clipped;
+    if (clipped > 0) touched = true;
   }
 
   return touched ? coverage : null;

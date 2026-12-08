@@ -10,8 +10,8 @@ interface AutoSaveRecoveryBannerProps {
   onDismiss: () => Promise<void>;
 }
 
-// The prompt is answered only by Recover or Dismiss. Escape used to share Dismiss and delete the only
-// stored copy of the unsaved work, so it now does nothing.
+// The prompt is answered only by Recover or Dismiss. Escape used to share Dismiss and so deleted
+// the only recovery copy on a single key press; it now leaves the prompt and the copy in place.
 const ignoreEscape = () => {};
 
 const AutoSaveRecoveryBanner = ({
