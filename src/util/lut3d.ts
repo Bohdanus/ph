@@ -103,9 +103,13 @@ export function parseCubeLut(text: string): Lut3D {
       if (data === null) data = new Float32Array(size * size * size * 3);
       const triple = parseTriple(['', ...tokens], 'data row', lineNumber);
       if (filled + 3 > data.length) throw new CubeLutParseError('More data rows than size^3', lineNumber);
-      data[filled++] = triple[0];
-      data[filled++] = triple[1];
-      data[filled++] = triple[2];
+      for (let channel = 0; channel < 3; channel++) {
+        const value = Math.fround(triple[channel]!);
+        if (!Number.isFinite(value)) {
+          throw new CubeLutParseError(`Data row component ${channel + 1} must fit in finite Float32`, lineNumber);
+        }
+        data[filled++] = value;
+      }
     } else if (keyword.startsWith('LUT_') || keyword.startsWith('DOMAIN_')) {
       throw new CubeLutParseError(`Unsupported keyword ${tokens[0]}`, lineNumber);
     }
@@ -137,9 +141,13 @@ export function buildLut3D(size: number, fn: (r: number, g: number, b: number) =
     for (let g = 0; g < size; g++) {
       for (let r = 0; r < size; r++) {
         const out = fn(r / last, g / last, b / last);
-        data[offset++] = out[0];
-        data[offset++] = out[1];
-        data[offset++] = out[2];
+        for (let channel = 0; channel < 3; channel++) {
+          const value = Math.fround(out[channel]!);
+          if (!Number.isFinite(value)) {
+            throw new RangeError(`LUT node (${r}, ${g}, ${b}) component ${channel + 1} must fit in finite Float32`);
+          }
+          data[offset++] = value;
+        }
       }
     }
   }
