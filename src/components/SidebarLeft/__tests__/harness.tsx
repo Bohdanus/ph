@@ -24,6 +24,17 @@ type StoreStateFixture = {
   color: string;
   backgroundColor: string;
   hasImage: boolean;
+  viewState: {
+    panX: number;
+    panY: number;
+    zoom: number;
+    fitScaleCompensation: number;
+    rotation: number;
+    fitToScreen: boolean;
+    scrubbyZoomEnabled?: boolean;
+    showPixelGrid?: boolean;
+  };
+  setViewState: Mock;
   dispatch: Mock;
 };
 
@@ -50,6 +61,17 @@ const storeState = vi.hoisted<StoreStateFixture>(() => ({
   color: '#000000',
   backgroundColor: '#ffffff',
   hasImage: true,
+  viewState: {
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    fitScaleCompensation: 1,
+    rotation: 0,
+    fitToScreen: true,
+    scrubbyZoomEnabled: true,
+    showPixelGrid: true,
+  },
+  setViewState: vi.fn(),
   dispatch: vi.fn(),
 }));
 
@@ -147,12 +169,23 @@ export const resetMocks = (): void => {
   goToToolMock.mockReset();
   patchToolArgsMock.mockClear();
   storeState.dispatch.mockClear();
+  storeState.setViewState.mockClear();
   window.localStorage.clear();
   Object.assign(storeState, {
     hasImage: true,
     toolName: 'draw',
     color: '#000000',
     backgroundColor: '#ffffff',
+    viewState: {
+      panX: 0,
+      panY: 0,
+      zoom: 1,
+      fitScaleCompensation: 1,
+      rotation: 0,
+      fitToScreen: true,
+      scrubbyZoomEnabled: true,
+      showPixelGrid: true,
+    },
   });
   Object.assign(toolArgs, { toolName: 'draw', figure: undefined });
 };

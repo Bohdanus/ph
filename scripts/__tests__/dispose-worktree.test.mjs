@@ -1037,6 +1037,29 @@ describe('dispose execution', () => {
       expect(h.calls.some((call) => call[0] === 'branch')).toBe(false);
     });
 
+    it('keeps the worktree and never resets when the archived patch does not reproduce the edits', () => {
+      // The patch is the only copy once `reset --hard` runs. If reverse-applying it to the live
+      // tree fails, it does not describe the edits, so nothing may be discarded.
+      const h = harness({
+        'diff HEAD --binary': 'diff --git a/latin1.txt b/latin1.txt\n',
+        'apply --check': new Error('error: patch failed: latin1.txt:1'),
+      });
+      const result = dispose('/repo', greenState({ modified: 1, dirtyPaths: ['latin1.txt'] }), {
+        run: h.run,
+        fs: h.fs,
+        keepBranch: true,
+      });
+
+      const checkAt = h.calls.findIndex((call) => call[0] === 'apply');
+      expect(checkAt).toBeGreaterThanOrEqual(0);
+      expect(h.calls[checkAt].slice(0, 3)).toEqual(['apply', '--check', '--reverse']);
+      expect(h.calls[checkAt][3]).toMatch(/tracked\.patch$/);
+      expect(h.calls.some((call) => call[0] === 'reset' || call[0] === 'clean')).toBe(false);
+      expect(h.calls.some((call) => call[0] === 'worktree' && call[1] === 'remove')).toBe(false);
+      expect(result.worktreeRemoved).toBe(false);
+      expect(result.steps.join('\n')).toContain('unable to clear archived edits (error: patch failed');
+    });
+
     it('keeps the branch even when git would have refused to delete it anyway', () => {
       // `git branch -d` refusing an unmerged branch is the guard on the last step
       // of an ordinary disposal. Legacy does not consult it, because the command

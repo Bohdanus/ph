@@ -3090,11 +3090,11 @@ The Hand tool moves the viewport over an image that is larger than the window. I
 
 **Options bar**
 
-| Control            | Photoshop                                                                                                                                                                                                                         | In this app                                                 |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Fit On Screen      | Restores the default centered view so the whole image fits the workspace (contain-fit). Implemented as a button that dispatches `DEFAULT_VIEW_STATE`.                                                                             | `present` — `src/components/ToolbarsRight/View/View.tsx:32` |
-| 100%               | Returns the view to a centered 100% scale without rotating the document. At 100%, one image pixel maps to one monitor pixel (accounting for device pixel ratio). Implemented as a button that sets zoom to the 1:1 magnification. | `present` — `src/components/ToolbarsRight/View/View.tsx:38` |
-| Zoom level display | The app adds a live percentage readout and +/- step buttons to the Hand bar; Photoshop places its zoom controls on the Zoom tool bar rather than this Hand-bar control.                                                           | `partial` — `src/components/ToolbarsRight/View/View.tsx:77` |
+| Control            | Photoshop                                                                                                                                                                                                                             | In this app                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Fit On Screen      | Restores the default centered view so the whole image fits the workspace (contain-fit). Implemented as a button that resets pan, zoom and rotation to `DEFAULT_VIEW_STATE` while keeping the Scrubby Zoom and Pixel Grid preferences. | `present` — `src/components/ToolbarsRight/View/View.tsx:32` |
+| 100%               | Returns the view to a centered 100% scale without rotating the document. At 100%, one image pixel maps to one monitor pixel (accounting for device pixel ratio). Implemented as a button that sets zoom to the 1:1 magnification.     | `present` — `src/components/ToolbarsRight/View/View.tsx:38` |
+| Zoom level display | The app adds a live percentage readout and +/- step buttons to the Hand bar; Photoshop places its zoom controls on the Zoom tool bar rather than this Hand-bar control.                                                               | `partial` — `src/components/ToolbarsRight/View/View.tsx:77` |
 
 **Modifiers**
 

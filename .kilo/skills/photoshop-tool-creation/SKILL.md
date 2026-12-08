@@ -323,8 +323,6 @@ not a checklist.
 ````text
 Research the Photoshop <TOOL FAMILY NAME> and return a dense structured digest. You CANNOT write files — return the digest as your final message text only.
 
-MODEL: Use `model: "nvidia/nemotron-3-ultra-550b-a55b:free", provider: "kilo", variant: "high"` (Nemotron 3 Ultra free via Kilo). Do NOT use GPT models.
-
 TOOLS COVERED: <explicit list of tool names — one line, no prose>.
 
 RESEARCH PROTOCOL:
@@ -502,8 +500,6 @@ The structure that worked, from the brush/pencil options-bar build (session
 
 ```text
 You are reconning a React/TypeScript photo-editor repo at `<ABSOLUTE WORKTREE PATH>`. READ ONLY — do NOT edit, create, or delete any file. <Do not run `npm run build`.> <For a test-convention agent: Do not run any Playwright command (no `--headed`, no `--ui`, no `--debug`, no `show-report`).>
-
-MODEL: Use `model: "nvidia/nemotron-3-ultra-550b-a55b:free", provider: "kilo", variant: "high"` (Nemotron 3 Ultra free via Kilo). Do NOT use GPT models.
 
 Thoroughness: **very thorough**.
 
@@ -4677,21 +4673,6 @@ depend on it.
   `src/contexts/useCurrentTool.tsx` — `normalizeToolArgs()`; `toolIcons.test.tsx` — the hand-copied `toolIconNames` array; `HANDOFF.md` §45; `draw.ts`'s file
   length and its `src/util/draw.ts` — the `drawSpray(stroke)` dispatch inside `draw()` re-stroke. Each is marked in the correction table. A dropped citation is
   a claim the next session must re-derive, which is cheaper than a wrong one.
-
----
-
-## Constraints (Enforced)
-
-- **Free subagents must use `read-only-research` profile** (`.kilo/agent/read-only-research.md`) with Nemotron 3 Ultra via Kilo provider
-- **Run `node scripts/free-model-pool.mjs --list` and `--openrouter-quota`** before launching free subagents
-- **Launch free subagents via `scripts/free-subagent-launcher.mjs`** for catalog validation
-- **Pass `model` AND `provider` together** per MODELS.md mandatory rule
-- **Worktree verification**: run `git -C <worktree> rev-parse --git-dir --git-common-dir` after creation
-- **Research corpus copy procedure**: copy `RESEARCH-BRIEF.md` and `08-merge-plan.md` from main checkout to worktree `.kilo/plans/ps-research/` before starting (Phase 0.3)
-- **Citation verification**: run `scripts/citation-verify.mjs` on handoff before commit to re-verify all `file:line` anchors against current tree
-- **Commit-kind decision verification**: run `scripts/commit-kind-verify.mjs` before Phase 3 decision to ensure chosen kind matches feature scope
-- **Quick-reference card**: maintain `docs/TOOL-CREATION-QUICKREF.md` with phase decision tree, spine files list, and common trap checklist
-- **Consider splitting** into phase-specific skills: `photoshop-tool-research`, `photoshop-tool-options-bar`, `photoshop-tool-commit-kind`, `photoshop-tool-implementation`, `photoshop-tool-testing`, `photoshop-tool-e2e`
 
 ## Appendix C — how this document was built, and what to distrust
 

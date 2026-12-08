@@ -2,8 +2,303 @@
 
 This is the restart guide for the durable-history migration. `docs/HISTORY-MIGRATION.md` remains the
 architecture map; this file records the live gates and the next bounded proof slice. Historical
-measurements retain their run timestamps. Use the latest continuation reconciliation below for
-current refs, ownership, and follow-up scope.
+measurements retain their run timestamps. The live checkpoint below supersedes older dated
+reconciliations for current refs, ownership, and follow-up scope.
+
+## Live checkpoint — 2026-12-05 23:13 CET
+
+### Candidate and landing state
+
+At the start of this checkpoint, the clean candidate was on branch
+`task/history-raster-concurrency-20261203-20261203` at
+`b534be856e88acc09225a3d13522c3a7ef37d2e0` (tree
+`9468bed109950ca4f23f58bccbace9eb753f55a9`), and the `origin` topic ref matches. Live
+`origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`; the candidate is 31 commits ahead and
+63 behind from common base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. It has not been synchronized
+to current `origin/main`. This checkpoint changes only migration documentation and a test-file
+comment; it does not change production behavior.
+
+The candidate-specific `repo:state` gate exits 1 with one landing blocker: parent
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` remains detached at `da837f3`,
+dirty, and has `BISECT_LOG`. Its owner and disposition are not verified. Preserve that worktree,
+marker, and nested task worktrees; do not clear or bypass them. The scoped gate must pass before the
+pinned landing workflow can run.
+
+PEWORK-14 remains NOT APPROVED / unverified, with its shared write window unresolved for
+`StoreContext.tsx` and `document-session.ts`. Do not synchronize or rebase this candidate across
+those reserved files until Dot reconciles the owner and write window. A clean branch, matching
+remote topic ref, or conflict-free merge preview does not satisfy the gate or establish landing
+readiness.
+
+### Coverage corrections
+
+The current `StoreContext.presentation.test.tsx` coverage does exercise a typed text replacement:
+it checks durable append metadata, the legacy render selector, unpublished append presentation, no
+durable compose, and navigation fallback with `ownership-unproven`. The ownership gate remains
+closed; this test does not prove production canvas/PNG/PSD pixel parity or authorize durable replay
+for logical undo/redo.
+
+`history-replay.scenarios.ts` is imported by `history-migration.pixel-parity.test.ts` only.
+`history-replay.parity.test.ts` keeps its own inline logical cases, so the two suites do not currently
+share one scenario corpus. Do not describe them as same-corpus logical and pixel differentials.
+
+No renderer admission, export gate, or history authority changed in this checkpoint. Keep
+`HistoryItem[]` and `replayHistory()` as logical authority and preserve exact pixel assertions.
+
+## Latest continuation reconciliation — 2026-12-05 11:38 CET, candidate pushed; sync held
+
+### Candidate refs and landing state
+
+At the 11:38 CET recheck, the clean candidate worktree is
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`, at
+`4fddf3eb301dc8bcd336ca8fe60275c14a122a7c`, tree
+`a4912387623dff7e501b3b2fa7b87d37600a65a3`. Live `origin` topic matches. Live
+`origin/main` is `aed12e4cebe2389e5f327e7dd728af088b852f6e`; this branch is 63 commits behind and
+28 ahead from common base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`.
+
+`git merge-tree --write-tree origin/main HEAD` is text-conflict-free at tree
+`2668509daed57d95c07f182a08f0e28962156ec6`. Four paths changed on both sides need semantic review:
+`src/components/Common/__tests__/AppKeyboardShortcuts.test.tsx`, `src/components/Main/Main.tsx`,
+`src/components/Main/__tests__/Main.toolAreas.test.tsx`, and
+`src/contexts/__tests__/history-writer-census.test.ts`. Read-only comparison confirms the structural
+tree contains both sides' edits in these files. It is not a synchronized worktree, tested candidate,
+or landing pin.
+
+The designated main checkout remains clean, frozen, unoccupied, and at
+`aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`, 28 commits behind live `origin/main`. Its
+`main:landing status` `behind:false` compares its checked-out HEAD with its local `refs/heads/main`,
+not the fetched remote. The scoped candidate `repo:state` check exits 1 with one landing blocker: the
+separate parent worktree `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` is
+detached at `da837f3`, dirty, and has `BISECT_LOG`. No `git bisect` process was observed, but owner
+and liveness remain unverified; this is not a release. Preserve the parent and marker.
+
+PEWORK-14 overlap remains unresolved. Its v4 implementation proposal explicitly says NOT APPROVED;
+a separate direct assignment/reservation covers `StoreContext.tsx` and `document-session.ts`, so do
+not synchronize or rebase across the reserved history files until Dot reconciles the owner and write
+window. The latest Messages view has no reply to PEMSG-458 or PEMSG-460. PEMSG-466 belongs to a
+different active PEWORK-33 recovery executor and grants no landing or takeover authority here.
+PEMSG-462 is a distinct export-gate proposal with no claim or approval. The multi-image plan remains
+proposed and keeps functional switching behind a per-document session and history boundary; this
+candidate does not perform that authority cutover.
+
+The Notion custom-agent search route returned `entitlement_required` (Business plan required), so no
+Notion-backed review session could be started. Six pinned Kilo Nemotron calls this pass were
+generic/source-free completions, each nonempty with `finish_reason=stop` and reported cost `$0`.
+They are advisory checklists, not source review. No source changes or tests were made in this
+read-only recheck. Prior validation remains dated evidence; exact post-sync tests and hosted CI for a
+candidate based on current `origin/main` are still unverified. Keep `HistoryItem[]` and
+`replayHistory()` as logical authority and preserve current renderer/export gates.
+
+### Next action
+
+Continue bounded local review while preserving the candidate. Once the parent bisect has an
+owner-directed disposition and the PEWORK-14 write window is reconciled, rerun the scoped landing
+gate, sync only to exact live `origin/main`, review the four semantic overlaps, and rerun required
+validation on that exact composed candidate before using the pinned landing workflow.
+
+### Post-push documentation receipt — 2026-12-05 11:47 CET
+
+The 11:38 CET reconciliation was committed as docs-only `3331817b6883ac273d19728dab9f9c673660b4a1`,
+tree `e58d17f2e39952d0e37677efae18e71d0053a2d0`, and pushed to the canonical topic branch. The
+normal commit hooks and normal pre-push gate completed successfully. Live `origin` reports the topic
+at `3331817b6` and `main` at `aed12e4c`. A post-push scoped `repo:state` recheck still exits 1 on the
+same single parent `BISECT_LOG` landing blocker. The merge-tree hash above was computed against the
+pre-doc-checkpoint candidate `4fddf3e`; recalculate it against the current candidate before sync.
+This checkpoint changes no source or tests and does not change any renderer or history-authority
+gate.
+
+## Previous continuation reconciliation — 2026-12-05 10:23 CET, candidate pushed; sync held
+
+### Candidate refs and landing state
+
+At the 10:23 CET recheck, the candidate worktree was clean at
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`:
+`735ea871dfb644191418047b5ad817e5b4ea0aef`, tree
+`cfe89c52035fe0f07d85c346d6dfefcd3eb8c4ef`; the `origin` topic ref matches. The product/test
+change remains `f31af6fafd33049016f820233f643c9ddbaf0f70`; `df9e05c` is the prior handoff, and
+`735ea871` records this turn's refreshed checkpoint.
+
+At that recheck, fetched canonical `origin/main` was
+`aed12e4cebe2389e5f327e7dd728af088b852f6e`; the candidate was 63 commits behind and 27 ahead,
+with common base
+`20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. The latest structural
+`git merge-tree --write-tree origin/main HEAD` found no text conflicts (tree
+`35298d283b751fd09866d28ae9a95ae742d6f112`); it is not a synced candidate, test result, or landing
+pin. The protected main checkout remains clean/frozen at `aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`,
+28 commits behind fetched `origin/main`. Its `main:landing status` `behind:false` compares local
+refs, not the live remote. The pinned landing path requires the exact current main SHA to be an
+ancestor of the candidate, so the current candidate cannot land as-is.
+
+### Ownership gates
+
+- Scoped `repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` remains
+  blocked by the parent worktree
+  `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`, detached at `da837f3`, with
+  `BISECT_LOG` and dirty edits. Owner and liveness are unverified. Dot's existing acknowledgment
+  says preserve the parent and wait for an owner-directed disposition; no process observation or
+  clean child worktree releases that operation. Do not clear the marker or alter those files.
+- PEWORK-14 remains a separate direct human assignment in another Codex chat. Its proposed write
+  window includes `StoreContext.tsx`; the candidate already changes `StoreContext.tsx` and
+  `useLayer.ts`, and synchronizing it to live main would compose those paths. Dot's 10:00 CET
+  checkpoint records PEMSG-458/460 but has no explicit owner readback or acknowledgment and grants
+  no PEWORK-14 `StoreContext.tsx` writes. Do not sync/rebase the candidate until the exact write
+  window is reconciled; no sync or landing is authorized here.
+- These ownership blockers are distinct from the main-ancestry requirement. The Dec 5 public mirror
+  CI failure is against public `main` at `aed12e4`, not this candidate, and does not validate it.
+
+### Validation and authority boundary
+
+The last candidate receipt reports focused history validation at 4 files / 110 tests, targeted
+ESLint, Prettier, and `git diff --check`; commit gates passed TypeScript and production build; the
+normal push gate passed the full unit suite and isolated performance guard. The docs-only checkpoint
+`735ea871` also passed its commit TypeScript/build hook and full pre-push unit/performance gates.
+These results predate a sync to current `origin/main`; exact-candidate hosted CI remains unverified.
+
+Two five-child Nemotron passes used fictional editor scenarios only; local Kilo session metadata
+confirms all child routes were OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` at zero cost.
+Their advice is not a source review. No unpublished repository source or diff was sent. A local read
+of the Text-draft-before-navigation implementation and its tests found no confirmed defect, but it
+is not a complete review of the candidate. Keep `HistoryItem[]` / `replayHistory()` as logical
+authority; renderer admission, export gates, and exact parity assertions remain unchanged.
+Multi-image-per-page work remains separate.
+
+### Next action
+
+Preserve both worktrees and wait for Dot's owner reconciliation. Once the parent bisect has an
+owner-directed safe disposition and PEWORK-14's write window is explicit, rerun the scoped landing
+gate, sync only against a fresh exact `origin/main`, re-review all semantic overlaps, and rerun the
+required gates on that exact candidate before using the pinned landing workflow. Do not treat the
+clean candidate, conflict-free `merge-tree`, prior validation, or public mirror results as a landing
+authorization.
+
+## Pre-push checkpoint — 2026-12-04 23:05 CET (superseded by the current refs above)
+
+### Candidate refs and landing state
+
+The candidate worktree is
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`. The reviewed source/test commit is
+`f31af6fafd33049016f820233f643c9ddbaf0f70`, tree
+`0d8faf7f027152d1fadde023a21364cd5e2d0ae6`. It makes history navigation commit an active Text draft
+first, keeps the caller's original target anchored by history ID and document identity, then
+re-resolves that ID after a branch append or redo pruning. A stale edited-layer target or Text-shaped
+draft under another active tool blocks navigation and preserves the draft. History toggles use the
+post-commit timeline. Tests cover existing and new Text layers, empty existing edits, stale targets,
+redo pruning, and toggling a history row. `HistoryItem[]` / `replayHistory()` remain logical
+authority; renderer admission and parity thresholds are unchanged.
+
+At this check, `origin` still pointed the topic branch to
+`7819cfb573638ba28a3035de8e953e29771be922`; the candidate had two local commits ahead of that ref,
+including `f31af6f` and the preceding documentation checkpoint. The public `mirror` topic branch
+remained at `4eb553bb8ad960ffb0db8432d1f393450ab55329`; it does not verify the private candidate.
+Recheck `origin` before pushing. If its ref remains `7819cfb`, the candidate push is a fast-forward;
+the normal full push gate still has to pass.
+
+Live `origin/main` and `mirror/main` were both
+`aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`. The designated main checkout at
+`/Users/bkalynovskyi/ph/.kilo/worktrees/main-clean-20261204` was clean and frozen at that commit;
+`main:landing -- status --json` reported no owner, lease, operation, dirt, or unmerged paths. The
+candidate and main share base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`; the commit graph is 35 main
+commits and 25 candidate commits ahead of that base. A structural `git merge-tree --write-tree`
+preflight at source commit `f31af6f` found no conflicts (tree
+`72652632021ea43bfcabd93802fed768bbf0629a`); it is not a landing pin and excludes this pending
+documentation reconciliation.
+
+The scoped `repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` still
+blocks landing on the parent worktree
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124`: detached at `da837f3`, with an
+in-progress `BISECT_LOG` and pre-existing dirty edits. Its owner and liveness remain unverified. The
+gate also reports unrelated worktree markers as explicitly non-blocking. Preserve every unrelated
+worktree; do not clear the parent bisect marker or land this candidate until its owner resolves it
+and a fresh scoped gate passes. No changes were made to the parent or designated main worktree.
+
+Focused validation passed 4 files / 110 tests, targeted ESLint, Prettier, and `git diff --check`.
+The commit hook's `gate:commit` passed TypeScript and production build. The full push gate has not yet
+run for this candidate. Canonical hosted CI and a complete independent source review pinned to this
+candidate remain unverified. Four free Nemotron calls supplied generic, source-free design leads at
+zero reported cost; they are not source-review evidence. Those leads were checked locally, and no
+authority counters or renderer policy changes were introduced. The metadata-only hosted-review
+transfer report is PEMSG-448. See the [existing PEWORK-35 record](https://app.notion.com/p/42c85553c4c981ae87f7d82945264de5)
+for the post-push receipt and current landing status.
+
+### Previous continuation reconciliation — 2026-12-04 21:00 CET
+
+### Candidate refs and landing state
+
+The candidate worktree is `/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124/.kilo/worktrees/history-raster-concurrency-20261203`, branch
+`task/history-raster-concurrency-20261203-20261203`. The source checkpoint remains
+`7819cfb573638ba28a3035de8e953e29771be922`, tree
+`e8fc1ea19ec2d1715ccd2a8484333112dc9828ef`; the local follow-up since that checkpoint changes only
+this handoff document. At the 21:00 CET check, `origin` still pointed the topic branch to `7819cfb5`
+and the public `mirror` topic branch remained at `4eb553bb8ad960ffb0db8432d1f393450ab55329`; the
+mirror topic does not verify the current private candidate publication.
+
+At 21:00 CET, live `origin/main` was
+`aa6445282affb9e0eb4a7efacb7cfe4c3a28c5eb`, while public `mirror/main` remained
+`e9017933684a2fed2a5b2a4cb0dd6f6c4c094338`. The designated local main checkout at
+`/Users/bkalynovskyi/ph/.kilo/worktrees/main-clean-20261204` was also at `aa644528`, clean and fully
+frozen. It had reported a partial freeze earlier; inspection found a matching schema-1
+`ph-freeze.json` with 1,526 original-mode entries, and the documented
+`node scripts/main-freeze.mjs freeze` completed successfully. A fresh `main:landing -- status --json`
+then reported no owner, lease, operation, dirt, or unmerged paths.
+
+The candidate and designated main share base `20dd57c0edf3c8653d8ebc6ed71bb137a15b5e0c`. At the
+earlier source-only checkpoint `7819cfb5`, `git rev-list --left-right --count aa644528...HEAD`
+reported `35 23` and `git merge-tree --write-tree aa644528 HEAD` found no conflicts (tree
+`8a506530423c39043eaff7eac1b34fe1092bdc88`). That preflight excludes the later documentation-only
+follow-up and is not a landing pin; recalculate it against the exact final topic tip before any
+integration. No main-to-topic sync merge or topic-to-main landing was committed.
+
+After the main freeze repair, the scoped
+`repo:state -- --for-landing task/history-raster-concurrency-20261203-20261203` still exits 1 with
+one landing-scope blocker: the parent worktree
+`/Users/bkalynovskyi/ph/.kilo/worktrees/landing-main-fresh-20261124` has an in-progress `BISECT_LOG`
+and pre-existing dirty edits. Its owner and liveness remain unverified; no running bisect process
+would not establish release. Preserve that worktree and do not clear its marker or land this
+candidate until its owner resolves the operation and the scoped gate passes. No changes were made to
+the parent worktree.
+
+### Verified document-replacement boundary
+
+`REPLACE_DOCUMENT` resets store selection state, but lasso anchors and other active-tool gesture
+state live in component refs. A same-tool New Document action could therefore leave an old gesture
+mounted; finishing it would append a selection into the replacement document. Pending text arguments
+and focus requests were also held in `CurrentToolProvider`, where the navigation effect deliberately
+waits on pending text or an open gesture.
+
+`Main` now keys the active tool surface by `(documentId, documentRevision)`, which runs its existing
+abort cleanup for both new IDs and same-ID replacements. `CurrentToolProvider` clears outgoing text
+focus and rehydrates settings from the replacement in a layout effect. `documentRevision` advances on
+replacement and remains stable for ordinary timeline publications. The regressions exercise the
+same-ID path and verify both surface remount and outgoing text/focus reset. The change does not alter
+logical history authority or durable replay admission.
+
+Revalidation of earlier review leads against the pushed tree found the reported gaps already covered:
+the Background conversion affordance requires a visible, sole backing layer; Merge tests use distinct
+merge and presentation bitmap owners and cover both an append during materialization and a retained
+callback invoked after a same-turn append; Move no-op tests check that preview cancellation follows
+the final repaint; and keyboard nudge coverage pins bitmap/canvas identity and translated presentation
+bounds.
+
+Focused source validation was recorded at `0d795c0d`: 103 tests across two changed suites,
+`npm run tsc -- --pretty false`, Prettier, targeted ESLint (0 errors; 2 existing Fast Refresh
+warnings), and `npm run build`; the normal push gate was also reported passing. The subsequent
+commits through `7819cfb5` only updated documentation. Public mirror run
+[#202](https://github.com/Bohdanus/ph/actions/runs/47392704540) tested public `main` at `e9017933`
+and was canceled after public main advanced. That is not candidate validation. The connected GitHub
+integration cannot read the private canonical repository's runs, so exact canonical hosted CI
+remains unverified. A complete independent source review pinned to the current candidate tree is
+also not verified; earlier Nemotron requests ended with incomplete `finish_reason=length` responses
+and were discarded. Both remain open before landing.
+
+The migration contract stays unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority;
+this branch changes no parity threshold or renderer-admission rule, and the approved thresholds and
+exact per-layer assertions remain in force. The mixed-source affine diagnostic still lacks a root
+cause and Photoshop oracle. Multi-image-per-page work remains separate and gated. The latest Notion
+parity-bar plan v4 is a proposal, not approved for implementation or landing; its approved Q1 decision
+does not authorize changing this branch's parity gate.
 
 ## Latest continuation reconciliation — 2026-11-27 23:24 UTC
 

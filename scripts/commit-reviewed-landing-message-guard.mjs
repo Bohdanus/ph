@@ -12,7 +12,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { hasChatTrailer, hasRequiredTrailers } from './commit-reviewed-landing.mjs';
 import { assertExpectedLandingHeads, findTakeovers, isProjectMainWorktree } from './merge-takeover-guard.mjs';
@@ -24,6 +23,7 @@ import {
   resolveWorktree,
 } from './main-worktree-guard.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function git(args, cwd) {
   return execFileSync('git', args, {
     cwd,
@@ -397,4 +397,4 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (isEntryPoint(import.meta.url)) main();

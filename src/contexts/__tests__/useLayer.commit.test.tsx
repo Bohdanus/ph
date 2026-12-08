@@ -487,7 +487,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
     // Stage the preview with identity affine operation and tmpCanvas.
     act(() => {
       result.current.store.previewLayers.current = {
-        edited: { layer: previewLayer, toolArgs: { toolName: 'transform' } as ToolArgs },
+        edited: { layer: previewLayer, baseLayer: storedLayer, toolArgs: { toolName: 'transform' } as ToolArgs },
       };
     });
 
@@ -532,7 +532,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
     // Stage the preview with non-identity affine operation and tmpCanvas.
     act(() => {
       result.current.store.previewLayers.current = {
-        edited: { layer: previewLayer, toolArgs: { toolName: 'transform' } as ToolArgs },
+        edited: { layer: previewLayer, baseLayer: storedLayer, toolArgs: { toolName: 'transform' } as ToolArgs },
       };
     });
 
@@ -555,6 +555,29 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
     expect(store.layers.edited!.bitmap).toEqual({ width: 40, height: 20 } as ImageBitmap);
     expect(store.history).toEqual([]);
     processor.mockRestore();
+  });
+
+  it('refuses a tool preview that has no materialization baseline', () => {
+    const raster = new OffscreenCanvas(40, 20);
+    const storedLayer = makeLayer('edited', 0);
+    const previewLayer = { ...storedLayer, tmpCanvas: raster as unknown as Layer['tmpCanvas'] };
+    const { result } = setup({ layers: { edited: storedLayer }, activeLayerId: 'edited' });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    act(() => {
+      result.current.store.previewLayers.current = {
+        edited: { layer: previewLayer, toolArgs: { toolName: 'blur', radius: 8 } as ToolArgs },
+      };
+      result.current.layers.commitDirtyTool();
+    });
+
+    expect(result.current.store.layers.edited).toBe(storedLayer);
+    expect(result.current.store.previewLayers.current).toEqual({});
+    expect(result.current.store.history).toEqual([]);
+    expect(consoleError).toHaveBeenCalledExactlyOnceWith(
+      'Unable to commit a tool preview after its layer inputs or lock state changed'
+    );
+    consoleError.mockRestore();
   });
 });
 

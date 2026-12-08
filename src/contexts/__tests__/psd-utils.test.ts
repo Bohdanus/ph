@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeCanvas, readPsd, writePsd, type Layer as PsdLayer, type PixelData } from 'ag-psd';
 
 import { loadPsd, savePsd } from '../psd-utils.ts';
+import { MAX_PSD_PIXELS } from '../../util/raster-limits.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { Layer } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
@@ -594,6 +595,51 @@ describe('PSD codec binary roundtrip', () => {
     await expect(
       savePsd({ input: layer({ pos: { x: 0, y: 0, width: 8000, height: 8000 } }) }, { width: 8000, height: 8000 })
     ).rejects.toThrow('budget');
+  });
+
+  it('accepts an export whose combined raster area is exactly the PSD budget', async () => {
+    const rowPixels = 8192;
+    const largeLayerHeight = (MAX_PSD_PIXELS - 2 * rowPixels) / (2 * rowPixels);
+    expect(largeLayerHeight).toBe(4095);
+
+    // The document and final row consume 8192 pixels each; two full-width
+    // layers consume the exact remainder without allocating their rasters.
+    const layers = {
+      largeA: layer({
+        id: 'large-a',
+        order: 0,
+        pos: { x: 0, y: 0, width: rowPixels, height: largeLayerHeight },
+      }),
+      largeB: layer({
+        id: 'large-b',
+        order: 1,
+        pos: { x: 0, y: 0, width: rowPixels, height: largeLayerHeight },
+      }),
+      finalRow: layer({ id: 'final-row', order: 2, pos: { x: 0, y: 0, width: rowPixels, height: 1 } }),
+    };
+    const stopBeforeRasterize = new Error('stop after budget validation');
+    const beforeRasterize = vi.fn(() => {
+      throw stopBeforeRasterize;
+    });
+
+    await expect(savePsd(layers, { width: rowPixels, height: 1 }, undefined, beforeRasterize)).rejects.toBe(
+      stopBeforeRasterize
+    );
+
+    expect(beforeRasterize).toHaveBeenCalledExactlyOnceWith();
+
+    const onePixelOverSentinel = new Error('over-budget PSD reached the pre-rasterization hook');
+    const onePixelOver = vi.fn(() => {
+      throw onePixelOverSentinel;
+    });
+    const excessiveLayers = {
+      ...layers,
+      extraPixel: layer({ id: 'extra-pixel', order: 3, pos: { x: 0, y: 0, width: 1, height: 1 } }),
+    };
+    await expect(savePsd(excessiveLayers, { width: rowPixels, height: 1 }, undefined, onePixelOver)).rejects.toThrow(
+      'PSD exceeds the 64 megapixel total raster budget'
+    );
+    expect(onePixelOver).not.toHaveBeenCalled();
   });
 
   it('rasterizes fractional geometry into enclosing integer bounds', async () => {

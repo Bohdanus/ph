@@ -1,9 +1,10 @@
-import { type PointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
+import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import type { Point, Selection, Size } from '../../contexts/general-types.ts';
 import {
   createCommittedRasterSelection,
@@ -31,15 +32,6 @@ type QuickSelectionToolAreaProps = {
   className?: string;
   canvasCtxRef?: RefObject<CanvasRenderingContext2D | null>;
   overlayCtxRef: RefObject<CanvasRenderingContext2D | null>;
-};
-
-type QuickSelectionDocumentContext = {
-  documentId: string;
-  documentRevision: number;
-  historyIndex: number;
-  branchRevision: number;
-  totalSize: Size;
-  documentFrame: DocumentFrame;
 };
 
 /**
@@ -111,6 +103,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     {
       canvasRef,
       containerRef,
+      getCurrentState,
       selections,
       totalSize,
       documentFrame: currentFrame,
@@ -129,15 +122,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const { getToolArgs } = useCurrentTool();
   const { clearSelections, commitSelection } = useSelectionHistory();
   const args = getToolArgs('quick-selection');
-  const currentDocumentContextRef = useRef<QuickSelectionDocumentContext | null>(null);
-  currentDocumentContextRef.current = {
-    documentId,
-    documentRevision,
-    historyIndex,
-    branchRevision,
-    totalSize: { ...totalSize },
-    documentFrame: { ...documentFrame },
-  };
 
   const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
     usePointerPosition({
@@ -148,12 +132,16 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   releasePointerRef.current = releasePointer;
 
   const pointerIdRef = useRef<number | null>(null);
+  const claimedPointerIdRef = useRef<number | null>(null);
+  const claimedGestureRef = useRef(false);
   const selectionDraftStartedRef = useRef(false);
   const strokeDocumentContextRef = useRef<{
     documentId: string;
     documentRevision: number;
     historyIndex: number;
     branchRevision: number;
+    activeSelectionId: string | null;
+    selections: Selection[];
     totalSize: Size;
     imageSize: Size;
     documentFrame: DocumentFrame;
@@ -301,6 +289,11 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       cancelAnimationFrame(previewAnimationFrameRef.current);
       previewAnimationFrameRef.current = null;
     }
+    if (claimedGestureRef.current) {
+      releaseDocumentGesture('quick-selection', claimedPointerIdRef.current);
+      claimedGestureRef.current = false;
+      claimedPointerIdRef.current = null;
+    }
     pointerIdRef.current = null;
     strokeDocumentContextRef.current = null;
     seedSamplerRef.current = null;
@@ -316,22 +309,24 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
   function isStrokeDocumentContextCurrent(): boolean {
     const context = strokeDocumentContextRef.current;
-    const current = currentDocumentContextRef.current;
+    const current = getCurrentState();
+    const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     return (
       context !== null &&
-      current !== null &&
       context.documentId === current.documentId &&
       context.documentRevision === current.documentRevision &&
       context.historyIndex === current.historyIndex &&
       context.branchRevision === current.branchRevision &&
+      context.activeSelectionId === current.activeSelectionId &&
+      context.selections === current.selections &&
       context.totalSize.width === current.totalSize.width &&
       context.totalSize.height === current.totalSize.height &&
       context.imageSize.width === current.totalSize.width &&
       context.imageSize.height === current.totalSize.height &&
-      context.documentFrame.x === current.documentFrame.x &&
-      context.documentFrame.y === current.documentFrame.y &&
-      context.documentFrame.width === current.documentFrame.width &&
-      context.documentFrame.height === current.documentFrame.height
+      context.documentFrame.x === liveFrame.x &&
+      context.documentFrame.y === liveFrame.y &&
+      context.documentFrame.width === liveFrame.width &&
+      context.documentFrame.height === liveFrame.height
     );
   }
 
@@ -348,10 +343,44 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     cancelSelectionDraft();
   }
 
+  const cancelCurrentStrokeRef = useRef(cancelCurrentStroke);
+  cancelCurrentStrokeRef.current = cancelCurrentStroke;
+  const documentScopeRef = useRef({ documentId, documentRevision });
+  useLayoutEffect(() => {
+    const previous = documentScopeRef.current;
+    documentScopeRef.current = { documentId, documentRevision };
+    if (previous.documentId !== documentId || previous.documentRevision !== documentRevision) {
+      if (pointerIdRef.current !== null || claimedGestureRef.current || selectionDraftStartedRef.current) {
+        cancelCurrentStrokeRef.current();
+      }
+    }
+  }, [documentId, documentRevision]);
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !args) return;
     if (renderSelector.source === 'pending') return;
+    if (isDocumentGestureOpen()) return;
     if (!isPointerDownValid(event)) return;
+
+    const current = getCurrentState();
+    const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    if (
+      current.documentId !== documentId ||
+      current.documentRevision !== documentRevision ||
+      current.historyIndex !== historyIndex ||
+      current.branchRevision !== branchRevision ||
+      current.activeSelectionId !== activeSelectionId ||
+      current.selections !== selections ||
+      current.totalSize.width !== totalSize.width ||
+      current.totalSize.height !== totalSize.height ||
+      liveFrame.x !== documentFrame.x ||
+      liveFrame.y !== documentFrame.y ||
+      liveFrame.width !== documentFrame.width ||
+      liveFrame.height !== documentFrame.height
+    ) {
+      releasePointer();
+      return;
+    }
 
     event.preventDefault();
 
@@ -364,12 +393,21 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         return;
       }
 
+      if (!claimDocumentGesture('quick-selection', event.pointerId)) {
+        releasePointer();
+        return;
+      }
+      claimedPointerIdRef.current = event.pointerId;
+      claimedGestureRef.current = true;
+
       const size = { width: imageData.width, height: imageData.height };
       strokeDocumentContextRef.current = {
         documentId,
         documentRevision,
         historyIndex,
         branchRevision,
+        activeSelectionId,
+        selections,
         totalSize: { ...totalSize },
         imageSize: size,
         documentFrame: { ...documentFrame },
@@ -558,6 +596,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={abortStroke}
+      onLostPointerCapture={abortStroke}
       style={{ userSelect: 'none' }}
     />
   );

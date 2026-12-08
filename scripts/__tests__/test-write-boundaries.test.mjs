@@ -32,9 +32,24 @@ const REVIEWED = {
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
     patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
   },
+  'entrypoint.test.mjs': {
+    scope:
+      'A symlink to the real scripts directory is created in a unique temporary directory and removed afterwards; the spawned script is quiet-command.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
+  'dispose-worktree-salvage-bytes.test.mjs': {
+    scope:
+      'The Git fixture is a unique temporary repository that is removed afterwards; Git is run with an explicit cwd.',
+    patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=1`,
+  },
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
+  },
+  'e2e-run-grace.test.mjs': {
+    scope:
+      'Fake Playwright and wrapper scripts live in a unique temporary directory; the spawned runner is always killed in cleanup.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=2 subprocess:spawn=1 filesystem-write:rmSync=1`,
   },
   'e2e-run.test.mjs': {
     scope:
@@ -121,6 +136,10 @@ const REVIEWED = {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
+  'install-hook.test.mjs': {
+    scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
+  },
   'orphan-branches.test.mjs': {
     scope:
       'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',
@@ -139,7 +158,7 @@ const REVIEWED = {
   'pin-playwright-browser-config.test.mjs': {
     scope:
       'The apply/restore regression uses an isolated OS temporary directory and runs the helper as a child process; its config and symlink-target fixtures are confined to that directory.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=2 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=3 filesystem-write:rmSync=3 filesystem-write:symlinkSync=1`,
   },
   'process-identity.test.mjs': {
     scope:
@@ -286,7 +305,7 @@ const REVIEWED = {
   'ph-lock.test.mjs': {
     scope:
       'Lock integration tests spawn temporary Node processes and create temporary lock directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawn=16 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=13 subprocess:spawn=16 subprocess:spawnSync=6`,
   },
   'reference-transaction.test.mjs': {
     scope:

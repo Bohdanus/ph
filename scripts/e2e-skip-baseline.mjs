@@ -2,8 +2,8 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join, posix as posixPath } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const BASELINE_VERSION = 2;
 const TEST_OUTCOMES = new Set(['expected', 'unexpected', 'flaky', 'skipped']);
 const EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
@@ -392,7 +392,7 @@ async function main() {
   process.stdout.write(`E2E skip baseline matches (${skipped.length} skipped tests).\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`E2E skip baseline failed: ${error.message}\n`);
     process.exitCode = 1;

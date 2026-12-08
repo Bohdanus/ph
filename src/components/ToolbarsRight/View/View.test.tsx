@@ -232,7 +232,35 @@ describe('view toolbar', () => {
     expect(store.setViewState).toHaveBeenNthCalledWith(2, { showPixelGrid: false });
   });
 
-  it('resets view from Hand Fit On Screen to default view state', () => {
+  it('preserves view preferences when resetting view from Hand Fit On Screen', () => {
+    store.viewState = {
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 30,
+      panX: 100,
+      panY: 50,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    };
+    render(<Hand />);
+
+    fireEvent.click(screen.getByTestId('hand-fit-on-screen'));
+
+    expect(store.setViewState).toHaveBeenCalledWith({
+      ...DEFAULT_VIEW_STATE,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    });
+  });
+
+  it('defaults view preferences when resetting a legacy view state without them', () => {
+    store.viewState = {
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 30,
+      panX: 100,
+      panY: 50,
+    };
     render(<Hand />);
 
     fireEvent.click(screen.getByTestId('hand-fit-on-screen'));

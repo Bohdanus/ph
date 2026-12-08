@@ -22,17 +22,15 @@ import {
 import { imageDataFrom } from '../../__tests__/fixtures/pixelCanvas.ts';
 
 /**
- * THE ONE SCENARIO LIST, shared by the logical and the pixel differentials.
+ * Scenario fixtures consumed by the durable pixel-parity suite.
  *
- * `history-replay.parity.test.ts` — the logical differential — and
- * `history-migration.pixel-parity.test.ts` — the pixel differential — must describe the SAME
- * documents, or "the two models agree" is a statement about two different corpora. So the
- * scenarios live here and each suite supplies only the dependencies that are the subject of its
- * comparison: the logical suite stubs `applyRasterTool` to identity because it compares replay
- * STATE, and the pixel suite passes the real one because it compares replay PIXELS.
+ * `history-migration.pixel-parity.test.ts` imports this list. The logical differential in
+ * `history-replay.parity.test.ts` keeps separate inline cases, so these suites do not currently
+ * prove logical and pixel parity over one shared corpus. Keep the case sets deliberately aligned
+ * when same-input parity is required.
  *
  * Nothing in this module imports a canvas or a registry. A scenario is a `HistoryItem[]` plus
- * the frame both models must report at the tip, so the same thirteen rows drive both suites.
+ * frame metadata; the pixel suite supplies the rendering dependencies.
  */
 
 export const paritySize: Size = { width: 400, height: 300 };

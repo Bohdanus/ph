@@ -51,6 +51,7 @@ import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './
 import { buildLandingMessage } from './lib/landing/message.mjs';
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
 const HEARTBEAT_MS = 30_000;
@@ -2581,7 +2582,7 @@ function runUnderLandLock(command) {
   return result.status ?? 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(SCRIPT_PATH)) {
+if (isEntryPoint(import.meta.url)) {
   const command =
     hasLandLock || process.argv[2] === 'watch'
       ? main()

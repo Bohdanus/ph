@@ -32,7 +32,7 @@ baseline mismatches).
 
 ### Known e2e environment-bound issues:
 
-- Visual baselines: capture Linux on the mirror's `ubuntu-latest` runner with `npm run test:e2e:mirror -- --linux-baselines --chat-id <native-id>`. Use the live EC2 host only for targeted ARM64 checks; see [`docs/FREE-REMOTE-COMPUTE.md`](../docs/FREE-REMOTE-COMPUTE.md).
+- Visual baselines: capture Linux on the mirror's `ubuntu-latest` runner with `npm run test:e2e:mirror -- --linux-baselines --chat-id <native-id>`. Use the live EC2 host only for targeted ARM64 checks; see [`FREE-REMOTE-COMPUTE.md`](../docs/FREE-REMOTE-COMPUTE.md).
 - Canvas rendering differences between headless Chrome on Linux/Windows and macOS
 - The suite runs headless in CI on a cross-platform matrix (Linux, Windows, macOS)
 
@@ -47,16 +47,11 @@ baseline mismatches).
 5. **Build** (`npm run build`) — bundler/vite build errors
 6. **Audit** (`npm audit --audit-level=high`) — high-severity vulnerability advisories
 7. **Upload app coverage** — coverage artifact missing (usually cascade from earlier failure)
-8. **Validate dispatch** — workflow dispatch validation failures
 
 ### `e2e-unit` job failures:
 
 1. **Unit test the e2e helpers** (`npm run test:e2e:unit`)
 2. **Cover the e2e helpers** (`npm run test:e2e:unit:coverage`)
-
-### `e2e-skip-baseline` job failures:
-
-1. Baseline capture failures on mirror runner
 
 ## E2E Failure Classification (OS-agnostic vs environment-bound)
 
@@ -123,10 +118,6 @@ failure is clearly about application logic, not rendering on a specific OS/brows
 
 ## Phase 1: Fetch & Analyze CI Failures
 
-### Step 1.0: Check known environment-bound issues
-
-Before classifying failures, check `e2e/OPEN_PROBLEMS.md` for documented environment-bound failures that may appear in the current run.
-
 ### Step 1.1: Identify the failing run
 
 ```bash
@@ -150,11 +141,13 @@ For each failing job, fetch logs with enough context to identify the root cause:
 
 ```bash
 GH_TOKEN=<token> gh run view <run-id> --log --job <job-id> | \
-  grep -E "^(Error:|error |Error |Failed |failed |FAIL|exit code|Exit code)" -A 3 -B 2
+  grep -E "^(error|warning|Error|##\[error|##\[warning)" -A 3
 ```
 
 **Subagent #1 (CI job analyzer)** receives the extracted logs and returns JSON.
-The example below shows a real lint failure (ESLint errors, not warnings):
+The example below is from an earlier run that explicitly failed on warnings; current
+CI invokes `npm run lint:check`, which reports ESLint warnings without failing on
+them alone:
 
 ```json
 {
@@ -164,18 +157,16 @@ The example below shows a real lint failure (ESLint errors, not warnings):
     {
       "stepName": "Lint",
       "stepConclusion": "failure",
-      "errorType": "lint-error",
-      "errorSummary": "ESLint errors found in 3 files",
+      "errorType": "lint-warning",
+      "errorSummary": "50 warnings treated as errors (0 errors)",
       "filesInvolved": ["src/components/DesktopHeader/DesktopHeader.tsx", ...],
-      "rootCause": "Unused variable 'x' + prettier formatting mismatch"
+      "rootCause": "react-refresh/only-export-components warnings + prettier formatting"
     }
   ],
   "fixableFailures": true,
   "requiresSourceChanges": true
 }
 ```
-
-**Note**: Current CI invokes `npm run lint:check` which fails on ESLint errors and Prettier formatting, not on warnings alone. The example above reflects actual failure mode.
 
 **Subagent #2 (e2e-unit job analyzer)** — same format for `e2e-unit` job.
 
@@ -199,8 +190,8 @@ or logic defects, returns:
       "reason": "Test interrupted: undo button not enabled — state management issue, not rendering"
     }
   ],
-  "logicDefects": ["sponge-tool.spec.ts:589"],
-  "envBoundFailures": ["visual-regression.spec.ts:83", ...]
+  "logicDefects": ["sponge-tool.spec.ts — Vibrance confines a saturate stroke to one gamut-boundary channel per pixel"],
+  "envBoundFailures": ["visual-regression.spec.ts — exports to JPEG matches visual baseline", ...]
 }
 ```
 
@@ -209,23 +200,37 @@ or logic defects, returns:
 ### Step 2.1: Create fix worktree
 
 ```bash
+# Run from an existing verified task worktree under `.kilo/worktrees`.
 git worktree list --porcelain
 # Set this to the absolute path from the stanza with: branch refs/heads/main
 MAIN_WORKTREE="<absolute-main-worktree-path>"
+: "${MAIN_WORKTREE:?Set MAIN_WORKTREE from the refs/heads/main worktree stanza}"
 TASK_NAME="fix-ci-failures-$(date +%Y%m%d)"
-TASK_WORKTREE="$MAIN_WORKTREE/.kilo/worktrees/$TASK_NAME"
+# Reject the example value before invoking Git with it.
+if [ "$MAIN_WORKTREE" = "<absolute-main-worktree-path>" ]; then
+  printf 'Replace the MAIN_WORKTREE placeholder with the path from the refs/heads/main stanza\n' >&2
+  exit 1
+fi
+GIT_COMMON_DIR="$(git -C "$MAIN_WORKTREE" rev-parse --path-format=absolute --git-common-dir)"
+PROJECT_ROOT="$(dirname "$GIT_COMMON_DIR")"
+# Keep task worktrees in the repository-managed directory, not nested inside MAIN_WORKTREE.
+case "$MAIN_WORKTREE" in
+  "$PROJECT_ROOT"/.kilo/worktrees/*) ;;
+  *) printf 'Selected main worktree is outside the repository-managed .kilo/worktrees directory: %s\n' "$MAIN_WORKTREE" >&2; exit 1 ;;
+esac
+TASK_WORKTREE="$PROJECT_ROOT/.kilo/worktrees/$TASK_NAME"
+# Before creating the worktree, verify the exact designated main checkout mapping.
+cd "$MAIN_WORKTREE" || exit 1
+pwd
+git -C "$MAIN_WORKTREE" rev-parse --show-toplevel
+git -C "$MAIN_WORKTREE" rev-parse --git-dir --git-common-dir
+test "$(pwd -P)" = "$(git rev-parse --show-toplevel)" || exit 1
+test "$(git rev-parse --abbrev-ref HEAD)" = "main" || exit 1
 git -C "$MAIN_WORKTREE" worktree add -b "task/$TASK_NAME" "$TASK_WORKTREE" main
-cd "$TASK_WORKTREE"
-git rev-parse --show-toplevel
+cd "$TASK_WORKTREE" || exit 1
+pwd
+git -C "$TASK_WORKTREE" rev-parse --show-toplevel
 git -C "$TASK_WORKTREE" rev-parse --git-dir --git-common-dir
-```
-
-**Free-model validation (mandatory before dispatching subagents):**
-
-```bash
-node scripts/free-model-pool.mjs --list
-node scripts/free-model-pool.mjs --openrouter-quota
-# Launch subagents via scripts/free-subagent-launcher.mjs with read-only-research profile
 ```
 
 ### Step 2.2: Dispatch read-only fix analysis
@@ -272,16 +277,32 @@ npm run build          # must pass
 ### Step 3.2: Commit
 
 ```bash
-cd <worktree>
+TASK_WORKTREE="<absolute-task-worktree-path>"
+: "${TASK_WORKTREE:?Set TASK_WORKTREE to the verified absolute task worktree path}"
+cd "$TASK_WORKTREE" || exit 1
+pwd
+git -C "$TASK_WORKTREE" rev-parse --show-toplevel
+git -C "$TASK_WORKTREE" rev-parse --git-dir --git-common-dir
+test "$(pwd -P)" = "$(git rev-parse --show-toplevel)" || exit 1
+# Stop if this is not the expected task-worktree mapping.
 # Stage only specific files, never git add -A
-git add <fix-files...>    # the specific files the coordinator changed and reviewed
+git add path/to/fix-file  # replace with each specific file the coordinator changed and reviewed
 
+# Use the current host's configured Git identity; do not hardcode another host's identity.
 # Resolve the native session ID for the current host using docs/CHAT-ID.md.
 # Verify the match; do not guess or select the first database row.
 CHAT_ID="<verified-native-session-id>"
+if [ "$CHAT_ID" = "<verified-native-session-id>" ]; then
+  printf 'Resolve and verify the current host chat ID before committing\n' >&2
+  exit 1
+fi
 
-git -c user.name="Kilo" -c user.email="kilo@kilo.ai" commit \
-  -m "Fix CI failures: <description of the fixes>" \
+pwd
+git -C "$TASK_WORKTREE" rev-parse --show-toplevel
+git -C "$TASK_WORKTREE" rev-parse --git-dir --git-common-dir
+test "$(pwd -P)" = "$(git rev-parse --show-toplevel)" || exit 1
+# Recheck the mapping before the commit mutation; stop if anything is unexpected.
+git commit -m "Fix CI failures: <description of the fixes>" \
   -m "Chat: $CHAT_ID"
 ```
 
@@ -292,7 +313,7 @@ The skill handles:
 
 1. Re-reading status and diff before staging
 2. Running independent code review
-3. Passing tsc/build/test/test:e2e
+3. Passing applicable lint, typecheck, build, and unit-test gates; broad E2E validation uses the mirror workflow
 4. Merging with `Branch:` trailer
 
 ## E2E Failure Documentation Protocol
@@ -318,12 +339,6 @@ exhausted, do not silently fall back to paid inference; follow `MODELS.md` for t
 authorization and budget checks. In Codex, follow `docs/CODEX-ORCHESTRATION.md` instead of assuming
 Kilo task routing is available.
 
-**Preferred free route**: Nemotron 3 Ultra (free) via Kilo provider, variant `high` (MODELS.md defaults table).
-**Provider routing order**: Kilo → OpenRouter → Groq → OpenCode (MODELS.md §Routing).
-**Quotas**: Kilo 200 req/hr/IP, OpenRouter 1000 req/day (20/min), Groq per-org (requires `GROQ_FREE_PLAN=1`).
-**Validation**: Run `node scripts/free-model-pool.mjs --list` and `node scripts/free-model-pool.mjs --openrouter-quota` before dispatch.
-**Launch via**: `scripts/free-subagent-launcher.mjs` with `read-only-research` profile.
-
 ## Example Workflow
 
 ```bash
@@ -334,21 +349,15 @@ GH_TOKEN=$GH_TOKEN gh run list --repo <owner>/<repo> --limit 5
 GH_TOKEN=$GH_TOKEN gh api repos/<owner>/<repo>/actions/runs/<run-id>/jobs
 
 # 3. Get logs for the failing job
-GH_TOKEN=$GH_TOKEN gh run view <run-id> --log --job <job-id> | grep -E "^(Error:|error |Error |Failed |failed |FAIL|exit code|Exit code)" -A 3 -B 2
+GH_TOKEN=$GH_TOKEN gh run view <run-id> --log --job <job-id> | grep -E "error|warning" -A 3
 
-# 4. Check e2e/OPEN_PROBLEMS.md for known environment-bound failures
+# 4. Create the worktree using the verified MAIN_WORKTREE and TASK_WORKTREE from Step 2.1.
 
-# 5. Create the worktree using the verified MAIN_WORKTREE and TASK_WORKTREE from Step 2.1.
-
-# 6. Free-model validation
-node scripts/free-model-pool.mjs --list
-node scripts/free-model-pool.mjs --openrouter-quota
-
-# 7. Fix files, verify locally
+# 5. Fix files, verify locally
 npm run lint:check && npm run tsc && npm run test
 
-# 8. Commit with Chat trailer
-# 9. Merge via worktree-merge-harvest skill
+# 6. Commit with Chat trailer
+# 7. Merge via worktree-merge-harvest skill
 ```
 
 ## Never
@@ -356,16 +365,6 @@ npm run lint:check && npm run tsc && npm run test
 - Attempt to fix visual regression or canvas rendering e2e failures
 - Weaken assertions, add skips, or suppress failures to make CI green
 - Use `git add -A` — stage specific files only
-- Merge without passing lint + typecheck + tests locally first
+- Merge without passing lint, typecheck, and unit-test gates locally, plus required E2E mirror validation
 - Fix e2e environment-bound failures by changing code — document them instead
 - Forget the Chat trailer on commits
-
----
-
-## Constraints (Enforced)
-
-- **Free subagents must use `read-only-research` profile** (`.kilo/agent/read-only-research.md`) with Nemotron 3 Ultra via Kilo provider
-- **Run `node scripts/free-model-pool.mjs --list` and `--openrouter-quota`** before launching free subagents
-- **Launch free subagents via `scripts/free-subagent-launcher.mjs`** for catalog validation
-- **One file per subagent** — never two agents on the same file
-- **Worktree verification**: run `git -C <worktree> rev-parse --git-dir --git-common-dir` after creation

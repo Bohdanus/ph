@@ -4,7 +4,7 @@ import { isEqual } from 'lodash-es';
 import { useStore, type StoreData, type StoreDispatch } from './StoreContext.tsx';
 import { SELECTION_ACTION } from '../util/constants.ts';
 import { planHistoryAppend } from './history-append.ts';
-import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
+import { documentFrameFromSize } from './document-frame.ts';
 import type { Selection } from './general-types.ts';
 import type { SelectionSnapshot } from './history-model.ts';
 import { selectionSnapshot } from './selection-baseline.ts';
@@ -76,15 +76,10 @@ function committedSelectionUpdate(
   };
 }
 
-export type SelectionClearInput = Readonly<
-  Pick<
-    StoreData,
-    'selections' | 'activeSelectionId' | 'selectionCleared' | 'history' | 'historyIndex' | 'branchRevision'
-  > & {
-    documentFrame: DocumentFrame;
-    dispatch: StoreDispatch;
-  }
->;
+export type SelectionClearInput = Readonly<{
+  getCurrentState: () => StoreData;
+  dispatch: StoreDispatch;
+}>;
 
 /**
  * Clear every selection as one undoable document edit, without being a hook.
@@ -99,19 +94,17 @@ export type SelectionClearInput = Readonly<
  * `durableEntry` and therefore forced a whole-timeline reconversion on every
  * tool switch.
  *
- * It takes the store fields it reads rather than the whole state, so a
- * `useCallback` caller keeps a dependency list it can account for.
+ * It reads the synchronous store snapshot at invocation time, so retained
+ * callbacks and same-turn callers do not append against an older render.
  */
-export function appendSelectionClear({
-  selections,
-  activeSelectionId,
-  selectionCleared,
-  history,
-  historyIndex,
-  branchRevision,
-  documentFrame,
-  dispatch,
-}: SelectionClearInput): void {
+export function appendSelectionClear({ getCurrentState, dispatch }: SelectionClearInput): void {
+  // This helper can run more than once before React renders again (including
+  // from useApp's tool-switch path). Resolve the store's synchronous state at
+  // the write boundary so the selection snapshot and append point rebase on
+  // every accepted same-turn commit.
+  const currentState = getCurrentState();
+  const { selections, activeSelectionId, selectionCleared, history, historyIndex, branchRevision = 0 } = currentState;
+  const documentFrame = currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize);
   // The store always carries an array, so this only normalises a state shape
   // that cannot occur in production. It keeps the guard — and therefore this
   // writer — total, so a malformed snapshot is a no-op instead of an exception
@@ -214,20 +207,7 @@ export function appendSelectionClear({
  * called outside a component render.
  */
 export const useSelectionHistory = () => {
-  const [
-    {
-      selections,
-      activeSelectionId,
-      selectionCleared,
-      totalSize,
-      documentFrame: currentFrame,
-      history,
-      historyIndex,
-      branchRevision = 0,
-    },
-    dispatch,
-  ] = useStore();
-  const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
+  const [{ getCurrentState }, dispatch] = useStore();
 
   /**
    * Clear every selection as one undoable document edit.
@@ -242,18 +222,8 @@ export const useSelectionHistory = () => {
    * marker-only bump.
    */
   const clearSelections = useCallback(
-    () =>
-      appendSelectionClear({
-        selections,
-        activeSelectionId,
-        selectionCleared,
-        history,
-        historyIndex,
-        branchRevision,
-        documentFrame,
-        dispatch,
-      }),
-    [activeSelectionId, dispatch, documentFrame, history, historyIndex, branchRevision, selectionCleared, selections]
+    () => appendSelectionClear({ getCurrentState, dispatch }),
+    [dispatch, getCurrentState]
   );
 
   /**
@@ -275,6 +245,17 @@ export const useSelectionHistory = () => {
    */
   const commitSelection = useCallback(
     (selection: Selection, mode: SelectionCommitMode) => {
+      // Gesture callbacks may be retained across a same-turn dispatch. Read the
+      // synchronous store here rather than rebuilding the selection array and
+      // history baseline from the render that created this callback.
+      const currentState = getCurrentState();
+      const selections = currentState.selections;
+      const activeSelectionId = currentState.activeSelectionId;
+      const history = currentState.history;
+      const historyIndex = currentState.historyIndex;
+      const branchRevision = currentState.branchRevision ?? 0;
+      const documentFrame = currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize);
+
       // Same normalisation as `clearSelections`: the store always carries an
       // array, so this only keeps the guard total against a malformed snapshot.
       const existing = Array.isArray(selections) ? selections : [];
@@ -351,7 +332,7 @@ export const useSelectionHistory = () => {
         dispatch({ type: 'COMMIT_DOCUMENT_EDIT', payload: { updates, historyItem: createHistoryItem(item, id) } });
       }
     },
-    [activeSelectionId, dispatch, documentFrame, history, historyIndex, branchRevision, selections]
+    [dispatch, getCurrentState]
   );
 
   /**
@@ -365,26 +346,27 @@ export const useSelectionHistory = () => {
    * `commitSelection`'s unchanged-state no-op, so it appends nothing.
    */
   const selectAll = useCallback(() => {
-    const activeSelection = (Array.isArray(selections) ? selections : []).find(
-      (selection) => selection.id === activeSelectionId
-    );
+    const currentState = getCurrentState();
+    const currentSelections = Array.isArray(currentState.selections) ? currentState.selections : [];
+    const activeSelection = currentSelections.find((selection) => selection.id === currentState.activeSelectionId);
+    const currentFrame = currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize);
     const local = createCommittedRectangleSelection({
       // Reusing the active id is what lets a repeated Select All compare equal
       // to the state it would produce; a fresh id would always look like a change.
       id: activeSelection?.id ?? uuidv4(),
-      rect: { x1: 0, y1: 0, x2: totalSize.width, y2: totalSize.height },
-      imageSize: totalSize,
+      rect: { x1: 0, y1: 0, x2: currentState.totalSize.width, y2: currentState.totalSize.height },
+      imageSize: currentState.totalSize,
     });
     if (!local) return;
 
     commitSelection(
       {
         ...local,
-        pos: { ...local.pos, x: local.pos.x + documentFrame.x, y: local.pos.y + documentFrame.y },
+        pos: { ...local.pos, x: local.pos.x + currentFrame.x, y: local.pos.y + currentFrame.y },
       },
       'replace'
     );
-  }, [activeSelectionId, commitSelection, documentFrame.x, documentFrame.y, selections, totalSize]);
+  }, [commitSelection, getCurrentState]);
 
   return { clearSelections, commitSelection, selectAll };
 };

@@ -491,22 +491,6 @@ test('feathered selection edges keep matching preview and committed paint covera
       message: 'the committed feathered paint becomes visible at the selection center',
     })
     .toBe(true);
-  const committed = await screenshotCanvas(page, box);
-  const committedEdge = await sampleScreenshot(committed, featheredEdge!.x, centerScreenshotY);
-  expect(committedEdge, 'the feathered edge remains inside the canvas after commit').toBeDefined();
-  // Preview and commit composite through separate canvas surfaces. Their integer channel
-  // rounding can differ by one level at a soft mask edge even when coverage is equivalent.
-  const maxEdgeChannelDelta = Math.max(
-    Math.abs((committedEdge?.red ?? 0) - (featheredEdge!.preview?.red ?? 0)),
-    Math.abs((committedEdge?.green ?? 0) - (featheredEdge!.preview?.green ?? 0)),
-    Math.abs((committedEdge?.blue ?? 0) - (featheredEdge!.preview?.blue ?? 0))
-  );
-  expect(
-    maxEdgeChannelDelta,
-    `feathered edge pixels match across pointer-up at document x=${featheredEdge!.documentX}`
-  ).toBeLessThanOrEqual(1);
-  expect(await sampleScreenshot(committed, centerScreenshotX, centerScreenshotY)).toEqual(previewInside);
-
   const committedScanline = await page.evaluate(({ startX, y, width }) => {
     const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
     const context = workspaceCanvas?.getContext('2d');
@@ -515,6 +499,7 @@ test('feathered selection edges keep matching preview and committed paint covera
   }, previewScanline);
   let maxScanlineDelta = 0;
   let worstPixelX = previewScanline.startX;
+  let worstExpected: number[] | null = null;
   for (let pixel = 0; pixel < previewScanline.width; pixel += 1) {
     const offset = pixel * 4;
     const sourceAlpha = previewScanline.preview[offset + 3]! / 255;
@@ -535,12 +520,42 @@ test('feathered selection edges keep matching preview and committed paint covera
       if (delta > maxScanlineDelta) {
         maxScanlineDelta = delta;
         worstPixelX = previewScanline.startX + pixel;
+        worstExpected = expected;
       }
     }
   }
+  const worstPixelOffset = (worstPixelX - previewScanline.startX) * 4;
+  const worstRawSample = {
+    baseline: previewScanline.baseline.slice(worstPixelOffset, worstPixelOffset + 4),
+    overlay: previewScanline.preview.slice(worstPixelOffset, worstPixelOffset + 4),
+    expected: worstExpected,
+    committed: committedScanline.slice(worstPixelOffset, worstPixelOffset + 4),
+  };
   expect(
     maxScanlineDelta,
-    `the full feathered preview row matches committed device pixels at DPR ${previewScanline.dpr}; ` +
-      `largest difference ${maxScanlineDelta} at backing pixel x=${worstPixelX}`
+    'the full feathered preview row matches committed device pixels at DPR ' +
+      previewScanline.dpr +
+      '; largest difference ' +
+      maxScanlineDelta +
+      ' at backing pixel x=' +
+      worstPixelX +
+      '; sample=' +
+      JSON.stringify(worstRawSample)
   ).toBeLessThanOrEqual(1);
+
+  const committed = await screenshotCanvas(page, box);
+  const committedEdge = await sampleScreenshot(committed, featheredEdge!.x, centerScreenshotY);
+  expect(committedEdge, 'the feathered edge remains inside the canvas after commit').toBeDefined();
+  // Preview and commit composite through separate canvas surfaces. Their integer channel
+  // rounding can differ by one level at a soft mask edge even when coverage is equivalent.
+  const maxEdgeChannelDelta = Math.max(
+    Math.abs((committedEdge?.red ?? 0) - (featheredEdge!.preview?.red ?? 0)),
+    Math.abs((committedEdge?.green ?? 0) - (featheredEdge!.preview?.green ?? 0)),
+    Math.abs((committedEdge?.blue ?? 0) - (featheredEdge!.preview?.blue ?? 0))
+  );
+  expect(
+    maxEdgeChannelDelta,
+    `feathered edge pixels match across pointer-up at document x=${featheredEdge!.documentX}`
+  ).toBeLessThanOrEqual(1);
+  expect(await sampleScreenshot(committed, centerScreenshotX, centerScreenshotY)).toEqual(previewInside);
 });

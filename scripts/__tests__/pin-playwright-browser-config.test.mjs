@@ -166,3 +166,33 @@ describe('pinPlaywrightBrowserConfig', () => {
     }
   });
 });
+
+describe('the trusted browser patcher as CI stages it', () => {
+  // CI sparse-checks out ONLY this file from the trusted workflow ref and copies it alone into
+  // $RUNNER_TEMP (ci.yml, focused-e2e.yml, capture-linux-baselines.yml,
+  // capture-platform-export-baselines.yml). A relative import there fails with
+  // ERR_MODULE_NOT_FOUND before Playwright starts, so the file must depend on node: built-ins only.
+  const source = path.join(import.meta.dirname, '..', 'pin-playwright-browser-config.mjs');
+
+  it('imports nothing but node: built-ins', () => {
+    const specifiers = [
+      ...readFileSync(source, 'utf8').matchAll(/^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]/gm),
+    ].map((match) => match[1]);
+    expect(specifiers.length).toBeGreaterThan(0);
+    expect(specifiers.filter((specifier) => !specifier.startsWith('node:'))).toEqual([]);
+  });
+
+  it('runs when copied alone into an otherwise empty directory', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ph-trusted-patcher-'));
+    try {
+      const staged = path.join(directory, 'pin-playwright-browser-config.mjs');
+      writeFileSync(staged, readFileSync(source));
+      const result = spawnSync(process.execPath, [staged, 'not-a-mode'], { cwd: directory, encoding: 'utf8' });
+      expect(result.stderr).not.toContain('ERR_MODULE_NOT_FOUND');
+      expect(result.stderr).toContain('Usage: node pin-playwright-browser-config.mjs <apply|restore|verify>');
+      expect(result.status).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
