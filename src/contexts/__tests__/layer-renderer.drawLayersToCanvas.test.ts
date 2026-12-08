@@ -707,6 +707,32 @@ describe('drawLayersToCanvas', () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  it('re-rasterizes a promoted Text source at the destination backing scale', () => {
+    // A committed Type layer's tmpCanvas is promoted to `bitmap`, after which the renderer
+    // rematerializes the text from its source. At DPR 2 that raster must be built at 2x, the
+    // same scale history replay uses, or undo/redo paints different pixels than the commit.
+    const target = createTargetCanvas();
+    const pos = { x: 4, y: 6, width: 20, height: 10 };
+    const source: ToolLayerSource = {
+      kind: 'tool',
+      pos,
+      backingScale: 2,
+      args: { toolName: 'text', text: 'HI', kind: 'point', color: '#ff0000', fontSize: 8 } as ToolLayerSource['args'],
+    };
+    const layer = createImageLayer('text-layer', pos, { source, bitmap: createBitmap(40, 20), tmpCanvas: null });
+    const raster = createBitmap(40, 20) as BitmapSource;
+    const imageProcessor = vi
+      .spyOn(toolProcessors.text, 'imageProcessor')
+      .mockImplementation(() => () => [raster as OffscreenCanvas]);
+
+    expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480), undefined, 2)).toBe(true);
+
+    expect(imageProcessor).toHaveBeenCalledWith(expect.objectContaining({ size: pos, backingScale: 2 }));
+    const staging = contextMockFor(stagingCanvasFor(target.canvas));
+    expect(staging.drawImage).toHaveBeenCalledWith(raster, 4, 6, 20, 10);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
   it('uses a pending Draw tmpCanvas instead of re-rasterizing its source args', () => {
     const target = createTargetCanvas();
     const pos = { x: 4, y: 6, width: 20, height: 10 };

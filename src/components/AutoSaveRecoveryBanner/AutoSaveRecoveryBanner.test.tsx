@@ -75,16 +75,20 @@ describe('AutoSaveRecoveryBanner', () => {
     await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1));
   });
 
-  it('calls onDismiss when Escape is pressed', async () => {
+  it('never dismisses (and so never deletes the copy) when Escape is pressed', () => {
     const onDismiss = vi.fn().mockResolvedValue(undefined);
+    const onRecover = vi.fn().mockResolvedValue(undefined);
     render(
-      <AutoSaveRecoveryBanner metadata={baseMetadata} recovering={false} onRecover={noop} onDismiss={onDismiss} />
+      <AutoSaveRecoveryBanner metadata={baseMetadata} recovering={false} onRecover={onRecover} onDismiss={onDismiss} />
     );
 
     const dialog = screen.getByRole('alertdialog');
     expect(dialog.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onRecover).not.toHaveBeenCalled();
+    expect(dialog).toBeInTheDocument();
   });
 
   it('has role="alertdialog"', () => {

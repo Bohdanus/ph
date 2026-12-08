@@ -84,7 +84,7 @@ function createPsdDocument(): PsdDocument {
   return { size: { width: 20, height: 30 }, warnings: [], layers: { top: layer } };
 }
 
-function useUploadPsd(): Promise<void> {
+function useUploadPsd(): Promise<boolean> {
   return useApp().setImageFromUpload({ fileName: 'design.psd', document: createMutablePsdDocument() });
 }
 

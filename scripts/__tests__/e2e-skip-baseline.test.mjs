@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertE2ESkipBaseline,
   assertE2ESkipBaselineAcrossShards,
+  classifyE2EReport,
   collectSkippedTests,
 } from '../e2e-skip-baseline.mjs';
 
@@ -175,17 +177,25 @@ describe('E2E skipped-test baseline', () => {
     expect(assertE2ESkipBaseline(report, baseline())).toEqual([photopea, viewportDrawing]);
   });
 
-  it.each([
-    ['interrupted', [{ retry: 0, status: 'interrupted' }]],
-    ['not started', []],
-  ])('rejects %s tests that the reporter marks skipped without a skip expectation', (_state, results) => {
+  it('reports an interrupted expected-pass test as incomplete coverage, not as a skip', () => {
     const report = reportWith();
     const skippedTest = report.suites[0].specs[0].tests[0];
     skippedTest.expectedStatus = 'passed';
-    skippedTest.results = results;
+    skippedTest.results = [{ retry: 0, status: 'interrupted' }];
 
     expect(() => collectSkippedTests(report)).toThrow(
-      /marks a test skipped without a skip\/failure expectation: export\/photopea\.spec\.ts.*expectedStatus "passed"/
+      /^INCOMPLETE COVERAGE.*\n {2}Playwright JSON report was interrupted \(1 test attempt ended "interrupted"\); 1 expected-to-run test did not run, so it is not a skip:\n {4}export\/photopea\.spec\.ts.*\(expectedStatus "passed"; 1 attempt ended "interrupted"\)$/
+    );
+  });
+
+  it('fails an expected-pass test with no attempt when the report records no interruption to explain it', () => {
+    const report = reportWith();
+    const skippedTest = report.suites[0].specs[0].tests[0];
+    skippedTest.expectedStatus = 'passed';
+    skippedTest.results = [];
+
+    expect(() => collectSkippedTests(report)).toThrow(
+      /^INCOMPLETE COVERAGE.*\n {2}Playwright JSON report reports 1 expected-to-run test as skipped without a skip annotation, and the report records no global timeout or interrupted attempt that explains it:\n {4}export\/photopea\.spec\.ts.*\(expectedStatus "passed"; no attempt started\)$/
     );
   });
 
@@ -477,4 +487,310 @@ describe('E2E skipped-test baseline', () => {
       await rm(tempDirectory, { recursive: true, force: true });
     }
   });
+});
+
+// Real CI reports from the runs that exposed the misdiagnosis, trimmed as the fixture's
+// description says; each entry's `source` records the run, attempt, artifact and digest.
+const ciFixture = JSON.parse(
+  readFileSync(join(import.meta.dirname, 'fixtures', 'e2e-skip-baseline-ci-reports.json'), 'utf8')
+);
+// A complete report for every matrix position, taken from the same three runs.
+const COMPLETE_CI_REPORTS = [
+  '214/linux-1',
+  '214/linux-2',
+  '214/macos-1',
+  '208/windows-1',
+  '214/windows-2',
+  '211/macos-2',
+];
+// CI #214 uploaded five reports: macOS shard 2 was cancelled and Windows shard 1 timed out.
+const CI_214_REPORTS = ['214/linux-1', '214/linux-2', '214/macos-1', '214/windows-1', '214/windows-2'];
+const INCOMPLETE_COVERAGE_TITLE = 'INCOMPLETE COVERAGE: the E2E reports do not account for every expected-to-run test:';
+const sidebarSkip = {
+  specId: 'sidebar-right-click-test-id',
+  projectId: 'google-chrome-project-id',
+  file: 'sidebar-flyout.spec.ts',
+  titlePath: ['right-click does not open flyout for single-tool groups'],
+  projectName: 'Google Chrome',
+};
+
+function ciPosition(key) {
+  const [platform, shard] = key.split('/')[1].split('-');
+  return { platform, shard: Number(shard) };
+}
+
+function ciShards(keys) {
+  return keys.map((key) => ({ ...ciPosition(key), report: structuredClone(ciFixture.reports[key].report) }));
+}
+
+function ciFailure(shards, skipBaseline = ciFixture.baseline) {
+  try {
+    assertE2ESkipBaselineAcrossShards(shards, skipBaseline);
+  } catch (error) {
+    return error.message;
+  }
+  throw new Error('Expected the E2E skip baseline check to fail');
+}
+
+function findCiTest(suites, title) {
+  for (const suite of suites) {
+    const spec = suite.specs.find((candidate) => candidate.title === title);
+    if (spec) return spec.tests[0];
+    const nested = findCiTest(suite.suites, title);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function ciArtifact(key, provenance = '47913571787-attempt-1') {
+  const { platform, shard } = ciPosition(key);
+  return [`playwright-report-${platform}-shard-${shard}-${provenance}`, JSON.stringify(ciFixture.reports[key].report)];
+}
+
+async function runSkipBaselineCli(artifacts) {
+  const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));
+  const artifactsDirectory = join(tempDirectory, 'artifacts');
+  const baselinePath = join(tempDirectory, 'skip-baseline.json');
+
+  try {
+    await writeFile(baselinePath, JSON.stringify(ciFixture.baseline));
+    for (const [name, contents] of artifacts) {
+      const reportDirectory = join(artifactsDirectory, name, 'test-results');
+      await mkdir(reportDirectory, { recursive: true });
+      await writeFile(join(reportDirectory, 'results.json'), contents);
+    }
+    return await execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath]);
+  } finally {
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+describe('E2E skip baseline with interrupted CI shards (#208, #211, #214)', () => {
+  it('passes six complete CI reports whose only skips are reviewed', () => {
+    expect(assertE2ESkipBaselineAcrossShards(ciShards(COMPLETE_CI_REPORTS), ciFixture.baseline)).toHaveLength(2);
+  });
+
+  it("separates a timed-out shard's unrun tests from its reviewed skip", () => {
+    const { skipped, notRun, interruption } = classifyE2EReport(ciFixture.reports['214/windows-1'].report);
+
+    expect(skipped.map((identity) => identity.file)).toEqual(['export/photopea.spec.ts']);
+    expect(notRun).toHaveLength(12);
+    expect(notRun.every(({ expectedStatus }) => expectedStatus === 'passed')).toBe(true);
+    expect(notRun.filter(({ attempts }) => attempts.length)).toEqual([
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          titlePath: [
+            'Paint tools',
+            'Clone stamp',
+            'an unaligned clone stamp stroke samples forward from the original source',
+          ],
+        }),
+        attempts: ['skipped'],
+      }),
+    ]);
+    expect(interruption).toEqual(['Timed out waiting 1200s for the test suite to run']);
+  });
+
+  it('#214: reports the missing macOS shard 2 and the timed-out Windows shard 1 separately, with no skip diagnosis', () => {
+    const message = ciFailure(ciShards(CI_214_REPORTS));
+    const lines = message.split('\n');
+
+    expect(lines.slice(0, 3)).toEqual([
+      INCOMPLETE_COVERAGE_TITLE,
+      '  Missing E2E shard report(s): macos shard 2',
+      '  windows shard 1 was interrupted (Timed out waiting 1200s for the test suite to run); 12 expected-to-run tests did not run, so they are not skips:',
+    ]);
+    expect(lines).toHaveLength(15);
+    expect(lines).toContain(
+      '    paint-tools.spec.ts :: Paint tools › Clone stamp › an unaligned clone stamp stroke samples forward from the original source ' +
+        '(project "Google Chrome", id "Google Chrome"; d8b6a4f2e9429a6d2425-410c98987056ebba8fe2) (expectedStatus "passed"; 1 attempt ended "skipped")'
+    );
+  });
+
+  it.each([
+    [
+      '#211',
+      '211/windows-1',
+      '  windows shard 1 was interrupted (Timed out waiting 1200s for the test suite to run); 3 expected-to-run tests did not run, so they are not skips:',
+      'Document zoom/pan coordinate mapping › a draw stroke maps to correct document coordinates after zoom',
+      '(expectedStatus "passed"; 1 attempt ended "skipped")',
+      5,
+    ],
+    [
+      '#208',
+      '208/windows-2',
+      '  windows shard 2 was interrupted (Timed out waiting 1200s for the test suite to run; 1 test attempt ended "interrupted"); 8 expected-to-run tests did not run, so they are not skips:',
+      'Zoom tool › keeps a long slider fixed while a pointer drag crosses 100%',
+      '(expectedStatus "passed"; no attempt started)',
+      10,
+    ],
+  ])(
+    '%s: reports only the timed-out shard as incomplete coverage',
+    (_run, timedOutReport, summary, title, attempts, lineCount) => {
+      const position = timedOutReport.slice(timedOutReport.indexOf('/'));
+      const shards = ciShards(COMPLETE_CI_REPORTS.map((key) => (key.endsWith(position) ? timedOutReport : key)));
+      const lines = ciFailure(shards).split('\n');
+
+      expect(lines.slice(0, 2)).toEqual([INCOMPLETE_COVERAGE_TITLE, summary]);
+      expect(lines).toHaveLength(lineCount);
+      expect(lines.find((line) => line.includes(title))).toMatch(new RegExp(`${attempts.replace(/[()]/g, '\\$&')}$`));
+    }
+  );
+
+  it('fails five complete reports for the missing shard alone', () => {
+    const shards = ciShards(COMPLETE_CI_REPORTS.filter((key) => key !== '211/macos-2'));
+
+    expect(ciFailure(shards)).toBe(`${INCOMPLETE_COVERAGE_TITLE}\n  Missing E2E shard report(s): macos shard 2`);
+  });
+
+  it.each([
+    ['no errors', []],
+    ['only its teardown timeout', ciFixture.reports['214/windows-1'].report.errors.slice(1)],
+  ])('does not treat a report with %s as interrupted, and still fails its unrun tests', (_case, errors) => {
+    const shards = ciShards(COMPLETE_CI_REPORTS.map((key) => (key === '208/windows-1' ? '214/windows-1' : key)));
+    shards[3].report.errors = errors;
+    const lines = ciFailure(shards).split('\n');
+
+    expect(lines.slice(0, 2)).toEqual([
+      INCOMPLETE_COVERAGE_TITLE,
+      '  windows shard 1 reports 12 expected-to-run tests as skipped without a skip annotation, and the report records no global timeout or interrupted attempt that explains it:',
+    ]);
+    expect(lines).toHaveLength(14);
+  });
+
+  it('takes interruption evidence only from the report that recorded it', () => {
+    const shards = ciShards(COMPLETE_CI_REPORTS.map((key) => (key === '208/windows-1' ? '214/windows-1' : key)));
+    const linuxPhotopea = findCiTest(shards[0].report.suites, photopea.titlePath[0]);
+    linuxPhotopea.expectedStatus = 'passed';
+    linuxPhotopea.annotations = [];
+    linuxPhotopea.results = [];
+    const message = ciFailure(shards);
+
+    expect(message).toContain(
+      '\n  linux shard 1 reports 1 expected-to-run test as skipped without a skip annotation, and the report records no global timeout or interrupted attempt that explains it:\n' +
+        '    export/photopea.spec.ts :: exports to PSD and verifies in Photopea'
+    );
+    expect(message).toContain(
+      '\n  windows shard 1 was interrupted (Timed out waiting 1200s for the test suite to run); 12 '
+    );
+    expect(message).toMatch(
+      /\n {2}reviewed skip not confirmed on linux because its coverage is incomplete: export\/photopea\.spec\.ts [^\n]*$/
+    );
+    expect(message).not.toMatch(/no longer skipped|unexpected skip/i);
+  });
+
+  it('keeps a true unexpected skip in complete reports a skip-baseline failure', () => {
+    const shards = ciShards(COMPLETE_CI_REPORTS);
+    appendSkippedSpec(shards[0].report, sidebarSkip);
+
+    expect(ciFailure(shards)).toMatch(
+      /^Skipped-test set differs from e2e\/skip-baseline\.json:\n {2}Unexpected skip in linux shard 1: sidebar-flyout\.spec\.ts :: [^\n]*$/
+    );
+  });
+
+  it('keeps reviewed skips bound to the baseline in complete reports', () => {
+    const withoutMetaKey = { ...ciFixture.baseline, skippedTests: ciFixture.baseline.skippedTests.slice(0, 1) };
+
+    expect(ciFailure(ciShards(COMPLETE_CI_REPORTS), withoutMetaKey)).toMatch(
+      /^Skipped-test set differs[^\n]*\n {2}Unexpected skip in linux shard 2: view-menu-keyboard-shortcuts\.spec\.ts [^\n]*\n {2}Unexpected skip in windows shard 2: view-menu-keyboard-shortcuts\.spec\.ts [^\n]*$/
+    );
+  });
+
+  it("reports an unexpected skip and a rejected outcome next to #214's incomplete coverage", () => {
+    const shards = ciShards(CI_214_REPORTS);
+    appendExpectedFailureSpec(shards[0].report, {
+      specId: 'expected-failure-test-id',
+      projectId: 'google-chrome-project-id',
+      file: 'expected-failure.spec.ts',
+      titlePath: ['known failure hidden by test.fail'],
+      projectName: 'Google Chrome',
+    });
+    appendSkippedSpec(shards[1].report, sidebarSkip);
+    const message = ciFailure(shards);
+
+    expect(message).toContain(
+      '\n  Missing E2E shard report(s): macos shard 2\n  windows shard 1 was interrupted (Timed out waiting 1200s'
+    );
+    expect(message).toMatch(
+      /\nRejected E2E outcomes:\n {2}linux shard 1 declares a test expected to fail: expected-failure\.spec\.ts :: known failure hidden by test\.fail [^\n]*\nSkipped-test set differs from e2e\/skip-baseline\.json:\n {2}Unexpected skip in linux shard 2: sidebar-flyout\.spec\.ts [^\n]*$/
+    );
+  });
+
+  it('reports an unreadable or invalid report without hiding the interrupted shard', () => {
+    const unreadable = ciFailure([
+      ...ciShards(CI_214_REPORTS),
+      { platform: 'macos', shard: 2, error: 'Cannot parse Playwright JSON report at results.json: Unexpected end' },
+    ]);
+    expect(unreadable).toContain('\n  windows shard 1 was interrupted (Timed out waiting 1200s');
+    expect(unreadable).toMatch(
+      /\n {2}macos shard 2 report is unreadable: Cannot parse Playwright JSON report at results\.json: Unexpected end$/
+    );
+    expect(unreadable).not.toContain('Missing E2E shard report');
+
+    const invalidShards = ciShards([...CI_214_REPORTS, '211/macos-2']);
+    invalidShards[5].report.stats.skipped = 1;
+    const invalid = ciFailure(invalidShards);
+    expect(invalid).toContain('\n  windows shard 1 was interrupted (Timed out waiting 1200s');
+    expect(invalid).toMatch(
+      /\n {2}macos shard 2 report is invalid: Playwright JSON report stats\.skipped is 1, but the suite traversal found 0 skipped tests$/
+    );
+  });
+
+  it('rejects a skipped outcome whose attempt finished as an inconsistent report', () => {
+    const report = structuredClone(ciFixture.reports['214/windows-1'].report);
+    findCiTest(
+      report.suites,
+      'an unaligned clone stamp stroke samples forward from the original source'
+    ).results[0].status = 'passed';
+
+    expect(() => classifyE2EReport(report)).toThrow(
+      /marks a test skipped although an attempt finished: paint-tools\.spec\.ts :: Paint tools › Clone stamp › .*\(attempts \["passed"\]\)$/
+    );
+  });
+
+  it('does not call a reviewed skip removed when a single report is incomplete', () => {
+    expect(() =>
+      assertE2ESkipBaseline(structuredClone(ciFixture.reports['214/windows-1'].report), ciFixture.baseline, 'windows')
+    ).toThrow(
+      /^INCOMPLETE COVERAGE[\s\S]*\n {2}reviewed skip not confirmed because coverage is incomplete: view-menu-keyboard-shortcuts\.spec\.ts [^\n]*$/
+    );
+  });
+
+  it('replays the #214 artifact download: both coverage gaps on stderr and a failing exit', async () => {
+    await expect(runSkipBaselineCli(CI_214_REPORTS.map((key) => ciArtifact(key)))).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(
+        /^E2E skip baseline failed: INCOMPLETE COVERAGE[^\n]*\n {2}Missing E2E shard report\(s\): macos shard 2\n {2}windows shard 1 was interrupted \(Timed out waiting 1200s for the test suite to run\); 12 expected-to-run tests did not run/
+      ),
+    });
+  }, 15_000);
+
+  it('reports an unreadable report artifact beside the interrupted shard', async () => {
+    const artifacts = [
+      ...CI_214_REPORTS.map((key) => ciArtifact(key)),
+      ['playwright-report-macos-shard-2-47913571787-attempt-1', '{"stats":'],
+    ];
+
+    await expect(runSkipBaselineCli(artifacts)).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringMatching(
+        /\n {2}windows shard 1 was interrupted [\s\S]*\n {2}macos shard 2 report is unreadable: Cannot parse Playwright JSON report at /
+      ),
+    });
+  }, 15_000);
+
+  it('accepts six complete reports from one run attempt and rejects a report from another attempt', async () => {
+    const artifacts = COMPLETE_CI_REPORTS.map((key) => ciArtifact(key));
+    await expect(runSkipBaselineCli(artifacts)).resolves.toMatchObject({
+      stdout: 'E2E skip baseline matches (2 skipped identities across 6 reports).\n',
+    });
+
+    artifacts[5] = ciArtifact(COMPLETE_CI_REPORTS[5], '47913571787-attempt-2');
+    await expect(runSkipBaselineCli(artifacts)).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining(
+        'E2E report artifacts come from more than one run/attempt: 47913571787-attempt-1, 47913571787-attempt-2'
+      ),
+    });
+  }, 15_000);
 });
