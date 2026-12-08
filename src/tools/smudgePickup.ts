@@ -1,0 +1,274 @@
+import { clampBrushTipSettings } from '../util/brush-engine.ts';
+import { smudgeDabs, type DirtyRect, type FloatRaster, type SmudgeBlendMode } from '../util/smudge-engine.ts';
+import { guidedApron, splitLowHigh } from '../util/smudge-guided.ts';
+import {
+  decodeSrgb8ToLinearPremul,
+  encodeLinearPremulToSrgb8Pixel,
+  parseHexColorBytes,
+  srgb8ToLinearPremulColor,
+} from '../util/smudge-linear-color.ts';
+import { SMUDGE_DEFAULT_SPACING, emitStrokeDabs, type Dab } from '../util/smudge-spline.ts';
+import type { Size } from '../contexts/general-types.ts';
+import type { SmudgeToolArgs } from './smudge.ts';
+import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+
+/**
+ * Smudge with a carried pickup buffer (see `util/smudge-engine.ts` for the model).
+ *
+ * This is a drop-in replacement for the `smudge` processor: the same `ProcessorToolParams`,
+ * the same `SmudgeToolArgs` fields with the same meaning, the same always-fresh full-size
+ * canvas result. Every extra field is optional and defaults to the Photoshop behaviour, so a
+ * recorded `smudge` history entry replays through this processor unchanged (it will look
+ * different, by design: colour now travels along the whole stroke).
+ *
+ * It is NOT registered anywhere. Wiring it in is the integrator's change; see the handoff.
+ */
+export type SmudgePickupToolArgs = SmudgeToolArgs & {
+  /** Start the stroke from the foreground colour, mixed in by `strength`. */
+  fingerPainting?: boolean;
+  /** Foreground as `#rgb` or `#rrggbb`. Used by Finger Painting. Default black. */
+  color?: string;
+  /** Default `normal`. */
+  mode?: SmudgeBlendMode;
+  /** 0-100, default 100: how fully the carried colour replaces the canvas under the tip. */
+  flow?: number;
+  /** Keep every pixel's alpha and move colour only. */
+  preserveAlpha?: boolean;
+  /** Strength 100 never fades instead of fading very slowly. */
+  infiniteCarry?: boolean;
+  /** Smudge only the low-frequency band and keep the surface texture where it is. */
+  preserveTexture?: boolean;
+  /** Texture split scale in px, 1-16, default 3. */
+  textureScale?: number;
+  /** 0-100, default 100: how much of the original texture is added back. */
+  textureAmount?: number;
+};
+
+export const SMUDGE_PICKUP_STRENGTH_SCALE = 100;
+export const SMUDGE_PICKUP_FLOW_SCALE = 100;
+export const SMUDGE_TEXTURE_SCALE_DEFAULT = 3;
+export const SMUDGE_TEXTURE_SCALE_MIN = 1;
+export const SMUDGE_TEXTURE_SCALE_MAX = 16;
+
+/** Spacing as a fraction of the diameter. It is a quality constant, not a setting: the decay laws are spacing-invariant. */
+export const SMUDGE_PICKUP_SPACING = SMUDGE_DEFAULT_SPACING;
+
+export type PixelRect = { x: number; y: number; width: number; height: number };
+
+export type SmudgePickupPlan = {
+  /** Dabs in DOCUMENT coordinates. */
+  dabs: Dab[];
+  /** The only part of the canvas that has to be read and written back. */
+  region: PixelRect;
+  diameter: number;
+  hardness: number;
+  strength: number;
+  flow: number;
+  textureRadius: number;
+  textureAmount: number;
+};
+
+const clampNumber = (value: number | undefined, min: number, max: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+
+/** Pixels beyond the outermost dab centre that a dab can read: tip radius, bicubic taps, phase, slack. */
+const SAMPLING_MARGIN_PAD = 6;
+
+/**
+ * Decide what a stroke touches, WITHOUT looking at pixels.
+ *
+ * Returns `null` when the stroke is the identity (no points, 0% strength, or an empty path),
+ * so the caller can skip the read-back altogether.
+ */
+export const planSmudgePickup = (args: SmudgePickupToolArgs, canvas: Size): SmudgePickupPlan | null => {
+  const width = Math.max(0, Math.floor(Number.isFinite(canvas.width) ? canvas.width : 0));
+  const height = Math.max(0, Math.floor(Number.isFinite(canvas.height) ? canvas.height : 0));
+  if (width === 0 || height === 0 || !Array.isArray(args.points) || args.points.length === 0) return null;
+
+  const tip = clampBrushTipSettings({ size: args.size, hardness: args.hardness });
+  const strength = clampNumber(args.strength, 0, SMUDGE_PICKUP_STRENGTH_SCALE, 0) / SMUDGE_PICKUP_STRENGTH_SCALE;
+  if (!(strength > 0)) return null;
+
+  const dabs = emitStrokeDabs(args.points, { diameter: tip.size, spacing: SMUDGE_PICKUP_SPACING });
+  if (dabs.length === 0) return null;
+
+  const textureOn = args.preserveTexture === true;
+  const textureSigma = clampNumber(
+    args.textureScale,
+    SMUDGE_TEXTURE_SCALE_MIN,
+    SMUDGE_TEXTURE_SCALE_MAX,
+    SMUDGE_TEXTURE_SCALE_DEFAULT
+  );
+  const textureRadius = textureOn ? Math.ceil(2 * textureSigma) : 0;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const dab of dabs) {
+    minX = Math.min(minX, dab.x);
+    minY = Math.min(minY, dab.y);
+    maxX = Math.max(maxX, dab.x);
+    maxY = Math.max(maxY, dab.y);
+  }
+
+  const margin = Math.ceil(tip.size / 2) + SAMPLING_MARGIN_PAD + (textureOn ? guidedApron(textureRadius) : 0);
+  const left = Math.max(0, Math.floor(minX) - margin);
+  const top = Math.max(0, Math.floor(minY) - margin);
+  const right = Math.min(width - 1, Math.ceil(maxX) + margin);
+  const bottom = Math.min(height - 1, Math.ceil(maxY) + margin);
+  if (right < left || bottom < top) return null;
+
+  return {
+    dabs,
+    region: { x: left, y: top, width: right - left + 1, height: bottom - top + 1 },
+    diameter: tip.size,
+    hardness: tip.hardness,
+    strength,
+    flow: clampNumber(args.flow, 0, SMUDGE_PICKUP_FLOW_SCALE, SMUDGE_PICKUP_FLOW_SCALE) / SMUDGE_PICKUP_FLOW_SCALE,
+    textureRadius,
+    textureAmount: clampNumber(args.textureAmount, 0, 100, 100) / 100,
+  };
+};
+
+/**
+ * Run a planned stroke over `pixels`, the straight-alpha sRGB8 RGBA bytes of `plan.region`
+ * (so `region.width * region.height * 4` long). Modifies `pixels` in place and returns the
+ * dirty rectangle in REGION coordinates, or `null` if nothing changed.
+ *
+ * Only pixels a dab wrote are re-encoded; every other byte is exactly what came in.
+ */
+export const applySmudgePickupToRegion = (
+  pixels: Uint8ClampedArray,
+  plan: SmudgePickupPlan,
+  args: SmudgePickupToolArgs
+): DirtyRect | null => {
+  const { width, height } = plan.region;
+  const pixelCount = width * height;
+  if (pixels.length < pixelCount * 4) return null;
+
+  const raster: FloatRaster = { width, height, data: new Float32Array(pixelCount * 4) };
+  decodeSrgb8ToLinearPremul(pixels, raster.data, pixelCount);
+
+  const original = args.preserveTexture === true ? raster.data : null;
+  let high: Float32Array | null = null;
+  if (original) {
+    const split = splitLowHigh(original, width, height, { radius: plan.textureRadius });
+    raster.data = split.low;
+    high = split.high;
+  }
+
+  const [r, g, b] = parseHexColorBytes(args.color ?? '#000000');
+  const touched = new Uint8Array(pixelCount);
+  const localDabs: Dab[] = plan.dabs.map((dab) => ({
+    x: dab.x - plan.region.x,
+    y: dab.y - plan.region.y,
+    step: dab.step,
+  }));
+
+  const result = smudgeDabs(raster, localDabs, {
+    diameter: plan.diameter,
+    hardness: plan.hardness,
+    strength: plan.strength,
+    flow: plan.flow,
+    fingerPainting: args.fingerPainting === true,
+    foreground: srgb8ToLinearPremulColor(r, g, b),
+    infiniteCarry: args.infiniteCarry === true,
+    mode: args.mode ?? 'normal',
+    preserveAlpha: args.preserveAlpha === true,
+    touched,
+  });
+  if (!result.dirty) return null;
+
+  for (let pixel = 0; pixel < pixelCount; pixel++) {
+    if (touched[pixel] === 0) continue;
+    const index = pixel * 4;
+
+    if (high) {
+      // Add the original texture back on top of the smudged low band, then restore the
+      // premultiplication invariant the sum can break at an edge.
+      const amount = plan.textureAmount;
+      const a = Math.min(1, Math.max(0, raster.data[index + 3] + high[index + 3] * amount));
+      raster.data[index + 3] = a;
+      for (let channel = 0; channel < 3; channel++) {
+        raster.data[index + channel] = Math.min(
+          a,
+          Math.max(0, raster.data[index + channel] + high[index + channel] * amount)
+        );
+      }
+    }
+
+    encodeLinearPremulToSrgb8Pixel(raster.data, index, pixels, index);
+  }
+
+  return result.dirty;
+};
+
+/**
+ * Convenience over `planSmudgePickup` + `applySmudgePickupToRegion` for a FULL-canvas RGBA8
+ * buffer (`width * height * 4` bytes): crops the stroke region, runs it, writes it back.
+ * Returns the dirty rectangle in canvas coordinates, or `null` if nothing changed.
+ */
+export const smudgePickupRgba8InPlace = (
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  args: SmudgePickupToolArgs
+): DirtyRect | null => {
+  if (pixels.length < width * height * 4) return null;
+  const plan = planSmudgePickup(args, { width, height });
+  if (!plan) return null;
+
+  const { x, y, width: regionWidth, height: regionHeight } = plan.region;
+  const region = new Uint8ClampedArray(regionWidth * regionHeight * 4);
+  for (let row = 0; row < regionHeight; row++) {
+    region.set(
+      pixels.subarray(((y + row) * width + x) * 4, ((y + row) * width + x + regionWidth) * 4),
+      row * regionWidth * 4
+    );
+  }
+
+  const dirty = applySmudgePickupToRegion(region, plan, args);
+  if (!dirty) return null;
+
+  for (let row = 0; row < regionHeight; row++) {
+    pixels.set(region.subarray(row * regionWidth * 4, (row + 1) * regionWidth * 4), ((y + row) * width + x) * 4);
+  }
+
+  return { left: dirty.left + x, top: dirty.top + y, right: dirty.right + x, bottom: dirty.bottom + y };
+};
+
+/** `Size` reduced to the integer extents a pixel buffer can address. */
+const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
+
+/**
+ * The processor. Like `smudge` it always returns a FRESH full-size canvas (the layer preview
+ * assigns it to `tmpCanvas`, so returning the source object would show no edit), and falls back
+ * to the plain source when there is no pixel read-back to drag colour through.
+ *
+ * Unlike `smudge` it reads and writes back only the stroke's bounding region, not the whole
+ * layer, so the cost follows the stroke and not the document.
+ */
+export const smudgePickup =
+  ({ bitmap, size }: ProcessorToolParams) =>
+  (args: SmudgePickupToolArgs): ToolResult => {
+    const canvas = new OffscreenCanvas(size.width, size.height);
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.drawImage(bitmap, 0, 0);
+
+    if (!Array.isArray(args.points) || args.points.length === 0) return [canvas];
+    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+
+    const plan = planSmudgePickup(args, { width: extent(size.width), height: extent(size.height) });
+    if (!plan) return [canvas];
+
+    const { x, y, width, height } = plan.region;
+    const image = ctx.getImageData(x, y, width, height);
+    // A read-back that does not honour the requested rectangle cannot be written back to it.
+    if (image.width !== width || image.height !== height) return [canvas];
+
+    if (applySmudgePickupToRegion(image.data, plan, args)) ctx.putImageData(image, x, y);
+
+    return [canvas];
+  };
