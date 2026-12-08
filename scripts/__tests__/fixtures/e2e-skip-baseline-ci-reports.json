@@ -1,0 +1,884 @@
+{
+  "description": "Playwright test-results/results.json from Bohdanus/ph CI runs #208 (47831002525), #211 (47882916633) and #214 (47913571787), attempt 1. Each report keeps its config.globalTimeout/shard, errors, stats and every test whose final outcome is skipped or that has an interrupted attempt; all other tests, attachments, output and source locations are trimmed. resultsJsonSha256 is the digest of the untrimmed file. The baseline is e2e/skip-baseline.json, identical at all three source commits.",
+  "baseline": {
+    "schemaVersion": 2,
+    "skippedTests": [
+      {
+        "specId": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+        "projectId": "Google Chrome",
+        "file": "export/photopea.spec.ts",
+        "titlePath": ["exports to PSD and verifies in Photopea"],
+        "projectName": "Google Chrome"
+      },
+      {
+        "specId": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+        "projectId": "Google Chrome",
+        "file": "view-menu-keyboard-shortcuts.spec.ts",
+        "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
+        "projectName": "Google Chrome",
+        "platforms": ["linux", "windows"]
+      }
+    ]
+  },
+  "reports": {
+    "214/linux-1": {
+      "source": {
+        "run": 47913571787,
+        "attempt": 1,
+        "artifact": "playwright-report-linux-shard-1-47913571787-attempt-1",
+        "artifactId": 16102743869,
+        "commit": "45acb47b53e2471cf1b2bff9ffad4febfe768fab",
+        "resultsJsonSha256": "d86caa9b025aa62977dc5b49bb48c8834b58978d07422741a8f0df4476a1ea7a"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 1, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 716410.593, "expected": 396, "skipped": 1, "unexpected": 4, "flaky": 0 },
+        "suites": [
+          {
+            "title": "export/photopea.spec.ts",
+            "file": "export/photopea.spec.ts",
+            "specs": [
+              {
+                "title": "exports to PSD and verifies in Photopea",
+                "id": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+                "file": "export/photopea.spec.ts",
+                "tests": [
+                  {
+                    "projectId": "Google Chrome",
+                    "projectName": "Google Chrome",
+                    "expectedStatus": "skipped",
+                    "status": "skipped",
+                    "annotations": [{ "type": "skip" }],
+                    "results": [{ "retry": 0, "status": "skipped", "annotations": [{ "type": "skip" }] }]
+                  }
+                ]
+              }
+            ],
+            "suites": []
+          }
+        ]
+      }
+    },
+    "214/linux-2": {
+      "source": {
+        "run": 47913571787,
+        "attempt": 1,
+        "artifact": "playwright-report-linux-shard-2-47913571787-attempt-1",
+        "artifactId": 16103236385,
+        "commit": "45acb47b53e2471cf1b2bff9ffad4febfe768fab",
+        "resultsJsonSha256": "36b59e71bb4b6d766bbf6a0cefb4b897a6a5cfdb7ea715fed68a069f32775dc2"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 2, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 546997.909, "expected": 361, "skipped": 1, "unexpected": 4, "flaky": 33 },
+        "suites": [
+          {
+            "title": "view-menu-keyboard-shortcuts.spec.ts",
+            "file": "view-menu-keyboard-shortcuts.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "View menu keyboard shortcuts",
+                "file": "view-menu-keyboard-shortcuts.spec.ts",
+                "specs": [
+                  {
+                    "title": "Meta key variants work on macOS",
+                    "id": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+                    "file": "view-menu-keyboard-shortcuts.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "skipped",
+                        "status": "skipped",
+                        "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }],
+                        "results": [
+                          {
+                            "retry": 0,
+                            "status": "skipped",
+                            "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "214/macos-1": {
+      "source": {
+        "run": 47913571787,
+        "attempt": 1,
+        "artifact": "playwright-report-macos-shard-1-47913571787-attempt-1",
+        "artifactId": 16106060697,
+        "commit": "45acb47b53e2471cf1b2bff9ffad4febfe768fab",
+        "resultsJsonSha256": "0334b6bd12e9c566b789bb2895d7e4d0bb079604a7a79f2b94eed371deb18721"
+      },
+      "report": {
+        "config": { "globalTimeout": 1800000, "shard": { "current": 1, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 1690393.243, "expected": 396, "skipped": 1, "unexpected": 4, "flaky": 0 },
+        "suites": [
+          {
+            "title": "export/photopea.spec.ts",
+            "file": "export/photopea.spec.ts",
+            "specs": [
+              {
+                "title": "exports to PSD and verifies in Photopea",
+                "id": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+                "file": "export/photopea.spec.ts",
+                "tests": [
+                  {
+                    "projectId": "Google Chrome",
+                    "projectName": "Google Chrome",
+                    "expectedStatus": "skipped",
+                    "status": "skipped",
+                    "annotations": [{ "type": "skip" }],
+                    "results": [{ "retry": 0, "status": "skipped", "annotations": [{ "type": "skip" }] }]
+                  }
+                ]
+              }
+            ],
+            "suites": []
+          }
+        ]
+      }
+    },
+    "214/windows-1": {
+      "source": {
+        "run": 47913571787,
+        "attempt": 1,
+        "artifact": "playwright-report-windows-shard-1-47913571787-attempt-1",
+        "artifactId": 16104585331,
+        "commit": "45acb47b53e2471cf1b2bff9ffad4febfe768fab",
+        "resultsJsonSha256": "3f1bff5cb729bb9cd934a810266c6482b2b4ccffb3da12350f3fb0aa23f67d20"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 1, "total": 2 } },
+        "errors": [
+          { "message": "\u001b[31mTimed out waiting 1200s for the test suite to run\u001b[39m" },
+          { "message": "\u001b[31mTimed out waiting 1200s for the teardown for test suite to run\u001b[39m" }
+        ],
+        "stats": { "duration": 1200005.0320000001, "expected": 377, "skipped": 13, "unexpected": 11, "flaky": 0 },
+        "suites": [
+          {
+            "title": "export\\photopea.spec.ts",
+            "file": "export/photopea.spec.ts",
+            "specs": [
+              {
+                "title": "exports to PSD and verifies in Photopea",
+                "id": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+                "file": "export/photopea.spec.ts",
+                "tests": [
+                  {
+                    "projectId": "Google Chrome",
+                    "projectName": "Google Chrome",
+                    "expectedStatus": "skipped",
+                    "status": "skipped",
+                    "annotations": [{ "type": "skip" }],
+                    "results": [{ "retry": 0, "status": "skipped", "annotations": [{ "type": "skip" }] }]
+                  }
+                ]
+              }
+            ],
+            "suites": []
+          },
+          {
+            "title": "paint-tools.spec.ts",
+            "file": "paint-tools.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Paint tools",
+                "file": "paint-tools.spec.ts",
+                "specs": [],
+                "suites": [
+                  {
+                    "title": "Clone stamp",
+                    "file": "paint-tools.spec.ts",
+                    "specs": [
+                      {
+                        "title": "an unaligned clone stamp stroke samples forward from the original source",
+                        "id": "d8b6a4f2e9429a6d2425-410c98987056ebba8fe2",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": [{ "retry": 0, "status": "skipped", "annotations": [] }]
+                          }
+                        ]
+                      },
+                      {
+                        "title": "Flow builds to the Opacity ceiling within a stroke and starts building again on the next stroke",
+                        "id": "d8b6a4f2e9429a6d2425-15b35d96043c938aed8d",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "Aligned continues from the latest sample while unaligned restarts at the original source",
+                        "id": "d8b6a4f2e9429a6d2425-e28a02aa79e1fe2f58c6",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "undo restores the pixels a clone stamp stroke copied",
+                        "id": "d8b6a4f2e9429a6d2425-5a4d0a0ceeb85369f7c3",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      }
+                    ],
+                    "suites": []
+                  },
+                  {
+                    "title": "Blur",
+                    "file": "paint-tools.spec.ts",
+                    "specs": [
+                      {
+                        "title": "a non-zero Radius moves the pixels along the band edge",
+                        "id": "d8b6a4f2e9429a6d2425-91af4e511e75bf2c16ae",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "Radius back at zero is an exact no-op",
+                        "id": "d8b6a4f2e9429a6d2425-79570878f56d43569bab",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "undo restores the pixels that blurring changed",
+                        "id": "d8b6a4f2e9429a6d2425-05052a59d872e1431996",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      }
+                    ],
+                    "suites": []
+                  },
+                  {
+                    "title": "High-DPI / Retina rendering",
+                    "file": "paint-tools.spec.ts",
+                    "specs": [
+                      {
+                        "title": "a draw stroke at 2x device scale factor renders at correct document coordinates",
+                        "id": "d8b6a4f2e9429a6d2425-0f16ad9a4421b5cbb31d",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "a sharpen stroke at 2x device scale factor produces correct halo",
+                        "id": "d8b6a4f2e9429a6d2425-a73dd40930c43c0c3200",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      }
+                    ],
+                    "suites": []
+                  },
+                  {
+                    "title": "Document zoom/pan coordinate mapping",
+                    "file": "paint-tools.spec.ts",
+                    "specs": [
+                      {
+                        "title": "a draw stroke maps to correct document coordinates after zoom",
+                        "id": "d8b6a4f2e9429a6d2425-d0cbf65550bbc7c6c40f",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      },
+                      {
+                        "title": "a smudge stroke maps to correct document coordinates after pan",
+                        "id": "d8b6a4f2e9429a6d2425-247702cf1b93bd8b9550",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      }
+                    ],
+                    "suites": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "title": "panel-workspace.spec.ts",
+            "file": "panel-workspace.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Panel workspace (fast)",
+                "file": "panel-workspace.spec.ts",
+                "specs": [
+                  {
+                    "title": "opens on the layout the fixed dock used to be",
+                    "id": "6acdfa48ca88b0dd4989-6f22a81b00cad43a1bc5",
+                    "file": "panel-workspace.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "214/windows-2": {
+      "source": {
+        "run": 47913571787,
+        "attempt": 1,
+        "artifact": "playwright-report-windows-shard-2-47913571787-attempt-1",
+        "artifactId": 16101339061,
+        "commit": "45acb47b53e2471cf1b2bff9ffad4febfe768fab",
+        "resultsJsonSha256": "1b7b1ae79d9bc9f2b5459b4782576c7e4defffe5dfab7b0f5c3d05fd28281ed5"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 2, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 838929.3130000001, "expected": 360, "skipped": 1, "unexpected": 4, "flaky": 34 },
+        "suites": [
+          {
+            "title": "view-menu-keyboard-shortcuts.spec.ts",
+            "file": "view-menu-keyboard-shortcuts.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "View menu keyboard shortcuts",
+                "file": "view-menu-keyboard-shortcuts.spec.ts",
+                "specs": [
+                  {
+                    "title": "Meta key variants work on macOS",
+                    "id": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+                    "file": "view-menu-keyboard-shortcuts.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "skipped",
+                        "status": "skipped",
+                        "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }],
+                        "results": [
+                          {
+                            "retry": 0,
+                            "status": "skipped",
+                            "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "211/macos-2": {
+      "source": {
+        "run": 47882916633,
+        "attempt": 1,
+        "artifact": "playwright-report-macos-shard-2-47882916633-attempt-1",
+        "artifactId": 16091625426,
+        "commit": "ec6d7d73eb2273c2d4f4cadfd944c4d6cf180a26",
+        "resultsJsonSha256": "89dc06486184e464ed8873bd80ac9c17df63a2c5bdc5e8c344216430265008d6"
+      },
+      "report": {
+        "config": { "globalTimeout": 1800000, "shard": { "current": 2, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 1290976.9440000001, "expected": 361, "skipped": 0, "unexpected": 6, "flaky": 32 },
+        "suites": []
+      }
+    },
+    "211/windows-1": {
+      "source": {
+        "run": 47882916633,
+        "attempt": 1,
+        "artifact": "playwright-report-windows-shard-1-47882916633-attempt-1",
+        "artifactId": 16091155713,
+        "commit": "ec6d7d73eb2273c2d4f4cadfd944c4d6cf180a26",
+        "resultsJsonSha256": "6db1f9338a15e4e89099b8c4182049fef94869ae8149d1fc338c80191ee48c92"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 1, "total": 2 } },
+        "errors": [
+          { "message": "\u001b[31mTimed out waiting 1200s for the test suite to run\u001b[39m" },
+          { "message": "\u001b[31mTimed out waiting 1200s for the teardown for test suite to run\u001b[39m" }
+        ],
+        "stats": { "duration": 1200007.4980000001, "expected": 386, "skipped": 4, "unexpected": 11, "flaky": 0 },
+        "suites": [
+          {
+            "title": "export\\photopea.spec.ts",
+            "file": "export/photopea.spec.ts",
+            "specs": [
+              {
+                "title": "exports to PSD and verifies in Photopea",
+                "id": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+                "file": "export/photopea.spec.ts",
+                "tests": [
+                  {
+                    "projectId": "Google Chrome",
+                    "projectName": "Google Chrome",
+                    "expectedStatus": "skipped",
+                    "status": "skipped",
+                    "annotations": [{ "type": "skip" }],
+                    "results": [{ "retry": 0, "status": "skipped", "annotations": [{ "type": "skip" }] }]
+                  }
+                ]
+              }
+            ],
+            "suites": []
+          },
+          {
+            "title": "paint-tools.spec.ts",
+            "file": "paint-tools.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Paint tools",
+                "file": "paint-tools.spec.ts",
+                "specs": [],
+                "suites": [
+                  {
+                    "title": "Document zoom/pan coordinate mapping",
+                    "file": "paint-tools.spec.ts",
+                    "specs": [
+                      {
+                        "title": "a draw stroke maps to correct document coordinates after zoom",
+                        "id": "d8b6a4f2e9429a6d2425-d0cbf65550bbc7c6c40f",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": [{ "retry": 0, "status": "skipped", "annotations": [] }]
+                          }
+                        ]
+                      },
+                      {
+                        "title": "a smudge stroke maps to correct document coordinates after pan",
+                        "id": "d8b6a4f2e9429a6d2425-247702cf1b93bd8b9550",
+                        "file": "paint-tools.spec.ts",
+                        "tests": [
+                          {
+                            "projectId": "Google Chrome",
+                            "projectName": "Google Chrome",
+                            "expectedStatus": "passed",
+                            "status": "skipped",
+                            "annotations": [],
+                            "results": []
+                          }
+                        ]
+                      }
+                    ],
+                    "suites": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "title": "panel-workspace.spec.ts",
+            "file": "panel-workspace.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Panel workspace (fast)",
+                "file": "panel-workspace.spec.ts",
+                "specs": [
+                  {
+                    "title": "opens on the layout the fixed dock used to be",
+                    "id": "6acdfa48ca88b0dd4989-6f22a81b00cad43a1bc5",
+                    "file": "panel-workspace.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "208/windows-1": {
+      "source": {
+        "run": 47831002525,
+        "attempt": 1,
+        "artifact": "playwright-report-windows-shard-1-47831002525-attempt-1",
+        "artifactId": 16066316408,
+        "commit": "7ccbe311f7aa4975964a313fc47d2590bace8b80",
+        "resultsJsonSha256": "52e0f53600fe595523404e9d1e257fe07ee515ad9e5294cc993fe1bd439cbb31"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 1, "total": 2 } },
+        "errors": [],
+        "stats": { "duration": 958638.4199999999, "expected": 389, "skipped": 1, "unexpected": 11, "flaky": 0 },
+        "suites": [
+          {
+            "title": "export\\photopea.spec.ts",
+            "file": "export/photopea.spec.ts",
+            "specs": [
+              {
+                "title": "exports to PSD and verifies in Photopea",
+                "id": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
+                "file": "export/photopea.spec.ts",
+                "tests": [
+                  {
+                    "projectId": "Google Chrome",
+                    "projectName": "Google Chrome",
+                    "expectedStatus": "skipped",
+                    "status": "skipped",
+                    "annotations": [{ "type": "skip" }],
+                    "results": [{ "retry": 0, "status": "skipped", "annotations": [{ "type": "skip" }] }]
+                  }
+                ]
+              }
+            ],
+            "suites": []
+          }
+        ]
+      }
+    },
+    "208/windows-2": {
+      "source": {
+        "run": 47831002525,
+        "attempt": 1,
+        "artifact": "playwright-report-windows-shard-2-47831002525-attempt-1",
+        "artifactId": 16066636084,
+        "commit": "7ccbe311f7aa4975964a313fc47d2590bace8b80",
+        "resultsJsonSha256": "851f4f9c30b97779bf220edbcc95a5c89e47ec66e26fb6a1a2a2f43eb88c503f"
+      },
+      "report": {
+        "config": { "globalTimeout": 1200000, "shard": { "current": 2, "total": 2 } },
+        "errors": [
+          { "message": "\u001b[31mTimed out waiting 1200s for the test suite to run\u001b[39m" },
+          { "message": "\u001b[31mTimed out waiting 1200s for the teardown for test suite to run\u001b[39m" }
+        ],
+        "stats": { "duration": 1200002.109, "expected": 354, "skipped": 9, "unexpected": 3, "flaky": 33 },
+        "suites": [
+          {
+            "title": "view-menu-keyboard-shortcuts.spec.ts",
+            "file": "view-menu-keyboard-shortcuts.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "View menu keyboard shortcuts",
+                "file": "view-menu-keyboard-shortcuts.spec.ts",
+                "specs": [
+                  {
+                    "title": "Meta key variants work on macOS",
+                    "id": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+                    "file": "view-menu-keyboard-shortcuts.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "skipped",
+                        "status": "skipped",
+                        "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }],
+                        "results": [
+                          {
+                            "retry": 0,
+                            "status": "skipped",
+                            "annotations": [{ "type": "skip", "description": "Meta key test is macOS-specific" }]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          },
+          {
+            "title": "zoom-coordinate-tools.spec.ts",
+            "file": "zoom-coordinate-tools.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Zoomed pointer tools",
+                "file": "zoom-coordinate-tools.spec.ts",
+                "specs": [
+                  {
+                    "title": "Text placement and Crop guide, frame, and replay stay aligned at DPR 2 after zoom, pan, and rotation",
+                    "id": "bac115da77093abcaa0f-81aa894e10ae0bd1d73f",
+                    "file": "zoom-coordinate-tools.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "unexpected",
+                        "annotations": [],
+                        "results": [
+                          { "retry": 0, "status": "failed", "annotations": [] },
+                          { "retry": 1, "status": "failed", "annotations": [] },
+                          { "retry": 2, "status": "interrupted", "annotations": [] }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          },
+          {
+            "title": "zoom-tool.spec.ts",
+            "file": "zoom-tool.spec.ts",
+            "specs": [],
+            "suites": [
+              {
+                "title": "Zoom tool",
+                "file": "zoom-tool.spec.ts",
+                "specs": [
+                  {
+                    "title": "keeps a long slider fixed while a pointer drag crosses 100%",
+                    "id": "89c1de98e0d15c1218b3-36b4d6a56f33cb780158",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "Zoom Tool gestures share the slider absolute magnification limit",
+                    "id": "89c1de98e0d15c1218b3-439d85e61ed2e27f927e",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "the slider and Zoom Tool stop at a one-physical-pixel view of the document",
+                    "id": "89c1de98e0d15c1218b3-a098b34c2d66adc15e6a",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "keeps physical magnification stable when the workspace is resized",
+                    "id": "89c1de98e0d15c1218b3-b8b6234d8ad45df22ce5",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "Fit On Screen follows the new workspace size after a resize",
+                    "id": "89c1de98e0d15c1218b3-9d253a2bba17717f8752",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "keeps an active Zoom Tool drag continuous when the workspace is resized",
+                    "id": "89c1de98e0d15c1218b3-774e8c5c2b4bfa3c5101",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "draw preview follows the mouse after zoom and undo/redo replays the same stroke",
+                    "id": "89c1de98e0d15c1218b3-7f26f5d6ac8242b74c06",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  },
+                  {
+                    "title": "text placement follows a click after slider zoom and replays at that view",
+                    "id": "89c1de98e0d15c1218b3-8cc4f338c3cc176c0fbf",
+                    "file": "zoom-tool.spec.ts",
+                    "tests": [
+                      {
+                        "projectId": "Google Chrome",
+                        "projectName": "Google Chrome",
+                        "expectedStatus": "passed",
+                        "status": "skipped",
+                        "annotations": [],
+                        "results": []
+                      }
+                    ]
+                  }
+                ],
+                "suites": []
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
