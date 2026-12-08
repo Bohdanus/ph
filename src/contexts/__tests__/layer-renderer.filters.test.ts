@@ -149,7 +149,7 @@ describe('drawLayerSource vector argument scaling', () => {
     });
 
     expect(drawLayerSource(ctx, layer, { x: 0, y: 0, width: 40, height: 20 })).toBe(true);
-    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 40, height: 20 } });
+    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 40, height: 20 }, backingScale: 1 });
     // Without a source position there is nothing to scale against, so the args
     // reach the processor exactly as recorded.
     expect(seen[0]).toBe(args);
@@ -174,7 +174,7 @@ describe('drawLayerSource vector argument scaling', () => {
     );
 
     expect(drawLayerSource(ctx, layer, { x: 0, y: 0, width: 20, height: 10 })).toBe(true);
-    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 10 } });
+    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 10 }, backingScale: 1 });
     expect(seen[0]).toBe(args);
   });
 
@@ -199,7 +199,7 @@ describe('drawLayerSource vector argument scaling', () => {
     );
 
     expect(drawLayerSource(ctx, layer, { x: 0, y: 0, width: 20, height: 10 })).toBe(true);
-    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 10 } });
+    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 10 }, backingScale: 1 });
     const scaled = apply.mock.calls[0]![0] as unknown as { start: unknown; end: unknown; lineWidth?: number };
     expect(scaled.start).toEqual({ x: 0, y: 0 });
     expect(scaled.end).toEqual({ x: 20, y: 10 });
@@ -227,7 +227,7 @@ describe('drawLayerSource vector argument scaling', () => {
     );
 
     expect(drawLayerSource(ctx, layer, { x: 0, y: 0, width: 20, height: 20 })).toBe(true);
-    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 20 } });
+    expect(processor).toHaveBeenCalledWith({ size: { x: 0, y: 0, width: 20, height: 20 }, backingScale: 1 });
     // scaleX = 2, scaleY = 4, so the stroke scales by sqrt(8).
     expect(seen[0]).toMatchObject({ lineWidth: 4 * Math.sqrt(8) });
   });
