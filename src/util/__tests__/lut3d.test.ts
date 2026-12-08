@@ -126,6 +126,64 @@ describe('parseCubeLut', () => {
   });
 });
 
+describe('finite Float32 lattice storage', () => {
+  it.each([1e40, -1e40])('rejects parsed overflow %s in every channel with the source line', (value) => {
+    for (const channel of [0, 1, 2]) {
+      const triple: [number, number, number] = [0, 0, 0];
+      triple[channel] = value;
+      const rows = Array<string>(8).fill('0 0 0');
+      rows[6] = triple.join(' ');
+      const parse = () => parseCubeLut(`# comment\nLUT_3D_SIZE 2\n${rows.join('\n')}`);
+      expect(parse).toThrow(CubeLutParseError);
+      expect(parse).toThrow('cube file line 9');
+    }
+  });
+
+  it.each([1e40, -1e40, Number.NaN, Infinity, -Infinity])(
+    'rejects builder output %s in every channel even at the last node',
+    (value) => {
+      for (const channel of [0, 1, 2]) {
+        const build = () =>
+          buildLut3D(2, (r, g, b) => {
+            const triple: [number, number, number] = [r, g, b];
+            if (r === 1 && g === 1 && b === 1) triple[channel] = value;
+            return triple;
+          });
+        expect(build).toThrow(RangeError);
+        expect(build).toThrow('node (1, 1, 1)');
+      }
+    }
+  );
+
+  it.each([
+    ['signed HDR', [-0.25, 8, 2], [-0.25, 8, 2]],
+    [
+      'finite Float32 extrema and subnormal',
+      [3.4028234663852886e38, -3.4028234663852886e38, 2 ** -149],
+      [3.4028234663852886e38, -3.4028234663852886e38, 2 ** -149],
+    ],
+    [
+      'values just outside the extrema that round to finite Float32',
+      [3.4028234663852886e38 + 2 ** 102, -3.4028234663852886e38 - 2 ** 102, 1 / 3],
+      [3.4028234663852886e38, -3.4028234663852886e38, 0.3333333432674408],
+    ],
+    ['signed underflow', [1e-50, -1e-50, 0], [0, -0, 0]],
+  ] as const)('preserves %s in both constructors', (_name, input, expected) => {
+    for (const lut of [parseCubeLut(cubeText(2, () => input)), buildLut3D(2, () => input)]) {
+      for (let offset = 0; offset < lut.data.length; offset += 3) {
+        expect(Array.from(lut.data.slice(offset, offset + 3))).toEqual(expected);
+      }
+    }
+  });
+
+  it('keeps domain coordinates in JavaScript number precision', () => {
+    const lut = parseCubeLut(cubeText(2, identityFn, 'DOMAIN_MIN -1e40 -1e40 -1e40\nDOMAIN_MAX 1e40 1e40 1e40'));
+    expect(lut.domainMin).toEqual([-1e40, -1e40, -1e40]);
+    expect(lut.domainMax).toEqual([1e40, 1e40, 1e40]);
+    expect(sampleLut3DTetrahedral(lut, [0, 0, 0])).toEqual([0.5, 0.5, 0.5]);
+  });
+});
+
 describe('tetrahedral interpolation', () => {
   const identity = buildLut3D(17, identityFn);
   const film = buildLut3D(33, filmLikeFn);
