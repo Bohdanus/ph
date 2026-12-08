@@ -204,7 +204,9 @@ export async function resolveLayerSourceBitmap(
     const canvas = createCanvas(renderSize.width, renderSize.height);
     const ctx = context2d(canvas);
     ctx.fillStyle = source.color;
-    ctx.globalAlpha = source.opacity;
+    if (source.opacity !== 1) {
+      ctx.globalAlpha = source.opacity;
+    }
     ctx.fillRect(0, 0, renderSize.width, renderSize.height);
     return {
       bitmap: canvas,
