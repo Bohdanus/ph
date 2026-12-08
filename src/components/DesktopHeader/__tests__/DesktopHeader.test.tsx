@@ -403,7 +403,7 @@ describe('DesktopHeader', () => {
    * the gap stops being visible; if one is wrongly enabled the app does something it
    * cannot do.
    */
-  it("carries Adobe's Adjustments list with only the three implemented commands enabled", () => {
+  it("carries Adobe's Adjustments list with only the four implemented commands enabled", () => {
     renderHeader();
 
     openAdjustments();
@@ -412,11 +412,10 @@ describe('DesktopHeader', () => {
       .getAllByRole('button')
       .filter((button) => !(button as HTMLButtonElement).disabled)
       .map((button) => button.textContent);
-    expect(enabled).toEqual(['Brightness/Contrast', 'Desaturate', 'Invert']);
+    expect(enabled).toEqual(['Brightness/Contrast', 'Curves', 'Desaturate', 'Invert']);
 
     for (const label of [
       'Levels',
-      'Curves',
       'Exposure',
       'Black and White',
       'Hue/Saturation',

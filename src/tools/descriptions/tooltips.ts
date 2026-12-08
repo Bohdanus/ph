@@ -248,6 +248,11 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
       "Photoshop's Invert replaces every channel value with its inverse on the 256-step scale, turning the layer into its negative.",
     implementation: 'implemented',
   },
+  curves: {
+    summary:
+      "Photoshop's Curves remaps tones through a draggable curve for the whole image or for one colour channel at a time.",
+    implementation: 'partial',
+  },
   color: {
     summary:
       "Photoshop's Black & White converts a color image to monochrome with six hue-sextant sliders, optionally tinted with a tone color.",

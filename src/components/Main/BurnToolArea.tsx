@@ -1,10 +1,12 @@
 import { useRef, type RefObject } from 'react';
+import type { Point } from '../../contexts/general-types.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointsToLayerLocal } from '../../util/layer-space.ts';
+import { snapshotActiveSelectionForProcessor, type SelectionProcessorSnapshot } from '../../util/selection.ts';
 import type { DodgeBurnToolArgs } from '../../tools/dodgeBurn.ts';
 
 /**
@@ -55,7 +57,7 @@ type BurnToolAreaProps = {
  * identical conversion and the argument for making it at this callback boundary.
  */
 export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize }] = useStore();
+  const [{ containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId }] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { getToolArgs } = useCurrentTool();
 
@@ -68,12 +70,21 @@ export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
   // nothing, its EVALUATED extent for one carrying a transform or a filter.
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
+  // The selection the stroke started under, frozen in the processor raster's space so every
+  // preview, the commit and its history replay all clip against the same geometry.
+  const selectionRef = useRef<SelectionProcessorSnapshot | undefined>(undefined);
+  const strokeArgs = (points: Point[]) => ({
+    ...args!,
+    points: documentPointsToLayerLocal(points, rasterBounds),
+    ...(selectionRef.current ? { selection: selectionRef.current } : {}),
+  });
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
     { imageSize: totalSize, containerRef, enabled, gestureKey: activeLayerId },
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
+        selectionRef.current = snapshotActiveSelectionForProcessor(selections, activeSelectionId, rasterBounds);
       },
       onMove: (points) => {
         if (!args || !activeLayerId) return;
@@ -87,7 +98,7 @@ export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
          */
         tempUpdateLayer({
           id: activeLayerId,
-          toolArgs: { ...args, points: documentPointsToLayerLocal(points, rasterBounds) },
+          toolArgs: strokeArgs(points),
         });
       },
       // A fresh copy, so the history entry retains a stroke that will not keep growing, and
@@ -97,13 +108,15 @@ export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
         if (!args || !activeLayerId) return;
         void updateLayerByTool({
           id: activeLayerId,
-          toolArgs: { ...args, points: documentPointsToLayerLocal(points, rasterBounds) },
+          toolArgs: strokeArgs(points),
         });
         previewLayerIdRef.current = null;
+        selectionRef.current = undefined;
       },
       onCancel: () => {
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;
+        selectionRef.current = undefined;
         if (layerId) cancelLayerPreview(layerId);
       },
     }

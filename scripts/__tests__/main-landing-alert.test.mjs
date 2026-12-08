@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   existsSync,
@@ -13,6 +14,7 @@ import {
   rmSync,
   symlinkSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -342,6 +344,54 @@ describe('main landing invalid lease timestamps and bounded failure logging', ()
       owner: { branch: 'task/example', chatId: 'example-chat' },
     });
     expect(existsSync(join(lockDir, 'alert-invalid-timestamp.json'))).toBe(false);
+  });
+
+  it('reads the occupied main checkout state in status without rewriting its index', () => {
+    // `status` is a report. Its git-state probe must not refresh the designated
+    // checkout's index: `git status` without `--no-optional-locks`, and `git diff` in
+    // any form, rewrite it under `index.lock` when an entry is merely stat-stale.
+    const repo = mkdtempSync(join(tmpdir(), 'main-landing-readonly-status-'));
+    tempDirectories.push(repo);
+    const git = (...args) => {
+      const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    git('init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'f.txt'), 'base\n');
+    git('add', 'f.txt');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'base');
+    expect(registerMainWorktree(repo, { required: true })).toBe(true);
+    const lockDir = join(repo, '.git', 'main-landing-occupancy');
+    mkdirSync(lockDir);
+    writeFileSync(
+      join(lockDir, 'owner.json'),
+      JSON.stringify({
+        occupiedSince: new Date().toISOString(),
+        owner: { branch: 'task/example', chatId: 'example-chat' },
+      })
+    );
+    // Stat-stale, content unchanged: an hour-old mtime no longer matches the index entry.
+    const past = new Date(Date.now() - 3_600_000);
+    utimesSync(join(repo, 'f.txt'), past, past);
+    const indexFile = join(repo, '.git', 'index');
+    const sha = () => createHash('sha256').update(readFileSync(indexFile)).digest('hex');
+    const before = sha();
+
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, '../main-landing.mjs'), 'status', '--json'], {
+      cwd: repo,
+      encoding: 'utf8',
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      occupied: true,
+      gitState: { branch: 'main', dirty: false, unmerged: [], operations: [] },
+    });
+    expect(sha()).toBe(before);
+    // Control: the fixture really is stale, so a plain `git status` does rewrite it.
+    git('status', '--porcelain=v1');
+    expect(sha(), 'fixture is vacuous: a plain git status did not rewrite the stale index').not.toBe(before);
   });
 
   it('posts one integrity diagnostic without claiming a duration threshold or changing the lease', () => {

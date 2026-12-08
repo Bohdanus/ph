@@ -16,6 +16,7 @@ import { eraser } from './eraser.ts';
 import { featherMagneticLasso } from './featherMagneticLasso.ts';
 import { gradient } from './gradient.ts';
 import { invert } from './invert.ts';
+import { curves } from './curves.ts';
 import { levels } from './levels.ts';
 import { magicEraser, paintBucket } from './fill.ts';
 import { magicWand } from './magicWand.ts';
@@ -310,6 +311,12 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     commit: 'raster',
     replay: replay('raster-processor', true),
     imageProcessor: invert,
+  },
+  curves: {
+    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    commit: 'raster',
+    replay: replay('raster-processor', true),
+    imageProcessor: curves,
   },
   sharpen: {
     commit: 'raster',

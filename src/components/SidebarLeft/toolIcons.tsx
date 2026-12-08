@@ -12,6 +12,7 @@ export const toolIcons: Record<ToolIconName, SvgIconFactory> & Record<'shape-sta
   color: createAssetIcon('color'),
   blur: createAssetIcon('blur'),
   levels: createAssetIcon('levels'),
+  curves: createAssetIcon('curves'),
   invert: createAssetIcon('invert'),
   transform: createAssetIcon('transform'),
   filter: filterIcon,

@@ -5,6 +5,8 @@ import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/p
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+import { clipCoverageToSelection } from '../util/stroke-coverage.ts';
+import type { SelectionProcessorSnapshot } from '../util/selection.ts';
 
 /**
  * The tonal bands Photoshop's `Range` dropdown isolates. A dodge or burn stroke only
@@ -24,10 +26,15 @@ export type DodgeBurnToolArgs = {
   size: number;
   hardness: number;
   points: Point[];
+  /**
+   * The committed selection the stroke started under, in this raster's local space. Absent means
+   * no selection: the stroke reaches every pixel the tip covers.
+   */
+  selection?: SelectionProcessorSnapshot;
   toolName: 'dodge' | 'burn';
 };
 
-export type DodgeBurnToolSettings = Omit<DodgeBurnToolArgs, 'points'>;
+export type DodgeBurnToolSettings = Omit<DodgeBurnToolArgs, 'points' | 'selection'>;
 
 /** The two names this module serves; `DodgeBurnToolArgs['toolName']` is exactly this union. */
 export type DodgeBurnToolName = DodgeBurnToolArgs['toolName'];
@@ -319,7 +326,11 @@ const applyDodgeBurn = (
   if (extent.width === 0 || extent.height === 0) return [canvas];
 
   const settings = tipSettings(args);
-  const coverage = buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], settings);
+  const coverage = clipCoverageToSelection(
+    buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], settings),
+    extent,
+    args.selection
+  );
   if (!coverage) return [canvas];
 
   const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
