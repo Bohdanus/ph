@@ -188,11 +188,11 @@ describe('useApp PSD replacement', () => {
     expect(adoptLayerBitmaps).toHaveBeenCalledExactlyOnceWith([sourceBitmap('top'), sourceBitmap('bottom')]);
   });
 
-  it('leaves the old document, dirty tool, and canvases untouched when warnings are declined', () => {
+  it('leaves the old document, dirty tool, and canvases untouched when warnings are declined', async () => {
     const { document, state, dispatch } = setup(['Masks are unsupported']);
     const args = state.currentArgs.current;
     vi.spyOn(window, 'confirm').mockReturnValue(false);
-    useApp().setImageFromUpload({ fileName: 'design.psd', document });
+    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(false);
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(document.warnings[0]));
     expect(dispatch).not.toHaveBeenCalled();
     expect(state.currentArgs.current).toBe(args);
@@ -201,6 +201,13 @@ describe('useApp PSD replacement', () => {
     }
     expect(mocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
+  });
+
+  it('marks the opened document unsaved only when the caller asks for it', async () => {
+    const { document, dispatch } = setup();
+    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(true);
+    await useApp().setImageFromUpload({ fileName: 'design.psd', document }, { hasUnsavedChanges: true });
+    expect(dispatch.mock.calls.map(([action]) => action.payload.updates.hasUnsavedChanges)).toEqual([false, true]);
   });
 
   it('opens the PSD after its warnings are accepted', async () => {
@@ -276,7 +283,7 @@ describe('useApp PSD replacement', () => {
     await newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document });
     resolveOlderTop(olderRasters[0]);
     resolveOlderBottom(olderRasters[1]);
-    await olderImport;
+    await expect(olderImport).resolves.toBe(false);
 
     expect(olderStore.dispatch).not.toHaveBeenCalled();
     expect(newerStore.dispatch).toHaveBeenCalledExactlyOnceWith(
