@@ -165,6 +165,25 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     });
   }, [enqueueStorageOperation]);
 
+  // Dismiss deletes only the copy its prompt described. If the stored record was replaced meanwhile
+  // (another save of a newer document), the newer bytes are kept.
+  const clearExactStoredAutosave = useCallback(
+    (expected: AutosaveMetadata) =>
+      enqueueStorageOperation(async () => {
+        const current = await loadAutosave();
+        if (
+          current &&
+          (current.metadata.documentId !== expected.documentId || current.metadata.savedAt !== expected.savedAt)
+        ) {
+          return;
+        }
+        autosaveGenerationRef.current += 1;
+        storedVersionRef.current = null;
+        await clearAutosave();
+      }),
+    [enqueueStorageOperation]
+  );
+
   useLayoutEffect(() => {
     storeRef.current = {
       hasImage,
@@ -429,30 +448,36 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       if (!record) return;
 
       const { size, layers: psdLayers, warnings } = await loadPsd(record.buffer);
-      await setImageFromUploadRef.current({
-        fileName: record.metadata.fileName,
-        document: { size, layers: psdLayers, warnings },
-      });
-      await clearStoredAutosave();
-      setAutosaveMetadata(null);
+      // The recovered document is still unsaved work, and the stored copy is its only durable form
+      // until a newer autosave replaces it or the user saves. Deleting it here lost the work on a
+      // second reload. Declining the import warning or being superseded by another open leaves the
+      // prompt and the copy in place.
+      const opened = await setImageFromUploadRef.current(
+        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings } },
+        { hasUnsavedChanges: true }
+      );
+      if (opened) setAutosaveMetadata(null);
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
       recoveringRef.current = false;
       setRecovering(false);
     }
-  }, [autosaveMetadata, recovering, clearStoredAutosave]);
+  }, [autosaveMetadata, recovering]);
 
   const dismissAutosave = useCallback(async () => {
+    // Deleting the copy mid-recovery could destroy the only copy if that recovery then fails or is
+    // declined.
+    if (recoveringRef.current || !autosaveMetadata) return;
     setDismissError(null);
     try {
-      await clearStoredAutosave();
+      await clearExactStoredAutosave(autosaveMetadata);
       setAutosaveMetadata(null);
     } catch (error) {
       console.error('AutoSave: Failed to dismiss recovery copy', error);
       setDismissError('Could not clear the recovery copy. Please try again.');
     }
-  }, [clearStoredAutosave]);
+  }, [autosaveMetadata, clearExactStoredAutosave]);
 
   const value = useMemo<AutoSaveContextType>(
     () => ({

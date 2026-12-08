@@ -10,6 +10,10 @@ interface AutoSaveRecoveryBannerProps {
   onDismiss: () => Promise<void>;
 }
 
+// The prompt is answered only by Recover or Dismiss. Escape used to share Dismiss and delete the only
+// stored copy of the unsaved work, so it now does nothing.
+const ignoreEscape = () => {};
+
 const AutoSaveRecoveryBanner = ({
   metadata,
   recovering,
@@ -17,7 +21,7 @@ const AutoSaveRecoveryBanner = ({
   onRecover,
   onDismiss,
 }: AutoSaveRecoveryBannerProps) => {
-  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onDismiss });
+  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: ignoreEscape });
 
   const formattedTime = new Date(metadata.savedAt).toLocaleTimeString([], {
     hour: '2-digit',

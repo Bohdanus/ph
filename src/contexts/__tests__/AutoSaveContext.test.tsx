@@ -194,7 +194,7 @@ function setupCommonMocks() {
   savePsdMock.mockResolvedValue(new ArrayBuffer(8));
   saveAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveMock.mockResolvedValue(undefined);
-  setImageFromUploadMock.mockResolvedValue(undefined);
+  setImageFromUploadMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
   loadAutosaveMock.mockResolvedValue(null);
 }
@@ -827,7 +827,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     setupCommonMocks();
   });
 
-  it('loads, restores, and clears autosave on recovery', async () => {
+  it('restores the copy as unsaved work and keeps it stored on recovery', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     const { api } = mount(() => {
       storeState.hasImage = false;
@@ -845,12 +845,99 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     });
 
     expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8));
-    expect(setImageFromUploadMock).toHaveBeenCalledWith({
-      fileName: baseMetadata.fileName,
-      document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] },
-    });
-    expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(setImageFromUploadMock).toHaveBeenCalledWith(
+      { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
+      { hasUnsavedChanges: true }
+    );
+    // A second reload before any replacement autosave must still find the copy.
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it.each([
+    ['the PSD warning is declined', () => setImageFromUploadMock.mockResolvedValueOnce(false)],
+    ['a newer open supersedes the recovery', () => setImageFromUploadMock.mockResolvedValueOnce(false)],
+    [
+      'the stored copy cannot be read',
+      () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        loadPsdMock.mockRejectedValueOnce(new Error('damaged'));
+      },
+    ],
+  ])('keeps the prompt and the stored copy when %s', async (_label, arrange) => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    arrange();
+
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+  });
+
+  it('does not let a newer document opened during recovery delete the copy', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    let finishImport: (opened: boolean) => void = () => {};
+    setImageFromUploadMock.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finishImport = resolve;
+      })
+    );
+    const { api, rerender } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = api.recoverFromAutosave();
+    });
+    // An ordinary open of B lands first: a clean, replaced document.
+    storeState.hasImage = true;
+    storeState.hasUnsavedChanges = false;
+    storeState.documentId = 'newer-b';
+    await act(async () => {
+      rerender();
+    });
+    await act(async () => {
+      finishImport(false);
+      await recovery;
+    });
+
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+  });
+
+  it('keeps the recovered copy until the recovered document is saved', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api, rerender } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+
+    // What the real import dispatches: a new document that is still unsaved.
+    storeState.hasImage = true;
+    storeState.hasUnsavedChanges = true;
+    storeState.documentId = 'recovered-doc';
+    await act(async () => {
+      rerender();
+    });
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    // An explicit successful Save marks it clean and clears the copy.
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+    });
+    await waitFor(() => expect(clearAutosaveMock).toHaveBeenCalledTimes(1));
   });
 
   it('does nothing when no metadata exists', async () => {
@@ -911,6 +998,52 @@ describe('AutoSaveProvider: dismissAutosave', () => {
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
     expect(clearAutosaveMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a newer stored copy instead of deleting it in place of the one the prompt showed', async () => {
+    loadAutosaveMock.mockResolvedValueOnce({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount();
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    loadAutosaveMock.mockResolvedValue({
+      metadata: { ...baseMetadata, documentId: 'newer-b', savedAt: baseMetadata.savedAt + 1 },
+      buffer: new ArrayBuffer(8),
+    });
+
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it('ignores Dismiss while a recovery is running', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    let finishImport: (opened: boolean) => void = () => {};
+    setImageFromUploadMock.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finishImport = resolve;
+      })
+    );
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = api.recoverFromAutosave();
+    });
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    await act(async () => {
+      finishImport(false);
+      await recovery;
+    });
+
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
   });
 });
 
