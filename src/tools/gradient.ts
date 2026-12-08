@@ -1,6 +1,7 @@
 import type { Point } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { blendPixel, forEachPixelInSize, fromHex, type Rgba } from '../util/pixels.ts';
+import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from '../util/selection.ts';
 
 export type GradientToolArgs = {
   type: 'linear' | 'radial';
@@ -9,6 +10,11 @@ export type GradientToolArgs = {
   colorA: string;
   colorB: string;
   alpha: number;
+  /**
+   * The committed selection the drag started under, in this raster's local space. Absent
+   * means no selection, and the gradient fills the whole layer.
+   */
+  selection?: SelectionProcessorSnapshot;
   toolName: 'gradient';
 };
 
@@ -107,7 +113,7 @@ const isDegenerate = (from: Point, to: Point): boolean => {
  */
 export const gradient =
   ({ bitmap, size }: ProcessorToolParams) =>
-  ({ type, from, to, colorA, colorB, alpha }: GradientToolArgs): ToolResult => {
+  ({ type, from, to, colorA, colorB, alpha, selection }: GradientToolArgs): ToolResult => {
     const { width, height } = rasterSize(size);
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
@@ -127,8 +133,14 @@ export const gradient =
 
     const imageData = ctx.getImageData(0, 0, width, height);
     const { dx, dy, lengthSquared, radius } = axis;
+    // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
+    // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
+    const selectionMask = selection ? createSelectionAlphaMask(selection, { width, height }, selection) : null;
 
     forEachPixelInSize({ width, height }, (x, y, offset) => {
+      const selectionCoverage = selectionMask ? (selectionMask[y * width + x] ?? 0) / 255 : 1;
+      if (!(selectionCoverage > 0)) return;
+
       const projected =
         type === 'radial'
           ? Math.sqrt((x - from.x) * (x - from.x) + (y - from.y) * (y - from.y)) / radius
@@ -137,7 +149,7 @@ export const gradient =
       // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
       // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
       const t = projected < 0 ? 0 : projected > 1 ? 1 : projected;
-      blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha);
+      blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha * selectionCoverage);
     });
 
     ctx.putImageData(imageData, 0, 0);
