@@ -198,6 +198,7 @@ export const availableTools: readonly ToolName[] = [
   'blur',
   'levels',
   'invert',
+  'curves',
   'transform',
   'rectangular-selection',
   'elliptical-selection',
@@ -227,7 +228,7 @@ export const availableTools: readonly ToolName[] = [
 /**
  * Tool ids with no Tools-rail entry, because Photoshop's Tools panel has none.
  *
- * `color`, `levels`, `invert` and `transform` are `Image ▸ Adjustments` and `Edit ▸ Free Transform`
+ * `color`, `levels`, `invert`, `curves` and `transform` are `Image ▸ Adjustments` and `Edit ▸ Free Transform`
  * COMMANDS, and a command is not a tool. `invert` never had a tile: it applies on click from
  * `Image ▸ Adjustments ▸ Invert` and on `mod+I`, and is never the current tool. They were the sole members of a three-wide flyout
  * here until they were extracted; what hosts them now is
@@ -244,4 +245,4 @@ export const availableTools: readonly ToolName[] = [
  * values of the `shape` tile's `figure`. The test carves those five out by name, so adding
  * a sixth alias means adding it to that exemption too.
  */
-export const extraTools = ['color', 'levels', 'invert', 'transform'] as const satisfies readonly ToolName[];
+export const extraTools = ['color', 'levels', 'invert', 'curves', 'transform'] as const satisfies readonly ToolName[];
