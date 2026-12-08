@@ -1,0 +1,89 @@
+import React, { useState } from 'react';
+import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { useApplyCurves } from '../../../hooks/useApplyCurves.ts';
+import { defaultSettings } from '../../../tools/settings.ts';
+import type { CurvesToolArgs } from '../../../tools/curves.ts';
+import { CURVES_CHANNELS, IDENTITY_CURVES, isIdentityCurves, type CurvesChannel } from '../../../util/curves-adjust.ts';
+import { editableKnots } from '../../../util/curve-editor-model.ts';
+import type { CurveKnot } from '../../../util/pchip-curve.ts';
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import CurveEditor from './CurveEditor.tsx';
+
+const CHANNEL_LABELS: Record<CurvesChannel, string> = { rgb: 'RGB', red: 'Red', green: 'Green', blue: 'Blue' };
+const CHANNEL_STROKES: Record<CurvesChannel, string> = {
+  rgb: 'currentColor',
+  red: '#dc2626',
+  green: '#16a34a',
+  blue: '#2563eb',
+};
+
+/**
+ * `Image ▸ Adjustments ▸ Curves`. Edits are held in the tool args and committed once, on Apply, as a
+ * single history entry. There is no live canvas preview yet: Photoshop has one, this panel does not.
+ */
+const Curves: React.FC<{}> = () => {
+  const { toolArgs, setToolArgs } = useCurrentTool();
+  const { applyCurves } = useApplyCurves();
+  const [channel, setChannel] = useState<CurvesChannel>('rgb');
+
+  const args = toolArgs as CurvesToolArgs;
+  const curves = args.curves ?? IDENTITY_CURVES;
+  const knots = editableKnots(curves[channel]);
+  const unchanged = isIdentityCurves(curves);
+
+  const handleChange = (next: CurveKnot[]) => {
+    setToolArgs({ ...args, toolName: 'curves', curves: { ...curves, [channel]: next } });
+  };
+
+  const handleReset = () => {
+    setToolArgs({ ...defaultSettings.curves });
+  };
+
+  return (
+    <div className="flex flex-row items-center gap-4 h-full" data-testid="curves-panel">
+      <div role="radiogroup" aria-label="Channel" className="flex flex-col gap-1">
+        {CURVES_CHANNELS.map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="radio"
+            aria-checked={channel === name}
+            className={`${SECONDARY_BUTTON} h-6 px-2 text-[10px] ${channel === name ? 'ring-2 ring-blue-500' : ''}`}
+            onClick={() => setChannel(name)}
+            data-testid={`curves-channel-${name}`}
+          >
+            {CHANNEL_LABELS[name]}
+          </button>
+        ))}
+      </div>
+      <CurveEditor
+        knots={knots}
+        onChange={handleChange}
+        label={`${CHANNEL_LABELS[channel]} curve`}
+        stroke={CHANNEL_STROKES[channel]}
+      />
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          className={PRIMARY_BUTTON}
+          onClick={() => void applyCurves(curves)}
+          disabled={unchanged}
+          data-testid="curves-apply"
+        >
+          Apply
+        </button>
+        <button
+          type="button"
+          className={`${SECONDARY_BUTTON} h-9`}
+          onClick={handleReset}
+          disabled={unchanged}
+          data-testid="curves-reset"
+        >
+          Reset
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default Curves;
