@@ -117,8 +117,9 @@ test.describe('Device pixel ratio', () => {
     // The assertion compares both full-size backing stores at every device pixel.
     test.setTimeout(HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS);
     await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 15_000 });
     expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2);
+    await expectCanvasBackingStoresMatchDocument(page, 2);
 
     const workspace = getWorkspaceCanvas(page);
     const box = await workspace.boundingBox();
@@ -131,7 +132,65 @@ test.describe('Device pixel ratio', () => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 3 });
-    await page.waitForTimeout(100);
+    // DrawToolArea coalesces pointer moves through requestAnimationFrame; wait for its
+    // final queued preview frame before saving the pixels that will be compared to commit.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        })
+    );
+    const previewClip = await page.evaluate(
+      ({ strokeStart, strokeEnd }) => {
+        const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
+        if (!overlay) throw new Error('Tool overlay canvas is missing');
+        const rect = overlay.getBoundingClientRect();
+        const style = getComputedStyle(overlay);
+        if (style.objectFit !== 'contain' || style.objectPosition !== '50% 50%') {
+          throw new Error(`Unexpected tool overlay fitting: ${style.objectFit} ${style.objectPosition}`);
+        }
+        if (overlay.width === 0 || overlay.height === 0) throw new Error('Tool overlay backing store is empty');
+
+        // The canvas element fills the workspace box, while object-fit centers its document-sized
+        // backing store inside that box. Convert the pointer's viewport CSS coordinates through
+        // that rendered content rectangle instead of assuming one CSS pixel maps to one DPR pixel.
+        const fitScale = Math.min(rect.width / overlay.width, rect.height / overlay.height);
+        const contentWidth = overlay.width * fitScale;
+        const contentHeight = overlay.height * fitScale;
+        const contentLeft = rect.left + (rect.width - contentWidth) / 2;
+        const contentTop = rect.top + (rect.height - contentHeight) / 2;
+        const scaleX = contentWidth / overlay.width;
+        const scaleY = contentHeight / overlay.height;
+        const padding = 12;
+        return {
+          left: Math.max(0, Math.floor((Math.min(strokeStart.x, strokeEnd.x) - padding - contentLeft) / scaleX)),
+          top: Math.max(0, Math.floor((Math.min(strokeStart.y, strokeEnd.y) - padding - contentTop) / scaleY)),
+          right: Math.min(
+            overlay.width,
+            Math.ceil((Math.max(strokeStart.x, strokeEnd.x) + padding - contentLeft) / scaleX)
+          ),
+          bottom: Math.min(
+            overlay.height,
+            Math.ceil((Math.max(strokeStart.y, strokeEnd.y) + padding - contentTop) / scaleY)
+          ),
+        };
+      },
+      { strokeStart: start, strokeEnd: end }
+    );
+    await expect
+      .poll(() =>
+        page.evaluate((clip) => {
+          const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
+          const context = overlay?.getContext('2d');
+          if (!overlay || !context) return false;
+          const pixels = context.getImageData(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top).data;
+          for (let index = 3; index < pixels.length; index += 4) {
+            if (pixels[index] !== 0) return true;
+          }
+          return false;
+        }, previewClip)
+      )
+      .toBe(true);
 
     await page.evaluate(() => {
       const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
@@ -141,55 +200,130 @@ test.describe('Device pixel ratio', () => {
         throw new Error('Workspace and tool overlay backing stores differ');
       }
 
+      const baselineContext = workspaceCanvas.getContext('2d');
+      const overlayContext = overlayCanvas.getContext('2d');
+      if (!baselineContext || !overlayContext) throw new Error('Workspace pixel contexts are incomplete');
       const snapshot = document.createElement('canvas');
       snapshot.width = workspaceCanvas.width;
       snapshot.height = workspaceCanvas.height;
       const context = snapshot.getContext('2d');
       if (!context) throw new Error('Could not create the Draw preview snapshot');
-      // Match the committed rendering path which uses imageSmoothingEnabled = false.
-      // Without this, the snapshot context defaults to smoothing enabled, which can
-      // introduce 1-channel rounding differences when compositing the overlay stroke.
-      context.imageSmoothingEnabled = false;
       context.drawImage(workspaceCanvas, 0, 0);
       context.drawImage(overlayCanvas, 0, 0);
-      (window as Window & { __drawPreviewPixels?: Uint8ClampedArray }).__drawPreviewPixels = context.getImageData(
+      const windowWithPixels = window as Window & {
+        __drawPreviewPixels?: Uint8ClampedArray;
+        __drawPreviewBaselinePixels?: Uint8ClampedArray;
+        __drawPreviewOverlayPixels?: Uint8ClampedArray;
+        __drawPreviewSize?: { width: number; height: number };
+      };
+      windowWithPixels.__drawPreviewPixels = context.getImageData(0, 0, snapshot.width, snapshot.height).data;
+      windowWithPixels.__drawPreviewSize = { width: snapshot.width, height: snapshot.height };
+      windowWithPixels.__drawPreviewBaselinePixels = baselineContext.getImageData(
         0,
         0,
-        snapshot.width,
-        snapshot.height
+        workspaceCanvas.width,
+        workspaceCanvas.height
+      ).data;
+      windowWithPixels.__drawPreviewOverlayPixels = overlayContext.getImageData(
+        0,
+        0,
+        overlayCanvas.width,
+        overlayCanvas.height
       ).data;
     });
 
     await page.mouse.up();
     // Wait for the cursor to change (first render after commit dispatch)
     await expect.poll(() => workspace.getAttribute('data-presentation-paint-cursor')).not.toBe(initialCursor);
-    // Give the durable projection time to publish if it will (async after commit).
-    // At HiDPI the frame match conditions may prevent durable projection; we still
-    // expect pixel parity because the anti-aliasing mismatch is now fixed.
-    await page.waitForTimeout(200);
+    await expect.poll(() => workspace.getAttribute('data-presentation-paint-source')).toMatch(/^(legacy|durable)$/);
 
     const comparison = await page.evaluate(() => {
-      const preview = (window as Window & { __drawPreviewPixels?: Uint8ClampedArray }).__drawPreviewPixels;
+      const windowWithPixels = window as Window & {
+        __drawPreviewPixels?: Uint8ClampedArray;
+        __drawPreviewBaselinePixels?: Uint8ClampedArray;
+        __drawPreviewOverlayPixels?: Uint8ClampedArray;
+        __drawPreviewSize?: { width: number; height: number };
+      };
+      const preview = windowWithPixels.__drawPreviewPixels;
+      const baselinePixels = windowWithPixels.__drawPreviewBaselinePixels;
+      const overlayPixels = windowWithPixels.__drawPreviewOverlayPixels;
+      const previewSize = windowWithPixels.__drawPreviewSize;
       const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
       const overlayCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
-      if (!preview || !workspaceCanvas || !overlayCanvas) throw new Error('Draw pixel comparison inputs are missing');
+      if (!preview || !baselinePixels || !overlayPixels || !workspaceCanvas || !overlayCanvas) {
+        throw new Error('Draw pixel comparison inputs are missing');
+      }
+      if (!previewSize) throw new Error('Draw preview dimensions are missing');
+      const dimensions = {
+        preview: previewSize,
+        workspace: { width: workspaceCanvas.width, height: workspaceCanvas.height },
+        overlay: { width: overlayCanvas.width, height: overlayCanvas.height },
+      };
+      if (
+        dimensions.workspace.width !== previewSize.width ||
+        dimensions.workspace.height !== previewSize.height ||
+        dimensions.overlay.width !== previewSize.width ||
+        dimensions.overlay.height !== previewSize.height
+      ) {
+        throw new Error('Draw backing dimensions changed since preview: ' + JSON.stringify(dimensions));
+      }
+      const expectedPixelBytes = previewSize.width * previewSize.height * 4;
+      const inputLengths = {
+        preview: preview.length,
+        baseline: baselinePixels.length,
+        overlay: overlayPixels.length,
+      };
+      if (Object.values(inputLengths).some((length) => length !== expectedPixelBytes)) {
+        throw new Error(
+          'Draw preview pixel buffers have unexpected lengths: expected=' +
+            expectedPixelBytes +
+            ', actual=' +
+            JSON.stringify(inputLengths)
+        );
+      }
       const context = workspaceCanvas.getContext('2d');
       if (!context) throw new Error('Workspace canvas has no 2D context');
       const committed = context.getImageData(0, 0, workspaceCanvas.width, workspaceCanvas.height).data;
+      if (committed.length !== expectedPixelBytes) {
+        throw new Error(
+          'Committed Draw pixel buffer has unexpected length: expected=' +
+            expectedPixelBytes +
+            ', actual=' +
+            committed.length
+        );
+      }
       let differingPixels = 0;
       let maxChannelDelta = 0;
-      const differingSamples: Array<{ x: number; y: number; preview: number[]; committed: number[] }> = [];
+      const differingSamples: Array<{
+        x: number;
+        y: number;
+        baseline: number[];
+        overlay: number[];
+        preview: number[];
+        committed: number[];
+      }> = [];
       let left = workspaceCanvas.width;
       let top = workspaceCanvas.height;
       let right = -1;
       let bottom = -1;
       for (let offset = 0; offset < committed.length; offset += 4) {
+        // Compare premultiplied RGB without rounding so one-byte differences at antialiased
+        // edges remain visible. Alpha is checked separately below.
+        const previewAlpha = preview[offset + 3]!;
+        const committedAlpha = committed[offset + 3]!;
         let differs = false;
-        for (let channel = 0; channel < 4; channel += 1) {
-          const delta = Math.abs(committed[offset + channel]! - preview[offset + channel]!);
+        for (let channel = 0; channel < 3; channel += 1) {
+          // Only RGB, alpha handled separately
+          const previewPremultiplied = (preview[offset + channel]! * previewAlpha) / 255;
+          const committedPremultiplied = (committed[offset + channel]! * committedAlpha) / 255;
+          const delta = Math.abs(committedPremultiplied - previewPremultiplied);
           maxChannelDelta = Math.max(maxChannelDelta, delta);
           if (delta !== 0) differs = true;
         }
+        // Also compare alpha channel directly
+        const alphaDelta = Math.abs(committedAlpha - previewAlpha);
+        maxChannelDelta = Math.max(maxChannelDelta, alphaDelta);
+        if (alphaDelta !== 0) differs = true;
         if (differs) {
           differingPixels += 1;
           const pixel = offset / 4;
@@ -203,6 +337,8 @@ test.describe('Device pixel ratio', () => {
             differingSamples.push({
               x,
               y,
+              baseline: Array.from(baselinePixels.slice(offset, offset + 4)),
+              overlay: Array.from(overlayPixels.slice(offset, offset + 4)),
               preview: Array.from(preview.slice(offset, offset + 4)),
               committed: Array.from(committed.slice(offset, offset + 4)),
             });
@@ -223,9 +359,7 @@ test.describe('Device pixel ratio', () => {
       comparison.presentationSource +
       '; comparison: ' +
       JSON.stringify(comparison);
-    // Keep the existing one-channel HiDPI edge rounding bound; any larger pixel
-    // delta is a preview/commit mismatch that needs an explicit renderer fix.
-    expect(comparison.maxChannelDelta, diagnostic).toBeLessThanOrEqual(1);
+    expect(comparison.differingPixels, diagnostic).toBe(0);
   });
 });
 

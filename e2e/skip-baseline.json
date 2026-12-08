@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "skippedTests": [
     {
       "specId": "14fd9111b1bf80c320a1-8bc7df38d4712d5a30db",
@@ -7,6 +7,14 @@
       "file": "export/photopea.spec.ts",
       "titlePath": ["exports to PSD and verifies in Photopea"],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "42757e3da83148fb1086-08b5355407e8ffbf7bd3",
+      "projectId": "Google Chrome",
+      "file": "view-menu-keyboard-shortcuts.spec.ts",
+      "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

@@ -2,7 +2,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import {
   assertSupportedPlatform,
@@ -12,6 +11,7 @@ import {
   versionAtLeast,
 } from './lib/platform.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function decodeMountPath(value) {
   return value.replace(/\\([0-7]{3})/g, (_match, octal) => String.fromCharCode(Number.parseInt(octal, 8)));
 }
@@ -129,7 +129,7 @@ export function main({ env = process.env, platform = process.platform, write = c
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exitCode = main();
   } catch (error) {

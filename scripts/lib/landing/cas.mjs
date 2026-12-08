@@ -72,7 +72,10 @@ function validatePins(cwd, pins, env) {
     return failure(2, 'candidate-base-mismatch', false, 'candidate is not based on the pinned main commit');
   }
 
-  const mergeTree = gitResult(['merge-tree', '--write-tree', pins.mainSha, pins.incomingSha], { cwd, env });
+  const mergeTree = gitResult(
+    ['merge-tree', '--write-tree', '--merge-base=' + pins.mainSha, pins.mainSha, pins.incomingSha],
+    { cwd, env }
+  );
   if (mergeTree.status !== 0) {
     return failure(
       2,
@@ -139,7 +142,10 @@ export function runCasShadow({ cwd, pins, actualCommit, env = process.env, takeo
     if (incoming !== pins.incomingSha) throw new Error('candidate branch moved after the legacy landing');
     const ancestor = gitResult(['merge-base', '--is-ancestor', pins.mainSha, pins.incomingSha], { cwd, env });
     if (ancestor.status !== 0) throw new Error('candidate no longer has the pinned main as an ancestor');
-    const mergeTree = gitResult(['merge-tree', '--write-tree', pins.mainSha, pins.incomingSha], { cwd, env });
+    const mergeTree = gitResult(
+      ['merge-tree', '--write-tree', '--merge-base=' + pins.mainSha, pins.mainSha, pins.incomingSha],
+      { cwd, env }
+    );
     if (mergeTree.status !== 0) throw new Error('pinned merge-tree no longer computes cleanly');
     const tree = mergeTree.stdout.trim().split(/\s+/)[0];
     if (tree !== pins.treeSha) throw new Error('recomputed tree differs from the reviewed tree pin');
@@ -345,7 +351,7 @@ export async function landCas({
 
     try {
       faultPoint('before-merge-release');
-      await releaseClaims();
+      await releaseClaims({ previousBase: pins.mainSha, newBase: newCommit });
     } catch (caught) {
       error(
         '[main-landing:cas] merge claim cleanup failed: ' + (caught instanceof Error ? caught.message : String(caught))

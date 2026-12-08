@@ -18,7 +18,7 @@ const pasteSelectionClipboard = vi.hoisted(() => vi.fn());
 const pasteSystemClipboardImage = vi.hoisted(() => vi.fn());
 const layerViaCopy = vi.hoisted(() => vi.fn());
 const arrangeLayer = vi.hoisted(() => vi.fn());
-const updateLayerByTool = vi.hoisted(() => vi.fn(async () => undefined));
+const nudgeLayerByKeyboard = vi.hoisted(() => vi.fn(() => true));
 const undo = vi.hoisted(() => vi.fn());
 const redo = vi.hoisted(() => vi.fn());
 const canUndo = vi.hoisted(() => vi.fn(() => false));
@@ -37,12 +37,22 @@ const storeState = vi.hoisted(
   () =>
     ({
       fileName: 'untitled.png',
+      documentId: 'document-1',
+      documentRevision: 0,
+      selectionClipboard: null as unknown,
       totalSize: { width: 800, height: 600 },
       documentFrame: { x: 0, y: 0, width: 800, height: 600 },
       hasImage: true,
       toolName: 'brush' as ToolName,
       activeLayerId: 'layer-1' as string | null,
-      viewState: { panX: 0, panY: 0, zoom: 1, fitScaleCompensation: 1, rotation: 0, fitToScreen: true },
+      viewState: {
+        panX: 0,
+        panY: 0,
+        zoom: 1,
+        fitScaleCompensation: 1,
+        rotation: 0,
+        fitToScreen: true,
+      },
       setViewState: vi.fn(),
       layers: {
         'layer-1': {
@@ -54,6 +64,9 @@ const storeState = vi.hoisted(
       } as Record<string, { id: string; pos: { x: number; y: number }; isBedrock: boolean; locked: boolean }>,
     }) as {
       fileName: string;
+      documentId: string;
+      documentRevision: number;
+      selectionClipboard: unknown;
       totalSize: { width: number; height: number };
       documentFrame: { x: number; y: number; width: number; height: number };
       hasImage: boolean;
@@ -66,6 +79,8 @@ const storeState = vi.hoisted(
         fitScaleCompensation: number;
         rotation: number;
         fitToScreen: boolean;
+        scrubbyZoomEnabled?: boolean;
+        showPixelGrid?: boolean;
       };
       setViewState: ReturnType<typeof vi.fn>;
       layers: Record<string, { id: string; pos: { x: number; y: number }; isBedrock: boolean; locked: boolean }>;
@@ -86,7 +101,7 @@ const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true }));
 const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, dispatch],
+  useStore: () => [{ ...storeState, getCurrentState: () => storeState }, dispatch],
 }));
 
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => ({ canUndo, undo, canRedo, redo }) }));
@@ -100,7 +115,7 @@ vi.mock('../../../contexts/useFile.tsx', () => ({
 }));
 
 vi.mock('../../../contexts/useLayer.ts', () => ({
-  useLayers: () => ({ arrangeLayer, commitDirtyTool, updateLayerByTool }),
+  useLayers: () => ({ arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard }),
 }));
 
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
@@ -174,6 +189,9 @@ beforeEach(() => {
   pasteSelectionClipboard.mockResolvedValue(true);
   pasteSystemClipboardImage.mockResolvedValue(false);
   storeState.fileName = 'untitled.png';
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
+  storeState.selectionClipboard = null;
   storeState.totalSize = { width: 800, height: 600 };
   storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
   storeState.hasImage = true;
@@ -197,18 +215,20 @@ describe('Move tool layer nudge shortcuts', () => {
   };
 
   it.each([
-    ['ArrowLeft', {}, { x: 19, y: 30 }],
-    ['ArrowRight', {}, { x: 21, y: 30 }],
-    ['ArrowUp', {}, { x: 20, y: 29 }],
-    ['ArrowDown', {}, { x: 20, y: 31 }],
-  ] as const)('%s nudges the active layer by one document pixel', (key, modifiers, move) => {
+    ['ArrowLeft', {}, -1, 0],
+    ['ArrowRight', {}, 1, 0],
+    ['ArrowUp', {}, 0, -1],
+    ['ArrowDown', {}, 0, 1],
+  ] as const)('%s requests a one-pixel live nudge', (key, modifiers, deltaX, deltaY) => {
     enableNudging();
     renderShortcuts();
 
     expect(press(key, modifiers)).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move, toolName: 'reposition' },
+      deltaX,
+      deltaY,
+      distance: 1,
     });
   });
 
@@ -217,9 +237,11 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowDown', { shiftKey: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 20, y: 40 }, toolName: 'reposition' },
+      deltaX: 0,
+      deltaY: 1,
+      distance: 10,
     });
   });
 
@@ -228,9 +250,11 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 21, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -239,43 +263,67 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft', { shiftKey: true, repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 10, y: 30 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 10,
     });
   });
 
-  it('accumulates repeated arrow events before React renders the updated layer position', () => {
+  it('routes both repeated arrow events to the live writer before React renders', () => {
     enableNudging();
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true })).toBe(true);
 
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(1, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(1, {
       id: 'layer-1',
-      toolArgs: { move: { x: 21, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(2, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(2, {
       id: 'layer-1',
-      toolArgs: { move: { x: 22, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
-  it('accumulates repeated Shift+Arrow events before React renders the updated layer position', () => {
+  it('routes both repeated Shift+Arrow events as ten-pixel live steps', () => {
     enableNudging();
     renderShortcuts();
 
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
 
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(1, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(1, {
       id: 'layer-1',
-      toolArgs: { move: { x: 30, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 10,
     });
-    expect(updateLayerByTool).toHaveBeenNthCalledWith(2, {
+    expect(nudgeLayerByKeyboard).toHaveBeenNthCalledWith(2, {
       id: 'layer-1',
-      toolArgs: { move: { x: 40, y: 30 }, toolName: 'reposition' },
+      deltaX: 1,
+      deltaY: 0,
+      distance: 10,
+    });
+  });
+
+  it('leaves the browser default available when the live writer refuses a nudge', () => {
+    enableNudging();
+    renderShortcuts();
+    nudgeLayerByKeyboard.mockReturnValueOnce(false);
+
+    expect(press('ArrowRight')).toBe(false);
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
+      id: 'layer-1',
+      deltaX: 1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -284,7 +332,7 @@ describe('Move tool layer nudge shortcuts', () => {
     const view = renderShortcuts();
 
     expect(press('ArrowRight')).toBe(true);
-    updateLayerByTool.mockClear();
+    nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-2'] = {
       id: 'layer-2',
       pos: { x: 40, y: 50 },
@@ -299,18 +347,20 @@ describe('Move tool layer nudge shortcuts', () => {
     );
 
     expect(press('ArrowLeft', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-2',
-      toolArgs: { move: { x: 39, y: 50 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
-  it('re-seeds the nudge position when the active layer moves between renders', () => {
+  it('uses the active layer after it moves between renders', () => {
     enableNudging();
     const view = renderShortcuts();
 
     press('ArrowRight');
-    updateLayerByTool.mockClear();
+    nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-1']!.pos = { x: 50, y: 70 };
     view.rerender(
       <KeyboardEventsProvider>
@@ -319,9 +369,11 @@ describe('Move tool layer nudge shortcuts', () => {
     );
 
     expect(press('ArrowLeft', { repeat: true })).toBe(true);
-    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
-      toolArgs: { move: { x: 49, y: 70 }, toolName: 'reposition' },
+      deltaX: -1,
+      deltaY: 0,
+      distance: 1,
     });
   });
 
@@ -329,7 +381,7 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft')).toBe(false);
-    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
   });
 
   it('allows native modified and editable-target arrow keys', () => {
@@ -341,7 +393,7 @@ describe('Move tool layer nudge shortcuts', () => {
     try {
       expect(press('ArrowLeft', { ctrlKey: true })).toBe(false);
       expect(press('ArrowRight', {}, input)).toBe(false);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       input.remove();
     }
@@ -356,7 +408,7 @@ describe('Move tool layer nudge shortcuts', () => {
 
     try {
       expect(press('ArrowRight', {}, control)).toBe(true);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       control.remove();
     }
@@ -369,7 +421,7 @@ describe('Move tool layer nudge shortcuts', () => {
 
     try {
       expect(press('ArrowLeft')).toBe(false);
-      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
     } finally {
       releaseDocumentGesture('brush-stroke', 1);
     }
@@ -393,7 +445,7 @@ describe('Move tool layer nudge shortcuts', () => {
     renderShortcuts();
 
     expect(press('ArrowLeft')).toBe(false);
-    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
   });
 });
 
@@ -730,7 +782,7 @@ describe('AppKeyboardShortcuts clipboard', () => {
     press('v', { metaKey: true });
 
     expect(copyActiveSelection).toHaveBeenCalledTimes(1);
-    expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+    expect(pasteSelectionClipboard).toHaveBeenCalledExactlyOnceWith();
     await flushAsync();
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
@@ -744,7 +796,40 @@ describe('AppKeyboardShortcuts clipboard', () => {
     await flushAsync();
 
     expect(pasteSelectionClipboard).toHaveBeenCalledExactlyOnceWith();
-    expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith();
+    expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+      documentId: 'document-1',
+      documentRevision: 0,
+    });
+  });
+
+  it('does not replace a failed in-app paste with an unrelated system clipboard image', async () => {
+    pasteSelectionClipboard.mockResolvedValue(false);
+    storeState.selectionClipboard = { bitmap: {} };
+    renderShortcuts();
+
+    press('v', { metaKey: true });
+    await flushAsync();
+
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+  });
+
+  it('does not start the system clipboard fallback after the target document is replaced', async () => {
+    let resolveSelectionPaste!: (pasted: boolean) => void;
+    pasteSelectionClipboard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSelectionPaste = resolve;
+        })
+    );
+    renderShortcuts();
+
+    press('v', { metaKey: true });
+    storeState.documentId = 'incoming-document';
+    storeState.documentRevision += 1;
+    resolveSelectionPaste(false);
+    await flushAsync();
+
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
   it('reports a Meta+C copy that returns false instead of dropping the failure', () => {
@@ -1795,7 +1880,16 @@ describe('AppKeyboardShortcuts View navigation', () => {
     ['macOS', { metaKey: true }],
     ['Windows and Linux', { ctrlKey: true }],
   ])('Ctrl+0 / Cmd+0 triggers Fit on Screen on %s', (_platform, modifiers) => {
-    storeState.viewState = { panX: 100, panY: 50, zoom: 2, fitScaleCompensation: 1, rotation: 0, fitToScreen: false };
+    storeState.viewState = {
+      panX: 100,
+      panY: 50,
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 0,
+      fitToScreen: false,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    };
     renderShortcuts();
 
     expect(press('0', modifiers)).toBe(true);
@@ -1806,6 +1900,8 @@ describe('AppKeyboardShortcuts View navigation', () => {
       fitScaleCompensation: 1,
       rotation: 0,
       fitToScreen: true,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
     });
   });
 

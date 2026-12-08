@@ -30,8 +30,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
 
 import { registerMainWorktree } from './main-worktree-guard.mjs';
@@ -73,8 +74,7 @@ normalise() { printf '%s' "$1" | tr '\\\\' '/'; }
 
 worktree_git_dir="$(git rev-parse --path-format=absolute --absolute-git-dir 2>/dev/null || true)"
 if [ -n "$worktree_git_dir" ] && [ -d "$worktree_git_dir" ]; then
-	umask 077
-	: >> "$worktree_git_dir/ph-activity" 2>/dev/null || true
+	( umask 077; : >> "$worktree_git_dir/ph-activity" ) 2>/dev/null || true
 fi
 
 hook="$(git rev-parse --show-toplevel)/.husky/${name}"
@@ -461,11 +461,7 @@ function main() {
 
   // Written before the early return below: a dispatcher whose template changed
   // has to be refreshed even when the path is already correct.
-  for (const name of HOOKS) {
-    const file = path.join(hooksDir, name);
-    writeFileSync(file, dispatcher(name));
-    chmodSync(file, 0o755);
-  }
+  for (const name of HOOKS) installHook(path.join(hooksDir, name), dispatcher(name));
 
   if (current === hooksDir) {
     console.log(`gate: refreshed ${HOOKS.join(', ')} at ${hooksDir} (core.hooksPath unchanged)`);

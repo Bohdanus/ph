@@ -23,6 +23,61 @@ the CI Linux baselines. Generate and promote those baselines only through
 [`capture-linux-baselines.yml`](../.github/workflows/capture-linux-baselines.yml),
 as described in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
+## Unit Test Offload
+
+The EC2 host can run the repository's full push test gate to free up local
+resources. The script locks concurrent offloads and uses an isolated remote worktree.
+
+### Quick start
+
+```bash
+# Run unit tests on EC2 for current HEAD
+npm run test:ec2:unit
+
+# Run unit tests on EC2 for a specific commit
+npm run test:ec2:unit:commit -- <full-commit-sha-or-local-branch>
+
+# Or run directly with options
+node scripts/ec2-unit-offload.mjs [<full-commit-sha-or-local-branch>] [--timeout <wait-ms>]
+```
+
+### How it works
+
+1. **Lock acquisition** — Uses the swarm board (`e2e/.swarm-ec2-unit-offload`) to ensure only one unit test offload runs at a time. Waits up to 30 minutes (configurable with `--timeout`). The lease renews during the run; losing it stops the remote command.
+
+2. **Prepare** — SSHes to EC2, fetches origin, and creates a uniquely named detached worktree below `/home/ubuntu/ph/.kilo/worktrees/`. It never resets or switches the primary checkout. The selected commit must be present in the EC2 repository after fetch.
+
+3. **Install** — Runs `npm ci` to install dependencies.
+
+4. **Test** — Runs `npm run gate:push`, which runs `npm run test` and `npm run test:performance`, and streams output back.
+
+5. **Report** — Exits with the same code as the test run (0 = pass, 1 = fail).
+
+### Configuration
+
+Environment variables:
+
+- `EC2_UNIT_LOCK_LEASE` — Lock lease duration (default: `30m`; minimum: `30s`)
+
+The historical EC2 attempt recorded in the Nov 29 deployment chat ran one file
+(74 brush-engine tests, 4.11 seconds total). The full test command reached the
+shell tool's 120-second limit and did not complete; no remote typecheck, build,
+or E2E run was recorded. That timeout is not a full-suite result. The script
+now invokes `gate:push` so a complete remote push-gate result can be measured.
+
+### Prerequisites
+
+- SSH config entry `Host e2e` pointing to the EC2 instance (see `~/.ssh/config`)
+- SSH key at `~/.ssh/aws1key.pem` with correct permissions (600)
+- EC2 instance has Node.js 24+, npm, git, and 4GB+ swap configured
+
+### Limitations
+
+- ARM64 architecture: some native modules may behave differently than x64 CI
+- 2GB RAM: tests run with `--maxWorkers=1` via vitest config; large test suites may need swap
+- This runs the push unit-test gate only. It does not run `tsc`, `build`, or E2E tests.
+- Not a substitute for CI: GitHub Actions on `ubuntu-latest` (x64) remains the source of truth
+
 ## Safe use and billing
 
 Use a dedicated task worktree and follow the repository's

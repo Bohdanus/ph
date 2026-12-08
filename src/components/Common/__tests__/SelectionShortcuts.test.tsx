@@ -8,10 +8,11 @@ import { claimDocumentGesture, releaseDocumentGesture } from '../../../hooks/doc
 
 const selectAll = vi.hoisted(() => vi.fn());
 const clearSelections = vi.hoisted(() => vi.fn());
+const mockDispatch = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({ hasImage: true }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, vi.fn()],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../contexts/useSelectionHistory.ts', () => ({

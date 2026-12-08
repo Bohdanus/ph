@@ -156,23 +156,52 @@ const THEME_PIN_RELEASE_KEY = 'e2e-theme-pin-released';
 
 export const test = base.extend<{
   consolePolice: ConsolePolice;
+  analyticsNetworkStub: null;
   pinnedTheme: null;
   firstUseTourSuppressed: null;
   initialEntry: 'workspace' | 'start-page';
   workspaceStartup: null;
 }>({
   initialEntry: ['workspace', { option: true }],
+  /**
+   * The app boot document loads Google Tag Manager. E2E behavior does not depend
+   * on analytics availability, so satisfy its requests locally instead of letting
+   * an offline runner produce a console error that obscures the actual test result.
+   * Fulfillment keeps ConsolePolice strict; aborting the requests would log errors.
+   */
+  analyticsNetworkStub: [
+    async ({ context }, use) => {
+      await context.route('https://www.googletagmanager.com/**', async (route) => {
+        const contentType = route.request().url().includes('/ns.html?') ? 'text/html' : 'application/javascript';
+        await route.fulfill({ status: 200, contentType, body: '' });
+      });
+      await use(null);
+    },
+    { auto: true },
+  ],
   workspaceStartup: [
     async ({ page, initialEntry }, use) => {
-      if (initialEntry === 'workspace') {
-        await page.addInitScript((storageKey) => {
+      await page.addInitScript(
+        ({ landingPageViewedKey, defaultDocumentStorageKey, startsWithWorkspace }) => {
           try {
-            window.sessionStorage.setItem(storageKey, '1');
+            window.localStorage.setItem(landingPageViewedKey, 'true');
+          } catch {
+            // Opaque origins have no local storage to seed.
+          }
+
+          if (!startsWithWorkspace) return;
+          try {
+            window.sessionStorage.setItem(defaultDocumentStorageKey, '1');
           } catch {
             // Opaque origins have no session storage to seed.
           }
-        }, E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
-      }
+        },
+        {
+          landingPageViewedKey: 'lightshopy_landing_viewed',
+          defaultDocumentStorageKey: E2E_DEFAULT_DOCUMENT_STORAGE_KEY,
+          startsWithWorkspace: initialEntry === 'workspace',
+        }
+      );
       await use(null);
     },
     { auto: true },

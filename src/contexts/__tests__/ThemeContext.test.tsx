@@ -180,6 +180,36 @@ describe('ThemeContext', () => {
     expect(localStorageMock.setItem).toHaveBeenCalledWith('theme', 'dark');
   });
 
+  it('keeps rendering and toggling when localStorage writes are blocked', () => {
+    localStorageMock.setItem.mockImplementation(() => {
+      throw new Error('storage access blocked');
+    });
+
+    const TestComponent = () => {
+      const { theme, toggleTheme } = useTheme();
+      return (
+        <div>
+          <span data-testid="theme">{theme}</span>
+          <button data-testid="toggle" onClick={toggleTheme}>
+            Toggle
+          </button>
+        </div>
+      );
+    };
+
+    renderWithProvider(<TestComponent />);
+    expect(screen.getByTestId('theme')).toHaveTextContent('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle'));
+    });
+
+    expect(screen.getByTestId('theme')).toHaveTextContent('light');
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+    expect(localStorageMock.setItem).toHaveBeenCalledTimes(2);
+  });
+
   it('reads initial theme from localStorage', () => {
     localStorageMock.getItem.mockReturnValue('dark');
 
@@ -194,10 +224,47 @@ describe('ThemeContext', () => {
     expect(localStorageMock.getItem).toHaveBeenCalledWith('theme');
   });
 
+  it('uses the default theme when all localStorage access is blocked', () => {
+    localStorageMock.getItem.mockImplementation(() => {
+      throw new Error('storage access blocked');
+    });
+    localStorageMock.setItem.mockImplementation(() => {
+      throw new Error('storage access blocked');
+    });
+
+    const TestComponent = () => {
+      const { theme } = useTheme();
+      return <span data-testid="theme">{theme}</span>;
+    };
+
+    renderWithProvider(<TestComponent />);
+
+    expect(screen.getByTestId('theme')).toHaveTextContent('dark');
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(localStorageMock.setItem).toHaveBeenCalledWith('theme', 'dark');
+  });
+
   it('uses VITE_TEST_THEME env var as fallback when no preference is stored', () => {
     // When localStorage has no stored theme, VITE_TEST_THEME can override the default.
     // This lets unit tests force a theme without mocking localStorage.
     localStorageMock.getItem.mockReturnValue(null);
+    vi.stubEnv('VITE_TEST_THEME', 'light');
+
+    const TestComponent = () => {
+      const { theme } = useTheme();
+      return <span data-testid="theme">{theme}</span>;
+    };
+
+    renderWithProvider(<TestComponent />);
+
+    expect(screen.getByTestId('theme')).toHaveTextContent('light');
+    expect(document.documentElement.classList.contains('light')).toBe(true);
+  });
+
+  it('uses VITE_TEST_THEME when localStorage reads are blocked', () => {
+    localStorageMock.getItem.mockImplementation(() => {
+      throw new Error('storage access blocked');
+    });
     vi.stubEnv('VITE_TEST_THEME', 'light');
 
     const TestComponent = () => {

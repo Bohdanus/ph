@@ -11,6 +11,8 @@ import {
 } from '../../../contexts/view-state.ts';
 import { Hand, RotateView, Zoom } from './View.tsx';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const viewHarness = vi.hoisted(() => ({
   fitScale: 0.1,
   devicePixelRatio: 1,
@@ -23,6 +25,8 @@ const viewHarness = vi.hoisted(() => ({
           rotation: number;
           panX: number;
           panY: number;
+          scrubbyZoomEnabled?: boolean;
+          showPixelGrid?: boolean;
           minimumZoomOverride?: number;
         }
       | undefined
@@ -39,7 +43,7 @@ const viewHarness = vi.hoisted(() => ({
 const store = viewHarness.store;
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [store],
+  useStore: () => [store, mockDispatch],
 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({
   useWorkspaceFitScale: () => viewHarness.fitScale,
@@ -191,7 +195,72 @@ describe('view toolbar', () => {
     );
   });
 
-  it('resets view from Hand Fit On Screen to default view state', () => {
+  it('sets a preset magnification while honoring the dynamic minimum and maximum', () => {
+    store.documentFrame = { width: 100, height: 100 };
+    render(<Zoom />);
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Zoom preset' }), { target: { value: '2' } });
+
+    expect(store.setViewState).toHaveBeenCalledWith({
+      zoom: relativeViewZoomForMagnification(2, viewHarness.fitScale, 1, viewHarness.devicePixelRatio),
+      minimumZoomOverride: undefined,
+    });
+    expect(screen.getByRole('option', { name: '3200%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '6.25%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '12.5%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '16.67%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '33.33%' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '66.67%' })).toBeInTheDocument();
+  });
+
+  it('shows a custom preset when the current scale is not in the preset list', () => {
+    viewHarness.fitScale = 1;
+    store.viewState = { zoom: 1.23, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0 };
+    render(<Zoom />);
+
+    expect(screen.getByRole('combobox', { name: 'Zoom preset' })).toHaveValue('custom');
+    expect(screen.getByRole('option', { name: 'Custom (123%)' })).toBeInTheDocument();
+  });
+
+  it('writes Scrubby Zoom and Pixel Grid preferences to view state', () => {
+    render(<Zoom />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Scrubby Zoom' }));
+    expect(store.setViewState).toHaveBeenNthCalledWith(1, { scrubbyZoomEnabled: false });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pixel Grid' }));
+    expect(store.setViewState).toHaveBeenNthCalledWith(2, { showPixelGrid: false });
+  });
+
+  it('preserves view preferences when resetting view from Hand Fit On Screen', () => {
+    store.viewState = {
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 30,
+      panX: 100,
+      panY: 50,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    };
+    render(<Hand />);
+
+    fireEvent.click(screen.getByTestId('hand-fit-on-screen'));
+
+    expect(store.setViewState).toHaveBeenCalledWith({
+      ...DEFAULT_VIEW_STATE,
+      scrubbyZoomEnabled: false,
+      showPixelGrid: false,
+    });
+  });
+
+  it('defaults view preferences when resetting a legacy view state without them', () => {
+    store.viewState = {
+      zoom: 2,
+      fitScaleCompensation: 1,
+      rotation: 30,
+      panX: 100,
+      panY: 50,
+    };
     render(<Hand />);
 
     fireEvent.click(screen.getByTestId('hand-fit-on-screen'));

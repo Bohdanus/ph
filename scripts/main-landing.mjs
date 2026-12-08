@@ -37,6 +37,7 @@ import { readMergeHeadRefs, resolveWorktree } from './main-worktree-guard.mjs';
 import { readOperations } from './lib/git-operation-state.mjs';
 import { isNativeChatId } from './lib/native-chat-id.mjs';
 import { samePath } from './lib/path-identity.mjs';
+import { isProcessGroupIdentity, setProcessGroupIdentityTitle } from './lib/ph-lock/group-identity.mjs';
 import {
   pidExists,
   processRuntimeScopeToken,
@@ -48,8 +49,9 @@ import { assertSupportedPlatform } from './lib/platform.mjs';
 import { cleanupStaleLandingToken, landCas, recordCasShadow, runCasShadow } from './lib/landing/cas.mjs';
 import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './lib/landing/converge.mjs';
 import { buildLandingMessage } from './lib/landing/message.mjs';
-import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
+import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
 const HEARTBEAT_MS = 30_000;
@@ -1368,11 +1370,17 @@ function assertReviewedPins(paths, pins) {
   if (tip !== pins.incomingSha) throw new Error('source branch no longer points to the reviewed candidate');
   const ancestor = gitResult(['merge-base', '--is-ancestor', pins.mainSha, pins.incomingSha], paths.mainPath);
   if (ancestor.status !== 0) throw new Error('reviewed candidate is not based on the pinned main commit');
-  const mergeTree = gitResult(['merge-tree', '--write-tree', pins.mainSha, pins.incomingSha], paths.mainPath);
+  // A sync merge can carry this ancestor as a non-first parent; keep the reviewed base explicit.
+  const mergeTree = gitResult(
+    ['merge-tree', '--write-tree', '--merge-base=' + pins.mainSha, pins.mainSha, pins.incomingSha],
+    paths.mainPath
+  );
   if (mergeTree.status !== 0)
     throw new Error('candidate conflicts with main; resolve and review it in the candidate worktree');
   const computedTree = mergeTree.stdout.trim().split(/\s+/)[0];
   if (computedTree !== pins.treeSha) throw new Error('reviewed merge tree does not match the candidate record');
+  const mainTree = gitText(['rev-parse', pins.mainSha + '^{tree}'], paths.mainPath);
+  if (computedTree === mainTree) throw new Error('candidate merge has no tree changes');
 }
 
 function assertCleanPreflight(paths, pins) {
@@ -1389,6 +1397,17 @@ function assertMainAvailable(paths) {
   if (state.branch !== 'main') throw new Error('designated main checkout is not on the main branch');
   if (state.operations.length > 0 || state.dirty || state.unmerged.length > 0) {
     throw new Error('main is already occupied or dirty; run npm run main:landing -- status and preserve its state');
+  }
+}
+
+function assertMainMirrorReady(paths) {
+  assertMainAvailable(paths);
+  const checkout = mainCheckoutStatus(paths);
+  if (!checkout.head || !checkout.ref || checkout.head !== checkout.ref) {
+    throw new Error('designated main checkout is not converged to refs/heads/main');
+  }
+  if (checkout.freezeState !== 'frozen') {
+    throw new Error('designated main checkout is not frozen after converge');
   }
 }
 
@@ -1644,7 +1663,7 @@ function operationIsClean(paths) {
 export async function runMergeReleaseAfterLanding(
   paths,
   owner,
-  { run = runChild, reportError = (message) => process.stderr.write(message + '\n') } = {}
+  { run = runChild, reportError = (message) => process.stderr.write(message + '\n'), transition = null } = {}
 ) {
   const report = (message) => {
     try {
@@ -1654,7 +1673,13 @@ export async function runMergeReleaseAfterLanding(
     }
   };
   try {
-    const release = await run(process.execPath, [join(dirname(SCRIPT_PATH), 'merge-release.mjs')], {
+    // A CAS landing runs no merge in main, so ORIG_HEAD cannot prove which tip it
+    // replaced. The landing knows both tips exactly and passes them instead.
+    const transitionArgs =
+      transition?.previousBase && transition?.newBase
+        ? ['--previous-base', transition.previousBase, '--new-base', transition.newBase]
+        : [];
+    const release = await run(process.execPath, [join(dirname(SCRIPT_PATH), 'merge-release.mjs'), ...transitionArgs], {
       cwd: paths.mainPath,
       env: process.env,
       onPid: (pid) => {
@@ -1848,7 +1873,13 @@ export async function withWritableMainMirror(
 async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
   if (mode === 'cas') {
     assertMainLandingCheckout(paths, cwd);
-    assertMainAvailable(paths);
+    // A lander that died after the ref update leaves the mirror behind main.
+    // Converge it here, under the land lock this landing already holds, instead
+    // of refusing the next landing until somebody runs main:landing status. A
+    // mirror that cannot be converged stays dirty, and the check below refuses.
+    const convergeError = await selfHealMainMirror(paths);
+    if (convergeError) throw new Error('main mirror recovery failed: ' + convergeError);
+    assertMainMirrorReady(paths);
     if (existsSync(paths.lockDir))
       throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
     const result = await landCas({
@@ -1864,7 +1895,7 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
           oldSha,
           newSha,
         }),
-      releaseClaims: () => runMergeReleaseAfterLanding(paths, null),
+      releaseClaims: (transition) => runMergeReleaseAfterLanding(paths, null, { transition }),
     });
     return result.exitCode;
   }
@@ -2217,9 +2248,30 @@ async function recoverPersistentOrphanAutoMerge(
     await landSlot.release();
     throw new Error('land lock is unavailable; watcher recovery is deferred');
   }
-  if (isDetachedWatcher() !== true || (await landSlot.registerGroup(process.pid)) !== true) {
-    await landSlot.release();
-    throw new Error('watcher recovery requires a registered detached process group');
+  const groupIdentityToken = process.platform === 'darwin' ? owner.leaseId : null;
+  try {
+    if (isDetachedWatcher() !== true) throw new Error('watcher recovery requires a detached process');
+    if (groupIdentityToken && !isProcessGroupIdentity(groupIdentityToken)) {
+      const error = new Error('watcher recovery requires a UUID process-group identity');
+      error.code = DARWIN_GROUP_IDENTITY_REQUIRED;
+      throw error;
+    }
+    if ((await landSlot.registerGroup(process.pid, groupIdentityToken)) !== true) {
+      throw new Error('watcher recovery requires a registered detached process group');
+    }
+  } catch (error) {
+    try {
+      await landSlot.release();
+    } catch (releaseError) {
+      const combined = new AggregateError(
+        [error, releaseError],
+        `${error instanceof Error ? error.message : String(error)}; also failed to release the watcher land lock`,
+        { cause: error }
+      );
+      if (error?.code) combined.code = error.code;
+      throw combined;
+    }
+    throw error;
   }
   try {
     return await recoverPersistentOrphanAutoMergeLocked(paths, owner, lockedOptions);
@@ -2480,6 +2532,7 @@ export async function main(
     if (!ownerResult.ok) return 1;
     const owner = ownerResult.owner;
     if (!owner || owner.leaseId !== leaseId || owner.mode !== 'landing') return 0;
+    if (process.platform === 'darwin' && isProcessGroupIdentity(leaseId)) setProcessGroupIdentityTitle(leaseId);
     process.stdout.write('KILO_MAIN_LANDING_WATCHER_READY:' + leaseId + '\n');
     return watch(paths, leaseId, { sleep, readOwnerImpl });
   }
@@ -2529,7 +2582,7 @@ function runUnderLandLock(command) {
   return result.status ?? 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(SCRIPT_PATH)) {
+if (isEntryPoint(import.meta.url)) {
   const command =
     hasLandLock || process.argv[2] === 'watch'
       ? main()

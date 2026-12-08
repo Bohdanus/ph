@@ -49,28 +49,21 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 
 ## System
 
-| Document                                                                                                                   | Its one job                                                                   |
-| -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [`FEATURES.md`](FEATURES.md)                                                                                               | Capability inventory against Photoshop, including what the platform cannot do |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md)                                                                                       | The store, the layer model, both history systems, rendering, file I/O         |
-| [`HISTORY-MIGRATION.md`](HISTORY-MIGRATION.md)                                                                             | The durable-history migration contract and cutover sequence                   |
-| [`HISTORY-MIGRATION-AUDIT-20261107.md`](HISTORY-MIGRATION-AUDIT-20261107.md)                                               | Dated audit of durable-history parity gates and open export findings          |
-| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing guardrails while history migration remains open           |
-| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | Bounded independent review prompt for the multi-document/rendering ADR        |
+| Document                                                                     | Its one job                                                                   |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| [`FEATURES.md`](FEATURES.md)                                                 | Capability inventory against Photoshop, including what the platform cannot do |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md)                                         | The store, the layer model, both history systems, rendering, file I/O         |
+| [`HISTORY-MIGRATION.md`](HISTORY-MIGRATION.md)                               | The durable-history migration contract and cutover sequence                   |
+| [`HISTORY-MIGRATION-AUDIT-20261107.md`](HISTORY-MIGRATION-AUDIT-20261107.md) | Dated audit of durable-history parity gates and open export findings          |
 
-## Architecture proposals
+## Architecture decisions and proposals
 
 | Document                                                                                                                   | Its one job                                                                                           |
 | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration |
+| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                   |
+| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                  |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                    |
-
-## Architecture decision records
-
-| Document                                                                                                                   | Its one job                                                                           |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequence and boundaries for multi-document, history, and rendering refactors |
-| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | Bounded independent review prompt for the multi-document/rendering ADR                |
 
 ## Working practice
 
@@ -81,8 +74,10 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../MODELS.md`](../MODELS.md)                                                                         | Everyday model/provider policy, safe routing, budget checks, and token-saving research               |
 | [`ORCHESTRATION.md`](ORCHESTRATION.md)                                                                 | Worktrees, delegation, the swarm board, dead-agent recovery                                          |
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                           | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
+| [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Handoffs between Notion's Dot coordinator and authorized Codex repository work                       |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`CHAT-ID.md`](CHAT-ID.md)                                                                             | Resolving the host-native chat ID used in commit trailers                                            |
+| [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                             | Using Notion as verified project context through the official MCP connector                          |
 | [`KILO.md`](KILO.md)                                                                                   | The agent-facing Kilo config, including the parts no tracked file holds                              |
 | [`CODE-REVIEW.md`](CODE-REVIEW.md)                                                                     | The verbatim prompt and rules for the code review subagent                                           |
 | [`TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md)                                                   | The protocol a per-tool-family research agent works under                                            |
@@ -93,7 +88,10 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)             | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/skills/parallel-test-hardening/SKILL.md`](../.kilo/skills/parallel-test-hardening/SKILL.md) | The wave-based workflow for hardening tests with small parallel agents                               |
 | [`../.kilo/skills/kilo-chat-history/SKILL.md`](../.kilo/skills/kilo-chat-history/SKILL.md)             | Kilo-local mirror of the chat-history workflow used by Kilo agents; keep identical to the repo skill |
+| [`../.kilo/skills/adr-tracking/SKILL.md`](../.kilo/skills/adr-tracking/SKILL.md)                       | Kilo-local mirror of the ADR tracking procedure; keep identical to the repo skill                    |
+| [`../.kilo/skills/main-branch-sync/SKILL.md`](../.kilo/skills/main-branch-sync/SKILL.md)               | Kilo-local mirror of the main-branch diagnosis and safe landing procedure                            |
 | [`../.kilo/skills/pipeline-health/SKILL.md`](../.kilo/skills/pipeline-health/SKILL.md)                 | Kilo-local mirror of the pipeline-health procedure; keep identical to the repo skill                 |
+| [`../.kilo/skills/claude-desktop/SKILL.md`](../.kilo/skills/claude-desktop/SKILL.md)                   | Kilo-local mirror of the read-only Claude Desktop inspection procedure                               |
 | [`../README.md`](../README.md)                                                                         | Install, run, test, and the CI jobs — for a new clone                                                |
 | [`WSL-SETUP.md`](WSL-SETUP.md)                                                                         | Set up and run the project inside WSL2 on Windows                                                    |
 | [`../e2e/README.md`](../e2e/README.md)                                                                 | The Playwright suite: helpers, conventions, and how to add a spec                                    |
@@ -103,13 +101,15 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 ### Skills
 
 This is the entrypoint for repository procedures. Codex must open the selected `.skills/*.md`
-playbook explicitly; applicable Codex runtime skills live at
-`$CODEX_HOME/skills/<skill-name>/SKILL.md` (default `~/.codex/skills/`). Kilo runtime copies live
-under `.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
+playbook explicitly. Current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+are `.agents/skills/` in a repository and `~/.agents/skills/` for personal skills. Current
+[VS Code Copilot skill locations](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference)
+are project `.github/skills/` and personal `~/.copilot/skills/`. Kilo runtime copies live under
+`.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
 
 The tracked `.skills/` files are canonical for every procedure and its supporting files. General
-skills must be complete, byte-identical copies across `.skills/`, `.kilo/skills/`, and the Codex
-skill directory. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
+skills installed as runtime copies must be complete, byte-identical copies of their `.skills/`
+source. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
 host-specific skill in `.skills/` so it survives independently of ignored runtime copies. Kilo
 runtime skills are full copies, not abbreviated loaders. `AGENTS.md` states repository rules, a
 skill states a procedure, and an agent profile defines its tool permissions.
@@ -131,10 +131,14 @@ available in Kilo for Copilot workflows, but are not Codex skills.
 | [`../.skills/codex-chat-history.md`](../.skills/codex-chat-history.md)                 | Locate and query OpenAI Codex CLI session history from local SQLite state database and JSONL rollout files. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-chat-history.md`](../.skills/copilot-chat-history.md)             | Locate and query GitHub Copilot Chat panel and Agent sessions from Chronicle, agent-host, and JSONL stores. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-subagent-launch.md`](../.skills/copilot-subagent-launch.md)       | Launch and troubleshoot task-scoped subagents in GitHub Copilot Chat for VS Code                                                                                                                                                                                          |
+| [`../.skills/claude-desktop.md`](../.skills/claude-desktop.md)                         | Safely inspect Claude Desktop with supported workflows and read-only local access                                                                                                                                                                                         |
 | [`../.skills/free-model-agent-rotation.md`](../.skills/free-model-agent-rotation.md)   | Route bounded research, text-sweep, and simple review subtasks through currently free model providers without paid fallback                                                                                                                                               |
 | [`../.skills/free-model-chat-sweep.md`](../.skills/free-model-chat-sweep.md)           | Review Kilo and Codex history for free-model failure patterns, then apply evidence-backed expiring quarantine actions                                                                                                                                                     |
 | [`../.skills/hard-merge.md`](../.skills/hard-merge.md)                                 | Merge two branches with overlapping features, recovering requirements from chat history and arbitrating conflicts against Photoshop                                                                                                                                       |
+| [`../.skills/adr-tracking.md`](../.skills/adr-tracking.md)                             | Create, update, and supersede architecture decision records using repository evidence and explicit decision authority                                                                                                                                                     |
 | [`../.skills/kilo-chat-history.md`](../.skills/kilo-chat-history.md)                   | Locate and query Kilo chat sessions from local SQLite database and legacy JSON stores. Read-only, local-first                                                                                                                                                             |
+| [`../.skills/main-branch-sync.md`](../.skills/main-branch-sync.md)                     | Diagnose local and remote main divergence without bypassing the pinned landing workflow                                                                                                                                                                                   |
+| [`../.skills/notion-pool-work.md`](../.skills/notion-pool-work.md)                     | Poll the Notion task pool and implement only authorized Dot-routed work in an isolated task worktree                                                                                                                                                                      |
 | [`../.skills/overnight-sweep.md`](../.skills/overnight-sweep.md)                       | An autonomous, token-conscious pass over documented defects and unfinished work                                                                                                                                                                                           |
 | [`../.skills/parallel-test-hardening.md`](../.skills/parallel-test-hardening.md)       | The wave-based workflow for hardening tests with small parallel agents                                                                                                                                                                                                    |
 | [`../.skills/pipeline-health.md`](../.skills/pipeline-health.md)                       | Triage and minimally fix failing GitHub Actions pipeline gates with verified-free research; preserve gates and hand off unproven failures                                                                                                                                 |
@@ -167,6 +171,7 @@ Three homes for an open defect, split by what broke. A defect goes in one of the
 | [`../TEST-FLAKES.md`](../TEST-FLAKES.md)                                                                                                           | Intermittent and unreliable test behaviour                                            |
 | [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md)                                                                                               | Latent defects in the e2e suite's own code — none fails a current run                 |
 | [`handoffs/`](handoffs/)                                                                                                                           | One per branch review-and-merge, named `docs/handoffs/<branch>-<topic>.md`            |
+| [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps             |
 | [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                              |
 | [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch |
 

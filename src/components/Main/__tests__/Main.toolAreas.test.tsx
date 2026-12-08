@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Main, { SELECTION_INTERACTION_MODES } from '../Main.tsx';
 import { DummyToolArea } from '../DummyToolArea.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
+import type { ViewState } from '../../../contexts/view-state.ts';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
+import { isTemporaryHandActive, setTemporaryHandActive } from '../../../hooks/temporary-hand.ts';
 
 /**
  * Tool-area routing and drop handling. DummyToolArea is the real component so
@@ -37,6 +39,8 @@ const openNewImageDialog = vi.hoisted(() => vi.fn());
 const drawAllLayers = vi.hoisted(() => vi.fn());
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark' }));
+const devicePixelRatioHarness = vi.hoisted(() => ({ value: 1 }));
+const fitScaleHarness = vi.hoisted(() => ({ value: 1 }));
 
 const storeState = vi.hoisted(
   () =>
@@ -55,7 +59,21 @@ const storeState = vi.hoisted(
       previewLayers: { current: {} },
       layers: {},
       selections: [],
+      documentId: 'document-1',
+      documentRevision: 0,
       toolName: 'reposition' as ToolName,
+      viewState: {
+        zoom: 1,
+        fitScaleCompensation: 1,
+        rotation: 0,
+        panX: 0,
+        panY: 0,
+        fitToScreen: true,
+        scrubbyZoomEnabled: true,
+        showPixelGrid: true,
+      },
+      viewStateRef: { current: { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true } },
+      setViewState: vi.fn(),
       totalSize: { width: 640, height: 480 },
       documentFrame: { x: 0, y: 0, width: 640, height: 480 },
     }) as Record<string, unknown>
@@ -69,6 +87,8 @@ vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => ({ setBlankImage, set
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => ({ openLoadImageDialog, openNewImageDialog }) }));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => ({ drawAllLayers }) }));
+vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => fitScaleHarness.value }));
+vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => devicePixelRatioHarness.value }));
 const marker = vi.hoisted(() => {
   return (name: string) => {
     const Component = ({ className }: { className?: string }) =>
@@ -198,14 +218,31 @@ const expectedToolAreaIndex = (name: string) => TOOL_AREA_IDS.findIndex((id) => 
 const canvases = (container: HTMLElement) => Array.from(container.querySelectorAll('canvas'));
 
 beforeEach(() => {
+  setTemporaryHandActive(false);
   vi.clearAllMocks();
   themeState.theme = 'light';
   storeState.hasImage = true;
   storeState.hasUnsavedChanges = false;
   storeState.previewLayers = { current: {} };
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
   storeState.toolName = 'reposition';
+  devicePixelRatioHarness.value = 1;
+  fitScaleHarness.value = 1;
   storeState.totalSize = { width: 640, height: 480 };
   storeState.documentFrame = { x: 0, y: 0, width: 640, height: 480 };
+  storeState.viewState = {
+    zoom: 1,
+    fitScaleCompensation: 1,
+    rotation: 0,
+    panX: 0,
+    panY: 0,
+    fitToScreen: true,
+    scrubbyZoomEnabled: true,
+    showPixelGrid: true,
+  };
+  storeState.viewStateRef = { current: { ...(storeState.viewState as ViewState) } };
+  storeState.setViewState = vi.fn();
   storeState.currentArgs = { current: { toolName: 'brush' } as ToolArgs };
   loadDocumentFile.mockResolvedValue({ fileName: 'photo.png' });
   setImageFromUpload.mockResolvedValue(undefined);
@@ -213,10 +250,64 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setTemporaryHandActive(false);
   vi.restoreAllMocks();
 });
 
 describe('Main tool-area routing', () => {
+  it('keeps Space native for focused text and controls while allowing canvas Hand', () => {
+    storeState.toolName = 'brush';
+    const { unmount } = render(<GuardedMain />);
+    const editable = document.createElement('span');
+    editable.setAttribute('contenteditable', 'true');
+    const button = document.createElement('button');
+    const canvasSurface = document.createElement('div');
+    canvasSurface.setAttribute('role', 'application');
+    canvasSurface.tabIndex = 0;
+    document.body.append(editable, button, canvasSurface);
+
+    const dispatchSpace = (target: HTMLElement) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
+      act(() => target.dispatchEvent(event));
+      return event;
+    };
+
+    editable.focus();
+    expect(document.activeElement).toBe(editable);
+    const editableEvent = dispatchSpace(editable);
+    expect(editableEvent.defaultPrevented).toBe(false);
+    expect(isTemporaryHandActive()).toBe(false);
+
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    const buttonEvent = dispatchSpace(button);
+    expect(buttonEvent.defaultPrevented).toBe(false);
+    expect(isTemporaryHandActive()).toBe(false);
+
+    canvasSurface.focus();
+    expect(document.activeElement).toBe(canvasSurface);
+    const canvasEvent = dispatchSpace(canvasSurface);
+    expect(canvasEvent.defaultPrevented).toBe(true);
+    expect(isTemporaryHandActive()).toBe(true);
+
+    const keyUp = new KeyboardEvent('keyup', { bubbles: true, code: 'Space' });
+    act(() => canvasSurface.dispatchEvent(keyUp));
+    expect(isTemporaryHandActive()).toBe(false);
+
+    dispatchSpace(canvasSurface);
+    expect(isTemporaryHandActive()).toBe(true);
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(isTemporaryHandActive()).toBe(false);
+
+    dispatchSpace(canvasSurface);
+    expect(isTemporaryHandActive()).toBe(true);
+    unmount();
+    expect(isTemporaryHandActive()).toBe(false);
+    editable.remove();
+    button.remove();
+    canvasSurface.remove();
+  });
+
   it('keeps touch-action suppression on the active tool surface, outside the editable text overlay', () => {
     storeState.toolName = 'text';
 
@@ -329,6 +420,17 @@ describe('Main tool-area routing', () => {
     // than by a query of its own — an absent marker can only produce another index or `-1`, and
     // this row's index is neither — and the COUNT is the neighbouring test's claim.
     expect(toolAreaTestId(), toolName).toBe(expectedToolAreaIndex(expected));
+  });
+
+  it('remounts the selected tool area when the document is replaced with the same id', () => {
+    storeState.toolName = 'polygonal-lasso';
+    const { rerender } = render(<GuardedMain />);
+    const outgoingSurface = screen.getByTestId('tool-area-lasso');
+
+    storeState.documentRevision = 1;
+    rerender(<GuardedMain />);
+
+    expect(screen.getByTestId('tool-area-lasso')).not.toBe(outgoingSurface);
   });
 
   it('mounts exactly one tool area for every tool that has one', () => {
@@ -523,6 +625,52 @@ describe('Main tool-area routing', () => {
     const stack = container.querySelector('main > div') as HTMLElement;
 
     expect(stack.style.display).toBe('none');
+  });
+
+  it('shows the pixel grid only above 500% physical magnification and scales its lines for HiDPI', () => {
+    devicePixelRatioHarness.value = 2;
+    fitScaleHarness.value = 0.5;
+    storeState.viewState = { ...(storeState.viewState as object), zoom: 5, showPixelGrid: true };
+    const { container, rerender } = render(<GuardedMain />);
+    const overlay = container.querySelector('[data-testid="pixel-grid-overlay"]') as HTMLDivElement;
+
+    expect(overlay.style.display).toBe('none');
+
+    storeState.viewState = {
+      ...(storeState.viewState as object),
+      zoom: 5.1,
+      panX: 20,
+      panY: -10,
+      rotation: 90,
+      showPixelGrid: true,
+    };
+    rerender(<GuardedMain />);
+    expect(overlay.style.display).toBe('block');
+    expect(overlay.style.width).toBe('320px');
+    expect(overlay.style.height).toBe('240px');
+    expect(overlay.style.backgroundSize).toBe('0.5px 0.5px');
+    expect(overlay.style.backgroundImage).toContain('0.09803921568627452px');
+    expect(overlay.parentElement?.style.transform).toBe('translate(20px, -10px) scale(5.1) rotate(90deg)');
+
+    storeState.viewState = { ...(storeState.viewState as object), showPixelGrid: false };
+    rerender(<GuardedMain />);
+    expect(overlay.style.display).toBe('none');
+  });
+
+  it('captures touch navigation above the tool surface on the shared viewport root', () => {
+    storeState.toolName = 'zoom';
+    const { container } = render(<GuardedMain />);
+    const gestureRoot = container.querySelector('[data-testid="canvas-gesture-root"]') as HTMLDivElement;
+    const surface = container.querySelector('[data-testid="tool-area-view"]') as HTMLDivElement;
+    gestureRoot.setPointerCapture = vi.fn();
+    gestureRoot.hasPointerCapture = vi.fn().mockReturnValue(true);
+    gestureRoot.releasePointerCapture = vi.fn();
+
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, pointerType: 'touch', clientX: 200, clientY: 180 });
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, pointerType: 'touch', clientX: 300, clientY: 180 });
+
+    expect(gestureRoot.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(gestureRoot.setPointerCapture).toHaveBeenCalledWith(2);
   });
 
   it('shows the tool overlay for interactive tools and hides it for zoom', () => {

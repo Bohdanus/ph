@@ -176,7 +176,12 @@ export async function clickToolButton(page: Page, toolName: string): Promise<voi
 
   const testIdTool = page.getByTestId(`tool-button-${normalizedName}`);
   const railTool = testIdTool.first();
-  if ((await testIdTool.count()) && (await railTool.isVisible())) {
+  const toolCount = await testIdTool.count();
+  // Toolbar fit can leave a collapsed tile mounted and layout-visible while explicitly marking
+  // it absent from the rail. Treat that state like a hidden tile so the overflow flyout remains
+  // the interaction path a user can actually reach.
+  const fitVisible = toolCount ? await railTool.getAttribute('data-toolbar-fit-plan-visible') : null;
+  if (toolCount && fitVisible !== 'false' && (await railTool.isVisible())) {
     await preservingScroll(page, () => railTool.click());
     return;
   }
@@ -315,7 +320,11 @@ export async function openToolFlyout(page: Page, toolName: string): Promise<void
   const normalizedName = resolveToolName(toolName);
 
   const button = page.getByTestId(`tool-button-${normalizedName}`);
-  if (!(await hasOwnToolTile(page, normalizedName))) {
+  // Check if the button is hidden by the fit plan before attempting to use it
+  const fitPlanVisible = await button.first().getAttribute('data-toolbar-fit-plan-visible');
+  const isFitPlanHidden = fitPlanVisible === 'false';
+
+  if (isFitPlanHidden || !(await hasOwnToolTile(page, normalizedName))) {
     // The fit plan can leave a collapsed tool button mounted but hidden. The three-dots tile
     // opens the same menu on right-click, and that menu carries the tool for the caller's
     // selectFromFlyout step. If neither tile is visible, assert against the requested tool below.
@@ -416,7 +425,13 @@ export function getToolButton(page: Page, toolName: string): Locator {
  */
 export async function hasOwnToolTile(page: Page, toolName: string): Promise<boolean> {
   const tile = getToolButton(page, toolName).first();
-  return (await tile.count()) > 0 && (await tile.isVisible());
+  const count = await tile.count();
+  if (count === 0) return false;
+  const isVisible = await tile.isVisible();
+  if (!isVisible) return false;
+  // Check if the tile is hidden by the fit plan (data-toolbar-fit-plan-visible="false")
+  const fitPlanVisible = await tile.getAttribute('data-toolbar-fit-plan-visible');
+  return fitPlanVisible !== 'false';
 }
 
 /**

@@ -134,6 +134,18 @@ describe('isAcceptedConsoleError', () => {
     ).toBe(false);
   });
 
+  it('does not waive an AVIF wasm fetch failure', () => {
+    expect(
+      isAcceptedConsoleError({
+        text: 'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+        location: {
+          url: 'http://localhost:5173/@fs/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm',
+          lineNumber: 0,
+        },
+      })
+    ).toBe(false);
+  });
+
   it('accepts the sampler-cap refusal at its Vite wrapper or source location only', () => {
     const text = 'color-sampler-cap-reached the color sampler holds 4 samples';
     expect(

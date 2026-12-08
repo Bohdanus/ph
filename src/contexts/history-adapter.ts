@@ -361,7 +361,7 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
       break;
     case 'tool':
       requiredSourceKeys = ['args'];
-      optionalSourceKeys = ['canvas'];
+      optionalSourceKeys = ['canvas', 'backingScale'];
       break;
     default:
       return undefined;
@@ -401,6 +401,13 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
   if (kind === 'blank' && (typeof value.color !== 'string' || typeof value.opacity !== 'number')) return undefined;
   if (kind === 'image' && value.name !== undefined && typeof value.name !== 'string') return undefined;
   if (kind === 'tool' && !hasSafeDataTree(value.args)) return undefined;
+  if (
+    kind === 'tool' &&
+    value.backingScale !== undefined &&
+    (typeof value.backingScale !== 'number' || !Number.isFinite(value.backingScale) || value.backingScale <= 0)
+  ) {
+    return undefined;
+  }
   return value as LayerSource;
 }
 
@@ -450,10 +457,10 @@ function malformedLayerSourceMessageForItem(item: HistoryItem): string | null {
     ) {
       return null;
     }
-    const source = sourceCarrier.value;
-    const kind = readOwnDataProperty(source, 'kind');
-    return kind.found && !kind.accessor && kind.value === 'tool' && !asLegacyLayerSource(source)
-      ? malformedLayerSourceMessage(source, item)
+    const layerSource = sourceCarrier.value;
+    const kind = readOwnDataProperty(layerSource, 'kind');
+    return kind.found && !kind.accessor && kind.value === 'tool' && !asLegacyLayerSource(layerSource)
+      ? malformedLayerSourceMessage(layerSource, item)
       : null;
   }
   const kind = readOwnDataProperty(args.value, 'kind');

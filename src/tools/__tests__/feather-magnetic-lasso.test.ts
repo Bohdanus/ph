@@ -238,7 +238,7 @@ describe('FeatherMagneticLassoToolArgs type', () => {
     };
     expect(args.toolName).toBe('feather-magnetic-lasso');
     // @ts-expect-error toolName must be 'feather-magnetic-lasso'
-    const invalid = { ...args, toolName: 'other' };
+    const _invalid = { ...args, toolName: 'other' };
   });
 });
 

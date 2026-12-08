@@ -128,8 +128,11 @@ while (!$stop && !$released) {
   my $line = <STDIN>;
   if (!defined $line) { $stop = 1; last; }
   chomp $line;
-  if ($line =~ /^PGID\s+(\d+)(?:\s+(\S+))?$/ && $1 > 1) {
-    $pgid = 0 + $1; $meta->{pgid} = $pgid; $meta->{groupStartToken} = $2 if defined $2; write_record($record_fh, $meta); print "GROUPED\n";
+  if ($line =~ /^PGID\s+(\d+)(?:\s+((?!PHGROUP=).+?))?(?:\s+PHGROUP=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))?$/ && $1 > 1) {
+    $pgid = 0 + $1; $meta->{pgid} = $pgid;
+    $meta->{groupStartToken} = $2 if defined $2;
+    $meta->{groupIdentityToken} = $3 if defined $3;
+    write_record($record_fh, $meta); print "GROUPED\n";
   } elsif ($line eq 'RELEASE') {
     $released = 1; print "RELEASED\n";
   }

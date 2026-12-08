@@ -30,7 +30,12 @@ function cloneLayerSource(source: LayerSource): LayerSource {
     case 'image':
       return { kind: 'image', bitmap: source.bitmap, name: source.name, ...layerData };
     case 'tool':
-      return { kind: 'tool', args: clonePlainData(source.args), ...layerData };
+      return {
+        kind: 'tool',
+        args: clonePlainData(source.args),
+        ...(source.backingScale !== undefined ? { backingScale: source.backingScale } : {}),
+        ...layerData,
+      };
   }
 }
 

@@ -18,8 +18,10 @@ const mockSetToolArgs = vi.hoisted(() => vi.fn());
 const applyDocumentCropResult = vi.hoisted(() => ({ value: true }));
 const mockApplyDocumentCrop = vi.hoisted(() => vi.fn());
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{}],
+  useStore: () => [{}, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useLayer.ts', () => ({

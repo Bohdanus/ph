@@ -162,7 +162,7 @@ describe('RepositionToolArgs type', () => {
     const args: RepositionToolArgs = { toolName: 'reposition' };
     expect(args.toolName).toBe('reposition');
     // @ts-expect-error toolName must be 'reposition'
-    const invalid: RepositionToolArgs = { toolName: 'other' };
+    const _invalid: RepositionToolArgs = { toolName: 'other' };
   });
 
   it('move uses Point type (x, y)', () => {

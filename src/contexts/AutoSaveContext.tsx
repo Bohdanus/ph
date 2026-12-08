@@ -25,12 +25,10 @@ const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
 
 function textDraftContentKey(args: TextToolArgs): string {
-  const {
-    rect: _rect,
-    editingLayerId: _editingLayerId,
-    placeholderUntouched: _placeholderUntouched,
-    ...content
-  } = args;
+  const { rect, editingLayerId, placeholderUntouched, ...content } = args;
+  void rect;
+  void editingLayerId;
+  void placeholderUntouched;
   return JSON.stringify(
     Object.fromEntries(Object.entries(content).sort(([left], [right]) => left.localeCompare(right)))
   );

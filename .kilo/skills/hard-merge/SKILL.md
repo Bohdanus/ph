@@ -5,6 +5,8 @@ description: Merge two branches that independently implemented overlapping featu
 
 # Hard merge
 
+> **Current repository landing boundary:** create the coordinator task worktree with `npm run task:start`, perform composition and conflict resolution in that task worktree, and land only through the pinned `main:landing land` wrapper. Main is a frozen mirror when provisioning is active. Mode remains `legacy` until the CAS shadow-soak threshold; the wrapper temporarily opens the mirror only for a pinned legacy landing and refreezes a clean result. Never manually merge or repair main. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+
 Two agents implemented overlapping features at the same time, in separate branches. One landed.
 The second has to be merged — and the conflict count is not the hard part. The hard part is that
 **neither side was wrong**, each is the better answer to a different half of a requirement neither
@@ -61,7 +63,7 @@ repository does not use — [Phase 0](#phase-0--decide-the-tool)), or the ordina
 | [5](#phase-5--ask-the-human-in-a-file)                        | the questions only a person can answer                        | no blocking question is left in chat, and every one carries the searches that came back empty |
 | [6](#phase-6--resolve-in-the-order-that-loses-nothing)        | the merged tree                                               | no whole file taken with `--ours` or `--theirs`                                               |
 | [7](#phase-7--prove-the-merge-lost-nothing)                   | the silent-merge invariants                                   | all five sweeps pass: marker, count, duplicate-key, citation, re-anchor                       |
-| [8](#phase-8--the-gates)                                      | that the tree is correct                                      | `tsc`, `build`, `lint:check`, `test`, `test:e2e:unit` (CI job), `test:e2e` (CI gate)          |
+| [8](#phase-8--the-gates)                                      | that the tree is correct                                      | `tsc`, `build`, `lint:check`, `test`, `test:e2e:unit`, `test:e2e`                             |
 | [9](#phase-9--the-resolution-record)                          | the durable record of the merge                               | the merge body names every judgement call, using this repository's own vocabulary             |
 
 Then: [the conflict taxonomy](#appendix-a--the-conflict-taxonomy) ·
@@ -194,10 +196,8 @@ check mandatory and neither is optional — `.skills/worktree-merge-harvest.md` 
 and `.skills/stale-worktree-reclaim.md`'s Never list is the reason:
 
 ```bash
-git cherry main <branch-a>            # EMPTY = every patch already absorbed by main
-git cherry main <branch-b>            # EMPTY = every patch already absorbed by main
-git log --oneline main..<branch-a>    # what is genuinely not there
-git log --oneline main..<branch-b>    # what is genuinely not there
+git cherry main <branch>            # EMPTY = every patch already absorbed by main
+git log --oneline main..<branch>    # what is genuinely not there
 ```
 
 `git cherry` proves **patch-id** absorption, which `git log` and `merge-tree` both miss: a branch
@@ -1054,13 +1054,11 @@ conflict in AGENTS.md, and shorten it") removed them.
 ```bash
 # search the MERGED TREE, not the working tree — a merge is judged on what it
 # committed, and the working tree may already have been repaired since.
-# Use the merge commit SHA directly (not ^1/^2) because parent order varies per Appendix E Trap 1
-MERGE_SHA="<merge>"
-paths=$(git diff --name-only --diff-filter=ACMR "$MERGE_SHA^1" "$MERGE_SHA")
+paths=$(git diff --name-only --diff-filter=ACMR <merge>^1 <merge>)
 # exit 2 for "the sweep could not run", which is a DIFFERENT answer from exit 1 "clean"
 [ -n "$paths" ] || { echo 'no changed paths — the sweep would be vacuous' >&2; exit 2; }
 # shellcheck disable=SC2086
-git grep -nIE '^[[:space:]]*(<{7}|={7}|>([[:space:]]*>){6,})' "$MERGE_SHA" -- $paths
+git grep -nIE '^[[:space:]]*(<{7}|={7}|>([[:space:]]*>){6,})' <merge> -- $paths
 # exit 0 = markers present (the merge is not finished) · exit 1 = clean
 ```
 
@@ -1437,8 +1435,8 @@ the guard self-served. `HANDOFF.md` §225 is the entry.
 
 ```bash
 node scripts/worktree-inventory.mjs          # a fresh verdict: disposal reads it
-npm run dispose -- <name> --dry-run          # names the signal that refuses, if any
-npm run dispose -- <name>
+npm run dispose -- <name> --codex-owner-audit-complete --dry-run # after the fresh Codex audit
+npm run dispose -- <name> --codex-owner-audit-complete
 ```
 
 There is no other sanctioned removal path, and reaching for one is what destroyed a live chat's
@@ -1876,17 +1874,3 @@ exactly that reason. Do not harden it into a HIGH in a merge body.
 **And the one that governs all of them:** where this document and `AGENTS.md` disagree, `AGENTS.md`
 wins and this document is wrong. It is deliberately not the authority on anything `AGENTS.md`
 already states.
-
----
-
-## Constraints (Enforced)
-
-- **Free subagents must use `read-only-research` profile** (`.kilo/agent/read-only-research.md`) with Nemotron 3 Ultra via Kilo provider
-- **Run `node scripts/free-model-pool.mjs --list` and `--openrouter-quota`** before launching free subagents
-- **Launch free subagents via `scripts/free-subagent-launcher.mjs`** for catalog validation
-- **Pass `model` AND `provider` together** per MODELS.md mandatory rule
-- **Worktree verification**: run `git -C <worktree> rev-parse --git-dir --git-common-dir` after creation
-- **`merge-tree --write-tree` argument order**: use `git -c merge.conflictStyle=zdiff3 merge-tree --write-tree <branch> <main>` so branch is 'ours' and main is 'theirs'
-- **Phase 7.1 marker sweep**: use merge SHA directly, not `<merge>^1`, due to parent-order ambiguity (Appendix E Trap 1)
-- **Never `git stash`** — use worktree or `HUSKY=0 git commit` on throwaway branch instead
-- **Local vs CI gates**: Phase 8 runs `tsc`, `build`, `lint:check`, `test` locally; `test:e2e:unit` and `test:e2e` are CI gates

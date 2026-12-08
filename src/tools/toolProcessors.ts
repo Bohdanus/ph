@@ -1,5 +1,5 @@
 import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
-import type { ToolArgs, ToolName } from '../contexts/tool-types.ts';
+import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
 import { blur } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
@@ -157,6 +157,28 @@ const DEFAULT_PENCIL_LINE_WIDTH = 3;
 
 const unimplemented = () => () => [null as never] as ToolResult;
 
+/**
+ * A registry entry typed by its own tool name: the processor takes the params its `creator` flag
+ * promises and the args of exactly this tool, so a drifted signature is a compile error that
+ * names the property, instead of one more `@ts-expect-error`.
+ */
+type TypedToolProcessorDefinition<TName extends PixelToolName> = Omit<
+  ToolProcessorDefinition,
+  'creator' | 'imageProcessor'
+> &
+  (
+    | { creator?: false; imageProcessor: (param: ProcessorToolParams) => (args: ToolArgsByName[TName]) => ToolResult }
+    | { creator: true; imageProcessor: (param: CreatorToolParams) => (args: ToolArgsByName[TName]) => ToolResult }
+  );
+
+/**
+ * The one place a per-tool entry is widened to the registry's declared type. The cast is sound
+ * because `Main` and the layer code pick the params by `creator` and the args by tool name.
+ */
+const typedProcessor = <TName extends PixelToolName>(
+  entry: TypedToolProcessorDefinition<TName>
+): ToolProcessorDefinition => entry as unknown as ToolProcessorDefinition;
+
 export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   reposition: {
     commit: 'geometry',
@@ -164,13 +186,12 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: reposition,
   },
-  blur: {
+  blur: typedProcessor<'blur'>({
     requiresCanvasFilter: true,
     commit: 'layer-operation',
     replay: replay('layer-operation', false),
-    // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: blur,
-  },
+  }),
   color: {
     requiresCanvasFilter: true,
     commit: 'layer-operation',
@@ -178,13 +199,12 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: colors,
   },
-  levels: {
+  levels: typedProcessor<'levels'>({
     requiresCanvasFilter: true,
     commit: 'layer-operation',
     replay: replay('layer-operation', false),
-    // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: levels,
-  },
+  }),
   transform: {
     // Non-trapezoid transforms are retained as affine operations. The
     // trapezoid value is explicitly handled as a raster boundary by the
@@ -194,12 +214,11 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: transform,
   },
-  crop: {
+  crop: typedProcessor<'crop'>({
     commit: 'document-operation',
     replay: replay('document-operation', false),
-    // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
     imageProcessor: crop,
-  },
+  }),
   draw: {
     commit: 'source',
     creator: true,

@@ -1060,12 +1060,24 @@ export const CURATED = {
     legacy: true,
     issues: [{ ref: 'ph-48', title: 'Exhaust OpenCode source on typed free-limit 429' }],
   },
+  'diagnose-macos-crop-baseline-20261122': {
+    summary:
+      'The commit used for the macOS retained-affine crop-history baseline in e2e/OPEN_PROBLEMS.md; a diagnostic run at this revision reproduced the same bytes and sampled pixels without changing the renderer or crop spec.',
+    note: 'Keep branch task/diagnose-macos-crop-baseline-20261122 as audit evidence for the baseline run at 1a1486cba8c931cc1c250a9e6d55c07e93b77196 cited in e2e/OPEN_PROBLEMS.md. Do not re-land its unrelated test-only edits: current main already contains all fixture and boundary-classification effects. Revisit branch retention if the diagnostic entry is retired, a future reproduction needs this exact baseline, or main no longer contains those test-only effects.',
+    legacy: true,
+  },
   'daily-salvage-hardening-20261117': {
     summary:
       'A Nov 17 salvage handoff whose only unique commit contains timestamped repository-state and landing guidance; preserve the branch for audit, not for landing.',
     note: 'The owning Codex chat 01a1b828-1d74-7c72-ae2f-a3b20b696b87 completed on Nov 22 and explicitly kept this stale handoff out of landing. The Linux snapshot work has a separate review doc at docs/handoffs/linux-snapshot-ci-20261024-salvage-review.md; its task ref is absent. The free-model-pool-final-landing ref is absent, and both stateless GHS redaction branches are already ancestors of main. Revisit if an owner reopens this plan, equivalent or renamed work returns as an unmerged ref, or this branch gains substantive implementation. Keep refs/heads/task/daily-salvage-hardening-20261117 as audit evidence; remove only its clean worktree through the guarded disposer after the full root/descendant owner, board, and live-overlay checks find no active owner or writer.',
     legacy: true,
     issues: [{ ref: 'ph-117', title: 'Retire obsolete daily salvage plan' }],
+  },
+  'ph-salvage-test-hardening': {
+    summary:
+      'The Nov 30 unit/E2E salvage commit fe39eb497a09c985643a3e2e7be7a689e9665814 was reviewed against current main. No coherent subset is ready to land: the SidebarLeft additions include 28 reported failures, the E2E changes weaken pixel assertions or skip checks, and the BottomToolbar additions pin phone-specific layout.',
+    note: 'Keep branch salvage-test-hardening-20261130 only as recoverable audit evidence; routine salvage sweeps need not re-review its patches for landing. This does not waive the fresh inventory, live-owner, Codex overlay/transcript, process, board, clean-tree, or ignored-content checks required before guarded removal. Revisit only if a specific assertion can be isolated, adapted to current desktop/tablet behavior, and shown to pass without relaxing an existing gate.',
+    legacy: true,
   },
 };
 

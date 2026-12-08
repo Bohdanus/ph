@@ -47,9 +47,17 @@ export type ImageLayerSource = {
 export type ToolLayerSource = {
   kind: 'tool';
   args: ToolArgs;
+  /** Raster scale used when the creator layer was materialized; history replay must retain it. */
+  backingScale?: number;
 } & NewLayerData;
 
 export type LayerSource = BlankLayerSource | ImageLayerSource | ToolLayerSource;
+
+export const RETAINED_PAINT_SOURCE_TOOL_NAMES: ReadonlySet<ToolArgs['toolName']> = new Set(['draw', 'brush', 'pencil']);
+
+export function isRetainedPaintToolSource(source: LayerSource | undefined): source is ToolLayerSource {
+  return source?.kind === 'tool' && RETAINED_PAINT_SOURCE_TOOL_NAMES.has(source.args.toolName);
+}
 
 export const RETAINED_VECTOR_TOOL_NAMES: ReadonlySet<ToolArgs['toolName']> = new Set([
   'shape',
@@ -110,10 +118,20 @@ export type Layer = {
   lastHistoryId?: string;
 };
 
+export function isUnpromotedCropRasterLayer(layer: Layer): boolean {
+  return (
+    layer.bitmap === null &&
+    (layer.presentationBounds === null || layer.presentationBounds === undefined) &&
+    (layer.source?.kind === 'blank' || isRetainedPaintToolSource(layer.source))
+  );
+}
+
 export type LayersRecord = Record<LayerId, Layer>;
 
 export type LayerPreviewRecord = {
   layer: Layer;
+  /** Logical layer inputs from which this tool preview was materialized. */
+  baseLayer?: Layer;
   toolArgs?: ToolArgs;
   previewType?: 'small-caps-text-draft';
 };

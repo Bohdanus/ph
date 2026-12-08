@@ -62,6 +62,13 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // makes document and canvas coordinates identical, so a conversion that
       // dropped the offset would still satisfy every assertion in this file.
       documentFrame: { x: 30, y: 40, width: 800, height: 600 },
+      getCurrentState: () => ({
+        ...storeState,
+        totalSize: { width: 800, height: 600 },
+        history: [],
+        historyIndex: -1,
+        documentFrame: { x: 30, y: 40, width: 800, height: 600 },
+      }),
     },
     dispatchMock,
   ],

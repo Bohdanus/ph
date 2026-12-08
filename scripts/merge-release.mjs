@@ -65,10 +65,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { Board, resolveBoardDir } from './lib/agent-board/db.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * Run git and return trimmed stdout, or null when git could not answer.
  *
@@ -281,9 +281,17 @@ export function releaseWorktree(
  * Exported separately from the CLI so a test can drive it against a temp repository with a
  * real board, rather than asserting against a hand-built stub of one.
  */
-export function releaseMerged({ repoRoot = process.cwd(), base = 'main', dryRun = false, board = null } = {}) {
+export function releaseMerged({
+  repoRoot = process.cwd(),
+  base = 'main',
+  dryRun = false,
+  board = null,
+  transition = null,
+} = {}) {
   const currentBranch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
-  if (currentBranch !== base) {
+  // A pinned transition names both tips, so it does not depend on which branch this
+  // checkout has attached (a detached designated main is supported) or on ORIG_HEAD.
+  if (!transition && currentBranch !== base) {
     return [
       {
         worktree: path.basename(repoRoot),
@@ -294,18 +302,45 @@ export function releaseMerged({ repoRoot = process.cwd(), base = 'main', dryRun 
     ];
   }
 
-  const baseTip = git(['rev-parse', `${base}^{commit}`], repoRoot);
-  if (!baseTip) {
-    return [
-      {
-        worktree: path.basename(repoRoot),
-        branch: currentBranch,
-        skipped: `the ${base} tip could not be read`,
-        skipCode: 'base-unreadable',
-      },
-    ];
+  let baseTip;
+  let previousBase;
+  if (transition) {
+    const tip = git(['rev-parse', '--verify', '--end-of-options', `${transition.newBase}^{commit}`], repoRoot);
+    const previous = git(
+      ['rev-parse', '--verify', '--end-of-options', `${transition.previousBase}^{commit}`],
+      repoRoot
+    );
+    const currentBase = git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${base}^{commit}`], repoRoot);
+    const firstParent = tip ? git(['rev-parse', '--verify', '--end-of-options', `${tip}^1`], repoRoot) : null;
+    // The claim is released only for a branch this exact landing brought in, so the
+    // pinned tips must still describe the current single landing: the previous tip is
+    // the new commit's first parent, and the new tip equals the current base.
+    if (!tip || !previous || !currentBase || tip !== currentBase || firstParent !== previous) {
+      return [
+        {
+          worktree: path.basename(repoRoot),
+          branch: currentBranch ?? '(detached)',
+          skipped: `the pinned ${base} transition is not a step on ${base}`,
+          skipCode: 'pinned-transition-invalid',
+        },
+      ];
+    }
+    baseTip = tip;
+    previousBase = previous;
+  } else {
+    baseTip = git(['rev-parse', `${base}^{commit}`], repoRoot);
+    if (!baseTip) {
+      return [
+        {
+          worktree: path.basename(repoRoot),
+          branch: currentBranch,
+          skipped: `the ${base} tip could not be read`,
+          skipCode: 'base-unreadable',
+        },
+      ];
+    }
+    previousBase = previousBaseForMerge(repoRoot, base, baseTip);
   }
-  const previousBase = previousBaseForMerge(repoRoot, base, baseTip);
 
   // The board lives in the COMMON git dir, so every worktree of this repository reads the
   // same one — which is the point: a claim taken in a worktree has to be visible to the
@@ -417,10 +452,32 @@ function main() {
   const base = baseArg >= 0 && args[baseArg + 1] ? args[baseArg + 1] : 'main';
   const dryRun = flag('dry-run');
   const json = flag('json');
+  const readOption = (name) => {
+    const option = `--${name}`;
+    const matches = args.flatMap((arg, index) => (arg === option || arg.startsWith(`${option}=`) ? [index] : []));
+    if (matches.length > 1) throw new Error(`--${name} may be provided only once`);
+    if (matches.length === 0) return null;
+    const argument = args[matches[0]];
+    const value = argument === option ? args[matches[0] + 1] : argument.slice(option.length + 1);
+    if (!value || value.startsWith('--')) throw new Error(`--${name} requires a commit`);
+    return value;
+  };
+  let transition;
+  try {
+    const previousBase = readOption('previous-base');
+    const newBase = readOption('new-base');
+    if ((previousBase === null) !== (newBase === null)) {
+      throw new Error('--previous-base and --new-base must be provided together');
+    }
+    transition = previousBase === null ? null : { previousBase, newBase };
+  } catch (error) {
+    console.error(`merge-release: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
+  }
 
   let results;
   try {
-    results = releaseMerged({ repoRoot: process.cwd(), base, dryRun });
+    results = releaseMerged({ repoRoot: process.cwd(), base, dryRun, transition });
   } catch (err) {
     // Reported, not thrown. The merge is already recorded; refusing to finish over a
     // bookkeeping failure would be a much worse outcome than a stale lock.
@@ -436,6 +493,6 @@ function main() {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = main();
 }

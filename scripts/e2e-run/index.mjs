@@ -5,9 +5,11 @@ import path from 'node:path';
 
 import { reservePort, resolvePort } from './port.mjs';
 import { acquireE2ELocks } from './lock.mjs';
+import { AMBIGUOUS_DARWIN_PROCESS_GROUP, DARWIN_GROUP_IDENTITY_REQUIRED } from '../lib/ph-lock/index.mjs';
+import { createProcessGroupIdentity, processGroupIdentityArgument } from '../lib/ph-lock/group-identity.mjs';
 import { isCi } from '../lib/ci-flag.mjs';
 import { runOutputPaths, resolvePlaywrightCli } from './output.mjs';
-import { signalProcessTree } from './process-tree.mjs';
+import { drainProcessGroup, signalProcessTree } from './process-tree.mjs';
 import { assertSupportedPlatform } from '../lib/platform.mjs';
 import { faultPoint } from '../lib/fault-injection.mjs';
 
@@ -53,28 +55,54 @@ export async function runPlaywright(args, options = {}) {
   const lock = options.lock ?? null;
   const gate = path.resolve(import.meta.dirname, '../lib/ph-lock/gated-command.mjs');
   const stdio = quiet ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'inherit', 'inherit'];
-  const child = spawn(process.execPath, [gate, '--', process.execPath, cli, ...args], {
-    cwd,
-    env,
-    stdio,
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-  });
+  const groupIdentityToken = process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+  const child = spawn(
+    process.execPath,
+    [
+      gate,
+      ...(groupIdentityToken ? [processGroupIdentityArgument(groupIdentityToken)] : []),
+      '--',
+      process.execPath,
+      cli,
+      ...args,
+    ],
+    {
+      cwd,
+      env,
+      stdio,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    }
+  );
   child.stdin?.on('error', () => {});
 
   let signalled = 0;
   let terminationRequested = false;
+  let terminationSignal = null;
+  let killTimer = null;
+  let terminationDeadlineMs = 0;
+  let lockLost = false;
+  let unsubscribeLockLost = null;
   const forward = (signal, name) => () => {
     signalled += 1;
     if (signalled === 1) {
       terminationRequested = true;
+      terminationSignal = signal;
+      terminationDeadlineMs = Date.now() + 5_000;
       if (!signalProcessTree(child, signal)) {
         console.error(PREFIX + ' could not signal the full Playwright process tree; a descendant may survive.');
       }
+      killTimer = setTimeout(() => {
+        if (!signalProcessTree(child, 'SIGKILL')) {
+          console.error(PREFIX + ' could not force-stop the full Playwright process tree after the grace period.');
+        }
+      }, 5_000);
+      killTimer.unref?.();
       return;
     }
     console.error(PREFIX + ' ' + name + ' again: force-stopping the Playwright process group.');
     terminationRequested = true;
+    clearTimeout(killTimer);
     if (!signalProcessTree(child, 'SIGKILL')) {
       console.error(PREFIX + ' could not force-stop the full Playwright process tree.');
     }
@@ -83,9 +111,17 @@ export async function runPlaywright(args, options = {}) {
   const onSigterm = forward('SIGTERM', 'terminated');
   const onSighup = forward('SIGHUP', 'hung up');
   const cleanup = () => {
+    clearTimeout(killTimer);
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);
     process.off('SIGHUP', onSighup);
+    const unsubscribe = unsubscribeLockLost;
+    unsubscribeLockLost = null;
+    if (Array.isArray(unsubscribe)) {
+      for (const remove of unsubscribe) if (typeof remove === 'function') remove();
+    } else if (typeof unsubscribe === 'function') {
+      unsubscribe();
+    }
   };
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
@@ -98,17 +134,29 @@ export async function runPlaywright(args, options = {}) {
   }
 
   const completion = new Promise((resolve, reject) => {
-    child.on('exit', () => {
-      if (terminationRequested && process.platform !== 'win32') signalProcessTree(child, 'SIGKILL');
-    });
+    // No force-kill here when the group leader exits. The leader is the gate, and on Linux it
+    // dies on the first SIGTERM while Playwright, one process below it in the same group, is
+    // still writing its report and stopping its web server. Killing the group at that moment
+    // turned the grace period into a no-op and orphaned the server. Descendants that ignore
+    // SIGTERM are still force-stopped: `killTimer` fires at the end of the grace period, and
+    // they hold the output pipes open, so `close` cannot fire before it does.
     child.on('error', (error) => {
       cleanup();
       if (quiet && captured.length > 0) process.stderr.write(Buffer.concat(captured));
       reject(error);
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
+      // A stop was requested: stay until the whole group is gone, or force-stop it at the end of
+      // the grace period. Handlers stay installed meanwhile so a second signal still forces it.
+      if (terminationRequested) await drainProcessGroup(child, { deadlineMs: terminationDeadlineMs });
       cleanup();
-      const exitCode = signal ? 128 + (constants.signals[signal] ?? 0) : (code ?? 1);
+      const exitCode = lockLost
+        ? 1
+        : terminationRequested
+          ? 128 + (constants.signals[terminationSignal] ?? 0)
+          : signal
+            ? 128 + (constants.signals[signal] ?? 0)
+            : (code ?? 1);
       if (quiet && exitCode !== 0) {
         const output = Buffer.concat(captured);
         if (output.length > 0) process.stderr.write(output);
@@ -118,6 +166,12 @@ export async function runPlaywright(args, options = {}) {
   });
   completion.catch(() => {});
 
+  unsubscribeLockLost = lock?.onLost?.((reason) => {
+    lockLost = true;
+    console.error(PREFIX + ' lock lost (' + reason + '); stopping the Playwright process tree');
+    forward('SIGTERM', 'lock loss')();
+  });
+
   const lockHandles = Array.isArray(lock?.handles)
     ? lock.handles.filter((handle) => handle?.protected)
     : lock?.protected
@@ -125,12 +179,13 @@ export async function runPlaywright(args, options = {}) {
       : [];
   let startProtected = lockHandles.length > 0;
   let registrationFailure = null;
+  let registrationError = null;
   if (child.pid && lockHandles.length > 0) {
     faultPoint('before-group-register');
     try {
       const results = await Promise.all(
         lockHandles.map((handle) =>
-          typeof handle.registerGroup === 'function' ? handle.registerGroup(child.pid) : false
+          typeof handle.registerGroup === 'function' ? handle.registerGroup(child.pid, groupIdentityToken) : false
         )
       );
       if (results.some((registered) => registered !== true)) {
@@ -138,11 +193,24 @@ export async function runPlaywright(args, options = {}) {
           'process-group registration failed: one or more lock keepers did not confirm the Playwright process group';
       }
     } catch (error) {
+      registrationError = error;
       registrationFailure = error instanceof Error ? error.message : String(error);
     }
   }
 
   if (registrationFailure) {
+    if (registrationError?.code === DARWIN_GROUP_IDENTITY_REQUIRED) {
+      child.stdin.end();
+      await completion;
+      try {
+        await lock?.release?.();
+      } catch (error) {
+        console.error(
+          PREFIX + ' could not release the incomplete lock: ' + (error instanceof Error ? error.message : String(error))
+        );
+      }
+      throw registrationError;
+    }
     startProtected = false;
     console.error(PREFIX + ' UNPROTECTED: ' + registrationFailure + '; starting the suite without the queue');
     try {
@@ -166,7 +234,8 @@ export async function runPlaywright(args, options = {}) {
   }
 
   try {
-    child.stdin.end(startProtected ? 'START\n' : 'START UNPROTECTED\n');
+    if (terminationRequested) child.stdin.end();
+    else child.stdin.end(startProtected ? 'START\n' : 'START UNPROTECTED\n');
   } catch (error) {
     cleanup();
     signalProcessTree(child, 'SIGTERM');
@@ -250,6 +319,7 @@ export async function run(argv, options = {}) {
           },
         }));
     } catch (error) {
+      if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) throw error;
       lockSetupReason = error instanceof Error ? error.message : String(error);
       log(`${PREFIX} UNPROTECTED: lock setup failed (${lockSetupReason}); running without the queue`);
     }
@@ -317,7 +387,7 @@ export async function run(argv, options = {}) {
     lockInfo = { ...lockInfo, status: 'lost', reason, classes: { e2e: classState('e2e'), heavy: classState('heavy') } };
     runRecord = { ...runRecord, lock: lockInfo, lockLostAt: new Date().toISOString() };
     writeRunRecord(runRecord, runRecordPath);
-    log(PREFIX + ' lock lost (' + reason + '); suite continues and the run record was updated');
+    log(PREFIX + ' lock lost (' + reason + '); the suite is stopping and the run record was updated');
   });
 
   try {

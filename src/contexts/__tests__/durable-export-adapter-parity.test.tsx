@@ -13,11 +13,13 @@ import type { Size } from '../general-types.ts';
 import type { DurableDocument } from '../history-model.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { StoreData } from '../StoreContext.tsx';
+import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 
 const durableStore = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock('../StoreContext.tsx', () => ({
   useOptionalStore: () => durableStore.current,
+  getForceLegacyMode: () => false,
 }));
 
 vi.mock('../asset-registry.ts', async (importOriginal) => {
@@ -269,6 +271,29 @@ describe('FileProvider durable export adapter parity', () => {
       expect(release).toHaveBeenCalledExactlyOnceWith();
     }
   );
+
+  it('keeps duplicate legacy history IDs on the legacy export path', async () => {
+    const { composite, legacyLayers, replay, store } = durableFixture();
+    const history: NonNullable<StoreData['history']> = [
+      { id: 'repeated-history-id', actionName: OPEN_DOCUMENT_ACTION, layerId: 'layer-0' },
+      { id: 'repeated-history-id', actionName: TOOL_ACTION, layerId: 'layer-1' },
+    ];
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    renderWithStore({
+      ...store,
+      history,
+      historyIndex: 1,
+      renderSelector: { ...store.renderSelector, historyCursor: 1 },
+    });
+
+    save('image/png');
+
+    await waitFor(() => expect(renderExportCanvas).toHaveBeenCalledWith(legacyLayers, size, frame));
+    expect(replayDurableAtCursor).not.toHaveBeenCalled();
+    expect(composeDurableDocument).not.toHaveBeenCalled();
+  });
 
   it('keeps the legacy export when the current canvas presentation is not durable', async () => {
     const { composite, legacyLayers, replay, store } = durableFixture();

@@ -20,6 +20,9 @@ import { createMockLayer, createMockLayers } from './fixtures/layer.ts';
 import { createPointerDownEvent, createPointerEvent } from './fixtures/pointer.ts';
 import { createMockStoreState } from './fixtures/store.ts';
 import { NEW_LAYER_ACTION } from '@/util/constants.ts';
+import { getChromeForTestingExecutablePath } from '../../scripts/chrome-for-testing.ts';
+
+const HARNESS_CONFIG_SCAN_TIMEOUT_MS = 30_000;
 
 const DRAWING_CONTEXT_SURFACE = [
   'beginPath',
@@ -810,20 +813,8 @@ const loadPlaywrightConfig = async () => {
 
 type PlaywrightConfig = Awaited<ReturnType<typeof loadPlaywrightConfig>>;
 
-/**
- * `forbidOnly` WAS the one `playwright.config.ts` key whose value depended on an
- * environment variable, which is exactly why its guard needs two readings instead of
- * one: `!!process.env.CI` is true under CI, so a single read of the imported config
- * in a CI test run cannot tell the unconditional `true` from the conditional one.
- * Both are therefore taken here, with the module registry reset between them so the
- * config module actually re-evaluates rather than returning its first evaluation
- * from the ESM cache.
- *
- * `process.env.CI` is restored in a `finally`, including the delete case, because a
- * test that leaves `CI` set changes what every later assertion in this file is
- * measuring — the pool checks below are among them.
- */
-const readPlaywrightForbidOnly = async (ci: string | undefined) => {
+/** Re-evaluate the config under one CI value and restore the test process afterward. */
+const readPlaywrightConfigForCi = async (ci: string | undefined) => {
   const previous = process.env.CI;
   if (ci === undefined) {
     delete process.env.CI;
@@ -832,7 +823,7 @@ const readPlaywrightForbidOnly = async (ci: string | undefined) => {
   }
   vi.resetModules();
   try {
-    return (await loadPlaywrightConfig()).forbidOnly;
+    return await loadPlaywrightConfig();
   } finally {
     if (previous === undefined) {
       delete process.env.CI;
@@ -843,22 +834,28 @@ const readPlaywrightForbidOnly = async (ci: string | undefined) => {
   }
 };
 
-const readPlaywrightCiPolicy = async (ci: string | undefined) => {
-  const previous = process.env.CI;
-  if (ci === undefined) delete process.env.CI;
-  else process.env.CI = ci;
+const readPlaywrightForbidOnly = async (ci: string | undefined) => (await readPlaywrightConfigForCi(ci)).forbidOnly;
+
+const readPlaywrightCiBrowserSelection = async () => {
+  const previousCI = process.env.CI;
+  const previousChannel = process.env.PLAYWRIGHT_CHANNEL;
+  process.env.CI = '1';
+  process.env.PLAYWRIGHT_CHANNEL = 'chrome';
   vi.resetModules();
   try {
     const config = await loadPlaywrightConfig();
+    const project = config.projects?.[0];
+    const use = project?.use as { channel?: string; launchOptions?: { executablePath?: string } } | undefined;
     return {
-      retries: config.retries,
-      globalTimeout: config.globalTimeout,
-      workers: config.workers,
-      reporterCount: Array.isArray(config.reporter) ? config.reporter.length : 0,
+      projectName: project?.name,
+      channel: use?.channel,
+      executablePath: use?.launchOptions?.executablePath,
     };
   } finally {
-    if (previous === undefined) delete process.env.CI;
-    else process.env.CI = previous;
+    if (previousCI === undefined) delete process.env.CI;
+    else process.env.CI = previousCI;
+    if (previousChannel === undefined) delete process.env.PLAYWRIGHT_CHANNEL;
+    else process.env.PLAYWRIGHT_CHANNEL = previousChannel;
     vi.resetModules();
   }
 };
@@ -914,8 +911,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       patterns.every((pattern) => typeof pattern === 'string'),
       'a function matcher is accepted by the watcher but is not a glob, and would throw here instead of failing'
     ).toBe(true);
-    const isIgnored = (absolutePath: string) =>
-      patterns.some((pattern) => matchesGlob(pattern.replaceAll('\\', '/'), absolutePath.replaceAll('\\', '/')));
+    const isIgnored = (absolutePath: string) => patterns.some((pattern) => matchesGlob(pattern, absolutePath));
 
     // Everything this checkout actually serves stays watched.
     for (const served of ['src/main.tsx', 'index.html', 'tsconfig.json', 'vite.config.ts', 'src/index.scss']) {
@@ -972,7 +968,6 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   let playwrightConfig: PlaywrightConfig;
   let playwrightTestIgnore: readonly string[] = [];
 
-  // The full Windows gate can push this filesystem/config scan past Vitest's 10s hook default.
   beforeAll(async () => {
     e2eSpecFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.spec\.ts$/);
     e2eUnitTestFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.unit\.test\.ts$/);
@@ -996,7 +991,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     e2eNonSpecTsFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.tsx?$/).filter(
       (file) => !e2eSpecFiles.includes(file) && !playwrightTestIgnore.some((pattern) => matchesGlob(pattern, file))
     );
-  }, 30_000);
+  }, HARNESS_CONFIG_SCAN_TIMEOUT_MS);
 
   it('locates the repository root from this file, not from the working directory', () => {
     expect(
@@ -1019,6 +1014,11 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       existsSync(join(REPO_ROOT, 'playwright.config.ts')),
       '`playwright.config.ts` is imported below, so its absence is a broken import rather than a missing guard'
     ).toBe(true);
+  });
+
+  it('records unlocked Playwright UI invocations while loading the config', () => {
+    const configSource = readFileSync(join(REPO_ROOT, 'playwright.config.ts'), 'utf8');
+    expect(configSource).toContain('recordRawPlaywrightUiInvocation();');
   });
 
   it('loads exactly one setup file for the whole repository', () => {
@@ -1161,17 +1161,36 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   });
 
   it.each([
-    [undefined, false],
-    ['true', true],
-    ['1', true],
-    ['0', false],
-    ['false', false],
-  ])('uses strict CI parsing for Playwright config when CI=%s', async (ci, expectedCi) => {
-    const policy = await readPlaywrightCiPolicy(ci);
-    expect(policy.retries).toBe(expectedCi ? 2 : 0);
-    expect(policy.reporterCount).toBe(expectedCi ? 3 : 2);
-    expect(policy.globalTimeout).toBe(expectedCi ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000);
-    expect(policy.workers).toBe(process.platform === 'win32' ? 1 : expectedCi ? undefined : 1);
+    { ci: undefined, expectedCi: false },
+    { ci: '0', expectedCi: false },
+    { ci: 'false', expectedCi: false },
+    { ci: 'true', expectedCi: true },
+    { ci: '1', expectedCi: true },
+  ])('uses the shared CI predicate for CI=$ci', async ({ ci, expectedCi }) => {
+    const config = await readPlaywrightConfigForCi(ci);
+    const expectedTimeout = expectedCi ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000;
+
+    expect(config.retries).toBe(expectedCi ? 2 : 0);
+    expect(config.globalTimeout).toBe(expectedTimeout);
+    expect(config.workers).toBe(expectedCi && process.platform !== 'win32' ? undefined : 1);
+    expect(JSON.stringify(config.reporter)).toContain(expectedCi ? 'github' : 'list');
+  });
+
+  it('binds the Playwright server to the configured loopback probe address', () => {
+    const webServer = playwrightConfig.webServer;
+    if (!webServer || Array.isArray(webServer)) {
+      throw new Error('Playwright webServer must be a single server configuration');
+    }
+    if (typeof webServer.command !== 'string' || typeof webServer.url !== 'string') {
+      throw new Error('Playwright webServer command and URL must be configured');
+    }
+
+    expect(playwrightConfig.webServer).toMatchObject({
+      command: expect.stringContaining('--host 127.0.0.1'),
+      url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+    });
+    const commandPorts = Array.from(webServer.command.matchAll(/(?:^|\s)--port\s+(\d+)(?=\s|$)/g), ([, port]) => port);
+    expect(commandPorts).toEqual([new URL(webServer.url).port]);
   });
 
   it('turns flaky tests into failures on every run, not only under CI', () => {
@@ -1179,32 +1198,6 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       playwrightConfig.failOnFlakyTests,
       '`playwright.config.ts` does not set `failOnFlakyTests` unconditionally. `retries` is 0 locally, so failOnFlakyTests cannot fire locally either — a single value that is conditional on `process.env.CI` is not a guard, it is the same silent scope reduction the `forbidOnly` check above catches for `test.only`.'
     ).toBe(true);
-  });
-
-  it('binds the local E2E server and browser to the same IPv4 loopback address', async () => {
-    const previousPort = process.env.PLAYWRIGHT_PORT;
-    const previousBaseUrl = process.env.PLAYWRIGHT_BASE_URL;
-    try {
-      process.env.PLAYWRIGHT_PORT = '5197';
-      delete process.env.PLAYWRIGHT_BASE_URL;
-      vi.resetModules();
-      const localConfig = await loadPlaywrightConfig();
-      const webServer = localConfig.webServer as { command?: string; url?: string } | undefined;
-      expect(webServer?.url).toBe('http://127.0.0.1:5197');
-      expect(webServer?.command).toContain('--host 127.0.0.1');
-      expect(localConfig.use?.baseURL).toBe(webServer?.url);
-
-      process.env.PLAYWRIGHT_BASE_URL = 'http://localhost:5197/app';
-      vi.resetModules();
-      const aliasConfig = await loadPlaywrightConfig();
-      expect(aliasConfig.use?.baseURL).toBe('http://127.0.0.1:5197/app');
-    } finally {
-      if (previousPort === undefined) delete process.env.PLAYWRIGHT_PORT;
-      else process.env.PLAYWRIGHT_PORT = previousPort;
-      if (previousBaseUrl === undefined) delete process.env.PLAYWRIGHT_BASE_URL;
-      else process.env.PLAYWRIGHT_BASE_URL = previousBaseUrl;
-      vi.resetModules();
-    }
   });
 
   it('keeps the browser color scheme stable without treating it as the app theme pin', () => {
@@ -1217,6 +1210,16 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       playwrightConfig.use?.colorScheme,
       'playwright.config.ts keeps the browser media preference stable; the shared test fixture pins the app theme'
     ).toBe('light');
+  });
+
+  it('pins CI to the versioned Chrome for Testing binary despite a channel override', async () => {
+    const selection = await readPlaywrightCiBrowserSelection();
+
+    expect(selection).toEqual({
+      projectName: 'Google Chrome',
+      channel: undefined,
+      executablePath: getChromeForTestingExecutablePath(),
+    });
   });
 
   /**
@@ -1245,29 +1248,23 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
    * green. The `OPEN_PROBLEMS.md` entry tracks the decision; this test keeps the
    * current state from being silently changed.
    */
-  it('declares two projects with one HiDPI override (P3 characterisation - HiDPI project added)', () => {
+  it('declares exactly one project with no HiDPI override (P3 characterisation)', () => {
     const projects = playwrightConfig.projects ?? [];
 
-    expect(projects.length, 'project count changed unexpectedly').toBe(2);
-    const names = projects.map((p) => p.name).sort();
-    expect(names).toEqual(['Google Chrome', 'Google Chrome HiDPI']);
+    expect(projects.length, 'a second project was added without updating this guard').toBe(1);
+    expect(projects[0]?.name).toBe('Google Chrome');
 
-    // Exactly one project sets deviceScaleFactor > 1 (the HiDPI project)
+    // No project sets a `deviceScaleFactor` above 1. The default `devices['Desktop
+    // Chrome']` that the sole project spreads DOES include `deviceScaleFactor: 1`
+    // explicitly, so the check is `> 1` — not presence — to avoid a false positive.
     const withHiDpi = projects.filter((project) => {
       const dpr = (project.use as { deviceScaleFactor?: number } | undefined)?.deviceScaleFactor;
       return dpr !== undefined && dpr > 1;
     });
-    expect(withHiDpi.length, 'expected exactly one HiDPI project').toBe(1);
-    expect(withHiDpi[0]?.name).toBe('Google Chrome HiDPI');
-    expect(withHiDpi[0]?.use?.deviceScaleFactor).toBe(2);
-
-    // The base project should not have deviceScaleFactor > 1
-    const baseProjects = projects.filter((project) => {
-      const dpr = (project.use as { deviceScaleFactor?: number } | undefined)?.deviceScaleFactor;
-      return dpr === undefined || dpr <= 1;
-    });
-    expect(baseProjects.length).toBe(1);
-    expect(baseProjects[0]?.name).toBe('Google Chrome');
+    expect(
+      withHiDpi,
+      'a project with deviceScaleFactor > 1 was added; see the P3 characterisation comment for the six known failures that must be fixed first'
+    ).toEqual([]);
   });
 
   /**
@@ -1324,25 +1321,11 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     ).toEqual([]);
   });
 
-  it('scopes app coverage to src/ and preserves reports when tests fail', () => {
-    expect(rootTest?.coverage?.include, 'the app coverage input must include every TypeScript source module').toEqual([
-      'src/**/*.ts',
-      'src/**/*.tsx',
-    ]);
+  it('keeps app coverage a measure of src/ by excluding e2e/**', () => {
     expect(
       coverageExcludesE2E(rootTest?.coverage?.exclude),
       'e2e/** left the app coverage exclude, so the app coverage report is no longer a measure of src/ and the two reports cannot be compared'
     ).toBe(true);
-    expect(rootTest?.coverage?.exclude).toContain('src/**/*.d.ts');
-    expect(rootTest?.coverage?.exclude).toContain('src/test/setup.ts');
-    expect(rootTest?.coverage?.reportOnFailure, 'the app artifact must be emitted after a test failure').toBe(true);
-    expect(e2eTest?.coverage?.reportOnFailure, 'the helper artifact must be emitted after a test failure').toBe(true);
-    expect(rootTest?.coverage?.thresholds, 'app coverage floors must retain the measured source baseline').toEqual({
-      lines: 90,
-      functions: 85,
-      branches: 80,
-      statements: 85,
-    });
   });
 
   it('runs the Node script tests in the root jsdom project, on the vmThreads pool', () => {

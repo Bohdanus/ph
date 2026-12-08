@@ -250,6 +250,7 @@ describe('the fixtures it registers', () => {
     // asserting on two names is what makes a third one visible here rather than only in
     // the file that added it.
     expect(fixtureNames()).toEqual([
+      'analyticsNetworkStub',
       'consolePolice',
       'firstUseTourSuppressed',
       'initialEntry',
@@ -276,7 +277,7 @@ describe('the fixtures it registers', () => {
 });
 
 describe('the workspaceStartup fixture', () => {
-  it('seeds the development-only clean-document marker before each workspace test', async () => {
+  it('skips the one-time landing page and seeds the clean-document marker for workspace tests', async () => {
     const recording = recorder();
     await runFixture(fixture('workspaceStartup'), recording, { initialEntry: 'workspace' });
 
@@ -284,16 +285,24 @@ describe('the workspaceStartup fixture', () => {
     expect(recording.initScripts).toHaveLength(1);
     const { fn, arg } = recording.initScripts[0];
     const sessionStorage = memoryStorage();
-    runInPage(fn, arg, { sessionStorage });
+    const localStorage = memoryStorage();
+    runInPage(fn, arg, { localStorage, sessionStorage });
+    expect(localStorage.getItem('lightshopy_landing_viewed')).toBe('true');
     expect(sessionStorage.getItem(E2E_DEFAULT_DOCUMENT_STORAGE_KEY)).toBe('1');
   });
 
-  it('leaves a start-page test without the workspace marker', async () => {
+  it('skips the one-time landing page without seeding a document for start-page tests', async () => {
     const recording = recorder();
     await runFixture(fixture('workspaceStartup'), recording, { initialEntry: 'start-page' });
 
-    expect(recording.log).toEqual(['use', 'body returned']);
-    expect(recording.initScripts).toHaveLength(0);
+    expect(recording.log).toEqual(['page.addInitScript', 'use', 'body returned']);
+    expect(recording.initScripts).toHaveLength(1);
+    const { fn, arg } = recording.initScripts[0];
+    const localStorage = memoryStorage();
+    const sessionStorage = memoryStorage();
+    runInPage(fn, arg, { localStorage, sessionStorage });
+    expect(localStorage.getItem('lightshopy_landing_viewed')).toBe('true');
+    expect(sessionStorage.getItem(E2E_DEFAULT_DOCUMENT_STORAGE_KEY)).toBeNull();
   });
 });
 

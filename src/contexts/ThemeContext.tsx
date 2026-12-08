@@ -37,8 +37,12 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<Theme>(() => {
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme === 'light' || savedTheme === 'dark') return savedTheme;
+    try {
+      const savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') return savedTheme;
+    } catch {
+      // Storage can be unavailable in restricted browser contexts; use the safe default below.
+    }
 
     // TEST OVERRIDE: VITE_TEST_THEME can force a theme when no stored preference exists.
     // A stored user preference always wins over this; it is purely for testing.
@@ -52,7 +56,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const root = window.document.documentElement;
     root.classList.remove('light', 'dark');
     root.classList.add(theme);
-    localStorage.setItem('theme', theme);
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // Keep the in-memory theme even when the browser refuses persistence.
+    }
   }, [theme]);
 
   const toggleTheme = useCallback(() => {

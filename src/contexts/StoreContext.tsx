@@ -21,6 +21,7 @@ import {
   SET_DOCUMENT_FRAME_ACTION,
 } from '../util/constants.ts';
 import { readClientViewportRect } from '../util/client-viewport.ts';
+import { clearTextRasterCache } from '../tools/text.ts';
 
 import type { ReactNode, RefObject } from 'react';
 import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from './layer-types.ts';
@@ -40,6 +41,7 @@ import {
   minimumSliderZoomForDocumentSize,
   preserveViewScaleCompensationAcrossDisplayScaleChange,
   relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
   viewStateRef,
   type ViewState,
 } from './view-state.ts';
@@ -184,6 +186,17 @@ export type RenderSelector = Readonly<{
   historyCursor: number;
   frame: DocumentFrame;
 }>;
+
+/** Force all durable paths to fall back to legacy. For emergency rollback and testing. */
+let forceLegacyMode = false;
+
+export function setForceLegacyMode(enabled: boolean): void {
+  forceLegacyMode = enabled;
+}
+
+export function getForceLegacyMode(): boolean {
+  return forceLegacyMode;
+}
 
 const EMPTY_DURABLE_PRESENTATION: DurablePresentationRecord = Object.freeze({
   status: 'unpublished',
@@ -479,7 +492,7 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
-type StoreContextState = StoreData & { getCurrentState: () => StoreData };
+type StoreContextState = StoreData & { getCurrentState: () => StoreData; isStoreMounted: () => boolean };
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
@@ -1299,6 +1312,7 @@ function durablePresentationGateReason(
   history: readonly HistoryItem[],
   cursor: number
 ): DurablePresentationReason | null {
+  if (forceLegacyMode) return 'ownership-unproven';
   for (const entry of history.slice(0, Math.min(cursor + 1, history.length))) {
     if (entry.disabled) continue;
     if (entry.actionName === SET_DOCUMENT_FRAME_ACTION) return 'frame-parity-unproven';
@@ -1321,6 +1335,7 @@ function durablePresentationGateReason(
 }
 
 function isEligibleSourceBackedCreateAppend(history: readonly HistoryItem[], cursor: number): boolean {
+  if (forceLegacyMode) return false;
   if (cursor < 0) return false;
   const entry = history[cursor];
   if (!entry || entry.disabled || entry.actionName !== NEW_LAYER_ACTION) return false;
@@ -1525,7 +1540,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [reconcileViewScaleForWorkspace]);
   // ResizeObserver is a trigger; view-scale preservation must use the same client viewport as fit.
   useResizeObserverRAF(containerRef, () => reconcileViewScaleForWorkspace());
+  // Dispatch writes this ref before queuing each React update so later same-turn
+  // actions rebase on the logical state. A concurrent render can represent an
+  // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  const isStoreMountedRef = useRef(true);
   const historyReplayAttemptRef = useRef(0);
   const historyReplayAttemptPendingRef = useRef(false);
   const historyReplayAttemptDocumentIdRef = useRef<string | null>(null);
@@ -1554,9 +1573,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const releasedDocumentId = storeState.documentId;
     return () => presentationScope.releaseDocument(releasedDocumentId);
   }, [presentationScope, storeState.documentId]);
-  useEffect(() => {
-    latestStateRef.current = storeState;
-  }, [storeState]);
 
   const publishDurablePresentation = async (
     state: StoreData,
@@ -1903,6 +1919,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'REORDER_LAYERS') {
       const intent = { ...action.payload };
+      // Reordering is a domain mutation, so the store must enforce the live
+      // lock state even when a caller retained an older layer-map callback or
+      // dispatches the store action directly.
+      if (currentState.layers[intent.layerToMoveId]?.locked === true) return;
       const historyItem = action.historyItem ?? createReorderHistoryItem(intent);
       const prior = {
         entries: currentState.history,
@@ -2298,7 +2318,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         durableStatus: converted.status,
         durableDiagnostics: converted.diagnostics,
       };
-      viewStateRef.current = DEFAULT_VIEW_STATE;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch({
         type: 'REPLACE_DOCUMENT',
         payload: committedPayload,
@@ -2309,6 +2329,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (currentState.documentId === nextState.documentId) {
         retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, nextState);
       }
+      // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
+      clearTextRasterCache();
       return;
     }
     // Unreachable at runtime: the chain above returns for every intercepted
@@ -2406,11 +2428,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [storeState.documentId]
   );
+  useLayoutEffect(() => {
+    isStoreMountedRef.current = true;
+    return () => {
+      isStoreMountedRef.current = false;
+    };
+  }, []);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     getCurrentState: () => latestStateRef.current,
+    isStoreMounted: () => isStoreMountedRef.current,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,

@@ -594,7 +594,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   );
   const sampleCropOverlayColor = useCallback(
     (sampleRect: Pos) => sampleCropGuideColor(cropGuideSample, sampleRect, totalSize),
-    [cropGuideSample, totalSize.height, totalSize.width]
+    [cropGuideSample, totalSize]
   );
 
   const { pointerHandlers, rectHandles, pointerState } = useRect({
@@ -669,6 +669,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     },
     onCancel: () => setPainted(null),
   });
+  const redrawCropChrome = rectHandles.redraw;
 
   const previousDprRef = useRef(dpr);
   useEffect(() => {
@@ -677,9 +678,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
 
     // Main resizes the shared overlay backing store when DPR changes. Canvas resize resets its
     // pixels, so restore rotated crop chrome in the next frame after that resize has run.
-    const frame = requestAnimationFrame(() => rectHandles.redraw());
+    const frame = requestAnimationFrame(redrawCropChrome);
     return () => cancelAnimationFrame(frame);
-  }, [dpr, rectHandles.redraw]);
+  }, [dpr, redrawCropChrome]);
 
   // `painted` tracks pointer motion before `onChangeEnd` publishes the draft rect, so the crop box
   // and its retained-pixel preview can follow the pointer live. A committed/cancelled draft clears

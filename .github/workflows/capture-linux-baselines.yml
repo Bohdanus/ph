@@ -16,6 +16,8 @@ jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    env:
+      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
     permissions:
       contents: read
     steps:
@@ -46,17 +48,40 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$ ]] || { echo "::error::source_sha must be a full Git object ID"; exit 1; }
           [[ -n "$SOURCE_BRANCH" && "$SOURCE_BRANCH" != "main" ]] || { echo "::error::Promotion requires a non-main branch"; exit 1; }
           git check-ref-format "refs/heads/$SOURCE_BRANCH"
-          [[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|copilotcli:/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }
+          [[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|(copilotcli|ahp-session):/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }
           [[ "$PROMOTE_JSON" == "true" || "$PROMOTE_JSON" == "false" ]] || { echo "::error::promote must be a JSON boolean"; exit 1; }
 
       - name: Checkout exact source commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.client_payload.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -64,14 +89,44 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chrome and Linux dependencies
-        run: npx playwright install --with-deps chrome
+      - name: Install pinned Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2
+        with:
+          chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}
+          install-dependencies: true
+
+      - name: Verify pinned Chrome version
+        if: ${{ steps.setup-chrome.outputs.chrome-version != env.PLAYWRIGHT_CHROME_VERSION || steps.setup-chrome.outputs.chrome-path == '' }}
+        run: exit 1
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Record Linux export baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e:update-baselines -- --workers=1
 
       - name: Verify recorded baselines
+        env:
+          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Validate exact Linux baseline set
         run: |
@@ -101,7 +156,7 @@ jobs:
           NODE
 
       - name: Upload Linux export baselines
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: linux-export-baselines-${{ github.event.client_payload.request_id }}-${{ github.run_id }}
           path: e2e/export/visual-regression.spec.ts-snapshots/export-baselines/linux/
@@ -111,7 +166,7 @@ jobs:
 
       - name: Upload Playwright diagnostics
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: linux-baseline-diagnostics-${{ github.event.client_payload.request_id }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -129,7 +184,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout exact target commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.client_payload.source_sha }}
           fetch-depth: 0
@@ -150,10 +205,10 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || { echo "::error::Checkout does not match source SHA"; exit 1; }
           remote_sha="$(git ls-remote origin "refs/heads/$SOURCE_BRANCH" | cut -f1)"
           [[ "$remote_sha" == "$SOURCE_SHA" ]] || { echo "::error::Mirror branch moved; no baseline was promoted"; exit 1; }
-          [[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|copilotcli:/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }
+          [[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|(copilotcli|ahp-session):/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }
 
       - name: Download captured Linux baselines
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v4
         with:
           name: linux-export-baselines-${{ github.event.client_payload.request_id }}-${{ github.run_id }}
           path: ${{ runner.temp }}/linux-export-baselines
@@ -196,7 +251,7 @@ jobs:
             echo "Linux export baselines already match; no commit created."
             exit 0
           fi
-          if [[ "$CHAT_ID" == copilotcli:/* ]]; then
+          if [[ "$CHAT_ID" == copilotcli:/* || "$CHAT_ID" == ahp-session:/* ]]; then
             COMMIT_TRAILERS=$(printf 'Chat: %s\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>' "$CHAT_ID")
           else
             COMMIT_TRAILERS="Chat: $CHAT_ID"

@@ -1,5 +1,11 @@
 import { expect, test } from './fixtures/extended-test';
-import { getColorAtPoint, getWorkspaceCanvas, loadImageData } from './helpers/canvas-helpers';
+import {
+  documentToCanvasOffset,
+  getColorAtPoint,
+  getWorkspaceCanvas,
+  loadImageData,
+  readWorkspaceDocumentSize,
+} from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { hasNoCommittedAnts, waitForCommittedAnts } from './helpers/selection-ants';
 import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
@@ -350,8 +356,14 @@ test('feathered selection edges keep matching preview and committed paint covera
   await page.goto('/');
   const canvas = getWorkspaceCanvas(page);
   await expect(canvas).toBeVisible();
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error('The workspace canvas has no visible bounds');
+  const documentSize = await readWorkspaceDocumentSize(page, 'feathered selection paint');
+  const workspace = page.getByTestId('workspace-container');
+  const documentPoint = async (x: number, y: number) => {
+    const fitBox = await workspace.boundingBox();
+    if (!fitBox) throw new Error('The workspace interaction surface has no visible bounds');
+    const offset = documentToCanvasOffset(fitBox, documentSize.width * x, documentSize.height * y, documentSize);
+    return { x: fitBox.x + offset.x, y: fitBox.y + offset.y };
+  };
 
   await openToolFlyout(page, 'freehand-lasso');
   await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
@@ -364,7 +376,7 @@ test('feathered selection edges keep matching preview and committed paint covera
     [0.65, 0.7],
     [0.35, 0.7],
   ]) {
-    const point = pointOnCanvas(box, x, y);
+    const point = await documentPoint(x, y);
     await page.mouse.click(point.x, point.y);
   }
   await page.keyboard.press('Enter');
@@ -372,9 +384,16 @@ test('feathered selection edges keep matching preview and committed paint covera
 
   await clickToolButton(page, 'brush');
   await setForegroundColor(page, '#cc0000');
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('The workspace canvas has no visible bounds after selecting Brush');
   const baseline = await screenshotCanvas(page, box);
-  const strokeStart = pointOnCanvas(box, 0.2, 0.5);
-  const strokeEnd = pointOnCanvas(box, 0.8, 0.5);
+  const strokeStart = await documentPoint(0.2, 0.5);
+  const strokeEnd = await documentPoint(0.8, 0.5);
+  const center = await documentPoint(0.5, 0.5);
+  const screenshotX = (x: number) => (x - box.x) / box.width;
+  const screenshotY = (y: number) => (y - box.y) / box.height;
+  const centerScreenshotX = screenshotX(center.x);
+  const centerScreenshotY = screenshotY(center.y);
   await page.mouse.move(strokeStart.x, strokeStart.y);
   await page.mouse.down();
   await page.mouse.move(strokeEnd.x, strokeEnd.y, { steps: 16 });
@@ -386,20 +405,25 @@ test('feathered selection edges keep matching preview and committed paint covera
   );
 
   const preview = await screenshotCanvas(page, box);
-  const previewInside = await sampleScreenshot(preview, 0.5, 0.5);
+  const previewInside = await sampleScreenshot(preview, centerScreenshotX, centerScreenshotY);
   const edgeFractions = Array.from({ length: 41 }, (_, index) => 0.33 + index * 0.001);
   const edgeSamples = await Promise.all(
-    edgeFractions.map(async (x) => ({
-      x,
-      baseline: await sampleScreenshot(baseline, x, 0.5),
-      preview: await sampleScreenshot(preview, x, 0.5),
-    }))
+    edgeFractions.map(async (documentX) => {
+      const point = await documentPoint(documentX, 0.5);
+      const x = screenshotX(point.x);
+      return {
+        documentX,
+        x,
+        baseline: await sampleScreenshot(baseline, x, centerScreenshotY),
+        preview: await sampleScreenshot(preview, x, centerScreenshotY),
+      };
+    })
   );
   const featheredEdge = edgeSamples.find(
-    ({ x, baseline: before, preview: after }) =>
+    ({ documentX, baseline: before, preview: after }) =>
       before &&
       after &&
-      Math.abs(x - 0.35) > 0.006 &&
+      Math.abs(documentX - 0.35) > 0.006 &&
       (after.green ?? 255) < (before.green ?? 255) - 10 &&
       (after.green ?? 255) > (previewInside?.green ?? 0) + 10
   );
@@ -412,35 +436,54 @@ test('feathered selection edges keep matching preview and committed paint covera
   // The tool overlay is raw stroke coverage; composite it over the unchanged document pixels
   // and compare that result with the committed document raster after pointer-up.
   const previewScanline = await page.evaluate(() => {
-    const workspace = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+    const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
     const overlay = document.querySelector<HTMLCanvasElement>('[data-testid="tool-overlay-canvas"]');
-    const workspaceContext = workspace?.getContext('2d');
+    const workspaceContext = workspaceCanvas?.getContext('2d');
     const overlayContext = overlay?.getContext('2d');
-    if (!workspace || !overlay || !workspaceContext || !overlayContext) {
+    if (!workspaceCanvas || !overlay || !workspaceContext || !overlayContext) {
       throw new Error('Could not read the workspace and paint overlay canvases');
     }
-    if (workspace.width !== overlay.width || workspace.height !== overlay.height) {
+    if (workspaceCanvas.width !== overlay.width || workspaceCanvas.height !== overlay.height) {
       throw new Error('The workspace and paint overlay backing sizes do not match');
     }
-    const startX = Math.floor(workspace.width * 0.25);
-    const endX = Math.ceil(workspace.width * 0.75);
-    const y = Math.floor(workspace.height * 0.5);
+    const startX = Math.floor(workspaceCanvas.width * 0.25);
+    const endX = Math.ceil(workspaceCanvas.width * 0.75);
+    const y = Math.floor(workspaceCanvas.height * 0.5);
     const width = endX - startX;
     const baselineBytes = workspaceContext.getImageData(startX, y, width, 1).data;
     const previewBytes = overlayContext.getImageData(startX, y, width, 1).data;
+    const alphaCounts = { zero: 0, partial: 0, full: 0 };
+    const partialAlphaSamples: Array<{ x: number; alpha: number }> = [];
+    for (let pixel = 0; pixel < width; pixel += 1) {
+      const alpha = previewBytes[pixel * 4 + 3];
+      if (alpha === 0) alphaCounts.zero += 1;
+      else if (alpha === 255) alphaCounts.full += 1;
+      else {
+        alphaCounts.partial += 1;
+        if (partialAlphaSamples.length < 12) {
+          partialAlphaSamples.push({ x: (startX + pixel) / workspaceCanvas.width, alpha });
+        }
+      }
+    }
     return {
       dpr: window.devicePixelRatio,
       startX,
       y,
       width,
+      alphaCounts,
+      partialAlphaSamples,
       baseline: Array.from(baselineBytes),
       preview: Array.from(previewBytes),
     };
   });
   expect(
-    previewScanline.preview.some((value, index) => index % 4 === 3 && value > 0 && value < 255),
-    'the raw preview row contains partial feather coverage at the active backing scale'
-  ).toBe(true);
+    previewScanline.alphaCounts.partial,
+    `the raw preview row contains partial feather coverage at the active backing scale: ${JSON.stringify({
+      dpr: previewScanline.dpr,
+      alphaCounts: previewScanline.alphaCounts,
+      partialAlphaSamples: previewScanline.partialAlphaSamples,
+    })}`
+  ).toBeGreaterThan(0);
 
   await page.mouse.up();
   await expect
@@ -448,30 +491,15 @@ test('feathered selection edges keep matching preview and committed paint covera
       message: 'the committed feathered paint becomes visible at the selection center',
     })
     .toBe(true);
-  const committed = await screenshotCanvas(page, box);
-  const committedEdge = await sampleScreenshot(committed, featheredEdge!.x, 0.5);
-  expect(committedEdge, 'the feathered edge remains inside the canvas after commit').toBeDefined();
-  // Preview and commit composite through separate canvas surfaces. Their integer channel
-  // rounding can differ by one level at a soft mask edge even when coverage is equivalent.
-  const maxEdgeChannelDelta = Math.max(
-    Math.abs((committedEdge?.red ?? 0) - (featheredEdge!.preview?.red ?? 0)),
-    Math.abs((committedEdge?.green ?? 0) - (featheredEdge!.preview?.green ?? 0)),
-    Math.abs((committedEdge?.blue ?? 0) - (featheredEdge!.preview?.blue ?? 0))
-  );
-  expect(
-    maxEdgeChannelDelta,
-    `feathered edge pixels match across pointer-up at x=${featheredEdge!.x}`
-  ).toBeLessThanOrEqual(1);
-  expect(await sampleScreenshot(committed, 0.5, 0.5)).toEqual(previewInside);
-
   const committedScanline = await page.evaluate(({ startX, y, width }) => {
-    const workspace = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
-    const context = workspace?.getContext('2d');
+    const workspaceCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+    const context = workspaceCanvas?.getContext('2d');
     if (!context) throw new Error('Could not read the committed workspace canvas');
     return Array.from(context.getImageData(startX, y, width, 1).data);
   }, previewScanline);
   let maxScanlineDelta = 0;
   let worstPixelX = previewScanline.startX;
+  let worstExpected: number[] | null = null;
   for (let pixel = 0; pixel < previewScanline.width; pixel += 1) {
     const offset = pixel * 4;
     const sourceAlpha = previewScanline.preview[offset + 3]! / 255;
@@ -492,12 +520,42 @@ test('feathered selection edges keep matching preview and committed paint covera
       if (delta > maxScanlineDelta) {
         maxScanlineDelta = delta;
         worstPixelX = previewScanline.startX + pixel;
+        worstExpected = expected;
       }
     }
   }
+  const worstPixelOffset = (worstPixelX - previewScanline.startX) * 4;
+  const worstRawSample = {
+    baseline: previewScanline.baseline.slice(worstPixelOffset, worstPixelOffset + 4),
+    overlay: previewScanline.preview.slice(worstPixelOffset, worstPixelOffset + 4),
+    expected: worstExpected,
+    committed: committedScanline.slice(worstPixelOffset, worstPixelOffset + 4),
+  };
   expect(
     maxScanlineDelta,
-    `the full feathered preview row matches committed device pixels at DPR ${previewScanline.dpr}; ` +
-      `largest difference ${maxScanlineDelta} at backing pixel x=${worstPixelX}`
+    'the full feathered preview row matches committed device pixels at DPR ' +
+      previewScanline.dpr +
+      '; largest difference ' +
+      maxScanlineDelta +
+      ' at backing pixel x=' +
+      worstPixelX +
+      '; sample=' +
+      JSON.stringify(worstRawSample)
   ).toBeLessThanOrEqual(1);
+
+  const committed = await screenshotCanvas(page, box);
+  const committedEdge = await sampleScreenshot(committed, featheredEdge!.x, centerScreenshotY);
+  expect(committedEdge, 'the feathered edge remains inside the canvas after commit').toBeDefined();
+  // Preview and commit composite through separate canvas surfaces. Their integer channel
+  // rounding can differ by one level at a soft mask edge even when coverage is equivalent.
+  const maxEdgeChannelDelta = Math.max(
+    Math.abs((committedEdge?.red ?? 0) - (featheredEdge!.preview?.red ?? 0)),
+    Math.abs((committedEdge?.green ?? 0) - (featheredEdge!.preview?.green ?? 0)),
+    Math.abs((committedEdge?.blue ?? 0) - (featheredEdge!.preview?.blue ?? 0))
+  );
+  expect(
+    maxEdgeChannelDelta,
+    `feathered edge pixels match across pointer-up at document x=${featheredEdge!.documentX}`
+  ).toBeLessThanOrEqual(1);
+  expect(await sampleScreenshot(committed, centerScreenshotX, centerScreenshotY)).toEqual(previewInside);
 });

@@ -2,16 +2,20 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'path';
 import { totalmem } from 'node:os';
 import { isCi } from './scripts/lib/ci-flag.mjs';
+import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';
 
 const LOW_MEMORY_WORKER_LIMIT = 8 * 1024 ** 3;
-
+const hostMemoryBytes = totalmem();
+const constrainedWorkerHost =
+  isCi(process.env) || process.platform === 'win32' || hostMemoryBytes <= LOW_MEMORY_WORKER_LIMIT;
 export default defineConfig({
   test: {
     environment: 'jsdom',
     pool: 'vmThreads',
-    // Four vmThreads workers caused timeout flakes in the 7.6 GiB WSL push gate;
-    // keep constrained hosts aligned with CI and Windows while allowing larger dev machines four.
-    maxWorkers: isCi(process.env) || process.platform === 'win32' || totalmem() <= LOW_MEMORY_WORKER_LIMIT ? 2 : 4,
+    // Keep CI and constrained-host limits while preserving explicit worker overrides.
+    maxWorkers: resolveVitestMaxWorkers({
+      memoryBytes: constrainedWorkerHost ? LOW_MEMORY_WORKER_LIMIT : hostMemoryBytes,
+    }),
     isolate: true,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
@@ -28,19 +32,22 @@ export default defineConfig({
     globals: true,
     coverage: {
       provider: 'v8',
+      // Keep partial coverage output available when an assertion fails so CI can
+      // upload diagnostic evidence from the same run.
+      reportOnFailure: true,
+      // Include every app module, not only modules imported by the unit tests.
+      include: ['src/**/*.ts', 'src/**/*.tsx'],
       reporter: ['text', 'lcov'],
       reportsDirectory: './coverage',
-      include: ['src/**/*.ts', 'src/**/*.tsx'],
-      reportOnFailure: true,
-      // Include unloaded app files so an unimported module is visible at zero. The e2e
-      // helper modules have a separate report from `vitest.e2e.config.ts`.
+      // `e2e/**` is listed so app coverage stays a measure of `src/`. The e2e helper
+      // modules have their own coverage report from `vitest.e2e.config.ts`.
       exclude: [
         'node_modules/',
-        'src/**/*.d.ts',
         'src/**/*.{test,spec}.{ts,tsx}',
         'src/**/__tests__/**',
         'src/**/fixtures/**',
-        'src/test/setup.ts',
+        'src/test/**',
+        'src/**/*.d.ts',
         'e2e/**',
       ],
       thresholds: {

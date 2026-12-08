@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_QUARANTINE_FILE,
   AUTOMATIC_QUARANTINE_REASONS,
@@ -14,6 +13,7 @@ import {
   withQuarantineWriteLock,
 } from './lib/free-model-quarantine.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 class UsageError extends Error {}
 
 function parseArgs(args) {
@@ -154,7 +154,7 @@ export async function main(args = process.argv.slice(2), io = process, deps = {}
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main().then((code) => {
     process.exitCode = code;
   });

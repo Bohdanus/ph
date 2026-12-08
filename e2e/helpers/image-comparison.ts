@@ -69,6 +69,37 @@ export const DEFAULT_THRESHOLD = 0.2;
 export const DEFAULT_MAX_DIFF_PIXELS = 100;
 export const DEFAULT_MAX_DIFF_PIXEL_RATIO = 0.01;
 
+/**
+ * Everyday-parity bar constants (ADR-0002).
+ * For legacy-vs-durable comparisons after navigation and export of everyday documents.
+ * A visible regression — shifted edge, missing stroke, wrong colour — still fails.
+ */
+export const EVERYDAY_PARITY_MAX_CHANNEL_DELTA = 2;
+export const EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO = 0.001;
+export const EVERYDAY_PARITY_MIN_DIFF_PIXELS = 256;
+
+/**
+ * Check if a CompareResult meets the everyday-parity bar.
+ * Used for legacy-vs-durable comparisons where small resampling differences are acceptable.
+ * The pixel allowance is max(256, 0.1% of the image); `matches` is deliberately ignored
+ * because it reflects compareScreenshots' separate generic budget.
+ * Does NOT apply to Photoshop reference, colour-accuracy, or tool-output tests.
+ */
+export function meetsEverydayParityBar(result: CompareResult): boolean {
+  if (result.sizeMismatch) {
+    return false;
+  }
+  for (const channel of ['r', 'g', 'b', 'a'] as const) {
+    if (result.channelDelta[channel].max > EVERYDAY_PARITY_MAX_CHANNEL_DELTA) {
+      return false;
+    }
+  }
+  if (result.diffPixels > EVERYDAY_PARITY_MIN_DIFF_PIXELS && result.diffRatio > EVERYDAY_PARITY_MAX_DIFF_PIXEL_RATIO) {
+    return false;
+  }
+  return true;
+}
+
 /** The channel names, in the byte order a decoded RGBA buffer stores them. */
 const CHANNEL_NAMES: readonly ChannelName[] = ['r', 'g', 'b', 'a'];
 /** Bytes per pixel of a decoded RGBA buffer: one per channel. */

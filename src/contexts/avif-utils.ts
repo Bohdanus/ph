@@ -1,17 +1,16 @@
 import { decode, encode } from '@jsquash/avif';
 import { getCanvasImageData, imageDataToImage } from './raster-utils.ts';
+import { MAX_AVIF_PIXELS } from '../util/raster-limits.ts';
 
 /**
  * Refuse to rasterise an image larger than this many pixels — 80 MP, which is 320 MB of RGBA
- * on the canvas, the ImageData copy and the data URL. The number is a product decision, not a
- * security constant, and it currently sits *below* the 100 MP the New Image dialog can create,
- * so the ceiling itself is still an open question (HANDOFF.md item 45). `assertPixelBudget` is
- * the single place the rule lives, so the encoder cannot drift from the decoder and write a file
- * this build then refuses to reopen. Above the ceiling the file is rejected, never clamped or
+ * on the canvas, the ImageData copy and the data URL. The 80 MP value is a product limit, not a
+ * security constant; it currently sits below the 100 MP document-creation ceiling (HANDOFF.md §45).
+ * `assertPixelBudget` is the single place the rule lives, so the encoder cannot drift from the
+ * decoder and write a file this build then refuses to reopen. Above the ceiling the file is
+ * rejected, never clamped or
  * downscaled: a clamp silently hands the user a smaller image than the one they opened.
  */
-const MAX_AVIF_PIXELS = 80_000_000;
-
 function assertPixelBudget(width: number, height: number, action: 'open' | 'save') {
   // The shape of the geometry has to be checked before the budget is applied to it. `decode`
   // hands back whatever the file declared, so width and height can arrive negative, fractional

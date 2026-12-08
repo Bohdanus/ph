@@ -86,10 +86,16 @@ const BUDGETED = [
   'agents-citations.test.mjs',
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
+  'dispose-worktree-salvage-bytes.test.mjs',
+  'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
+  'install-hook.test.mjs',
+  'entrypoint.test.mjs',
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',
+  'gated-command.test.mjs',
+  'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
   'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
@@ -101,6 +107,7 @@ const BUDGETED = [
   'orphan-branches.test.mjs',
   'ownership-orchestration.test.mjs',
   'path-identity.test.mjs',
+  'pin-playwright-browser-config.test.mjs',
   'ph-lock.test.mjs',
   'quiet-command.test.mjs',
   'recover-stale-auto-merge.test.mjs',
@@ -256,7 +263,7 @@ describe('the scripts suites declare a budget their own work fits inside', () =>
           'what actually applies to that test.'
       ).toBeGreaterThanOrEqual(DEFAULT_TIMEOUT * MINIMUM_FACTOR);
     }
-  });
+  }, 15_000);
 });
 
 /**

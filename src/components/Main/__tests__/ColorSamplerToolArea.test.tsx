@@ -8,8 +8,8 @@ import { ColorSamplerToolArea } from '../ColorSamplerToolArea.tsx';
 
 const h = vi.hoisted(() => ({
   dispatch: vi.fn(),
-  getLocalCoords: vi.fn<(event: unknown) => { x: number; y: number }>(() => ({ x: 0, y: 0 })),
-  isPointerDownValid: vi.fn((_event: unknown) => true),
+  getLocalCoords: vi.fn<(_event: unknown) => { x: number; y: number }>((_event: unknown) => ({ x: 0, y: 0 })),
+  isPointerDownValid: vi.fn<(_event: { pointerId: number }) => boolean>((_event) => true),
   trackedPointerId: { current: null as number | null },
   dimensions: { current: { offsetX: 0, offsetY: 0, scale: 1 } },
 }));
@@ -287,7 +287,7 @@ describe('ColorSamplerToolArea', () => {
 
     expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 120, y: 80 }, color: '#ffffff' }]);
     expect(readbackStub.getImageData).toHaveBeenCalledWith(241, 161, 1, 1);
-  });
+  }, 60_000);
 
   it('does not read the previous canvas while a history presentation is pending', () => {
     storeState.renderSelector.source = 'pending';

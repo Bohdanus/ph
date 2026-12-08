@@ -1,4 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { cloneDeep } from 'lodash-es';
 import { lastSavedSettings } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
@@ -63,23 +72,23 @@ export function durableToolArgsForNavigation(
 
   const args = cloneDeep(source.args) as Record<string, unknown>;
   if (source.kind === 'text') {
-    const {
-      text: _text,
-      rect: _rect,
-      kind: _kind,
-      angle: _angle,
-      placeholderUntouched: _placeholderUntouched,
-      editingLayerId: _editingLayerId,
-      ...persisted
-    } = args;
+    const { text, rect, kind, angle, placeholderUntouched, editingLayerId, ...persisted } = args;
     // Keep an empty draft shape so Text.tsx cannot reopen a committed edit. The
     // committed text and layer-local rect are deliberately never rehydrated.
     // The source keeps its own rotation; selecting it is not an edit session and must not rotate
     // the next new draft. Explicit edit-entry handlers publish args from textLayerEditTarget.
+    void text;
+    void rect;
+    void kind;
+    void angle;
+    void placeholderUntouched;
+    void editingLayerId;
     return normalizeToolArgs(clearTextDraftArgs(persisted) as ToolArgs);
   }
 
-  const { start: _start, end: _end, ...persisted } = args;
+  const { start, end, ...persisted } = args;
+  void start;
+  void end;
   return normalizeToolArgs(persisted as ToolArgs);
 }
 
@@ -91,8 +100,18 @@ type ToolState = {
 
 /* this provider is meant for fast updates. keep it away from Main component */
 export const CurrentToolProvider = ({ children }: { children: React.ReactNode }) => {
-  const [{ currentArgs: currentArgsRef, toolName, activeLayerId, durableDocument, durableStatus, previewLayers }] =
-    useStore();
+  const [
+    {
+      currentArgs: currentArgsRef,
+      toolName,
+      activeLayerId,
+      documentId,
+      documentRevision,
+      durableDocument,
+      durableStatus,
+      previewLayers,
+    },
+  ] = useStore();
   const [toolState, setToolState] = useState<ToolState>(() => ({
     toolName,
     args: cloneSavedToolArgs(toolName),
@@ -100,6 +119,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
   }));
   const [textEditFocusRequest, setTextEditFocusRequest] = useState<TextEditFocusRequest | null>(null);
   const textEditFocusRequestId = useRef(0);
+  const documentScopeRef = useRef({ documentId, documentRevision });
 
   const savedArgsForTool = useMemo(() => cloneSavedToolArgs(toolName), [toolName]);
   const toolArgs = toolState.toolName === toolName ? toolState.args : savedArgsForTool;
@@ -128,6 +148,20 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     },
     [currentArgsRef]
   );
+
+  useLayoutEffect(() => {
+    const previous = documentScopeRef.current;
+    documentScopeRef.current = { documentId, documentRevision };
+    if (previous.documentId === documentId && previous.documentRevision === documentRevision) return;
+
+    // Text drafts and focus requests point at layers in the outgoing document.
+    // The ordinary navigation effect intentionally waits while text is pending
+    // or a gesture is open, but neither transient state may cross a replacement.
+    setTextEditFocusRequest(null);
+    const hydrated =
+      durableStatus === 'current' ? durableToolArgsForNavigation(durableDocument, activeLayerId, toolName) : null;
+    hydrateToolArgs(hydrated ?? cloneSavedToolArgs(toolName), hydrated !== null);
+  }, [activeLayerId, documentId, documentRevision, durableDocument, durableStatus, hydrateToolArgs, toolName]);
 
   const requestTextEditFocus = useCallback((target: TextEditFocusTarget) => {
     const id = ++textEditFocusRequestId.current;
@@ -181,6 +215,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       requestTextEditFocus,
       textEditFocusRequest,
       toolArgs,
+      toolState.isDocumentBacked,
     ]
   );
 

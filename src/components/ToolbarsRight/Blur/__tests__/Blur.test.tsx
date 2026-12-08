@@ -9,13 +9,15 @@ const mockTempUpdateLayer = vi.hoisted(() => vi.fn());
 const mockCancelLayerPreview = vi.hoisted(() => vi.fn());
 const mockUndo = vi.hoisted(() => vi.fn());
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 const store = vi.hoisted(() => ({
   activeLayerId: 'layer-1' as string | null,
   previewLayers: { current: {} as Record<string, unknown> },
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ activeLayerId: store.activeLayerId, previewLayers: store.previewLayers }],
+  useStore: () => [{ activeLayerId: store.activeLayerId, previewLayers: store.previewLayers }, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useLayer.ts', () => ({

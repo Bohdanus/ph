@@ -4,9 +4,56 @@ How concurrent agents stay out of each other's way. `AGENTS.md` keeps the
 short form — create a worktree, one root agent per worktree, claim what you
 touch — and this file is the detail behind it.
 
+## Repository authority and sync direction
+
+`origin` (`drguz69/lightshopy.com`) is the canonical master repository; its live
+`origin/main` is the source of truth for accepted code. `mirror`
+(`Bohdanus/ph`) is secondary. It is the collaboration and compute repository
+used to communicate with Sonnet, and must be kept current with accepted origin
+work. The mirror can carry proposed Sonnet changes, but those changes become
+canonical only after review and landing on origin.
+
+The repository also calls the designated local `main` worktree a “read-only
+mirror” because it is a protected checkout used by the landing machinery. That
+local checkout is not the GitHub `mirror` remote. The local `main` ref is an
+integration mechanism; it does not outrank `origin/main`.
+
+### Reconcile and publish
+
+1. Fetch both remotes and read their live `main` SHAs (`git ls-remote origin
+refs/heads/main` and `git ls-remote mirror refs/heads/main`). Never infer
+   remote state from tracking refs alone.
+2. Base new accepted work on current `origin/main`. Land it locally using the
+   pinned landing procedure below, then publish the accepted commit to
+   `origin/main` first. Verify the live origin SHA before updating the mirror.
+3. Advance `mirror/main` to the exact accepted `origin/main` SHA with an
+   explicit refspec and a normal fast-forward push. Do not force-push. If
+   `mirror/main` is not an ancestor of `origin/main`, stop and audit every
+   mirror-only commit. Bring selected work into an origin-based task branch,
+   review and validate it, land and push it to origin, then fast-forward the
+   mirror. Preserve unselected mirror-only commits on their refs until their
+   disposition is recorded.
+4. Repeat this synchronization after each accepted origin `main` update and
+   before asking Sonnet to continue from the mirror. A mirror E2E result is
+   evidence about the exact tested mirror SHA, not a substitute for source
+   repository CI or an origin landing.
+
+If the remotes diverge, compare their live tips, merge base, unique commits,
+and tree changes before acting. Preserve both histories in an origin-based
+candidate when the unique work is accepted. Do not reset local `main`, overwrite
+either remote, or treat a locally clean checkout as proof that the GitHub
+remotes agree.
+
 This document's `task`, `agent_manager`, and Kilo database instructions describe
 Kilo Code. Codex uses different delegation tools and configuration; see
 [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md) for Codex-specific workflows.
+
+The operational landing procedure is selected by
+`npm run main:landing -- status --json`. While it reports `mode: legacy`, follow
+the legacy landing and recovery sections in this document. `ORCHESTRATION-V2.md`
+is a proposed target design; its presence, scripts, or test evidence do not make
+CAS mode active. Use the v2 procedure only after the runtime mode and its rollout
+gates confirm activation.
 
 ## Find the trap you are in
 
@@ -56,6 +103,11 @@ prefer current Adobe/primary sources, verify load-bearing claims with two source
 and record URL, version, claim status (`sourced`, `inferred`, `override`, `Unverified`) in the
 research note or handoff. Resolve source conflicts by version; local code describes this app, not
 Photoshop. See [`docs/TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md).
+For Notion-backed project context, follow [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md); verify
+repository and Git state directly before acting on a task or recording it as complete. Read
+relevant agent handoffs and reviews, disposition their material findings against current
+repository evidence, and route verified changes through the normal worktree, review, test, and
+landing lifecycle. Notion completion status is not proof of integration or authorization.
 
 Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **Handoff**. Reviewers
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
@@ -96,8 +148,8 @@ required for cross-module, persistence, migration, or high-risk changes.
   timeout field, so completion-runner token and timeout settings are not a numeric budget for
   host-managed tasks.
 - If follow-up is warranted, dispatch a narrower, non-overlapping task only after confirming that
-  the earlier task has stopped and checking current route eligibility. Do not repeat an unchanged
-  brief as an assumed recovery strategy.
+  the earlier task has stopped and checking current route eligibility. Do not duplicate in-flight
+  work or repeat an unchanged brief as an assumed recovery strategy.
 
 ### Tool limits
 
@@ -116,13 +168,15 @@ hooks.
 ### Current task worktree and landing commands
 
 - Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Reusing a worktree's owner record is allowed only when the requested host and native chat ID match exactly; conflicting ownership fails closed.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
+- During a mirror heal, ignored paths that may collide with the target tree are checked using case- and Unicode-normalized candidates, then verified against filesystem identity before archiving. Git may report an ignored directory instead of its contents, so descendant checks query only target-tracked paths; unrelated ignored siblings are not archived. Colliding data is archived and hash-checked before being moved aside; convergence then uses a non-forcing checkout that refuses to overwrite a newly created ignored path. A failed checkout leaves the recovery marker and archive for inspection, and retries refuse any newly appeared collision until it is manually preserved. If a target file would replace an ignored directory, convergence fails closed so local descendants remain in place. Distinct names on case-sensitive filesystems remain ignored; ambiguous symbolic-link aliases fail closed rather than entering the archive.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
 - Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
 - Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
-- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the current orchestration design and its staged rollout. The older recovery machinery remains relevant while status reports `legacy`.
+- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
 
 **HARD RULE: 100% of work that changes a tracked file is done in its own
 worktree under `.kilo/worktrees/`, on its own branch. The main worktree is for
@@ -247,10 +301,11 @@ merge, the next pre-commit clears the record only when the index has returned to
 the original `HEAD` tree and no `AUTO_MERGE` marker remains; otherwise, restore
 or inspect that worktree before committing. If the abort is confirmed but staged
 changes keep the old record from clearing, preserve the working-tree contents,
-run `git reset --mixed HEAD`, then run
+run `git reset --mixed HEAD` to unstage the index without changing those contents, then run
 `node scripts/commit-reviewed-landing-message-guard.mjs --discard-abandoned-prepared-merge`.
 That resets only the index; restage the intended changes after the record is
-discarded. The command refuses while merge markers remain or when `HEAD` is not
+discarded. Re-running the command after a successful discard is a no-op. The
+command refuses while merge markers remain or when `HEAD` is not
 the recorded parent. A leftover `MERGE_MSG` alone does not block an ordinary
 commit after a clean abort. If a prepared merge was already
 committed but its cleanup hook did not run, the next pre-commit clears the record
@@ -866,9 +921,15 @@ designated-main identity. Recovery can intentionally leave a damaged `refs/heads
 worktree beside its registered replacement, so selecting the unique branch entry is
 not safe. If status cannot name and verify one designated checkout, stop and follow
 the Git metadata recovery procedure; do not guess.
-Invoke that checkout's `scripts/recover-stale-auto-merge.mjs` by
-absolute path, while keeping the process working directory at the target task
-worktree root:
+A target may be a branch-attached task worktree or a detached linked task worktree.
+Recovery must verify the registered designated-main identity and refuse both the
+designated main worktree and primary Git checkout, regardless of the target branch.
+Detached recovery is allowed only after that registration verifies; unregistered
+detached targets remain refused.
+Normally invoke the designated checkout's `scripts/recover-stale-auto-merge.mjs` by
+absolute path. If that checkout predates a reviewed recovery fix, invoke the exact
+reviewed implementation from its task worktree by absolute path instead. In either
+case, keep the process working directory at the target worktree root:
 
 ```sh
 node "<absolute-main-worktree>/scripts/recover-stale-auto-merge.mjs" --expected-head "$(git rev-parse HEAD)"
@@ -1069,8 +1130,10 @@ yourself — and note that a worktree with **no liveness signal at all**
 since, because nothing here can see that somebody walked away from it.
 
 A clean non-ancestor branch can also have **no net tree change to land**. The inventory records
-`mergeResultMatchesBase: true` only when `git merge-tree --write-tree <mainHead> <branch>` succeeds
-without conflicts and returns the exact tree object recorded for `mainHead`. This is a separate
+`mergeResultMatchesBase: true` only when the merge-tree calculation succeeds without conflicts and
+returns the exact tree object recorded for `mainHead`. When `mainHead` is an ancestor of the branch,
+it is pinned as the merge base explicitly so sync merges carrying it as a non-first parent are
+compared against the candidate's actual tree; otherwise Git selects the common base. This is a separate
 proof from patch-ID absorption: the branch may contain unique historical commits, but merging its
 tip produces the current base tree byte-for-byte. When the tree is clean and no curated or live
 protection applies, classify it `dispose`, not `land`. The disposer requires the inventory's
@@ -1514,9 +1577,12 @@ It is a command, not a gate, and no commit may be blocked on it. Two automatic p
 `scripts/merge-release.mjs`: `.husky/post-merge` after a completed Git merge, and
 `scripts/main-landing.mjs` after a pinned landing commit. The pinned landing prepares its
 merge with `--no-commit`, so Git does not invoke `post-merge` for that flow. The script acts
-only when the current checkout is on the base branch. It compares `ORIG_HEAD` with the
-previous entry in that branch's reflog; if they disagree or either is unavailable, it
-reports the transition as unproven and releases nothing. Otherwise it considers only clean
+only when the current checkout is on the base branch. For pinned CAS landings, the caller
+supplies the exact previous and new base tips; release proceeds only when the new tip is still
+the current base and its first parent is exactly the supplied previous tip. A stale or
+non-adjacent transition releases nothing. For legacy `post-merge`, it compares `ORIG_HEAD`
+with the previous entry in that branch's reflog; if they disagree or either is unavailable,
+it reports the transition as unproven and releases nothing. Otherwise it considers only clean
 branches newly reachable from the captured base-tip snapshot. It refuses duplicate branch
 checkouts because the board keys by branch, and a concurrent later landing cannot widen the
 captured snapshot. Board heartbeat age is not evidence that an editor stopped: a chat can

@@ -16,7 +16,7 @@ import {
   runPlaywright,
 } from '../e2e-run.mjs';
 import { signalProcessTree } from '../e2e-run/process-tree.mjs';
-import { acquire, listHolders } from '../lib/ph-lock/index.mjs';
+import { acquire, AMBIGUOUS_DARWIN_PROCESS_GROUP, listHolders } from '../lib/ph-lock/index.mjs';
 import { isCi } from '../lib/ci-flag.mjs';
 
 /**
@@ -87,6 +87,20 @@ vi.setConfig({ testTimeout: 30_000 });
  */
 const RUNNER_CLI = join(import.meta.dirname, '..', 'e2e-run.mjs');
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
+
+describe('e2e-run public entry point', () => {
+  it('loads the CLI module and prints Playwright help without starting a server', () => {
+    const result = spawnSync(process.execPath, [RUNNER_CLI, '--help'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, CI: '', E2E_QUIET: '1' },
+      timeout: 15_000,
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Usage:');
+  });
+});
 
 /**
  * A real board in a temp directory, for the tests that need the real CLI.
@@ -701,6 +715,25 @@ describe('e2e-run: kernel-released lock contract', () => {
         heavy: { status: 'unprotected', reason },
       },
     });
+  });
+
+  it('does not start Playwright when stale Darwin group identity is ambiguous', async () => {
+    const suite = fakeSuite();
+    const error = Object.assign(new Error('ambiguous Darwin process group'), {
+      code: AMBIGUOUS_DARWIN_PROCESS_GROUP,
+    });
+
+    await expect(
+      run([], {
+        env: boardDir.env,
+        log: recorder().log,
+        acquireE2ELocks: async () => {
+          throw error;
+        },
+        runPlaywright: suite,
+      })
+    ).rejects.toBe(error);
+    expect(suite.calls, 'the suite must not run without a proven queue').toHaveLength(0);
   });
 
   it('releases both slots if suite startup throws', async () => {

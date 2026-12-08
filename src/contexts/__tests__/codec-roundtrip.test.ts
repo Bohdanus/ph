@@ -59,6 +59,9 @@ function installImageHarness() {
     putImageData,
   } as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,decoded');
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => {
+    setTimeout(() => callback(new Blob(['decoded'], { type: 'image/png' })), 0);
+  });
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 }
@@ -187,11 +190,10 @@ describe('TIFF encode/decode round trip through the real utif codec', () => {
     expect(decoded.data).toEqual(Array.from(data));
   });
 
-  it('rejects a zero-sized TIFF produced from an empty raster', async () => {
-    const encoded = await encodeTiff(pixelCanvas(0, 0, new Uint8ClampedArray(0)));
-    installImageHarness();
-
-    await expect(loadTiffFile(encoded)).rejects.toThrow('TIFF image has invalid dimensions');
+  it('rejects a zero-sized raster before TIFF encoding', async () => {
+    await expect(encodeTiff(pixelCanvas(0, 0, new Uint8ClampedArray(0)))).rejects.toThrow(
+      'TIFF image has invalid dimensions'
+    );
   });
 
   it.each([
@@ -201,9 +203,7 @@ describe('TIFF encode/decode round trip through the real utif codec', () => {
   ])('rejects %s', async (_label, buffer) => {
     installImageHarness();
 
-    await expect(loadTiffFile(new Blob([buffer], { type: 'image/tiff' }))).rejects.toThrow(
-      'TIFF image has invalid dimensions'
-    );
+    await expect(loadTiffFile(new Blob([buffer], { type: 'image/tiff' }))).rejects.toThrow(/^TIFF file is malformed:/);
     expect(putImageData).not.toHaveBeenCalled();
   });
 });

@@ -43,6 +43,9 @@ breakage or unmaintainable. **P3** = cosmetic / robustness.
 
 ## Observed failures
 
+The 2026-10-25 full headless run recorded above had no failures; later local and
+mirror observations below supersede that result.
+
 The latest local full headless run (2026-11-18) reported 695 passed and 9 failed. The
 text-overlay geometry assertion has since been corrected and its focused E2E passes;
 the seven export-baseline mismatches and the Windows cleanup failure remain
@@ -58,22 +61,23 @@ cases on Windows. The attempt reports show all three retries failed for each rep
 These are observations from that mirror run, not a current baseline or a root-cause diagnosis;
 the source-side CI workflow was unavailable for this run.
 
-### Cross-platform — HiDPI Draw preview and commit pixels differ
+### Cross-platform — HiDPI Draw comparison leaves one-channel mismatch count unbounded
 
 Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898)
-on `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` failed
-`check-dpr.spec.ts`'s `committing a Draw stroke preserves the live HiDPI preview pixels`
-on Linux, macOS, and Windows. All three retries failed on each platform; the comparison
-reported committed pixels differing from the live preview, with `presentation source: legacy`.
-The mismatch counts varied between attempts. The run establishes a repeated cross-platform
-failure, not whether the cause is rendering, capture timing, or the comparison oracle. Inspect
-attempt-level traces, reproduce the focused headless test, and trace the mismatch before changing
-the exact-pixel assertion. A local headless run on 2026-11-22
-(`2026-11-22T16-03-06-599Z-65306`) reproduced the mismatch: 1,068 pixels differed with maximum
-channel delta 1 inside bounds `(289, 350)`–`(1210, 765)`; the other two tests in the spec passed.
-The failing assertion completed in under one second after the browser loaded, so these observations
-do not show that its 90-second test budget is insufficient. The focused reproduction command is
-`npm run test:e2e -- e2e/check-dpr.spec.ts`.
+on old commit `5c970cdf0bf4f6c9de4a800ef688868821bf8a57` failed the then-exact Draw
+preview/commit pixel comparison on Linux, macOS, and Windows. A Nov 22 local run on the
+older source measured 1,068 differing pixels with maximum channel delta 1. Since then,
+`src/tools/draw.ts` has rendered commit canvases at `backingScale` and the Draw overlay disables
+image smoothing. The `check-dpr.spec.ts` focused Google Chrome HiDPI run on current head `685f1ff` passed and
+measured 0 differing pixels with maximum channel delta 0 (`2026-11-29T16-02-08-613Z-28480`).
+That single current run does not reproduce a renderer mismatch.
+
+The current test deliberately allows a one-channel edge-rounding delta, but it computes
+`differingPixels` only for diagnostics and places no bound on that count. Therefore a
+regression with many one-level differences would still pass. Current-source cross-platform
+results are not available. Decide an evidence-based count bound only after rerunning the
+focused case on supported CI platforms; do not treat the old-source failure as a current
+renderer defect. Reproduce with `npm run test:e2e -- e2e/check-dpr.spec.ts`.
 
 ### macOS-only — crop-history retained-affine parity fails for the blank source
 
@@ -161,22 +165,172 @@ Playwright UI mode returns before `globalSetup`, so the in-process guard cannot 
 window. `npm run test:e2e:headed` is the supported operator opt-in; agents use
 `npm run test:e2e`.
 
+## P2 — `boundingBox()` is viewport-relative and a CDP capture clip is page-relative
+
+`e2e/helpers/screenshot-scale.ts` — `viewportRectToPageRect()`, `e2e/helpers/cdp-helpers.ts` — `captureCanvasScreenshot()`
+
+The hazard, for whoever refactors this next. `Locator.boundingBox()` measures against
+the VIEWPORT and goes negative the moment the page scrolls, and `page.mouse` shares
+that space. But `page.screenshot({ clip })` and CDP `Page.captureScreenshot`, which
+this suite calls directly, take their clip against the DOCUMENT origin. The two take
+**opposite** conventions from each other for the same numbers: Playwright takes a
+viewport clip and adds the scroll offset itself, so converting there moves the clip
+the wrong way; raw CDP takes a page clip, so converting nothing moves the capture away
+from the region the caller measured. Neither direction throws. A clip derived from a
+scrolled `boundingBox()` and handed to CDP untranslated either returns the wrong region
+or lands off-canvas, where the failure surfaces as `Clipped area is either empty or
+outside the resulting image` and reads as a capture bug rather than a coordinate bug.
+
+**This app no longer scrolls, so the numbers in the original version of this entry no
+longer describe it.** An earlier version opened "The app is taller than Playwright's
+720px window, so the window scrolls… a canvas scrolled 440px down reports `y: -340`
+where it reported `y: 100` before" — measured, that was true of a layout that no longer
+exists. The shell is now exactly viewport-tall at every size in
+`e2e/no-document-overflow.spec.ts`'s matrix, so `getPageScroll` returns `{0, 0}`,
+`boundingBox()` is not negative, and `preservingScroll` has nothing to undo. The
+hazard above is kept because it is about the two conventions disagreeing, which is a
+property of Playwright and CDP rather than of this app, and the same class of bug
+returns the moment anything is allowed to scroll the document again.
+
+**The helper-level fix is done, and it is recorded here so a refactor does not
+undo it.** The conversion is the pure function `viewportRectToPageRect()`
+(`screenshot-scale.ts`), it is applied **at the CDP site only** — inside
+`captureCanvasScreenshot()` in `cdp-helpers.ts`, not in the callers — the scroll
+offset is read per capture rather than cached (`getPageScroll()` in
+`canvas-helpers.ts` — the offset is a live read because a page that scrolls can
+scroll again between captures, whatever currently makes it scroll), and the rule is
+unit-tested for a non-zero offset by `describe('viewportRectToPageRect')` in
+`e2e/helpers/__tests__/screenshot-scale.unit.test.ts`. That unit test is the
+load-bearing part now: it is the only coverage of the non-zero-offset case, since the
+app cannot produce one.
+
+What is left is a rule for new code: a spec that mixes `boundingBox()` with a CDP
+capture must not assume the two agree, and must not introduce a second conversion
+somewhere that already has one.
+
+## P3 — transparent pixels weighted as fully opaque (low confidence)
+
+`dominantRed()` and `getColorAtPoint()` in `e2e/helpers/canvas-helpers.ts` **[pinned]**
+
+`dominantRed` and `getColorAtPoint` skip only `alpha === 0`, so a nearly
+invisible pixel counts at full weight. A weighting concern rather than a
+correctness bug, and the only helper that reports the colour back to the caller.
+They are the two places the distinction bites hardest, because the other two
+`alpha === 0` filters, in `hasDarkPixels()` and `hasRedPixels()`, answer a yes/no
+question where one nearly-invisible pixel is the same as one
+opaque one. The other half of the file, `getDarkPixelBounds()` and
+`getSelectionBounds()`, filters on `a !== 0` instead — a different question
+asked with a boolean rather than a weight.
+
+## P2 — the letterbox is still read as ink by two predicates and by two of the four cell colours
+
+`e2e/helpers/canvas-helpers.ts` — `hasDarkPixels()`, `getDarkPixelBounds()` and `isLetterboxCell()`
+
+The workspace canvas sits on a 20px checkerboard chosen from the resolved theme:
+`#f3f3f3` over `#fff` for light and `#121212` over `#000` for dark
+(`.chessboard-light` and `.chessboard-dark` in `src/index.scss`, switched by `renderContent()`'s
+workspace-canvas `className` in `src/components/Main/Main.tsx`). The document is contained inside it
+with a centred letterbox, so a clip that is not derived from the contain fit can straddle that
+checkerboard.
+
+`isLetterboxCell` excludes the two exact RGB triples `LETTERBOX_LIGHT_CELL` and
+`LETTERBOX_DARK_CELL`, and it is applied inside `getStrokeAnalysis` only. Two things
+remain:
+
+1. **The exclusion is two colours, and the checkerboard is four.** `#000` gaps and the
+   anti-aliased cell edges between the two cells are still classified as ink, so a
+   `getStrokeAnalysis` clip straddling the dark letterbox can still report segments and
+   a vertical spread it did not draw.
+2. **`hasDarkPixels` and `getDarkPixelBounds` are not letterbox-aware at all.** Under
+   the dark theme their threshold is satisfied by `#121212` and `#000` alone, so a wait
+   on either can be satisfied by a clip containing no stroke.
+
+**The app-theme precondition is enforced by the shared test fixture, not by
+`colorScheme`.** `e2e/fixtures/extended-test.ts` seeds `localStorage.theme` to `light` in a
+fresh context, and `extended-fixture.unit.test.ts` plus
+`pinned-theme-payload.unit.test.ts` guard that behavior. Playwright's `colorScheme` option
+only sets `prefers-color-scheme`; `ThemeContext` no longer reads that query. A test that
+switches the app to dark and then passes a capture containing workspace backdrop to one of
+these color-only helpers can still wrong-pass. `canvasRedrawClip` keeps the standard stroke
+clip inside the document; review custom clips in any dark-theme test separately. Setting
+`colorScheme: 'dark'` alone does not select the app's dark theme.
+
+Pinned by the `#000`-wash case
+`it('reads a pure #000 capture as ink, so the dark theme's gaps are the residual it leaves')`
+in `e2e/helpers/__tests__/canvas-stroke-analysis.unit.test.ts`, which asserts that a
+full black capture classifies as `{type: 'spray'}` on purpose. A fix removes that pin
+in the same change.
+
+Do not widen RGB thresholds to hide the residual: the dark checkerboard's `#000` gaps are
+the same color as the app's default black ink. A generic backdrop-aware fix needs spatial
+context (at least the resolved theme, capture origin and scale, and document bounds or a
+backdrop mask) so it can exclude backdrop by position without excluding black ink in the
+document. Otherwise, keep dark-theme captures out of color-only helper calls. Regression
+coverage for a future fix must retain true `#000` document ink while excluding dark cells,
+dark gaps, and antialiased checkerboard edges.
+
+## P2 — a CDP capture intermittently returns a screenshot of a page 87px shorter than the one measured
+
+`e2e/helpers/cdp-helpers.ts`
+
+**Signature.** `captureCanvasScreenshot` returns a plausible image of a page that is not the one
+the caller measured. In a 700px window, `window.innerHeight` reported 700 before the call and 613
+after; in a 900px window, 900 before and 813 after. **The same 87px both times**, with the capture
+the only thing between the two readings. The box before was 844x563 and after 844x476 — width and
+origin unchanged, height alone. The image looks correct, so nothing downstream can tell; the
+caller maps a stroke it measured under the old layout through the new one and the mismatch reads
+as a geometry bug in the app.
+
+**How it was found, and what it is not.** `e2e/viewport-drawing.spec.ts` reported a 32.5px /
+31.05px line-vs-cursor error at the `wide` viewport, which predicted the 763→676 box change
+exactly. The obvious suspect was the rail's new width, and that was wrong: measured per viewport,
+all three windows are **height-limited** (the fit never crosses modes, and width-limited at `wide`
+would need a 970px-tall window), the app's pointer→document mapping
+(`getLocalCoords()` in `src/hooks/usePointerPosition.ts`) and its `object-contain` paint agree
+exactly in CSS space, and painting the app's own document point back through its own fit returns
+the cursor to the decimal. The residual 3–5.5px is the brush's half-width. So the mapping is
+self-consistent and the geometry is fine; the capture is the liar.
+
+**Not fixed.** `captureBeyondViewport: false` is now passed explicitly, which is the documented
+scope and the obvious suspect, and it did **not** eliminate the drift: 1 failure in 15 repeats
+with it set. Across **50 controlled captures at a fixed viewport the drift did not reproduce at
+all** — not once through the full sequence (load, select draw, `drawLine`, `waitForCanvasRedraw`,
+marker injection, capture), which is what makes it a race rather than a scope problem, and why
+the CDP mechanism is still open. Settling it needs native tracing (`--trace` on a run that
+reproduces, or CDP tracing around the call), not more attempts to reproduce it in a loop.
+
+**What is done about the reporting.** `e2e/viewport-drawing.spec.ts` now re-measures the box
+across the capture and fails with _"the capture is of a DIFFERENT page than the one that was
+measured, so every offset below is meaningless"_ plus both boxes. That guard fired on the real
+drift during a 10x repeat run, so it is not theoretical. Before it, the same drift surfaced as a
+32.5px app geometry error, which would have sent the next agent to the drawing engine.
+
+**Do not "fix" this by widening a tolerance.** The same spec's tolerance is now DERIVED from the
+stroke's own geometry — `(lineWidth / 2) x containFit(box).scale + 2`, which is 6.7–8.4px and
+roughly a third of the fixed 25px it replaced — and there is a control asserting the widest
+derived tolerance stays below 25 so a later edit cannot silently re-widen it.
+
 ## Known-skip tests
 
-One spec is `test.skip` by declaration:
-
-- `e2e/export/photopea.spec.ts` — its `test.skip('exports to PSD and verifies in Photopea')`
-  declaration. Round-trips through the external photopea.com, so it cannot run offline or in
-  a sandboxed CI.
+Only `e2e/export/photopea.spec.ts` is declared `test.skip`: it round-trips through the
+external photopea.com and cannot run offline. The `viewport-drawing.spec.ts` regression
+test is active; its historical intermittent capture issue remains open in
+`TEST-FLAKES.md` §12, but is not a skip or waiver.
 
 ## Still unverified
 
 **Not verified:**
 
-- A headed run of the whole suite. It was never measured here, and `AGENTS.md`
-  forbids it. The helper now uses Playwright's screenshot API, but its headed behavior
-  has not been measured. The operator-input hazard also makes a headed green run weak
-  evidence.
+- A headed run of the whole suite. It was never re-measured here, and
+  `AGENTS.md` forbids it. The CDP fix removes the only headed-failing group and is
+  written to be mode-independent, so headed is expected to be green too — but that
+  is an inference from the assertions' shape, not a measurement. The operator-input
+  hazard that made headed runs untrustworthy is also why: a headed green run here
+  would not be strong evidence.
+- Whether the CDP capture scale reproduces on CI's headless Linux runner, a third
+  configuration never observed directly. It no longer matters for correctness — the
+  assertions no longer name a scale — but it is why the helper's comment still
+  describes the capture as "native device pixels" rather than a known factor.
 - Any operator-input-caused failure. None has ever been reproduced here; the
   headless default is preventive.
 - The pixel baselines are verified against a **dev-server** build, because
@@ -184,19 +338,41 @@ One spec is `test.skip` by declaration:
   `vite build` output renders byte-identically, so a future switch to serving
   `dist/` should be treated as a possible baseline-affecting change.
 
+## P2 — an explicit redraw clip is in page coordinates, and a canvas-relative one passes for the wrong reason
+
+`e2e/helpers/canvas-helpers.ts`, `buildClip`
+
+`buildClip` returns an explicit `clip` exactly as given; only its own default,
+`canvasRedrawClip`, adds the canvas box origin. A caller that passes canvas-relative
+offsets therefore polls the wrong region of the page.
+
+The failure mode is the dangerous shape rather than an obvious one: the wrong region is
+still a region, and `hasDarkPixels` may be satisfied by something that was already dark —
+the app's `#212529` header, for one. The wait returns, the stroke is not what was observed,
+and the test continues on a false positive. A clip that lands on empty canvas instead fails
+loudly, which is the better of the two outcomes and is not guaranteed.
+
+`setupExportTest` hit this while being decoupled and passed anyway, which is why
+`e2e/export/__tests__/helpers.unit.test.ts` pins the clip in page coordinates with literal
+values. Worth knowing before passing a custom clip anywhere in this suite: the two forms
+differ by the box origin and nothing in the types distinguishes them.
+
 ## P2 — document-space gesture audits must be specific to the oracle
 
 `e2e/helpers/canvas-helpers.ts` — `LINE_START_X`, `LINE_START_Y`, `LINE_END_X`, `LINE_END_Y`
 
 **What exists.** `documentToCanvasOffset` maps a DOCUMENT point into the canvas box by reproducing
 the app's contain fit, and the export fixture uses it, so `e2e/export/visual-regression.spec.ts` no
-longer depends on where the app put the letterbox. That is the right idea and it works. Several
-other E2E specs now use the same mapping; their presence does not establish that every remaining
-box-relative gesture has a document-space oracle.
+longer depends on where the app put the letterbox. That is the right idea and it works.
 
-**What remains.** `LINE_START_X`/`LINE_START_Y`/`LINE_END_X`/`LINE_END_Y` in
-`e2e/helpers/canvas-helpers.ts` are still "relative to the canvas box", and the E2E specs that
-import them are `color-replacement.spec.ts` and `reload-unsaved-changes.spec.ts`. Beyond those, many
+**What remains.** The mapping now appears in five suite files, at eighteen call sites:
+`e2e/canvas-growth.spec.ts` (4), `e2e/filter-tools.spec.ts` (3), `e2e/shape-tools.spec.ts` (6) and
+`e2e/export/helpers.ts` (4), plus `e2e/example.spec.ts` (1), counting the calls and not the imports.
+`LINE_START_X`/`LINE_START_Y`/`LINE_END_X`/`LINE_END_Y` in `e2e/helpers/canvas-helpers.ts` are still
+"relative to the canvas box",
+and twelve specs import them: `adjustments`, `color`, `document-dialogs`,
+`erase-fill-eyedropper`, `file-roundtrip`, `history-panel`, `keyboard-shortcuts`,
+`layers-panel`, `levels`, `paint-tool-pixels`, `select-move`, `transform`. Beyond those, many
 gestures use box-relative offsets; a raw occurrence is not by itself evidence that the test
 asserts the wrong logical document point. Counted, with the counting command, because a number
 here without one is worse than none:
@@ -207,8 +383,8 @@ here without one is worse than none:
 conversion.
 
 ```
-rg -o -e "[A-Za-z_]*[Bb]ox\.[xy] *\+ *[0-9]+" e2e --glob '*.ts' --glob '*.tsx' | wc -l # 158 source text matches
-rg -o -e "[A-Za-z_]*[Bb]ox\.[xy] *\+ *[A-Za-z_][A-Za-z0-9_]*" e2e --glob '*.ts' --glob '*.tsx' | wc -l # 454 source text matches
+rg -o -e "[A-Za-z_]*[Bb]ox\.[xy] *\+ *[0-9]+" e2e --glob '*.ts' --glob '*.tsx' | wc -l # 98 source text matches
+rg -o -e "[A-Za-z_]*[Bb]ox\.[xy] *\+ *[A-Za-z_][A-Za-z0-9_]*" e2e --glob '*.ts' --glob '*.tsx' | wc -l # 305 source text matches
 rg -o -e "[Bb]ox\.[xy] *\+ *[A-Za-z_][A-Za-z0-9_]* *\*" e2e --glob '*.ts' --glob '*.tsx' | wc -l # 0 source text matches
 ```
 
@@ -320,19 +496,20 @@ This section recorded 33 findings from a read-only review of the pre-migration t
 written down. **Thirty-one are fixed and their entries deleted**, which is the only thing
 worth reading here: if you are looking for one of them, it is gone, and the code is the
 record of what it was. The commit that carried them in is `4d47904`; the one that fixed
-them is `bfce8f3`, and it is on `main`. Two were not fully closable and are re-recorded
-below.
+them is `bfce8f3`, and it is on `main`. Two required follow-up: the mobile/touch finding
+remains open, while the unpinned Chrome finding was subsequently fixed by installing
+the reviewed Chrome for Testing version and its entry was removed.
 
-**Four `## P…` entries appear below this line, and only two of them are those two** —
-`P2 — Chrome stable remains unpinned and can drift from the visual baselines` and
-`P3 — no dedicated mobile/HiDPI project; touch coverage and the full 2x suite remain partial`.
+**Five `## P…` entries appear below this line, and only one of them is one of those two** —
+`P3 — no mobile or HiDPI project, and no touch anywhere`. The `P2` about per-layer rendering
+records a separate, reproducible difference on Chrome 157.
 The other two,
 `P3 — re-verification: the tablet band's option-row floor…` and
 `P2 — the mobile bottom bar scrolls 615px with no affordance…`, were filed by later passes
 against this tree and are not among the 33. They are here rather than above the section
 because they were raised while auditing the fixes, and moving them would break the audit
 trail for no gain — but a reader counting the entries to work out which findings survived will
-count four, and the two-line arithmetic above is the one to trust.
+count five, and the two-line arithmetic above is the one to trust.
 
 The source repository is frozen at `78be956` and its own ledger is not maintained, so that
 review has no other home. The list of what it claimed and what turned out to be already
@@ -341,83 +518,104 @@ still worth having.
 
 ---
 
-## P2 — Chrome stable remains unpinned and can drift from the visual baselines
+## P2 — Chrome 157 on macOS changes seven styled-text layer bytes
 
-`e2e/export/visual-regression.spec.ts`, `.github/workflows/ci.yml`
+`e2e/crop-history.spec.ts`, `playwright.config.ts`
 
-`compareScreenshots` is called with `threshold: 0.01` and `maxDiffPixels: 100` over an
-800x600 baseline — 100 pixels is 0.021%, and four of the seven compared formats are lossy
-(JPEG, WebP, GIF, AVIF). `channel: 'chrome'` selects branded Google Chrome Stable rather
-than Playwright's bundled Chromium. CI invokes `npx playwright install chrome` (with
-`--with-deps` on Linux); neither the project configuration nor those install commands
-specify an exact Chrome revision. See Playwright's
-[Chrome and Edge channel guidance](https://playwright.dev/docs/browsers#google-chrome--microsoft-edge).
-The resolved stable version can therefore differ across OS runners and drift from the
-visual baselines.
+The full mirror run at [41814398488](https://github.com/Bohdanus/ph/actions/runs/41814398488)
+used Google Chrome `157.0.8103.39` on macOS and failed the retained styled-text transform
+case on all three attempts. The failing strict per-layer comparison reported seven differing
+bytes in seven pixels, while the frame composite differed by zero bytes. I reproduced the
+same seven-byte result with Chrome for Testing `157.0.8103.38`; the test passes on system
+Chrome `156.0.8078.81` and on Chrome for Testing `156.0.8078.80`.
 
-The tolerance question has been answered: the 100-pixel budget is a **tripwire, not a
-tolerance**, and the argument is written out at the call site so it is not widened later to
-make a red go green. `browser.version()` is now in the failure message, so a red run can
-answer "did the encoder change?" instead of leaving it to be guessed.
+The matrix now installs Chrome for Testing `156.0.8078.80` on every OS so an automatic
+Stable-channel update cannot unexpectedly turn this gate red. The exact per-layer assertion
+and the existing visual-baseline budgets remain unchanged. The Chrome 157 result is still an
+open renderer compatibility issue: do not widen the comparison or advance the pin until the
+one-channel pixel difference has a reviewed explanation and resolution.
 
-Manual `workflow_dispatch` run `40134364993` on
-`task/linux-snapshot-ci-20261024` recorded and verified Chrome `156.0.8078.47` on Linux
-and `156.0.8078.48` on Windows and macOS. The Linux images in
-`export-baselines/linux/` match its artifact byte-for-byte. An earlier Chrome
-`155.0.8059.39` run exceeded the strict 100-pixel budget on six formats. This records
-provenance, not a pin: CI installs each OS's current stable Chrome, which can drift.
-The 2026-11-18 validation run resolved Chrome `158.0.8127.36` and exceeded the strict
-budget on all seven export formats. Mirror run [45028865898](https://github.com/Bohdanus/ph/actions/runs/45028865898)
-resolved Chrome `158.0.8127.37` and also failed all seven formats on Windows shard one. Choosing
-a per-platform version policy remains open; do not widen the pixel budget or re-record baselines
-merely to mask drift.
+## P2 — committed export baselines have no pinned-browser provenance
+
+`e2e/export/visual-regression.spec.ts-snapshots/export-baselines/`,
+`.github/workflows/capture-platform-export-baselines.yml`
+
+The 21 committed export PNGs are unchanged since the Chrome for Testing pin was introduced,
+and none records the browser build that produced it. The capture workflow now installs the
+pinned build, verifies the launched version, and includes a `browser-version.txt` sidecar in
+each platform artifact. Existing images remain unproven: do not claim they were captured with
+the pin or replace them without reviewing all three platform captures and the resulting pixel
+diffs. The seven macOS baselines pass against `156.0.8078.80`; that verifies compatibility on
+this runner, not capture provenance or the other two platforms. Promotion of refreshed
+baselines remains a deliberate operator decision.
 
 ## P3 — no dedicated mobile/HiDPI project; touch coverage and the full 2x suite remain partial
 
 `playwright.config.ts` declares one project, with no project-level mobile emulation or touch
 profile. Some specs do opt into touch per test: `layers.spec.ts` covers tablet layer reorder,
 `text-edit.spec.ts` uses touchscreen taps for tablet re-entry, and `canvas-growth.spec.ts` runs a
-tablet touch case. The original phone-width flow in `mobile-shell.spec.ts` drives its bar with the
-mouse; a separate tablet-scoped case now checks horizontal touch reachability at 744×1133.
-Separately, `check-dpr.spec.ts`
-has test-scoped coverage at device scale factors 1 and 2, but does not establish full-suite 2x status,
-which remains unresolved as described below.
+tablet touch case. `mobile-shell.spec.ts` still only resizes a viewport and drives its bar with the
+mouse; this particular flow has no touch reachability assertion. Separately, `check-dpr.spec.ts`
+has test-scoped coverage at device scale factors 1 and 2, but the full suite is not 2x-clean as
+described below.
 
-**The full suite's 2x status is unresolved; an earlier version of this entry claimed it was clean.**
-A full diagnostic forced `projects[].use.deviceScaleFactor` to 2 (project-level `use` overrides the
-top-level setting) with a temporary config, on code commit
-`de7bab05ff69c309b0087ff0cfd0b90bfe96e475`, run `2026-11-11T21-30-35-667Z-12916`. Of 689 tests,
-612 passed, 76 failed, and 1 was skipped. The failures span 21 spec files: `crop-history.spec.ts`
-(18), `export/visual-regression.spec.ts` (9), `single-row-column-marquee.spec.ts` (8),
-`color-sampler.spec.ts` (7), and `selection-gestures.spec.ts` (6); the other 28 failures span 16
-specs. This diagnostic was run only on the named commit; its temporary config did not add a
-permanent 2x project.
+This was raised against the review with a precondition attached: enabling a 2x project
+before `getStrokeAnalysis` was DPI-relative "trades a coverage gain for three new failure
+modes". **That precondition is now met for the stroke classifier** — its thresholds are
+CSS-pixel counts, the captured region is a required argument, and no call site can be
+DPI-blind. Two point-sampling specs that were in exactly that class (`levels.spec.ts`,
+`adjustments.spec.ts`) were CSS-pixel samples over a device-scaled capture, and are fixed
+here.
 
-Later focused runs cover only named specs and are not whole-suite reruns. `export/visual-regression.spec.ts`
-passed all 13 tests at 1x (run `2026-11-12T08-35-28-156Z-8469`) and at 2x (run
-`2026-11-12T08-36-06-558Z-9702`). On a candidate synced with `main` at `d41be428`, combined
-focused runs passed all 33 tests across `single-row-column-marquee.spec.ts`,
-`color-sampler.spec.ts`, and `selection-gestures.spec.ts` at 1x
-(`2026-11-12T10-40-12-370Z-17587`) and at 2x (`2026-11-12T10-41-16-277Z-19355`); each spec
-contributed 11 passing tests at both scales. After `main` advanced from `d41be428` to `1f89648`,
-`crop-history.spec.ts` passed all 30 tests at 2x (run `2026-11-12T12-45-00-138Z-13379`, command
-`E2E_QUIET=0 npm run test:e2e -- --config playwright.dpr2.temp.config.ts --reporter=dot
-e2e/crop-history.spec.ts`) and all 30 at 1x (run `2026-11-12T12-46-09-186Z-25799`, command
-`E2E_QUIET=0 npm run test:e2e -- --reporter=dot e2e/crop-history.spec.ts`).
+**The suite as a whole is still not 2x-clean, and an earlier version of this entry
+claimed it was.** A prior run with `projects[].use.deviceScaleFactor` forced to 2 (the
+project-level `use` overrides the top-level one, so setting it at the top does nothing)
+measured 256 pass, 6 fail, 2 skipped. Its reported failures were
 
-The 18 crop-history failures belong to the diagnostic on `de7bab05`; the later focused run passed
-the tests in the then-current spec on a newer tree. The 1x and 2x results are not a case-by-case
-reconciliation across those revisions. No full-suite rerun is recorded after the diagnostic, so
-the current full-suite 2x status remains unresolved.
+- `e2e/helpers/cdp-helpers.spec.ts` — the
+  `describe('captureCanvasScreenshot at an emulated deviceScaleFactor of 2')` block, which
+  exercises capture behavior under an emulated 2x device scale factor.
+- `e2e/erase-fill-eyedropper.spec.ts` — `the eyedropper sample size averages the clicked block`;
+  an eyedropper block average over a fixed-size sample, in image pixels.
+- `e2e/keyboard-shortcuts.spec.ts` and `e2e/responsive-shell.spec.ts` — one test each, which this
+  entry does not name.
 
-Some test-scoped touch/mobile cases exist, but there is no dedicated project and coverage remains
-sparse across controls and gestures. Adding a project multiplies every run's cost and is a coverage
-decision, not a one-line change to `playwright.config.ts`.
+The reported `color-helpers.spec.ts` failure was not reproduced in a focused run. That spec now
+sets `deviceScaleFactor: 2` and the swatch test asserts that `window.devicePixelRatio` is actually 2;
+`npm run test:e2e:verbose -- e2e/helpers/color-helpers.spec.ts` passed all seven tests in run
+`2026-11-02T08-51-16-969Z-95889` against code commit
+`6a1cbe6cf9a1f6e6fccc94eb9f8a148cef0b73e7`. This focused result removes that test from the
+unresolved list; it does not revalidate the other failures or the old whole-suite totals.
 
-`e2e/check-dpr.spec.ts` covers presentation-canvas backing dimensions at 1x and 2x, but broader
-HiDPI coverage remains open: those checks do not establish that the full suite is 2x-clean or
-exercise mobile/touch input. The focused run IDs above verify only their named specs; they do not
-replace a full-suite rerun.
+The full suite has not been remeasured at 2x since that run, so the current failure count is
+unknown. Some test-scoped touch/mobile cases exist, but there is no dedicated project and coverage
+remains sparse across controls and gestures. Adding a project multiplies every run's cost and is a
+coverage decision, not a one-line change to `playwright.config.ts`.
+
+A focused candidate run while `Google Chrome HiDPI` was declared in the config, on
+`2026-12-02T10-39-16-558Z-43340` exercised `cdp-helpers`, `erase-fill-eyedropper`,
+`keyboard-shortcuts`, and `responsive-shell`: 71 passed and 3 failed. The failures were
+`the eraser cuts transparency out of the active layer` and `the eraser mode select offers all
+three Photoshop modes, and the select is live`, which remained on the start page instead of
+opening the workspace, plus `captures a visible viewport clip at a non-zero document scroll`,
+which sampled a blended pixel at a quadrant boundary. This selected run is not a full-suite
+measurement and does not change the unknown full-suite failure count above.
+
+`e2e/check-dpr.spec.ts` also asserts that the four presentation canvases' backing-store
+width and height equal the document dimensions multiplied by the expected device scale
+factor, at both 1x and 2x. Its `toleranceFor` assertion checks that a drawn line lands near
+the cursor using `imageBoundsToCss`, which is scale-agnostic by construction;
+the backing-store assertions, not the screenshot mapping, detect a mismatch at those two
+tested scale factors. The two export checks that read the store — `the export is independent
+of the shell layout` in
+`e2e/export/visual-regression.spec.ts`, and `setupExportTest()`'s backing-store read in
+`e2e/export/helpers.ts` — assert it is the DOCUMENT size, which is the correct invariant for
+export and says nothing about presentation. Broader high-DPI coverage remains open: these
+checks do not make the full suite 2x-clean, nor do they exercise mobile/touch input. The
+app side, and the app work that has to land first, is in
+`CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
+resolution is done: export renders its own surface from `(layers, size, documentFrame)` in
+`src/contexts/export-canvas.ts` and no longer reads the visible canvas.
 
 ## P3 — re-verification: the tablet band's option-row floor is no longer the panel's measured width
 
@@ -463,6 +661,48 @@ decision between "widen the row" and "the floor was derived correctly all along"
 can say which, so this entry stays open rather than being deleted on a green run.
 
 ---
+
+## P2 — the mobile bottom bar scrolls 615px with no affordance, and nothing tests it
+
+`src/components/Mobile/MobileBottomBar.tsx`, `e2e/no-document-overflow.spec.ts`
+
+`nav[data-testid="mobile-bottom-bar"]` is `overflow-x-auto` and carries every
+`mobileToolGroups` entry in one row — 18 focusable tiles, 16 groups plus Options and
+Layers, separated by 5 dividers. Measured, it overflows its own width by **615px** at a
+744×1133 viewport and by **969px** at 390×844, which is the reference phone size the rest
+of the mobile suite already uses. It now carries `scrollbar-none`, so the only cue that
+most of those tiles are off-screen is gone. A user with a mouse and no trackpad has
+nothing left to drag: the bar is `position: fixed`, so the document behind it does not
+scroll either.
+
+This is the same trade the left tool rail makes, and the rail's version was deliberate and
+pinned — the rail scrolls and stays reachable by wheel, arrows and touch. The difference
+is magnitude, and it is now starker than it was: **the rail no longer overflows at either
+size at all** — 0px at iPad 10.2" portrait (810×1080), whose slot is 834px against a 16-row
+grid of 822px, and 0px at iPad mini landscape (1133×744) — where it used to overflow by 71px
+and 5px respectively, before the fit stopped reserving a fifth of the slot it measures.
+This bar overflows by 615px at the same width and by 969px on a phone. A 5px overflow hides a
+cue for something already within reach of a scroll; a 969px one hides most of the tool list.
+
+**The CSS is pinned; the overflow is not.** `no-document-overflow.spec.ts` asserts this
+bar is a scroll container with `scrollbar-width: none`, which is a statement about the
+stylesheet and would still pass if the group list grew or shrank by a factor of ten. No
+test reads the bar's `scrollWidth` against its `clientWidth`.
+
+The open question is a product one, not a defect report: a tool bar with 969px of hidden
+overflow needs either a visible scroll affordance or a different layout — the tool sheet
+already exists as `MobileToolSheet`, and wrapping is the other obvious answer. What keeps
+it undecided is coverage, recorded in the `P3 — no dedicated mobile/HiDPI project` entry below:
+touch is enabled in a few test-scoped cases, but this toolbar flow has no touchscreen reachability
+test.
+`mobile-shell.spec.ts` does run at a device width (it sets `test.use({ viewport: { width:
+390, height: 844 } })`) and it drives the bar with `page.mouse`, so what is missing is
+touch emulation and a reachability assertion — not a device width, which it already has.
+
+**Exact remaining verification:** decide the affordance, implement it, and add a
+reachability test that scrolls the bar to its last tile and asserts that tile is inside
+the viewport — the same shape as the rail's swatch test in
+`e2e/no-document-overflow.spec.ts`.
 
 ## Checked here and rejected
 
@@ -521,17 +761,3 @@ and **is not a defect here**:
   correct and every gate was passing in every one of them. A test suite that only fails
   on behaviour will not find this class, and a comment that over-credits what an
   assertion proves is invisible to `tsc`, to `eslint` and to a passing run.
-
-- **A prior P3 report treated raw partial-alpha samples as visible screenshot colors.** The
-  app-facing call sites of these sampling helpers use Playwright page screenshots or fully
-  opaque synthetic `ImageData`. The screenshot callers use Playwright's default
-  `omitBackground: false` and already contain the rendered composite (see the
-  [Playwright page API](https://playwright.dev/docs/api/class-page));
-  `file-roundtrip.spec.ts`'s `makeStroke` fixture sets every alpha byte to 255. The helper
-  integration spec `getColorAtPoint handles alpha channels (partial transparency)` also
-  creates a half-alpha offscreen PNG, but asserts only that the raw sample is present. The
-  alpha-1 counterexamples did not demonstrate a wrong-pass in an app-facing oracle. The helper
-  contract is raw-sample based: alpha zero means absent, any other alpha means present, and
-  stored RGB is not recomposited. Callers that need rendered color from a transparent raster
-  must composite against the intended backdrop first. The contract and tests now state that
-  explicitly.

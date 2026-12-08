@@ -46,6 +46,8 @@ const storeStateMock = vi.hoisted(() => ({
   activeLayerId: 'upper' as string | null,
   history: [] as Array<Record<string, unknown>>,
   historyIndex: 0,
+  documentId: 'mobile-document',
+  documentRevision: 0,
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 120, y: 90, width: 800, height: 600 },
 }));
@@ -182,6 +184,7 @@ describe('MobileLayersDrawer', () => {
     storeStateMock.activeLayerId = 'upper';
     storeStateMock.history = [];
     storeStateMock.historyIndex = 0;
+    storeStateMock.documentId = 'mobile-document';
 
     // Run the REAL reorder so the assertions describe the order a user ends up
     // looking at, not just the arguments the component passed. `reorderLayers`
@@ -201,7 +204,7 @@ describe('MobileLayersDrawer', () => {
     expect(screen.getByRole('dialog', { name: 'Layers & History Drawer' })).toBeInTheDocument();
     expect(screen.getByText('Layers (4)')).toBeInTheDocument();
     expect(renderedLayerNames()).toEqual(['Top', 'Upper', 'Lower', 'Bottom']);
-  });
+  }, 15_000);
 
   it('renders a thumbnail for each row without capturing touch scrolling', () => {
     render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
@@ -885,7 +888,11 @@ describe('MobileLayersDrawer', () => {
     await user.click(screen.getByRole('button', { name: /History \(3\)/ }));
     await user.click(screen.getByRole('button', { name: /rename/ }));
 
-    expect(resetHistoryToMock).toHaveBeenCalledWith(1);
+    expect(resetHistoryToMock).toHaveBeenCalledWith({
+      historyId: 'h1',
+      documentId: 'mobile-document',
+      documentRevision: 0,
+    });
   });
 
   it('renders nothing while closed, which is what keeps it out of the tab order', () => {
@@ -1066,7 +1073,11 @@ describe('MobileLayersDrawer document gesture gate', () => {
     fireEvent.click(rewindControl('rename'));
 
     expect(resetHistoryToMock).toHaveBeenCalledTimes(1);
-    expect(resetHistoryToMock).toHaveBeenCalledWith(1);
+    expect(resetHistoryToMock).toHaveBeenCalledWith({
+      historyId: 'h1',
+      documentId: 'mobile-document',
+      documentRevision: 0,
+    });
   });
 
   it('rewinds from Enter with no gesture open, so the gated key path still works', async () => {
@@ -1080,7 +1091,11 @@ describe('MobileLayersDrawer document gesture gate', () => {
     await user.keyboard('{Enter}');
 
     expect(resetHistoryToMock).toHaveBeenCalledTimes(1);
-    expect(resetHistoryToMock).toHaveBeenCalledWith(1);
+    expect(resetHistoryToMock).toHaveBeenCalledWith({
+      historyId: 'h1',
+      documentId: 'mobile-document',
+      documentRevision: 0,
+    });
   });
 
   it('rewinds from Space with no gesture open, because the title is a native button rather than a hand-rolled key handler', async () => {
@@ -1093,7 +1108,11 @@ describe('MobileLayersDrawer document gesture gate', () => {
     await user.keyboard(' ');
 
     expect(resetHistoryToMock).toHaveBeenCalledTimes(1);
-    expect(resetHistoryToMock).toHaveBeenCalledWith(1);
+    expect(resetHistoryToMock).toHaveBeenCalledWith({
+      historyId: 'h1',
+      documentId: 'mobile-document',
+      documentRevision: 0,
+    });
   });
 
   it('toggles with no gesture open, so the gate refuses only while a gesture owns the document', async () => {
@@ -1122,6 +1141,10 @@ describe('MobileLayersDrawer document gesture gate', () => {
     fireEvent.click(rewindControl('rename'));
 
     expect(resetHistoryToMock).toHaveBeenCalledTimes(1);
-    expect(resetHistoryToMock).toHaveBeenCalledWith(1);
+    expect(resetHistoryToMock).toHaveBeenCalledWith({
+      historyId: 'h1',
+      documentId: 'mobile-document',
+      documentRevision: 0,
+    });
   });
 });

@@ -1,6 +1,9 @@
 import type { Point, Pos, Size } from './general-types.ts';
 import type { Layer } from './layer-types.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
+import { MAX_AFFINE_PIXELS } from '../util/raster-limits.ts';
+
+export { MAX_AFFINE_PIXELS };
 
 /**
  * Canvas-compatible affine matrix. It maps (x, y) to:
@@ -31,7 +34,6 @@ export const IDENTITY_AFFINE_TRANSFORM: AffineTransform = Object.freeze({
 
 export const AFFINE_DETERMINANT_EPSILON = 1e-8;
 export const MAX_AFFINE_COORDINATE = 1_000_000;
-export const MAX_AFFINE_PIXELS = 64 * 1024 * 1024;
 
 function freezeTransform(transform: AffineTransform): AffineTransform {
   return Object.freeze({

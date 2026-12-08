@@ -34,7 +34,13 @@ const clipboardMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState, mockDispatch],
+  useStore: () => [
+    {
+      ...storeState,
+      getCurrentState: () => ({ ...storeState, totalSize: { width: 800, height: 600 } }),
+    },
+    mockDispatch,
+  ],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
@@ -385,5 +391,13 @@ describe('FreehandLasso Mode toggle accessibility', () => {
     render(<FreehandLasso />);
 
     expect(screen.getByRole('group', { name: /mode/i })).toBeInTheDocument();
+  });
+});
+
+describe('negative paths', () => {
+  it('renders nothing when getToolArgs returns null', () => {
+    getToolArgsResult.value = null;
+    const { container } = render(<FreehandLasso />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

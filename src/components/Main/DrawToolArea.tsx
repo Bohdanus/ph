@@ -222,29 +222,30 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
 
-    // Create a layer-sized HiDPI canvas (matching commit path exactly)
-    const layerCanvas = new OffscreenCanvas(Math.ceil(bounds.width) * dpr, Math.ceil(bounds.height) * dpr);
-    const layerCtx = layerCanvas.getContext('2d')!;
-    layerCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    layerCtx.imageSmoothingEnabled = false;
-
-    layerCtx.save();
-    try {
-      setupDrawCtx(layerCtx, drawArgs);
-      drawLine({
-        args: drawArgs,
-        ctx: layerCtx,
-      });
-    } finally {
-      layerCtx.restore();
-    }
-
-    // Composite the layer onto the overlay at the bounds position (matching commit)
+    const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
+    const rasterPosition = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
+    const canvasOrigin = {
+      x: rasterPosition.x - documentFrame.x,
+      y: rasterPosition.y - documentFrame.y,
+    };
+    const previewArgs = {
+      ...drawArgs,
+      points: documentPoints.map((point) => ({
+        x: point.x - rasterPosition.x,
+        y: point.y - rasterPosition.y,
+      })),
+    };
     ctx.save();
     try {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(layerCanvas, bounds.x, bounds.y, bounds.width, bounds.height);
+      // Draw the preview from the same crop-local path coordinates that commit rasterizes, then
+      // place that cropped path at its document origin. Canvas can change endpoint antialiasing when
+      // a path is rasterized at full-canvas coordinates versus translated crop-local coordinates.
+      ctx.translate(canvasOrigin.x, canvasOrigin.y);
+      setupDrawCtx(ctx, previewArgs);
+      drawLine({
+        args: previewArgs,
+        ctx,
+      });
     } finally {
       ctx.restore();
     }
@@ -423,6 +424,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // before passive destroys run, so `overlayCtxRef.current` is already null by the time this
     // returns.
     const ctx = overlayCtxRef.current;
+    const selectionMaskTiles = selectionMaskTilesRef.current;
 
     return () => {
       // Cancel FIRST, then clear the captured stroke state: a frame still queued for
@@ -438,7 +440,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       releaseDocumentClaim();
       sprayStrokeActiveRef.current = false;
       strokeSelectionRef.current = null;
-      selectionMaskTilesRef.current.clear();
+      selectionMaskTiles.clear();
 
       // The overlay canvas is shared, long-lived and only ever `display`-toggled
       // (`Main.tsx:239-284`), which never touches a backing store, and the pointer-up clear at :146

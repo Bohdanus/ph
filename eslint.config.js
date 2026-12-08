@@ -161,4 +161,15 @@ export default defineConfig([
       '@typescript-eslint/no-this-alias': 'off',
     },
   },
+  {
+    // Unit/integration test files in src/ — allow underscore-prefixed vars/args for
+    // intentional unused bindings (type-only test fixtures, discarded destructuring).
+    files: ['src/**/__tests__/**/*.{ts,tsx}'],
+    rules: {
+      '@typescript-eslint/no-unused-vars': [
+        'warn',
+        { args: 'all', argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' },
+      ],
+    },
+  },
 ]);

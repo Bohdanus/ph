@@ -158,3 +158,31 @@ describe('quiet-command', () => {
     expect(result.stderr.toString()).toContain('stderr-msg');
   });
 });
+
+describe('quiet-command failure output past the capture limit', () => {
+  it('keeps the END of the output, where a failing run reports its cause', () => {
+    const code =
+      "process.stdout.write('FIRST-LINE\\n'); " +
+      'for (let i = 0; i < 40; i++) process.stdout.write(Buffer.alloc(64 * 1024, 120)); ' +
+      "process.stdout.write('\\nROOT-CAUSE: the final summary line\\n'); " +
+      'process.exitCode = 1;';
+    const result = run(process.execPath, '-e', code);
+    const text = result.stderr.toString('utf8');
+
+    expect(result.status).toBe(1);
+    expect(text).toContain('FIRST-LINE');
+    expect(text).toContain('ROOT-CAUSE: the final summary line');
+    expect(text).toContain('output truncated after 1048576 bytes');
+    expect(result.stderr.byteLength).toBeLessThanOrEqual(1024 * 1024 + 100);
+  });
+
+  it('replays output exactly, in order, when it fits', () => {
+    // One stream: stdout and stderr are separate pipes, so their relative order is not defined.
+    const code =
+      "process.stdout.write('a'); process.stdout.write('b'); process.stdout.write('c'); process.exitCode = 3;";
+    const result = run(process.execPath, '-e', code);
+
+    expect(result.status).toBe(3);
+    expect(result.stderr.toString('utf8')).toBe('abc');
+  });
+});

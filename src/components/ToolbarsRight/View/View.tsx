@@ -1,12 +1,16 @@
-import { type PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
+import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import {
   absoluteViewZoom,
+  clampAbsoluteViewZoom,
   DEFAULT_VIEW_STATE,
   formatViewZoomPercent,
+  formatZoomPresetPercent,
   minimumSliderZoomForCurrentView,
   minimumZoomOverrideForMagnification,
+  resetViewTransformPreservingPreferences,
   VIEW_ZOOM_SLIDER_STEPS,
+  ZOOM_PRESETS,
   relativeViewZoomForMagnification,
   sliderPositionToViewZoom,
   viewZoomToSliderPosition,
@@ -23,13 +27,13 @@ function ViewButtons({
   devicePixelRatio: number;
   testIdPrefix?: string;
 }) {
-  const [{ setViewState }] = useStore();
+  const [{ viewState, setViewState }] = useStore();
   return (
     <div className="flex items-center gap-1">
       <button
         data-testid={testIdPrefix ? `${testIdPrefix}-fit-on-screen` : undefined}
         type="button"
-        onClick={() => setViewState(DEFAULT_VIEW_STATE)}
+        onClick={() => setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE))}
         className="text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
       >
         Fit On Screen
@@ -110,6 +114,22 @@ export function Zoom() {
   const [interactionMinimumZoom, setInteractionMinimumZoom] = useState<number | null>(null);
   const sliderPointerIdRef = useRef<number | null>(null);
   const activeMinimumZoom = interactionMinimumZoom ?? minimumZoom;
+  const matchingPreset = ZOOM_PRESETS.find((preset) => Math.abs(preset - zoom) < Math.max(1e-8, preset * 1e-6));
+
+  const selectPreset = (event: ChangeEvent<HTMLSelectElement>) => {
+    const requested = Number(event.currentTarget.value);
+    if (!Number.isFinite(requested)) return;
+    const magnification = clampAbsoluteViewZoom(requested, minimumZoom);
+    setViewState({
+      zoom: relativeViewZoomForMagnification(magnification, fitScale, state.fitScaleCompensation, devicePixelRatio),
+      minimumZoomOverride: minimumZoomOverrideForMagnification(
+        documentFrame,
+        magnification,
+        minimumZoom,
+        state.minimumZoomOverride
+      ),
+    });
+  };
 
   const beginSliderInteraction = () => setInteractionMinimumZoom((current) => current ?? minimumZoom);
   const endSliderInteraction = () => setInteractionMinimumZoom(null);
@@ -183,6 +203,47 @@ export function Zoom() {
           });
         }}
       />
+      <label className="flex items-center gap-1 text-sm text-gray-700 dark:text-gray-200" htmlFor="view-zoom-preset">
+        Preset
+        <select
+          aria-label="Zoom preset"
+          data-testid="zoom-preset"
+          id="view-zoom-preset"
+          onChange={selectPreset}
+          value={matchingPreset === undefined ? 'custom' : String(matchingPreset)}
+        >
+          {matchingPreset === undefined && (
+            <option value="custom" disabled>
+              Custom ({formatViewZoomPercent(zoom)})
+            </option>
+          )}
+          {ZOOM_PRESETS.map((preset) => (
+            <option key={preset} value={preset}>
+              {formatZoomPresetPercent(preset)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="flex items-center gap-1 whitespace-nowrap text-sm text-gray-700 dark:text-gray-200">
+        <input
+          aria-label="Scrubby Zoom"
+          checked={state.scrubbyZoomEnabled !== false}
+          data-testid="scrubby-zoom-toggle"
+          onChange={(event) => setViewState({ scrubbyZoomEnabled: event.currentTarget.checked })}
+          type="checkbox"
+        />
+        Scrubby Zoom
+      </label>
+      <label className="flex items-center gap-1 whitespace-nowrap text-sm text-gray-700 dark:text-gray-200">
+        <input
+          aria-label="Pixel Grid"
+          checked={state.showPixelGrid !== false}
+          data-testid="pixel-grid-toggle"
+          onChange={(event) => setViewState({ showPixelGrid: event.currentTarget.checked })}
+          type="checkbox"
+        />
+        Pixel Grid
+      </label>
       <ViewButtons devicePixelRatio={devicePixelRatio} fitScale={fitScale} />
     </div>
   );

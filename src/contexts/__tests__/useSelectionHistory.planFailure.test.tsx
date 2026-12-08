@@ -69,7 +69,7 @@ const dispatchMock = vi.hoisted(() => vi.fn<(action: CommittedSelectionEdit) => 
 // survive the test environment, and the writer's contract is the action it
 // emits.
 vi.mock('../StoreContext.tsx', () => ({
-  useStore: () => [storeStateMock, dispatchMock],
+  useStore: () => [{ ...storeStateMock, getCurrentState: () => storeStateMock }, dispatchMock],
 }));
 
 /**

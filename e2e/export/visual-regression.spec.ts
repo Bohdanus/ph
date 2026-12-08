@@ -6,8 +6,7 @@ import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { compareScreenshots } from '../helpers/image-comparison';
 import { containFit, DEFAULT_DOCUMENT_SIZE, getWorkspaceCanvas } from '../helpers/canvas-helpers';
-import { clickToolButton } from '../helpers/toolbar-helpers';
-import { EXPORT_LAYOUT_SWEEP_TEST_TIMEOUT_MS } from '../helpers/timeouts';
+import { openToolFlyout, selectFromFlyout } from '../helpers/toolbar-helpers';
 import {
   assertExportGeometry,
   browserVerifiedFormats,
@@ -18,7 +17,6 @@ import {
   mimeType,
   prepareExportDownloadDirectory,
   openSaveDialog,
-  readExportGeometry,
   setupExportTest,
   setupIcoTest,
   submitSaveDialogForDownload,
@@ -170,18 +168,11 @@ test.describe('Export visual regression', () => {
        *         specifically. The first question about a red here is "did the encoder
        *         change", and it is now answerable from the run output rather than guessed.
        *
-       * WHY THE CHROME VERSION IS NOT PINNED IN CI, which is the other half of this
-       * finding and a deliberate non-action. `playwright.config.ts` selects branded
-       * `channel: 'chrome'`. The CI matrix runs `npx playwright install chrome`, adding
-       * `--with-deps` on Linux; neither config nor installer selects an exact revision.
-       * Pinning a version in the workflow would be a guess, not a fix: nothing in this
-       * repository records which Chrome produced
-       * the committed baselines, so a pin that does not match the recording version
-       * turns a green gate red for a reason no one can diagnose from the tree, and a
-       * pin that does match it asserts a reproducibility this repository cannot
-       * demonstrate. Establishing that record means re-recording the baselines under a
-       * known version, which is an operator decision and out of scope here. Reporting
-       * the version is the half of reproducibility that is available without it.
+       * CI and ordinary local runs use the exact Chrome for Testing build declared in
+       * `scripts/chrome-for-testing.ts`. Changing that version is a deliberate browser
+       * update: run this test against the existing baselines, review any pixel changes,
+       * and never widen the budget to absorb them. `browser.version()` is included in
+       * failures to preserve the version evidence with each result.
        */
 
       const result = await compareScreenshots(exportedBuffer, baseline, {
@@ -259,7 +250,7 @@ test.describe('Export visual regression', () => {
    * regression in the export geometry, not an OS rendering difference.
    */
   test('the export is independent of the shell layout @os-agnostic', async ({ page }, testInfo) => {
-    test.setTimeout(EXPORT_LAYOUT_SWEEP_TEST_TIMEOUT_MS);
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
     const configurations: { label: string; width: number; height: number; toolbarLayout: 'default' | 'toggled' }[] = [];
     for (const height of [720, 560]) {
@@ -279,6 +270,7 @@ test.describe('Export visual regression', () => {
       label: string;
       sourceDataUrl: string;
       bytes: Buffer;
+      canvas: { width: number; height: number };
     }[] = [];
 
     for (const { label, width, height, toolbarLayout } of configurations) {
@@ -322,11 +314,20 @@ test.describe('Export visual regression', () => {
 
       const bytes = await readFile(target);
       expect(bytes.byteLength, `${label}: the exported file should not be empty`).toBeGreaterThan(100);
-      // Assert the export's logical document dimensions and visible content. The workspace
-      // canvas backing store is a presentation surface and grows with DPR; it is not the
-      // exported image's size.
-      await readExportGeometry(bytes);
-      exports.push({ label, sourceDataUrl, bytes });
+      const canvas = await page.evaluate(() => {
+        const c = document.querySelector('[data-testid="workspace-canvas"]') as HTMLCanvasElement;
+        return { width: c.width, height: c.height };
+      });
+      exports.push({ label, sourceDataUrl, bytes, canvas });
+    }
+
+    // The backing store is the document size at any viewport, so a difference below is geometry
+    // and not a differently-sized document being encoded.
+    for (const { label, canvas } of exports) {
+      expect(canvas, `${label}: the backing store is the document size at any viewport`).toEqual({
+        width: 800,
+        height: 600,
+      });
     }
 
     // The property, on the export.
@@ -429,9 +430,11 @@ test.describe('Export visual regression', () => {
       // element exists and is laid out before any tool is chosen. Only the `data-fit-*`
       // VALUES need a tool that calls `usePointerPosition`.
       await expect(container).toBeVisible();
-      // The fit is published by the tool areas, so a tool that mounts one has to be active
-      // for the attributes to exist at all. `DummyToolArea` uses no `usePointerPosition`.
-      await clickToolButton(page, 'draw');
+      // Draw is inside the overflowed Spot Healing group at these viewport sizes. Select it
+      // from More Tools; the overflow tile does not become a Draw tile, so a second direct
+      // click would target a button that does not exist.
+      await openToolFlyout(page, 'spot-healing');
+      await selectFromFlyout(page, { toolName: 'draw', label: 'Draw Tool' });
 
       // The app publishes the nine attributes in one synchronous block from the tool area's
       // mount effect, which React schedules rather than runs inside the click, so reading them

@@ -55,15 +55,16 @@ describe('ConfirmDialog', () => {
 
   it('owns the keyboard while it is up, so a shortcut cannot reach the document behind it', () => {
     setup();
-    // `useDialogFocusContainment` suppresses document-level keydowns while a dialog is
-    // mounted, and this component mounts one wherever a replacement is about to happen.
-    // Without it, Cmd+Z or a tool hotkey would fire against the document being discarded.
     const dialog = screen.getByTestId('confirm-dialog');
     const seen: KeyboardEvent[] = [];
-    document.addEventListener('keydown', (event) => seen.push(event));
-    fireEvent.keyDown(dialog, { key: 'z', metaKey: true });
-    document.removeEventListener('keydown', (event) => seen.push(event));
-    expect(seen).toHaveLength(0);
+    const listener = (event: KeyboardEvent) => seen.push(event);
+    document.addEventListener('keydown', listener);
+    try {
+      fireEvent.keyDown(dialog, { key: 'z', metaKey: true });
+      expect(seen).toHaveLength(0);
+    } finally {
+      document.removeEventListener('keydown', listener);
+    }
   });
 
   it('restores focus to its fallback when the opener is removed', () => {
@@ -119,5 +120,126 @@ describe('ConfirmDialog', () => {
       opener.remove();
       fallback.remove();
     }
+  });
+});
+
+describe('ConfirmDialog additional coverage', () => {
+  it('renders the message element with data-testid', () => {
+    setup();
+    expect(screen.getByTestId('confirm-dialog-message')).toBeInTheDocument();
+    expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent(
+      'Discard unsaved changes and open another file?'
+    );
+  });
+
+  it('applies dark mode classes to inner dialog container', () => {
+    setup();
+    const outer = screen.getByTestId('confirm-dialog');
+    // Children: [0] = backdrop, [1] = inner modal container
+    const innerModalContainer = outer.children[1] as HTMLElement;
+    const innerDialog = innerModalContainer.firstElementChild as HTMLElement;
+    const confirmButton = screen.getByTestId('confirm-dialog-confirm-button');
+    const cancelButton = screen.getByTestId('confirm-dialog-cancel-button');
+    const closeButton = screen.getByTestId('confirm-dialog-close-button');
+
+    expect(innerDialog).toHaveClass('dark:bg-gray-800');
+    expect(innerDialog).toHaveClass('dark:text-gray-100');
+    expect(confirmButton).toHaveClass('hover:bg-blue-700');
+    expect(cancelButton).toHaveClass('dark:text-gray-400');
+    expect(cancelButton).toHaveClass('dark:hover:bg-gray-600');
+    expect(closeButton).toHaveClass('dark:text-white');
+  });
+
+  it('cleans up document event listeners on unmount', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    try {
+      const { unmount } = render(
+        <ConfirmDialog title="Test" message="Test message" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />
+      );
+      const registration = addSpy.mock.calls.find((call) => call[0] === 'keydown' && call[2] === true);
+      expect(registration).toBeDefined();
+      unmount();
+      expect(removeSpy).toHaveBeenCalledWith('keydown', registration?.[1], true);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it('handles returnFocusRef being undefined', () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+
+    const { unmount } = render(
+      <ConfirmDialog
+        title="Test"
+        message="Test message"
+        confirmLabel="OK"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+        // returnFocusRef omitted
+      />
+    );
+    try {
+      expect(() => {
+        opener.remove();
+        unmount();
+      }).not.toThrow();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it('supports custom confirmLabel', () => {
+    setup({ confirmLabel: 'Remove' });
+    expect(screen.getByTestId('confirm-dialog-confirm-button')).toHaveTextContent('Remove');
+  });
+
+  it('supports empty message', () => {
+    setup({ message: '' });
+    expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent('');
+  });
+
+  it('supports title as empty string', () => {
+    setup({ title: '' });
+    const dialog = screen.getByTestId('confirm-dialog');
+    expect(dialog).toHaveAccessibleName('');
+  });
+
+  it('applies correct button styling classes', () => {
+    setup();
+    const confirmButton = screen.getByTestId('confirm-dialog-confirm-button');
+    const cancelButton = screen.getByTestId('confirm-dialog-cancel-button');
+    const closeButton = screen.getByTestId('confirm-dialog-close-button');
+
+    expect(confirmButton).toHaveClass('bg-blue-600');
+    expect(confirmButton).toHaveClass('text-white');
+    expect(confirmButton).toHaveClass('px-10');
+    expect(confirmButton).toHaveClass('h-9');
+    expect(confirmButton).toHaveClass('text-xs');
+    expect(cancelButton).toHaveClass('mr-2');
+    expect(cancelButton).toHaveClass('px-4');
+    expect(cancelButton).toHaveClass('py-2');
+    expect(cancelButton).toHaveClass('font-bold');
+    expect(cancelButton).toHaveClass('text-gray-600');
+    expect(cancelButton).toHaveClass('hover:bg-gray-200');
+    expect(closeButton).toHaveClass('ml-auto');
+    expect(closeButton).toHaveClass('text-black');
+    expect(closeButton).toHaveClass('opacity-50');
+    expect(closeButton).toHaveClass('hover:opacity-100');
+  });
+
+  it('click on modal content does not trigger onCancel (backdrop is separate element)', () => {
+    const { onCancel } = setup();
+    const outer = screen.getByTestId('confirm-dialog');
+    // Second child is the inner modal container
+    const innerModalContainer = outer.children[1] as HTMLElement;
+    const innerDialog = innerModalContainer.firstElementChild as HTMLElement;
+
+    fireEvent.click(innerDialog);
+
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });

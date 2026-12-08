@@ -20,7 +20,7 @@ import { descriptionKeyFor } from '../../tools/descriptions/tooltips.ts';
 import { findToolProcessor, toolProcessors } from '../../tools/toolProcessors.ts';
 import { useIsMobileViewport, useIsTabletViewport } from '../../hooks/useMediaQuery.ts';
 import { useFirstUse } from '../../hooks/useFirstUse.ts';
-import { DEFAULT_VIEW_STATE } from '../../contexts/view-state.ts';
+import { DEFAULT_VIEW_STATE, resetViewTransformPreservingPreferences } from '../../contexts/view-state.ts';
 import { useToolbarOverflow } from './use-toolbar-overflow.ts';
 import type { ToolbarOverflowPlan, ToolbarSlot } from './toolbar-overflow.ts';
 
@@ -233,7 +233,7 @@ type ToolGroupIdentity = {
 type ToolbarEntry = { group: ToolbarToolGroup; key: string };
 
 const SidebarLeft = () => {
-  const [{ hasImage, toolName, color, backgroundColor, setViewState }, dispatch] = useStore();
+  const [{ hasImage, toolName, color, backgroundColor, viewState, setViewState }, dispatch] = useStore();
   const { goToTool } = useApp();
   const { toolArgs, patchToolArgs } = useCurrentTool();
   const { isToolNew, markToolAsSeen } = useFirstUse();
@@ -765,7 +765,9 @@ const SidebarLeft = () => {
               selectTool(primaryTool);
             }}
             onDoubleClick={() => {
-              if (primaryTool.name === 'hand') setViewState(DEFAULT_VIEW_STATE);
+              if (primaryTool.name === 'hand') {
+                setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE));
+              }
             }}
             onContextMenu={(event) => {
               if (!hasFlyout) return;

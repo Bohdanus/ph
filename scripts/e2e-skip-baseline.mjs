@@ -2,9 +2,9 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join, posix as posixPath } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
-const BASELINE_VERSION = 1;
+import { isEntryPoint } from './lib/entrypoint.mjs';
+const BASELINE_VERSION = 2;
 const TEST_OUTCOMES = new Set(['expected', 'unexpected', 'flaky', 'skipped']);
 const EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
 // Keep these in sync with the e2e job's 3-platform by 2-shard matrix. The
@@ -75,16 +75,35 @@ function validateBaseline(baseline) {
   }
   if (!Array.isArray(baseline.skippedTests)) throw new Error('Skip baseline skippedTests must be an array');
 
-  const identities = baseline.skippedTests.map((entry, index) =>
-    validateIdentity(entry, `Skip baseline skippedTests[${index}]`)
-  );
+  const entries = baseline.skippedTests.map((entry, index) => {
+    const label = `Skip baseline skippedTests[${index}]`;
+    const identity = validateIdentity(entry, label);
+    const platforms = entry.platforms ?? E2E_PLATFORMS;
+    if (!Array.isArray(platforms) || platforms.length === 0) {
+      throw new Error(`${label}.platforms must be a non-empty array when present`);
+    }
+    const uniquePlatforms = new Set();
+    for (const [platformIndex, platform] of platforms.entries()) {
+      if (!E2E_PLATFORMS.includes(platform)) {
+        throw new Error(`${label}.platforms[${platformIndex}] is not in the e2e matrix: ${JSON.stringify(platform)}`);
+      }
+      if (uniquePlatforms.has(platform)) {
+        throw new Error(`${label}.platforms contains duplicate platform ${JSON.stringify(platform)}`);
+      }
+      uniquePlatforms.add(platform);
+    }
+    return {
+      identity,
+      platforms: E2E_PLATFORMS.filter((platform) => uniquePlatforms.has(platform)),
+    };
+  });
   const seen = new Set();
-  for (const identity of identities) {
+  for (const { identity } of entries) {
     const key = identityKey(identity);
     if (seen.has(key)) throw new Error(`Skip baseline contains a duplicate identity: ${formatIdentity(identity)}`);
     seen.add(key);
   }
-  return identities.sort(compareIdentity);
+  return entries.sort((left, right) => compareIdentity(left.identity, right.identity));
 }
 
 function formatIdentity(identity) {
@@ -164,6 +183,14 @@ export function collectSkippedTests(report) {
           throw new Error(`Playwright JSON report declares a test expected to fail: ${formatIdentity(identity)}`);
         }
         if (test.status !== 'skipped') continue;
+        // An interrupted shard can report tests it never reached as skipped while their
+        // expectedStatus remains passed; those are not reviewed skips.
+        if (test.expectedStatus !== 'skipped' && test.expectedStatus !== 'failed') {
+          throw new Error(
+            `Playwright JSON report marks a test skipped without a skip/failure expectation: ${formatIdentity(identity)} ` +
+              `(expectedStatus ${JSON.stringify(test.expectedStatus)})`
+          );
+        }
 
         const key = identityKey(identity);
         if (seen.has(key)) {
@@ -192,9 +219,18 @@ export function collectSkippedTests(report) {
  * A removed skip also requires an explicit baseline edit so the waiver cannot
  * silently become stale.
  */
-export function assertE2ESkipBaseline(report, baseline) {
+export function assertE2ESkipBaseline(report, baseline, platform) {
   const actual = collectSkippedTests(report);
-  const expected = validateBaseline(baseline);
+  const entries = validateBaseline(baseline);
+  if (platform !== undefined && !E2E_PLATFORMS.includes(platform)) {
+    throw new Error(`Platform is not in the e2e matrix: ${JSON.stringify(platform)}`);
+  }
+  if (platform === undefined && entries.some((entry) => entry.platforms.length !== E2E_PLATFORMS.length)) {
+    throw new Error('A platform is required when the skip baseline contains platform-scoped entries');
+  }
+  const expected = entries
+    .filter((entry) => platform === undefined || entry.platforms.includes(platform))
+    .map((entry) => entry.identity);
   const actualByKey = new Map(actual.map((identity) => [identityKey(identity), identity]));
   const expectedByKey = new Map(expected.map((identity) => [identityKey(identity), identity]));
   const added = actual.filter((identity) => !expectedByKey.has(identityKey(identity)));
@@ -220,7 +256,7 @@ export function assertE2ESkipBaseline(report, baseline) {
 export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
   if (!Array.isArray(shardReports)) throw new Error('Shard reports must be an array');
   const expected = validateBaseline(baseline);
-  const expectedByKey = new Map(expected.map((identity) => [identityKey(identity), identity]));
+  const expectedByKey = new Map(expected.map((entry) => [identityKey(entry.identity), entry]));
   const reportsByPlatform = new Map(E2E_PLATFORMS.map((platform) => [platform, new Map()]));
 
   for (const [index, entryValue] of shardReports.entries()) {
@@ -239,7 +275,8 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
 
     const skipped = collectSkippedTests(entry.report);
     for (const identity of skipped) {
-      if (!expectedByKey.has(identityKey(identity))) {
+      const expectedEntry = expectedByKey.get(identityKey(identity));
+      if (!expectedEntry || !expectedEntry.platforms.includes(entry.platform)) {
         throw new Error(`Unexpected skip in ${entry.platform} shard ${entry.shard}: ${formatIdentity(identity)}`);
       }
     }
@@ -267,7 +304,8 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
       }
     }
 
-    for (const identity of expected) {
+    for (const { identity, platforms } of expected) {
+      if (!platforms.includes(platform)) continue;
       const count = seenCounts.get(identityKey(identity)) ?? 0;
       if (count === 0) {
         mismatches.push(`  baseline entry no longer skipped on ${platform}: ${formatIdentity(identity)}`);
@@ -281,7 +319,7 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
     throw new Error(`Skipped-test set differs from e2e/skip-baseline.json:\n${mismatches.join('\n')}`);
   }
 
-  return expected;
+  return expected.map((entry) => entry.identity);
 }
 
 async function readJson(file, label) {
@@ -336,11 +374,13 @@ async function main() {
     return;
   }
 
-  const reportPath = args[0] ?? 'test-results/results.json';
-  const baselinePath = args[1] ?? 'e2e/skip-baseline.json';
-  if (args.length > 2) {
+  const hasPlatform = args[0] === '--platform';
+  const platform = hasPlatform ? args[1] : undefined;
+  const reportPath = hasPlatform ? (args[2] ?? 'test-results/results.json') : (args[0] ?? 'test-results/results.json');
+  const baselinePath = hasPlatform ? (args[3] ?? 'e2e/skip-baseline.json') : (args[1] ?? 'e2e/skip-baseline.json');
+  if ((hasPlatform && (!platform || args.length > 4)) || (!hasPlatform && args.length > 2)) {
     throw new Error(
-      'Usage: node scripts/e2e-skip-baseline.mjs [report.json] [skip-baseline.json] or --artifacts-dir <directory> [skip-baseline.json]'
+      'Usage: node scripts/e2e-skip-baseline.mjs [--platform <linux|windows|macos>] [report.json] [skip-baseline.json] or --artifacts-dir <directory> [skip-baseline.json]'
     );
   }
 
@@ -348,11 +388,11 @@ async function main() {
     readJson(reportPath, 'Playwright JSON report'),
     readJson(baselinePath, 'E2E skip baseline'),
   ]);
-  const skipped = assertE2ESkipBaseline(report, baseline);
+  const skipped = assertE2ESkipBaseline(report, baseline, platform);
   process.stdout.write(`E2E skip baseline matches (${skipped.length} skipped tests).\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`E2E skip baseline failed: ${error.message}\n`);
     process.exitCode = 1;

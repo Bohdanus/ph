@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           # The citation guard compares additions against the PR/push base commit below.
@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           # Read from .nvmrc rather than repeated here, so the runner and every
           # developer resolve the same major from one file.
@@ -134,20 +134,20 @@ jobs:
         run: npm run test:performance
 
       - name: Upload app coverage
-        # The report is the point of `--coverage`; without an upload the run
-        # computes lcov and throws it away, and a coverage regression can only be
-        # noticed by re-running the suite locally. `always()` so a failed run still
-        # publishes the partial report that explains the failure.
+        # The `Test` step above enforces the app coverage floors in vitest.config.ts.
+        # This artifact preserves the report so coverage changes that remain above
+        # those floors are reviewable after
+        # the run. `reportOnFailure` keeps partial results available for failures.
         #
         # `always()` rather than `!cancelled()`, for the reason the `e2e` job's
         # report upload below states in full: `cancel-in-progress: true` at the top
         # makes a SUPERSESSION a cancellation, so `!cancelled()` is false in exactly
         # the case that throws evidence away.
         #
-        # The blocking coverage thresholds are enforced by the Test step above;
-        # this step preserves that run's report for diagnosis and fails if none exists.
+        # This upload only preserves the report; it adds no threshold of its own
+        # and fails when the report is missing.
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: app-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -172,13 +172,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -210,7 +210,7 @@ jobs:
       - name: Upload e2e helper coverage
         # `always()`, for the reason the `e2e` job's report upload states in full.
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: e2e-helper-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -218,9 +218,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # The Linux unit suite skips Win32-only cases and cannot exercise Windows path/process
-  # branches in the script tests or E2E helpers. Run both full helper suites on Windows so
-  # platform behavior is covered by the required gate rather than only skipped on Linux.
+  # Linux skips Win32-only cases, so run the Windows-compatible script and E2E helper
+  # tests on Windows for platform-specific path/process coverage. The broad script
+  # pass excludes mixed host-specific integration suites; focused steps below retain
+  # selected Windows file-ID, hook-dispatch, and process-tree contracts.
   windows-platform-tests:
     name: Windows platform tests
     needs: validate-dispatch
@@ -242,8 +243,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The excluded suites mix POSIX locks/process groups with Windows-specific
+      # and platform-independent assertions; focused Windows contracts run below.
       - name: Run script unit tests on Windows
-        run: npm run test -- scripts/__tests__
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
+
+      - name: Keep Windows process-tree cleanup covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/e2e-run.test.mjs -t "signals the whole process tree so a dev server cannot outlive the runner"
+
+      - name: Keep Windows file-ID contract covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "compares Windows file IDs without rounding unsafe JavaScript numbers"
+
+      - name: Keep Windows Git hook dispatch covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
 
       - name: Run E2E helper unit tests on Windows
         run: npm run test:e2e:unit
@@ -259,13 +279,13 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -286,9 +306,10 @@ jobs:
   # fail": 2 CDP capture-size specs, 2 `levels.spec.ts` canvas-lookup specs, and a
   # sidebar keyboard flyout race. All three of those groups are fixed in this
   # repository, and are recorded as fixed in `e2e/OPEN_PROBLEMS.md` ("Observed
-  # failures") and in `e2e/README.md`. The specs use no `test.fail`, `test.fixme`,
-  # or `describe.skip`; `e2e/skip-baseline.json` checks declared skips against
-  # all six reports after the full run. Nothing in
+  # failures") and in `e2e/README.md`. The specs declare no `test.fail`, no
+  # `test.fixme` and no `describe.skip`; the only two skips are unconditional
+  # `test.skip` declarations in `e2e/export/photopea.spec.ts` and
+  # `e2e/viewport-drawing.spec.ts`. Nothing in
   # the tree marks a test as failing, so the stated justification had stopped
   # describing the suite, and the job went on reporting a state the suite no
   # longer had. The comment kept its number alive long after the failures behind
@@ -326,51 +347,72 @@ jobs:
             shard: 1
             shards: 2
             timeout: 35
-            install-command: npx playwright install --with-deps chrome
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 1
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 1
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 2
             shards: 2
             timeout: 35
-            install-command: npx playwright install --with-deps chrome
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 2
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
+            install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
             timeout: 40
-            install-command: npx playwright install chrome
-    env:
-      PLAYWRIGHT_CHROME_VERSION: '156.0.8078.47'
+            install-command: npm run test:e2e:install
     needs: validate-dispatch
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -378,21 +420,28 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Chrome
-        # `playwright.config.ts` sets `channel: 'chrome'` — the Chrome stable
-        # channel that Playwright installs, NOT the system browser. On Linux
-        # `--with-deps` pulls the apt packages Chrome needs; on Windows and
-        # macOS it is a bare `npx playwright install chrome` (the `--with-deps`
-        # flag is Linux-only; the matrix carries an explicit command for each
-        # runner so macOS and Windows never rely on shell semantics).
-        #
-        # No `actions/cache` step on purpose. That directory is where Playwright
-        # unpacks the browsers IT downloads, and this job installs none: the
-        # `chrome` channel goes through the OS package manager on Linux. A cache
-        # keyed on `~/.cache/ms-playwright` here would carry an absent directory,
-        # hit on every run, and save nothing. The install below is apt on Linux,
-        # which is not cacheable.
+      - name: Install pinned Chrome for Testing
+        # `scripts/chrome-for-testing.ts` holds one reviewed version for all
+        # platforms; the installer verifies the executable version before Playwright
+        # launches it. Linux also installs Chromium's shared system dependencies.
+        # Windows reads the executable version resource without starting Chrome.
+        # Windows CI installs under ProgramFiles so the sandbox can access the executable.
         run: ${{ matrix.install-command }}
+
+      - name: Export pinned Chrome executable path
+        shell: bash
+        run: |
+          node --input-type=module -e 'import { getChromeForTestingExecutablePath } from "./scripts/chrome-for-testing.ts"; console.log(`PLAYWRIGHT_CHROME_PATH=${getChromeForTestingExecutablePath()}`)' >> "$GITHUB_ENV"
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
@@ -413,7 +462,14 @@ jobs:
         # here is a new defect unless e2e/OPEN_PROBLEMS.md says otherwise, and
         # filtering failures out would hide the one signal this job now exists to
         # give.
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
         run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
 
       - name: Upload Playwright report
         # `always()`, and NOT `!cancelled()`. `cancel-in-progress: true` at the top
@@ -444,7 +500,7 @@ jobs:
         # check reads. So the new red lands on a run nobody reads, and it is a true
         # statement about it: that run produced no report.
         if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -470,18 +526,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
 
       - name: Download Playwright reports
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v4
         with:
           pattern: playwright-report-*-shard-*-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: playwright-artifacts
@@ -492,8 +548,7 @@ jobs:
 
   # Keep the existing `ci` status check as a final gate. The expensive jobs run
   # in parallel; this small job propagates any failure into the same check that
-  # branch protection already uses, including the cross-shard skip baseline and
-  # Windows-only unit tests.
+  # branch protection already uses, including Windows unit tests and the cross-shard skip baseline.
   ci:
     needs: [validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
     if: ${{ always() }}

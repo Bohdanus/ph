@@ -149,7 +149,7 @@ describe('Linux baseline promotion workflow', () => {
       baselineWorkflow.indexOf('      - name: Commit and push baseline changes')
     );
     const nativeChatGuard =
-      '[[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|copilotcli:/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }';
+      '[[ "$CHAT_ID" =~ ^(ses_[A-Za-z0-9]{26}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}|(copilotcli|ahp-session):/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12})$ ]] || { echo "::error::A valid Kilo ID, Codex UUID, or Copilot session URI is required"; exit 1; }';
 
     for (const validationStep of [captureValidationStep, promotionValidationStep]) {
       expect(validationStep).toContain('CHAT_ID: ${{ github.event.client_payload.chat_id }}');
@@ -180,7 +180,7 @@ describe('Linux baseline promotion workflow', () => {
     expect(promotionStep).toContain('CHAT_ID: ${{ github.event.client_payload.chat_id }}');
     expect(promotionStep).toContain('git push origin "HEAD:refs/heads/$SOURCE_BRANCH"');
     expect(promotionStep).not.toContain('--force');
-    expect(promotionStep).toContain('if [[ "$CHAT_ID" == copilotcli:/* ]]');
+    expect(promotionStep).toContain('if [[ "$CHAT_ID" == copilotcli:/* || "$CHAT_ID" == ahp-session:/* ]]');
     expect(promotionStep).toContain('COMMIT_TRAILERS=$(printf');
     expect(promotionStep).toContain('Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>');
     expect(promotionStep).toContain('COMMIT_TRAILERS="Chat: $CHAT_ID"');
@@ -263,11 +263,19 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain('fromJSON(needs.validate.outputs.platforms)');
     expect(stepNames).toEqual([
       'Checkout exact source commit',
+      'Validate trusted checkout path',
+      'Checkout trusted pinned-browser patcher',
+      'Preserve trusted pinned-browser patcher',
       'Setup Node',
       'Install dependencies',
-      'Install Chrome',
+      'Install pinned Chrome for Testing',
+      'Verify pinned Chrome version',
+      'Apply trusted pinned-browser override',
+      'Verify resolved pinned browser',
       'Record export baselines',
       'Verify recorded baselines',
+      'Record browser version',
+      'Restore checked-out Playwright config',
       'Validate exact platform baseline set',
       'Upload export baseline artifact',
       'Upload Playwright diagnostics',
@@ -280,9 +288,13 @@ describe('cross-platform baseline artifact workflow', () => {
     );
     expect(captureJob).toContain("matrix.platform == 'windows' && 'win32'");
     expect(captureJob).toContain("matrix.platform == 'macos' && 'darwin'");
-    expect(captureJob).toContain(
-      "run: ${{ matrix.platform == 'linux' && 'npx playwright install --with-deps chrome' || 'npx playwright install chrome' }}"
-    );
+    expect(captureJob).toContain('uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4');
+    expect(captureJob).toContain('chrome-version: ${{ env.PLAYWRIGHT_CHROME_VERSION }}');
+    expect(captureJob).toContain("'browser-version.txt'");
+    expect(captureJob).toContain('CHROME_FOR_TESTING_VERSION');
+    expect(captureJob).toContain('PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}');
+    expect(captureJob).toContain("const actualVersion = execFileSync(executablePath, ['--version']");
+    expect(captureJob).toContain('if (!lstatSync(browserVersionFile).isFile())');
     const snapshotPlatformExpression =
       "${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}";
     expect(captureJob).toContain(`SNAPSHOT_PLATFORM: ${snapshotPlatformExpression}`);
@@ -292,10 +304,23 @@ describe('cross-platform baseline artifact workflow', () => {
 
     const capture = captureJob.indexOf('run: npm run test:e2e:update-baselines -- --workers=1');
     const verify = captureJob.indexOf('run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1');
+    const applyBrowserOverride = captureJob.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
+    const verifyResolvedBrowser = captureJob.indexOf(
+      'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify'
+    );
+    const restoreBrowserConfig = captureJob.indexOf(
+      'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore'
+    );
     const validate = captureJob.indexOf('- name: Validate exact platform baseline set');
     const upload = captureJob.indexOf('- name: Upload export baseline artifact');
+    expect(applyBrowserOverride).toBeGreaterThan(captureJob.indexOf('- name: Verify pinned Chrome version'));
+    expect(verifyResolvedBrowser).toBeGreaterThan(applyBrowserOverride);
+    expect(verifyResolvedBrowser).toBeLessThan(capture);
+    expect(restoreBrowserConfig).toBeGreaterThan(verify);
     expect(capture).toBeGreaterThan(-1);
+    expect(applyBrowserOverride).toBeLessThan(capture);
     expect(verify).toBeGreaterThan(capture);
+    expect(restoreBrowserConfig).toBeLessThan(validate);
     expect(validate).toBeGreaterThan(verify);
     expect(upload).toBeGreaterThan(validate);
     expect(captureJob).toContain(
@@ -327,9 +352,10 @@ describe('cross-platform baseline artifact workflow', () => {
       'drawing.svg.png',
       'drawing.webp.png',
     ]);
+    expect(captureJob).toContain("const expectedFiles = [...expected, 'browser-version.txt'].sort()");
     expect(captureJob).toContain('for (const name of expected)');
     expect(captureJob).toContain("signature !== '89504e470d0a1a0a'");
-    expect(actionPins).toHaveLength(4);
+    expect(actionPins).toHaveLength(6);
     expect(actionPins.every((pin) => /^[a-f0-9]{40}$/.test(pin))).toBe(true);
     expect(platformBaselineWorkflow).not.toMatch(/\bgit\s+(?:commit|push)\b|contents:\s*write/i);
     expect(platformBaselineWorkflow).not.toContain('promote:');
@@ -367,6 +393,12 @@ describe('mirror E2E command parsing', () => {
       mode: 'baselines',
       chatId: 'copilotcli:/7befb061-b313-497b-8694-97929d9054e4',
     });
+    expect(
+      parseArgs(['--linux-baselines', '--chat-id', 'ahp-session:/01234567-89ab-4def-8123-456789abcdef'])
+    ).toMatchObject({
+      mode: 'baselines',
+      chatId: 'ahp-session:/01234567-89ab-4def-8123-456789abcdef',
+    });
   });
 
   it.each(
@@ -386,6 +418,7 @@ describe('mirror E2E command parsing', () => {
       ['--linux-baselines', '--chat-id', `ses_${'a'.repeat(26)}\n`],
       ['--linux-baselines', '--chat-id', 'ses_id-with-dashes'],
       ['--linux-baselines', '--chat-id', 'copilotcli:/not-a-uuid'],
+      ['--linux-baselines', '--chat-id', 'ahp-session:/not-a-uuid'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-cdef-8123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-0123-456789abcdef'],
       ['--linux-baselines', '--chat-id', '01234567-89ab-4def-8123-456789abcdef\r'],

@@ -25,6 +25,8 @@ import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.
  * `hasDiscardableWork` returns false on that alone, and `confirmDiscard` resolves `true` without a
  * widget. That is what makes the empty-state assertions below hold unchanged.
  */
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
@@ -47,6 +49,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       toolName: 'zoom',
       totalSize: { width: 800, height: 600 },
     },
+    mockDispatch,
   ],
 }));
 

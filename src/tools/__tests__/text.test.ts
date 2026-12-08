@@ -1747,7 +1747,8 @@ describe('text processor', () => {
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.ctx.fillText).not.toHaveBeenCalled();
     expect(canvas.width).toBe(300);
-    expect(result).toBeTruthy();
+    expect(canvas.height).toBe(150);
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('survives a degenerate document size and still returns one canvas', () => {
@@ -1759,7 +1760,7 @@ describe('text processor', () => {
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
-    expect(result).toBeTruthy();
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('returns a blank canvas when the platform provides no 2D context', () => {
@@ -1797,8 +1798,9 @@ describe('text processor', () => {
 
     const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
     expect(canvas.width).toBe(200);
+    expect(canvas.height).toBe(120);
     expect(canvas.ctx.fillText).not.toHaveBeenCalled();
-    expect(result).toBeTruthy();
+    expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
   it('does not reuse an unrotated raster for a rotated replay', () => {
@@ -2218,5 +2220,75 @@ describe('drawOverflowIndicator', () => {
     expect(ctx.strokeStyle).toBe(SEED_STROKE_STYLE);
     expect(ctx.lineWidth).toBe(1);
     expect(ctx.stroke).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('textRasterCache LRU eviction', () => {
+  const baseSize = { width: 100, height: 50 };
+  const lruBaseArgs: TextToolArgs = {
+    toolName: 'text',
+    text: 'Hello',
+    kind: 'point',
+    color: '#000000',
+    fontSize: 16,
+    fontFamily: 'Arial',
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+    allCaps: false,
+    smallCaps: false,
+    tracking: 0,
+    lineHeight: 1.2,
+    align: 'left',
+    angle: 0,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearTextRasterCache();
+  });
+
+  it('caches and reuses text raster results', () => {
+    const canvas1 = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    const canvas2 = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    expect(canvas1[0]).toBe(canvas2[0]);
+  });
+
+  it('evicts oldest entry when cache exceeds max size', () => {
+    // Fill cache to max
+    const originalCanvases: unknown[] = [];
+    for (let i = 0; i < 256; i++) {
+      const args: TextToolArgs = { ...lruBaseArgs, text: `Text ${i}` };
+      const [canvas] = text({ size: baseSize, backingScale: 1 })(args);
+      if (i < 2) originalCanvases[i] = canvas;
+    }
+
+    // Access first entry to make it recently used
+    const firstArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 0' };
+    const [firstCanvas] = text({ size: baseSize, backingScale: 1 })(firstArgs);
+    expect(firstCanvas).toBe(originalCanvases[0]);
+
+    // Add one more to trigger eviction
+    const newArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 256' };
+    text({ size: baseSize, backingScale: 1 })(newArgs);
+
+    // First entry should still be there (was accessed)
+    const firstResult = text({ size: baseSize, backingScale: 1 })(firstArgs);
+    expect(firstResult[0]).toBe(firstCanvas);
+
+    // The second entry (Text 1) should have been evicted
+    const secondArgs: TextToolArgs = { ...lruBaseArgs, text: 'Text 1' };
+    const secondResult = text({ size: baseSize, backingScale: 1 })(secondArgs);
+    expect(secondResult[0]).not.toBe(originalCanvases[1]);
+  });
+
+  it('clears cache on clearTextRasterCache', () => {
+    text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    // Cache is internal, verify clearTextRasterCache doesn't throw
+    clearTextRasterCache();
+    // Subsequent call should work (new cache entry)
+    const result = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    expect(result[0]).toBeDefined();
   });
 });

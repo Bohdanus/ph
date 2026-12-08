@@ -25,9 +25,9 @@ the coordinator does not explode to 240k+ tokens, findings are persisted to `.ki
 before each wave so a crash destroys nothing, and `main` is reconciled through a dedicated
 landing worktree rather than the hardening tree.
 
-The canonical document is this file in `.kilo/skills/`. Read `AGENTS.md`, `MODELS.md`,
+The canonical document is this file in `.skills/`. Read `AGENTS.md`, `MODELS.md`,
 `docs/TESTING.md`, `docs/E2E-MIRROR.md`, `docs/ORCHESTRATION.md`, `HANDOFF.md`,
-`e2e/OPEN_PROBLEMS.md`, `TEST-FLAKES.md`, `e2e/README.md`, and `.kilo/skills/e2e-hardening-overnight/SKILL.md` before the
+`e2e/OPEN_PROBLEMS.md`, `TEST-FLAKES.md`, and `.skills/e2e-hardening-overnight.md` before the
 first dispatch; they and the CI workflow are mutable and must be re-checked on every wake.
 
 ## Coordinator and Free-Model Boundary
@@ -41,7 +41,7 @@ review coordination, commit, landing and cleanup.
 - **Coordinator**: operates from a task worktree, may launch eligible free read-only
   subagents, verifies their findings, and retains sole ownership of Git operations and tracked
   changes.
-- **Free Kilo research subagents**: use the read-only `read-only-research` profile for visible sessions and `explore` role for internal tasks, receive bounded
+- **Free Kilo research subagents**: use the read-only `explore` role, receive bounded
   questions, the absolute worktree path, and an output shape (not a write destination). Deny
   `edit`, `bash`, and any separate filesystem write/patch or file-mutating MCP tools; Kilo
   permissions are tool-level, with no delete-only rule. They return findings in their task
@@ -72,25 +72,27 @@ host's permission boundary.
   substitute `schedule_wakeup`: it fires once and will not re-arm itself if the chat dies. If
   cron creation returns an actual error, report it and use the normal operator recovery path
   rather than silently switching to a one-shot wake.
-- Model routing (read MODELS.md first): prefer NVIDIA Nemotron 3 Ultra
-  (`nvidia/nemotron-3-ultra-550b-a55b:free`), provider `kilo`, variant `high`. Verify against the live catalog with
-  `node scripts/free-model-pool.mjs --list` and the 200 req/hour ceiling (MODELS.md). For
-  bounded single-model calls, use
+- Model routing (read MODELS.md first): prefer the exact Nemotron 3 Ultra OpenRouter route when its
+  live catalog price is zero and quota is positive; request up to 4,000 output tokens for review or
+  research, following the provider-specific token-limit behavior in MODELS.md. Only that exact model
+  on OpenRouter or through an explicitly selected Kilo route is approved. Refresh the live catalog
+  with `node scripts/free-model-pool.mjs --list` and use the documented free fallback if unavailable.
+  For bounded single-model calls, use
   `node scripts/free-model-pool.mjs --prompt-file PATH --output-file PATH --max-tokens N` to
   keep large responses out of context. Never launch GPT (Luna/Terra/Sol) subagents from a free
   session. Always pass `model` and `provider` together so a named paid model does not fall
   back to the zero-token gateway. Before and after a large OpenRouter-backed fan-out, run
   `node scripts/free-model-pool.mjs --openrouter-quota`; its server-side daily counter is
   authoritative for this account and is separate from the Kilo per-IP hourly ceiling.
-- **Quota-aware subagent protocol** (MODELS.md "Free Model Rotation" and "Token-Saving Research
-  Protocol"): the current `swarm` CLI does not expose `tokens --json`, so do not treat that
+- **Quota-aware subagent protocol** (`MODELS.md` §Routing and §Free-agent boundaries): the current
+  `swarm` CLI does not expose `tokens --json`, so do not treat that
   command or `swarm status` as budget telemetry. Refresh eligibility with
   `node scripts/free-model-pool.mjs --list`, use only exact zero-priced model/provider pairs,
   and never fall back silently to paid inference. If the host exposes separate budget data,
   follow its current policy; otherwise treat paid capacity as unknown and stop free launches
   when providers report throttling or exhaustion. Do not invent quota percentages or reset
   windows.
-- Cap concurrent subagents at 15 (concurrency cap per MODELS.md). Before each launch, check current
+- Cap concurrent subagents at 15 (`concurrent_agent_cap`). Before each launch, check current
   running work; do not duplicate an in-flight task just to fill a quiet hour. On a rate limit,
   record the failed attempt and use a different eligible free model/provider only if the
   refreshed catalog and policy permit it. A resumed task retains its model; do not describe it
@@ -99,8 +101,8 @@ host's permission boundary.
 - Photoshop behavior, UX and non-trivial algorithms require Adobe or other primary-source
   research. Record source URLs, versions and unresolved claims in a research note or handoff.
 - Every non-trivial implementation requires a fresh read-only code review per
-  `docs/CODE-REVIEW.md` (verbatim brief, `file:line` finding
-  format); cross-module, persistence/migration, architecture-boundary and broad-regression
+  `docs/CODE-REVIEW.md` for the review brief; format findings with file paths and identifiers
+  per `AGENTS.md`, without line numbers; cross-module, persistence/migration, architecture-boundary and broad-regression
   changes require two reviewers split by concern. Fix and re-review blocking findings. See
   also `docs/ORCHESTRATION.md#the-task-lifecycle`.
 - Security vulnerability -> invoke the security-review process.
@@ -108,7 +110,9 @@ host's permission boundary.
   smallest necessary regression test only. No new E2E unless behavior is otherwise unvalidated.
   Never weaken gates or re-record baselines. See `docs/TESTING.md#gates` for commands and
   known failures.
-- Run `npm run repo:state` before landing. For cleanup, also run
+- Run `npm run repo:state -- --for-landing "$BRANCH"` after the final sync and immediately before
+  landing. This checks operation scope, not full landing readiness; nonzero (including unreadable
+  or unknown state) is a hold. For cleanup, also run
   `node scripts/worktree-inventory.mjs` and `npm run branches:orphan`; preview
   `npm run swarm -- doctor --dry-run` before any disposal (AGENTS.md). After landing, run
   `npm run tsc`, `npm run build`, and `npm run lint:check` in the designated main worktree to
@@ -145,7 +149,8 @@ host's permission boundary.
 4. **Schedule the recurring hourly cron.** Call `cron_create` with `cron: "0 * * * *"` and
    the resumer prompt in § "The recurring prompts" below. Verify the cron task was created
    before starting the research fan-out.
-5. **Fan out the first wave.** Launch bounded free read-only research using Kilo `read-only-research` profile for visible sessions or `explore` role for internal tasks, or the completion runner. Pass the absolute worktree path, evidence scope, and
+5. **Fan out the first wave.** Launch bounded free read-only research using Kilo `explore`
+   children or the completion runner. Pass the absolute worktree path, evidence scope, and
    concise JSON output shape in every brief. The coordinator writes summary files. Refresh
    the free model catalog per the quota-aware protocol above; for a large OpenRouter-backed
    wave, check the server-side daily counter.
@@ -191,13 +196,14 @@ initial template to the actual request, preserving its scope and constraints.
 > hourly-resumed pass that hardens the Playwright suite against flaky/failing CI runs and
 > open defects in `e2e/OPEN_PROBLEMS.md` / `TEST-FLAKES.md` / `HANDOFF.md`. Reconstruct and
 > understand issues using `docs/E2E-HARDENING-PLAN.md`, chat transcripts, CI logs, and the
-> codebase. Fan out bounded **free read-only** subagents (`read-only-research` profile for visible sessions, `explore` role for internal tasks, writes/shell/git
+> codebase. Fan out bounded **free read-only** subagents (`explore` role, writes/shell/git
 > denied) to do deep research: scan CI logs, read specs/helpers, audit coordinate handling,
 > survey chat transcripts. Keep the coordinator's own context lean by persisting wave results
-> to `.kilo/plans/` before each dispatch. Prefer NVIDIA Nemotron 3 Ultra
-> (`nvidia/nemotron-3-ultra-550b-a55b:free`, provider `kilo`, variant `high`) for broad investigations when it
-> appears in the refreshed free catalog; otherwise rotate to another verified zero-priced
-> model/provider or pause when none is available. Resume hourly via `cron_create` with
+> to `.kilo/plans/` before each dispatch. Prefer the exact Nemotron 3 Ultra OpenRouter route after
+> checking live exact-zero pricing and quota; request up to 4,000 output tokens according to the
+> provider-specific token-limit behavior in MODELS.md.
+> Use another verified free route from MODELS.md if unavailable; never use paid fallback.
+> Resume hourly via `cron_create` with
 > `cron: "0 * * * *"` and the resumer prompt below. Take most complex and prioritised issues
 > first. This must keep running and resume hourly until told to stop. The context-budget
 > discipline is critical: never read a full CI log or spec in the coordinator; always point a
@@ -215,9 +221,6 @@ Use as the `prompt` for `cron_create` with `cron: "0 * * * *"`:
 > at `.kilo/plans/e2e-cron-YYYYMMDD-plan.md`. The checkpoint cursor is at
 > `.kilo/plans/e2e-cron-YYYYMMDD-checkpoint.md`.
 >
-> **IMPORTANT**: Replace `YYYYMMDD` above with the actual date (e.g., `20261117`) at cron creation time.
-> The cron prompt is evaluated once when created; the date must be substituted before calling `cron_create`.
->
 > **Your hourly task:**
 >
 > 1. Review ALL subagent results completed since your last wake (compare against the
@@ -229,7 +232,7 @@ Use as the `prompt` for `cron_create` with `cron: "0 * * * *"`:
 > 4. Identify findings that translate to verified, safe fixes — implement them in the
 >    worktree.
 > 5. Launch NEW free research children only for uncovered areas needing investigation. Use
->    Kilo's read-only `read-only-research` profile for visible sessions or `explore` role for internal tasks with write/shell/Git tools denied. Refresh the free
+>    Kilo's read-only `explore` role with write/shell/Git tools denied. Refresh the free
 >    catalog before each launch; for a large OpenRouter-backed wave, inspect the server
 >    counter.
 > 6. Re-run `npm run tsc` and targeted checks after every code change. For E2E changes, run
@@ -332,7 +335,8 @@ Handoff, not to Solve.
      branch per `docs/E2E-MIRROR.md`.
 5. **Review.** `git diff main...HEAD` for unintended behavior, stale references, missing
    surfaces, out-of-scope changes. Complex task -> a fresh read-only review subagent per
-   `docs/CODE-REVIEW.md` (verbatim brief, `file:line` findings);
+   `docs/CODE-REVIEW.md` for the review brief; format findings with file paths and identifiers
+   per `AGENTS.md`, without line numbers;
    cross-module/architecture-boundary changes -> two reviewers split by concern. Fix and
    re-review blocking findings.
 
@@ -348,11 +352,13 @@ Handoff, not to Solve.
 
 ## Phase 4 — Land
 
-1. Run `npm run repo:state` and confirm the worktree and branch are clean and safe to land.
-2. Sync current `main` into the candidate branch **in the branch's own worktree**, resolve
+1. Sync current `main` into the candidate branch **in the branch's own worktree**, resolve
    conflicts there using the recovered requirement, rerun gates and review the final
-   composition. Then follow `docs/ORCHESTRATION.md` § "Landing" from the designated main
-   worktree only: require a clean checkout, prepare
+   composition.
+2. Run `npm run repo:state -- --for-landing "$BRANCH"`. A nonzero result, including unreadable
+   or unknown state, holds landing; inspect the findings and leave unrelated worktrees untouched.
+   Then follow `docs/ORCHESTRATION.md` § "Landing" from the designated main worktree only: require
+   a clean checkout, prepare
    `git merge --no-commit --no-ff <full-reviewed-sha>`, pin both parents, the prepared result
    tree, branch and chat, and invoke `node scripts/commit-reviewed-landing.mjs`.
 3. Resolve the host-native chat ID using `docs/CHAT-ID.md`; use `session:<id>` only for Kilo
@@ -381,10 +387,9 @@ overlay, and preview `npm run swarm -- doctor --dry-run`.
   unexpectedly; the next scheduled tick resumes when the session is available. Missed ticks are
   not replayed. Re-read the plan and findings and rederive repository state from the task
   worktree before resuming. See `docs/ORCHESTRATION.md` § "Unexpected agent recovery".
-- **Subagent produced unusable output**: empty, wrong, or irrelevant results are a quality
-  failure, not a transient error. Re-launch with the same brief to a different free model; if
-  the retry also fails, escalate to Handoff with the evidence of both attempts. Do not
-  fabricate a source.
+- **Subagent result is missing or unusable**: follow the shared
+  [Subagent result handling](../docs/ORCHESTRATION.md#subagent-result-handling) procedure.
+  Record the status and evidence actually returned; do not assume an unchanged retry will recover it.
 - **Main drift during a fix**: between Solve and Land, `main` may advance. Sync current `main`
   into the candidate branch in its own worktree, resolve there, and rerun gates/review. Final
   landing still happens only in the designated main worktree.
@@ -412,5 +417,5 @@ the deleted-number list.
   `.github/workflows/capture-linux-baselines.yml`.
 - Provider limits, model names, concurrency, and agent permissions: `MODELS.md` and
   `AGENTS.md`.
-- The one-off investigation variant: `.kilo/skills/e2e-hardening-overnight/SKILL.md`.
-- The general overnight-hardening pattern: `.kilo/skills/overnight-sweep/SKILL.md`.
+- The one-off investigation variant: `.skills/e2e-hardening-overnight.md`.
+- The general overnight-hardening pattern: `.skills/overnight-sweep.md`.

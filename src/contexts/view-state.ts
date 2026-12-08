@@ -10,6 +10,10 @@ export type ViewState = {
   rotation: number;
   /** Whether the view follows contain-fit when the available workspace changes. */
   fitToScreen: boolean;
+  /** The Zoom tool's horizontal drag behavior; false selects rectangle-to-fit zoom. */
+  scrubbyZoomEnabled?: boolean;
+  /** Whether document-pixel boundaries appear above 500% physical magnification. */
+  showPixelGrid?: boolean;
   /** Temporary slider floor carried from a Fit On Screen view below the one-pixel limit. */
   minimumZoomOverride?: number;
 };
@@ -21,7 +25,51 @@ export const DEFAULT_VIEW_STATE: ViewState = {
   fitScaleCompensation: 1,
   rotation: 0,
   fitToScreen: true,
+  scrubbyZoomEnabled: true,
+  showPixelGrid: true,
 };
+
+/** Reset pan, zoom, and rotation while keeping the user's view preferences. */
+export function resetViewTransformPreservingPreferences(current: ViewState): ViewState {
+  return {
+    ...DEFAULT_VIEW_STATE,
+    scrubbyZoomEnabled: current.scrubbyZoomEnabled ?? DEFAULT_VIEW_STATE.scrubbyZoomEnabled,
+    showPixelGrid: current.showPixelGrid ?? DEFAULT_VIEW_STATE.showPixelGrid,
+  };
+}
+
+/** Common Zoom tool magnifications from 6.25% through 3200%. */
+export const ZOOM_PRESETS = [
+  0.0625,
+  0.125,
+  1 / 6,
+  0.25,
+  1 / 3,
+  0.5,
+  2 / 3,
+  1,
+  1.5,
+  2,
+  3,
+  4,
+  5,
+  6,
+  8,
+  12,
+  16,
+  24,
+  32,
+] as const;
+
+const zoomPresetPercentFormatter = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+
+/** Keep fractional preset labels faithful to the value selected by the user. */
+export function formatZoomPresetPercent(magnification: number): string {
+  return zoomPresetPercentFormatter.format(magnification * 100) + '%';
+}
 /** Relative view transform limits. The displayed zoom percentage is fit-scale aware. */
 export const MIN_VIEW_ZOOM = 1e-12;
 export const MAX_VIEW_ZOOM = 1e12;

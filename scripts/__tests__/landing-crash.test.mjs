@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -117,10 +118,10 @@ function landingArgs(pins) {
 }
 
 function mergeTree(cwd, mainSha, incomingSha) {
-  return git(cwd, 'merge-tree', '--write-tree', mainSha, incomingSha).split(/\s+/)[0];
+  return git(cwd, 'merge-tree', '--write-tree', '--merge-base=' + mainSha, mainSha, incomingSha).split(/\s+/)[0];
 }
 
-function createCrashRepo() {
+function createCrashRepo({ syncCandidate = false, emptyCandidate = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ph-landing-crash-'));
   roots.push(root);
   const commonDir = join(root, '.git');
@@ -133,13 +134,24 @@ function createCrashRepo() {
   git(root, 'config', 'user.email', 'orchestration-crash@example.invalid');
   git(root, 'add', '.gitignore', 'AGENTS.md', 'README.md');
   git(root, 'commit', '--quiet', '-m', 'base');
-  const mainSha = git(root, 'rev-parse', 'refs/heads/main');
+  let mainSha = git(root, 'rev-parse', 'refs/heads/main');
 
   const firstPath = join(root, '.kilo', 'worktrees', 'first');
   git(root, 'worktree', 'add', '--quiet', '-b', 'task/crash-first', firstPath, mainSha);
-  writeFileSync(join(firstPath, 'first.txt'), 'first candidate\\\n');
-  git(firstPath, 'add', 'first.txt');
-  git(firstPath, 'commit', '--quiet', '-m', 'first candidate');
+  if (emptyCandidate) {
+    git(firstPath, 'commit', '--quiet', '--allow-empty', '-m', 'empty candidate');
+  } else {
+    writeFileSync(join(firstPath, 'first.txt'), 'first candidate\\\n');
+    git(firstPath, 'add', 'first.txt');
+    git(firstPath, 'commit', '--quiet', '-m', 'first candidate');
+  }
+  if (syncCandidate) {
+    writeFileSync(join(root, 'main-only.txt'), 'main update\\\n');
+    git(root, 'add', 'main-only.txt');
+    git(root, 'commit', '--quiet', '-m', 'advance main');
+    mainSha = git(root, 'rev-parse', 'refs/heads/main');
+    git(firstPath, 'merge', '--quiet', '--no-ff', '--no-edit', 'main');
+  }
   const incomingSha = git(firstPath, 'rev-parse', 'HEAD');
   const firstPins = {
     mainSha,
@@ -204,6 +216,42 @@ afterEach(() => {
 
 const crashDescribe = process.platform === 'win32' ? describe.skip : describe;
 crashDescribe('real CLI landing crash matrix', () => {
+  it('rejects empty legacy candidates synced through a second parent', async () => {
+    const repo = createCrashRepo({ syncCandidate: true, emptyCandidate: true });
+    const originalMode = process.env.PH_LANDING_MODE;
+    process.env.PH_LANDING_MODE = 'legacy';
+    const release = vi.fn(async () => {});
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const result = await land(
+        resolvePaths(repo.root),
+        {
+          'main-sha': repo.firstPins.mainSha,
+          'incoming-sha': repo.firstPins.incomingSha,
+          'tree-sha': repo.firstPins.treeSha,
+          branch: repo.firstPins.branch,
+          chat: CHAT_ID,
+        },
+        repo.root,
+        {
+          acquireLock: async () => ({ protected: true, release }),
+          watcherStarter: async () => {},
+        }
+      );
+      expect(result).toBe(1);
+      expect(stderr.mock.calls.flat().join('')).toContain('candidate merge has no tree changes');
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      stderr.mockRestore();
+      if (originalMode === undefined) delete process.env.PH_LANDING_MODE;
+      else process.env.PH_LANDING_MODE = originalMode;
+    }
+
+    expect(git(repo.root, 'rev-parse', 'refs/heads/main')).toBe(repo.mainSha);
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+  });
+
   it('refuses a landing when the serializing land lock is unprotected', async () => {
     const repo = createCrashRepo();
     const originalMode = process.env.PH_LANDING_MODE;
@@ -518,5 +566,59 @@ crashDescribe('real CLI landing crash matrix', () => {
     expectValidLanding(repo, finalMain, followupPins);
     expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
     expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+  });
+
+  // I12: no explicit converge runs between the kill and the next landing, so the
+  // next landing must heal the stale mirror itself instead of being refused.
+  it('heals a mirror left behind by a lander killed after update-ref when the next landing converges', async () => {
+    const repo = createCrashRepo();
+    const killed = await killAtFault(
+      process.execPath,
+      [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(repo.firstPins)],
+      { cwd: repo.root, env: repo.env, point: 'after-update-ref' }
+    );
+    expect(killed.signal).toBe('SIGKILL');
+    const firstLanding = git(repo.root, 'rev-parse', 'refs/heads/main');
+    expectValidLanding(repo, firstLanding, repo.firstPins);
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+
+    const followupPins = addFollowupCandidate(repo);
+    const landed = runCli(LANDING_CLI, landingArgs(followupPins), repo.root, repo.env);
+    expect(landed).toContain('"status":"landed"');
+    expect(landed).not.toContain('deferred');
+    const finalMain = git(repo.root, 'rev-parse', 'refs/heads/main');
+    expectValidLanding(repo, finalMain, followupPins);
+    expectNoGitOperationResidue(repo);
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).toBe('');
+    expect(git(repo.root, 'rev-parse', 'HEAD')).toBe(finalMain);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+  });
+  it('refuses a follow-up landing when mirror recovery fails and preserves the evidence', () => {
+    const repo = createCrashRepo();
+    const followupPins = addFollowupCandidate(repo);
+    const markerPath = join(repo.commonDir, 'ph-converge.json');
+    const invalidMarker = JSON.stringify({ schema: 2, new: 'invalid' });
+    writeFileSync(markerPath, invalidMarker);
+    thawCheckout({ cwd: repo.root, gitDir: repo.commonDir });
+    writeFileSync(join(repo.root, 'README.md'), 'operator recovery evidence\n');
+
+    const result = spawnSync(
+      process.execPath,
+      [LAND_RUNNER, '--', process.execPath, LANDING_CLI, ...landingArgs(followupPins)],
+      {
+        cwd: repo.root,
+        env: { ...process.env, ...repo.env },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      }
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr + result.stdout).toContain('main mirror recovery failed');
+    expect(git(repo.root, 'rev-parse', 'refs/heads/main')).toBe(repo.mainSha);
+    expect(git(repo.root, 'diff', '--', 'README.md')).toContain('operator recovery evidence');
+    expect(git(repo.root, 'status', '--porcelain=v1', '--untracked-files=all')).not.toBe('');
+    expect(readFileSync(markerPath, 'utf8')).toBe(invalidMarker);
   });
 });

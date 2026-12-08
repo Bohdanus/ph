@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PaintBucket from '../PaintBucket.tsx';
 import { FILL_TOLERANCE_MAX } from '../../../../tools/fill.ts';
 
+const mockDispatch = vi.hoisted(() => vi.fn());
+
 /** The store's foreground colour, the value the bucket commits and its `Fill` control displays. */
 const storeState = vi.hoisted(() => ({ color: '#00aa00' }));
 
@@ -18,7 +20,7 @@ const patchToolArgsMock = vi.hoisted(() =>
 );
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeState],
+  useStore: () => [storeState, mockDispatch],
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
@@ -125,7 +127,11 @@ describe('Paint Bucket toolbar', () => {
 
     // No pattern substrate exists in this repo, so `Pattern` is documented-but-unwired: rendered
     // with Photoshop's real label and `disabled`, never offered as though it worked.
-    expect([foregroundOption.textContent, patternOption.textContent]).toEqual(['Foreground', 'Pattern']);
+    expect(
+      within(fill)
+        .getAllByRole('option')
+        .map((option) => option.textContent)
+    ).toEqual(['Foreground', 'Pattern']);
     expect(foregroundOption).toBeEnabled();
     expect(patternOption).toBeDisabled();
     expect(fill.value).toBe('foreground');
