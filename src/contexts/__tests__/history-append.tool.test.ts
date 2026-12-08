@@ -106,6 +106,74 @@ describe('history append retained tool translation', () => {
         },
       },
     ],
+    [
+      'dodge clipped by a selection',
+      {
+        toolName: 'dodge',
+        exposure: 50,
+        range: 'midtones',
+        size: 4,
+        hardness: 50,
+        points: [{ x: 2, y: 2 }],
+        selection: {
+          points: [
+            [
+              { x: 1, y: 1 },
+              { x: 3, y: 1 },
+              { x: 3, y: 3 },
+            ],
+          ],
+          featherRadius: 2,
+          antiAlias: true,
+        },
+      },
+    ],
+    [
+      'sponge clipped by a selection',
+      {
+        toolName: 'sponge',
+        mode: 'desaturate',
+        flow: 50,
+        vibrance: false,
+        size: 4,
+        hardness: 50,
+        points: [{ x: 2, y: 2 }],
+        selection: {
+          points: [
+            [
+              { x: 1, y: 1 },
+              { x: 3, y: 1 },
+              { x: 3, y: 3 },
+            ],
+          ],
+          featherRadius: 2,
+          antiAlias: true,
+        },
+      },
+    ],
+    [
+      'gradient clipped by a selection',
+      {
+        toolName: 'gradient',
+        type: 'linear',
+        from: { x: 0, y: 0 },
+        to: { x: 4, y: 4 },
+        colorA: '#000000',
+        colorB: '#ffffff',
+        alpha: 1,
+        selection: {
+          points: [
+            [
+              { x: 1, y: 1 },
+              { x: 3, y: 1 },
+              { x: 3, y: 3 },
+            ],
+          ],
+          featherRadius: 2,
+          antiAlias: true,
+        },
+      },
+    ],
   ])('retains %s from canonical tool arguments without a bitmap snapshot', (_label, args) => {
     const result = plan(args);
 

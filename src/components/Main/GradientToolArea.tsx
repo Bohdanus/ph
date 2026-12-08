@@ -5,6 +5,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
+import { snapshotActiveSelectionForProcessor, type SelectionProcessorSnapshot } from '../../util/selection.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { GradientToolArgs } from '../../tools/gradient.ts';
 
@@ -77,7 +78,7 @@ type GradientEndpoints = { from: Point; to: Point };
  * existing paint tools share the same per-move shape.
  */
 export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize }] = useStore();
+  const [{ containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId }] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { getToolArgs } = useCurrentTool();
 
@@ -87,6 +88,9 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const hasPreviewRef = useRef(false);
+  // The selection the drag started under, frozen in the processor raster's space so every
+  // preview, the commit and its history replay all clip against the same geometry.
+  const selectionRef = useRef<SelectionProcessorSnapshot | undefined>(undefined);
 
   /**
    * The processor's own raster is the PRESENTED layer's, addressed from the origin of
@@ -108,6 +112,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
       ...args,
       from: documentPointToLayerLocal(first, rasterBounds),
       to: documentPointToLayerLocal(last, rasterBounds),
+      ...(selectionRef.current ? { selection: selectionRef.current } : {}),
     };
   };
 
@@ -130,6 +135,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
   const resetPreview = () => {
     cancelPreview();
     previewLayerIdRef.current = null;
+    selectionRef.current = undefined;
   };
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
@@ -138,6 +144,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
         hasPreviewRef.current = false;
+        selectionRef.current = snapshotActiveSelectionForProcessor(selections, activeSelectionId, rasterBounds);
       },
       onMove: (points) => {
         if (!activeLayerId) {
@@ -173,6 +180,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
         void updateLayerByTool({ id: activeLayerId, toolArgs });
         previewLayerIdRef.current = null;
         hasPreviewRef.current = false;
+        selectionRef.current = undefined;
       },
       onCancel: resetPreview,
     }

@@ -236,7 +236,7 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
   return isSourceOnly;
 }
 
-function getLayerBitmap(layer: Layer, position: Pos) {
+function getLayerBitmap(layer: Layer, position: Pos, backingScale: number) {
   if (hasUsableRaster(layer.tmpCanvas)) return layer.tmpCanvas;
   const source = layer.source;
   if (!source || source.kind !== 'tool') return layer.bitmap;
@@ -254,7 +254,11 @@ function getLayerBitmap(layer: Layer, position: Pos) {
   // (`PIXEL_FREE_TOOLS`) is never one, so this is unreachable — and falls back to the layer's own
   // bitmap rather than throwing on a lookup that produced nothing.
   if (!processor) return layer.bitmap;
-  const [canvas] = processor.imageProcessor({ size: position } as CreatorToolParams)(args);
+  // The destination context already carries `backingScale`, and `createLayerSource()` built the
+  // committed raster at that same scale. Rematerializing at 1x here made a promoted text layer
+  // (its `tmpCanvas` released, so it lands on this path) paint half-resolution type on a HiDPI
+  // canvas, while a replayed one, which still holds its `tmpCanvas`, painted at full resolution.
+  const [canvas] = processor.imageProcessor({ size: position, backingScale } as CreatorToolParams)(args);
   return canvas;
 }
 
@@ -425,7 +429,7 @@ export function drawLayerSource(
     cachedRaster ??
     (source?.kind === 'tool' && source.args.toolName === 'shape' && 'figure' in source.args && !shapeGeometry
       ? null
-      : getLayerBitmap(layer, position));
+      : getLayerBitmap(layer, position, backingScale));
   if (!hasUsableRaster(bitmap)) return false;
 
   // `position` and presentation operations use document-space CSS pixels. The destination

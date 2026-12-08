@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useApp } from '../useApp.ts';
+import { documentImportRevision, useApp } from '../useApp.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 import type { ImageLayerSource } from '../../contexts/layer-types.ts';
@@ -203,19 +203,43 @@ describe('useApp PSD replacement', () => {
     expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
   });
 
-  it('marks the opened document unsaved only when the caller asks for it', async () => {
-    const { document, dispatch } = setup();
-    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(true);
-    await useApp().setImageFromUpload({ fileName: 'design.psd', document }, { hasUnsavedChanges: true });
-    expect(dispatch.mock.calls.map(([action]) => action.payload.updates.hasUnsavedChanges)).toEqual([false, true]);
-  });
-
   it('opens the PSD after its warnings are accepted', async () => {
     const { document, dispatch } = setup(['Text is rasterized']);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     await useApp().setImageFromUpload({ fileName: 'design.psd', document });
     expect(dispatch.mock.calls[0][0].type).toBe('REPLACE_DOCUMENT');
     expect(dispatch.mock.calls[0][0].payload.updates.layers).toEqual(document.layers);
+  });
+
+  it('opens as unsaved work only when the caller asks for it', async () => {
+    const { document, dispatch } = setup();
+    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(true);
+    await expect(
+      useApp().setImageFromUpload({ fileName: 'design.psd', document }, { hasUnsavedChanges: true })
+    ).resolves.toBe(true);
+    expect(dispatch.mock.calls.map(([action]) => action.payload.updates.hasUnsavedChanges)).toEqual([false, true]);
+  });
+
+  it('opens nothing when another document replacement began after the caller started', async () => {
+    const { document, dispatch } = setup(['Masks are unsupported']);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const startedAtRevision = documentImportRevision();
+    useApp().setBlankImage({ size: { width: 10, height: 10 }, color: '#ffffff', opacity: 1, isBedrock: true });
+    expect(documentImportRevision()).not.toBe(startedAtRevision);
+
+    await expect(useApp().setImageFromUpload({ fileName: 'stale.psd', document }, { startedAtRevision })).resolves.toBe(
+      false
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await expect(
+      useApp().setImageFromUpload(
+        { fileName: 'current.psd', document },
+        { startedAtRevision: documentImportRevision() }
+      )
+    ).resolves.toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 
   it('closes every newly materialized raster when any layer conversion fails', async () => {
