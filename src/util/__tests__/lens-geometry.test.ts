@@ -676,15 +676,23 @@ describe('lens geometry hardening: auto-crop, lateral CA and warp coverage toget
     expect(uncovered(geometry({ k1: 0.05, tcaRedScale: 1.002, principal: [330, 190] }))).toBe(0);
   });
 
+  it('refuses an Upright homography that sends part of the sensor outline to infinity', () => {
+    // w = 0.5 x - 150 vanishes at the top-edge midpoint x = 300 of the 600 px sensor.
+    const upright: Mat3 = [1, 0, 0, 0, 1, 0, 0.5, 0, -150];
+    expect(() => computeInscribedAutoCrop(geometry({ upright }))).toThrow(/infinity/);
+  });
+
   it('rejects a non-finite principal point, a non-positive output region and non-finite CA scales', () => {
     const g = geometry();
-    expect(() => computeInscribedAutoCrop(geometry({ principal: [Number.NaN, 200] }))).toThrow(RangeError);
+    expect(() => computeInscribedAutoCrop(geometry({ principal: [Number.NaN, 200] }))).toThrow(/principal point/);
     expect(() => warpLensCorrected(blankSource(g), g, { region: { x: 0, y: 0, width: 0, height: 10 } })).toThrow(
       RangeError
     );
     expect(() => warpLensCorrected(blankSource(g), g, { region: { x: 0, y: 0, width: 10, height: -3 } })).toThrow(
       RangeError
     );
-    expect(() => computeInscribedAutoCrop(geometry({ tcaRedScale: Number.POSITIVE_INFINITY }))).toThrow(RangeError);
+    expect(() => computeInscribedAutoCrop(geometry({ tcaRedScale: Number.POSITIVE_INFINITY }))).toThrow(
+      /positive and finite/
+    );
   });
 });
