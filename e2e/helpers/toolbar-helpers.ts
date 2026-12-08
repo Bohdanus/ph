@@ -1,5 +1,6 @@
 import type { Page, Locator } from '@playwright/test';
 import { expect } from '@playwright/test';
+import { toolbarMap, type ToolbarToolGroup } from '../../toolbar-mapping.ts';
 import { getPageScroll } from './canvas-helpers';
 
 /**
@@ -171,41 +172,216 @@ function overflowFlyoutItem(page: Page, toolName: string): Locator {
   return page.getByTestId(new RegExp(`^tool-flyout-item-${escapeRegExp(toolName)}-`));
 }
 
+/**
+ * The rail's tools box, which is also the element the fit measures.
+ *
+ * The app renders it only once a document is open, and the starter document is created after
+ * the autosave check, so it mounts some time AFTER `page.goto()` resolves — measured at 67-90ms
+ * on a fast host, and the whole window in which the old one-shot lookup found no tile, no
+ * three-dots tile and no accessible name, and threw. Its presence is therefore the first half
+ * of "the rail is ready"; {@link routeOnToolbar} documents the second.
+ */
+const TOOL_RAIL_TESTID = 'left-toolbar-tools';
+
+/** The fit plan's per-tile claim, which the rail's CSS container queries enact separately. */
+const FIT_PLAN_VISIBLE_ATTRIBUTE = 'data-toolbar-fit-plan-visible';
+
+/** One rail element as the page saw it, in the same task as every other one in its snapshot. */
+export interface RailElementReading {
+  readonly testId: string;
+  /** Rendered: Playwright's own rule — CSS shows it and its box is not empty. */
+  readonly visible: boolean;
+  /** The fit plan's claim, `'true'` or `'false'`, or null where nothing claims anything. */
+  readonly planVisible: string | null;
+}
+
+/** The rail, the three-dots tile and the candidate tiles, each null/absent when not mounted. */
+export interface ToolbarSnapshot {
+  readonly rail: RailElementReading | null;
+  readonly overflow: RailElementReading | null;
+  /** The mounted candidate tiles, in the caller's order. */
+  readonly tiles: readonly RailElementReading[];
+}
+
+/**
+ * Where the requested tool can be reached from, or `pending` while the rail cannot say yet.
+ *
+ * `off-rail` is a DECIDED answer: a rail is mounted and offers the tool on neither a tile nor
+ * the three-dots tile. It is what lets a genuinely missing tool fail at once instead of
+ * spending the wait on a rail that has already given its answer.
+ */
+export type ToolbarRoute =
+  | { readonly kind: 'tile'; readonly testId: string }
+  | { readonly kind: 'overflow' }
+  | { readonly kind: 'off-rail' }
+  | { readonly kind: 'pending' };
+
+/**
+ * Runs in the page, over every element `readToolbar` matched, in ONE task.
+ *
+ * One task is the point: three separate `count()`/`isVisible()`/`getAttribute()` round trips
+ * can straddle a fit transition, and `getAttribute()` additionally WAITS for an element that
+ * is not there — which is how `openToolFlyout` spent a whole test timeout on a
+ * `tool-button-pencil` the rail never renders. `evaluateAll` never waits; an empty match is an
+ * empty array.
+ */
+function readRailElements(elements: Element[], planAttribute: string): RailElementReading[] {
+  return elements.map((element) => {
+    const box = element.getBoundingClientRect();
+    return {
+      testId: element.getAttribute('data-testid') ?? '',
+      visible: element.checkVisibility({ visibilityProperty: true }) && box.width > 0 && box.height > 0,
+      planVisible: element.getAttribute(planAttribute),
+    };
+  });
+}
+
+async function readToolbar(page: Page, tileTestIds: readonly string[]): Promise<ToolbarSnapshot> {
+  const wanted = [TOOL_RAIL_TESTID, OVERFLOW_TILE_TESTID, ...tileTestIds];
+  const readings = await page
+    .getByTestId(new RegExp(`^(?:${wanted.map(escapeRegExp).join('|')})$`))
+    .evaluateAll(readRailElements, FIT_PLAN_VISIBLE_ATTRIBUTE);
+  // DOM order, so the first reading for an id is the element a `.first()` locator clicks.
+  const firstOf = (testId: string): RailElementReading | null =>
+    readings.find((reading) => reading.testId === testId) ?? null;
+  return {
+    rail: firstOf(TOOL_RAIL_TESTID),
+    overflow: firstOf(OVERFLOW_TILE_TESTID),
+    tiles: tileTestIds.flatMap((testId) => firstOf(testId) ?? []),
+  };
+}
+
+const planShows = (reading: RailElementReading): boolean => reading.planVisible !== 'false';
+const shows = (reading: RailElementReading): boolean => reading.visible && planShows(reading);
+/** Whether the plan and the CSS tell the same story. A tile with no plan has only one story. */
+const settled = (reading: RailElementReading | null): boolean =>
+  reading === null || reading.planVisible === null || planShows(reading) === reading.visible;
+
+/**
+ * The route to a tool in one snapshot. Pure, so every rail state is pinned by a unit test.
+ *
+ * The fit hides a collapsed group twice, by two mechanisms that do not move together: its CSS
+ * container queries hide the tile in the same frame the slot changes height, and the React plan
+ * (`data-toolbar-fit-plan-visible`, and the three-dots menu's contents) follows on the resize
+ * notification — `e2e/toolbar-fit.spec.ts` pins that the CSS leads. So a VISIBLE rail is believed
+ * only once the two agree for every tile this answer reads; until then it is `pending`, never a
+ * guess at which half is right. That agreement, on a mounted and visible rail, is the bounded
+ * and observable "ready" state the callers wait for.
+ *
+ * A rail that is mounted but not visible (the tools chrome hidden, or the narrow band below
+ * `md`) has no plan to settle and nothing on it to click, and one that is not mounted at all is
+ * either the app before its document opens or a page with no fit, so in both cases a tile or
+ * three-dots tile that is plainly on screen is still used — that is the page without a fit.
+ */
+export function routeOnToolbar(snapshot: ToolbarSnapshot): ToolbarRoute {
+  if (snapshot.rail?.visible && !(snapshot.tiles.every(settled) && settled(snapshot.overflow))) {
+    return { kind: 'pending' };
+  }
+  const tile = snapshot.tiles.find(shows);
+  if (tile) return { kind: 'tile', testId: tile.testId };
+  if (snapshot.overflow && shows(snapshot.overflow)) return { kind: 'overflow' };
+  return snapshot.rail ? { kind: 'off-rail' } : { kind: 'pending' };
+}
+
+/** What a failure says about the rail, so it names the state instead of only the tool. */
+function describeToolbar(snapshot: ToolbarSnapshot, tileTestIds: readonly string[]): string {
+  const state = (reading: RailElementReading | null): string =>
+    reading === null
+      ? 'not mounted'
+      : `${reading.visible ? 'visible' : 'hidden'}, fit plan ${reading.planVisible ?? 'unset'}`;
+  const rail = snapshot.rail === null ? 'not mounted' : snapshot.rail.visible ? 'visible' : 'hidden';
+  const tiles = tileTestIds
+    .map((testId) => `${testId} (${state(snapshot.tiles.find((tile) => tile.testId === testId) ?? null)})`)
+    .join(', ');
+  return `Rail [data-testid="${TOOL_RAIL_TESTID}"]: ${rail}; tiles: ${tiles}; More Tools tile: ${state(snapshot.overflow)}.`;
+}
+
+/**
+ * Reads the route, and while it is `pending` keeps reading it under `expect.poll`.
+ *
+ * The bound is the suite's expect timeout, which `expect.poll` inherits, so this adds no number
+ * of its own and no fixed sleep; a rail that is ready on the first read costs one read and no
+ * poll. When the bound is spent the last reading is returned with the poll's failure as
+ * `timedOut`, and the caller throws ITS diagnostic with that failure as the cause — the timeout
+ * alone would name a poll, not the tool or the rail state that never settled.
+ */
+async function waitForRoute<Route extends { readonly kind: string }>(
+  subject: string,
+  read: () => Promise<Route>
+): Promise<{ route: Route; timedOut?: unknown }> {
+  let route = await read();
+  if (route.kind !== 'pending') return { route };
+  try {
+    await expect
+      .poll(
+        async () => {
+          route = await read();
+          return route.kind;
+        },
+        { message: `the tool rail to settle and offer ${subject}` }
+      )
+      .not.toBe('pending');
+  } catch (timedOut) {
+    return { route, timedOut };
+  }
+  return { route };
+}
+
+/**
+ * Opens the three-dots flyout, and returns once THAT tile reports it open and the menu exists.
+ *
+ * Right-click, for the reason `openFlyoutFromTile` gives. The tile's own `aria-expanded` is
+ * waited for first, for the reason `openToolFlyout` gives: a bare `role="menu"` is satisfied by
+ * any flyout already open, and only the pressed tile's attribute says which group is.
+ */
+async function openOverflowFlyout(page: Page): Promise<void> {
+  const tile = page.getByTestId(OVERFLOW_TILE_TESTID);
+  await preservingScroll(page, () => tile.click({ button: 'right' }));
+  await expect(tile).toHaveAttribute('aria-expanded', 'true', { timeout: FLYOUT_VISIBLE_TIMEOUT_MS });
+  await waitForFlyout(page);
+}
+
+/**
+ * The first button the legacy accessible-name fallback finds, or null.
+ *
+ * `&` is spelled both ways in the wild, so a candidate that carries one is searched as it was
+ * written FIRST and only then expanded to "and". Expanding in place deleted the first of the
+ * two: for `Select & Move` the caller's own label was only ever searched as `Select and Move`,
+ * which cannot match a button whose accessible name is `Select & Move` — one of the three
+ * attempts was dead for the case that motivated it. The expansion is part of the data, so both
+ * patterns escape it.
+ */
+async function findRoleButton(page: Page, names: readonly string[]): Promise<Locator | null> {
+  const patternsFor = (name: string): RegExp[] => {
+    const asWritten = new RegExp(escapeRegExp(name), 'i');
+    if (!name.includes('&')) return [asWritten];
+    return [asWritten, new RegExp(escapeRegExp(name.replace(/&/g, 'and')), 'i')];
+  };
+  for (const name of names) {
+    for (const pattern of patternsFor(name)) {
+      const roleTool = page.getByRole('button', { name: pattern });
+      if (await roleTool.count()) return roleTool.first();
+    }
+  }
+  return null;
+}
+
+type ClickRoute = ToolbarRoute | { readonly kind: 'role'; readonly locator: Locator } | { readonly kind: 'missing' };
+
+/**
+ * Selects a tool from the rail: its own tile, else its entry in the three-dots flyout, else
+ * the legacy accessible-name fallback — once the rail is ready to say which.
+ *
+ * It does not act on the first look. Called straight after `page.goto()`, the rail is not
+ * mounted yet, and a fit transition can show a tile the plan is about to fold away (or the
+ * reverse); see {@link routeOnToolbar} for the ready state and {@link waitForRoute} for the
+ * bound. A visible tile is still clicked at once, and a tool the ready rail does not offer
+ * still fails at once with the same message — the wait is only ever spent on a rail that has
+ * not answered yet.
+ */
 export async function clickToolButton(page: Page, toolName: string): Promise<void> {
   const normalizedName = resolveToolName(toolName);
-
-  const testIdTool = page.getByTestId(`tool-button-${normalizedName}`);
-  const railTool = testIdTool.first();
-  const toolCount = await testIdTool.count();
-  // Toolbar fit can leave a collapsed tile mounted and layout-visible while explicitly marking
-  // it absent from the rail. Treat that state like a hidden tile so the overflow flyout remains
-  // the interaction path a user can actually reach.
-  const fitVisible = toolCount ? await railTool.getAttribute('data-toolbar-fit-plan-visible') : null;
-  if (toolCount && fitVisible !== 'false' && (await railTool.isVisible())) {
-    await preservingScroll(page, () => railTool.click());
-    return;
-  }
-
-  // No visible tile, so the tool is either collapsed into the three-dots flyout or the rail is
-  // an older build with no such affordance. A fit plan can leave a collapsed button mounted
-  // with visibility false, so count alone does not establish that the tile can be clicked.
-  // The collapse is tried first when the overflow tile is visible. If it is absent or hidden,
-  // the accessible-name fallback can find a visible tool tile without opening a menu.
-  const overflowTile = page.getByTestId(OVERFLOW_TILE_TESTID);
-  if ((await overflowTile.count()) && (await overflowTile.first().isVisible())) {
-    await openFlyoutFromTile(page, OVERFLOW_TILE_TESTID);
-    const collapsedItem = overflowFlyoutItem(page, normalizedName).first();
-    // Not a `try` with a fall-through: a tool that is neither on the rail nor in an open
-    // three-dots menu does not exist, and searching roles for it afterwards could only
-    // produce a more confusing answer than the timeout already names.
-    await expect(collapsedItem).toBeVisible();
-    // The item hangs off a tile at the truncation point, so it is a click that can scroll
-    // exactly as a tool button click can; same reason, same treatment as `selectFromFlyout`.
-    // The app closes the flyout on the pick, so this returns with the tool active and the
-    // menu on its way out — the same contract the tile path above returns under.
-    await preservingScroll(page, () => collapsedItem.click());
-    return;
-  }
+  const tileTestId = `tool-button-${normalizedName}`;
 
   const fallbackNames: string[] = [];
   if (toolName !== normalizedName) {
@@ -219,34 +395,54 @@ export async function clickToolButton(page: Page, toolName: string): Promise<voi
     fallbackNames.push(normalizedName);
   }
 
-  // `&` is spelled both ways in the wild, so a candidate that carries one is searched as
-  // it was written FIRST and only then expanded to "and". Expanding in place deleted the
-  // first of the two: for `Select & Move` the caller's own label was only ever searched as
-  // `Select and Move`, which cannot match a button whose accessible name is `Select & Move`
-  // — one of the three attempts was dead for the case that motivated it. The expansion is
-  // part of the data, so both patterns escape it.
-  const patternsFor = (name: string): RegExp[] => {
-    const asWritten = new RegExp(escapeRegExp(name), 'i');
-    if (!name.includes('&')) return [asWritten];
-    return [asWritten, new RegExp(escapeRegExp(name.replace(/&/g, 'and')), 'i')];
-  };
-
-  const attempted: string[] = [];
-  for (const name of fallbackNames) {
-    for (const pattern of patternsFor(name)) {
-      const roleTool = page.getByRole('button', { name: pattern });
-      if (await roleTool.count()) {
-        await preservingScroll(page, () => roleTool.first().click());
-        return;
-      }
+  let snapshot: ToolbarSnapshot = { rail: null, overflow: null, tiles: [] };
+  const { route, timedOut } = await waitForRoute(`tool "${toolName}"`, async (): Promise<ClickRoute> => {
+    snapshot = await readToolbar(page, [tileTestId]);
+    const railRoute = routeOnToolbar(snapshot);
+    // The accessible-name fallback is asked only when the rail cannot answer for the tool: it
+    // has said "not here", or there is no rail mounted to say anything. A visible rail that is
+    // still settling is never bypassed by a name search, which could land on anything.
+    if (railRoute.kind === 'off-rail' || (railRoute.kind === 'pending' && snapshot.rail === null)) {
+      const locator = await findRoleButton(page, fallbackNames);
+      if (locator) return { kind: 'role', locator };
+      if (railRoute.kind === 'off-rail') return { kind: 'missing' };
     }
-    attempted.push(name);
+    return railRoute;
+  });
+
+  if (route.kind === 'tile') {
+    const railTool = page.getByTestId(route.testId).first();
+    await preservingScroll(page, () => railTool.click());
+    return;
+  }
+
+  if (route.kind === 'overflow') {
+    await openOverflowFlyout(page);
+    const collapsedItem = overflowFlyoutItem(page, normalizedName).first();
+    // Not a `try` with a fall-through: a tool that is neither on the rail nor in an open
+    // three-dots menu does not exist, and searching roles for it afterwards could only
+    // produce a more confusing answer than the timeout already names.
+    await expect(collapsedItem).toBeVisible();
+    // The item hangs off a tile at the truncation point, so it is a click that can scroll
+    // exactly as a tool button click can; same reason, same treatment as `selectFromFlyout`.
+    // The app closes the flyout on the pick, so this returns with the tool active and the
+    // menu on its way out — the same contract the tile path above returns under.
+    await preservingScroll(page, () => collapsedItem.click());
+    return;
+  }
+
+  if (route.kind === 'role') {
+    await preservingScroll(page, () => route.locator.click());
+    return;
   }
 
   throw new Error(
     `clickToolButton: no clickable button found for tool "${toolName}". ` +
-      `Tried [data-testid="tool-button-${normalizedName}"] then role=button with accessible names: ` +
-      `${attempted.map((name) => `"${name}"`).join(', ')}.`
+      `Tried [data-testid="${tileTestId}"] then role=button with accessible names: ` +
+      `${fallbackNames.map((name) => `"${name}"`).join(', ')}. ` +
+      `${timedOut === undefined ? '' : 'The tool rail never settled within the wait. '}` +
+      describeToolbar(snapshot, [tileTestId]),
+    { cause: timedOut }
   );
 }
 
@@ -289,12 +485,35 @@ const HOVER_SETTLE_BUFFER_MS = 100;
 export const FLYOUT_VISIBLE_TIMEOUT_MS = 2000;
 
 /**
+ * Every group in the map, one flyout menu each, in map order.
+ *
+ * Typed rather than inferred: `toolbarMap` is a deeply `as const` literal, and the one thing
+ * read here is which tool names share a menu.
+ */
+const TOOLBAR_GROUPS: readonly ToolbarToolGroup[] = toolbarMap.flat();
+
+/**
+ * The tiles that can stand for `normalizedName`'s group: its own first, then its group mates'.
+ *
+ * `SidebarLeft` mints a group tile's id from the group's CURRENT representative, so any member
+ * can be the one on the rail. A name the map does not know (a fixture, a legacy page) is its
+ * own only candidate. Shape's figures all share the name `shape`, so the set de-duplicates.
+ */
+function groupTileTestIds(normalizedName: string): string[] {
+  const group = TOOLBAR_GROUPS.find((candidate) => candidate.some((tool) => tool.name === normalizedName)) ?? [];
+  return [...new Set([normalizedName, ...group.map((tool) => tool.name)])].map((name) => `tool-button-${name}`);
+}
+
+/**
  * Opens a tool flyout via long-press for grouped tools.
  * Use this instead of clickToolButton when you need to select a non-primary
  * tool from a flyout group (e.g., Lasso, Colors, Brush, Pen, Shape).
  *
- * A tool that has collapsed into the three-dots tile is the one case where this is not a
- * long press, and the branch says why in place rather than up here.
+ * The tile pressed is whichever one currently stands for the tool's GROUP, which need not be
+ * the tool's own; a group that has collapsed into the three-dots tile is the one case where
+ * this is not a long press. Both are explained in place. Like `clickToolButton`, it waits
+ * for the rail to be ready before choosing, and fails at once, naming the rail state, when a
+ * ready rail offers the tool nowhere.
  *
  * The gesture is press, wait for the menu, lift — in that order, because that is what
  * the app's own handler requires. `SidebarLeft` arms a `LONG_PRESS_DELAY_MS` timer on pointerdown and
@@ -318,22 +537,38 @@ export const FLYOUT_VISIBLE_TIMEOUT_MS = 2000;
  */
 export async function openToolFlyout(page: Page, toolName: string): Promise<void> {
   const normalizedName = resolveToolName(toolName);
+  const candidates = groupTileTestIds(normalizedName);
 
-  const button = page.getByTestId(`tool-button-${normalizedName}`);
-  // Check if the button is hidden by the fit plan before attempting to use it
-  const fitPlanVisible = await button.first().getAttribute('data-toolbar-fit-plan-visible');
-  const isFitPlanHidden = fitPlanVisible === 'false';
+  // Resolve the tile that ACTUALLY stands for the group before reading anything off it. A
+  // group's tile carries its current representative's id — `group[0]` until a pick from that
+  // tile's own flyout promotes another member — so the requested tool may have no tile of its
+  // own while its group is on the rail, and a group the fit collapsed is reached through the
+  // three-dots tile, whose menu lists every tool of every collapsed group. Asking the requested
+  // tool's own id first is what stalled here: at 1280x720 the brush group is collapsed, a
+  // Pencil picked from the three-dots menu promotes nothing, and `tool-button-pencil` never
+  // exists for a waiting attribute read to find.
+  let snapshot: ToolbarSnapshot = { rail: null, overflow: null, tiles: [] };
+  const { route, timedOut } = await waitForRoute(`a flyout holding tool "${toolName}"`, async () => {
+    snapshot = await readToolbar(page, candidates);
+    return routeOnToolbar(snapshot);
+  });
 
-  if (isFitPlanHidden || !(await hasOwnToolTile(page, normalizedName))) {
-    // The fit plan can leave a collapsed tool button mounted but hidden. The three-dots tile
-    // opens the same menu on right-click, and that menu carries the tool for the caller's
-    // selectFromFlyout step. If neither tile is visible, assert against the requested tool below.
-    const overflowTile = page.getByTestId(OVERFLOW_TILE_TESTID);
-    if ((await overflowTile.count()) && (await overflowTile.first().isVisible())) {
-      await openFlyoutFromTile(page, OVERFLOW_TILE_TESTID);
-      return;
-    }
+  if (route.kind === 'overflow') {
+    // The three-dots tile is a menu opener, not a tool, so there is no long press to make: it
+    // opens on right-click, and its menu carries the tool for the caller's `selectFromFlyout`.
+    await openOverflowFlyout(page);
+    return;
   }
+  if (route.kind !== 'tile') {
+    throw new Error(
+      `openToolFlyout: no tile and no More Tools flyout offers tool "${toolName}". ` +
+        `${timedOut === undefined ? '' : 'The tool rail never settled within the wait. '}` +
+        describeToolbar(snapshot, candidates),
+      { cause: timedOut }
+    );
+  }
+
+  const button = page.getByTestId(route.testId);
   await expect(button).toBeVisible();
 
   // Press.
