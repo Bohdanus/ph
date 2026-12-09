@@ -55,7 +55,24 @@ export function curveAnchor(x: number, y: number, handleIn: VectorPoint, handleO
   return { x, y, handleIn: { ...handleIn }, handleOut: { ...handleOut } };
 }
 
+function assertCoordinate(value: number, what: string): void {
+  if (!Number.isFinite(value) || Math.abs(value) > MAX_VECTOR_COORDINATE) {
+    throw new RangeError(`${what} must be a finite number within +-${MAX_VECTOR_COORDINATE}, got ${value}`);
+  }
+}
+
+/** Throws RangeError for non-finite anchors/handles or magnitudes beyond MAX_VECTOR_COORDINATE. */
 export function createVectorPath(subpaths: VectorSubpath[] = [], fillRule: FillRule = 'nonzero'): VectorPath {
+  for (const subpath of subpaths) {
+    for (const anchor of subpath.anchors) {
+      assertCoordinate(anchor.x, 'Anchor x');
+      assertCoordinate(anchor.y, 'Anchor y');
+      assertCoordinate(anchor.handleIn.x, 'Handle x');
+      assertCoordinate(anchor.handleIn.y, 'Handle y');
+      assertCoordinate(anchor.handleOut.x, 'Handle x');
+      assertCoordinate(anchor.handleOut.y, 'Handle y');
+    }
+  }
   return { version: VECTOR_PATH_VERSION, fillRule, subpaths };
 }
 
@@ -68,7 +85,8 @@ export function serializeVectorPath(path: VectorPath): string {
   return JSON.stringify(path);
 }
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_VECTOR_COORDINATE;
 
 function parsePoint(value: unknown): VectorPoint | null {
   if (!value || typeof value !== 'object') return null;
@@ -230,6 +248,9 @@ export function vectorPathPixelBounds(path: VectorPath, tolerance?: number): Pos
 /** One coverage window is bounded to this many pixels; larger areas must be rendered in tiles. */
 export const MAX_COVERAGE_PIXELS = MAX_RASTER_SELECTION_PIXELS;
 
+/** forEachCoverageTile refuses bounds that would need more tiles than this (e.g. 60 MP at 64 px is ~15k). */
+export const MAX_COVERAGE_TILES = 65_536;
+
 /** Integer pixel rectangle. */
 export type PixelRect = { x: number; y: number; width: number; height: number };
 
@@ -254,6 +275,18 @@ export type RasterizeOptions = { tolerance?: number; method?: CoverageMethod };
 /** Values within this distance of 0 or 1 are snapped, removing accumulation round-off. */
 const SNAP = 1e-9;
 const SLAB_EPS = 1e-12;
+
+/** Largest coordinate magnitude (px) accepted by the rasterizer; beyond it slopes can overflow. */
+export const MAX_VECTOR_COORDINATE = 1e9;
+
+/**
+ * 'exact' cost bound. Resolving one pixel row costs about (slabs x edges crossing the row),
+ * and every pairwise crossing adds a slab, so the cost is roughly cubic for pathological
+ * self-intersecting input. A row is rejected when it has more than MAX_EXACT_ROW_EDGES edges,
+ * or when crossings x edges exceeds MAX_EXACT_ROW_WORK (about 100 ms per row worst case at the limit). Both are far above ordinary artwork.
+ */
+export const MAX_EXACT_ROW_EDGES = 4_096;
+export const MAX_EXACT_ROW_WORK = 600_000;
 
 function validateRect(rect: PixelRect): void {
   const { x, y, width, height } = rect;
@@ -353,11 +386,18 @@ function isInside(rule: FillRule, winding: number): boolean {
 
 /** Resolve the fill rule exactly on one pixel row (row-local y in [0, 1]) and accumulate it. */
 function accumulateRowExact(acc: Float64Array, width: number, rule: FillRule, count: number, seg: Scratch): void {
+  if (count > MAX_EXACT_ROW_EDGES) {
+    throw new RangeError(
+      `Exact coverage is limited to ${MAX_EXACT_ROW_EDGES} edges crossing one pixel row (found ${count}); ` +
+        `use method: 'accumulation' or simplify the path`
+    );
+  }
   const { ya, yb, xa, slope, xMin, xMax, weight } = seg;
   const xAt = (i: number, y: number) => xa[i]! + slope[i]! * (y - ya[i]!);
 
   const breaks: number[] = [0, 1];
   for (let i = 0; i < count; i += 1) breaks.push(ya[i]!, yb[i]!);
+  const endBreaks = breaks.length;
   for (let i = 0; i < count; i += 1) {
     for (let j = i + 1; j < count; j += 1) {
       if (xMax[i]! < xMin[j]! || xMax[j]! < xMin[i]!) continue;
@@ -366,6 +406,13 @@ function accumulateRowExact(acc: Float64Array, width: number, rule: FillRule, co
       const y = (xa[j]! - slope[j]! * ya[j]! - xa[i]! + slope[i]! * ya[i]!) / dm;
       if (y > Math.max(ya[i]!, ya[j]!) && y < Math.min(yb[i]!, yb[j]!)) breaks.push(y);
     }
+  }
+  const crossings = breaks.length - endBreaks;
+  if (crossings * count > MAX_EXACT_ROW_WORK) {
+    throw new RangeError(
+      `Exact coverage found ${crossings} edge crossings among ${count} edges in one pixel row (limit ${MAX_EXACT_ROW_WORK.toLocaleString()} crossing-edge steps); ` +
+        `use method: 'accumulation' or simplify the path`
+    );
   }
   breaks.sort((a, b) => a - b);
 
@@ -396,7 +443,8 @@ function accumulateRowExact(acc: Float64Array, width: number, rule: FillRule, co
 /**
  * Rasterize flattened polygons (implicitly closed) into exact area coverage over `bounds`.
  * Pure function of its inputs: no randomness, a fixed edge order, no input mutation.
- * Edges with non-finite coordinates are ignored.
+ * Throws RangeError for non-finite points or |coordinate| > MAX_VECTOR_COORDINATE (no edge is
+ * silently dropped), and for method 'exact' when a row exceeds MAX_EXACT_ROW_EDGES / _WORK.
  */
 export function rasterizePolygons(
   polygons: ReadonlyArray<ReadonlyArray<VectorPoint>>,
@@ -425,7 +473,8 @@ export function rasterizePolygons(
       const ay = a.y - originY;
       const bx = b.x - originX;
       const by = b.y - originY;
-      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(bx) || !Number.isFinite(by)) continue;
+      assertCoordinate(a.x, 'Polygon point x');
+      assertCoordinate(a.y, 'Polygon point y');
       if (ay === by) continue;
       const down = by > ay;
       const top = down ? { x: ax, y: ay } : { x: bx, y: by };
@@ -443,7 +492,11 @@ export function rasterizePolygons(
 
   const sortedEdges = Array.from({ length: edgeCount }, (_, i) => i).sort((a, b) => yTop[a]! - yTop[b]! || a - b);
   const slopes = new Float64Array(edgeCount);
-  for (let i = 0; i < edgeCount; i += 1) slopes[i] = (xBottom[i]! - xTop[i]!) / (yBottom[i]! - yTop[i]!);
+  for (let i = 0; i < edgeCount; i += 1) {
+    const slope = (xBottom[i]! - xTop[i]!) / (yBottom[i]! - yTop[i]!);
+    if (!Number.isFinite(slope)) throw new RangeError('Polygon edge is too close to horizontal and steep to rasterize');
+    slopes[i] = slope;
+  }
 
   const acc = new Float64Array(width + 2);
   let scratch = createScratch(16);
@@ -531,8 +584,23 @@ export function forEachCoverageTile(
   if (!Number.isSafeInteger(tileSize) || tileSize <= 0 || tileSize * tileSize > MAX_COVERAGE_PIXELS) {
     throw new RangeError('tileSize must be a positive integer whose square fits the coverage budget');
   }
-  if (!Number.isSafeInteger(bounds.x) || !Number.isSafeInteger(bounds.y)) {
-    throw new RangeError('Coverage bounds must be integer pixel rectangles');
+  const { x: bx, y: by, width: bw, height: bh } = bounds;
+  if (
+    !Number.isSafeInteger(bx) ||
+    !Number.isSafeInteger(by) ||
+    !Number.isSafeInteger(bw) ||
+    !Number.isSafeInteger(bh) ||
+    bw < 0 ||
+    bh < 0 ||
+    !Number.isSafeInteger(bx + bw) ||
+    !Number.isSafeInteger(by + bh)
+  ) {
+    throw new RangeError('Coverage bounds must be integer pixel rectangles with non-negative size');
+  }
+  if (Math.ceil(bw / tileSize) * Math.ceil(bh / tileSize) > MAX_COVERAGE_TILES) {
+    throw new RangeError(
+      `Coverage bounds need more than ${MAX_COVERAGE_TILES.toLocaleString()} tiles; use a larger tileSize or smaller bounds`
+    );
   }
   const polygons = flattenVectorPath(path, options.tolerance).map((subpath) => subpath.points);
   for (let y = bounds.y; y < bounds.y + bounds.height; y += tileSize) {

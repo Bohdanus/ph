@@ -102,6 +102,11 @@ const DEFAULT_MIN_RELATIVE_AREA = 1e-9;
 const DEFAULT_MAX_ITERATIONS = 100;
 const DEFAULT_TOLERANCE = 1e-10;
 const ABSOLUTE_ENERGY_FLOOR = 1e-26;
+/**
+ * Largest number of free (unpinned, non-held) vertices the dense oracle accepts. The dense Cholesky
+ * is O(nf^3) time and O(nf^2) memory, so larger meshes need the sparse solver.
+ */
+export const MAX_FREE_VERTICES = 2000;
 const POINT_LOCATION_TOLERANCE = 1e-9;
 const ROTATION_DEGENERATE_EPSILON = 1e-300;
 
@@ -702,7 +707,9 @@ type Neighbor = { vertex: number; weight: number };
 
 /**
  * Cotangent edge weights: w_ij = 1/2 * sum of cot(angle opposite edge ij) over incident triangles.
- * Weights can be negative on obtuse triangles; that is fine for the minimiser (see solveArap).
+ * The summed weight of an edge is clamped to >= 0 (standard practice for obtuse, non-Delaunay
+ * triangles). This keeps the Laplacian positive semi-definite and the ARAP energy a sum of
+ * non-negative terms, i.e. a valid distance to the rigid configuration.
  * Neighbour lists are sorted by vertex index for determinism.
  */
 function buildAdjacency(mesh: TriangleMesh): Neighbor[][] {
@@ -724,7 +731,8 @@ function buildAdjacency(mesh: TriangleMesh): Neighbor[][] {
     add(ia, ib, 0.5 * cotAt(c, a, b));
   }
   const adjacency: Neighbor[][] = Array.from({ length: n }, () => []);
-  for (const [key, weight] of weights) {
+  for (const [key, rawWeight] of weights) {
+    const weight = Math.max(rawWeight, 0);
     const i = Math.floor(key / n);
     const j = key % n;
     adjacency[i].push({ vertex: j, weight });
@@ -1033,6 +1041,14 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     }
   }
   const nf = freeVertices.length;
+  if (nf > MAX_FREE_VERTICES) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'invalid-option',
+        message: `${nf} free vertices exceed the dense oracle limit of ${MAX_FREE_VERTICES}`,
+      },
+    ]);
+  }
 
   let factor: Float64Array | null = null;
   if (nf > 0) {
@@ -1069,7 +1085,8 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
   const floor = ABSOLUTE_ENERGY_FLOOR * Math.max(Math.abs(restScale), 1);
 
   let iterations = 0;
-  let converged = nf === 0 || energy <= floor;
+  // Energy is >= 0 (weights are clamped), so a value at or below the floor is truly zero.
+  let converged = nf === 0 || (Number.isFinite(energy) && energy <= floor);
   while (!converged && iterations < maxIterations) {
     // Global step: rotations fixed, minimise over free vertices.
     const rhsX = new Float64Array(nf);
@@ -1108,8 +1125,9 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     iterations += 1;
     energyHistory.push(next);
     const decrease = energy - next;
+    const previous = energy;
     energy = next;
-    if (next <= floor || decrease <= tolerance * Math.abs(energy + decrease)) {
+    if (next <= floor || decrease <= tolerance * Math.max(Math.abs(previous), floor)) {
       converged = true;
     }
   }

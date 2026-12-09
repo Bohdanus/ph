@@ -7,7 +7,9 @@ import {
   type VectorAnchor,
   type VectorPath,
   type VectorPoint,
+  MAX_EXACT_ROW_EDGES,
   MAX_FEATHER_RADIUS,
+  MAX_VECTOR_COORDINATE,
   MAX_VECTOR_PATH_ANCHORS,
   coverageArea,
   coverageToSelectionMask,
@@ -161,10 +163,16 @@ describe('path model and serialization', () => {
     expect(parseVectorPath({ ...valid, subpaths: 'nope' })).toBeNull();
     expect(parseVectorPath(null)).toBeNull();
     expect(deserializeVectorPath('{not json')).toBeNull();
-    const nanPath = createVectorPath([{ closed: true, anchors: [cornerAnchor(Number.NaN, 0)] }]);
+    const nanPath = {
+      version: 1,
+      fillRule: 'nonzero',
+      subpaths: [{ closed: true, anchors: [cornerAnchor(Number.NaN, 0)] }],
+    };
     expect(parseVectorPath(JSON.parse(JSON.stringify(nanPath)) as unknown)).toBeNull();
-    const infinite = createVectorPath([{ closed: true, anchors: [cornerAnchor(Infinity, 0)] }]);
+    const infinite = { ...nanPath, subpaths: [{ closed: true, anchors: [cornerAnchor(Infinity, 0)] }] };
     expect(parseVectorPath(infinite)).toBeNull();
+    const far = { ...nanPath, subpaths: [{ closed: true, anchors: [cornerAnchor(2 * MAX_VECTOR_COORDINATE, 0)] }] };
+    expect(parseVectorPath(far)).toBeNull();
     const huge = createVectorPath([
       { closed: true, anchors: Array.from({ length: MAX_VECTOR_PATH_ANCHORS + 1 }, () => cornerAnchor(0, 0)) },
     ]);
@@ -585,10 +593,90 @@ describe('clipping, windows and tiles', () => {
     expect(() => forEachCoverageTile(blob, WINDOW, 0, () => undefined)).toThrow(RangeError);
   });
 
-  it('ignores non-finite vertices instead of corrupting the mask', () => {
+  it('rejects non-finite and out-of-range coordinates instead of dropping edges', () => {
     const polygon = [...rectPoints(2, 2, 6, 6), { x: Number.NaN, y: 4 }];
-    const mask = rasterizePolygons([polygon], 'nonzero', WINDOW);
-    for (const value of mask.data) expect(Number.isFinite(value)).toBe(true);
+    expect(() => rasterizePolygons([polygon], 'nonzero', WINDOW)).toThrow(RangeError);
+    for (const method of ['exact', 'accumulation'] as const) {
+      const huge = [
+        { x: -1e308, y: -1e308 },
+        { x: 1e308, y: -1e308 },
+        { x: 0, y: 1e308 },
+      ];
+      expect(() => rasterizePolygons([huge], 'nonzero', WINDOW, method)).toThrow(RangeError);
+    }
+    expect(() => rasterizePolygons([rectPoints(0, 0, 2 * MAX_VECTOR_COORDINATE, 4)], 'nonzero', WINDOW)).toThrow(
+      RangeError
+    );
+    // The limit itself is still accepted.
+    expect(() =>
+      rasterizePolygons([rectPoints(-MAX_VECTOR_COORDINATE, 0, MAX_VECTOR_COORDINATE, 4)], 'nonzero', WINDOW)
+    ).not.toThrow();
+  });
+
+  it('rejects an edge whose slope overflows', () => {
+    const sliver = [
+      { x: 0, y: 0 },
+      { x: 1e9, y: 1e-300 },
+      { x: 0, y: 8 },
+    ];
+    expect(() => rasterizePolygons([sliver], 'nonzero', WINDOW)).toThrow(RangeError);
+  });
+
+  it('createVectorPath rejects non-finite or oversize anchors and handles', () => {
+    expect(() => createVectorPath([{ closed: true, anchors: [cornerAnchor(Number.NaN, 0)] }])).toThrow(RangeError);
+    expect(() => createVectorPath([{ closed: true, anchors: [cornerAnchor(1e308, 0)] }])).toThrow(RangeError);
+    expect(() =>
+      createVectorPath([{ closed: true, anchors: [curveAnchor(0, 0, { x: 0, y: 0 }, { x: Infinity, y: 0 })] }])
+    ).toThrow(RangeError);
+  });
+
+  it('bounds the cost of exact coverage and leaves accumulation available', () => {
+    // 2000 vertices alternating between two y values: every edge crosses every row of the window.
+    let seed = 5;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const many = Array.from({ length: 2 * MAX_EXACT_ROW_EDGES }, (_, i) => ({ x: rnd() * 100, y: i % 2 ? 0.9 : 0.1 }));
+    const start = performance.now();
+    expect(() => rasterizePolygons([many], 'nonzero', { x: 0, y: 0, width: 100, height: 1 })).toThrow(/accumulation/);
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(() =>
+      rasterizePolygons([many], 'nonzero', { x: 0, y: 0, width: 100, height: 1 }, 'accumulation')
+    ).not.toThrow();
+  });
+
+  it('rejects rows whose edge crossings make the slab work explode, but accepts ordinary dense paths', () => {
+    let seed = 9;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const crossing = Array.from({ length: 160 }, (_, i) => ({ x: rnd() * 100, y: i % 2 ? 0.9 : 0.1 }));
+    const row = { x: 0, y: 0, width: 100, height: 1 };
+    expect(() => rasterizePolygons([crossing], 'nonzero', row)).toThrow(RangeError);
+    // 20k-edge smooth ring: many edges overall, few per row.
+    const ring = Array.from({ length: 20_000 }, (_, i) => {
+      const a = (i / 20_000) * 2 * Math.PI;
+      return { x: 300 + 250 * Math.cos(a), y: 300 + 250 * Math.sin(a) };
+    });
+    const mask = rasterizePolygons([ring], 'nonzero', { x: 0, y: 0, width: 600, height: 600 });
+    expect(coverageArea(mask)).toBeGreaterThan(Math.PI * 249 * 249);
+  });
+
+  it('forEachCoverageTile validates bounds size and tile count', () => {
+    const noop = () => undefined;
+    for (const width of [Infinity, Number.NaN, -1, 1.5]) {
+      expect(() => forEachCoverageTile(blob, { x: 0, y: 0, width, height: 4 }, 4, noop)).toThrow(RangeError);
+    }
+    expect(() => forEachCoverageTile(blob, { x: 0, y: 0, width: 4, height: Infinity }, 4, noop)).toThrow(RangeError);
+    expect(() => forEachCoverageTile(blob, { x: 0, y: 0, width: 1e9, height: 1e9 }, 256, noop)).toThrow(RangeError);
+    expect(() => forEachCoverageTile(blob, { x: Number.MAX_SAFE_INTEGER, y: 0, width: 4, height: 4 }, 4, noop)).toThrow(
+      RangeError
+    );
+    let tiles = 0;
+    forEachCoverageTile(blob, { x: 0, y: 0, width: 8, height: 8 }, 4, () => (tiles += 1));
+    expect(tiles).toBe(4);
   });
 
   it('computes pixel bounds that enclose the flattened path', () => {

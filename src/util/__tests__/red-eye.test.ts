@@ -428,3 +428,23 @@ describe('pet mode', () => {
     expect(luma(px(dark, 21, 22))).toBeLessThan(luma(px(light, 21, 22)));
   });
 });
+
+describe('option robustness', () => {
+  it('treats a petHueRange spanning a full turn as every hue', () => {
+    expect(petEyeScore(70, 210, 100, { min: 0, max: 360 })).toBeGreaterThan(0.3);
+    expect(petEyeScore(70, 210, 100, { min: -Infinity, max: Infinity })).toBeGreaterThan(0.3);
+  });
+
+  it('clamps infinite option values to their bounds and NaN to the default', () => {
+    const before = makeEye();
+    const bytes = (o: RedEyeOptions) => Array.from(run(before, o).copy.data);
+    expect(bytes({ darkenAmount: Infinity })).toEqual(bytes({ darkenAmount: 100 }));
+    expect(bytes({ darkenAmount: -Infinity })).toEqual(bytes({ darkenAmount: 0 }));
+    expect(bytes({ darkenAmount: Infinity })).not.toEqual(bytes({}));
+    expect(bytes({ pupilSize: Infinity })).toEqual(bytes({ pupilSize: 100 }));
+    expect(bytes({ pupilSize: -Infinity })).toEqual(bytes({ pupilSize: 0 }));
+    expect(bytes({ feather: Infinity })).toEqual(bytes({ feather: 4 }));
+    expect(bytes({ neutralFloor: Infinity })).toEqual(bytes({ neutralFloor: 255 }));
+    expect(bytes({ darkenAmount: NaN })).toEqual(bytes({}));
+  });
+});

@@ -397,6 +397,12 @@ describe('Canvas-native formulas (W3C Compositing Level 1)', () => {
     expect(blend('soft-light', [0.3, 0.3, 0.3], [0.9, 0.9, 0.9])[0]).toBeGreaterThan(0.3);
   });
 
+  it('does not divide by zero on an all-equal grey outside 0..1', () => {
+    // l === min < 0 and l === max > 1 both made the clip scale 0/0 or x/0 before the guard.
+    expect(blend('luminosity', [-1, -1, -1], [-1, -1, -1])).toEqual([0, 0, 0]);
+    expect(blend('color', [3, 3, 3], [2, 2, 2])).toEqual([1, 1, 1]);
+  });
+
   it('Luminosity keeps the backdrop hue and takes the source luminosity', () => {
     const out = blend('luminosity', [0.8, 0.2, 0.2], [0.5, 0.5, 0.5]);
     expect(lum(out)).toBeCloseTo(0.5, 6);
@@ -453,5 +459,10 @@ describe('Canvas-native formulas (W3C Compositing Level 1)', () => {
         }
       }
     }
+  });
+
+  it('getBlendMode throws for unknown ids instead of returning undefined as a descriptor', () => {
+    expect(() => getBlendMode('nope' as never)).toThrow(RangeError);
+    expect(getBlendMode('normal').id).toBe('normal');
   });
 });

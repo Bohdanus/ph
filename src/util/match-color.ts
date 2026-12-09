@@ -48,7 +48,7 @@ export type MatchColorOptions = Readonly<{
   colorIntensity?: number;
   /** Photoshop "Fade", percent. 0 = full effect, 100 = the original target bytes. Clamped to 0-100. */
   fade?: number;
-  /** Sliced-OT iterations (2 and up gives a full 3-D match; 1 matches the marginals only). Default 12, max 64. */
+  /** Sliced-OT iterations (3 and up gives a full 3-D match: iteration 0 and the last iteration are axis-aligned, so 1 or 2 match the marginals only). Default 12, max 64. */
   iterations?: number;
   /** Maximum samples drawn from each image. Default 16384, clamped to 64-262144. */
   maxSamples?: number;
@@ -306,7 +306,12 @@ export const optimalTransport1D = (source: ArrayLike<number>, reference: ArrayLi
 };
 
 /** A monotone piecewise-linear map from source quantile knots `x` to reference quantile knots `y`. */
-type QuantileMap = { x: Float64Array; y: Float64Array };
+type QuantileMap = {
+  x: Float64Array;
+  y: Float64Array;
+  /** cum[k] = integral of the piecewise-linear reference curve from knot 0 to knot k (unit knot spacing). */
+  cum: Float64Array;
+};
 
 /**
  * Build the quantile map for one axis from ASCENDING-sorted samples. Knot k sits at level k / (K - 1).
@@ -323,16 +328,19 @@ const buildQuantileMap = (sortedSource: Float64Array, sortedReference: Float64Ar
     x[k] = sortedQuantile(sortedSource, q);
     y[k] = sortedQuantile(sortedReference, q);
   }
-  return { x, y };
+  const cum = new Float64Array(knots);
+  for (let k = 1; k < knots; k++) cum[k] = cum[k - 1] + (y[k - 1] + y[k]) / 2;
+  return { x, y, cum };
 };
 
 /**
  * Evaluate a quantile map. Between knots: linear interpolation. Outside the knot range: translation by
  * the end offset (so the map stays 1-Lipschitz and monotone). On a run of equal knots (a point mass in the
- * source) the value maps to the mean of the run's reference range.
+ * source) the value maps to the mean of the run's reference range (the integral of the reference curve over
+ * the tied quantile interval, divided by its width), not its midrange.
  */
 const evaluateQuantileMap = (map: QuantileMap, v: number): number => {
-  const { x, y } = map;
+  const { x, y, cum } = map;
   const last = x.length - 1;
   if (v < x[0]) return y[0] + (v - x[0]);
   if (v > x[last]) return y[last] + (v - x[last]);
@@ -354,7 +362,7 @@ const evaluateQuantileMap = (map: QuantileMap, v: number): number => {
       if (x[mid] < v) a = mid + 1;
       else b = mid;
     }
-    return a === upper ? y[upper] : (y[a] + y[upper]) / 2;
+    return a === upper ? y[upper] : (cum[upper] - cum[a]) / (upper - a);
   }
   const x0 = x[upper];
   const x1 = x[upper + 1];

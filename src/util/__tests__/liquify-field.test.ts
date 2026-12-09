@@ -4,7 +4,11 @@ import {
   DEFAULT_FOLDOVER_MIN_DETERMINANT,
   LIQUIFY_FIELD_CHANNELS,
   LIQUIFY_OUTSIDE_DISPLACEMENT,
+  MAX_LIQUIFY_DAB_DELTA,
+  MAX_LIQUIFY_DAB_RADIUS,
   MAX_LIQUIFY_FIELD_PIXELS,
+  MAX_LIQUIFY_STROKE_DABS,
+  MAX_LIQUIFY_TWIRL_ANGLE,
   analyzeFoldover,
   bloatDab,
   cloneLiquifyField,
@@ -870,5 +874,66 @@ describe('determinism and purity', () => {
     expect(maxAbsDiff(source.data, sourceCopy)).toBe(0);
     expect(maxAbsDiff(field.data, fieldCopy)).toBe(0);
     expect(field.dirty).toEqual(dirtyCopy);
+  });
+});
+
+describe('hardening against non-finite and unbounded input', () => {
+  it('reports non-finite cells instead of calling an all-NaN field clean', () => {
+    const field = createLiquifyField(8, 8);
+    field.data.fill(NaN);
+    markFieldDirty(field);
+    const report = analyzeFoldover(field);
+    expect(report.nonFiniteCells).toBe(49);
+    expect(analyzeFoldover(createLiquifyField(8, 8)).nonFiniteCells).toBe(0);
+    const one = createLiquifyField(8, 8);
+    one.data[(3 * 8 + 3) * 2] = Infinity;
+    markFieldDirty(one);
+    expect(analyzeFoldover(one).nonFiniteCells).toBe(4);
+  });
+
+  it('invertDisplacement throws RangeError on a non-finite field', () => {
+    const field = createLiquifyField(8, 8);
+    field.data[10] = NaN;
+    markFieldDirty(field);
+    expect(() => invertDisplacement(field)).toThrow(RangeError);
+    const allNaN = createLiquifyField(8, 8);
+    allNaN.data.fill(NaN);
+    markFieldDirty(allNaN);
+    expect(() => invertDisplacement(allNaN)).toThrow(/non-finite/);
+  });
+
+  it('rejects out-of-range dab inputs and keeps the field untouched', () => {
+    const field = createLiquifyField(16, 16);
+    const base = { center: { x: 8, y: 8 }, radius: 6 };
+    expect(() => pushDab(field, { ...base, delta: { x: 1e39, y: 0 } })).toThrow(RangeError);
+    expect(() => pushDab(field, { ...base, delta: { x: 0, y: -(MAX_LIQUIFY_DAB_DELTA + 1) } })).toThrow(RangeError);
+    expect(() => pushDab(field, { ...base, radius: MAX_LIQUIFY_DAB_RADIUS + 1, delta: { x: 1, y: 0 } })).toThrow(
+      RangeError
+    );
+    expect(() => twirlDab(field, { ...base, angle: MAX_LIQUIFY_TWIRL_ANGLE + 1 })).toThrow(RangeError);
+    expect(isIdentityField(field)).toBe(true);
+    pushDab(field, { ...base, delta: { x: MAX_LIQUIFY_DAB_DELTA, y: 0 } });
+    expect(Array.from(field.data).every(Number.isFinite)).toBe(true);
+  });
+
+  it('pushStroke validates spacing like the other options', () => {
+    const field = createLiquifyField(16, 16);
+    const opts = { radius: 4, spacing: NaN };
+    expect(() => pushStroke(field, { x: 2, y: 8 }, { x: 12, y: 8 }, opts)).toThrow(RangeError);
+    expect(() => pushStroke(field, { x: 2, y: 8 }, { x: 12, y: 8 }, { radius: NaN })).toThrow(RangeError);
+    expect(isIdentityField(field)).toBe(true);
+  });
+
+  it('pushStroke caps the dab count', () => {
+    const field = createLiquifyField(64, 64);
+    const from = { x: 2, y: 32 };
+    const to = { x: 60, y: 32 };
+    expect(() => pushStroke(field, from, to, { radius: 1e-9 })).toThrow(RangeError);
+    expect(() => pushStroke(field, from, to, { radius: Number.MIN_VALUE })).toThrow(RangeError);
+    expect(() =>
+      pushStroke(field, from, to, { radius: 58 / (0.01 * (MAX_LIQUIFY_STROKE_DABS + 10)), spacing: 0.01 })
+    ).toThrow(RangeError);
+    expect(isIdentityField(field)).toBe(true);
+    expect(() => pushStroke(field, from, to, { radius: 8 })).not.toThrow();
   });
 });
