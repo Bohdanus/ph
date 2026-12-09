@@ -547,3 +547,19 @@ describe('input validation, refusal and memory bound', () => {
     expect(full.total - base.total).toBe(2_000_000 + 8_000_000 + 4_000_000);
   });
 });
+
+describe('estimateSeamCarveMemory input validation (review fix)', () => {
+  it('refuses negative, fractional and non-finite sizes', () => {
+    for (const [w, h] of [
+      [-5, 10],
+      [10, -5],
+      [2.5, 10],
+      [10, Number.NaN],
+      [Number.POSITIVE_INFINITY, 4],
+    ] as const) {
+      expect(() => estimateSeamCarveMemory(w, h)).toThrow(RangeError);
+    }
+    expect(estimateSeamCarveMemory(0, 0).total).toBe(0);
+    expect(estimateSeamCarveMemory(100, 50).total).toBeGreaterThan(0);
+  });
+});

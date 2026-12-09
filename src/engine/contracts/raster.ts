@@ -33,6 +33,10 @@ export function assertRasterDescriptor(value: unknown): asserts value is RasterD
       throw new RasterContractError(`${key} must be a positive integer`);
     }
   }
+  // Width x height must stay a safe integer, or a pixel count derived from it silently loses precision.
+  if (!Number.isSafeInteger((d.width as number) * (d.height as number))) {
+    throw new RasterContractError('width x height must be a safe integer pixel count');
+  }
   if (!FORMATS.includes(d.format as RasterStorageFormat)) {
     throw new RasterContractError(`unknown storage format: ${String(d.format)}`);
   }
@@ -52,7 +56,10 @@ function integerCodeBits(format: RasterStorageFormat): number | null {
  *  - 8-bit codes survive half and single float;
  *  - 16-bit codes survive single float but NOT half (half has 11 significant bits), so an
  *    identity uint16 ramp cannot rely on RGBA16F canonical storage alone;
+ *  - 8-bit codes survive 16-bit UNORM; 16-bit codes do not survive 8-bit UNORM;
  *  - a format always survives itself.
+ * The half/single-float rows are checked exhaustively in the tests; the remaining rows are
+ * asserted by hand there.
  */
 export function roundTripsExactly(source: RasterStorageFormat, through: RasterStorageFormat): boolean {
   if (source === through) return true;
@@ -64,6 +71,7 @@ export function roundTripsExactly(source: RasterStorageFormat, through: RasterSt
   }
   if (through === 'rgba32f') return true;
   if (through === 'rgba16f') return bits <= 8;
-  if (through === 'rgba16-unorm') return bits <= 16;
+  // Every 8-bit code k maps to k*257 in 16 bits and back exactly, and 16 bits maps to itself.
+  if (through === 'rgba16-unorm') return true;
   return false;
 }

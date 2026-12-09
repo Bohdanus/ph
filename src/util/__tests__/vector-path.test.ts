@@ -9,6 +9,7 @@ import {
   type VectorPoint,
   MAX_EXACT_ROW_EDGES,
   MAX_FEATHER_RADIUS,
+  MAX_FEATHER_WORK,
   MAX_VECTOR_COORDINATE,
   MAX_VECTOR_PATH_ANCHORS,
   coverageArea,
@@ -848,5 +849,15 @@ describe('determinism and purity', () => {
   it('is unaffected by frozen inputs', () => {
     const frozen = Object.freeze(rectPoints(1, 1, 5, 5).map((p) => Object.freeze(p)));
     expect(() => rasterizePolygons([frozen], 'nonzero', WINDOW)).not.toThrow();
+  });
+});
+
+describe('featherCoverage cost limit (review fix)', () => {
+  it('refuses a feather whose cost exceeds MAX_FEATHER_WORK and accepts one under it', () => {
+    const big: CoverageMask = { x: 0, y: 0, width: 1200, height: 1200, data: new Float32Array(1200 * 1200) };
+    expect(() => featherCoverage(big, MAX_FEATHER_RADIUS)).toThrow(/clip the window or work in tiles/);
+    const small: CoverageMask = { x: 0, y: 0, width: 16, height: 16, data: new Float32Array(256).fill(1) };
+    expect(() => featherCoverage(small, 4)).not.toThrow();
+    expect(MAX_FEATHER_WORK).toBeGreaterThan(1e9);
   });
 });

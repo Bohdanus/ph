@@ -13,6 +13,10 @@ implemented. Live ticket state is in Supabase project `geqasetpxtiifukhnhir`
 | `mirror/main` (Bohdanus/ph)            | `98ae3128576b8f25925a34e227bbde94bea9352f`                 | `git ls-remote mirror`                |
 | Base the programme plan pinned         | `45acb47b53e2471cf1b2bff9ffad4febfe768fab`                 | PH plan; superseded by the rows above |
 
+Re-pinned 9 Dec 2026 evening: `origin/main` and `mirror/main` were tree-identical at
+`d9839d745` (origin) after the mirror reconciliation. Each section below states the ref it was
+measured at.
+
 `origin/main` has since moved past the first row through unrelated merges. Re-read the
 refs at pickup; neither row authorizes a landing.
 
@@ -21,14 +25,14 @@ refs at pickup; neither row authorizes a landing.
 Each landed through `scripts/main-landing.mjs` on 8 Dec 2026. Checks were focused tests,
 `tsc` and the pre-push suite; browser and e2e were not run for any of them.
 
-| Ticket    | Module                                                | Wired into the app            |
-| --------- | ----------------------------------------------------- | ----------------------------- |
-| PEWORK-81 | `src/util/lut3d.ts` Float32 overflow rejection        | already a consumer-facing fix |
-| PEWORK-75 | `src/util/tile-codec.ts`                              | no                            |
-| PEWORK-74 | `src/util/defringe.ts`, `src/util/local-laplacian.ts` | no                            |
-| PEWORK-2  | `src/util/clone-resample.ts`                          | no                            |
-| PEWORK-80 | `src/util/smudge-*.ts`, `src/tools/smudgePickup.ts`   | no                            |
-| PEWORK-76 | Curves menu, options bar and `useApplyCurves`         | yes (8-bit processor)         |
+| Ticket    | Module                                                | Wired into the app                                      |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------- |
+| PEWORK-81 | `src/util/lut3d.ts` Float32 overflow rejection        | no (only its own test imports it)                       |
+| PEWORK-75 | `src/util/tile-codec.ts`                              | no                                                      |
+| PEWORK-74 | `src/util/defringe.ts`, `src/util/local-laplacian.ts` | no                                                      |
+| PEWORK-2  | `src/util/clone-resample.ts`                          | no (only `liquify-field.ts` imports it, itself unwired) |
+| PEWORK-80 | `src/util/smudge-*.ts`, `src/tools/smudgePickup.ts`   | no                                                      |
+| PEWORK-76 | Curves menu, options bar and `useApplyCurves`         | yes (8-bit processor)                                   |
 
 Known gaps recorded on the tickets, not fixed here:
 
@@ -42,27 +46,27 @@ Known gaps recorded on the tickets, not fixed here:
 
 ## Dependency state of the first wave
 
-| Ticket                 | Waits on       | State                                 |
-| ---------------------- | -------------- | ------------------------------------- |
-| PEWORK-91              | nothing        | this document                         |
-| PEWORK-92              | 91             | unblocked by this document            |
-| PEWORK-87              | 91, 81         | 81 landed; unblocked by this document |
-| PEWORK-89              | 91, 92         | blocked on 92                         |
-| PEWORK-84              | 92, 89         | blocked                               |
-| PEWORK-93              | 92, 89, 87     | blocked                               |
-| PEWORK-88, 94, 98, 101 | 88 / 101 chain | blocked; 94 and 98 need 101           |
+| Ticket                 | Waits on       | State                                         |
+| ---------------------- | -------------- | --------------------------------------------- |
+| PEWORK-91              | nothing        | this document                                 |
+| PEWORK-92              | 91             | landed (`ph-history-admission.md`), in Review |
+| PEWORK-87              | 91, 81         | landed (`src/engine/contracts`), in Review    |
+| PEWORK-89              | 91, 92         | unblocked once 92 leaves Review               |
+| PEWORK-84              | 92, 89         | blocked                                       |
+| PEWORK-93              | 92, 89, 87     | blocked                                       |
+| PEWORK-88, 94, 98, 101 | 88 / 101 chain | blocked; 94 and 98 need 101                   |
 
 ## Host target (PEWORK-172)
 
 Measured on `main` at `9cb23e04a`, in non-test `src/`:
 
-| Probe                                                                                 | Result                                                       |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Files using `navigator.gpu`, `GPUDevice`, `GPUBuffer`, `GPUTexture`, `requestAdapter` | 0                                                            |
-| `.wgsl` files tracked                                                                 | 0                                                            |
-| Files using a `webgl` context                                                         | 0                                                            |
-| Files using `OffscreenCanvas` (Canvas2D)                                              | 43                                                           |
-| `src/engine/`                                                                         | only `contracts/` (colour and raster descriptors, PEWORK-87) |
+| Probe                                                                                 | Result                                                                                        |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Files using `navigator.gpu`, `GPUDevice`, `GPUBuffer`, `GPUTexture`, `requestAdapter` | 0                                                                                             |
+| `.wgsl` files tracked                                                                 | 0                                                                                             |
+| Files using a `webgl` context                                                         | 0                                                                                             |
+| Files using `OffscreenCanvas` (Canvas2D)                                              | 43                                                                                            |
+| `src/engine/`                                                                         | `contracts/` (PEWORK-87) and, since PEWORK-99 core, `retouch/gradient-solver/` (CPU, unwired) |
 
 The running host is Canvas2D with CPU raster maths. Any spec step that assumes a tiled
 WebGPU or WebGL2 host, WGSL kernels or GPU residency does not apply to the code as it
@@ -85,16 +89,16 @@ refs table, not either old pin, as the base for new work.
 
 ## Drive patches against open tickets (audit, 9 Dec 2026)
 
-Checked with `git apply --check` against `origin/main` a9274cef0. A ticket with a ready Drive patch must start from that patch, not from scratch.
+Checked with `git apply --check` against `origin/main` a9274cef0 (a snapshot; main has moved). A ticket with a ready Drive patch must start from that patch, not from scratch. Status below was updated after the audit.
 
-| Ticket (state)        | Drive patch                                                       | Applies to current main                                                                                            |
-| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| PEWORK-207 (Proposed) | `PEWORK-207_1eb4a0de_base-401237e1_0001-smudge-hardening.patch`   | Yes, cleanly; not landed                                                                                           |
-| PEWORK-69 (Proposed)  | `PEWORK-69_base-401237e1_file-roundtrip-hide-pixel-grid.patch`    | Yes, cleanly; not landed                                                                                           |
-| PEWORK-136 (Proposed) | `PEWORK-136_base-45acb47b_openToolFlyout-overflow-fallback.patch` | No (`e2e/helpers/toolbar-helpers.ts` drifted); re-read and rebase it, do not rewrite                               |
-| PEWORK-137 (Proposed) | `PEWORK-137_base-45acb47b_discard-prompt-test-fix.patch`          | No (`e2e/undo-redo.spec.ts` drifted); same                                                                         |
-| PEWORK-76 (Done)      | `..._0003-curves-adjustment-replay-tests.patch`                   | Partly: curves icon and header wiring already exist; the replay tests in it need a check for what is still missing |
-| PEWORK-52 Liquify     | v6 `1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr`                            | Imported as `liquify-tiled-field.ts`, `liquify-brush.ts`; v6 adds image-level tests only                           |
+| Ticket (state)        | Drive patch                                                       | Applies to current main                                                                                             |
+| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| PEWORK-207            | `PEWORK-207_1eb4a0de_base-401237e1_0001-smudge-hardening.patch`   | Applied unchanged and landed as `1bbfc9e4c`; independent fuzz tests added by another agent in `d9839d745`           |
+| PEWORK-69             | `PEWORK-69_base-401237e1_file-roundtrip-hide-pixel-grid.patch`    | Applied unchanged and landed (merge `3d802e5f4`); negative control on Chrome 156 fails without it, passes with it   |
+| PEWORK-136 (Proposed) | `PEWORK-136_base-45acb47b_openToolFlyout-overflow-fallback.patch` | No: likely superseded by `9046c6fe0` (tool-rail routing, landed 8 Dec); read the patch and verify before reapplying |
+| PEWORK-137 (Proposed) | `PEWORK-137_base-45acb47b_discard-prompt-test-fix.patch`          | No: likely superseded by `0c3ba474c` (landed 8 Dec); read the patch and verify before reapplying                    |
+| PEWORK-76 (Done)      | `..._0003-curves-adjustment-replay-tests.patch`                   | Partly: curves icon and header wiring already exist; the replay tests in it need a check for what is still missing  |
+| PEWORK-52 Liquify     | v6 `1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr`                            | Imported as `liquify-tiled-field.ts`, `liquify-brush.ts`; v6's image-level tests imported in `abdde39c2`            |
 
 ## Not established here
 
