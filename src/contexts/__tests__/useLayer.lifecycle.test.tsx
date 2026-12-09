@@ -643,6 +643,63 @@ describe('useLayers incremental raster previews', () => {
     expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
   });
 
+  describe.each(['dodge', 'burn'] as const)('%s Protect Tones in the incremental preview', (toolName) => {
+    const run = (previousOverrides: Record<string, unknown>, currentOverrides: Record<string, unknown>) => {
+      const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
+      const firstPreview = createMockOffscreenCanvas(40, 20);
+      const secondPreview = createMockOffscreenCanvas(40, 20);
+      const outputs = [firstPreview, secondPreview];
+      const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
+      vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
+        const output = outputs.shift();
+        if (!output) throw new Error('incremental preview processor ran more than twice');
+        return (args) => {
+          processorCalls.push({ params, args });
+          return [output] as ToolResult;
+        };
+      });
+
+      const { result } = setup({
+        layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
+        activeLayerId: 'edited',
+      });
+      const previousPoints = [
+        { x: 2, y: 3 },
+        { x: 8, y: 9 },
+      ];
+      const previousArgs = incrementalStrokeArgs(toolName, previousPoints, previousOverrides);
+      const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, { x: 14, y: 15 }], currentOverrides);
+
+      act(() => {
+        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
+        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
+      });
+      return { processorCalls, firstPreview, sourceBitmap };
+    };
+
+    it.each([
+      ['off to on', {}, { protectTones: true }],
+      ['on to off', { protectTones: true }, { protectTones: false }],
+      ['on to missing', { protectTones: true }, {}],
+    ])('falls back to the committed raster when it goes %s mid-stroke', (_label, previous, current) => {
+      const { processorCalls, sourceBitmap } = run(previous, current);
+
+      expect(processorCalls).toHaveLength(2);
+      expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
+      expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
+    });
+
+    it.each([
+      ['both on', { protectTones: true }, { protectTones: true }],
+      ['missing and false', {}, { protectTones: false }],
+    ])('keeps extending the preview when it is unchanged (%s)', (_label, previous, current) => {
+      const { processorCalls, firstPreview } = run(previous, current);
+
+      expect(processorCalls).toHaveLength(2);
+      expect((processorCalls[1]!.params as { previousCanvas: unknown }).previousCanvas).toBe(firstPreview);
+    });
+  });
+
   it.each(incrementalToolNames)(
     '%s falls back to the committed raster when the previous point prefix changes',
     (toolName) => {

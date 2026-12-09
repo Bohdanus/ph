@@ -748,8 +748,8 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-type']],
   ['sharpen', ['sharpen-amount', 'sharpen-radius']],
   ['smudge', ['smudge-hardness', 'smudge-size', 'smudge-strength']],
-  ['dodge', ['dodge-exposure', 'dodge-hardness', 'dodge-range', 'dodge-size']],
-  ['burn', ['burn-exposure', 'burn-hardness', 'burn-range', 'burn-size']],
+  ['dodge', ['dodge-exposure', 'dodge-hardness', 'dodge-protect-tones', 'dodge-range', 'dodge-size']],
+  ['burn', ['burn-exposure', 'burn-hardness', 'burn-protect-tones', 'burn-range', 'burn-size']],
   ['sponge', ['sponge-flow', 'sponge-hardness', 'sponge-mode', 'sponge-size', 'sponge-vibrance']],
   [
     'color-replacement',
