@@ -31,9 +31,9 @@ describe('smudgePickup resource budget', () => {
   });
 
   it('keeps the budgets where the measured working memory puts them', () => {
-    // About 37 bytes per region pixel plain and about 68 with texture, measured on a full-diagonal stroke.
+    // About 37 bytes per region pixel plain and about 113 with texture, measured on a full-diagonal stroke (2M to 24M pixels, 9 Dec 2026).
     expect(SMUDGE_PICKUP_MAX_REGION_PIXELS * 37).toBeLessThan(1e9);
-    expect(SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS * 68).toBeLessThan(1e9);
+    expect(SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS * 113).toBeLessThan(1e9);
     expect(SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS).toBeLessThan(SMUDGE_PICKUP_MAX_REGION_PIXELS);
   });
 

@@ -14,7 +14,8 @@ open. It marks no algorithm implemented.
   code that needs linear light; conversion must be explicit.
 - **Unknown descriptor versions are rejected,** never read as version 1.
 - **Exact storage and tolerance-based colour maths are different claims.** `roundTripsExactly`
-  is for the first. Its table is checked exhaustively in the tests: 8-bit codes survive half
+  is for the first. Its half/single-float rows are checked exhaustively in the tests and the other
+  rows are asserted by hand: 8-bit codes survive half
   float, 16-bit codes do not, so an identity uint16 ramp cannot rely on RGBA16F alone.
 
 ## Existing helpers and their input domains
