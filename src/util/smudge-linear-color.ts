@@ -69,8 +69,10 @@ export const encodeLinearPremulToSrgb8Pixel = (
   targetIndex: number
 ): void => {
   const alpha = Math.min(1, Math.max(0, source[sourceIndex + 3]));
-  if (!(alpha > ALPHA_EPSILON)) {
-    // Fully transparent. Colour is meaningless; a clean zero is what the canvas itself stores.
+  const alphaByte = Math.round(alpha * 255);
+  if (!(alpha > ALPHA_EPSILON) || alphaByte === 0) {
+    // Fully transparent, or so faint that its alpha byte is 0. Colour is meaningless there, and a
+    // canvas stores such a pixel as 0,0,0,0, so write that instead of colour bytes under alpha 0.
     target[targetIndex] = 0;
     target[targetIndex + 1] = 0;
     target[targetIndex + 2] = 0;
@@ -81,7 +83,7 @@ export const encodeLinearPremulToSrgb8Pixel = (
   target[targetIndex] = Math.round(linearToSrgb(source[sourceIndex] / alpha) * 255);
   target[targetIndex + 1] = Math.round(linearToSrgb(source[sourceIndex + 1] / alpha) * 255);
   target[targetIndex + 2] = Math.round(linearToSrgb(source[sourceIndex + 2] / alpha) * 255);
-  target[targetIndex + 3] = Math.round(alpha * 255);
+  target[targetIndex + 3] = alphaByte;
 };
 
 /** `#rgb`, `#rrggbb` or the same without `#` to 0-255 bytes. Anything else is black, as `colorReplacement` does. */
