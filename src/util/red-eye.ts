@@ -135,7 +135,11 @@ export type RedEyeStatus = 'changed' | 'unchanged' | 'no-pupil' | 'empty-region'
 
 export interface RedEyeSegmentation {
   readonly status: Exclude<RedEyeStatus, 'changed' | 'unchanged'> | 'ok';
-  /** Clamped integer region; every array below is row-major over exactly this rectangle. */
+  /**
+   * Clamped integer region; every array below is row-major over exactly this rectangle when the
+   * status is `ok`. For `no-pupil`, `empty-region` and `region-too-large`
+   * the arrays are empty (length 0).
+   */
   readonly region: RedEyeRegion;
   /** Final correction weight per region pixel in 0..1 (feather and catchlight rule applied). */
   readonly weights: Float32Array;
@@ -234,7 +238,8 @@ export const redEyeRegionAroundPoint = (x: number, y: number, radius: number): R
   return { x: Math.floor(x - r), y: Math.floor(y - r), width: Math.ceil(2 * r) + 1, height: Math.ceil(2 * r) + 1 };
 };
 
-const emptyRegion: RedEyeRegion = { x: 0, y: 0, width: 0, height: 0 };
+// Frozen: it is handed out to callers, who must not be able to change it for the next call.
+const emptyRegion: RedEyeRegion = Object.freeze({ x: 0, y: 0, width: 0, height: 0 });
 
 const clampRegion = (image: RedEyeImage, region: RedEyeRegion): RedEyeRegion => {
   const { x, y, width, height } = region;
@@ -280,7 +285,7 @@ const resolveOptions = (options: RedEyeOptions): ResolvedOptions => {
     neutralFloor: clampOr(options.neutralFloor, 10, 0, 255),
     maxPupils: Math.max(1, maxPupils),
     glareFraction:
-      options.glareFraction === undefined || Number.isNaN(options.glareFraction)
+      options.glareFraction === undefined || Number.isNaN(options.glareFraction) || options.glareFraction < 0
         ? mode === 'pet'
           ? 0.35
           : Number.POSITIVE_INFINITY

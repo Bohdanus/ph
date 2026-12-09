@@ -216,6 +216,7 @@ type MockLocator = {
   click: Mock<(options?: { button?: string }) => Promise<void>>;
   count: Mock<() => Promise<number>>;
   dispatchEvent: Mock<(type: string, options?: Record<string, unknown>) => Promise<void>>;
+  evaluateAll: Mock<(read: (elements: never[], arg: never) => unknown, arg: unknown) => Promise<unknown>>;
   first: Mock<() => MockLocator>;
   last: Mock<() => MockLocator>;
   focus: Mock<() => Promise<void>>;
@@ -477,6 +478,14 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
     }
   }
 
+  /** The members of a DOM element that `evaluateAll` page functions read, backed by the fake. */
+  const domLike = (element: FakeElement) => ({
+    getAttribute: (name: string): string | null =>
+      name === 'data-testid' ? element.testId : (element.attributes[name] ?? null),
+    getBoundingClientRect: () => ({ width: element.visible ? 40 : 0, height: element.visible ? 40 : 0 }),
+    checkVisibility: () => element.visible,
+  });
+
   function locatorFor(matches: FakeElement[]): MockLocator {
     const primary = (): FakeElement | undefined => matches[0];
     const locator: MockLocator = {
@@ -501,6 +510,12 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
         const element = primary();
         if (element) dispatchEvent(element, type, options);
       }),
+      // Runs the page function over every match, in one call, as Playwright does in the page.
+      // The matches are handed over as the few DOM members `readRailElements` reads, so the
+      // snapshot a helper takes of this fake is the same shape the browser would give it.
+      evaluateAll: vi.fn(async (read: (elements: never[], arg: never) => unknown, arg: unknown) =>
+        read(matches.map(domLike) as never[], arg as never)
+      ),
       first: vi.fn(() => locator),
       last: vi.fn(() => locatorFor(matches.length ? [matches[matches.length - 1]] : [])),
       focus: vi.fn(async () => {
@@ -626,10 +641,13 @@ function addOverflowTile(
     tools.map((tool) => ({ testId: flyoutItemTestId(tool.name, tool.label) })),
     { visible: false }
   );
-  const tile = dom.add({
+  const tile: FakeElement = dom.add({
     testId: 'tool-overflow-tile',
     onContextMenu: () => {
       menu.visible = true;
+      // The app reports which tile's flyout is open on the tile itself, and the helper waits
+      // for exactly that before it trusts the menu.
+      tile.attributes['aria-expanded'] = 'true';
     },
   });
   return { tile, menu, items };
@@ -644,6 +662,11 @@ function addOverflowTile(
 const TOOLBAR_TOOLS: ReadonlyArray<{ readonly name: string; readonly label: string }> = toolbarMap.flatMap((group) =>
   group.flatMap((menu) => menu.map((tool) => ({ name: tool.name, label: tool.label })))
 );
+
+/** Whether the one rail snapshot the helpers take named this tile among the ids it reads. */
+function askedForTileInSnapshot(dom: FakeDom, testId: string): boolean {
+  return dom.mocks.getByTestId.mock.calls.some(([asked]) => asked instanceof RegExp && asked.test(testId));
+}
 
 function visibilityCheckFor(element: FakeElement): { options?: { timeout?: number } } | undefined {
   return visibilityChecks.find((check) => check.target.__elements[0] === element);
@@ -1106,10 +1129,11 @@ describe('Toolbar Helpers', () => {
       await clickToolButton(dom.page, 'Select & Move');
       const locator = getToolButton(dom.page, 'Select & Move');
 
-      expect(dom.mocks.getByTestId.mock.calls.map(([testId]) => testId)).toEqual([
-        toolButtonTestId('Select & Move'),
-        toolButtonTestId('Select & Move'),
-      ]);
+      // The rail snapshot is read first, with ONE pattern that names the tile among others; the
+      // two string lookups after it are the click and `getToolButton`, and they must agree.
+      expect(dom.mocks.getByTestId.mock.calls.map(([testId]) => testId).filter((id) => typeof id === 'string')).toEqual(
+        [toolButtonTestId('Select & Move'), toolButtonTestId('Select & Move')]
+      );
       expect(await locator.count()).toBe(1);
     });
 
@@ -1119,7 +1143,7 @@ describe('Toolbar Helpers', () => {
 
       await clickToolButton(dom.page, 'Select & Move');
 
-      expect(dom.mocks.getByTestId).toHaveBeenCalledWith(toolButtonTestId('Select & Move'));
+      expect(askedForTileInSnapshot(dom, toolButtonTestId('Select & Move'))).toBe(true);
       expect(dom.clicked).toEqual([legacyButton]);
     });
 
@@ -1175,7 +1199,7 @@ describe('Toolbar Helpers', () => {
 
       await clickToolButton(dom.page, 'reposition');
 
-      expect(dom.mocks.getByTestId).toHaveBeenCalledWith(toolButtonTestId('reposition'));
+      expect(askedForTileInSnapshot(dom, toolButtonTestId('reposition'))).toBe(true);
       expect(dom.clicked).toEqual([legacyButton]);
       expect(dom.clicked).not.toContain(internalNameButton);
     });
@@ -1492,7 +1516,9 @@ describe('Toolbar Helpers', () => {
       const dom = createFakeDom();
       dom.add({ testId: 'tool-button-reposition', visible: false });
 
-      await expect(openToolFlyout(dom.page, 'Select & Move')).rejects.toThrow(/toBeVisible\(\)/);
+      await expect(openToolFlyout(dom.page, 'Select & Move')).rejects.toThrow(
+        /no tile and no More Tools flyout offers tool/
+      );
       expect(dom.dispatched).toEqual([]);
     });
 
@@ -2182,11 +2208,10 @@ describe('Toolbar Helpers', () => {
         await expect(clickToolButton(dom.page, '   ')).rejects.toThrow(/no clickable button found for tool " {3}"/);
       });
 
-      it.fails('openToolFlyout rejects an empty tool name instead of timing out on toBeVisible', async () => {
-        // Unlike clickToolButton, openToolFlyout has no role fallback — it asserts
-        // visibility directly. With "" it looks for `tool-button-` and times out, which
-        // is a genuine failure but a poor one: the error names no tool, so the caller
-        // cannot tell which name was wrong. A dedicated guard would name it.
+      it('openToolFlyout rejects an empty tool name with an error that says what was missing', async () => {
+        // Unlike clickToolButton, openToolFlyout has no role fallback. With "" it looks for
+        // `tool-button-`; it used to wait out `toBeVisible` and name nothing, and it now
+        // reports "no tile and no More Tools flyout offers tool" with the rail's state.
         const dom = createFakeDom();
         dom.add({ testId: 'tool-button-brush' });
 

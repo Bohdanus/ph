@@ -24,7 +24,7 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
  * It is NOT registered anywhere. Wiring it in is the integrator's change; see the handoff.
  *
  * RESOURCE BUDGET. The engine works on a Float32 copy of the stroke's bounding region, about 37
- * bytes per pixel (about 68 with `preserveTexture`). A long stroke across a big canvas could
+ * bytes per pixel (about 113 with `preserveTexture`, measured 9 Dec 2026). A long stroke across a big canvas could
  * therefore need gigabytes, so a stroke whose region exceeds the budget below is handed to the
  * shipped `smudge` processor instead of risking an out-of-memory tab.
  */
@@ -60,7 +60,7 @@ export const SMUDGE_PICKUP_SPACING = SMUDGE_DEFAULT_SPACING;
 
 /** Region pixels above which the stroke falls back to the shipped smudge: about 0.9 GB of working memory. */
 export const SMUDGE_PICKUP_MAX_REGION_PIXELS = 24_000_000;
-/** The same limit with `preserveTexture`, whose guided filter needs about twice the working memory. */
+/** The same limit with `preserveTexture`, whose guided filter needs about three times the working memory (about 113 bytes per pixel). */
 export const SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS = 8_000_000;
 
 export type PixelRect = { x: number; y: number; width: number; height: number };
