@@ -19,6 +19,9 @@
  * - Atmospheric light is the brightest source pixel among the top 0.2 percent of the dark channel, so a
  *   bright white object alone does not define it. An override lets tiles share one A.
  * - The floor on t is applied after the strength blend, so a hazy-white region cannot be divided by ~0.
+ * - Fully transparent pixels (alpha 0) carry no visible colour, so their RGB is ignored: they are skipped
+ *   when picking A, count as non-dark (1) in the dark channel, and are treated as pure atmosphere (RGB = A)
+ *   in the guided filter's guide. Their RGB is still dehazed and their alpha copied.
  */
 
 export type Rgb = readonly [number, number, number];
@@ -58,18 +61,25 @@ export const DEFAULT_GUIDED_EPSILON = 1e-4;
 export const T_FLOOR = 0.12;
 /** Keeps I / A finite when a channel of A is zero. */
 export const MIN_ATMOSPHERE = 1 / 255;
-/** The bake holds a few float planes, so very large frames are refused rather than OOM. */
-export const DEFAULT_MAX_PIXELS = 40_000_000;
+/**
+ * The bake peaks at about six Float32 planes (24 bytes per pixel, ~384 MB at the default), so very large
+ * frames are refused rather than OOM.
+ */
+export const DEFAULT_MAX_PIXELS = 16_000_000;
 
 function assertImage(data: ArrayLike<number>, width: number, height: number, maxPixels: number): void {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-    throw new RangeError(`dehaze: size must be positive integers, got ${width}x${height}`);
-  }
+  assertSize(width, height);
   if (width * height > maxPixels) {
     throw new RangeError(`dehaze: ${width}x${height} exceeds the ${maxPixels} pixel limit`);
   }
   if (data.length !== width * height * 4) {
     throw new RangeError(`dehaze: expected ${width * height * 4} RGBA values, got ${data.length}`);
+  }
+}
+
+function assertSize(width: number, height: number): void {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    throw new RangeError(`dehaze: size must be positive integers, got ${width}x${height}`);
   }
 }
 
@@ -81,37 +91,52 @@ function finiteIn(value: number | undefined, fallback: number, min: number, max:
   return value;
 }
 
-/** Sliding-window minimum along one axis with the window clamped at the borders. */
+/**
+ * Sliding-window minimum along one axis with the window clamped at the borders, in O(n) per line
+ * regardless of the radius (van Herk / Gil-Werman). The line is padded with +Infinity on both sides,
+ * which makes the clamped window equal to the padded one. `g` and `h` are scratch of at least
+ * `length + 2 * radius` for the longer axis.
+ */
 function minFilterAxis(
   src: Float32Array,
   dst: Float32Array,
   w: number,
   h: number,
   radius: number,
-  horizontal: boolean
+  horizontal: boolean,
+  g: Float32Array,
+  hs: Float32Array
 ) {
   const lines = horizontal ? h : w;
   const length = horizontal ? w : h;
   const stride = horizontal ? 1 : w;
   const lineStride = horizontal ? w : 1;
+  // A window wider than the line covers all of it; capping keeps the scratch bounded.
+  const r = Math.min(radius, length - 1);
+  const k = 2 * r + 1;
+  const padded = length + 2 * r;
   for (let line = 0; line < lines; line++) {
     const base = line * lineStride;
-    for (let i = 0; i < length; i++) {
-      const lo = Math.max(0, i - radius);
-      const hi = Math.min(length - 1, i + radius);
-      let m = Infinity;
-      for (let j = lo; j <= hi; j++) {
-        const v = src[base + j * stride]!;
-        if (v < m) m = v;
-      }
-      dst[base + i * stride] = m;
+    // Prefix minima within blocks of k (g) and suffix minima within blocks of k (hs).
+    for (let j = 0; j < padded; j++) {
+      const i = j - r;
+      const v = i < 0 || i >= length ? Infinity : src[base + i * stride]!;
+      g[j] = j % k === 0 ? v : Math.min(g[j - 1]!, v);
     }
+    for (let j = padded - 1; j >= 0; j--) {
+      const i = j - r;
+      const v = i < 0 || i >= length ? Infinity : src[base + i * stride]!;
+      hs[j] = j === padded - 1 || (j + 1) % k === 0 ? v : Math.min(hs[j + 1]!, v);
+    }
+    // Output i covers padded [i, i + k - 1].
+    for (let i = 0; i < length; i++) dst[base + i * stride] = Math.min(hs[i]!, g[i + k - 1]!);
   }
 }
 
 /**
- * Per-pixel minimum over RGB of I / A, then the minimum over a patch. Alpha is ignored. Windows are clamped
- * at the borders. Values can exceed 1 when A is below the pixel (I > A); the bake clamps before use.
+ * Per-pixel minimum over RGB of I / A, then the minimum over a patch. Fully transparent pixels count as 1
+ * (non-dark) whatever their RGB. Windows are clamped at the borders. Values can exceed 1 when A is below the
+ * pixel (I > A); the bake clamps before use.
  */
 export function darkChannel(
   rgba: ArrayLike<number>,
@@ -121,7 +146,7 @@ export function darkChannel(
   atmosphere: Rgb = [1, 1, 1]
 ): Float32Array {
   assertImage(rgba, width, height, Number.MAX_SAFE_INTEGER);
-  if (!Number.isInteger(patchSize) || patchSize < 1 || patchSize % 2 === 0) {
+  if (!Number.isSafeInteger(patchSize) || patchSize < 1 || patchSize % 2 === 0) {
     throw new RangeError(`dehaze: patchSize must be a positive odd integer, got ${patchSize}`);
   }
   const n = width * height;
@@ -130,27 +155,45 @@ export function darkChannel(
   const ag = Math.max(atmosphere[1], MIN_ATMOSPHERE);
   const ab = Math.max(atmosphere[2], MIN_ATMOSPHERE);
   for (let p = 0, o = 0; p < n; p++, o += 4) {
-    minRgb[p] = Math.min(rgba[o]! / 255 / ar, rgba[o + 1]! / 255 / ag, rgba[o + 2]! / 255 / ab);
+    minRgb[p] = rgba[o + 3] === 0 ? 1 : Math.min(rgba[o]! / 255 / ar, rgba[o + 1]! / 255 / ag, rgba[o + 2]! / 255 / ab);
   }
-  const radius = (patchSize - 1) >> 1;
+  const radius = (patchSize - 1) / 2;
   const tmp = new Float32Array(n);
-  minFilterAxis(minRgb, tmp, width, height, radius, true);
-  minFilterAxis(tmp, minRgb, width, height, radius, false);
+  const longest = Math.max(width, height);
+  const scratch = longest + 2 * Math.min(radius, longest - 1);
+  const g = new Float32Array(scratch);
+  const hs = new Float32Array(scratch);
+  minFilterAxis(minRgb, tmp, width, height, radius, true, g, hs);
+  minFilterAxis(tmp, minRgb, width, height, radius, false, g, hs);
   return minRgb;
 }
 
-/** Colour of the most intense source pixel among those with the highest dark-channel values. */
+/**
+ * Colour of the most intense source pixel among those with the highest dark-channel values. Fully
+ * transparent pixels are never candidates; if every pixel is transparent the result is white.
+ */
 export function estimateAtmosphere(
   rgba: ArrayLike<number>,
   dark: Float32Array,
   fraction: number = DEFAULT_ATMOSPHERE_FRACTION
 ): Rgb {
   const n = dark.length;
-  const count = Math.max(1, Math.ceil(n * fraction));
+  if (rgba.length !== n * 4) {
+    throw new RangeError(`dehaze: expected ${n * 4} RGBA values for ${n} dark-channel values, got ${rgba.length}`);
+  }
+  finiteIn(fraction, DEFAULT_ATMOSPHERE_FRACTION, 1e-6, 1, 'atmosphereFraction');
   // Select the `count` largest dark-channel values without sorting every pixel: histogram them.
   const BINS = 4096;
+  const binOf = (p: number) => Math.min(BINS - 1, Math.max(0, Math.floor(Math.min(1, dark[p]!) * (BINS - 1))));
   const hist = new Uint32Array(BINS);
-  for (let p = 0; p < n; p++) hist[Math.min(BINS - 1, Math.floor(Math.min(1, dark[p]!) * (BINS - 1)))]!++;
+  let opaque = 0;
+  for (let p = 0; p < n; p++) {
+    if (rgba[p * 4 + 3] === 0) continue;
+    hist[binOf(p)]!++;
+    opaque++;
+  }
+  if (opaque === 0) return [1, 1, 1];
+  const count = Math.max(1, Math.ceil(opaque * fraction));
   let bin = BINS - 1;
   for (let taken = 0; bin > 0; bin--) {
     taken += hist[bin]!;
@@ -159,26 +202,33 @@ export function estimateAtmosphere(
   let best = -1;
   let bestIntensity = -1;
   for (let p = 0; p < n; p++) {
-    if (Math.floor(Math.min(1, dark[p]!) * (BINS - 1)) < bin) continue;
     const o = p * 4;
+    if (rgba[o + 3] === 0 || binOf(p) < bin) continue;
     const intensity = rgba[o]! + rgba[o + 1]! + rgba[o + 2]!;
     if (intensity > bestIntensity) {
       bestIntensity = intensity;
       best = o;
     }
   }
-  const o = best < 0 ? 0 : best;
   return [
-    Math.max(rgba[o]! / 255, MIN_ATMOSPHERE),
-    Math.max(rgba[o + 1]! / 255, MIN_ATMOSPHERE),
-    Math.max(rgba[o + 2]! / 255, MIN_ATMOSPHERE),
+    Math.max(rgba[best]! / 255, MIN_ATMOSPHERE),
+    Math.max(rgba[best + 1]! / 255, MIN_ATMOSPHERE),
+    Math.max(rgba[best + 2]! / 255, MIN_ATMOSPHERE),
   ];
 }
 
-/** Box mean with a window clamped at the borders, normalised by the real window size. */
-function boxMean(src: Float64Array, w: number, h: number, r: number): Float64Array {
-  const tmp = new Float64Array(w * h);
-  const out = new Float64Array(w * h);
+/**
+ * Box mean with a window clamped at the borders, normalised by the real window size. Writes into `out`,
+ * which may be `src` (the horizontal pass finishes into `tmp` before `out` is written). Sums run in doubles.
+ */
+function boxMean(
+  src: Float32Array,
+  out: Float32Array,
+  tmp: Float32Array,
+  w: number,
+  h: number,
+  r: number
+): Float32Array {
   for (let y = 0; y < h; y++) {
     const row = y * w;
     let sum = 0;
@@ -211,7 +261,10 @@ function boxMean(src: Float64Array, w: number, h: number, r: number): Float64Arr
   return out;
 }
 
-/** Guided filter (He et al.) with a single-channel guide. Returns `input` smoothed along the guide's edges. */
+/**
+ * Guided filter (He et al.) with a single-channel guide. Returns `input` smoothed along the guide's edges.
+ * Uses five Float32 planes (including the result); the inputs are not modified.
+ */
 export function guidedFilter(
   guide: Float32Array,
   input: Float32Array,
@@ -220,32 +273,42 @@ export function guidedFilter(
   radius: number = DEFAULT_GUIDED_RADIUS,
   epsilon: number = DEFAULT_GUIDED_EPSILON
 ): Float32Array {
+  assertSize(width, height);
+  if (!Number.isSafeInteger(radius) || radius < 0) {
+    throw new RangeError(`dehaze: guided radius must be a non-negative integer, got ${radius}`);
+  }
+  if (!Number.isFinite(epsilon) || epsilon <= 0) {
+    throw new RangeError(`dehaze: guided epsilon must be finite and positive, got ${epsilon}`);
+  }
   const n = width * height;
-  if (guide.length !== n || input.length !== n) throw new RangeError('dehaze: guide and input must be width*height');
-  const I = Float64Array.from(guide);
-  const P = Float64Array.from(input);
-  const II = new Float64Array(n);
-  const IP = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    II[i] = I[i]! * I[i]!;
-    IP[i] = I[i]! * P[i]!;
+  if (guide.length !== n || input.length !== n) {
+    throw new RangeError(
+      `dehaze: guide and input must be ${width}x${height} = ${n}, got ${guide.length} and ${input.length}`
+    );
   }
-  const mI = boxMean(I, width, height, radius);
-  const mP = boxMean(P, width, height, radius);
-  const mII = boxMean(II, width, height, radius);
-  const mIP = boxMean(IP, width, height, radius);
-  const a = new Float64Array(n);
-  const b = new Float64Array(n);
+  const tmp = new Float32Array(n);
+  const mI = boxMean(guide, new Float32Array(n), tmp, width, height, radius);
+  const mP = boxMean(input, new Float32Array(n), tmp, width, height, radius);
+  // These two planes hold I*I and I*P, then their means, then the coefficients a and b, then their means.
+  const ab0 = new Float32Array(n);
+  const ab1 = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const variance = mII[i]! - mI[i]! * mI[i]!;
-    const covariance = mIP[i]! - mI[i]! * mP[i]!;
-    a[i] = covariance / (Math.max(variance, 0) + epsilon);
-    b[i] = mP[i]! - a[i]! * mI[i]!;
+    ab0[i] = guide[i]! * guide[i]!;
+    ab1[i] = guide[i]! * input[i]!;
   }
-  const mA = boxMean(a, width, height, radius);
-  const mB = boxMean(b, width, height, radius);
-  const q = new Float32Array(n);
-  for (let i = 0; i < n; i++) q[i] = mA[i]! * I[i]! + mB[i]!;
+  boxMean(ab0, ab0, tmp, width, height, radius);
+  boxMean(ab1, ab1, tmp, width, height, radius);
+  for (let i = 0; i < n; i++) {
+    const variance = ab0[i]! - mI[i]! * mI[i]!;
+    const covariance = ab1[i]! - mI[i]! * mP[i]!;
+    const a = covariance / (Math.max(variance, 0) + epsilon);
+    ab0[i] = a;
+    ab1[i] = mP[i]! - a * mI[i]!;
+  }
+  boxMean(ab0, ab0, tmp, width, height, radius);
+  boxMean(ab1, ab1, tmp, width, height, radius);
+  const q = mP; // mP is no longer needed: reuse it for the result.
+  for (let i = 0; i < n; i++) q[i] = ab0[i]! * guide[i]! + ab1[i]!;
   return q;
 }
 
@@ -256,7 +319,8 @@ export function bakeDehaze(
   height: number,
   options: BakeOptions = {}
 ): DehazeBake {
-  assertImage(rgba, width, height, options.maxPixels ?? DEFAULT_MAX_PIXELS);
+  const maxPixels = finiteIn(options.maxPixels, DEFAULT_MAX_PIXELS, 1, Number.MAX_SAFE_INTEGER, 'maxPixels');
+  assertImage(rgba, width, height, maxPixels);
   const patchSize = options.patchSize ?? DEFAULT_PATCH_SIZE;
   const fraction = finiteIn(options.atmosphereFraction, DEFAULT_ATMOSPHERE_FRACTION, 1e-6, 1, 'atmosphereFraction');
   const omega = finiteIn(options.omega, DEFAULT_OMEGA, 0, 1, 'omega');
@@ -275,13 +339,14 @@ export function bakeDehaze(
     atmosphere = estimateAtmosphere(rgba, darkChannel(rgba, width, height, patchSize), fraction);
   }
 
-  const dark = darkChannel(rgba, width, height, patchSize, atmosphere);
+  // The dark channel buffer becomes the rough transmission in place.
+  const rough = darkChannel(rgba, width, height, patchSize, atmosphere);
   const n = width * height;
-  const rough = new Float32Array(n);
   const gray = new Float32Array(n);
+  const grayA = 0.299 * atmosphere[0] + 0.587 * atmosphere[1] + 0.114 * atmosphere[2];
   for (let p = 0, o = 0; p < n; p++, o += 4) {
-    rough[p] = 1 - omega * Math.min(1, dark[p]!);
-    gray[p] = (0.299 * rgba[o]! + 0.587 * rgba[o + 1]! + 0.114 * rgba[o + 2]!) / 255;
+    rough[p] = 1 - omega * Math.min(1, rough[p]!);
+    gray[p] = rgba[o + 3] === 0 ? grayA : (0.299 * rgba[o]! + 0.587 * rgba[o + 1]! + 0.114 * rgba[o + 2]!) / 255;
   }
   const refined = guidedFilter(gray, rough, width, height, Math.round(radius), epsilon);
   for (let p = 0; p < n; p++) refined[p] = Math.min(1, Math.max(0, refined[p]!));
@@ -296,9 +361,12 @@ export function applyDehaze(rgba: ArrayLike<number>, bake: DehazeBake, strength:
   const { width, height, transmission, atmosphere } = bake;
   assertImage(rgba, width, height, Number.MAX_SAFE_INTEGER);
   if (!Number.isFinite(strength)) throw new RangeError(`dehaze: strength must be finite, got ${strength}`);
+  const n = width * height;
+  if (transmission.length !== n) {
+    throw new RangeError(`dehaze: bake transmission has ${transmission.length} values, expected ${n}`);
+  }
   const s = Math.min(1, Math.max(0, strength));
   const out = new Uint8ClampedArray(rgba.length);
-  const n = width * height;
   if (s === 0) {
     for (let i = 0; i < rgba.length; i++) out[i] = rgba[i]!;
     return out;
