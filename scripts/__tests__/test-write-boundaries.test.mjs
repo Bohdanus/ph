@@ -165,6 +165,11 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'drive-fetch.test.mjs': {
+    scope:
+      'The Drive client and the destination are both injected fakes (an in-memory file map and a stub fetch); nothing touches the network, the filesystem or a subprocess.',
+    patterns: '',
+  },
   'ph-lock.test.mjs': {
     scope:
       'Lock keeper, detached owner-group crash, process-group, and queue fixtures use a unique temporary directory and are removed after each test.',
