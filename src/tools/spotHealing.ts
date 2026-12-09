@@ -6,6 +6,7 @@ import {
   type BrushTipSettings,
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, forEachPixelInRect, readRgba } from '../util/pixels.ts';
+import { correctionAt, solvePoissonCorrection } from '../util/poisson-blend.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -22,6 +23,8 @@ export type SpotHealingToolSettings = Omit<SpotHealingToolArgs, 'points'>;
 export const SPOT_HEALING_SPACING_PERCENT = BRUSH_SPACING_DEFAULT;
 
 type PixelSpan = { left: number; top: number; right: number; bottom: number };
+
+const clampChannel = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
 const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
 
@@ -64,10 +67,41 @@ const healDab = (
   const span = dabSpan(center, radius, raster.width, raster.height);
   if (!span) return;
 
+  const weightAt = (x: number, y: number) =>
+    tipAlphaAt(Math.hypot(x - center.x, y - center.y), radius, settings.hardness) * settings.opacity;
+
+  // Seamless (Poisson) fill: the nearby-texture sample keeps its detail and a smooth correction
+  // makes the dab's edge meet the pixels around it.
+  const correction = solvePoissonCorrection({
+    width: raster.width,
+    height: raster.height,
+    span,
+    isInside: (x, y) => weightAt(x, y) > 0,
+    destination: outputData,
+    guidance: (x, y, out) => {
+      const sample = proximitySample(sourceData, raster, center, x, y, radius);
+      out[0] = sample.r;
+      out[1] = sample.g;
+      out[2] = sample.b;
+      out[3] = sample.a;
+    },
+  });
+
   forEachPixelInRect(raster, span, (x, y, byteOffset) => {
-    const weight = tipAlphaAt(Math.hypot(x - center.x, y - center.y), radius, settings.hardness) * settings.opacity;
+    const weight = weightAt(x, y);
     if (!(weight > 0)) return;
-    blendPixel(outputData, byteOffset, proximitySample(sourceData, raster, center, x, y, radius), weight);
+    const sample = proximitySample(sourceData, raster, center, x, y, radius);
+    blendPixel(
+      outputData,
+      byteOffset,
+      {
+        r: clampChannel(sample.r + (correction ? correctionAt(correction, x, y, 0) : 0)),
+        g: clampChannel(sample.g + (correction ? correctionAt(correction, x, y, 1) : 0)),
+        b: clampChannel(sample.b + (correction ? correctionAt(correction, x, y, 2) : 0)),
+        a: sample.a,
+      },
+      weight
+    );
   });
 };
 
