@@ -46,15 +46,15 @@ Known gaps recorded on the tickets, not fixed here:
 
 ## Dependency state of the first wave
 
-| Ticket                 | Waits on       | State                                         |
-| ---------------------- | -------------- | --------------------------------------------- |
-| PEWORK-91              | nothing        | this document                                 |
-| PEWORK-92              | 91             | landed (`ph-history-admission.md`), in Review |
-| PEWORK-87              | 91, 81         | landed (`src/engine/contracts`), in Review    |
-| PEWORK-89              | 91, 92         | unblocked once 92 leaves Review               |
-| PEWORK-84              | 92, 89         | blocked                                       |
-| PEWORK-93              | 92, 89, 87     | blocked                                       |
-| PEWORK-88, 94, 98, 101 | 88 / 101 chain | blocked; 94 and 98 need 101                   |
+| Ticket                 | Waits on       | State                                    |
+| ---------------------- | -------------- | ---------------------------------------- |
+| PEWORK-91              | nothing        | this document                            |
+| PEWORK-92              | 91             | landed (`ph-history-admission.md`), Done |
+| PEWORK-87              | 91, 81         | landed (`src/engine/contracts`), Done    |
+| PEWORK-89              | 91, 92         | unblocked, 92 is Done and 91 landed      |
+| PEWORK-84              | 92, 89         | blocked                                  |
+| PEWORK-93              | 92, 89, 87     | blocked                                  |
+| PEWORK-88, 94, 98, 101 | 88 / 101 chain | blocked; 94 and 98 need 101              |
 
 ## Host target (PEWORK-172)
 
