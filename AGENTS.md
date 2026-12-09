@@ -76,6 +76,12 @@ Keep pixel-substitution tools such as Color Replacement on their own args, proce
 - Before cleanup, run the ownership/inventory checks described above. The owner path is `npm run dispose -- --self`; an abandoned sweep requires `npm run dispose -- --abandoned --dry-run`, human review of the preview, then the exact displayed hash in `--confirm-abandoned`. Named disposal still uses the fresh inventory and full Codex owner audit. The tool archives Git-visible unlanded or uncommitted content before removal. Never force removal, hand-delete worktree directories, or use `git stash`.
 - A task is complete only when reviewed work is landed/released or a durable handoff marks it `blocked`, `unproven`, or `obsolete`.
 
+## Definition Of Done
+
+Never stop at landed. Done means, in order: Drive patch read and its adopt or reject stated in the commit; fresh read-only review with a negative control (two if cross-module); diff audit for stray files and stale docs; main:landing, push origin, node scripts/mirror-ff.mjs from a clean worktree (never ~/ph); node scripts/ci-brief.mjs <sha> --base <earlier sha> with every red job attributed; card evidence updated at Review, Done only with independent review, origin and mirror at the sha, and CI on that sha. Then list loose ends and take the next card.
+
+Keep tool output small: shape MCP queries (left(), limit, (fn(...)).state), never read raw CI logs. Traps: docs/AGENT-GOTCHAS.md.
+
 ## Gates And Documentation
 
 - Commit runs lint-staged, then typecheck/build; push runs the full suite. Never weaken gates or casually re-record baselines. ADR-0002 is a narrow, explicit tolerance for legacy-vs-durable parity only; see [`docs/TESTING.md#gates`](docs/TESTING.md).

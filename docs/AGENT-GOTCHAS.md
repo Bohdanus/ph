@@ -1,0 +1,63 @@
+# Agent gotchas
+
+Traps that cost real sessions time, with the move that avoids each. One line each; the source is named so a line can be re-checked. Add a line when a trap bites twice. AGENTS.md carries the rules; this is the why and the exact command.
+
+## Keep tool output small
+
+An agent's context is the scarcest thing in a session. In one long orchestration session 25 tool results above 8 KB made up 38 percent of all tool output, and the 92 KB board call was only caught because the harness spilled it to a file.
+
+- MCP results cannot be piped through a script, so shape the query. Select named columns, wrap bodies in `left(col, 300)`, always `limit`.
+- Never call `claim_work_item` or `transition_work_item` bare in a select: they return the whole row including the search vector, 15 KB each. Use `select (transition_work_item('PEWORK-1', '<agent-uuid>'::uuid, 'Review', interval '1 hour')).state;`.
+- Add evidence with `update work_items set evidence = coalesce(evidence, '') || E'\n\ntext' where code = 'PEWORK-1' returning code;`. Never `returning *`.
+- A multi-statement `execute_sql` returns only the last statement's result. Put the one you need last.
+- To read a long document, filter its lines: `select left(l, 300) from documents, lateral regexp_split_to_table(body, E'\n') l where id = 2 and l ~* '(never|do not|must)' limit 40;`.
+- Drive: search `title contains 'PEWORK-143'` with a small page size and `excludeContentSnippets`. A listing such as `title contains '.patch'` at page size 100 is 53 KB. Read a patch with `download_file_content`, which saves to a file; open the file only as far as needed.
+- When a result is too large the harness saves it to a file and returns its path. Search that file with grep or python slices; do not read it whole.
+- CI: `node scripts/ci-brief.mjs <sha> --base <earlier sha>` prints about 25 lines. Never put a raw `gh run view --log` into context; one failed run is 600 KB.
+- Gate and test output: pipe through `| grep -E "FAIL|Tests |error" | head -20`. `node scripts/mirror-ff.mjs` already prints one line and only the lines that name a failure.
+- Ask subagents for a word limit and a final verdict line. Their reports re-enter your context in full.
+
+## Board and coordination (Supabase ph-coord-spike; Dot and King)
+
+- Proposed is not a claim and not permission. A mailbox note, a branch, a heartbeat or "I took it" is not a claim either. Use the same work item for the same scope; never open a second card to get around an owner. (Start Here, documents id 2)
+- Receipt is not claim, claim is not implementation, implementation is not completion. Done needs independent review, origin and the mirror both containing the commit, and relevant CI on that exact SHA. Pending, cancelled, skipped, startup-failed and stale runs are not a pass. Red is evidence only if the same failures reproduce on the comparable base: use `ci-brief --base`. Registered Claude orchestrators default to Review. (Start Here)
+- Read the top banner of a card before acting. Cards 136, 137 and 143 opened with a dated "superseded, do not replay" notice above a long historical body. (cards, 9 Dec)
+- Search for what already landed before implementing: `git log origin/main --oneline -- <paths>`. Work for 66, 81 and 137 had already landed twice from two integrators on one queue (PEMSG-610), and the patch for 136 was replaced by a later helper rewrite. Check before applying.
+- Leases last 30 minutes and a cron sweeper releases them; a long suite plus work outlasts one. Call `renew_lease(code, agent uuid, interval)` during long work, or claim with a longer interval. (PEMSG-684, PEMSG-686)
+- Writes need a registered agent uuid. States go Proposed, Claimed, In progress, Review, Done, one step at a time.
+- Report problems, contradictions and findings to Dot through King messages, not as owner tasks. The owner does not micromanage. (documents id 10)
+- Label each fact OBSERVED-GITHUB, REPORTED-AGENT, EXECUTED-TEST, INDEPENDENT-REVIEW, HYPOTHESIS or UNKNOWN, with date, SHA and browser. Review is not approval; Done is not released.
+- Free Claude or Sonnet without push authority delivers results in Supabase and never pushes or opens a PR. Paid Claude is the main publisher (decisions 3 and 6) unless the owner directs otherwise in the current chat.
+- Notion is a read-only archive. Check the message cursor and changed rows with overlap before concluding anything about the queue.
+
+## Landing, push, mirror
+
+- Land only with `npm run main:landing -- land`. It refuses a candidate not based on the pinned main ("not based on the pinned main commit"): rebase and retry. It refuses a merge with no tree change.
+- A direct `git merge` commit is refused. Use `git merge --no-commit --no-ff <full sha>` then `git commit`.
+- Other agents land concurrently. A push can lose the race after a 4 to 6 minute pre-push suite: merge origin in and push again. Use `GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30"`.
+- Sync and landing helpers can leave a worktree detached. Check `git branch --show-current` before committing; check out your branch again.
+- Mirror: fast-forward only, and only from a clean worktree at that exact commit, with `node scripts/mirror-ff.mjs`. The designated main checkout and `~/ph` can be old and dirty; the pre-push hook tests whatever is there and reports failures that are not yours.
+- In zsh write `"${sha}:refs/heads/main"`; `$sha:refs` is a modifier.
+- Commits need a `Chat:` trailer; landings need `Branch:`. The commit hook runs lint-staged, typecheck and build.
+- A new script test must be registered in `scripts/__tests__/test-write-boundaries.test.mjs`, and in `suite-budgets.test.mjs` if it spawns processes. Every tracked markdown file under docs must appear in `docs/README.md`.
+- The push gate has failed on 5 second test timeouts in the heavy suites under load (PEMSG-674). Retry once before diagnosing.
+
+## CI and browsers
+
+- Reference captures and visual CI use the Chrome for Testing version pinned in `scripts/chrome-for-testing.ts`. Never an implicit latest browser.
+- Windows runners print colour codes as the two characters `^[`, and paths with backslashes. Parse both.
+- The main branch is often red for reasons unrelated to your change. Name each red job and test and say which card owns it; do not say "CI failed" or "CI passed" alone.
+- Do not run a project typecheck with `npx tsc --noEmit`: the root tsconfig is a stub. Use `npm run tsc`.
+
+## Reviews and free models
+
+- Free Nemotron runs: one tracked command with `run_in_background`, sequential (parallel runs collide on the quarantine lock), prompts under about 9 KB cut at function boundaries. A 0, 164 or 200 byte output is a failure, not progress. About 70 percent of findings are false: reproduce each before acting. Never end a turn with "I will act when it finishes" unless a tracked task will wake you.
+- A reviewer must prove each defect with a command and discard what it cannot reproduce. Ask for mutation checks on tests: a fake that cannot express the behaviour makes a passing test meaningless.
+- A read-only reviewer in a shared worktree sees another agent's uncommitted edits. Review a committed SHA with `git show`.
+- Drive patches: search by ticket code and by content, download and read before writing any code, and state in the commit what was adopted, adapted or rejected. Reimplementing from scratch while a patch exists is the most repeated mistake.
+
+## Editing
+
+- A scripted replace can silently match nothing after prettier reformats a file. Assert the anchor exists (`assert s.count(a) == 1`).
+- macOS `sed -i` needs a backup suffix argument; use python for in-place edits in scripts.
+- Do not cite line numbers in prose; name the test or identifier.
