@@ -230,7 +230,16 @@ describe('summarizeJobs', () => {
       { name: 'c   d', conclusion: 'failure', status: 'completed' },
       { name: 'e', conclusion: null, status: 'in_progress' },
     ]);
-    expect(summary).toEqual({ ok: 2, bad: ['failure c d', 'in_progress e'], badNames: ['c d', 'e'] });
+    expect(summary).toEqual({ ok: 2, running: 1, bad: ['failure c d'], badNames: ['c d'] });
+  });
+
+  it('counts a job without a conclusion as running, not red, whether gh gives null or an empty string', () => {
+    const summary = summarizeJobs([
+      { name: 'a', conclusion: '', status: 'in_progress' },
+      { name: 'b', conclusion: null, status: 'queued' },
+      { name: 'c', conclusion: 'cancelled', status: 'completed' },
+    ]);
+    expect(summary).toMatchObject({ ok: 0, running: 2, bad: ['cancelled c'] });
   });
 });
 
@@ -248,7 +257,7 @@ const failures = (failed = [], flaky = [], jobsWithTests = [], causes = []) => (
   causes,
   jobsWithTests,
 });
-const jobs = (...names) => ({ ok: 5, bad: names.map((name) => `failure ${name}`), badNames: names });
+const jobs = (...names) => ({ ok: 5, running: 0, bad: names.map((name) => `failure ${name}`), badNames: names });
 /** @param {object} [over] */
 const reading = (over = {}) => ({
   run: run(2, 'b'.repeat(40)),
@@ -523,6 +532,17 @@ describe('readRun: log status', () => {
     const result = readRun('123456789', 'o/r', runGh);
     expect(result.logStatus).toBe('partial');
     expect(result.head.failed).toHaveLength(2);
+  });
+
+  it('does not ask for a failed log while the run is still going', () => {
+    const running = JSON.stringify({
+      ...run(9, 'f', null, 'in_progress'),
+      jobs: [{ name: 'e2e', conclusion: 'failure', status: 'completed' }],
+    });
+    const { runGh, calls } = fakeGh([[isView, running]]);
+    const result = readRun('123456789', 'o/r', runGh);
+    expect(calls.some(isLog)).toBe(false);
+    expect(assess(result).reasons.join()).toContain('not completed');
   });
 
   it('marks a log gh could not return at all as missing, never as zero failures that pass', () => {
