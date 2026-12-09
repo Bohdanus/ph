@@ -25,6 +25,7 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - Search for what already landed before implementing: `git log origin/main --oneline -- <paths>`. Work for 66, 81 and 137 had already landed twice from two integrators on one queue (PEMSG-610), and the patch for 136 was replaced by a later helper rewrite. Check before applying.
 - Leases last 30 minutes and a cron sweeper releases them; a long suite plus work outlasts one. Call `renew_lease(code, agent uuid, interval)` during long work, or claim with a longer interval. (PEMSG-684, PEMSG-686)
 - Writes need a registered agent uuid. States go Proposed, Claimed, In progress, Review, Done, one step at a time.
+- New cards: `insert into work_items (title, body, lane, created_by, dependencies)` with `dependencies` as an array literal such as `'{PEWORK-188}'` or `'{}'`; the code is allocated by a sequence. A duplicate-key error on the code means another agent took that number in the same moment: retry the same insert. A claimed card cannot go straight to Review: go through In progress.
 - Report problems, contradictions and findings to Dot through King messages, not as owner tasks. The owner does not micromanage. (documents id 10)
 - Label each fact OBSERVED-GITHUB, REPORTED-AGENT, EXECUTED-TEST, INDEPENDENT-REVIEW, HYPOTHESIS or UNKNOWN, with date, SHA and browser. Review is not approval; Done is not released.
 - Free Claude or Sonnet without push authority delivers results in Supabase and never pushes or opens a PR. Paid Claude is the main publisher (decisions 3 and 6) unless the owner directs otherwise in the current chat.
@@ -37,6 +38,7 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - Other agents land concurrently. A push can lose the race after a 4 to 6 minute pre-push suite: merge origin in and push again. Use `GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30"`.
 - Sync and landing helpers can leave a worktree detached. Check `git branch --show-current` before committing; check out your branch again.
 - Mirror: fast-forward only, and only from a clean worktree at that exact commit, with `node scripts/mirror-ff.mjs`. The designated main checkout and `~/ph` can be old and dirty; the pre-push hook tests whatever is there and reports failures that are not yours.
+- If mirror-ff says the mirror holds commits origin lacks, another session pushed to the mirror first. Do not force and do not guess: look for a sibling worktree already merging it (`git worktree list`, for example under `~/ph-wt`) before starting a second integration, or two landings race and one is wasted. Land the commit on origin, then fast-forward.
 - In zsh write `"${sha}:refs/heads/main"`; `$sha:refs` is a modifier.
 - Commits need a `Chat:` trailer; landings need `Branch:`. The commit hook runs lint-staged, typecheck and build.
 - A new script test must be registered in `scripts/__tests__/test-write-boundaries.test.mjs`, and in `suite-budgets.test.mjs` if it spawns processes. Every tracked markdown file under docs must appear in `docs/README.md`.
