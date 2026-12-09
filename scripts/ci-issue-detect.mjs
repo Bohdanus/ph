@@ -13,57 +13,87 @@
  *   node scripts/ci-issue-detect.mjs report <run-id>
  */
 
-import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { isEntryPoint } from './lib/entrypoint.mjs';
+import { assertBisectRange, buildBisectScript, parseFirstBadCommit, runCommand } from './ci-bisect.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 const REPORT_DIR = join(REPO_ROOT, '.ci-reports');
 
-function runCommand(cmd, args, options = {}) {
-  const result = spawnSync(cmd, args, {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout: options.timeout || 120000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...options.env },
-    windowsHide: true,
-  });
-  if (result.error) {
-    throw new Error(`${cmd} ${args.join(' ')} failed: ${result.error.message}`);
+export const GH_AUTH_HINT = 'gh is not authenticated: set GH_TOKEN (or GITHUB_TOKEN) or run `gh auth login`';
+
+const GH_AUTH_FAILURE =
+  /gh auth login|GH_TOKEN|GITHUB_TOKEN|not logged in|authentication required|requires authentication|bad credentials|HTTP 401/i;
+const GH_TRANSIENT_FAILURE =
+  /HTTP (?:5\d\d|429)|rate limit|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|connection (?:reset|refused)|temporar|TLS handshake/i;
+
+/** Block the thread for `ms`; the scripts are synchronous throughout, so a timer would not help. */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Call the GitHub REST API through `gh api` and return the parsed JSON.
+ *
+ * Transient failures (network errors, HTTP 5xx or 429, rate limits, timeouts) are retried up
+ * to `attempts` times with doubling backoff. Authentication failures, a missing `gh`, an empty
+ * response and unparseable output fail at once with a message that says what to do. `run` and
+ * `sleep` are injectable so the policy can be tested without a network.
+ */
+export function runGhApi(
+  endpoint,
+  repo,
+  { run = runCommand, sleep = sleepSync, attempts = 3, baseDelayMs = 1000, timeout = 60000 } = {}
+) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let result;
+    try {
+      result = run('gh', ['api', endpoint], { timeout, env: { GH_REPO: repo } });
+    } catch (error) {
+      if (/ENOENT/.test(error.message)) {
+        throw new Error('gh CLI not found on PATH; install it from https://cli.github.com and authenticate it');
+      }
+      lastError = new Error(`gh api ${endpoint} failed: ${error.message}`);
+      if (attempt < attempts) sleep(baseDelayMs * 2 ** (attempt - 1));
+      continue;
+    }
+
+    if (result.status !== 0) {
+      const detail = `${result.stderr}\n${result.stdout}`;
+      if (GH_AUTH_FAILURE.test(detail)) {
+        throw new Error(`${GH_AUTH_HINT} (gh api ${endpoint}: ${result.stderr || result.stdout})`);
+      }
+      lastError = new Error(`gh api ${endpoint} failed (exit ${result.status}): ${result.stderr || result.stdout}`);
+      if (!GH_TRANSIENT_FAILURE.test(detail)) throw lastError;
+      if (attempt < attempts) sleep(baseDelayMs * 2 ** (attempt - 1));
+      continue;
+    }
+
+    if (!result.stdout) {
+      throw new Error(`gh api ${endpoint} returned no output; ${GH_AUTH_HINT}, or check the endpoint and repo`);
+    }
+    try {
+      return JSON.parse(result.stdout);
+    } catch {
+      throw new Error(`gh api ${endpoint} returned output that is not JSON: ${result.stdout.slice(0, 200)}`);
+    }
   }
-  return {
-    status: result.status ?? 1,
-    stdout: String(result.stdout ?? '').trim(),
-    stderr: String(result.stderr ?? '').trim(),
-  };
+  throw new Error(`${lastError.message} (gave up after ${attempts} attempts)`);
 }
 
-function runGhApi(endpoint, repo) {
-  const result = runCommand('gh', ['api', endpoint], { timeout: 60000, env: { ...process.env, GH_REPO: repo } });
-  if (result.status !== 0) throw new Error(`gh api failed: ${result.stderr}`);
-  return JSON.parse(result.stdout);
-}
-
-function ensureReportDir() {
-  if (!existsSync(REPORT_DIR)) {
-    mkdirSync(REPORT_DIR, { recursive: true });
+function ensureReportDir(dir = REPORT_DIR) {
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
   }
-}
-
-function getWorkflowRuns(repo, workflow, branch = 'main', limit = 20) {
-  return runGhApi(`/repos/${repo}/actions/runs?workflow=${workflow}&branch=${branch}&per_page=${limit}`, repo);
 }
 
 function getRunJobs(runId, repo) {
   return runGhApi(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, repo);
-}
-
-function getRunLogs(runId, repo) {
-  const result = runCommand('gh', ['run', 'view', String(runId), '--repo', repo, '--log'], { timeout: 120000 });
-  return result.stdout;
 }
 
 function analyzeRun(runId, repo) {
@@ -111,29 +141,26 @@ function analyzeRun(runId, repo) {
 }
 
 function findPushCommits(repo, sha) {
-  const result = runCommand('gh', ['api', `/repos/${repo}/commits/${sha}`], {
-    timeout: 30000,
-    env: { ...process.env, GH_REPO: repo },
-  });
-  const commit = JSON.parse(result.stdout);
-
-  // Get the push event if available
-  const runResult = runCommand('gh', ['api', `/repos/${repo}/commits/${sha}/check-runs?per_page=100`], {
-    timeout: 30000,
-    env: { ...process.env, GH_REPO: repo },
-  });
-  const checks = JSON.parse(runResult.stdout);
-
-  return {
-    commit,
-    checks: checks.check_runs || [],
-  };
+  return { commit: runGhApi(`/repos/${repo}/commits/${sha}`, repo) };
 }
 
-function getCommitRange(beforeSha, afterSha) {
-  const result = runCommand('git', ['rev-list', '--reverse', `${beforeSha}..${afterSha}`]);
-  if (result.status !== 0) return [];
-  return result.stdout.split('\n').filter(Boolean);
+/**
+ * The commits `beforeSha..afterSha`, oldest first.
+ *
+ * Throws instead of returning an empty list when either end is not a commit in this
+ * checkout (a shallow clone is the usual cause), when `beforeSha` is not an ancestor of
+ * `afterSha`, or when the range holds nothing, so a bad range is never mistaken for a push
+ * that simply had no commits.
+ */
+export function getCommitRange(beforeSha, afterSha, { cwd = REPO_ROOT } = {}) {
+  const range = assertBisectRange(beforeSha, afterSha, { cwd });
+  const result = runCommand('git', ['rev-list', '--reverse', `${range.good}..${range.bad}`], { cwd });
+  if (result.status !== 0) {
+    throw new Error(`git rev-list ${range.good}..${range.bad} failed (exit ${result.status}): ${result.stderr}`);
+  }
+  const commits = result.stdout.split('\n').filter(Boolean);
+  if (commits.length === 0) throw new Error(`No commits between ${range.good} and ${range.bad}`);
+  return commits;
 }
 
 function analyzePush(sha, repo) {
@@ -151,27 +178,49 @@ function analyzePush(sha, repo) {
 
   // If this is a merge commit, get all commits in the merge
   let commitsInPush = [commit.sha];
+  let baseSha = null;
+  let rangeError = null;
   if (commit.parents.length > 1) {
     console.log('\nMerge commit detected. Getting all commits in merge...');
     const firstParent = commit.parents[0].sha;
-    const secondParent = commit.parents[1].sha;
+    baseSha = firstParent;
 
-    const mergeCommits = getCommitRange(firstParent, commit.sha);
-    console.log(`Commits in merge (${mergeCommits.length}):`);
-    for (const c of mergeCommits) {
-      const show = runCommand('git', ['show', '-s', '--format=%h %s', c]);
-      console.log(`  ${show.stdout}`);
+    try {
+      const mergeCommits = getCommitRange(firstParent, commit.sha);
+      console.log(`Commits in merge (${mergeCommits.length}):`);
+      for (const c of mergeCommits) {
+        const show = runCommand('git', ['show', '-s', '--format=%h %s', c]);
+        console.log(`  ${show.stdout}`);
+      }
+      commitsInPush = mergeCommits;
+    } catch (error) {
+      rangeError = error.message;
+      console.error(`Could not list the commits in the merge: ${rangeError}`);
     }
-    commitsInPush = mergeCommits;
   }
 
   return {
     headCommit: commit,
     commitsInPush,
+    baseSha,
+    rangeError,
   };
 }
 
-function runBisectForPush(pushInfo, repo, testScript) {
+/**
+ * Bisect the commits of one push and return `{ firstBadCommit }` or `{ error }`.
+ *
+ * The checkout is always left out of bisect mode: any bisect already in progress is reset
+ * first, and `git bisect reset` runs in a `finally`, so a thrown error or a timeout cannot
+ * strand the working tree on a detached mid-bisect commit. Range problems (unknown commit,
+ * good not an ancestor of bad, empty range) throw before git is touched.
+ */
+export function runBisectForPush(
+  pushInfo,
+  repo,
+  testScript,
+  { cwd = REPO_ROOT, reportDir = REPORT_DIR, run = runCommand, bisectTimeoutMs = 3600000 } = {}
+) {
   console.log(`\n=== Starting bisect for push ===`);
   console.log(`Commits to test: ${pushInfo.commitsInPush.length}`);
 
@@ -180,42 +229,55 @@ function runBisectForPush(pushInfo, repo, testScript) {
     return { firstBadCommit: pushInfo.commitsInPush[0] };
   }
 
-  // The known good commit is the parent of the first commit in the push
+  // The known good commit is the first parent of a merge, otherwise the parent of the oldest commit
   const firstCommit = pushInfo.commitsInPush[0];
-  const parentResult = runCommand('git', ['rev-parse', `${firstCommit}^`]);
-  const knownGood = parentResult.stdout;
+  const knownGood = pushInfo.baseSha || `${firstCommit}^`;
   const knownBad = pushInfo.commitsInPush[pushInfo.commitsInPush.length - 1];
+  const range = assertBisectRange(knownGood, knownBad, { cwd });
 
-  console.log(`Known good (before push): ${knownGood}`);
-  console.log(`Known bad (push HEAD): ${knownBad}`);
+  console.log(`Known good (before push): ${range.good}`);
+  console.log(`Known bad (push HEAD): ${range.bad}`);
 
-  // Write bisect script
-  const script = `#!/bin/bash
-set -e
-${testScript}
-`;
-  const scriptPath = join(REPORT_DIR, 'bisect-test.sh');
-  writeFileSync(scriptPath, script);
-  runCommand('chmod', ['+x', scriptPath]);
+  ensureReportDir(reportDir);
+  const scriptPath = join(reportDir, 'bisect-test.sh');
+  writeFileSync(scriptPath, buildBisectScript(testScript));
+  chmodSync(scriptPath, 0o755);
 
-  // Run bisect
-  runCommand('git', ['bisect', 'start']);
-  runCommand('git', ['bisect', 'bad', knownBad]);
-  runCommand('git', ['bisect', 'good', knownGood]);
+  // A bisect left over from an earlier failed run would be silently restarted by `start`.
+  run('git', ['bisect', 'reset'], { cwd });
+  try {
+    run('git', ['bisect', 'start'], { cwd });
+    run('git', ['bisect', 'bad', range.bad], { cwd });
+    run('git', ['bisect', 'good', range.good], { cwd });
+    const result = run('git', ['bisect', 'run', scriptPath], { cwd, timeout: bisectTimeoutMs });
+    console.log(result.stdout);
 
-  const result = runCommand('git', ['bisect', 'run', scriptPath], { timeout: 3600000 });
-  console.log(result.stdout);
-
-  runCommand('git', ['bisect', 'reset']);
-
-  if (result.stdout.includes('is the first bad commit')) {
-    const match = result.stdout.match(/([a-f0-9]{40}) is the first bad commit/);
-    if (match) {
-      return { firstBadCommit: match[1], bisectOutput: result.stdout };
+    const firstBadCommit = parseFirstBadCommit(result.stdout);
+    if (firstBadCommit) return { firstBadCommit, bisectOutput: result.stdout };
+    const why = result.status !== 0 ? ` (git bisect run exited ${result.status})` : '';
+    return { error: `Bisect did not complete successfully${why}`, bisectOutput: result.stdout };
+  } finally {
+    try {
+      run('git', ['bisect', 'reset'], { cwd });
+    } catch (error) {
+      console.error(`Warning: git bisect reset failed: ${error.message}`);
     }
   }
+}
 
-  return { error: 'Bisect did not complete successfully', bisectOutput: result.stdout };
+/** Bisect a push, turning a failure into an `{ error }` result so the report is still written. */
+function bisectOrError(pushAnalysis, repo, testScript) {
+  if (pushAnalysis.rangeError) return { error: pushAnalysis.rangeError };
+  if (pushAnalysis.commitsInPush.length <= 1) {
+    return { firstBadCommit: pushAnalysis.commitsInPush[0] };
+  }
+  console.log('\nMultiple commits in push. Running bisect...');
+  try {
+    return runBisectForPush(pushAnalysis, repo, testScript);
+  } catch (error) {
+    console.error(`Bisect failed: ${error.message}`);
+    return { error: error.message };
+  }
 }
 
 function generateReport(analysis, outputPath) {
@@ -290,6 +352,19 @@ function generateReport(analysis, outputPath) {
   return { jsonPath: outputPath, mdPath };
 }
 
+/** Identifiers become file names and API paths, so only their expected shape is accepted. */
+export function assertSafeId(value, pattern, flag) {
+  if (typeof value !== 'string' || !pattern.test(value))
+    throw new Error(`${flag} has an unexpected format: ${String(value)}`);
+}
+
+/** Value following a flag; a missing value or another flag in its place is an error, not a silent shift. */
+export function flagValue(args, index, flag) {
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith('--')) throw new Error(`${flag} requires a value`);
+  return value;
+}
+
 function main() {
   const args = process.argv.slice(2);
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
@@ -337,22 +412,17 @@ Examples:
           repo = null,
           testScript = 'npm run test:e2e';
         for (let i = 0; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '--run-id') runId = cmdArgs[++i];
-          else if (cmdArgs[i] === '--repo') repo = cmdArgs[++i];
-          else if (cmdArgs[i] === '--test-script') testScript = cmdArgs[++i];
+          if (cmdArgs[i] === '--run-id') runId = flagValue(cmdArgs, i++, '--run-id');
+          else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
+          else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
         }
         if (!runId || !repo) throw new Error('--run-id and --repo are required');
+        assertSafeId(runId, /^\d{1,20}$/, '--run-id');
 
         const runAnalysis = analyzeRun(runId, repo);
         const pushAnalysis = analyzePush(runAnalysis.run.head_sha, repo);
 
-        let bisectResult = null;
-        if (pushAnalysis.commitsInPush.length > 1) {
-          console.log('\nMultiple commits in push. Running bisect...');
-          bisectResult = runBisectForPush(pushAnalysis, repo, testScript);
-        } else {
-          bisectResult = { firstBadCommit: pushAnalysis.commitsInPush[0] };
-        }
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript);
 
         const analysis = {
           run: runAnalysis.run,
@@ -371,21 +441,16 @@ Examples:
           repo = null,
           testScript = 'npm run test:e2e';
         for (let i = 0; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '--sha') sha = cmdArgs[++i];
-          else if (cmdArgs[i] === '--repo') repo = cmdArgs[++i];
-          else if (cmdArgs[i] === '--test-script') testScript = cmdArgs[++i];
+          if (cmdArgs[i] === '--sha') sha = flagValue(cmdArgs, i++, '--sha');
+          else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
+          else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
         }
         if (!sha || !repo) throw new Error('--sha and --repo are required');
+        assertSafeId(sha, /^[0-9a-f]{7,64}$/i, '--sha');
 
         const pushAnalysis = analyzePush(sha, repo);
 
-        let bisectResult = null;
-        if (pushAnalysis.commitsInPush.length > 1) {
-          console.log('\nMultiple commits in push. Running bisect...');
-          bisectResult = runBisectForPush(pushAnalysis, repo, testScript);
-        } else {
-          bisectResult = { firstBadCommit: pushAnalysis.commitsInPush[0] };
-        }
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript);
 
         const analysis = {
           push: pushAnalysis,
@@ -400,6 +465,7 @@ Examples:
       case 'report': {
         const runId = cmdArgs[0];
         if (!runId) throw new Error('Run ID required');
+        assertSafeId(runId, /^\d{1,20}$/, 'run id');
         const reportPath = join(REPORT_DIR, `ci-analysis-${runId}.json`);
         if (!existsSync(reportPath)) throw new Error(`Report not found: ${reportPath}`);
         const report = JSON.parse(readFileSync(reportPath, 'utf8'));
@@ -416,4 +482,4 @@ Examples:
   }
 }
 
-main();
+if (isEntryPoint(import.meta.url)) main();
