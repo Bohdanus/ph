@@ -196,6 +196,7 @@ hierarchy.
 | `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                     |
 | `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                             |
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                             |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                         |
 | `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                     |
 
 `scripts/lib/worktree-inventory/curated.mjs` no longer carries `ref:` entries
