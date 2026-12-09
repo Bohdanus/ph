@@ -4,33 +4,36 @@
  * than the Chrome for Testing pin (PEWORK-65).
  *
  * The pin lives in `scripts/chrome-for-testing.ts`. Export baselines carry compact, checked-in capture
- * provenance: `<snapshot dir>/provenance.json`. Whether the check is active is decided mostly from
- * facts at the tested commit, so a failure stays failing on every later push until it is repaired:
+ * provenance: `<snapshot dir>/provenance.json`. Whether the check is active is decided from the tested
+ * commit alone, so a failure stays failing on every later push until it is repaired, whatever else the
+ * intervening pushes touch:
  *   - provenance.json exists at the tested commit (in any state): the record is always verified, so a
  *     garbage or stale record (newPin is not the current pin) fails on every push, and a valid record
  *     keeps matching the tracked bytes on every push;
- *   - no record exists and the baselines are stale: the pin value in effect at the last commit that
- *     touched the snapshot directory differs from the tested pin, i.e. the pin was bumped after the
- *     baselines were last captured. This is decided by pin value, not by edits to the pin file;
- *   - and, when the push base is available, the pin changed between base and tested commit, or any path
- *     under the snapshot directory changed in that range (so baselines pushed without a record fail).
- * Otherwise it is inactive. Legacy: baselines last touched before the pin file existed are attributed to
- * the first pin ever recorded in the pin file's history, so a repository whose baselines predate the pin
- * stays inactive until the pin value first changes. With no baseline history at all, nothing can be
- * stale. If the push base is unavailable (all-zero, unknown, malformed or not an ancestor, e.g. a force
- * push), head-only facts decide when they suffice (a record exists, or the baselines are stale);
- * otherwise the result is `unverified`, because a push that added baselines without a record cannot be
- * told apart from an untouched legacy tree.
+ *   - no record exists: the check fails if the tested pin differs from the first pin value in the pin
+ *     file's history, or if any of the 21 baseline PNGs (darwin, linux, win32 x the seven formats; not
+ *     provenance.json or other files in the directory) differs in mode or content from the commit where
+ *     that first pin value was recorded. Otherwise it is inactive.
+ * Legacy: baselines that predate the pin file are treated as captured under the first pin, so a
+ * repository whose pin never changed and whose baselines are unchanged since the pin file appeared stays
+ * inactive and needs no backfill. Historical pin values that cannot be parsed are skipped when finding
+ * the first pin; only an unreadable pin at the tested commit is `unverified`.
+ *
+ * The push base is used only to check `oldPin`: when it is available, readable and carries a different
+ * pin, `oldPin` must equal it; otherwise only its four-part shape is checked. An unavailable base
+ * (all-zero, unknown, malformed or not an ancestor, e.g. a force push) therefore changes nothing else.
  *
  * The receipts describe the tree as of the record commit: the newest commit whose record changed its
  * evidence (newPin, or any platform's sourceSha or file digests) relative to its first parent. Later
  * reformatting or annotation of provenance.json does not move it. Only baselines and the record may
- * change between a capture's sourceSha and the record commit.
+ * change between a capture's sourceSha and the record commit, so capture, then commit the record, and
+ * only then merge main: a merge between capture and record puts main's files in that range.
  *
  * Every byte it judges (the pin, provenance.json, the baselines) is read from Git objects at the tested
  * commit, never from the working tree, and a baseline or record counts only as a regular 100644 blob; a
  * symlink, a symlinked directory or an executable is treated as missing or invalid. Child Git runs with
- * every inherited GIT_* variable removed and replace objects disabled.
+ * every inherited GIT_* variable removed, replace objects disabled, system and global config ignored,
+ * and history commands run with --no-follow and diffs with --no-renames.
  *
  * It never fetches, evaluates or executes anything named in a record. The record is self-asserted, not
  * authenticated: the check is offline by design, so it cannot prove a run id exists or that the digests
@@ -93,14 +96,11 @@ function verdictFor(problems) {
  *
  * @param {object} facts
  * @param {boolean} facts.baseAvailable  The push base resolved to a commit that is an ancestor of the tested one.
- * @param {string|null} facts.basePin    Pin at the push base, or null when unreadable or ambiguous.
+ * @param {string|null} facts.basePin    Pin at the push base, or null when unavailable, unreadable or ambiguous.
  * @param {string|null} facts.headPin    Pin at the tested commit.
- * @param {string} facts.headSha         The tested commit.
- * @param {boolean|null} facts.snapshotsTouched  Some path under SNAPSHOT_DIR changed from base to tested commit
- *   (null when the diff could not be listed or the base is unavailable).
- * @param {string|null|undefined} facts.capturedPin  Pin in effect when the snapshot directory was last
- *   changed (legacy: the first recorded pin when that predates the pin file); undefined with no baseline
- *   history, null when it cannot be determined.
+ * @param {string|null} facts.firstPin   First readable pin value in the pin file's history; null when unknown.
+ * @param {boolean|null} facts.baselinesChangedSinceFirstPin  Some baseline PNG differs (mode or content)
+ *   between the commit that recorded the first pin and the tested commit; null when unknown.
  * @param {unknown} facts.provenance     Parsed provenance.json at the tested commit, undefined when absent,
  *   null when present but not a regular file or not JSON.
  * @param {(platform: string, name: string) => Uint8Array|null} facts.readBaseline  Tracked PNG bytes.
@@ -113,47 +113,45 @@ export function evaluateExportBaselineProvenance(facts) {
     baseAvailable,
     basePin,
     headPin,
-    snapshotsTouched,
-    capturedPin,
+    firstPin,
+    baselinesChangedSinceFirstPin,
     provenance,
     readBaseline,
     isAncestor,
     pinAt,
     changedPathsSince,
   } = facts;
-  const baseMissing =
-    'the push base is unavailable or not an ancestor of the tested commit, so the push range could not be compared';
   if (headPin === null) {
     return verdictFor([
       unverifiable(`the Chrome for Testing pin in ${PIN_FILE} is missing or ambiguous at the tested commit`),
     ]);
   }
-  if (baseAvailable && basePin === null) {
-    return verdictFor([unverifiable(`the Chrome for Testing pin in ${PIN_FILE} is missing or ambiguous at the base`)]);
-  }
-  const pinChanged = baseAvailable && basePin !== headPin;
+  const pinChanged = baseAvailable && basePin !== null && basePin !== headPin;
 
-  let reason;
   if (provenance === undefined) {
-    if (capturedPin === null) {
-      return verdictFor([unverifiable('could not determine the pin in effect when the baselines were last changed')]);
-    }
-    if (capturedPin !== undefined && capturedPin !== headPin) {
-      reason = `the baselines were last changed under pin ${capturedPin}, not the tested pin ${headPin}`;
-    } else if (!baseAvailable) {
+    if (firstPin === null) {
       return verdictFor([
-        unverifiable(`${baseMissing}, and no ${PROVENANCE_PATH} exists to verify from the tested commit`),
+        unverifiable(`could not find the first Chrome for Testing pin in the history of ${PIN_FILE}`),
       ]);
-    } else if (pinChanged) {
-      reason = `the pin changed (${basePin} -> ${headPin})`;
-    } else if (snapshotsTouched === null) {
-      return verdictFor([unverifiable(`could not list the changes under ${SNAPSHOT_DIR} since the push base`)]);
-    } else if (snapshotsTouched) {
-      reason = 'export baselines changed in this push';
-    } else {
-      return { status: 'inactive', problems: [] };
     }
-    return verdictFor([fail(`${reason} but ${PROVENANCE_PATH} is missing`)]);
+    if (firstPin !== headPin) {
+      return verdictFor([
+        fail(
+          `the pin changed from ${firstPin} to ${headPin} since the baselines were captured but ${PROVENANCE_PATH} is missing`
+        ),
+      ]);
+    }
+    if (baselinesChangedSinceFirstPin === null) {
+      return verdictFor([
+        unverifiable(`could not compare the export baselines with those recorded under pin ${firstPin}`),
+      ]);
+    }
+    if (baselinesChangedSinceFirstPin) {
+      return verdictFor([
+        fail(`export baselines changed since pin ${firstPin} was recorded but ${PROVENANCE_PATH} is missing`),
+      ]);
+    }
+    return { status: 'inactive', problems: [] };
   }
 
   const problems = [];
@@ -255,8 +253,9 @@ export function evaluateExportBaselineProvenance(facts) {
 
 /**
  * Environment for child Git: every inherited GIT_* variable is removed (a hook or caller could use any of
- * them to redirect the repository, objects, config or refs), and replace objects are disabled so a
- * `refs/replace/*` entry cannot substitute the bytes being judged.
+ * them to redirect the repository, objects, config or refs), replace objects are disabled so a
+ * `refs/replace/*` entry cannot substitute the bytes being judged, and system and global config are
+ * ignored so a user's log or diff settings cannot change the output.
  */
 export function gitEnv(source = process.env) {
   const env = {};
@@ -264,6 +263,8 @@ export function gitEnv(source = process.env) {
     if (!name.toUpperCase().startsWith('GIT_')) env[name] = value;
   }
   env.GIT_NO_REPLACE_OBJECTS = '1';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
   return env;
 }
 
@@ -365,7 +366,7 @@ const RECORD_HISTORY_LIMIT = 500;
  */
 function findRecordCommit(headSha, recordAt, root) {
   const out = tryGit(
-    ['log', `--max-count=${RECORD_HISTORY_LIMIT}`, '--format=%H', headSha, '--', PROVENANCE_PATH],
+    ['log', '--no-follow', `--max-count=${RECORD_HISTORY_LIMIT}`, '--format=%H', headSha, '--', PROVENANCE_PATH],
     root
   );
   if (out === null) return null;
@@ -378,22 +379,35 @@ function findRecordCommit(headSha, recordAt, root) {
   return null;
 }
 
-/**
- * Pin in effect when the snapshot directory was last changed. When that commit predates the pin file
- * (legacy baselines), the first pin recorded in the pin file's history is used. Undefined with no
- * baseline history; null when it cannot be determined.
- */
-function pinWhenBaselinesLastChanged(headSha, pinAtRev, root) {
-  const last = tryGit(['log', '-1', '--format=%H', headSha, '--', SNAPSHOT_DIR], root);
-  if (last === null) return null;
-  const commit = last.trim();
-  if (commit === '') return undefined;
-  if (!GIT_OBJECT_ID.test(commit)) return null;
-  if (readBlobAt(commit, PIN_FILE, root) !== undefined) return pinAtRev(commit);
-  const history = tryGit(['log', '--reverse', '--format=%H', headSha, '--', PIN_FILE], root);
+/** The oldest commit in the pin file's history with a readable pin, and that pin. Null when not found. */
+function findFirstPin(headSha, pinAtRev, root) {
+  const history = tryGit(['log', '--no-follow', '--reverse', '--format=%H', headSha, '--', PIN_FILE], root);
   if (history === null) return null;
-  const first = history.split('\n').find((line) => GIT_OBJECT_ID.test(line) && pinAtRev(line) !== null);
-  return first === undefined ? null : pinAtRev(first);
+  for (const commit of history.split('\n')) {
+    if (!GIT_OBJECT_ID.test(commit)) continue;
+    const pin = pinAtRev(commit);
+    if (pin !== null) return { commit, pin };
+  }
+  return null;
+}
+
+/** Mode and object id of each baseline PNG at `rev`, one line per path; null when Git cannot be read. */
+function baselineEntries(rev, root) {
+  const paths = PLATFORMS.flatMap((platform) => BASELINE_FILES.map((name) => `${SNAPSHOT_DIR}/${platform}/${name}`));
+  const listing = tryGit(['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', ...paths], root);
+  if (listing === null) return null;
+  return listing
+    .split('\0')
+    .filter(Boolean)
+    .map((line) => line.replace(/^(\d{6}) \w+ /, '$1 '))
+    .sort()
+    .join('\n');
+}
+
+function baselinesDiffer(fromRev, toRev, root) {
+  const before = baselineEntries(fromRev, root);
+  const after = baselineEntries(toRev, root);
+  return before === null || after === null ? null : before !== after;
 }
 
 /** Collect host facts from Git objects for a push of `headSha` over `base`. */
@@ -415,7 +429,7 @@ export function collectFacts({ base, headSha, root = '.' }) {
     return out === null ? null : out.split('\0').filter(Boolean);
   };
 
-  const recordAt = (rev) => {
+  const recordAt = memo((rev) => {
     const bytes = readBlobAt(rev, PROVENANCE_PATH, root);
     if (bytes === undefined || bytes === null) return bytes;
     try {
@@ -423,20 +437,19 @@ export function collectFacts({ base, headSha, root = '.' }) {
     } catch {
       return null;
     }
-  };
+  });
   const provenance = recordAt(headSha);
   const record = provenance === undefined ? null : findRecordCommit(headSha, recordAt, root);
-  const capturedPin = provenance === undefined ? pinWhenBaselinesLastChanged(headSha, pinAtRev, root) : undefined;
 
-  const changedSinceBase = baseAvailable ? changedPaths(base, headSha) : null;
+  const first = provenance === undefined ? findFirstPin(headSha, pinAtRev, root) : null;
   let snapshotBlobs;
   return {
     baseAvailable,
     basePin: baseAvailable ? pinAtRev(base) : null,
     headPin: pinAtRev(headSha),
     headSha,
-    snapshotsTouched: changedSinceBase === null ? null : changedSinceBase.some(isSnapshotPath),
-    capturedPin,
+    firstPin: first?.pin ?? null,
+    baselinesChangedSinceFirstPin: first ? baselinesDiffer(first.commit, headSha, root) : null,
     provenance,
     readBaseline: (platform, name) => {
       if (snapshotBlobs === undefined) snapshotBlobs = readSnapshotBlobs(headSha, root);

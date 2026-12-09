@@ -88,9 +88,9 @@ jobs:
 
       - name: Verify export baseline provenance
         # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
-        # touches a local push gate. Active when provenance.json exists, when the pin was bumped after the
-        # baselines were last changed, or when the pin or snapshot directory changed in the push; inactive
-        # otherwise. See docs/TESTING.md.
+        # touches a local push gate. Decided from the pushed commit: an existing provenance.json is always
+        # verified; without one it fails if the pin differs from the first pin or a baseline PNG changed
+        # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
         if: ${{ github.event_name == 'push' }}
         env:
           PUSH_BASE: ${{ github.event.before }}
