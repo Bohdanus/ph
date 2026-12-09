@@ -172,6 +172,7 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
 - `analyzeFoldover` reports `nonFiniteCells`; a field is clean only when `foldedCount` and `nonFiniteCells` are both zero.
   `invertDisplacement` throws `RangeError` on a non-finite displacement. Accumulating many maximal dabs through
   `composeDisplacement` can still overflow Float32; no cumulative check exists.
+- Drive v6 (`1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr`, 9 Dec 2026) supersedes v5: sources identical, plus 156 lines of image-level tests for push, twirl, pucker and bloat direction. Those tests are imported into `liquify-brush.test.ts` (33 pass).
 - Imported tiled candidate (`liquify-tiled-field.ts`, `liquify-brush.ts`): independently reviewed 9 Dec 2026 for sign and
   density (all nine brush modes and the density weight are correct) and approved only as unwired reference code. Known limits
   before any wiring: no cap on push substeps (a non-finite or huge step hangs; a 5000 px step at radius 1 takes 730 ms);
