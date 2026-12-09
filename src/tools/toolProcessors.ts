@@ -28,7 +28,6 @@ import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
 import { smudge } from './smudge.ts';
-import { filter } from './filter.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';

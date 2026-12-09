@@ -55,7 +55,6 @@ import {
 import type { SpotHealingToolArgs } from './spotHealing.ts';
 import type { HealingBrushToolArgs } from './healingBrush.ts';
 import type { PatchToolArgs } from './patch.ts';
-import type { FilterToolArgs } from '../filters/integration/FilterTool.ts';
 
 type PenSettings = Omit<DrawToolArgs, 'color' | 'points' | 'pointTimes' | 'penType' | 'toolName'>;
 type FigureSettings = Omit<ShapeToolArgs, 'color' | 'backgroundColor' | 'start' | 'end' | 'figure' | 'toolName'>;
