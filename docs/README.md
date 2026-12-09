@@ -187,25 +187,26 @@ point-in-time reports. These documents are **not
 current**, nothing in the live set depends on them, and they are not part of this
 hierarchy.
 
-| File                                         | What it is                                                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                    |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                   |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                    |
-| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                               |
-| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                     |
-| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                 |
-| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                     |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                             |
-| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                             |
-| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                 |
-| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                           |
-| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                            |
-| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                             |
-| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                           |
-| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                         |
-| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                     |
+| File                                         | What it is                                                                                                                              |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
+| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
+| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
+| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
+| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
+| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
+| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
+| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
+| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
+| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
+| `AUTO-ALIGN-BLEND.md`                        | ECC registration and Laplacian-pyramid fusion reference for Auto-Align/Auto-Blend (PEWORK-193): evidence, not-done list, open questions |
+| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
 
 `scripts/lib/worktree-inventory/curated.mjs` no longer carries `ref:` entries
 pointing to `TEST_ISSUES.md` (they were replaced with `AUDIT-STASHED-DOCS.md` refs
