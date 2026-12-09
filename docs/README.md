@@ -77,6 +77,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                           | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Handoffs between Notion's Dot coordinator and authorized Codex repository work                       |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
+| [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |

@@ -183,6 +183,16 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'ci-brief.test.mjs': {
+    scope:
+      'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'mirror-ff.test.mjs': {
+    scope:
+      'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',
+    patterns: '',
+  },
   'drive-fetch.test.mjs': {
     scope:
       'The Drive client and the destination are both injected fakes (an in-memory file map and a stub fetch); nothing touches the network, the filesystem or a subprocess.',
