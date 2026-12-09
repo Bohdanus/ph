@@ -184,6 +184,30 @@ describe('Sponge toolbar', () => {
     });
   });
 
+  describe('Scene-linear checkbox', () => {
+    it('is off when the field is missing or false, and on only for the literal true', () => {
+      const { unmount } = render(<Sponge />);
+      const off = screen.getByLabelText('Scene-linear') as HTMLInputElement;
+      expect(off).toHaveAttribute('id', 'sponge-scene-linear');
+      expect(off).not.toBeChecked();
+      unmount();
+
+      mockGetToolArgs.mockReturnValue({ ...defaultSpongeArgs, sceneLinear: true });
+      render(<Sponge />);
+      expect(screen.getByLabelText('Scene-linear')).toBeChecked();
+    });
+
+    it('writes sceneLinear through setToolArgs and leaves the other fields alone', () => {
+      render(<Sponge />);
+      fireEvent.click(screen.getByLabelText('Scene-linear'));
+      expect(mockSetToolArgs).toHaveBeenCalledWith({
+        ...defaultSpongeArgs,
+        sceneLinear: true,
+        toolName: 'sponge',
+      });
+    });
+  });
+
   describe('Size slider', () => {
     it('renders Size slider with correct bounds', () => {
       render(<Sponge />);
