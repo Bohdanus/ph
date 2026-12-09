@@ -26,7 +26,10 @@ import {
   navigateAndSelectInFlyout,
   hasOwnToolTile,
   resolveToolTile,
+  routeOnToolbar,
   type FlyoutItem,
+  type RailElementReading,
+  type ToolbarSnapshot,
 } from '../toolbar-helpers';
 
 const {
@@ -2215,7 +2218,7 @@ describe('Toolbar Helpers', () => {
         const dom = createFakeDom();
         dom.add({ testId: 'tool-button-brush' });
 
-        await expect(openToolFlyout(dom.page, '')).rejects.toThrow(/no tile|empty tool name|not found/);
+        await expect(openToolFlyout(dom.page, '')).rejects.toThrow(/no tile and no More Tools flyout offers tool ""/);
       });
     });
 
@@ -2271,5 +2274,95 @@ describe('Toolbar Helpers', () => {
         expect(Number.isFinite(y)).toBe(true);
       });
     });
+  });
+});
+
+describe('routeOnToolbar', () => {
+  // The routing is pure, so every rail state the fit can produce is a row here. The fakes above
+  // model clicks; they never mount the rail or set the fit plan's claim, so these rows are the
+  // only e2e-unit coverage of the plan-versus-CSS settling rule.
+  const RAIL = 'left-toolbar-tools';
+  const TILE = 'tool-button-pencil';
+  const reading = (testId: string, visible: boolean, planVisible: string | null): RailElementReading => ({
+    testId,
+    visible,
+    planVisible,
+  });
+  const snapshot = (parts: {
+    rail?: RailElementReading | null;
+    overflow?: RailElementReading | null;
+    tiles?: RailElementReading[];
+  }): ToolbarSnapshot => ({ rail: parts.rail ?? null, overflow: parts.overflow ?? null, tiles: parts.tiles ?? [] });
+  const overflow = (visible: boolean, plan: string | null = null) => reading('tool-overflow-tile', visible, plan);
+
+  it.each([
+    [
+      'a visible tile the plan agrees to show',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, true, 'true')] }),
+      { kind: 'tile', testId: TILE },
+    ],
+    [
+      'a visible tile with no plan claim',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, true, null)] }),
+      { kind: 'tile', testId: TILE },
+    ],
+    [
+      'a collapsed tile and a visible three-dots tile',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, false, 'false')], overflow: overflow(true) }),
+      { kind: 'overflow' },
+    ],
+    [
+      'a collapsed tile and no three-dots tile',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, false, 'false')], overflow: overflow(false) }),
+      { kind: 'off-rail' },
+    ],
+    ['a rail with the tile not mounted at all', snapshot({ rail: reading(RAIL, true, null) }), { kind: 'off-rail' }],
+    [
+      'a tile CSS still shows after the plan hid it',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, true, 'false')], overflow: overflow(true) }),
+      { kind: 'pending' },
+    ],
+    [
+      'a tile CSS hid before the plan caught up',
+      snapshot({ rail: reading(RAIL, true, null), tiles: [reading(TILE, false, 'true')], overflow: overflow(true) }),
+      { kind: 'pending' },
+    ],
+    [
+      'a three-dots tile whose plan and CSS disagree',
+      snapshot({
+        rail: reading(RAIL, true, null),
+        tiles: [reading(TILE, false, 'false')],
+        overflow: overflow(true, 'false'),
+      }),
+      { kind: 'pending' },
+    ],
+    [
+      'a hidden rail, which has no plan to settle',
+      snapshot({ rail: reading(RAIL, false, null), tiles: [reading(TILE, true, 'false')] }),
+      { kind: 'off-rail' },
+    ],
+    [
+      'no rail and a visible tile (a page without a fit)',
+      snapshot({ tiles: [reading(TILE, true, null)] }),
+      { kind: 'tile', testId: TILE },
+    ],
+    ['no rail and a visible three-dots tile', snapshot({ overflow: overflow(true) }), { kind: 'overflow' }],
+    ['nothing mounted yet', snapshot({}), { kind: 'pending' }],
+  ] as const)('%s', (_name, input, expected) => {
+    expect(routeOnToolbar(input)).toEqual(expected);
+  });
+
+  it('takes the first tile that shows when several candidates are mounted', () => {
+    const route = routeOnToolbar(
+      snapshot({
+        rail: reading(RAIL, true, null),
+        tiles: [
+          reading('tool-button-a', false, 'false'),
+          reading('tool-button-b', true, 'true'),
+          reading('tool-button-c', true, 'true'),
+        ],
+      })
+    );
+    expect(route).toEqual({ kind: 'tile', testId: 'tool-button-b' });
   });
 });
