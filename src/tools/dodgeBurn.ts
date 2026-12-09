@@ -2,6 +2,7 @@ import { BRUSH_SPACING_DEFAULT, clampBrushTipSettings, type BrushTipSettings } f
 import { buildStrokeCoverage } from '../util/stroke-coverage.ts';
 import { computeLuma } from '../util/magneticLasso.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
+import { MAX_EXPOSURE_EV, applyToneToRgba8 } from '../util/scene-linear-tonal.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -32,6 +33,15 @@ export type DodgeBurnToolArgs = {
    */
   selection?: SelectionProcessorSnapshot;
   toolName: 'dodge' | 'burn';
+  /**
+   * Photoshop's `Protect Tones` checkbox: `true` runs the stroke through the hue-locked,
+   * scene-linear model in `src/util/scene-linear-tonal.ts` (lightness moves, hue does not,
+   * highlights roll off instead of clipping). OPTIONAL on purpose: every history entry
+   * recorded before this field existed has no value, and `undefined` must keep meaning the
+   * original per-channel sRGB arithmetic, byte for byte, so replaying an old document cannot
+   * change it. Only the literal `true` opts in; any other value is the legacy path.
+   */
+  protectTones?: boolean;
 };
 
 export type DodgeBurnToolSettings = Omit<DodgeBurnToolArgs, 'points' | 'selection'>;
@@ -285,6 +295,34 @@ const shiftPaintedChannels = (
 };
 
 /**
+ * The protected stroke: the same coverage field, run through the hue-locked scene-linear model.
+ *
+ * Exposure is mapped to stops linearly (`exposure / 100 * MAX_EXPOSURE_EV`, so the slider's
+ * top end is the spec's 2 EV wash) and the tonal range is the model's own Oklab-lightness band,
+ * not the legacy luma quadratic: the two are different curves by design, which is why the
+ * option is a switch rather than a refinement of the old path. The model reads a pixel's stored
+ * colour and ignores alpha when picking the band, and leaves a fully transparent pixel and alpha
+ * itself untouched.
+ */
+const shiftProtectedPixels = (
+  data: Uint8ClampedArray,
+  size: Size,
+  coverage: Float32Array,
+  range: TonalRange,
+  exposure: number,
+  towardWhite: boolean
+): void => {
+  const exposureEV = (clampExposure(exposure) / DODGE_BURN_EXPOSURE_MAX) * MAX_EXPOSURE_EV;
+  if (!(exposureEV > 0)) return;
+  applyToneToRgba8(data, size, coverage, {
+    kind: 'dodgeBurn',
+    tool: towardWhite ? 'dodge' : 'burn',
+    range,
+    exposureEV,
+  });
+};
+
+/**
  * The one implementation both exports reach.
  *
  * `towardWhite` is a parameter here and NOT a parameter of the two exported processors,
@@ -336,7 +374,11 @@ const applyDodgeBurn = (
   const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
   if (!imageData.data || imageData.data.length === 0) return [canvas];
 
-  shiftPaintedChannels(imageData.data, extent, coverage, args.range, args.exposure, towardWhite);
+  if (args.protectTones === true) {
+    shiftProtectedPixels(imageData.data, extent, coverage, args.range, args.exposure, towardWhite);
+  } else {
+    shiftPaintedChannels(imageData.data, extent, coverage, args.range, args.exposure, towardWhite);
+  }
   ctx.putImageData(imageData, 0, 0);
 
   return [canvas];

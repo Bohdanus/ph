@@ -2,6 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { burn, dodge, tonalAmount, tonalWeight, type DodgeBurnToolArgs, type TonalRange } from '../dodgeBurn.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
+import {
+  angleDiffDeg,
+  linearLuminance,
+  linearRgbToOklab,
+  oklabToOklch,
+  srgb8ToLinear,
+} from '../../util/scene-linear-tonal.ts';
 import type { Size } from '../../contexts/general-types.ts';
 import type { Rgba } from '../../util/pixels.ts';
 
@@ -604,5 +611,205 @@ describe('UPPER_HALF asymmetry (127 vs 128)', () => {
   it('luma 129 begins highlights weight', () => {
     expect(tonalWeight(129, 'highlights')).toBeGreaterThan(0);
     expect(tonalWeight(129, 'highlights')).toBeCloseTo(((129 - 128) / 127) ** 2);
+  });
+});
+
+const RECORDED_GREY_EXPOSURE_50 = [171, 171, 171];
+const RECORDED_GREY_EXPOSURE_100 = [228, 228, 228];
+
+describe('protectTones', () => {
+  const skin: [number, number, number] = [0xc2, 0x96, 0x82];
+  const probe = (
+    processor: typeof dodge | typeof burn,
+    colour: [number, number, number, number?],
+    overrides: Partial<DodgeBurnToolArgs>
+  ) => pixelAt(render(processor, fill(colour), args({ size: 10, ...overrides })).pixels, 256, 256);
+
+  const toLinear = (p: { r: number; g: number; b: number }) => ({
+    r: srgb8ToLinear(p.r),
+    g: srgb8ToLinear(p.g),
+    b: srgb8ToLinear(p.b),
+  });
+  const hue = (p: { r: number; g: number; b: number }) => oklabToOklch(linearRgbToOklab(toLinear(p))).h;
+  const luminance = (p: { r: number; g: number; b: number }) => linearLuminance(toLinear(p));
+
+  describe('off (the legacy path)', () => {
+    it.each(['dodge', 'burn'] as const)(
+      '%s: a missing field and false are byte-identical to each other',
+      (toolName) => {
+        const processor = toolName === 'dodge' ? dodge : burn;
+        const fixture = fill([90, 120, 200]);
+        const missing = render(processor, fixture, args({ toolName, exposure: 80, size: 40, hardness: 0 }));
+        const off = render(
+          processor,
+          fixture,
+          args({ toolName, exposure: 80, size: 40, hardness: 0, protectTones: false })
+        );
+        expect(Array.from(off.pixels)).toEqual(Array.from(missing.pixels));
+      }
+    );
+
+    it('only the literal true opts in: truthy look-alikes stay on the legacy arithmetic', () => {
+      const legacy = probe(dodge, skin, { exposure: 60 });
+      for (const lookalike of ['true', 1, {}, []]) {
+        const out = probe(dodge, skin, { exposure: 60, protectTones: lookalike as unknown as boolean });
+        expect(out).toEqual(legacy);
+      }
+    });
+
+    it('pins the legacy arithmetic to its recorded values, so replaying an old document cannot move', () => {
+      // Recorded before the option existed: the skin patch at Exposure 60, midtones, size 10.
+      expect(probe(dodge, skin, { exposure: 60 })).toEqual({ r: 204, g: 167, b: 151, a: 255 });
+      expect(probe(burn, skin, { exposure: 60, toolName: 'burn' })).toEqual({ r: 162, g: 125, b: 109, a: 255 });
+    });
+  });
+
+  describe('exposure scale (pinned, so a changed slider-to-stops factor cannot pass unnoticed)', () => {
+    it('Exposure 50 and 100 map to 1 EV and 2 EV: recorded bytes on a mid grey, midtones', () => {
+      const grey: [number, number, number] = [128, 128, 128];
+      const low = probe(dodge, grey, { exposure: 50, protectTones: true });
+      const high = probe(dodge, grey, { exposure: 100, protectTones: true });
+      expect([low.r, low.g, low.b]).toEqual(RECORDED_GREY_EXPOSURE_50);
+      expect([high.r, high.g, high.b]).toEqual(RECORDED_GREY_EXPOSURE_100);
+    });
+  });
+
+  describe('on', () => {
+    it('takes a different path from the legacy one', () => {
+      expect(probe(dodge, skin, { exposure: 60, protectTones: true })).not.toEqual(
+        probe(dodge, skin, { exposure: 60 })
+      );
+    });
+
+    it('dodge brightens and burn darkens, and a stronger exposure moves further', () => {
+      const base = luminance({ r: skin[0], g: skin[1], b: skin[2] });
+      let previousDodge = base;
+      let previousBurn = base;
+      for (const exposure of [10, 30, 60, 100]) {
+        const lighter = luminance(probe(dodge, skin, { exposure, protectTones: true }));
+        const darker = luminance(probe(burn, skin, { exposure, protectTones: true, toolName: 'burn' }));
+        expect(lighter).toBeGreaterThan(previousDodge);
+        expect(darker).toBeLessThan(previousBurn);
+        previousDodge = lighter;
+        previousBurn = darker;
+      }
+    });
+
+    it('keeps the hue of a skin tone through the whole slider, dodge and burn', () => {
+      const before = hue({ r: skin[0], g: skin[1], b: skin[2] });
+      for (const exposure of [30, 60, 100]) {
+        for (const [processor, toolName] of [
+          [dodge, 'dodge'],
+          [burn, 'burn'],
+        ] as const) {
+          const out = probe(processor, skin, { exposure, protectTones: true, toolName });
+          // 8-bit rounding of a low-chroma colour allows a little; the model itself moves hue by 0.
+          expect(angleDiffDeg(before, hue(out)), `${toolName} ${exposure}`).toBeLessThan(1.5);
+        }
+      }
+    });
+
+    it('rolls a dodge off into white instead of clipping a channel flat', () => {
+      const out = probe(dodge, [250, 235, 220], { exposure: 100, range: 'highlights', protectTones: true });
+      expect(Math.max(out.r, out.g, out.b)).toBeLessThanOrEqual(255);
+      expect(luminance(out)).toBeGreaterThan(luminance({ r: 250, g: 235, b: 220 }));
+      // Channel order is kept (warm stays warm); rounding near white may tie two channels.
+      expect(out.r).toBeGreaterThanOrEqual(out.g);
+      expect(out.g).toBeGreaterThanOrEqual(out.b);
+      // And not every channel is slammed onto the rail, which is what a plain gain would do.
+      expect(Math.min(out.r, out.g, out.b)).toBeLessThan(255);
+    });
+
+    it('never lifts a saturated blue under a burn at any brush coverage (soft-edge regression)', () => {
+      // A hardness-0 brush gives every coverage from 0 to 1 across its radius. On the blue primary
+      // the old gamut clip lifted luminance by 8 % at a vanishing coverage.
+      const source = fill([0, 0, 255]);
+      const out = render(
+        burn,
+        source,
+        args({ toolName: 'burn', exposure: 100, size: 80, hardness: 0, protectTones: true })
+      );
+      const before = luminance({ r: 0, g: 0, b: 255 });
+      let touched = 0;
+      for (let y = 0; y < documentSize.height; y++) {
+        for (let x = 0; x < documentSize.width; x++) {
+          const px = pixelAt(out.pixels, x, y);
+          if (px.r === 0 && px.g === 0 && px.b === 255) continue;
+          touched++;
+          expect(luminance(px), `(${x}, ${y})`).toBeLessThanOrEqual(before + 1e-4);
+        }
+      }
+      expect(touched).toBeGreaterThan(100);
+    });
+
+    it('never darkens a saturated blue under a dodge, at any brush coverage', () => {
+      const source = fill([0, 0, 255]);
+      const out = render(dodge, source, args({ exposure: 100, size: 80, hardness: 0, protectTones: true }));
+      const before = luminance({ r: 0, g: 0, b: 255 });
+      for (let y = 0; y < documentSize.height; y++) {
+        for (let x = 0; x < documentSize.width; x++) {
+          // One 8-bit step of the blue channel is about 6e-4 of luminance, and rounding each channel
+          // on its own can cost that much on a sub-step edit; a real darkening would be far larger.
+          expect(luminance(pixelAt(out.pixels, x, y)), `(${x}, ${y})`).toBeGreaterThanOrEqual(before - 1e-3);
+        }
+      }
+    });
+
+    it('leaves pixels outside the brush, transparent pixels and alpha alone', () => {
+      const opaque = render(dodge, fill([100, 100, 100]), args({ exposure: 100, size: 10, protectTones: true }));
+      expect(pixelAt(opaque.pixels, 0, 0)).toEqual({ r: 100, g: 100, b: 100, a: 255 });
+      expect(pixelAt(opaque.pixels, 256, 256).r).toBeGreaterThan(100);
+
+      const clear = render(dodge, fill([100, 100, 100, 0]), args({ exposure: 100, size: 10, protectTones: true }));
+      expect(pixelAt(clear.pixels, 256, 256)).toEqual({ r: 100, g: 100, b: 100, a: 0 });
+
+      const half = render(dodge, fill([100, 100, 100, 128]), args({ exposure: 100, size: 10, protectTones: true }));
+      expect(pixelAt(half.pixels, 256, 256).a).toBe(128);
+    });
+
+    it('respects the tonal range: a dodge on highlights ignores a dark pixel', () => {
+      const out = probe(dodge, [20, 20, 20], { exposure: 100, range: 'highlights', protectTones: true });
+      expect(out).toEqual({ r: 20, g: 20, b: 20, a: 255 });
+      const shadows = probe(dodge, [20, 20, 20], { exposure: 100, range: 'shadows', protectTones: true });
+      expect(shadows.r).toBeGreaterThan(20);
+    });
+
+    it('exposure 0 is an exact no-op, and a non-finite exposure falls back to the default', () => {
+      expect(probe(dodge, skin, { exposure: 0, protectTones: true })).toEqual({
+        r: skin[0],
+        g: skin[1],
+        b: skin[2],
+        a: 255,
+      });
+      expect(probe(dodge, skin, { exposure: NaN, protectTones: true })).toEqual(
+        probe(dodge, skin, { exposure: 50, protectTones: true })
+      );
+      expect(probe(dodge, skin, { exposure: 900, protectTones: true })).toEqual(
+        probe(dodge, skin, { exposure: 100, protectTones: true })
+      );
+    });
+
+    it('is a pure function of its args: the same stroke twice gives the same pixels', () => {
+      const fixture = fill([90, 120, 200]);
+      const options = { exposure: 70, size: 40, hardness: 30, protectTones: true } as const;
+      const first = render(dodge, fixture, args(options));
+      const second = render(dodge, fixture, args(options));
+      expect(Array.from(second.pixels)).toEqual(Array.from(first.pixels));
+    });
+
+    it('applies incrementally over previousCanvas, like the legacy path', () => {
+      const first = render(dodge, fill([100, 100, 100]), args({ exposure: 50, size: 10, protectTones: true }));
+      const second = render(dodge, first.pixels, args({ exposure: 50, size: 10, protectTones: true }));
+      expect(pixelAt(second.pixels, 256, 256).r).toBeGreaterThan(pixelAt(first.pixels, 256, 256).r);
+    });
+
+    it('survives an empty stroke, a zero-size document and a degenerate brush', () => {
+      expect(() => render(dodge, fill([100, 100, 100]), args({ points: [], protectTones: true }))).not.toThrow();
+      const untouched = render(dodge, fill([100, 100, 100]), args({ points: [], protectTones: true }));
+      expect(Array.from(untouched.pixels)).toEqual(Array.from(fill([100, 100, 100])));
+      expect(() =>
+        render(burn, fill([10, 200, 90]), args({ toolName: 'burn', size: NaN, hardness: NaN, protectTones: true }))
+      ).not.toThrow();
+    });
   });
 });
