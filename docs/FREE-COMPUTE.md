@@ -125,6 +125,32 @@ boundary cannot be verified. The helper does not establish provider
 authentication for Kilo or OpenCode, and a live catalog alone is not proof that
 a host task is configured to use that provider.
 
+## Parallel batch runs
+
+`npm run free:review-batch -- --prompts <dir-or-files...> --out-dir <dir>` runs many read-only
+review prompts through `scripts/free-model-pool.mjs` at once. Several pool runs sharing one state
+file fail with `Quarantine state lock is held by process ...`, so each job gets its own pair of
+state files (`FREE_MODEL_QUARANTINE_FILE`, `FREE_MODEL_POOL_STATE_FILE`) in a per-run temporary
+directory that is removed afterward. Jobs therefore start from empty state and do not read or
+update the shared quarantine or cooldown data.
+
+- Options: `--concurrency N` (default 3, max 6), `--retries R` (default 1, max 5), `--provider`
+  (default `kilo`), `--model` (default Nemotron 3 Ultra), `--max-tokens` (default 8192). A directory
+  contributes its `.txt` files; prompt `X.txt` writes `X.out` (plus `X.err` on failure).
+- A job is ok only when the pool exits 0 and the output has a completion after the header. Timeout,
+  lock, error-line, empty and too-short (under 100 bytes, other than a `NONE`-style answer) outputs
+  are retried, then recorded as failed with the reason in `summary.json`. `done.flag` is written last;
+  wait for it rather than for partial files. The command prints one line per job, never prompt text,
+  and exits non-zero if any job failed. A job whose provider is unavailable fails alone; the rest run.
+- Run it as ONE tracked background command, not one shell per prompt. Run jobs sequentially (one
+  after another) only with `--concurrency 1`.
+- Empty or 164-byte output (the header alone) means failure, never "no findings". Re-run or review
+  that chunk another way.
+- Chunk each prompt to about 9 KB at function boundaries; larger prompts time out or truncate more
+  often even with the 30-minute Nemotron timeout.
+- Free models are read-only review only: verify every finding before acting, and never let a batch
+  edit, land, or decide.
+
 ## Usage notes
 
 - OpenRouter credentials are read from `OPENROUTER_API_KEY` in the environment. Never put keys in files, arguments, or logs, and never rotate accounts to bypass limits.
@@ -132,7 +158,7 @@ a host task is configured to use that provider.
 - OpenRouter's free-model daily tier is based on lifetime credits purchased, not current balance. Do not assume a 50- or 1,000-request cap: the runner uses the live `used`, `limit`, and `remaining` values from `GET /api/v1/key`. Additional API keys do not raise the account limit. The endpoint exposes only a point-in-time daily counter, not the 20-RPM limit or upstream capacity.
 - OpenCode free chat models reject generic HTTP clients; the runner invokes `opencode run` as the supported harness, denies tool use, and disables default plugins for the completion. The public model catalog exposes no prices, so it accepts provider-owned IDs ending in `-free`, plus exact Nemotron `:free` only when `owned_by` is `opencode`. The 2026-11-12 live catalog check did not list that Nemotron route. `provider.free-limit` skips OpenCode for the run without a long-lived cooldown or retry. [Models](https://dev.opencode.ai/v2/docs/console/models/) · [CLI](https://dev.opencode.ai/v2/docs/cli/commands/) · [Permissions](https://dev.opencode.ai/v2/docs/permissions/)
 - Groq's model catalog exposes model IDs but no free-price field. The runner therefore requires an explicit Free-plan opt-in and uses only `openai/gpt-oss-120b`; published limits are organization-level and the live account dashboard remains authoritative. [Models](https://console.groq.com/docs/models) · [Limits](https://console.groq.com/docs/rate-limits)
-- Nemotron routes request high reasoning where supported, at least 4,096 response tokens, and a 12-minute timeout. The runner defaults the route to 4,096 tokens; callers may explicitly request up to 65,536 subject to the live endpoint ceiling. Other routes default to 1,200 tokens and five minutes; Kilo receives its budget as a response-length instruction. [Reasoning docs](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+- Nemotron routes request high reasoning where supported, at least 4,096 response tokens, and a 30-minute timeout. The runner defaults the route to 4,096 tokens; callers may explicitly request up to 65,536 subject to the live endpoint ceiling. Other routes default to 1,200 tokens and five minutes; Kilo receives its budget as a response-length instruction. [Reasoning docs](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 - OpenRouter reasoning tokens count against `max_tokens`. The runner accepts only non-empty completed text, records usage metadata, and never treats truncation alone as a provider failure.
 - Use batch/caching only when the selected provider documents it and the request has a verified $0 route.
 - OpenRouter 401/402 exhausts the source for the run. Before its first inference route, the runner lazily checks the live daily counter. Zero remaining requests persist the UTC date when that quota probe started, while exact `openrouter_free_tier_daily` inference metadata persists the request-start date. OpenRouter is skipped while the stored date matches the current UTC date. If the check is unknown, only one inference request is allowed and the positive-quota retry is disabled. A platform 429 identified by a zero `X-RateLimit-Remaining` skips OpenRouter for that run without model attribution. Confirmed model/upstream failures, not transport or truncation errors, update model counters. Do not rotate accounts or IPs to evade limits. [OpenRouter limit handling](https://openrouter.ai/docs/api-reference/limits)
