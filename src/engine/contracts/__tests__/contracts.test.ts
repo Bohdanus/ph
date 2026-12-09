@@ -53,6 +53,22 @@ describe('colour descriptor', () => {
     expect(sameColorMeaning(LEGACY_CANVAS_COLOR, LINEAR_SRGB_WORKING)).toBe(false);
   });
 
+  it('treats every meaning field as significant', () => {
+    expect(
+      sameColorMeaning(LINEAR_SRGB_WORKING, {
+        ...LINEAR_SRGB_WORKING,
+        premultiplied: !LINEAR_SRGB_WORKING.premultiplied,
+      })
+    ).toBe(false);
+    expect(
+      sameColorMeaning(LINEAR_SRGB_WORKING, {
+        ...LINEAR_SRGB_WORKING,
+        zeroAlpha: LINEAR_SRGB_WORKING.zeroAlpha === 'clear-rgb' ? 'preserve-rgb' : 'clear-rgb',
+      })
+    ).toBe(false);
+    expect(sameColorMeaning(LINEAR_SRGB_WORKING, { ...LINEAR_SRGB_WORKING, transfer: 'srgb-encoded' })).toBe(false);
+  });
+
   it('allows negative and above-one RGB but not bad alpha or non-finite values', () => {
     expect(isValidWorkingSample(-0.5, 4, 1e6, 1)).toBe(true);
     expect(isValidWorkingSample(0, 0, 0, 1.0001)).toBe(false);
@@ -82,6 +98,16 @@ describe('raster descriptor', () => {
   it('uses its own error type for raster faults', () => {
     expect(() => assertRasterDescriptor({ ...ok, width: -1 })).toThrow(RasterContractError);
   });
+
+  it('reports a bad colour with the colour contract error', () => {
+    expect(() => assertRasterDescriptor({ ...ok, color: { ...ok.color, version: 2 } })).toThrow(ColorContractError);
+  });
+
+  it('refuses dimensions whose pixel count is not a safe integer', () => {
+    expect(() => assertRasterDescriptor({ ...ok, width: 2 ** 30, height: 2 ** 30 })).toThrow(/safe integer/);
+    expect(() => assertRasterDescriptor({ ...ok, width: 2 ** 40, height: 2 ** 40 })).toThrow(RasterContractError);
+    expect(() => assertRasterDescriptor({ ...ok, width: 4096, height: 4096 })).not.toThrow();
+  });
 });
 
 describe('roundTripsExactly agrees with exhaustive checking', () => {
@@ -100,6 +126,23 @@ describe('roundTripsExactly agrees with exhaustive checking', () => {
   it('16-bit codes survive single precision', () => {
     for (let k = 0; k <= 65535; k += 1) expect(Math.round(Math.fround(k / 65535) * 65535)).toBe(k);
     expect(roundTripsExactly('rgba16-unorm', 'rgba32f')).toBe(true);
+  });
+
+  it('8-bit codes survive 16-bit UNORM and 16-bit codes do not survive 8-bit UNORM', () => {
+    for (let k = 0; k <= 255; k += 1) {
+      const wide = Math.round((k / 255) * 65535);
+      expect(Math.round((wide / 65535) * 255)).toBe(k);
+    }
+    expect(roundTripsExactly('rgba8-unorm', 'rgba16-unorm')).toBe(true);
+    let lost = 0;
+    for (let k = 0; k <= 65535; k += 1) if (Math.round((Math.round((k / 65535) * 255) / 255) * 65535) !== k) lost += 1;
+    expect(lost).toBeGreaterThan(0);
+    expect(roundTripsExactly('rgba16-unorm', 'rgba8-unorm')).toBe(false);
+  });
+
+  it('floats never round-trip through an integer format', () => {
+    expect(roundTripsExactly('rgba16f', 'rgba16-unorm')).toBe(false);
+    expect(roundTripsExactly('rgba32f', 'rgba8-unorm')).toBe(false);
   });
 
   it('is reflexive and does not narrow floats', () => {

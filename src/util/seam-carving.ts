@@ -182,6 +182,9 @@ export function estimateSeamCarveMemory(
   height: number,
   opts: SeamMemoryOptions = {}
 ): SeamMemoryEstimate {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) {
+    throw new RangeError('estimateSeamCarveMemory needs non-negative integer width and height');
+  }
   const px = width * height;
   const axis = opts.axis ?? 'vertical';
   const count = opts.count ?? 0;

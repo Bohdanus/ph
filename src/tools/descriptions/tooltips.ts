@@ -252,6 +252,11 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
       "Photoshop's Curves remaps tones through a draggable curve for the whole image or for one colour channel at a time.",
     implementation: 'partial',
   },
+  filter: {
+    summary:
+      "Photoshop's Filter Gallery stacks several filters on the active layer, each applied to the result of the ones below it, with a live preview.",
+    implementation: 'partial',
+  },
   color: {
     summary:
       "Photoshop's Black & White converts a color image to monochrome with six hue-sextant sliders, optionally tinted with a tone color.",

@@ -721,3 +721,16 @@ describe('solveArap', () => {
     expect(none.energyHistory).toHaveLength(1);
   });
 });
+
+describe('review fixes (9 Dec 2026)', () => {
+  it('keeps a small ring valid far from the origin (area is taken relative to its first vertex)', () => {
+    const far = 1e8;
+    const ring = [
+      { x: far, y: far },
+      { x: far + 1, y: far },
+      { x: far + 1, y: far + 1 },
+      { x: far, y: far + 1 },
+    ];
+    expect(validateSilhouette({ regions: [{ outer: ring, holes: [] }] })).toEqual([]);
+  });
+});

@@ -12,6 +12,7 @@ import {
   retryAfterDelayMs,
   zeroPriced,
 } from '../free-model-pool.mjs';
+import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 import { readQuarantineState } from '../lib/free-model-quarantine.mjs';
 import { readFreeModelPoolState } from '../lib/free-model-pool-state.mjs';
 
@@ -619,7 +620,7 @@ describe('lazy OpenRouter quota preflight', () => {
     expect(result.requestCounts).toEqual({ kilo: 1, openrouter: 0 });
     expect(runKilo).toHaveBeenCalledOnce();
     expect(runKilo).toHaveBeenCalledWith(
-      expect.objectContaining({ model, maxTokens: 4096, timeoutMs: 12 * 60 * 1000 })
+      expect.objectContaining({ model, maxTokens: 4096, timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS })
     );
     expect(chat).not.toHaveBeenCalled();
     const keyInfoCalls = fetchImpl.mock.calls.filter((call) => String(call[0]).includes('api/v1/key'));

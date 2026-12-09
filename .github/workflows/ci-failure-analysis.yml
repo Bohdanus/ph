@@ -8,13 +8,18 @@ on:
 permissions:
   contents: read
   actions: read
-  checks: write
 
 jobs:
   analyze-failure:
     if: ${{ github.event.workflow_run.conclusion == 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # One analysis at a time per branch: a newer failure replaces a running older one instead of
+    # stacking 60-minute bisect jobs. At job level so that runs of CI that passed, whose job is
+    # skipped by the `if` above, never reach the group and cannot cancel an analysis.
+    concurrency:
+      group: ci-failure-analysis-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,6 +43,7 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
         run: |
+          mkdir -p .ci-reports
           node scripts/ci-issue-detect.mjs analyze \
             --run-id "$RUN_ID" \
             --repo "$REPO" \
@@ -50,6 +56,7 @@ jobs:
           name: ci-failure-analysis-${{ github.event.workflow_run.id }}
           path: |
             .ci-reports/
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Post Analysis Summary
