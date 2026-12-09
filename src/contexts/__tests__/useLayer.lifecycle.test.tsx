@@ -551,7 +551,7 @@ describe('useLayers tempUpdateLayer tool boundaries', () => {
 });
 
 describe('useLayers incremental raster previews', () => {
-  it.each(incrementalToolNames)('%s sends only the appended segment over its previous preview', (toolName) => {
+  it.each(['eraser'] as const)('%s sends only the appended segment over its previous preview', (toolName) => {
     const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
     const firstPreview = createMockOffscreenCanvas(40, 20);
     const secondPreview = createMockOffscreenCanvas(40, 20);
@@ -643,72 +643,21 @@ describe('useLayers incremental raster previews', () => {
     expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
   });
 
-  describe.each(['dodge', 'burn'] as const)('%s Protect Tones in the incremental preview', (toolName) => {
-    const run = (previousOverrides: Record<string, unknown>, currentOverrides: Record<string, unknown>) => {
+  // PEWORK-200: extending the previous preview with only the appended segment re-applies the shared
+  // endpoint dab and every overlap, so the live preview showed about twice the committed effect and
+  // snapped back on release. Tonal tools therefore render the whole stroke from the source raster,
+  // exactly as the commit does, whatever settings (Protect Tones, Scene-linear) are in force.
+  describe.each(['dodge', 'burn', 'sponge'] as const)('%s preview re-renders the whole stroke', (toolName) => {
+    it.each([
+      ['plain', {}],
+      ['Protect Tones / Scene-linear on', { protectTones: true, sceneLinear: true }],
+    ])('passes the full point list and the source raster, never previousCanvas (%s)', (_label, overrides) => {
       const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
-      const firstPreview = createMockOffscreenCanvas(40, 20);
-      const secondPreview = createMockOffscreenCanvas(40, 20);
-      const outputs = [firstPreview, secondPreview];
+      const outputs = [createMockOffscreenCanvas(40, 20), createMockOffscreenCanvas(40, 20)];
       const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
       vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
         const output = outputs.shift();
-        if (!output) throw new Error('incremental preview processor ran more than twice');
-        return (args) => {
-          processorCalls.push({ params, args });
-          return [output] as ToolResult;
-        };
-      });
-
-      const { result } = setup({
-        layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
-        activeLayerId: 'edited',
-      });
-      const previousPoints = [
-        { x: 2, y: 3 },
-        { x: 8, y: 9 },
-      ];
-      const previousArgs = incrementalStrokeArgs(toolName, previousPoints, previousOverrides);
-      const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, { x: 14, y: 15 }], currentOverrides);
-
-      act(() => {
-        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
-        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
-      });
-      return { processorCalls, firstPreview, sourceBitmap };
-    };
-
-    it.each([
-      ['off to on', {}, { protectTones: true }],
-      ['on to off', { protectTones: true }, { protectTones: false }],
-      ['on to missing', { protectTones: true }, {}],
-    ])('falls back to the committed raster when it goes %s mid-stroke', (_label, previous, current) => {
-      const { processorCalls, sourceBitmap } = run(previous, current);
-
-      expect(processorCalls).toHaveLength(2);
-      expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
-      expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
-    });
-
-    it.each([
-      ['both on', { protectTones: true }, { protectTones: true }],
-      ['missing and false', {}, { protectTones: false }],
-    ])('keeps extending the preview when it is unchanged (%s)', (_label, previous, current) => {
-      const { processorCalls, firstPreview } = run(previous, current);
-
-      expect(processorCalls).toHaveLength(2);
-      expect((processorCalls[1]!.params as { previousCanvas: unknown }).previousCanvas).toBe(firstPreview);
-    });
-  });
-
-  describe('Sponge scene-linear option in the incremental preview', () => {
-    const run = (previousOverrides: Record<string, unknown>, currentOverrides: Record<string, unknown>) => {
-      const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
-      const firstPreview = createMockOffscreenCanvas(40, 20);
-      const outputs = [firstPreview, createMockOffscreenCanvas(40, 20)];
-      const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
-      vi.spyOn(toolProcessors.sponge, 'imageProcessor').mockImplementation((params) => {
-        const output = outputs.shift();
-        if (!output) throw new Error('incremental preview processor ran more than twice');
+        if (!output) throw new Error('preview processor ran more than twice');
         return (args) => {
           processorCalls.push({ params, args });
           return [output] as ToolResult;
@@ -722,33 +671,17 @@ describe('useLayers incremental raster previews', () => {
         { x: 2, y: 3 },
         { x: 8, y: 9 },
       ];
-      const previousArgs = incrementalStrokeArgs('sponge', previousPoints, previousOverrides);
-      const currentArgs = incrementalStrokeArgs('sponge', [...previousPoints, { x: 14, y: 15 }], currentOverrides);
+      const previousArgs = incrementalStrokeArgs(toolName, previousPoints, overrides);
+      const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, { x: 14, y: 15 }], overrides);
       act(() => {
         result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
         result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
       });
-      return { processorCalls, firstPreview, sourceBitmap };
-    };
-
-    it.each([
-      ['off to on', {}, { sceneLinear: true }],
-      ['on to off', { sceneLinear: true }, { sceneLinear: false }],
-      ['on to missing', { sceneLinear: true }, {}],
-    ])('falls back to the committed raster when it goes %s mid-stroke', (_label, previous, current) => {
-      const { processorCalls, sourceBitmap } = run(previous, current);
       expect(processorCalls).toHaveLength(2);
+      expect(processorCalls[1]!.args).toBe(currentArgs);
+      expect((processorCalls[1]!.args as { points: unknown[] }).points).toHaveLength(3);
       expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
       expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
-    });
-
-    it.each([
-      ['both on', { sceneLinear: true }, { sceneLinear: true }],
-      ['missing and false', {}, { sceneLinear: false }],
-    ])('keeps extending the preview when it is unchanged (%s)', (_label, previous, current) => {
-      const { processorCalls, firstPreview } = run(previous, current);
-      expect(processorCalls).toHaveLength(2);
-      expect((processorCalls[1]!.params as { previousCanvas: unknown }).previousCanvas).toBe(firstPreview);
     });
   });
 
