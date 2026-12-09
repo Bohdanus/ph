@@ -13,6 +13,7 @@ import {
   PROVENANCE_PATH,
   SNAPSHOT_DIR,
   evaluateExportBaselineProvenance,
+  gitEnv,
   parsePin,
   run,
 } from '../check-export-baseline-provenance.mjs';
@@ -26,6 +27,7 @@ const SRC = 'a'.repeat(40);
 const WF = 'b'.repeat(40);
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const bytesFor = (platform, name) => Buffer.from(`png:${platform}:${name}`);
+const text = (result) => result.problems.map((problem) => problem.message).join('\n');
 
 function validProvenance() {
   const captures = {};
@@ -49,6 +51,7 @@ function facts(overrides = {}) {
     basePin: OLD,
     headPin: NEW,
     headSha: 'c'.repeat(40),
+    snapshotsTouched: true,
     provenance: validProvenance(),
     readBaseline: bytesFor,
     isAncestor: () => true,
@@ -84,23 +87,49 @@ describe('parsePin', () => {
 });
 
 describe('evaluateExportBaselineProvenance', () => {
-  it('is inactive while the pin is unchanged, even with no provenance at all (no legacy backfill)', () => {
-    expect(verdict({ headPin: OLD, provenance: undefined })).toEqual({ status: 'inactive', problems: [] });
+  it('is inactive while the pin is unchanged and nothing under the snapshot directory changed (no legacy backfill)', () => {
+    expect(verdict({ headPin: OLD, provenance: undefined, snapshotsTouched: false })).toEqual({
+      status: 'inactive',
+      problems: [],
+    });
+  });
+
+  it('is active with an unchanged pin when baselines or provenance changed in the push', () => {
+    const r = verdict({ basePin: NEW, provenance: undefined, snapshotsTouched: true });
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('changed in this push');
+  });
+
+  it('is active with an unchanged pin when the record claims the tested pin, even if nothing changed', () => {
+    const p = validProvenance();
+    p.captures.linux.files['drawing.gif.png'] = '0'.repeat(64);
+    const r = verdict({ basePin: NEW, provenance: p, snapshotsTouched: false });
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('does not match the recorded digest');
+  });
+
+  it('passes an unchanged pin with a valid record whose oldPin is from the earlier bump', () => {
+    expect(verdict({ basePin: NEW, snapshotsTouched: false })).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('fails a malformed oldPin when the bump landed in an earlier push', () => {
+    const p = validProvenance();
+    p.oldPin = 'latest';
+    expect(text(verdict({ basePin: NEW, provenance: p }))).toContain('oldPin');
+  });
+
+  it('does not certify an unchanged pin when the snapshot changes cannot be listed', () => {
+    expect(verdict({ basePin: NEW, provenance: undefined, snapshotsTouched: null }).status).toBe('unverified');
   });
 
   it('passes a bump with valid receipts for all three platforms and seven files each', () => {
     expect(verdict()).toEqual({ status: 'pass', problems: [] });
   });
 
-  it('passes a byte-identical recapture: identical bytes are fine when the new capture evidence matches', () => {
-    // The tracked bytes did not change from the previous pin, but the receipts are for the new capture.
-    expect(verdict({ readBaseline: bytesFor }).status).toBe('pass');
-  });
-
   it('does not certify when the push base is unavailable', () => {
     const r = verdict({ baseAvailable: false });
     expect(r.status).toBe('unverified');
-    expect(r.problems[0]).toContain('could not be made');
+    expect(r.problems[0]).toEqual({ kind: 'unverified', message: expect.stringContaining('could not be made') });
   });
 
   it.each([
@@ -147,7 +176,7 @@ describe('evaluateExportBaselineProvenance', () => {
   ])('fails %s', (_label, change, expected) => {
     const r = verdict({ provenance: mutate(change) });
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain(expected);
+    expect(text(r)).toContain(expected);
   });
 
   it('fails when a tracked PNG is missing', () => {
@@ -156,7 +185,7 @@ describe('evaluateExportBaselineProvenance', () => {
         platform === 'linux' && name === 'drawing.png.png' ? null : bytesFor(platform, name),
     });
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain('linux/drawing.png.png: tracked PNG is missing');
+    expect(text(r)).toContain('linux/drawing.png.png: tracked PNG is missing');
   });
 
   it('fails when the tracked bytes changed after the receipt was written (metadata-only edit is not evidence)', () => {
@@ -165,19 +194,19 @@ describe('evaluateExportBaselineProvenance', () => {
   });
 
   it('fails when the captured source is not an ancestor of the tested commit', () => {
-    expect(verdict({ isAncestor: () => false }).problems.join('\n')).toContain('not an ancestor');
+    expect(text(verdict({ isAncestor: () => false }))).toContain('not an ancestor');
   });
 
   it('fails when the captured source still carries the old pin (capture predates the bump)', () => {
     const r = verdict({ pinAt: () => OLD });
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain('captured source carries pin');
+    expect(text(r)).toContain('captured source carries pin');
   });
 
   it('fails when anything except baselines and provenance changed after the captured source', () => {
     const r = verdict({ changedPathsSince: () => ['src/App.tsx', PROVENANCE_PATH] });
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain('src/App.tsx');
+    expect(text(r)).toContain('src/App.tsx');
   });
 
   it('is unverified, not passing, when ancestry cannot be determined', () => {
@@ -192,6 +221,42 @@ describe('evaluateExportBaselineProvenance', () => {
     const p = validProvenance();
     p.captures.linux.files['drawing.gif.png'] = '0'.repeat(64);
     expect(verdict({ provenance: p, isAncestor: () => null }).status).toBe('fail');
+  });
+
+  it('classifies problems by kind, so a crafted value containing "could not" stays a failure', () => {
+    const p = validProvenance();
+    for (const platform of PLATFORMS) p.captures[platform].browserVersion = 'could not';
+    const r = verdict({ provenance: p, isAncestor: () => null });
+    expect(r.status).toBe('fail');
+    expect(r.problems.filter((problem) => problem.kind === 'fail')).toHaveLength(PLATFORMS.length);
+    expect(r.problems.filter((problem) => problem.kind === 'unverified')).toHaveLength(PLATFORMS.length);
+  });
+
+  it('marks every problem with a kind', () => {
+    const r = verdict({ isAncestor: () => null });
+    expect(r.status).toBe('unverified');
+    expect(r.problems.every((problem) => problem.kind === 'unverified' && typeof problem.message === 'string')).toBe(
+      true
+    );
+  });
+});
+
+describe('gitEnv', () => {
+  it('drops every GIT_* variable, whatever its name or case, and disables replace objects', () => {
+    const env = gitEnv({
+      PATH: '/bin',
+      HOME: '/home/t',
+      GIT_DIR: '/decoy',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.worktree',
+      GIT_CONFIG_VALUE_0: '/decoy',
+      GIT_CONFIG_PARAMETERS: "'core.bare'='true'",
+      GIT_REPLACE_REF_BASE: 'refs/decoy/',
+      GIT_NO_REPLACE_OBJECTS: '0',
+      git_dir: '/decoy-lowercase',
+      GIT_SOMETHING_FUTURE: 'x',
+    });
+    expect(env).toEqual({ PATH: '/bin', HOME: '/home/t', GIT_NO_REPLACE_OBJECTS: '1' });
   });
 });
 
@@ -290,7 +355,7 @@ describe('run: event restriction and real Git', () => {
     commit(root, 'recapture and an unrelated source edit');
     const r = run(['--event', 'push', '--base', base], {}, root);
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain('src/changed-after-capture.ts');
+    expect(text(r)).toContain('src/changed-after-capture.ts');
   });
 
   it('refuses a symlinked baseline as missing rather than following it', () => {
@@ -307,7 +372,140 @@ describe('run: event restriction and real Git', () => {
     commit(root, 'recapture with a symlink');
     const r = run(['--event', 'push', '--base', base], {}, root);
     expect(r.status).toBe('fail');
-    expect(r.problems.join('\n')).toContain('linux/drawing.gif.png: tracked PNG is missing');
+    expect(text(r)).toContain('linux/drawing.gif.png: tracked PNG is missing');
+  });
+
+  /** Base on the old pin, a reviewed bump, then a commit with baselines and receipts for it. */
+  function landedBump() {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    const landed = commit(root, 'recapture baselines');
+    return { root, base, source, landed };
+  }
+
+  it('fails a garbage provenance.json added in a later push that leaves the pin unchanged', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(NEW));
+    const base = commit(root, 'pin already bumped');
+    put(root, PROVENANCE_PATH, '{ this is not json');
+    commit(root, 'add garbage provenance');
+    const r = run(['--event', 'push', '--base', base], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('changed in this push');
+  });
+
+  it('fails baselines added in a later push with an unchanged pin and no provenance', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(NEW));
+    const base = commit(root, 'pin already bumped');
+    put(root, `${SNAPSHOT_DIR}/linux/drawing.png.png`, bytesFor('linux', 'drawing.png.png'));
+    commit(root, 'add a baseline');
+    const r = run(['--event', 'push', '--base', base], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('is missing');
+  });
+
+  it('passes receipts and baselines pushed after the bump commit already landed (pin unchanged in this push)', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    commit(root, 'recapture baselines');
+    expect(run(['--event', 'push', '--base', source], {}, root)).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('keeps verifying a record that claims the current pin on later unrelated pushes', () => {
+    const { root, landed } = landedBump();
+    put(root, 'src/later.ts', 'export {};\n');
+    commit(root, 'later unrelated work');
+    expect(run(['--event', 'push', '--base', landed], {}, root)).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('fails a later push that edits a baseline without new receipts', () => {
+    const { root, landed } = landedBump();
+    put(root, `${SNAPSHOT_DIR}/win32/drawing.bmp.png`, Buffer.from('edited later'));
+    commit(root, 'edit a baseline');
+    const r = run(['--event', 'push', '--base', landed], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('win32/drawing.bmp.png: tracked PNG does not match the recorded digest');
+  });
+
+  it('passes a byte-identical recapture: baselines unchanged across the bump, fresh receipts for the new pin', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    for (const platform of PLATFORMS) {
+      for (const name of BASELINE_FILES) put(root, `${SNAPSHOT_DIR}/${platform}/${name}`, bytesFor(platform, name));
+    }
+    const base = commit(root, 'legacy baselines on the old pin');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    commit(root, 'receipts only: the recapture produced identical bytes');
+    const changed = g(root, 'diff', '--name-only', source, 'HEAD');
+    expect(changed).toBe(PROVENANCE_PATH);
+    expect(run(['--event', 'push', '--base', base], {}, root)).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('judges committed bytes, not the working tree', () => {
+    const { root, landed } = landedBump();
+    put(root, `${SNAPSHOT_DIR}/linux/drawing.png.png`, Buffer.from('uncommitted edit'));
+    put(root, PROVENANCE_PATH, 'uncommitted garbage');
+    expect(run(['--event', 'push', '--base', landed], {}, root).status).toBe('pass');
+  });
+
+  it('refuses baselines reached through a symlinked platform directory', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    const linuxDir = join(root, SNAPSHOT_DIR, 'linux');
+    rmSync(linuxDir, { recursive: true });
+    for (const name of BASELINE_FILES) put(root, `elsewhere/${name}`, bytesFor('linux', name));
+    symlinkSync(join(root, 'elsewhere'), linuxDir);
+    commit(root, 'recapture with a symlinked directory');
+    const r = run(['--event', 'push', '--base', base], {}, root);
+    expect(r.status).toBe('fail');
+    for (const name of BASELINE_FILES) expect(text(r)).toContain(`linux/${name}: tracked PNG is missing`);
+  });
+
+  it('refuses a symlinked provenance.json even when its target is a valid record', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    const record = join(root, PROVENANCE_PATH);
+    put(root, 'record.json', readFileSync(record));
+    rmSync(record);
+    symlinkSync(join(root, 'record.json'), record);
+    commit(root, 'recapture with a symlinked record');
+    const r = run(['--event', 'push', '--base', base], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('not a regular file');
+  });
+
+  it('ignores refs/replace objects that would substitute the tested tree', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, 'README.md', 'x');
+    const head = commit(root, 'unrelated');
+    g(root, 'checkout', '-q', '-b', 'decoy', base);
+    put(root, PIN_FILE, pinFile(NEW));
+    const decoy = commit(root, 'decoy with a different pin');
+    g(root, 'checkout', '-q', 'main');
+    g(root, 'replace', head, decoy);
+    expect(g(root, 'show', `${head}:${PIN_FILE}`)).toContain(NEW);
+    expect(run(['--event', 'push', '--base', base, '--head', head], {}, root).status).toBe('inactive');
   });
 
   it('does not certify a base that is not an ancestor of the tested commit (force push)', () => {
