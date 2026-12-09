@@ -56,7 +56,7 @@ A dependency-free CPU implementation on RGBA 8-bit buffers:
    of its two neighbours across the seam (the pixel itself stands in at a border). It is
    implemented and size-tested; the ticket excludes any quality claim until removal is verified.
 9. **Refusal rule.** Sources above `SEAM_CARVE_MAX_PIXELS` (25,000,000) throw `too-large`
-   unless the caller raises `maxPixels`. The number is a placeholder (see "Measured").
+   unless the caller raises `maxPixels` (it must be finite and positive; `Number.MAX_SAFE_INTEGER` disables the guard). The number is a placeholder (see "Measured").
 
 ## Memory and time
 

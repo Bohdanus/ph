@@ -389,6 +389,27 @@ describe('matchColor', () => {
     expect(Array.from(nan)).toEqual(Array.from(matchColor(target, reference)));
   });
 
+  it('maps a flat target to the mean of the reference range, not the midrange', () => {
+    const n = 100;
+    const flat = new Uint8ClampedArray(n * 4);
+    const ref = new Uint8ClampedArray(n * 4);
+    for (let p = 0; p < n; p++) {
+      flat.set([128, 128, 128, 255], p * 4);
+      const v = p < 90 ? 0 : 255;
+      ref.set([v, v, v, 255], p * 4);
+    }
+    const out = matchColor(
+      { data: flat, width: 10, height: 10 },
+      { data: ref, width: 10, height: 10 },
+      {
+        iterations: 1,
+      }
+    );
+    const meanL = computeOklabStats(withData({ data: flat, width: 10, height: 10 }, out)).mean[0];
+    expect(meanL).toBeGreaterThan(0.05);
+    expect(meanL).toBeLessThan(0.15);
+  });
+
   it('works with a single iteration (marginal match) and a tiny sample budget', () => {
     const one = matchColor(target, reference, { iterations: 1, maxSamples: 64 });
     const before = computeOklabStats(target);

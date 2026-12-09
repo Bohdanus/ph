@@ -439,6 +439,18 @@ describe('surfaceBlur', () => {
     }
   });
 
+  it("documented: 'independent' mixes hidden RGB of transparent neighbours, other modes do not", () => {
+    const image: StudioImage8 = {
+      width: 3,
+      height: 1,
+      data: new Uint8ClampedArray([0, 0, 255, 0, 255, 0, 0, 1, 0, 0, 255, 0]),
+    };
+    const ind = surfaceBlur(image, { radius: 1, threshold: 255, alphaMode: 'independent' });
+    expect(Array.from(ind.data.slice(4, 8))).toEqual([170, 0, 85, 1]);
+    const ign = surfaceBlur(image, { radius: 1, threshold: 255, alphaMode: 'ignore-transparent' });
+    expect(Array.from(ign.data.slice(4, 7))).toEqual([255, 0, 0]);
+  });
+
   it('threshold semantics: a neighbour at tonal distance >= threshold has exactly zero influence', () => {
     const image = makeImage(8, 4, (x) => (x < 4 ? [0, 0, 0, 255] : [100, 100, 100, 255]));
     expect(bytes(surfaceBlur(image, { radius: 3, threshold: 100 }))).toEqual(bytes(image));

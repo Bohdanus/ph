@@ -52,7 +52,12 @@
  *    range     = max(0, 1 - d / threshold)               (d = tonal distance below)
  *    d(c, n)   = max(|dR|, |dG|, |dB|, |dA|) between centre c and neighbour n, 0..255; when either
  *                pixel is fully transparent (it has no colour) only |dA| counts, so RGB hidden under
- *                alpha 0 can never influence any result.
+ *                alpha 0 cannot influence the RANGE WEIGHTS. In 'ignore-transparent' and 'preserve' it
+ *                also gets no colour weight (colour is weighted by neighbour alpha), so it never
+ *                influences the output. In 'independent' the four channels are unrelated planes by
+ *                design: a transparent neighbour with a similar alpha still contributes its RGB to the
+ *                mean (e.g. a (255,0,0,1) pixel beside two (0,0,255,0) pixels at threshold 255 becomes
+ *                (170,0,85,1)). Callers who do not want that must not use 'independent'.
  *  THRESHOLD SEMANTICS: a neighbour whose tonal distance from the centre is >= threshold gets weight
  *  exactly 0 and cannot influence the pixel; threshold 0 is the identity. The centre always has weight
  *  1, so the weight sum is never 0. Under 'independent' the output is the weighted mean of each
@@ -64,6 +69,15 @@
  *  unthresholded blur (threshold 255) on the same input moves pixels beside the edge by far more than A.
  *  Not a constant-time bilateral grid (Chen, Paris, Durand 2007): this is the O(r^2) per-pixel exact
  *  form that a grid implementation must be compared against.
+ *
+ *  COST. The kernel is synchronous and O(r^2) per pixel (about pi * r^2 window taps): measured on one
+ *  development machine, radius 16 on a 256 x 256 image took about 0.87 s and radius 32 about 3.3 s.
+ *  Callers MUST budget pixels * r^2 (the cap of 64 is a ceiling, not a recommendation) or process
+ *  through `tileSize` from their own scheduler, yielding to the event loop between tiles.
+ *  DIFFERENCES FROM PHOTOSHOP SURFACE BLUR: threshold 0 is allowed here (identity) where Photoshop's
+ *  minimum is 2; the radius cap is 64 where Photoshop allows 100; and the kernel (circular tent
+ *  spatial weight times linear range weight on the max-channel distance) is this module's own choice,
+ *  not Photoshop's undocumented kernel, so results will not match Photoshop pixel for pixel.
  *
  * DUST AND SCRATCHES (`dustAndScratches`)
  *  M = median(radius). A pixel is REPLACED by M when its tonal distance d(source, M) is >= threshold

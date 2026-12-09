@@ -35,7 +35,8 @@
  *     desaturated pixel, so those pixels are bit-exact untouched. Strength is a smooth ramp, so
  *     the highlight's anti-aliased rim is only partly corrected, never snapped.
  *  7. CORRECT. out = lerp(original, gray(n), weight) per channel, with a single neutral level n per
- *     pixel derived from the pixel itself (see below), so luminance texture inside the pupil is kept.
+ *     pixel derived from the pixel itself (see below), so some luminance texture inside the pupil is kept (in red mode only the (G+B)/2 structure, which
+ *     flattens differences between G and B).
  *     Alpha is never written.
  *
  * NEUTRAL LEVEL. base = (G + B) / 2 in red mode (the red channel IS the artifact, G and B carry the
@@ -152,8 +153,13 @@ export interface RedEyeCorrection {
 }
 
 const clamp = (value: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, value));
-const finiteOr = (value: number | undefined, fallback: number): number =>
-  value !== undefined && Number.isFinite(value) ? value : fallback;
+/** Option value: undefined or NaN gives `fallback`; any other number (including +/-Infinity) is clamped to [lo, hi]. */
+const clampOr = (value: number | undefined, fallback: number, lo: number, hi: number): number =>
+  value === undefined || Number.isNaN(value) ? fallback : clamp(value, lo, hi);
+
+/** Hue bound: NaN/undefined gives the default; -Infinity is 0 and +Infinity is 360; finite values wrap as usual. */
+const hueOr = (value: number | undefined, fallback: number): number =>
+  value === undefined || Number.isNaN(value) ? fallback : value === Infinity ? 360 : value === -Infinity ? 0 : value;
 
 const smoothstep = (edge0: number, edge1: number, x: number): number => {
   if (x <= edge0) return 0;
@@ -183,6 +189,7 @@ export const rgbHueDegrees = (r: number, g: number, b: number): number => {
 
 /** Weight 1 inside the (possibly wrapping) hue window, falling linearly to 0 over `soft` degrees. */
 const hueWindowWeight = (hue: number, min: number, max: number, soft: number): number => {
+  if (max - min >= 360) return 1; // a span of a full turn or more admits every hue
   const lo = ((min % 360) + 360) % 360;
   const hi = ((max % 360) + 360) % 360;
   const span = (hi - lo + 360) % 360;
@@ -223,7 +230,7 @@ export const catchlightStrength = (r: number, g: number, b: number): number => {
 
 /** A square region of half-size `radius` centred on a click, for callers that have a point not a marquee. */
 export const redEyeRegionAroundPoint = (x: number, y: number, radius: number): RedEyeRegion => {
-  const r = Math.max(0, Math.abs(finiteOr(radius, 0)));
+  const r = Math.max(0, Math.abs(Number.isFinite(radius) ? radius : 0));
   return { x: Math.floor(x - r), y: Math.floor(y - r), width: Math.ceil(2 * r) + 1, height: Math.ceil(2 * r) + 1 };
 };
 
@@ -263,14 +270,14 @@ const resolveOptions = (options: RedEyeOptions): ResolvedOptions => {
   const maxPupils = options.maxPupils === undefined || Number.isNaN(options.maxPupils) ? 1 : options.maxPupils;
   return {
     mode,
-    pupilSize: clamp(finiteOr(options.pupilSize, 50), RED_EYE_PERCENT_MIN, RED_EYE_PERCENT_MAX),
-    darkenAmount: clamp(finiteOr(options.darkenAmount, 50), RED_EYE_PERCENT_MIN, RED_EYE_PERCENT_MAX),
-    feather: Math.round(clamp(finiteOr(options.feather, 1), 0, 4)),
+    pupilSize: clampOr(options.pupilSize, 50, RED_EYE_PERCENT_MIN, RED_EYE_PERCENT_MAX),
+    darkenAmount: clampOr(options.darkenAmount, 50, RED_EYE_PERCENT_MIN, RED_EYE_PERCENT_MAX),
+    feather: Math.round(clampOr(options.feather, 1, 0, 4)),
     hueRange: {
-      min: finiteOr(options.petHueRange?.min, PET_DEFAULT_HUE_MIN),
-      max: finiteOr(options.petHueRange?.max, PET_DEFAULT_HUE_MAX),
+      min: hueOr(options.petHueRange?.min, PET_DEFAULT_HUE_MIN),
+      max: hueOr(options.petHueRange?.max, PET_DEFAULT_HUE_MAX),
     },
-    neutralFloor: clamp(finiteOr(options.neutralFloor, 10), 0, 255),
+    neutralFloor: clampOr(options.neutralFloor, 10, 0, 255),
     maxPupils: Math.max(1, maxPupils),
     glareFraction:
       options.glareFraction === undefined || Number.isNaN(options.glareFraction)

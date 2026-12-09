@@ -23,6 +23,9 @@
  *  - Inputs are float RGB in 0..1 on whatever encoding the caller composites in. The
  *    registry does not convert between sRGB and linear light; that is a per-document
  *    policy the caller owns.
+ *  - Inputs must already be clamped to 0..1; out-of-range values are not clamped here and
+ *    give unspecified (but non-throwing) results. `dissolveHash` / `dissolveCoverage` need
+ *    integer document-pixel coordinates and throw RangeError otherwise.
  *  - A `BlendFunction` is the colour-mixing function B(Cb, Cs) of the W3C Compositing
  *    spec: it ignores alpha. Alpha compositing, Opacity and Fill are the caller's job.
  *  - The 16 Canvas-native formulas follow the W3C Compositing and Blending Level 1
@@ -193,6 +196,11 @@ const clipColor = (color: Rgb): Rgb => {
   const n = Math.min(color[0], color[1], color[2]);
   const x = Math.max(color[0], color[1], color[2]);
   let [r, g, b] = color;
+
+  // An all-equal channel triple outside [0, 1] has l === n (or l === x), so the scale below would
+  // divide by zero. The only in-gamut grey of that luminosity is the nearest bound.
+  if (l === n && n < 0) return [0, 0, 0];
+  if (l === x && x > 1) return [1, 1, 1];
 
   if (n < 0) {
     const scale = l / (l - n);
@@ -586,7 +594,12 @@ const BY_CANVAS_OPERATION: ReadonlyMap<string, BlendModeDescriptor> = new Map(
 
 export const BLEND_MODE_IDS: readonly BlendModeId[] = BLEND_MODE_REGISTRY.map((mode) => mode.id);
 
-export const getBlendMode = (id: BlendModeId): BlendModeDescriptor => BY_ID.get(id) as BlendModeDescriptor;
+/** Look up by id. Unlike the `find*` lookups, an id outside `BlendModeId` (e.g. from untyped data) throws a RangeError. */
+export function getBlendMode(id: BlendModeId): BlendModeDescriptor {
+  const mode = BY_ID.get(id);
+  if (!mode) throw new RangeError(`Unknown blend mode id: ${String(id)}`);
+  return mode;
+}
 
 /** Look up by four-character PSD key, e.g. 'dkCl'. Unknown keys return undefined. */
 export const findBlendModeByPsdKey = (psdKey: string): BlendModeDescriptor | undefined => BY_PSD_KEY.get(psdKey);

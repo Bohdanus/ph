@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_FREE_VERTICES,
   PuppetWarpValidationError,
   arapEnergy,
   findFoldedTriangles,
@@ -339,6 +340,73 @@ describe('silhouette and alpha mask inputs', () => {
 
 describe('solveArap', () => {
   const mesh = gridMesh(4, 3, { cell: 10 });
+
+  it('solves an obtuse (non-Delaunay) mesh: non-zero iterations, non-negative non-increasing energy, stationary', () => {
+    const obtuse: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 1 },
+        { x: 0, y: 1 },
+        { x: 5, y: 0.5 },
+        { x: 20, y: 0.3 },
+        { x: 20, y: 1.2 },
+      ],
+      triangles: [
+        [0, 1, 4],
+        [1, 2, 4],
+        [2, 3, 4],
+        [3, 0, 4],
+        [1, 5, 2],
+        [5, 6, 2],
+      ],
+    };
+    const obtusePins: PuppetPin[] = [
+      { vertex: 0, target: { x: 0, y: 0 } },
+      { vertex: 3, target: { x: 0, y: 1 } },
+      { vertex: 6, target: { x: 14, y: 9 } },
+      { vertex: 5, target: { x: 15, y: 8 } },
+    ];
+    const result = solveArap(obtuse, obtusePins, { tolerance: 0, maxIterations: 5000 });
+    expect(result.iterations).toBeGreaterThan(0);
+    expect(result.energy).toBeGreaterThanOrEqual(0);
+    for (const e of result.energyHistory) {
+      expect(e).toBeGreaterThanOrEqual(0);
+    }
+    for (let i = 1; i < result.energyHistory.length; i += 1) {
+      expect(result.energyHistory[i]).toBeLessThanOrEqual(result.energyHistory[i - 1] * (1 + 1e-9) + 1e-12);
+    }
+    // Numeric gradient of the (rotation-minimised) energy at the free vertices is near zero.
+    const fixed = new Set(obtusePins.map((pin) => pin.vertex));
+    const base = result.positions;
+    let maxGradient = 0;
+    for (let v = 0; v < base.length; v += 1) {
+      if (fixed.has(v)) continue;
+      for (const axis of ['x', 'y'] as const) {
+        const h = 1e-6;
+        const plus = base.map((p) => ({ ...p }));
+        const minus = base.map((p) => ({ ...p }));
+        plus[v][axis] += h;
+        minus[v][axis] -= h;
+        maxGradient = Math.max(maxGradient, Math.abs((arapEnergy(obtuse, plus) - arapEnergy(obtuse, minus)) / (2 * h)));
+      }
+    }
+    expect(maxGradient).toBeLessThan(1e-3 * Math.max(1, result.energyHistory[0]));
+    expect(result.energy).toBeLessThan(result.energyHistory[0]);
+  });
+
+  it('rejects more free vertices than MAX_FREE_VERTICES with an invalid-option error', () => {
+    const side = Math.ceil(Math.sqrt(MAX_FREE_VERTICES + 2)) + 1;
+    const big = gridMesh(side, side);
+    expect(big.vertices.length - 1).toBeGreaterThan(MAX_FREE_VERTICES);
+    try {
+      solveArap(big, [{ vertex: 0, target: { x: 0, y: 0 } }]);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(PuppetWarpValidationError);
+      expect(codes((error as PuppetWarpValidationError).issues)).toEqual(['invalid-option']);
+    }
+  });
 
   it('throws a validation error carrying the issues for invalid input', () => {
     expect(() => solveArap({ vertices: [], triangles: [] }, [])).toThrow(PuppetWarpValidationError);

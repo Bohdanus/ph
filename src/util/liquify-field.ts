@@ -55,6 +55,14 @@ export const LIQUIFY_OUTSIDE_DISPLACEMENT = 1e9;
 export const DEFAULT_FOLDOVER_MIN_DETERMINANT = 0.08;
 /** Largest edge hardness accepted; `hardness = 1` would make the falloff a step and tear the field. */
 export const MAX_LIQUIFY_HARDNESS = 0.99;
+/** Largest accepted dab radius in pixels (a few times the longest canvas side the field cap allows). */
+export const MAX_LIQUIFY_DAB_RADIUS = 65536;
+/** Largest accepted `|delta.x|` / `|delta.y|` of one push dab, in pixels (keeps Float32 storage finite). */
+export const MAX_LIQUIFY_DAB_DELTA = 65536;
+/** Largest accepted twirl `|angle|` in radians (about 1600 turns). */
+export const MAX_LIQUIFY_TWIRL_ANGLE = 10000;
+/** Largest number of dabs one `pushStroke` may emit; longer or finer strokes throw `RangeError`. */
+export const MAX_LIQUIFY_STROKE_DABS = 4096;
 
 /** Half-open pixel rectangle: `x0 <= x < x1`, `y0 <= y < y1`. */
 export type LiquifyRect = { x0: number; y0: number; x1: number; y1: number };
@@ -264,6 +272,9 @@ function prepareDab(field: LiquifyField, options: LiquifyDabOptions): PreparedDa
   if (!Number.isFinite(center.x) || !Number.isFinite(center.y))
     throw new RangeError('liquify: dab centre is not finite');
   if (!Number.isFinite(radius) || !(radius > 0)) throw new RangeError(`liquify: dab radius ${radius} must be > 0`);
+  if (radius > MAX_LIQUIFY_DAB_RADIUS) {
+    throw new RangeError(`liquify: dab radius ${radius} exceeds ${MAX_LIQUIFY_DAB_RADIUS}`);
+  }
   const requested = options.strength ?? 1;
   if (Number.isNaN(requested)) throw new RangeError('liquify: dab strength is NaN');
   if (options.freeze && options.freeze.length !== field.width * field.height) {
@@ -354,6 +365,9 @@ export type PushDabOptions = LiquifyDabOptions & {
 export function pushDab(field: LiquifyField, options: PushDabOptions): void {
   const { delta } = options;
   if (!Number.isFinite(delta.x) || !Number.isFinite(delta.y)) throw new RangeError('liquify: push delta is not finite');
+  if (Math.abs(delta.x) > MAX_LIQUIFY_DAB_DELTA || Math.abs(delta.y) > MAX_LIQUIFY_DAB_DELTA) {
+    throw new RangeError(`liquify: push delta (${delta.x}, ${delta.y}) exceeds ${MAX_LIQUIFY_DAB_DELTA} pixels`);
+  }
   const strength = Math.min(1, Math.max(0, options.strength ?? 1));
   composeDab(field, options, (_vx, _vy, weight, out) => {
     out[0] = -delta.x * strength * weight;
@@ -369,13 +383,19 @@ export type PushStrokeOptions = LiquifyFalloffOptions &
 
 /** Push along the segment `from -> to` as equal steps of at most `spacing * radius`, each centred at its end. */
 export function pushStroke(field: LiquifyField, from: Point, to: Point, options: PushStrokeOptions): void {
-  const spacing = Math.min(1, Math.max(0.01, options.spacing ?? 0.25));
+  const requestedSpacing = options.spacing ?? 0.25;
+  if (Number.isNaN(requestedSpacing)) throw new RangeError('liquify: stroke spacing is NaN');
+  const spacing = Math.min(1, Math.max(0.01, requestedSpacing));
   const length = Math.hypot(to.x - from.x, to.y - from.y);
   if (!Number.isFinite(length)) throw new RangeError('liquify: stroke endpoints are not finite');
   if (!Number.isFinite(options.radius) || !(options.radius > 0)) {
     throw new RangeError(`liquify: dab radius ${options.radius} must be > 0`);
   }
-  const steps = Math.max(1, Math.ceil(length / (spacing * options.radius)));
+  const rawSteps = Math.max(1, Math.ceil(length / (spacing * options.radius)));
+  if (!(rawSteps <= MAX_LIQUIFY_STROKE_DABS)) {
+    throw new RangeError(`liquify: stroke needs ${rawSteps} dabs, more than ${MAX_LIQUIFY_STROKE_DABS}`);
+  }
+  const steps = rawSteps;
   const stepX = (to.x - from.x) / steps;
   const stepY = (to.y - from.y) / steps;
   for (let i = 1; i <= steps; i++) {
@@ -400,6 +420,9 @@ export type TwirlDabOptions = LiquifyDabOptions & {
  */
 export function twirlDab(field: LiquifyField, options: TwirlDabOptions): void {
   if (!Number.isFinite(options.angle)) throw new RangeError('liquify: twirl angle is not finite');
+  if (Math.abs(options.angle) > MAX_LIQUIFY_TWIRL_ANGLE) {
+    throw new RangeError(`liquify: twirl angle ${options.angle} exceeds ${MAX_LIQUIFY_TWIRL_ANGLE} radians`);
+  }
   const strength = Math.min(1, Math.max(0, options.strength ?? 1));
   composeDab(field, options, (vx, vy, weight, out) => {
     const theta = options.angle * strength * weight;
@@ -527,10 +550,14 @@ export function invertDisplacement(
   if (!field.dirty) return { field: result, iterations: 0, maxResidual: 0, converged: true };
 
   let reach = 0;
-  const source = clipRect(field, field.dirty)!;
+  const source = clipRect(field, field.dirty);
+  if (!source) return { field: result, iterations: 0, maxResidual: 0, converged: true };
   for (let y = source.y0; y < source.y1; y++) {
     for (let x = source.x0; x < source.x1; x++) {
       const i = (y * field.width + x) * 2;
+      if (!Number.isFinite(field.data[i]!) || !Number.isFinite(field.data[i + 1]!)) {
+        throw new RangeError(`liquify: cannot invert a field with a non-finite displacement at (${x}, ${y})`);
+      }
       reach = Math.max(reach, Math.abs(field.data[i]!), Math.abs(field.data[i + 1]!));
     }
   }
@@ -541,7 +568,8 @@ export function invertDisplacement(
     y0: source.y0 - margin,
     x1: source.x1 + margin,
     y1: source.y1 + margin,
-  })!;
+  });
+  if (!rect) return { field: result, iterations: 0, maxResidual: 0, converged: true };
 
   const sample = new Float64Array(2);
   let iterations = 0;
@@ -590,6 +618,12 @@ export type FoldoverReport = {
   /** Cells examined; a cell is the square between four neighbouring pixel centres. */
   cellCount: number;
   foldedCount: number;
+  /**
+   * Cells with a NaN or infinite determinant (a non-finite displacement at one of their corners). They
+   * cannot be classified, so they are counted here instead of being skipped: a report is only clean when
+   * `foldedCount` and `nonFiniteCells` are both zero.
+   */
+  nonFiniteCells: number;
   /** Smallest determinant found; 1 (the identity's) when there are no cells. */
   minDeterminant: number;
   /**
@@ -618,6 +652,7 @@ export function analyzeFoldover(field: LiquifyField, options: FoldoverOptions = 
   const report: FoldoverReport = {
     cellCount: 0,
     foldedCount: 0,
+    nonFiniteCells: 0,
     minDeterminant: 1,
     maxSingularValue: 1,
     worstCell: null,
@@ -647,7 +682,10 @@ export function analyzeFoldover(field: LiquifyField, options: FoldoverOptions = 
       const myx = (data[b + 1]! - data[a + 1]! + (data[d + 1]! - data[c + 1]!)) / 2;
       const myy = 1 + (data[c + 1]! - data[a + 1]! + (data[d + 1]! - data[b + 1]!)) / 2;
       const determinant = mxx * myy - mxy * myx;
-      if (!Number.isFinite(determinant)) continue;
+      if (!Number.isFinite(determinant)) {
+        report.nonFiniteCells++;
+        continue;
+      }
       const footprint = cloneFootprint(mxx, mxy, myx, myy);
       if (footprint.rhoMax > report.maxSingularValue) report.maxSingularValue = footprint.rhoMax;
       if (determinant < worst) {

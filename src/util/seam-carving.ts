@@ -108,7 +108,7 @@ export interface SeamOptions {
   remove?: Uint8Array;
   /** Merged into `protect` with max(). */
   protectWeight?: SeamProtectWeightHook;
-  /** Refusal limit on source width*height. Defaults to `SEAM_CARVE_MAX_PIXELS`. */
+  /** Refusal limit on source width*height; must be finite and positive (use `Number.MAX_SAFE_INTEGER` to disable). Defaults to `SEAM_CARVE_MAX_PIXELS`. */
   maxPixels?: number;
 }
 
@@ -241,6 +241,9 @@ function checkImage(image: SeamImage, opts: SeamOptions): void {
     fail('invalid-input', `image data length ${data.length} does not match ${width}x${height} RGBA`);
   }
   const limit = opts.maxPixels ?? SEAM_CARVE_MAX_PIXELS;
+  if (!Number.isFinite(limit) || limit <= 0) {
+    fail('invalid-input', `maxPixels must be a finite positive number, got ${String(limit)}`);
+  }
   if (width * height > limit) {
     fail(
       'too-large',
@@ -650,7 +653,8 @@ function blendInto(out: Uint8ClampedArray, o: number, d: Uint8ClampedArray | Uin
 /**
  * Enlarge by inserting one new pixel after every pixel with rank < count in `order`
  * (Avidan-Shamir enlargement): the new pixel is the alpha-weighted mean of that pixel's two
- * neighbours across the seam direction (the nearer one at a border). Output is `count` wider
+ * neighbours across the seam direction; at a border the missing neighbour is clamped to the pixel
+ * itself, so the new pixel is the mean of the border pixel and its one neighbour. Output is `count` wider
  * (vertical) or taller (horizontal). The seams come from the REMOVAL pass, so they are 8-connected
  * in the source and unique per lane. Insertion quality is not validated here (see the brief).
  */

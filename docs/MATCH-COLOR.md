@@ -21,6 +21,9 @@ and "Use Selection in Source" equivalents.
    orthonormal basis, solve the exact 1-D optimal transport per axis (monotone quantile map, 512 knots), and
    move the samples. The first and last iterations use the identity basis, so the L, a and b marginals,
    including the lightness CDF, are matched exactly at the end; the others use a seeded random rotation.
+   A full 3-D (rotated) match therefore needs `iterations >= 3`: with 1 or 2 iterations every step is
+   axis-aligned and only the marginals are matched. A run of equal source values (a flat target) maps to the
+   mean of the reference over the tied quantile range, not the midrange.
 4. Replay the stored per-axis curves on every eligible target pixel.
 5. Controls, applied to the matched Oklab colour:
    - Luminance (0-200, default 100): multiplies Oklab L.
@@ -33,6 +36,9 @@ and "Use Selection in Source" equivalents.
 
 ## Guarantees
 
+- Output depends on `seed`: sampling and the sliced-OT random rotations come from it, so different seeds give
+  slightly different bytes (identical seed, inputs and options give identical bytes).
+- Fade and mask blends are done in encoded sRGB bytes, not in Oklab or linear light.
 - Deterministic: a mulberry32 stream seeded by `seed` drives sampling and rotations; no `Math.random`.
 - Alpha is never modified. Alpha-0 pixels are neither sampled nor changed. Pixels with target mask 0 keep their
   exact bytes; mask values in 1-254 weight the effect.

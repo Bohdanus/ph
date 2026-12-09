@@ -30,7 +30,8 @@ store or renderer**. It is the CPU oracle a later GPU or tool implementation is 
 Each cubic is split into `n` uniform-parameter segments with `n = ceil(sqrt(3M / (4 tol)))`, where
 `M = max(|P0-2P1+P2|, |P1-2P2+P3|)`. This follows from `|B''| <= 6M` and the linear-interpolation
 bound `h^2/8 * max|B''|`, so every curve point is within `tol` of the chord point at the same
-parameter, and every polyline vertex lies exactly on the curve. The default is 0.05 px. `n` is
+parameter, and every polyline vertex lies exactly on the curve. The default is 0.05 px (`DEFAULT_FLATTEN_TOLERANCE`): the polyline is within 0.05 px of the curve, so
+the coverage of an edge pixel can be off by up to about 0.05; pass a smaller `tolerance` for tighter edges. `n` is
 capped at 4096 per cubic; above the cap the bound is not guaranteed. Non-positive or non-finite
 tolerances fall back to the default.
 
@@ -42,7 +43,14 @@ Two methods, selected by `options.method`:
   and every pairwise crossing, the fill rule is resolved on each slab (edges sorted by x, running
   winding number), and exact trapezoid areas are accumulated into a per-row signed-area buffer
   that a prefix sum turns into coverage. Exact for nonzero and evenodd, self-intersections, holes
-  and overlapping subpaths. Cost per row is roughly quadratic in the edges crossing that row.
+  and overlapping subpaths. Cost per row is roughly quadratic in the edges crossing that row, and grows further with
+  pairwise crossings, so it is bounded: `rasterizePolygons` throws a `RangeError` (recommending
+  `method: 'accumulation'` or a simpler path) when one pixel row has more than `MAX_EXACT_ROW_EDGES`
+  (4,096) edges, or when (pairwise edge crossings in the row) x (edges in the row) exceeds
+  `MAX_EXACT_ROW_WORK` (600,000; measured about 95 ms per row for adversarial all-crossing rows at the limit, ~11 ms average on a dense 86k-edge Lissajous path). Ordinary paths are unaffected:
+  a 2,000-anchor curvy path with 86k flattened edges and a 20k-edge circle rasterize normally; a random
+  self-intersecting polygon beyond roughly 500 vertices on a 256 px window is rejected.
+  These caps bound ONE row, not the whole window: roughly 4000 non-crossing near-vertical edges cost about 10 ms per row, so a window of thousands of rows can still take tens of seconds. Callers must budget rows × edges, tile the window, or use `method: 'accumulation'`.
 - `accumulation`. The font-rasterizer signed-area accumulation of the winding number, mapped with
   `min(1, |A|)` (nonzero) or a triangle wave (evenodd). Linear time, identical to `exact` when each
   pixel sees winding 0 or 1, but it **mis-estimates pixels where edges overlap or cross, or wind in
@@ -51,8 +59,11 @@ Two methods, selected by `options.method`:
 
 Memory is `O(window + edges)`. A window is capped at 16,777,216 pixels (the selection budget); larger
 areas are rendered with `forEachCoverageTile`, which flattens once and rasterizes square tiles. Tiles
-are exact individually, so stitched tiles equal one whole-window result. Edges with non-finite
-coordinates are ignored. Output is deterministic (fixed edge order, no randomness).
+are exact individually, so stitched tiles equal one whole-window result. Points must be finite and within
+`MAX_VECTOR_COORDINATE` (1e9 px): `createVectorPath`, `rasterizePolygons` throw `RangeError` and
+`parseVectorPath` returns null otherwise, and an edge whose slope would overflow also throws, so no edge
+is silently dropped. `forEachCoverageTile` requires a safe-integer, non-negative window and at most
+`MAX_COVERAGE_TILES` (65,536) tiles. Output is deterministic (fixed edge order, no randomness).
 
 ## Feather
 

@@ -500,6 +500,25 @@ describe('input validation, refusal and memory bound', () => {
     expect(() => findSeam(grayImage([[1], [2]]))).toThrow(SeamCarveError);
   });
 
+  it('rejects non-finite or non-positive maxPixels instead of disabling the guard', () => {
+    const tiny: SeamImage = { width: 3, height: 2, data: new Uint8ClampedArray(3 * 2 * 4) };
+    for (const bad of [NaN, -1, 0, Infinity]) {
+      let code = '';
+      try {
+        carveSeams(tiny, 1, { maxPixels: bad });
+      } catch (e) {
+        code = (e as SeamCarveError).code;
+      }
+      expect(code).toBe('invalid-input');
+    }
+  });
+
+  it('insertSeams at a border averages the border pixel with its single neighbour', () => {
+    const data = new Uint8ClampedArray([10, 10, 10, 255, 200, 200, 200, 255, 100, 100, 100, 255]);
+    const out = insertSeams({ width: 3, height: 1, data }, new Uint32Array([0, 1, 1]), 'vertical', 1);
+    expect(Array.from(out.data.filter((_, i) => i % 4 === 0))).toEqual([10, 105, 200, 100]);
+  });
+
   it('refuses sources above the pixel limit with code too-large, and the limit is overridable', () => {
     let code = '';
     try {
