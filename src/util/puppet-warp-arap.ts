@@ -488,11 +488,14 @@ export function validateAlphaMask(mask: AlphaMaskInput): PuppetWarpIssue[] {
 }
 
 const ringSignedArea = (ring: readonly Point2[]): number => {
+  // Relative to the first vertex, so a small ring far from the origin keeps its precision.
+  const origin = ring[0];
+  if (origin === undefined) return 0;
   let sum = 0;
   for (let i = 0; i < ring.length; i += 1) {
     const a = ring[i];
     const b = ring[(i + 1) % ring.length];
-    sum += a.x * b.y - b.x * a.y;
+    sum += (a.x - origin.x) * (b.y - origin.y) - (b.x - origin.x) * (a.y - origin.y);
   }
   return sum / 2;
 };

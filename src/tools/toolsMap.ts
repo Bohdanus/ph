@@ -22,6 +22,7 @@ import FreehandLasso from '../components/ToolbarsRight/Lasso/FreehandLasso.tsx';
 import PolygonalLasso from '../components/ToolbarsRight/Lasso/PolygonalLasso.tsx';
 import Levels from '../components/ToolbarsRight/Levels/Levels.tsx';
 import Curves from '../components/ToolbarsRight/Curves/Curves.tsx';
+import FilterGallery from '../components/ToolbarsRight/FilterGallery/FilterGallery.tsx';
 import MagicEraser from '../components/ToolbarsRight/MagicEraser/MagicEraser.tsx';
 import PaintBucket from '../components/ToolbarsRight/MagicEraser/PaintBucket.tsx';
 import MagicWand from '../components/ToolbarsRight/MagicWand/MagicWand.tsx';
@@ -76,6 +77,7 @@ export const toolsMap: ToolsMap = {
   levels: { ...toolProcessors.levels, icon: 'levels', toolboxComponent: Levels },
   invert: { ...toolProcessors.invert, icon: 'invert', toolboxComponent: NoOptionsBar },
   curves: { ...toolProcessors.curves, icon: 'curves', toolboxComponent: Curves },
+  filter: { ...toolProcessors.filter, icon: 'filter', toolboxComponent: FilterGallery },
   transform: { ...toolProcessors.transform, icon: 'transform', toolboxComponent: Transform },
   crop: { ...toolProcessors.crop, icon: 'crop', toolboxComponent: Crop },
   draw: { ...toolProcessors.draw, icon: 'draw', toolboxComponent: Draw },

@@ -44,6 +44,7 @@ export type ToolIconName =
   | 'blur'
   | 'levels'
   | 'curves'
+  | 'filter'
   | 'invert'
   | 'transform'
   | 'filter'

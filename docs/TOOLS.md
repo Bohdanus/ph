@@ -2893,6 +2893,44 @@ Sources:
 
 ---
 
+### Filter Gallery — the Filter menu command, not a Tools panel Tool
+
+`filter`
+
+Photoshop's Filter Gallery stacks several filters on the active layer, each applied to the result of the ones below it, with a live preview.
+
+The Filter Gallery applies more than one filter in one pass: a filter is chosen from the gallery, a new effect layer adds a second, and the list of applied filters can be reordered, hidden or deleted before the result is committed. Each filter works on the result of the filters below it, so the order changes the outcome. On a Smart Object the stack stays editable as a Smart Filter; on a normal layer it changes the pixels.
+
+**Options bar**
+
+| Control             | Photoshop                                                                                                                                                                                                                                                                                           | In this app                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Filter list         | The categories of filters the gallery offers. THIS APP DIVERGES: only Invert is available, as the first filter verified end to end; a few other filters are listed and disabled with the reason. Photoshop does not offer Invert in the gallery at all: it is an Image > Adjustments command there. | `partial` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+| New effect layer    | Adds another filter on top of the stack.                                                                                                                                                                                                                                                            | `present` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+| Show/hide effect    | The eye beside an applied filter turns it off without removing it.                                                                                                                                                                                                                                  | `present` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+| Delete effect layer | Removes the selected filter from the stack.                                                                                                                                                                                                                                                         | `present` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+| Reorder             | Dragging an applied filter to a new position in the list. THIS APP DIVERGES: up and down buttons instead of dragging.                                                                                                                                                                               | `partial` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+| Filter settings     | Each filter’s own sliders and options. THIS APP DIVERGES: Invert has none, and no other filter is available yet.                                                                                                                                                                                    | `missing`                                                                    |
+| Preview and zoom    | The large preview pane and its zoom. THIS APP DIVERGES: the preview is drawn on the canvas itself, at the canvas zoom, with no separate pane.                                                                                                                                                       | `partial` — `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1` |
+
+**In this app:** `partial` — Destructive on a normal layer, as Photoshop is outside Smart Objects: Apply commits one raster history state to the active layer, clipped to the active selection; Cancel discards the preview and records nothing. Switching tools while a preview is showing commits it, as Brightness/Contrast does. Filters run on the GPU through WebGL2 with an integer pipeline that is byte-identical to the CPU reference, which replay falls back to where WebGL2 is missing, so a document reopens with the same pixels on any device. There are no Smart Filters here. This is the first slice of the PEWORK-153 intake of the impl/ai-filters-phase1-20261123 proposal; the rest of that proposal is not in this app.
+
+Implementation:
+
+- `src/tools/filter.ts:1`
+- `src/filters/filter-stack.ts:1`
+- `src/filters/webgl2-filter-runner.ts:1`
+- `src/tools/toolProcessors.ts:1`
+- `src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1`
+- `src/components/DesktopHeader/DesktopHeader.tsx:1`
+
+Sources:
+
+- <https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html>
+- <https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/filter-gallery.html>
+
+---
+
 ### Black & White — the Image > Adjustments command, not a Tools panel Tool
 
 `color`

@@ -448,3 +448,31 @@ describe('option robustness', () => {
     expect(bytes({ darkenAmount: NaN })).toEqual(bytes({}));
   });
 });
+
+describe('review fixes (9 Dec 2026)', () => {
+  it('treats a negative glareFraction like an unset one, not as "every hole is glare"', () => {
+    const image = makeEye();
+    const negative = run(image, { mode: 'red', glareFraction: -1 });
+    const unset = run(makeEye(), { mode: 'red' });
+    expect(Array.from(negative.copy.data)).toEqual(Array.from(unset.copy.data));
+  });
+
+  it('hands out a frozen empty region that a caller cannot change for the next call', () => {
+    const image = makeEye();
+    const first = segmentRedEye(image, { x: 0, y: 0, width: 0, height: 5 }).region;
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(() => {
+      (first as { width: number }).width = 99;
+    }).toThrow();
+    expect(segmentRedEye(image, { x: 0, y: 0, width: 0, height: 5 }).region.width).toBe(0);
+  });
+
+  it('returns empty arrays, as documented, when no pupil is found', () => {
+    const skin: Image = { width: 20, height: 20, data: new Uint8ClampedArray(20 * 20 * 4) };
+    for (let i = 0; i < 400; i += 1) skin.data.set(SKIN, i * 4);
+    const seg = segmentRedEye(skin, { x: 0, y: 0, width: 20, height: 20 });
+    expect(seg.status).toBe('no-pupil');
+    expect(seg.weights.length).toBe(0);
+    expect(seg.pupil.length).toBe(0);
+  });
+});
