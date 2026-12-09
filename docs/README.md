@@ -100,6 +100,8 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../e2e/README.md`](../e2e/README.md)                                                                 | The Playwright suite: helpers, conventions, and how to add a spec                                    |
 | [`../e2e/MIGRATION-TODO.md`](../e2e/MIGRATION-TODO.md)                                                 | What the history migration left undone, in the e2e suite's own words                                 |
 | [`E2E-HARDENING-PLAN.md`](E2E-HARDENING-PLAN.md)                                                       | The e2e hardening campaign: who owns which file, what order, and what not to schedule again          |
+| [`CI-ISSUE-DETECTION.md`](CI-ISSUE-DETECTION.md)                                                       | CI issue detection machinery: config, scripts, and git operations                                    |
+| [`CI-ISSUE-DETECTION-PROBLEMS.md`](CI-ISSUE-DETECTION-PROBLEMS.md)                                     | Categorized CI failure patterns and their resolutions                                                |
 
 ### Skills
 
