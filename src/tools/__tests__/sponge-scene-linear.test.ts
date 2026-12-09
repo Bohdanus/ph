@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { SPONGE_FLOW_DEFAULT, sponge, type SpongeToolArgs } from '../sponge.ts';
+import { createPixelCanvasContext } from '../../test/setup.ts';
+import { linearRgbToOklab, oklabToOklch, srgb8ToLinear, type LinearRgb } from '../../util/scene-linear-tonal.ts';
+import type { BitmapSource, Size } from '../../contexts/general-types.ts';
+import type { Rgba } from '../../util/pixels.ts';
+
+const document: Size = { width: 16, height: 16 };
+
+type MockCtx = CanvasRenderingContext2D;
+
+/** Records the pixels a processor writes; a minimal copy of the recorder `sponge.test.ts` uses. */
+class RecordingOffscreenCanvas {
+  readonly buffer: Uint8ClampedArray;
+  readonly ctx: MockCtx;
+
+  width: number;
+  height: number;
+
+  constructor(width: number, height: number) {
+    this.width = width;
+    this.height = height;
+    this.buffer = new Uint8ClampedArray(width * height * 4);
+    const ctx = createPixelCanvasContext(this);
+    vi.mocked(ctx.drawImage).mockImplementation(((source: unknown) => {
+      this.buffer.set((source as { pixels: Uint8ClampedArray }).pixels.subarray(0, this.buffer.length));
+    }) as unknown as MockCtx['drawImage']);
+    vi.mocked(ctx.getImageData).mockImplementation(
+      () => ({ data: this.buffer.slice(), width, height, colorSpace: 'srgb' }) as ImageData
+    );
+    vi.mocked(ctx.putImageData).mockImplementation(((image: ImageData) => {
+      this.buffer.set(image.data.subarray(0, this.buffer.length));
+    }) as unknown as MockCtx['putImageData']);
+    this.ctx = ctx;
+  }
+
+  getContext(): MockCtx {
+    return this.ctx;
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas as unknown as typeof OffscreenCanvas);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const fill = (colour: [number, number, number, number?]): Uint8ClampedArray => {
+  const data = new Uint8ClampedArray(document.width * document.height * 4);
+  const [r, g, b, a = 255] = colour;
+  for (let i = 0; i < data.length; i += 4) data.set([r, g, b, a], i);
+  return data;
+};
+
+const args = (overrides: Partial<SpongeToolArgs> = {}): SpongeToolArgs => ({
+  flow: SPONGE_FLOW_DEFAULT,
+  mode: 'saturate',
+  vibrance: false,
+  toolName: 'sponge',
+  size: 6,
+  hardness: 0,
+  points: [{ x: 8, y: 8 }],
+  ...overrides,
+});
+
+const render = (data: Uint8ClampedArray, a: SpongeToolArgs): Uint8ClampedArray => {
+  const bitmap = { width: document.width, height: document.height, pixels: data, close: vi.fn() };
+  const [canvas] = sponge({ size: document, bitmap: bitmap as unknown as BitmapSource })(a);
+  return (canvas as unknown as RecordingOffscreenCanvas).buffer;
+};
+
+const pixelAt = (data: Uint8ClampedArray, x: number, y: number): Rgba => {
+  const o = (y * document.width + x) * 4;
+  return { r: data[o]!, g: data[o + 1]!, b: data[o + 2]!, a: data[o + 3]! };
+};
+
+const toLinear = (p: Rgba): LinearRgb => ({ r: srgb8ToLinear(p.r), g: srgb8ToLinear(p.g), b: srgb8ToLinear(p.b) });
+const lab = (p: Rgba) => linearRgbToOklab(toLinear(p));
+const chroma = (p: Rgba) => oklabToOklch(lab(p)).C;
+
+const skin: [number, number, number] = [0xc2, 0x96, 0x82];
+
+describe('sponge sceneLinear: off is the legacy arithmetic', () => {
+  it.each(['saturate', 'desaturate'] as const)('%s: a missing field and false are byte-identical', (mode) => {
+    const source = fill(skin);
+    const missing = render(source, args({ mode, flow: 80 }));
+    const off = render(source, args({ mode, flow: 80, sceneLinear: false }));
+    expect(Array.from(off)).toEqual(Array.from(missing));
+  });
+
+  it('only the literal true opts in: truthy look-alikes stay on the legacy arithmetic', () => {
+    const legacy = render(fill(skin), args({ flow: 80 }));
+    for (const lookalike of ['true', 1, {}, []]) {
+      const out = render(fill(skin), args({ flow: 80, sceneLinear: lookalike as unknown as boolean }));
+      expect(Array.from(out)).toEqual(Array.from(legacy));
+    }
+  });
+
+  it('pins the legacy arithmetic to its recorded values, so replaying an old document cannot move', () => {
+    // Recorded from main (a9274cef0) before the option existed: skin patch, Flow 80, hardness 0, tip centre.
+    expect(pixelAt(render(fill(skin), args({ mode: 'saturate', flow: 80 })), 8, 8)).toEqual({
+      r: 223,
+      g: 144,
+      b: 108,
+      a: 255,
+    });
+    expect(pixelAt(render(fill(skin), args({ mode: 'desaturate', flow: 80 })), 8, 8)).toEqual({
+      r: 165,
+      g: 156,
+      b: 152,
+      a: 255,
+    });
+  });
+});
+
+describe('sponge sceneLinear: on', () => {
+  const on = (overrides: Partial<SpongeToolArgs> = {}) => args({ sceneLinear: true, ...overrides });
+
+  it('changes the stroke relative to the legacy path', () => {
+    expect(Array.from(render(fill(skin), on({ flow: 80 })))).not.toEqual(
+      Array.from(render(fill(skin), args({ flow: 80 })))
+    );
+  });
+
+  it('saturate raises chroma and desaturate lowers it, holding hue and lightness', () => {
+    const before = lab({ r: skin[0], g: skin[1], b: skin[2], a: 255 });
+    const up = pixelAt(render(fill(skin), on({ mode: 'saturate', flow: 100 })), 8, 8);
+    const down = pixelAt(render(fill(skin), on({ mode: 'desaturate', flow: 100 })), 8, 8);
+    const hue0 = oklabToOklch(before).h;
+    expect(chroma(up)).toBeGreaterThan(oklabToOklch(before).C);
+    expect(chroma(down)).toBeLessThan(oklabToOklch(before).C);
+    // 8-bit rounding moves hue by a fraction of a degree at most on a colour this chromatic.
+    expect(Math.abs(oklabToOklch(lab(up)).h - hue0)).toBeLessThan(1.5);
+    expect(Math.abs(lab(up).L - before.L)).toBeLessThan(0.01);
+    expect(Math.abs(lab(down).L - before.L)).toBeLessThan(0.01);
+  });
+
+  it('vibrance mode backs off in the skin window but not on a blue of the same chroma band', () => {
+    const skinGain =
+      chroma(pixelAt(render(fill(skin), on({ vibrance: true, flow: 100 })), 8, 8)) /
+      chroma({ r: skin[0], g: skin[1], b: skin[2], a: 255 });
+    const blue: [number, number, number] = [96, 120, 168];
+    const blueGain =
+      chroma(pixelAt(render(fill(blue), on({ vibrance: true, flow: 100 })), 8, 8)) /
+      chroma({ r: blue[0], g: blue[1], b: blue[2], a: 255 });
+    expect(skinGain).toBeGreaterThan(1);
+    expect(blueGain).toBeGreaterThan(skinGain);
+  });
+
+  it('vibrance only changes Saturate: Desaturate with it on or off is byte-identical', () => {
+    const a = render(fill(skin), on({ mode: 'desaturate', vibrance: true, flow: 70 }));
+    const b = render(fill(skin), on({ mode: 'desaturate', vibrance: false, flow: 70 }));
+    expect(Array.from(a)).toEqual(Array.from(b));
+  });
+
+  it('never writes alpha and leaves transparent and untouched pixels byte-identical', () => {
+    const half = render(fill([200, 80, 60, 128]), on({ flow: 100 }));
+    expect(pixelAt(half, 8, 8).a).toBe(128);
+    const clear = fill([200, 80, 60, 0]);
+    expect(Array.from(render(clear, on({ flow: 100 })))).toEqual(Array.from(clear));
+    const source = fill(skin);
+    const out = render(source, on({ flow: 100, size: 4 }));
+    expect(pixelAt(out, 0, 0)).toEqual(pixelAt(source, 0, 0));
+    expect(pixelAt(out, 15, 15)).toEqual(pixelAt(source, 15, 15));
+  });
+
+  it('greys are untouched in both modes', () => {
+    const grey = fill([120, 120, 120]);
+    for (const mode of ['saturate', 'desaturate'] as const) {
+      expect(Array.from(render(grey, on({ mode, flow: 100 })))).toEqual(Array.from(grey));
+    }
+  });
+
+  it('Flow scales the effect monotonically and a non-finite Flow falls back to the default', () => {
+    const at = (flow: number) => chroma(pixelAt(render(fill(skin), on({ flow })), 8, 8));
+    expect(at(10)).toBeLessThan(at(50));
+    expect(at(50)).toBeLessThan(at(100));
+    expect(Array.from(render(fill(skin), on({ flow: NaN })))).toEqual(
+      Array.from(render(fill(skin), on({ flow: SPONGE_FLOW_DEFAULT })))
+    );
+  });
+
+  it('is continuous in the stroke coverage at gamut corners: no jumps, direction preserved', () => {
+    // Pure primaries sit ON the gamut boundary. Saturate must not jump (the module's clip once
+    // moved a pure blue by 0.216) and desaturate must only ever lower chroma. Soft edge (hardness 0)
+    // gives a ramp of coverage along the row through the tip centre.
+    const corners: [number, number, number][] = [
+      [0, 0, 255],
+      [255, 0, 0],
+      [0, 255, 0],
+    ];
+    for (const colour of corners) {
+      const base = chroma({ r: colour[0], g: colour[1], b: colour[2], a: 255 });
+      for (const mode of ['saturate', 'desaturate'] as const) {
+        const out = render(fill(colour), on({ mode, flow: 100, size: 14, hardness: 0 }));
+        let previous = base;
+        let maxStep = 0;
+        let prevColour: Rgba = { r: colour[0], g: colour[1], b: colour[2], a: 255 };
+        for (let x = 15; x >= 8; x--) {
+          const px = pixelAt(out, x, 8);
+          const c = chroma(px);
+          if (mode === 'desaturate') expect(c).toBeLessThanOrEqual(base + 1e-3);
+          else expect(c).toBeGreaterThanOrEqual(base - 0.03);
+          // Adjacent pixels differ by a bounded step along the coverage ramp (no cliff).
+          expect(Math.abs(c - previous)).toBeLessThan(0.08);
+          maxStep = Math.max(
+            maxStep,
+            Math.abs(px.r - prevColour.r) + Math.abs(px.g - prevColour.g) + Math.abs(px.b - prevColour.b)
+          );
+          previous = c;
+          prevColour = px;
+        }
+        // A cliff would put (nearly) the whole ramp in one step; a smooth falloff spreads it.
+        const total =
+          Math.abs(prevColour.r - colour[0]) + Math.abs(prevColour.g - colour[1]) + Math.abs(prevColour.b - colour[2]);
+        if (total > 0) expect(maxStep).toBeLessThan(0.5 * total);
+      }
+    }
+  });
+
+  it('has a negative control: the same primaries do move under Desaturate at full coverage', () => {
+    const out = pixelAt(
+      render(fill([0, 0, 255]), on({ mode: 'desaturate', flow: 100, size: 14, hardness: 100 })),
+      8,
+      8
+    );
+    expect(chroma(out)).toBeLessThan(chroma({ r: 0, g: 0, b: 255, a: 255 }) * 0.2);
+  });
+});
