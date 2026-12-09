@@ -32,6 +32,20 @@ const REVIEWED = {
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
     patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
   },
+  'ci-bisect.test.mjs': {
+    scope:
+      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
+    patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
+  },
+  'ci-issue-detect.test.mjs': {
+    scope:
+      'Uses the shared temporary-repository fixture; the spawned children are git in that repository and an import-quietness check of the script.',
+    patterns: `subprocess:spawnSync=2`,
+  },
+  'ci-prompts.test.mjs': {
+    scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
+    patterns: `subprocess:spawnSync=2`,
+  },
   'entrypoint.test.mjs': {
     scope:
       'A symlink to the real scripts directory is created in a unique temporary directory and removed afterwards; the spawned script is quiet-command.',
