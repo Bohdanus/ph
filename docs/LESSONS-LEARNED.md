@@ -56,6 +56,13 @@ path. Keep entries short and verified; delete an entry when the underlying cause
 - **Full-suite failures under load are not proof of a regression.** The full unit suite produced
   timeouts and a 7-test failure while other agents held CPU; the same tree passed on re-run. Re-run
   once, then compare with the failing test names before blaming a change.
+- **The push gate can fail on timeouts alone.** Several CPU-heavy suites landed with the 5 s Vitest
+  default (e.g. `tile-codec` 'only ever throws TileCodecError on 1500 mutated…' takes about 4.3 s on
+  an idle 12-core host; `smudge-engine`, `dodge-burn`, `liquify-brush` and `agent-board` also
+  failed). Under contention the full gate reported 7, then 45, failures on a docs-only change, and
+  each run costs 17–53 minutes while `main` keeps moving. Triage: read the failure text; if it is
+  `Test timed out in 5000ms`, re-run that file alone before treating it as a regression. Fix at
+  the source by giving heavy tests an explicit timeout; do not bypass the gate.
 - The boundary gate checks tracked content: stage new files before running the full suite.
 - **Autosave runs at most every 10 s.** Do not poll IndexedDB `historyIndex` for less; read the
   History panel rows instead. Recovery opens a new one-row history, so assert one row, not undo.
