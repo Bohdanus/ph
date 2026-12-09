@@ -83,6 +83,19 @@ colour and raster contracts. Develop-graph modules (`develop-color`, `highlight-
 `lens-geometry`, `pchip-curve`, `lut3d`) were already present at the plan's pin. Use the
 refs table, not either old pin, as the base for new work.
 
+## Drive patches against open tickets (audit, 9 Dec 2026)
+
+Checked with `git apply --check` against `origin/main` a9274cef0. A ticket with a ready Drive patch must start from that patch, not from scratch.
+
+| Ticket (state)        | Drive patch                                                       | Applies to current main                                                                                            |
+| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| PEWORK-207 (Proposed) | `PEWORK-207_1eb4a0de_base-401237e1_0001-smudge-hardening.patch`   | Yes, cleanly; not landed                                                                                           |
+| PEWORK-69 (Proposed)  | `PEWORK-69_base-401237e1_file-roundtrip-hide-pixel-grid.patch`    | Yes, cleanly; not landed                                                                                           |
+| PEWORK-136 (Proposed) | `PEWORK-136_base-45acb47b_openToolFlyout-overflow-fallback.patch` | No (`e2e/helpers/toolbar-helpers.ts` drifted); re-read and rebase it, do not rewrite                               |
+| PEWORK-137 (Proposed) | `PEWORK-137_base-45acb47b_discard-prompt-test-fix.patch`          | No (`e2e/undo-redo.spec.ts` drifted); same                                                                         |
+| PEWORK-76 (Done)      | `..._0003-curves-adjustment-replay-tests.patch`                   | Partly: curves icon and header wiring already exist; the replay tests in it need a check for what is still missing |
+| PEWORK-52 Liquify     | v6 `1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr`                            | Imported as `liquify-tiled-field.ts`, `liquify-brush.ts`; v6 adds image-level tests only                           |
+
 ## Not established here
 
 - Exact-run CI outcomes for the origin SHA, and the review receipts for tickets still in
