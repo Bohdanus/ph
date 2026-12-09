@@ -20,6 +20,7 @@ import {
   MAX_SLIDER_ZOOM,
   MIN_VIEW_ZOOM,
   relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
 } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
@@ -74,7 +75,7 @@ type MenuHostItem = {
  *   are `Image` items rather than submenu items (Adobe, `…/using/making-quick-tonal-adjustments.html`),
  *   and `Color Blindness Simulation` is not in this menu at all.
  *
- * Three items are enabled, and each is enabled because its computation is the Adobe command
+ * Four items are enabled, and each is enabled because its computation is the Adobe command
  * it is named for:
  *
  * - **`Brightness/Contrast` → the `levels` id.** `LevelsToolArgs` is
@@ -104,13 +105,21 @@ type MenuHostItem = {
  *   it is what keeps `color` reachable at all: it has no rail tile, so this submenu is the
  *   only path into the panel.
  *
+ * - **`Curves` → the `curves` id.** A composite RGB curve and one curve each for red, green and
+ *   blue, built as monotone cubic splines, baked into 8-bit lookup tables and applied to the
+ *   layer's pixels on Apply (`src/util/curves-adjust.ts`), clipped to the active selection. That is
+ *   the tonal mapping Adobe's Curves command performs. The dialog around it is not reproduced:
+ *   there is no Preset menu, Auto, on-image adjustment, eyedroppers or Show Clipping, and no live
+ *   preview, and the order in which the composite and channel curves combine is an unverified
+ *   assumption stated at `buildCurvesLuts`.
+ *
  * - **`Invert` → the `invert` command.** Adobe: "a pixel … with a value of 255 is changed to 0,
  *   and a pixel with a value of 5 is changed to 250", which is `invertPixels` per RGB channel
  *   (same page as above). It is the one item that applies on click, as Adobe's does, through
  *   `useInvertLayer` — the same call `mod+I` makes — and so it carries a `command` rather than
  *   a `toolName`.
  *
- * **`Levels`, `Curves`, `Exposure`, `Black and White`, `Hue/Saturation`, `Vibrance`,
+ * **`Levels`, `Exposure`, `Black and White`, `Hue/Saturation`, `Vibrance`,
  * `Color Balance`, `Channel Mixer`, `Selective Color`, `Photo Filter`,
  * `Posterize`, `Threshold`, `Gradient Map`, `Equalize`, `Shadows/Highlights`, `HDR Toning`,
  * `Match Color`, `Replace Color` and `Color Lookup` are all disabled**, which is the
@@ -122,7 +131,7 @@ type MenuHostItem = {
 const ADJUSTMENTS_ITEMS: readonly MenuHostItem[] = [
   { label: 'Brightness/Contrast', toolName: 'levels' },
   { label: 'Levels' },
-  { label: 'Curves' },
+  { label: 'Curves', toolName: 'curves' },
   { label: 'Exposure' },
   { label: 'Vibrance' },
   { label: 'Hue/Saturation' },
@@ -208,7 +217,7 @@ const DesktopHeader = () => {
   };
 
   const handleFitOnScreen = () => {
-    setViewState(DEFAULT_VIEW_STATE);
+    setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE));
     closeMenus();
   };
 

@@ -17,17 +17,6 @@ dossier file** — **NEVER** code edits, **NEVER** git mutations, **NEVER** merg
 - You want to delegate heavy research to free subagents while protecting your context
 - The worktree may have complex conflicts, silent reverts, or overlapping features with main
 
-## Phase 0: Viability Gate (Mandatory First Step)
-
-Before investing in deep research, verify the worktree is still viable:
-
-```bash
-git cherry main <branch>            # EMPTY = every patch already absorbed by main (hard-merge Phase 0)
-git log --oneline main..<branch>    # what is genuinely not there
-```
-
-If `git cherry` is empty, **stop** — branch is patch-absorbed by main (per hard-merge Phase 0 and stale-worktree-reclaim case a-bis). Do not proceed with research.
-
 ## Core Principles
 
 | Principle                       | Enforcement                                                                                 |
@@ -51,12 +40,12 @@ If `git cherry` is empty, **stop** — branch is patch-absorbed by main (per har
 1. **Git facts**: `git log --oneline -30`, `git status --short`, `git diff --stat`, `git cherry main <branch>`, `git log --oneline main..<branch>`, `git log --oneline <branch>..main`
 2. **Full diff**: `git diff main...<branch>` (three-dot = merge-base diff)
 3. **File inventory**: List all changed files with line counts; categorize by type (source, test, config, docs)
-4. **Chat archaeology**: `kilo_memory_recall search` (mode=search) on branch name, commit subjects, changed file paths, feature keywords
+4. **Chat archaeology**: `kilo_local_recall search` on branch name, commit subjects, changed file paths, feature keywords
 5. **Board state**: `npm run swarm -- doctor --dry-run` for this worktree's branch; check `WORKTREES.json` ownership fields
-6. **Main divergence**: `git merge-tree --write-tree --name-only main <branch>` to get conflicting paths; compare with candidate's tested tree
+6. **Main divergence**: `git merge-tree --write-tree main <branch>` to get predicted merge tree; compare with candidate's tested tree
 7. **Silent reverts**: Set-difference sweep — files changed in main since branch point that the branch does not touch
 8. **Test impact**: List all test files in diff; check if any tests were deleted or modified in ways that weaken coverage
-9. **External refs**: Search `docs/PHOTOSHOP-UX.md` and `docs/TOOLS-TOO-HARD.md` first (per AGENTS.md and hard-merge Phase 2), then Adobe Photoshop docs / web for the feature behavior the branch implements
+9. **External refs**: Search Adobe Photoshop docs / web for the feature behavior the branch implements
 10. **Inventory snapshot**: Run `node scripts/worktree-inventory.mjs` and extract this worktree's full record
 
 **Output**: Write all raw outputs to `.kilo/plans/merge-prep-<worktree-name>-<timestamp>.json` (structured) and `.md` (human-readable summary).
@@ -77,7 +66,8 @@ If `git cherry` is empty, **stop** — branch is patch-absorbed by main (per har
 4. **Test & Gate Impact**: Will this pass current gates? Which tests are affected? Any test erosion?
 5. **Architectural Fit**: Does this align with current project architecture (replay, durable, store, tools)? Any contract violations?
 
-**Each subagent returns**: Structured findings appended to the Wave 1 dossier file.
+**Each subagent returns**: Structured findings in its task response. The coordinator verifies
+and appends accepted findings to the Wave 1 dossier; free/read-only subagents never write it.
 
 **Coordinator updates**: Plan file with findings, conflict assessment, expectations about possible conflicts.
 
@@ -102,34 +92,17 @@ A single comprehensive dossier file at:
 9. **Open Questions**: Blocking questions only a person can answer (per hard-merge format)
 10. **Research Log**: Every search query, subagent task, tool call, and timestamp for reproducibility
 
-**Pre-finalization gate** (mandatory before considering dossier complete):
-
-```bash
-# Re-derive conflict state immediately before finalizing (per stale-worktree-reclaim §4b)
-node scripts/worktree-inventory.mjs
-# Re-check ahead, behind, conflict counts
-
-# Verify all CI gates pass in candidate worktree
-npm run tsc
-npm run build
-npm run lint:check
-npm run test
-```
-
-Dossier is incomplete unless all four gates pass.
-
 ## Subagent Model & Provider
 
-- **Default**: Kilo Nemotron 3 Ultra (free) — `model: "nvidia/nemotron-3-ultra-550b-a55b:free", provider: "kilo", variant: "high"` (MODELS.md preferred free model)
-- **Fallback**: OpenRouter Nemotron 3 Ultra (free quota) — verify via `node scripts/free-model-pool.mjs --openrouter-quota`
-- **Fallback**: Groq if available — requires `GROQ_FREE_PLAN=1` and distinct org keys
-- **Never**: Kilo subagents without explicit free model (they consume gateway quota)
+- **Default**: Nemotron 3 Ultra on OpenRouter when live pricing is exact zero and quota is positive; request 4,000 output tokens for reviews and research according to the provider-specific token-limit behavior in `MODELS.md`
+- **Fallback**: use Kilo only as an explicitly selected route after live catalog verification; the automatic completion pool falls back to other OpenRouter models, OpenCode, then opt-in Groq as documented in `MODELS.md`
+- **Never**: unverified model/provider pairs or paid fallback
 - **Pass `model` AND `provider` together** in every subagent launch
 
 ## Permissions for Subagents
 
-- **Deny**: `edit`, any filesystem write/patch/delete MCP tools
-- **Allow**: `read`, `glob`, `grep`, `semantic_search`, `kilo_memory_recall`, `webfetch`, `websearch`, `bash` (restricted to read-only git commands: `git log`, `git diff`, `git status`, `git merge-tree --name-only`, `git cherry`)
+- **Deny**: `edit`, `bash`, any filesystem write/patch/delete MCP tools
+- **Allow**: `read`, `glob`, `grep`, `semantic_search`, `kilo_local_recall`, `webfetch`, `websearch`
 - **Profile**: Use `read-only-research` agent profile or `explore` with explicit deny list
 
 ## Integration with Other Skills
@@ -139,14 +112,6 @@ Dossier is incomplete unless all four gates pass.
 | `stale-worktree-reclaim` | Runs first; identifies candidate worktrees. This skill picks ONE and deep-dives. |
 | `worktree-merge-harvest` | Runs after; uses this dossier to decide land/salvage/reimplement.                |
 | `hard-merge`             | If conflicts are complex, this dossier feeds hard-merge Phase 1-2.               |
-
-## Constraints (Enforced)
-
-- **Free subagents must use `read-only-research` profile** (`.kilo/agent/read-only-research.md`) with Nemotron 3 Ultra via Kilo provider
-- **Run `node scripts/free-model-pool.mjs --list` and `--openrouter-quota`** before launching free subagents
-- **Launch free subagents via `scripts/free-subagent-launcher.mjs`** for catalog validation
-- **Pass `model` AND `provider` together** per MODELS.md mandatory rule
-- **Worktree verification**: run `git -C <worktree> rev-parse --git-dir --git-common-dir` after creation
 
 ## 🚫 **NEVER — ABSOLUTE PROHIBITIONS**
 

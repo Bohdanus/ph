@@ -417,25 +417,7 @@ Do not dump entire databases or unrelated sessions. If a session is missing from
 
 - Kilo session history and SQLite search: https://kilo.ai/docs/code-with-ai/agents/session-history
 - Kilo CLI reference: https://kilo.ai/docs/code-with-ai/platforms/cli-reference
-- Kilo session schema: https://github.com/Kilo-Org/kilocode/blob/main/packages/opencode/src/session/session.sql.ts
+- Kilo session schema: https://github.com/Kilo-Org/kilocode/blob/be0ea199/packages/opencode/src/session/session.sql.ts
 - VS Code session history and Chronicle: https://code.visualstudio.com/docs/agents/run/sessions/session-history
 - VS Code chat-session storage implementation: https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/chat/common/model/chatSessionStore.ts
 - Copilot transcript writer: https://github.com/microsoft/vscode-copilot-chat/blob/main/src/extension/chat/vscode-node/sessionTranscriptService.ts
-
----
-
-## Model/Provider
-
-When launched as a free subagent, use the `read-only-research` profile with Nemotron 3 Ultra (Kilo provider, `high` variant) per MODELS.md. Pass `model` and `provider` together. Free children must have `edit`, `bash`, `write`, `patch`, and all file-mutation MCP tools denied. If the host cannot verify read-only tools, use the completion runner or do not launch the child. Be aware of Kilo's 200 req/hr/IP free quota when running repeated queries.
-
-## Subagent Boundaries
-
-- **Deny**: `edit`, `write`, `bash`, `patch`, all file-mutation MCP tools
-- **Allow**: `read`, `glob`, `grep`, `semantic_search`, `kilo_memory_recall`, `kilo_local_recall`, `webfetch`, `websearch`
-- **Launch via**: `scripts/free-subagent-launcher.mjs` for catalog validation
-
-## Cross-References
-
-- For Kilo-specific deep queries, use `kilo-chat-history` skill
-- For Copilot-specific queries, use `copilot-chat-history` skill
-- For loose-end scanning, use `chat-loose-end-scan` skill

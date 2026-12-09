@@ -35,7 +35,10 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ ...harness.state, adoptLayerBitmaps: harness.adoptLayerBitmaps }, harness.dispatch],
+  useStore: () => [
+    { ...harness.state, getCurrentState: () => harness.state, adoptLayerBitmaps: harness.adoptLayerBitmaps },
+    harness.dispatch,
+  ],
 }));
 
 vi.mock('../../contexts/useLayer.ts', () => ({ useLayers: () => harness.layerMocks }));
@@ -81,7 +84,7 @@ function createPsdDocument(): PsdDocument {
   return { size: { width: 20, height: 30 }, warnings: [], layers: { top: layer } };
 }
 
-function useUploadPsd(): Promise<void> {
+function useUploadPsd(): Promise<boolean> {
   return useApp().setImageFromUpload({ fileName: 'design.psd', document: createMutablePsdDocument() });
 }
 

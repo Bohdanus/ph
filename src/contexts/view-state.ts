@@ -29,6 +29,15 @@ export const DEFAULT_VIEW_STATE: ViewState = {
   showPixelGrid: true,
 };
 
+/** Reset pan, zoom, and rotation while keeping the user's view preferences. */
+export function resetViewTransformPreservingPreferences(current: ViewState): ViewState {
+  return {
+    ...DEFAULT_VIEW_STATE,
+    scrubbyZoomEnabled: current.scrubbyZoomEnabled ?? DEFAULT_VIEW_STATE.scrubbyZoomEnabled,
+    showPixelGrid: current.showPixelGrid ?? DEFAULT_VIEW_STATE.showPixelGrid,
+  };
+}
+
 /** Common Zoom tool magnifications from 6.25% through 3200%. */
 export const ZOOM_PRESETS = [
   0.0625,

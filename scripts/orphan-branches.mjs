@@ -30,8 +30,8 @@
  * exit 0 is the surface a person trusts most.
  */
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
 const pad = (value, width) => String(value).padEnd(width);
@@ -149,7 +149,7 @@ function valueOf(argv, flag) {
   return at === -1 ? null : (argv[at + 1] ?? null);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (err) {

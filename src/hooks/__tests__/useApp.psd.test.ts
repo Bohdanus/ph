@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useApp } from '../useApp.ts';
+import { documentImportRevision, useApp } from '../useApp.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 import type { ImageLayerSource } from '../../contexts/layer-types.ts';
@@ -98,7 +98,10 @@ function setup(warnings: string[] = []) {
     hasUnsavedChanges: true,
   };
   const dispatch = vi.fn();
-  mocks.useStore.mockReturnValue([{ ...state, adoptLayerBitmaps: mocks.adoptLayerBitmaps }, dispatch]);
+  mocks.useStore.mockReturnValue([
+    { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps },
+    dispatch,
+  ]);
   return { document, state, dispatch, adoptLayerBitmaps: mocks.adoptLayerBitmaps };
 }
 
@@ -185,11 +188,11 @@ describe('useApp PSD replacement', () => {
     expect(adoptLayerBitmaps).toHaveBeenCalledExactlyOnceWith([sourceBitmap('top'), sourceBitmap('bottom')]);
   });
 
-  it('leaves the old document, dirty tool, and canvases untouched when warnings are declined', () => {
+  it('leaves the old document, dirty tool, and canvases untouched when warnings are declined', async () => {
     const { document, state, dispatch } = setup(['Masks are unsupported']);
     const args = state.currentArgs.current;
     vi.spyOn(window, 'confirm').mockReturnValue(false);
-    useApp().setImageFromUpload({ fileName: 'design.psd', document });
+    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(false);
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(document.warnings[0]));
     expect(dispatch).not.toHaveBeenCalled();
     expect(state.currentArgs.current).toBe(args);
@@ -206,6 +209,37 @@ describe('useApp PSD replacement', () => {
     await useApp().setImageFromUpload({ fileName: 'design.psd', document });
     expect(dispatch.mock.calls[0][0].type).toBe('REPLACE_DOCUMENT');
     expect(dispatch.mock.calls[0][0].payload.updates.layers).toEqual(document.layers);
+  });
+
+  it('opens as unsaved work only when the caller asks for it', async () => {
+    const { document, dispatch } = setup();
+    await expect(useApp().setImageFromUpload({ fileName: 'design.psd', document })).resolves.toBe(true);
+    await expect(
+      useApp().setImageFromUpload({ fileName: 'design.psd', document }, { hasUnsavedChanges: true })
+    ).resolves.toBe(true);
+    expect(dispatch.mock.calls.map(([action]) => action.payload.updates.hasUnsavedChanges)).toEqual([false, true]);
+  });
+
+  it('opens nothing when another document replacement began after the caller started', async () => {
+    const { document, dispatch } = setup(['Masks are unsupported']);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const startedAtRevision = documentImportRevision();
+    useApp().setBlankImage({ size: { width: 10, height: 10 }, color: '#ffffff', opacity: 1, isBedrock: true });
+    expect(documentImportRevision()).not.toBe(startedAtRevision);
+
+    await expect(useApp().setImageFromUpload({ fileName: 'stale.psd', document }, { startedAtRevision })).resolves.toBe(
+      false
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await expect(
+      useApp().setImageFromUpload(
+        { fileName: 'current.psd', document },
+        { startedAtRevision: documentImportRevision() }
+      )
+    ).resolves.toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 
   it('closes every newly materialized raster when any layer conversion fails', async () => {
@@ -273,7 +307,7 @@ describe('useApp PSD replacement', () => {
     await newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document });
     resolveOlderTop(olderRasters[0]);
     resolveOlderBottom(olderRasters[1]);
-    await olderImport;
+    await expect(olderImport).resolves.toBe(false);
 
     expect(olderStore.dispatch).not.toHaveBeenCalled();
     expect(newerStore.dispatch).toHaveBeenCalledExactlyOnceWith(
@@ -371,7 +405,7 @@ describe('useApp PSD replacement', () => {
       selectionClipboard: null,
     };
     const dispatch = vi.fn();
-    mocks.useStore.mockReturnValue([state, dispatch]);
+    mocks.useStore.mockReturnValue([{ ...state, getCurrentState: () => state }, dispatch]);
 
     useApp().goToTool('paint-bucket');
 

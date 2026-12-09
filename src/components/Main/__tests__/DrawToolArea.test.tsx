@@ -132,6 +132,7 @@ const makeMockContext = () => ({
   clip: vi.fn(),
   drawImage: vi.fn(),
   setTransform: vi.fn(),
+  translate: vi.fn(),
   resetTransform: vi.fn(),
   getTransform: vi.fn(() => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 })),
   getImageData: vi.fn((_x: number, _y: number, width: number, height: number) => {
@@ -306,8 +307,23 @@ describe('DrawToolArea', () => {
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 10, clientY: 20 });
 
     expect(drawLine).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 10, y: 20 }] }) })
+      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 10, y: 10 }] }) })
     );
+    expect(overlayCtx.translate).toHaveBeenLastCalledWith(0, 10);
+  });
+
+  it('renders fractional-frame previews in the committed crop coordinate system', () => {
+    storeState.documentFrame = { x: 5.25, y: -3.5, width: 300, height: 200 };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea className="test-draw-area" overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+
+    expect(drawLine).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 10.25, y: 10.5 }] }) })
+    );
+    expect(overlayCtx.translate).toHaveBeenLastCalledWith(29.75, 39.5);
   });
 
   it('keeps a stationary Spray stroke building and records its elapsed samples', () => {
@@ -332,8 +348,8 @@ describe('DrawToolArea', () => {
 
     const previewArgs = vi.mocked(drawLine).mock.lastCall?.[0].args;
     expect(previewArgs?.points).toEqual([
-      { x: 10, y: 20 },
-      { x: 10, y: 20 },
+      { x: 10, y: 10 },
+      { x: 10, y: 10 },
     ]);
     expect(previewArgs?.pointTimes?.[1]).toBeGreaterThan(0);
 
@@ -377,15 +393,15 @@ describe('DrawToolArea', () => {
       expect.objectContaining({
         args: expect.objectContaining({
           points: [
-            { x: 10, y: 20 },
-            { x: 20, y: 25 },
-            { x: 30, y: 30 },
-            { x: 40, y: 35 },
-            { x: 50, y: 40 },
-            { x: 60, y: 45 },
-            { x: 70, y: 50 },
-            { x: 80, y: 55 },
-            { x: 90, y: 60 },
+            { x: 10, y: 10 },
+            { x: 20, y: 15 },
+            { x: 30, y: 20 },
+            { x: 40, y: 25 },
+            { x: 50, y: 30 },
+            { x: 60, y: 35 },
+            { x: 70, y: 40 },
+            { x: 80, y: 45 },
+            { x: 90, y: 50 },
           ],
         }),
       })
@@ -411,8 +427,8 @@ describe('DrawToolArea', () => {
       expect.objectContaining({
         args: expect.objectContaining({
           points: [
-            { x: 10, y: 20 },
-            { x: 60, y: 40 },
+            { x: 10, y: 10 },
+            { x: 60, y: 30 },
           ],
         }),
       })
@@ -444,8 +460,8 @@ describe('DrawToolArea', () => {
       expect.objectContaining({
         args: expect.objectContaining({
           points: [
-            { x: 100, y: 100 },
-            { x: 140, y: 130 },
+            { x: 10, y: 10 },
+            { x: 50, y: 40 },
           ],
         }),
       })
@@ -535,8 +551,8 @@ describe('DrawToolArea', () => {
         expect.objectContaining({
           args: expect.objectContaining({
             points: [
-              { x: 100, y: 100 },
-              { x: 140, y: 130 },
+              { x: 10, y: 10 },
+              { x: 50, y: 40 },
             ],
           }),
         })
@@ -659,7 +675,7 @@ describe('DrawToolArea', () => {
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 100, clientY: 100 });
 
     expect(drawLine).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 100, y: 100 }] }) })
+      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 10, y: 10 }] }) })
     );
   });
 

@@ -4,7 +4,6 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readOperations } from './lib/git-operation-state.mjs';
-import { pathToFileURL } from 'node:url';
 
 import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './lib/landing/converge.mjs';
 import { cleanupStaleLandingToken } from './lib/landing/cas.mjs';
@@ -12,6 +11,7 @@ import { assertSupportedPlatform } from './lib/platform.mjs';
 import { resolvePaths } from './main-landing.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function gitText(args, cwd) {
   const result = spawnSync('git', args, {
     cwd,
@@ -103,7 +103,7 @@ function runUnderLandLock(command) {
   return result.status ?? 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   const action = process.argv[2];
   const command =
     hasLandLock || action === 'status' ? main() : Promise.resolve(runUnderLandLock(process.argv.slice(2)));

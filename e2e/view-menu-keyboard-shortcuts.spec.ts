@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
-import { expectNoDiscardPrompt } from './helpers/discard-prompt';
+import { acceptDiscardPrompt, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -134,8 +134,8 @@ test.describe('View menu keyboard shortcuts', () => {
     await page.getByTestId('header-file-menu-button').click();
     await page.getByTestId('header-file-new-button').click();
 
-    // The untouched starter is clean, so New should open without a discard prompt.
-    await expectNoDiscardPrompt(page);
+    // `beforeEach` created a new, unsaved document, so New asks before discarding it.
+    await acceptDiscardPrompt(page);
 
     // Wait for dialog to appear
     await expect(page.getByTestId('new-image-dialog')).toBeVisible();

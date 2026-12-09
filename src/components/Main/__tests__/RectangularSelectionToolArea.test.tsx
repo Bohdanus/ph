@@ -44,6 +44,14 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       activeSelectionId: storeState.activeSelectionId,
       history: [],
       historyIndex: 0,
+      getCurrentState: () => ({
+        selections: storeState.selections,
+        activeSelectionId: storeState.activeSelectionId,
+        totalSize: { width: 800, height: 600 },
+        documentFrame: { x: 30, y: 40, width: 800, height: 600 },
+        history: [],
+        historyIndex: 0,
+      }),
       // Non-zero on purpose: a zero-origin frame makes document and canvas
       // coordinates identical, so a conversion that dropped the offset would
       // still satisfy every assertion in this file.

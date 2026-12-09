@@ -51,7 +51,7 @@ finding and you will report a closed issue as open.
 
 ```bash
 cd /path/to/repo
-python3 .kilo/skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD"
+python3 .skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD"
 ```
 
 Useful flags: `--start 2026-10-05T08:00:00Z` overrides `--hours`; `--batches 6
@@ -59,14 +59,6 @@ Useful flags: `--start 2026-10-05T08:00:00Z` overrides `--hours`; `--batches 6
 `--emit-markdown .kilo/plans/<ts>-chat-loose-ends.md` writes the doc skeleton;
 `--out /tmp/x/bundle.json` keeps the whole bundle. `--now-grace` (default 180s)
 is how long a chat counts as still running.
-
-**Free-model fan-out (mandatory before dispatch):**
-
-```bash
-node scripts/free-model-pool.mjs --list
-node scripts/free-model-pool.mjs --openrouter-quota
-# Launch subagents via scripts/free-subagent-launcher.mjs with read-only-research profile
-```
 
 ## Pass A — read the chats, find what was left open
 
@@ -143,20 +135,8 @@ One analyst reading 30 tails will skim. Chunk by **characters**, not by chat
 count — chat tails range from 200 to 9000 chars.
 
 ```bash
-python3 .kilo/skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD" \
+python3 .skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD" \
   --batches 6 --batch-dir /tmp/loose/b --out /tmp/loose/bundle.json
-```
-
-**Create worktree before fan-out** (per AGENTS.md):
-
-```bash
-git worktree list --porcelain
-MAIN_WORKTREE="<absolute-main-worktree-path>"
-TASK_WORKTREE="$MAIN_WORKTREE/.kilo/worktrees/chat-loose-ends-$(date +%s)"
-git -C "$MAIN_WORKTREE" worktree add -b "task/chat-loose-ends-$(date +%s)" "$TASK_WORKTREE" main
-cd "$TASK_WORKTREE"
-git rev-parse --show-toplevel
-git -C "$TASK_WORKTREE" rev-parse --git-dir --git-common-dir
 ```
 
 Then one `task` per batch, at most 6 at a time, each analyst read-only in the repo
@@ -227,15 +207,3 @@ shape. Never treat a title match on one of those as evidence.
 **`HANDOFF.md` can assert the opposite of the truth.** One live entry claimed a
 guard was "complete against the document's actual contents" while two call sites
 bypassed it entirely. A tracked entry is a claim by a previous scan, not a fact.
-
----
-
-## Constraints (Enforced)
-
-- **Free subagents must use `read-only-research` profile** (`.kilo/agent/read-only-research.md`) with Nemotron 3 Ultra via Kilo provider
-- **Run `node scripts/free-model-pool.mjs --list` and `--openrouter-quota`** before launching free subagents
-- **Launch free subagents via `scripts/free-subagent-launcher.mjs`** for catalog validation
-- **Pass `model` AND `provider` together** per MODELS.md mandatory rule
-- **Worktree verification**: run `git -C <worktree> rev-parse --git-dir --git-common-dir` after creation
-- **`scan.py` location**: `.kilo/skills/chat-loose-end-scan/scan.py` (not `.skills/`)
-- **Read-only subagents**: deny `edit`, `bash`, `write`, `patch`, all file-mutation MCP tools

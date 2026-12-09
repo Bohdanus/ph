@@ -131,7 +131,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import {
   isIsolatedIndex,
@@ -140,6 +139,7 @@ import {
   resolveWorktree,
 } from './main-worktree-guard.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * Ceiling on one `cat-file --batch` response. A commit hook has a time budget and a memory
  * budget, and this is the knob that trades one for the other.
@@ -1202,7 +1202,7 @@ export function isProjectMainWorktree(cwd) {
   return existsSync(join(projectRoot, 'AGENTS.md')) && existsSync(join(projectRoot, '.kilo'));
 }
 
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const invokedDirectly = isEntryPoint(import.meta.url);
 if (invokedDirectly) {
   process.exit(main(process.argv.slice(2)));
 }

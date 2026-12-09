@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -373,7 +382,27 @@ async function main() {
   throw new Error('Usage: node pin-playwright-browser-config.mjs <apply|restore|verify>');
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// CI copies this file ALONE from the trusted workflow ref into $RUNNER_TEMP (sparse checkout of
+// this one path), so it must import nothing but `node:` built-ins. That is why the entry-point
+// check from scripts/lib/entrypoint.mjs (including its fallback) is inlined here: compare real paths on both sides, so a
+// run through a symlinked directory still executes instead of exiting 0 having done nothing.
+function isEntryPoint(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  let modulePath;
+  try {
+    modulePath = fileURLToPath(metaUrl);
+    return realpathSync.native(argv1) === realpathSync.native(modulePath);
+  } catch {
+    // A URL that is not a local file cannot be the entry point.
+    if (modulePath === undefined) return false;
+    // Same fallback as scripts/lib/entrypoint.mjs: real-path resolution can fail on some Windows
+    // volumes, and a silent exit 0 here would skip apply or verify without failing the step.
+    const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+    return fold(path.resolve(argv1)) === fold(path.resolve(modulePath));
+  }
+}
+
+if (isEntryPoint(import.meta.url)) {
   try {
     await main();
   } catch (error) {

@@ -1,4 +1,5 @@
 import { blendPixel, clampPointToSize, forEachPixelInRect, readRgba } from '../util/pixels.ts';
+import { correctionAt, solvePoissonCorrection } from '../util/poisson-blend.ts';
 import type { Point, Pos } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -9,7 +10,6 @@ export type PatchToolArgs = {
   toolName: 'patch';
 };
 
-const luminance = (red: number, green: number, blue: number): number => 0.299 * red + 0.587 * green + 0.114 * blue;
 const clampChannel = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
 
 export const patch =
@@ -36,19 +36,39 @@ export const patch =
       bottom: Math.round(sourceRect.y) + Math.max(1, Math.round(sourceRect.height)) - 1,
     };
 
+    const donorAt = (x: number, y: number) => {
+      const point = clampPointToSize(
+        { x: Math.round(donorPoint.x + (x - rect.left)), y: Math.round(donorPoint.y + (y - rect.top)) },
+        size
+      );
+      return readRgba(sourceData, point.x, point.y, size.width);
+    };
+    // Seamless (Poisson) cloning of the donor over the patch rectangle; the destination is read
+    // before any pixel is written.
+    const correction = solvePoissonCorrection({
+      width: size.width,
+      height: size.height,
+      span: {
+        left: Math.max(0, rect.left),
+        top: Math.max(0, rect.top),
+        right: Math.min(size.width - 1, rect.right),
+        bottom: Math.min(size.height - 1, rect.bottom),
+      },
+      isInside: () => true,
+      destination: sourceData,
+      guidance: (x, y, out) => {
+        const donor = donorAt(x, y);
+        out[0] = donor.r;
+        out[1] = donor.g;
+        out[2] = donor.b;
+        out[3] = donor.a;
+      },
+    });
+
     forEachPixelInRect(size, rect, (x, y, byteOffset) => {
       const localX = x - rect.left;
       const localY = y - rect.top;
-      const donor = clampPointToSize(
-        { x: Math.round(donorPoint.x + localX), y: Math.round(donorPoint.y + localY) },
-        size
-      );
-      const source = readRgba(sourceData, donor.x, donor.y, size.width);
-      const destination = readRgba(image.data, x, y, size.width);
-      // Match the donor's luminance to the target before blending, which keeps a
-      // repaired patch from changing the target area's overall brightness.
-      const correction =
-        luminance(destination.r, destination.g, destination.b) - luminance(source.r, source.g, source.b);
+      const source = donorAt(x, y);
       const weight =
         1 -
         feather *
@@ -57,9 +77,9 @@ export const patch =
         image.data,
         byteOffset,
         {
-          r: clampChannel(source.r + correction),
-          g: clampChannel(source.g + correction),
-          b: clampChannel(source.b + correction),
+          r: clampChannel(source.r + (correction ? correctionAt(correction, x, y, 0) : 0)),
+          g: clampChannel(source.g + (correction ? correctionAt(correction, x, y, 1) : 0)),
+          b: clampChannel(source.b + (correction ? correctionAt(correction, x, y, 2) : 0)),
           a: source.a,
         },
         weight

@@ -6,11 +6,11 @@ import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { activeQuarantineKeys, DEFAULT_QUARANTINE_FILE, readQuarantineState } from '../lib/free-model-quarantine.mjs';
 import { loadCatalogs, probeOpenRouterQuota } from '../free-model-pool.mjs';
 
+import { isEntryPoint } from '../lib/entrypoint.mjs';
 const KILO_DIR = dirname(DEFAULT_QUARANTINE_FILE);
 const REPORT_DIR = resolve(KILO_DIR, 'sweep-reports');
 const USER_HOME = process.env.HOME || process.env.USERPROFILE || homedir();
@@ -861,7 +861,7 @@ export async function main(args = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   const watchdog = setTimeout(() => {
     process.stderr.write(`Sweep exceeded ${MAX_SWEEP_RUNTIME_MS}ms; terminating active subprocesses.\n`);
     for (const child of ACTIVE_CHILDREN) {

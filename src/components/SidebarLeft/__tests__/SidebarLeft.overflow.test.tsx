@@ -567,9 +567,11 @@ describe('SidebarLeft the three-dots tile', () => {
   });
 
   it('closes the overflow flyout when the whole rail fits and does not reopen it when it returns', () => {
+    geometry.slotHeight = TILE_HEIGHT;
     render(<SidebarLeft />);
-    setSlotHeight(TILE_HEIGHT);
-    openOverflowFlyout();
+    act(() => {
+      fireEvent.contextMenu(overflowTile()!);
+    });
     expect(screen.getByRole('menu')).toBeInTheDocument();
 
     // The geometry stub does not model section positions, so its separator measurement is

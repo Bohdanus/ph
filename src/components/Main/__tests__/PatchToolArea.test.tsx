@@ -1,7 +1,13 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PatchToolArea } from '../PatchToolArea.tsx';
 import type { Selection, Point, Size } from '../../../contexts/general-types.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  readDocumentGesture,
+  resetDocumentGestures,
+} from '../../../hooks/document-gesture.ts';
 
 const state = vi.hoisted(() => ({
   containerRef: { current: null as HTMLDivElement | null },
@@ -31,6 +37,11 @@ const state = vi.hoisted(() => ({
     },
   ] as Selection[],
   totalSize: { width: 200, height: 200 },
+  documentId: 'patch-document' as string,
+  documentRevision: 0,
+  historyIndex: 0,
+  branchRevision: 0,
+  documentFrame: { x: 0, y: 0, width: 200, height: 200 },
   tempUpdateLayer: vi.fn(),
   updateLayerByTool: vi.fn(),
   cancelLayerPreview: vi.fn(),
@@ -48,6 +59,23 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
       containerRef: state.containerRef,
+      getCurrentState: () => ({
+        documentId: state.documentId,
+        documentRevision: state.documentRevision,
+        historyIndex: state.historyIndex,
+        branchRevision: state.branchRevision,
+        activeLayerId: state.activeLayerId,
+        activeSelectionId: state.activeSelectionId,
+        selections: state.selections,
+        documentFrame: state.documentFrame,
+        totalSize: state.totalSize,
+        layers: state.layers,
+      }),
+      documentId: state.documentId,
+      documentRevision: state.documentRevision,
+      historyIndex: state.historyIndex,
+      branchRevision: state.branchRevision,
+      documentFrame: state.documentFrame,
       activeLayerId: state.activeLayerId,
       activeSelectionId: state.activeSelectionId,
       layers: state.layers,
@@ -98,6 +126,7 @@ const renderArea = () => {
 
 describe('PatchToolArea', () => {
   beforeEach(() => {
+    resetDocumentGestures();
     state.activeLayerId = 'layer-1';
     state.activeSelectionId = 'sel-1';
     state.layers = {
@@ -108,6 +137,11 @@ describe('PatchToolArea', () => {
       },
     };
     state.presentationBounds = null;
+    state.documentId = 'patch-document';
+    state.documentRevision = 0;
+    state.historyIndex = 0;
+    state.branchRevision = 0;
+    state.documentFrame = { x: 0, y: 0, width: 200, height: 200 };
     state.selections = [
       {
         id: 'sel-1',
@@ -133,6 +167,7 @@ describe('PatchToolArea', () => {
   });
 
   afterEach(() => {
+    resetDocumentGestures();
     vi.clearAllMocks();
   });
 
@@ -181,6 +216,40 @@ describe('PatchToolArea', () => {
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
 
       expect(state.setPointerCapture).toHaveBeenCalledWith(1);
+      expect(readDocumentGesture()).toEqual({ kind: 'patch-tool', pointerId: 1 });
+    });
+
+    it('does not start while another document gesture owns the input', () => {
+      expect(claimDocumentGesture('color-replacement', 2)).toBe(true);
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+
+      expect(state.setPointerCapture).not.toHaveBeenCalled();
+      expect(readDocumentGesture()).toEqual({ kind: 'color-replacement', pointerId: 2 });
+    });
+
+    it('does not start from a stale active layer or selection render', () => {
+      const { area } = renderArea();
+      state.activeLayerId = 'layer-2';
+      state.activeSelectionId = 'selection-2';
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 3, clientX: 60, clientY: 60 });
+
+      expect(state.setPointerCapture).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('does not start from stale selection geometry before React rerenders', () => {
+      const { area } = renderArea();
+      state.selections = state.selections.map((selection) =>
+        selection.id === 'sel-1' ? { ...selection, pos: { ...selection.pos, x: 90 } } : selection
+      );
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 4, clientX: 60, clientY: 60 });
+
+      expect(state.setPointerCapture).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(false);
     });
 
     it('ignores non-primary mouse button', () => {
@@ -257,14 +326,17 @@ describe('PatchToolArea', () => {
       expect(state.tempUpdateLayer).not.toHaveBeenCalled();
     });
 
-    it.fails('does nothing when activeLayerId becomes null during move', () => {
+    it('keeps the original layer target when activeLayerId changes during move', () => {
       const { area } = renderArea();
 
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
       state.activeLayerId = null;
       fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
 
-      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.tempUpdateLayer).toHaveBeenCalledWith({
+        id: 'layer-1',
+        toolArgs: expect.objectContaining({ donorPoint: { x: 60, y: 60 } }),
+      });
     });
 
     it('calculates donor point relative to selection origin', () => {
@@ -283,13 +355,20 @@ describe('PatchToolArea', () => {
       });
     });
 
-    it('keeps the selection captured at pointer down for the whole drag', () => {
+    it('keeps the layer, origin, selection and tool args captured at pointer down', () => {
       const { area, rerender } = renderArea();
 
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
-      state.selections = state.selections.map((selection) =>
-        selection.id === 'sel-1' ? { ...selection, pos: { x: 100, y: 100, width: 40, height: 40 } } : selection
-      );
+      const originalLayer = state.layers['layer-1']!;
+      state.layers = {
+        ...state.layers,
+        'layer-1': { ...originalLayer, pos: { ...originalLayer.pos } },
+        'layer-2': { id: 'layer-2', isBedrock: false, pos: { x: 120, y: 130, width: 200, height: 200 } },
+      };
+      state.activeLayerId = 'layer-2';
+      state.presentationBounds = { x: 120, y: 130, width: 200, height: 200 };
+      state.toolArgs = { ...state.toolArgs, diffusion: 9, customProp: 'replacement' };
+      state.selections = [{ ...state.selections[0]!, pos: { x: 100, y: 100, width: 40, height: 40 } }];
       rerender(<PatchToolArea className="test-patch" overlayCtxRef={{ current: null }} />);
       fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 80 });
       fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 80 });
@@ -297,10 +376,154 @@ describe('PatchToolArea', () => {
       expect(state.updateLayerByTool).toHaveBeenCalledWith({
         id: 'layer-1',
         toolArgs: expect.objectContaining({
+          diffusion: 4,
+          customProp: 'test',
           sourceRect: { x: 50, y: 50, width: 100, height: 100 },
           donorPoint: { x: 60, y: 70 },
         }),
       });
+    });
+
+    it('cancels a drag when the captured layer geometry changes immutably', () => {
+      const { area, rerender } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      const originalLayer = state.layers['layer-1']!;
+      state.layers = {
+        ...state.layers,
+        'layer-1': { ...originalLayer, pos: { ...originalLayer.pos, x: 10 } },
+      };
+      rerender(<PatchToolArea className="test-patch" overlayCtxRef={{ current: null }} />);
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 80 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 80 });
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+  });
+
+  describe('document gesture lifecycle', () => {
+    it('holds the document claim until asynchronous patch commit settles', async () => {
+      let resolveUpdate!: () => void;
+      const update = new Promise<void>((resolve) => {
+        resolveUpdate = resolve;
+      });
+      state.updateLayerByTool.mockReturnValueOnce(update);
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+
+      expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+      expect(isDocumentGestureOpen()).toBe(true);
+
+      await act(async () => {
+        resolveUpdate();
+        await update;
+      });
+
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('releases the claim and cancels preview on pointer cancel', () => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      fireEvent.pointerCancel(area, { pointerId: 1 });
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('still cancels the preview when pointer capture was already lost', () => {
+      state.releasePointerCapture.mockImplementationOnce(() => {
+        throw new Error('pointer capture already released');
+      });
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      fireEvent.pointerCancel(area, { pointerId: 1 });
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('releases the claim and cancels preview on unexpected lost pointer capture', () => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      fireEvent.lostPointerCapture(area, { pointerId: 1 });
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('releases the outgoing gesture and cancels its preview on document replacement', () => {
+      const { area, rerender } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      state.documentId = 'replacement-document';
+      state.documentRevision += 1;
+      rerender(<PatchToolArea className="test-patch" overlayCtxRef={{ current: null }} />);
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(state.releasePointerCapture).toHaveBeenCalledWith(1);
+      expect(isDocumentGestureOpen()).toBe(false);
+
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('clears a staged preview when the final tool commit is refused', async () => {
+      state.updateLayerByTool.mockResolvedValueOnce(false);
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('still commits the patch when pointer capture was already lost', async () => {
+      state.releasePointerCapture.mockImplementationOnce(() => {
+        throw new Error('pointer capture already released');
+      });
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+
+      expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('releases the claim and cancels preview on unmount', () => {
+      const { area, unmount } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      unmount();
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+      expect(isDocumentGestureOpen()).toBe(false);
     });
   });
 

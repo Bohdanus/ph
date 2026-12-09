@@ -620,11 +620,11 @@ export default function LayersTab() {
   const atBottom = activeLayerIndex === bottomMovableIndex;
   const layerFrame = documentFrame ?? documentFrameFromSize(totalSize);
   const canCreateLayer = hasImage && layerFrame.width > 0 && layerFrame.height > 0;
-  // The same two conditions `convertBedrockLayer()` refuses on, kept in step so the
-  // control is never present for an action that would be a no-op. The second one is
-  // the backing layer being the whole stack: a conversion above any other layer
-  // would stack an opaque copy of the frame over it.
-  const canConvertBackground = Boolean(activeLayer?.isBedrock && Object.keys(layers).length === 1);
+  // Keep the affordance in step with `convertBedrockLayer()` so hidden or
+  // non-exclusive backing layers never show an action that would be refused.
+  const canConvertBackground = Boolean(
+    activeLayer?.isBedrock && activeLayer.visible && Object.keys(layers).length === 1
+  );
 
   function handleConvertBackground(layerId: LayerId) {
     // `createImageBitmap` is the only step that can reject, and it rejects out of

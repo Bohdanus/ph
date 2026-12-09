@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockCanvas, createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
@@ -12,18 +12,24 @@ const readImageFromClipboardMock = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(
   (): {
     activeSelectionId: string | null;
+    documentId: string;
+    documentRevision: number;
     documentFrame: DocumentFrame | undefined;
     layers: Record<string, { name: string }> | undefined;
     selectionClipboard: SelectionClipboard | null;
     selections: Selection[];
     totalSize: { width: number; height: number };
+    isStoreMounted: boolean;
   } => ({
     activeSelectionId: null,
+    documentId: 'document-1',
+    documentRevision: 0,
     documentFrame: undefined,
     layers: undefined,
     selectionClipboard: null,
     selections: [],
     totalSize: { width: 100, height: 100 },
+    isStoreMounted: true,
   })
 );
 
@@ -34,6 +40,10 @@ vi.mock('../StoreContext.tsx', () => ({
     {
       activeSelectionId: storeState.activeSelectionId,
       canvasRef: { current: sourceCanvas },
+      getCurrentState: () => storeState,
+      isStoreMounted: () => storeState.isStoreMounted,
+      documentId: storeState.documentId,
+      documentRevision: storeState.documentRevision,
       documentFrame: storeState.documentFrame,
       layers: storeState.layers,
       selectionClipboard: storeState.selectionClipboard,
@@ -181,11 +191,14 @@ const resetStoreState = () => {
   readImageFromClipboardMock.mockResolvedValue(null);
   lastPaste = null;
   storeState.activeSelectionId = 'selection-1';
+  storeState.documentId = 'document-1';
+  storeState.documentRevision = 0;
   storeState.documentFrame = undefined;
   storeState.layers = undefined;
   storeState.selectionClipboard = null;
   storeState.selections = [createLassoSelection()];
   storeState.totalSize = { width: 100, height: 100 };
+  storeState.isStoreMounted = true;
 };
 
 describe('useSelectionClipboard', () => {
@@ -273,6 +286,51 @@ describe('useSelectionClipboard', () => {
       pos: { x: 40, y: 45, width: 20, height: 10 },
     });
     expect(bitmap.close).not.toHaveBeenCalled();
+  });
+
+  it('closes a clipboard image decoded for a document that was replaced during the read', async () => {
+    const bitmap = createMockImageBitmap(20, 10);
+    let resolveRead!: (value: { bitmap: ImageBitmap; mimeType: string } | null) => void;
+    readImageFromClipboardMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        })
+    );
+    render(<ClipboardProbe />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
+    storeState.documentId = 'incoming-document';
+    storeState.documentRevision += 1;
+
+    await act(async () => {
+      resolveRead({ bitmap, mimeType: 'image/png' });
+      await lastPaste;
+    });
+
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a selection paste dispatched after replacement but before React renders it', async () => {
+    stubPixelOffscreenCanvas();
+    storeState.selectionClipboard = createClipboard();
+    render(<ClipboardProbe />);
+
+    storeState.documentId = 'incoming-document';
+    storeState.documentRevision += 1;
+    storeState.selectionClipboard = createClipboard({ name: 'Incoming selection' });
+
+    await expect(paste()).resolves.toBe(false);
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+  });
+
+  it('does not begin a system clipboard read after the owning StoreProvider unmounts', async () => {
+    const api = renderHook(() => useSelectionClipboard()).result.current;
+    storeState.isStoreMounted = false;
+
+    await expect(api.pasteSystemClipboardImage()).resolves.toBe(false);
+    expect(readImageFromClipboardMock).not.toHaveBeenCalled();
   });
 
   it('keeps native BMP compression support after bounded clipboard preflight', async () => {

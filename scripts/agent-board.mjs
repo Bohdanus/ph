@@ -35,7 +35,6 @@
  * @example node scripts/agent-board.mjs watch --follow
  */
 
-import { pathToFileURL } from 'node:url';
 import {
   Board,
   BoardError,
@@ -53,6 +52,7 @@ import { resolveIdentity } from './lib/agent-board/identity.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import { touchActivity } from './lib/ownership/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * How a reader has to spell a command, in ONE place.
  *
@@ -1441,7 +1441,7 @@ export async function main(argv = process.argv.slice(2)) {
   process.exitCode = await run(argv);
 }
 
-const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+const invokedDirectly = isEntryPoint(import.meta.url);
 if (invokedDirectly) {
   await main();
 }

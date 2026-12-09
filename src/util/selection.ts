@@ -226,6 +226,25 @@ function selectionAntiAlias(selection: Pick<Selection, 'metadata'>): boolean {
   return selection.metadata?.antiAlias ?? selection.metadata?.magneticLasso?.antiAlias ?? true;
 }
 
+/**
+ * A committed selection frozen into a processor raster's local space, as tool args carry it so
+ * the live preview, the commit and every history replay clip against the same geometry.
+ */
+export type SelectionProcessorSnapshot = ReturnType<typeof getSelectionProcessorSnapshot>;
+
+/**
+ * The active selection as a processor snapshot, or `undefined` when nothing is selected. Taken
+ * once per gesture: a stroke clips against the selection it started under.
+ */
+export function snapshotActiveSelectionForProcessor(
+  selections: Selection[] | undefined,
+  activeSelectionId: string | null | undefined,
+  rasterOrigin: Point | null
+): SelectionProcessorSnapshot | undefined {
+  const active = getActiveSelection(selections ?? [], activeSelectionId ?? null);
+  return active ? getSelectionProcessorSnapshot(active, rasterOrigin ?? { x: 0, y: 0 }) : undefined;
+}
+
 /** Snapshot selection geometry into a processor raster's local coordinate space. */
 export function getSelectionProcessorSnapshot(
   selection: Selection,

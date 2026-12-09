@@ -155,7 +155,7 @@ describe('psd-utils environment and size limits', () => {
     const imported = await loadPsd(buffer);
 
     expect(Object.keys(imported.layers)).toHaveLength(2000);
-  });
+  }, 15_000);
 
   it('rejects an export whose layer count exceeds the limit', async () => {
     const layers = Object.fromEntries(

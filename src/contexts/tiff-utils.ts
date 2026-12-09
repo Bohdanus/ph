@@ -1,165 +1,538 @@
 import UTIF from 'utif';
-import { imageDataToImage, MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
+import { Inflate } from 'pako';
+import { MAX_TIFF_BYTES, MAX_TIFF_PIXELS } from '../util/raster-limits.ts';
 
 type IfdTags = Record<string, unknown>;
+type TiffTagValues = ArrayLike<unknown>;
+type TiffByteReader = {
+  readUshort(data: Uint8Array, offset: number): number;
+  readUint(data: Uint8Array, offset: number): number;
+};
+type TiffIfdReader = (
+  bin: TiffByteReader,
+  data: Uint8Array,
+  offset: number,
+  ifds: unknown[],
+  depth: number,
+  debug: boolean
+) => number;
+type TiffParserInternals = typeof UTIF & {
+  _readIFD: TiffIfdReader;
+  _binBE: TiffByteReader;
+  _binLE: TiffByteReader;
+};
+type TiffPage = Parameters<typeof UTIF.decodeImage>[1];
+type TiffDecompressor = (
+  image: TiffPage,
+  ifds: unknown,
+  data: Uint8Array,
+  sourceOffset: number,
+  compressedLength: number,
+  compression: number,
+  target: Uint8Array,
+  targetOffset: number,
+  fillOrder: number
+) => void;
+type TiffDecodeWithDecompressor = typeof UTIF.decode & { _decompress: TiffDecompressor };
 
-/**
- * The budget for the **page** buffer `UTIF.decodeImage` builds: `Math.min(32, t258[0])` bits per
- * sample (`UTIF.js` — `UTIF.decodeImage()`) times the four samples an RGBA page carries, so 16 bytes
- * per pixel. The byte ceiling is that product; the pixel ceiling is the same budget read at 8 bytes
- * per pixel, the largest per-pixel buffer a displayable 16-bit RGBA page declares, so the two agree
- * by construction. An 8-bit RGBA document of the app's own maximum needs a quarter of it, and the
- * 64 GB allocation a 510-byte file can ask for is 40× the ceiling.
- *
- * It is a budget on the page term, not on every byte UTIF can allocate: a tiled page adds a second
- * buffer sized by its tile tags rather than by the page, which is why `predictDecodeBytes` predicts
- * the two together and why that sum, not this number, is what the ceiling is compared against. A
- * page small enough to be nowhere near this figure can still exceed it through `t322`/`t323` alone.
- */
-const MAX_TIFF_BYTES = MAX_CREATABLE_DOCUMENT_PIXELS * 16;
-const MAX_TIFF_PIXELS = MAX_TIFF_BYTES / 8;
-
-/**
- * The smallest tile a TIFF is allowed to declare. TileWidth (322) and TileLength (323) are
- * specified as multiples of 16, so this is a format floor rather than a tuned budget, and it is
- * what bounds the one cost a byte budget cannot see: `UTIF.decodeImage`'s tile loop runs
- * `ceil(width / tw) × ceil(height / th)` times regardless of how few offsets the file supplies.
- * That count is 3.9 × 10⁵ at 16 over a 10000×10000 page and 10⁸ at 1 — the same ~200-byte IFD,
- * seconds apart, with per-tile work too small to notice either way.
- */
+/** TIFF tile work is capped because the decoder visits every declared tile. */
 const MIN_TILE = 16;
+const MAX_TIFF_TILES = 16_384;
+const MAX_TIFF_SEGMENTS = 16_384;
+const MAX_LZW_SCRATCH_BYTES = 16 * 1024;
+const MAX_LZW_SEGMENT_BYTES = 512 * 1024 * 1024 - 1024;
+const MAX_DEFLATE_CHUNK_BYTES = 64 * 1024;
+const MAX_TIFF_NESTED_BYTES = 32 * 1024 * 1024;
+const MAX_TIFF_METADATA_BYTES = 64 * 1024 * 1024;
+const MAX_TIFF_IMAGE_ENCODING_SCRATCH_BYTES = 64 * 1024 * 1024;
+const MAX_COMPRESSED_SEGMENT_OVERHEAD = 64 * 1024;
+// UTIF.encodeImage stores raster bytes at offset 1000 in the uncompressed TIFF it writes.
+const TIFF_ENCODER_RASTER_OFFSET = 1000;
+const REVERSED_BYTE = new Uint8Array(256);
+for (let value = 0; value < REVERSED_BYTE.length; value += 1) {
+  let input = value;
+  let reversed = 0;
+  for (let bit = 0; bit < 8; bit += 1) {
+    reversed = (reversed << 1) | (input & 1);
+    input >>>= 1;
+  }
+  REVERSED_BYTE[value] = reversed;
+}
+// Only codecs with explicit input, output, and work bounds are dispatched. UTIF's CCITT,
+// JPEG, and private raw-camera decoders allocate or loop outside the target buffer.
+const SUPPORTED_TIFF_COMPRESSION = new Set([1, 5, 8, 32773]);
 
 function assertPixelBudget(width: number, height: number, action: 'open' | 'save') {
+  if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(height) || height < 1) {
+    throw new Error('TIFF image has invalid dimensions');
+  }
   if (width * height > MAX_TIFF_PIXELS) {
     throw new Error(`TIFF image is too large to ${action} (${width}×${height}). Maximum is ${MAX_TIFF_PIXELS} pixels.`);
   }
 }
 
-/**
- * Decode-side only: this is the budget for a buffer `UTIF.decodeImage` is about to build from a
- * file's own tags, so there is no `save` to name. `encodeTiff` is bounded by the pixel ceiling
- * instead — see the comment above its call.
- */
 function assertByteBudget(bytes: number | null, width: number, height: number) {
-  // `null` is "the IFD does not yield a finite prediction", which is not evidence of a small
-  // image, so it is refused on the same terms as one over the ceiling.
   if (bytes === null || bytes > MAX_TIFF_BYTES) {
     throw new Error(
-      `TIFF image is too large to open (${width}×${height}). ` +
-        `Decoding it would need more than ${MAX_TIFF_BYTES / 1_000_000} MB, over the TIFF budget.`
+      'TIFF image is too large to open (' +
+        width +
+        '\u00d7' +
+        height +
+        '). ' +
+        'Decoding it would need more than ' +
+        MAX_TIFF_BYTES / 1_000_000 +
+        ' MB, over the TIFF budget.'
     );
   }
 }
 
-/** Reads tag 0 of a scalar TIFF tag, treating a missing or unreadable tag as absent. */
+function tagValues(page: IfdTags, tag: string): TiffTagValues | undefined {
+  const value = page[tag];
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (ArrayBuffer.isView(value) && typeof (value as { length?: unknown }).length === 'number') {
+    return value as unknown as TiffTagValues;
+  }
+  return undefined;
+}
+
+function hasTag(page: IfdTags, tag: string): boolean {
+  return Object.prototype.hasOwnProperty.call(page, tag);
+}
+
 function tagValue(page: IfdTags, tag: string): number | undefined {
-  const values = page[tag];
-  if (!Array.isArray(values) || typeof values[0] !== 'number' || !Number.isFinite(values[0])) {
+  const values = tagValues(page, tag);
+  const value = values?.[0];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function assertIntegerTagValues(
+  page: IfdTags,
+  tag: string,
+  { minimum = 0, scalar = false }: { minimum?: number; scalar?: boolean } = {}
+): TiffTagValues | undefined {
+  if (!hasTag(page, tag)) {
     return undefined;
   }
-  return values[0];
+  const values = tagValues(page, tag);
+  if (!values || values.length === 0 || (scalar && values.length !== 1)) {
+    throw new Error(
+      'TIFF file is malformed: tag ' + tag + ' must contain ' + (scalar ? 'one' : 'one or more') + ' integer values.'
+    );
+  }
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index];
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
+      throw new Error(
+        'TIFF file is malformed: tag ' + tag + ' values must be safe integers greater than or equal to ' + minimum + '.'
+      );
+    }
+  }
+  return values;
 }
 
 /**
- * `BitsPerSample` (258) carries one entry per sample, so its count is `SamplesPerPixel` (277).
- * A page declaring 200 of them next to `t277 = 4` is not a wide-gamut image, it is the factor
- * UTIF multiplies the row length by (`Math.min(32, t258[0]) * t258.length`, `UTIF.js:116`).
- * This is refused on format grounds, so it holds whatever geometry the file also declares.
+ * Preflight the UTIF parser before it allocates arrays from IFD counts and offsets. The Proxy
+ * preserves UTIF.decode's static decoder helpers, and active IFD depth also covers nested maker notes.
+ */
+function decodeWithBoundedIfdReader(buffer: ArrayBuffer) {
+  const parser = UTIF as unknown as TiffParserInternals;
+  const originalReadIfd = parser._readIFD;
+  const originalDecode = parser.decode;
+  if (typeof originalReadIfd !== 'function' || typeof originalDecode !== 'function') {
+    throw new Error('TIFF decoder does not expose its IFD reader');
+  }
+
+  const typeBytes: Record<number, number> = {
+    1: 1,
+    2: 1,
+    3: 2,
+    4: 4,
+    5: 8,
+    6: 1,
+    7: 1,
+    8: 2,
+    9: 4,
+    10: 8,
+    11: 4,
+    12: 8,
+    13: 4,
+  };
+  const maxIfdDepth = 32;
+  const maxIfdVisits = 1024;
+  const maxIfdEntries = 65_536;
+  const maxTagValues = 1_000_000;
+  const seenOffsets = new WeakMap<ArrayBuffer, Set<number>>();
+  const parsedBuffers = new WeakSet<ArrayBuffer>();
+  const nestedByteBudget = buffer.byteLength + MAX_TIFF_NESTED_BYTES;
+  let totalParsedBytes = 0;
+  let ifdVisits = 0;
+  let totalEntries = 0;
+  let totalTagValues = 0;
+  let activeIfdDepth = 0;
+
+  try {
+    parser._readIFD = (bin, currentData, offset, ifds, depth, debug) => {
+      if (
+        depth > maxIfdDepth ||
+        activeIfdDepth > maxIfdDepth ||
+        ifdVisits >= maxIfdVisits ||
+        !Number.isSafeInteger(offset) ||
+        offset < 8 ||
+        offset > currentData.length - 2
+      ) {
+        throw new Error('TIFF file is malformed: IFD directory location or nesting is out of bounds.');
+      }
+      let offsets = seenOffsets.get(currentData.buffer as ArrayBuffer);
+      if (!offsets) {
+        offsets = new Set<number>();
+        seenOffsets.set(currentData.buffer as ArrayBuffer, offsets);
+      }
+      if (offsets.has(offset)) {
+        throw new Error('TIFF file is malformed: IFD directory graph contains a cycle or duplicate offset.');
+      }
+      offsets.add(offset);
+      ifdVisits += 1;
+
+      const entryCount = bin.readUshort(currentData, offset);
+      const tableBytes = 2 + entryCount * 12 + 4;
+      if (
+        !Number.isSafeInteger(tableBytes) ||
+        offset > currentData.length - tableBytes ||
+        totalEntries + entryCount > maxIfdEntries
+      ) {
+        throw new Error('TIFF file is malformed: IFD entry table exceeds the source buffer or parser budget.');
+      }
+      totalEntries += entryCount;
+
+      for (let index = 0; index < entryCount; index += 1) {
+        const entryOffset = offset + 2 + index * 12;
+        const type = bin.readUshort(currentData, entryOffset + 2);
+        const count = bin.readUint(currentData, entryOffset + 4);
+        const bytesPerValue = typeBytes[type];
+        if (count === 0) continue;
+        if (bytesPerValue === undefined) {
+          throw new Error('TIFF file is malformed: IFD contains an unsupported value type.');
+        }
+        const valueBytes = count * bytesPerValue;
+        if (!Number.isSafeInteger(valueBytes)) {
+          throw new Error('TIFF file is malformed: IFD value size is not a safe integer.');
+        }
+        totalTagValues += count;
+        if (totalTagValues > maxTagValues) {
+          throw new Error('TIFF file is malformed: IFD values exceed the parser budget.');
+        }
+        if (valueBytes > 4) {
+          const valueOffset = bin.readUint(currentData, entryOffset + 8);
+          if (valueOffset > currentData.length || valueBytes > currentData.length - valueOffset) {
+            throw new Error('TIFF file is malformed: IFD value lies outside the source buffer.');
+          }
+        }
+      }
+
+      activeIfdDepth += 1;
+      try {
+        return originalReadIfd(bin, currentData, offset, ifds, depth, debug);
+      } finally {
+        activeIfdDepth -= 1;
+      }
+    };
+
+    parser.decode = new Proxy(originalDecode, {
+      apply(target, thisArgument, argumentsList) {
+        const candidate = argumentsList[0];
+        if (!(candidate instanceof ArrayBuffer)) {
+          throw new Error('TIFF decoder requires an ArrayBuffer.');
+        }
+        if (!parsedBuffers.has(candidate)) {
+          if (
+            !Number.isSafeInteger(candidate.byteLength) ||
+            candidate.byteLength > nestedByteBudget - totalParsedBytes
+          ) {
+            throw new Error('TIFF file is malformed: nested metadata exceeds the parser byte budget.');
+          }
+          parsedBuffers.add(candidate);
+          totalParsedBytes += candidate.byteLength;
+        }
+        return Reflect.apply(target, thisArgument, argumentsList);
+      },
+    });
+
+    return parser.decode(buffer);
+  } finally {
+    parser._readIFD = originalReadIfd;
+    parser.decode = originalDecode;
+  }
+}
+
+/**
+ * BitsPerSample carries one entry per sample. UTIF multiplies the row length by the first value
+ * and the array length, so mismatched counts or channel widths do not have a safe decode layout.
  */
 function assertSamplesAgree(page: IfdTags) {
-  if (!Array.isArray(page.t258) || !Array.isArray(page.t277)) {
-    return;
-  }
-  const samplesPerPixel = page.t277[0];
-  if (!Number.isInteger(samplesPerPixel) || samplesPerPixel < 1) {
-    return;
-  }
-  if (page.t258.length !== samplesPerPixel) {
+  const bitsPerSample = assertIntegerTagValues(page, 't258', { minimum: 1 });
+  const samplesPerPixel = assertIntegerTagValues(page, 't277', { minimum: 1, scalar: true });
+
+  const sampleCount = (samplesPerPixel?.[0] as number | undefined) ?? 1;
+  if (bitsPerSample && bitsPerSample.length !== sampleCount) {
     throw new Error(
-      `TIFF file is malformed: it declares ${page.t258.length} bits-per-sample values ` +
-        `for ${samplesPerPixel} samples per pixel.`
+      'TIFF file is malformed: it declares ' +
+        bitsPerSample.length +
+        ' bits-per-sample values for ' +
+        sampleCount +
+        ' samples per pixel.'
     );
+  }
+  if (sampleCount > 5 || (bitsPerSample && bitsPerSample.length > 5)) {
+    throw new Error('TIFF sample count is not supported by this decoder.');
+  }
+  if (bitsPerSample && bitsPerSample.length > 0) {
+    for (let index = 0; index < bitsPerSample.length; index += 1) {
+      if ((bitsPerSample[index] as number) > 32) {
+        throw new Error('TIFF file is malformed: BitsPerSample values may not exceed 32.');
+      }
+    }
   }
 }
 
 /**
- * A tiled page's tile geometry has to be usable before it can be costed, and the test is a format
- * one rather than a budget one: refused here as malformed, not as too large, because a tile below
- * `MIN_TILE` is not a large file — it is a page whose loop count is unbounded.
- *
- * The floor alone is not the whole guarantee, and the gap is worth stating: a page can sit on the
- * pixel ceiling with one axis at 1 and the other at 200000000, which passes both ceilings here and
- * spends `ceil(200000000 / 16)` = 12.5 million iterations in the tile loop. That costs a couple of
- * seconds, not a freeze, and closing it needs a page-aspect rule rather than a tile rule, so it is
- * not this assertion's job.
+ * TIFF tile geometry must be a positive multiple of 16 and stay within the page-wide tile budget.
  */
 function assertTilesAreUsable(page: IfdTags) {
-  const tileWidth = tagValue(page, 't322');
-  if (tileWidth === undefined) {
+  const tileWidth = assertIntegerTagValues(page, 't322', { minimum: 1, scalar: true });
+  const tileLength = assertIntegerTagValues(page, 't323', { minimum: 1, scalar: true });
+  const hasTileWidth = tileWidth !== undefined;
+  const hasTileLength = tileLength !== undefined;
+
+  if (hasTileWidth !== hasTileLength) {
+    throw new Error('TIFF file is malformed: TileWidth and TileLength must be declared together.');
+  }
+  if (!hasTileWidth || !hasTileLength) {
     return;
   }
-  const tileLength = tagValue(page, 't323');
-  if (tileWidth < MIN_TILE || tileLength === undefined || tileLength < MIN_TILE) {
-    const declared = tileLength === undefined ? 'absent' : tileLength;
+
+  const width = tileWidth[0] as number;
+  const height = tileLength[0] as number;
+  if (width < MIN_TILE || height < MIN_TILE || width % MIN_TILE !== 0 || height % MIN_TILE !== 0) {
     throw new Error(
-      `TIFF file is malformed: it declares a ${tileWidth}×${declared} tile. ` +
-        `TileWidth and TileLength are multiples of ${MIN_TILE}.`
+      'TIFF file is malformed: it declares a ' +
+        width +
+        'x' +
+        height +
+        ' tile. ' +
+        'TileWidth and TileLength are multiples of ' +
+        MIN_TILE +
+        '.'
     );
   }
 }
 
 /**
- * The exact `new Uint8Array` sizes `UTIF.decodeImage` reaches, from the fields it reads in
- * `UTIF.js` — `UTIF.decodeImage()`:
- *
- *   bipp  = t258 ? Math.min(32, t258[0]) * t258.length : (t277 ? t277[0] : 1)
- *   bipp  = Math.round(t279[0] * 8 / (width * t278[0]))   // uncompressed, t262 === 32803
- *   bipl  = Math.ceil(width * bipp / 8) * 8
- *   bytes = height * (bipl >>> 3)
- *   tiles = Math.ceil(t322[0] * t323[0] * bipp / 8)        // only when t322 is present
- *
- * `bipl` is divided in floating point rather than with UTIF's `>>> 3`. That is the same value
- * while `bipl` fits in 32 bits, and the 32-bit shift wraps *downwards* above that, so the
- * prediction is never smaller than the allocation that will be attempted.
- *
- * `tiles` is a **second buffer**, not an alternative to `bytes`: a tiled page allocates the
- * page-sized `bytes` first and the tile-sized `tbuff` beside it, and both are live while the
- * tiles are copied in, so the peak this has to cover is their **sum**. A page whose own geometry
- * is trivial can therefore ask for an enormous tile buffer — `{t256:[1000], t257:[1000],
- * t258:[8,8,8,8], t322:[23168], t323:[23168]}` is 1000×1000, so the page term is 4 MB and passes
- * every pixel check, while `tbuff` alone is `ceil(23168² × 4)` = 2,147,024,896 bytes against a
- * 1.6 GB ceiling, out of a ~200-byte file. Above 2³¹ UTIF's `|0` on that expression wraps, so the
- * allocation it then attempts is *smaller* than the figure here — the prediction stays on the safe
- * side of the real one, which is what this function needs, and it is not exact up there.
- *
- * Returns `null` when the tags do not yield a finite size, which is a malformed page rather
- * than a small one. A missing `t323` lands here too: the product is `NaN`, and `NaN` is not
- * finite.
+ * Validate every tag UTIF reads while setting up or decompressing a raster. A present but
+ * unreadable tag must not fall through to a default that changes the decoder path.
  */
-function predictDecodeBytes(page: IfdTags, width: number, height: number): number | null {
-  const bitsPerSample = Array.isArray(page.t258) ? page.t258 : undefined;
+function assertDecoderTagValues(page: IfdTags, width: number, height: number) {
+  const compressionTags = assertIntegerTagValues(page, 't259', { minimum: 1, scalar: true });
+  const compression = (compressionTags?.[0] as number | undefined) ?? 1;
+  if (!SUPPORTED_TIFF_COMPRESSION.has(compression)) {
+    throw new Error('TIFF compression method ' + compression + ' is not supported.');
+  }
+  const photometricTags = assertIntegerTagValues(page, 't262', { minimum: 0, scalar: true });
+  if (!photometricTags) {
+    throw new Error('TIFF file is malformed: PhotometricInterpretation is missing.');
+  }
+  const photometric = photometricTags[0] as number;
+  if (![0, 1, 2, 3, 5].includes(photometric)) {
+    throw new Error('TIFF PhotometricInterpretation ' + photometric + ' is not supported.');
+  }
+  const bitsPerSample = tagValues(page, 't258');
+  const samplesPerPixel = tagValue(page, 't277') ?? 1;
+  const sampleBits = bitsPerSample ? (bitsPerSample[0] as number | undefined) : 1;
+  const sampleFormats = assertIntegerTagValues(page, 't339', { minimum: 1 });
+  if (sampleFormats) {
+    if (sampleFormats.length !== 1 && sampleFormats.length !== samplesPerPixel) {
+      throw new Error('TIFF SampleFormat values must match SamplesPerPixel.');
+    }
+    for (let index = 0; index < sampleFormats.length; index += 1) {
+      if (sampleFormats[index] !== 1) {
+        throw new Error('TIFF SampleFormat must describe unsigned integer samples.');
+      }
+    }
+  }
+  if (hasTag(page, 't33422')) {
+    throw new Error('TIFF CFA pattern data is not supported.');
+  }
+  if (bitsPerSample) {
+    for (let index = 0; index < bitsPerSample.length; index += 1) {
+      if (bitsPerSample[index] !== sampleBits) {
+        throw new Error('TIFF BitsPerSample values must agree for this decoder.');
+      }
+    }
+  }
+  if (
+    (photometric === 0 && samplesPerPixel !== 1) ||
+    (photometric === 1 && samplesPerPixel !== 1) ||
+    (photometric === 2 && samplesPerPixel !== 3 && samplesPerPixel !== 4) ||
+    (photometric === 3 && (samplesPerPixel !== 1 || sampleBits !== 8)) ||
+    (photometric === 5 && samplesPerPixel !== 4)
+  ) {
+    throw new Error('TIFF sample layout is not supported for its PhotometricInterpretation.');
+  }
+  if (
+    (photometric === 0 && sampleBits !== undefined && ![1, 4, 8].includes(sampleBits)) ||
+    (photometric === 1 && sampleBits !== undefined && ![1, 2, 8, 16].includes(sampleBits)) ||
+    (photometric === 2 && ![8, 16].includes(sampleBits ?? 0)) ||
+    (photometric === 3 && sampleBits !== 8) ||
+    (photometric === 5 && sampleBits !== 8)
+  ) {
+    throw new Error('TIFF BitsPerSample layout is not supported for its PhotometricInterpretation.');
+  }
+  const extraSamples = assertIntegerTagValues(page, 't338', { minimum: 0 });
+  if (photometric === 2 && samplesPerPixel === 4) {
+    if (!extraSamples || extraSamples.length !== 1 || ![0, 1, 2].includes(extraSamples[0] as number)) {
+      throw new Error('TIFF RGB data with four samples needs one supported ExtraSamples value.');
+    }
+  } else if (extraSamples) {
+    throw new Error('TIFF ExtraSamples is not supported for this sample layout.');
+  }
+
+  if (photometric === 3) {
+    const colorMap = assertIntegerTagValues(page, 't320', { minimum: 0 });
+    if (!colorMap || colorMap.length !== 768) {
+      throw new Error('TIFF palette images need a 768-value ColorMap.');
+    }
+  }
+
+  const fillOrderTags = assertIntegerTagValues(page, 't266', { minimum: 1, scalar: true });
+  const planarConfigurationTags = assertIntegerTagValues(page, 't284', { minimum: 1, scalar: true });
+  const predictorTags = assertIntegerTagValues(page, 't317', { minimum: 1, scalar: true });
+  const rowsPerStripTags = assertIntegerTagValues(page, 't278', { minimum: 1, scalar: true });
+  if (fillOrderTags && fillOrderTags[0] !== 1 && fillOrderTags[0] !== 2) {
+    throw new Error('TIFF file is malformed: FillOrder must be 1 or 2.');
+  }
+  if (fillOrderTags?.[0] === 2 && (compression !== 1 || sampleBits !== 1 || (photometric !== 0 && photometric !== 1))) {
+    throw new Error('TIFF FillOrder 2 is supported only for uncompressed one-bit grayscale data.');
+  }
+  if (planarConfigurationTags && planarConfigurationTags[0] !== 1) {
+    throw new Error('TIFF PlanarConfiguration 2 is not supported by this decoder.');
+  }
+  if (predictorTags && predictorTags[0] !== 1 && predictorTags[0] !== 2) {
+    throw new Error('TIFF file is malformed: Predictor must be 1 or 2.');
+  }
+  if (predictorTags?.[0] === 2 && ![8, 16].includes(sampleBits ?? 0)) {
+    throw new Error('TIFF horizontal differencing requires 8-bit or 16-bit samples.');
+  }
+  if (predictorTags?.[0] === 2 && compression !== 5 && compression !== 8) {
+    throw new Error('TIFF horizontal differencing is supported only with LZW or Deflate.');
+  }
+
+  const stripOffsets = assertIntegerTagValues(page, 't273', { minimum: 0 });
+  const stripByteCounts = assertIntegerTagValues(page, 't279', { minimum: 1 });
+  const tileOffsets = assertIntegerTagValues(page, 't324', { minimum: 0 });
+  const tileByteCounts = assertIntegerTagValues(page, 't325', { minimum: 1 });
+  const tileWidthValues = assertIntegerTagValues(page, 't322', { minimum: 1, scalar: true });
+  const tileLengthValues = assertIntegerTagValues(page, 't323', { minimum: 1, scalar: true });
+  const tileMode = tileWidthValues !== undefined || tileLengthValues !== undefined;
+
+  if (tileMode) {
+    if (!tileWidthValues || !tileLengthValues || !tileOffsets || !tileByteCounts) {
+      throw new Error('TIFF file is malformed: tiled images need tile geometry, offsets, and byte counts.');
+    }
+    if (stripOffsets || stripByteCounts) {
+      throw new Error('TIFF file is malformed: tiled images may not also declare strip data.');
+    }
+
+    const tileWidth = tileWidthValues[0] as number;
+    const tileLength = tileLengthValues[0] as number;
+    const expectedTiles = Math.ceil(width / tileWidth) * Math.ceil(height / tileLength);
+    if (
+      !Number.isSafeInteger(expectedTiles) ||
+      tileOffsets.length !== expectedTiles ||
+      tileByteCounts.length !== expectedTiles
+    ) {
+      throw new Error('TIFF file is malformed: tile offset and byte-count arrays do not match tile geometry.');
+    }
+    return;
+  }
+
+  if (tileOffsets || tileByteCounts) {
+    throw new Error('TIFF file is malformed: tile offsets and byte counts need tile geometry.');
+  }
+  if (!stripOffsets || stripOffsets.length === 0) {
+    throw new Error('TIFF file is malformed: strip offsets are missing.');
+  }
+
+  const rowsPerStrip = (rowsPerStripTags?.[0] as number | undefined) ?? height;
+  const effectiveRowsPerStrip = Math.min(rowsPerStrip, height);
+  const expectedStrips = Math.ceil(height / effectiveRowsPerStrip);
+  if (!Number.isSafeInteger(expectedStrips) || stripOffsets.length !== expectedStrips) {
+    throw new Error('TIFF file is malformed: strip offset count does not match image height and RowsPerStrip.');
+  }
+  if (stripByteCounts && stripByteCounts.length !== stripOffsets.length) {
+    throw new Error('TIFF file is malformed: strip offset and byte-count arrays have different lengths.');
+  }
+  if (compression !== 1 && !stripByteCounts) {
+    throw new Error('TIFF file is malformed: compressed strips need byte counts.');
+  }
+  if (!stripByteCounts && stripOffsets.length !== 1) {
+    throw new Error('TIFF file is malformed: multiple strips need byte counts.');
+  }
+}
+
+/**
+ * Predict the TIFF decode pipeline's peak live allocations. The decode phase holds the source,
+ * UTIF's page/tile targets, parser metadata, and codec scratch. Conversion holds the page and RGBA
+ * array; before PNG encoding, the source, page raster, and copied ImageData are released. The final
+ * phase holds the canvas backing store, encoded PNG Blob, and decoded HTML image.
+ */
+function predictDecodeBytes(page: IfdTags, width: number, height: number, sourceByteLength: number): number | null {
+  const bitsPerSample = tagValues(page, 't258');
   const compression = tagValue(page, 't259') ?? 1;
-  const rowsPerStrip = tagValue(page, 't278');
-  const stripBytes = tagValue(page, 't279');
-  let bitsPerPixel = bitsPerSample
-    ? Math.min(32, bitsPerSample[0]) * bitsPerSample.length
+  const bitsPerPixel = bitsPerSample
+    ? Math.min(32, bitsPerSample[0] as number) * bitsPerSample.length
     : (tagValue(page, 't277') ?? 1);
 
-  if (compression === 1 && stripBytes !== undefined && rowsPerStrip !== undefined && tagValue(page, 't262') === 32803) {
-    bitsPerPixel = Math.round((stripBytes * 8) / (width * rowsPerStrip));
+  if (!Number.isFinite(bitsPerPixel) || bitsPerPixel <= 0) {
+    return null;
   }
 
   const pageBytes = height * Math.ceil((width * bitsPerPixel) / 8);
+  const rgbaBytes = width * height * 4;
   const tileWidth = tagValue(page, 't322');
-  if (tileWidth === undefined) {
-    return Number.isFinite(pageBytes) ? pageBytes : null;
+  const decoderScratchBytes =
+    compression === 5 ? MAX_LZW_SCRATCH_BYTES : compression === 8 ? MAX_DEFLATE_CHUNK_BYTES + 32 * 1024 : 0;
+  if (!Number.isSafeInteger(decoderScratchBytes)) {
+    return null;
   }
-  // Read after the `t262` branch above, deliberately: that branch replaces `bitsPerPixel` with the
-  // row length the file's own strip byte counts imply, and UTIF sizes the tile buffer by the same
-  // replaced value.
-  const tileLength = tagValue(page, 't323') ?? Number.NaN;
-  const bytes = pageBytes + Math.ceil((tileWidth * tileLength * bitsPerPixel) / 8);
-  return Number.isFinite(bytes) ? bytes : null;
+
+  let tileBytes = 0;
+  if (tileWidth !== undefined) {
+    const tileLength = tagValue(page, 't323');
+    if (tileLength === undefined) {
+      return null;
+    }
+    tileBytes = Math.ceil((tileWidth * tileLength * bitsPerPixel) / 8);
+    const tileCount = Math.ceil(width / tileWidth) * Math.ceil(height / tileLength);
+    const tileResetWorkBytes = tileBytes * tileCount;
+    if (
+      !Number.isSafeInteger(tileCount) ||
+      tileCount > MAX_TIFF_TILES ||
+      !Number.isSafeInteger(tileBytes) ||
+      !Number.isSafeInteger(tileResetWorkBytes) ||
+      tileResetWorkBytes > MAX_TIFF_BYTES
+    ) {
+      return null;
+    }
+  }
+
+  // PNG's worst-case DEFLATE expansion is small; include row filters, block headers, and metadata.
+  const pngOverheadBytes = height + Math.ceil(rgbaBytes / 1000) + 64 * 1024;
+  const decodePeakBytes = sourceByteLength + pageBytes + tileBytes + decoderScratchBytes + MAX_TIFF_METADATA_BYTES;
+  const rgbaPeakBytes = pageBytes + rgbaBytes + MAX_TIFF_METADATA_BYTES;
+  const imagePeakBytes = rgbaBytes * 3 + pngOverheadBytes + MAX_TIFF_IMAGE_ENCODING_SCRATCH_BYTES;
+  const peakBytes = Math.max(decodePeakBytes, rgbaPeakBytes, imagePeakBytes);
+  return Number.isSafeInteger(peakBytes) ? peakBytes : null;
 }
 
 /**
@@ -168,62 +541,730 @@ function predictDecodeBytes(page: IfdTags, width: number, height: number): numbe
  * from them. The tile geometry is checked before it is costed, so the byte figure below is always
  * a real allocation and never an unbounded loop count.
  */
-function assertIfdWithinBudget(page: IfdTags, width: number, height: number) {
+function assertEncodedTiffFitsDecodeBudget(width: number, height: number) {
+  const rgbaBytes = width * height * 4;
+  const encodedTiffBytes = rgbaBytes + TIFF_ENCODER_RASTER_OFFSET;
+  const predictedDecodeBytes = predictDecodeBytes(
+    { t258: [8, 8, 8, 8], t259: [1], t277: [4] },
+    width,
+    height,
+    encodedTiffBytes
+  );
+  if (predictedDecodeBytes === null || predictedDecodeBytes > MAX_TIFF_BYTES) {
+    throw new Error(
+      'TIFF image is too large to save (' +
+        width +
+        '\u00d7' +
+        height +
+        '). ' +
+        'Saving it would exceed the ' +
+        MAX_TIFF_BYTES / 1_000_000 +
+        ' MB TIFF reopen budget.'
+    );
+  }
+}
+
+function assertIfdWithinBudget(page: IfdTags, width: number, height: number, sourceByteLength: number) {
   assertPixelBudget(width, height, 'open');
   assertSamplesAgree(page);
   assertTilesAreUsable(page);
-  assertByteBudget(predictDecodeBytes(page, width, height), width, height);
+  const decodedByteBudget = predictDecodeBytes(page, width, height, sourceByteLength);
+  assertByteBudget(decodedByteBudget, width, height);
+  assertDecoderTagValues(page, width, height);
 }
 
 /**
- * Reads the geometry straight out of the IFD, before `UTIF.decodeImage` runs. A TIFF is a
- * 4-byte signature plus one IFD, so a ~200-byte file can declare 65535×65535. `decodeImage`
- * allocates `height * bytesPerRow` from those tags with no bound of its own, and
- * `toRGBA8` then allocates `width * height * 4` — so the budget has to be consulted before
- * `decodeImage`, not just before `toRGBA8`.
- *
- * `UTIF.decodeImage` copies these exact values into `page.width`/`page.height`, so this
- * check can never disagree with the one taken after the decode: same product, earlier.
- * Returns `null` when the tags are absent or unrecognisable, leaving the post-decode
- * geometry guard to handle those.
+ * UTIF's Deflate path materializes the entire inflated stream before copying it into the target
+ * buffer. Stream directly into that already-budgeted target instead, rejecting any output chunk
+ * that would cross the buffer boundary. UTIF performs endian conversion and predictors in the tail
+ * of `_decompress`; calling the original with compression=1 over the in-place bytes preserves that
+ * tail without running its unbounded Deflate branch again.
  */
-function readIfdDimensions(page: IfdTags): [number, number] | null {
-  const width = Array.isArray(page.t256) ? page.t256[0] : undefined;
-  const height = Array.isArray(page.t257) ? page.t257[0] : undefined;
-  return typeof width === 'number' && typeof height === 'number' ? [width, height] : null;
+function undoHorizontalPredictor(
+  target: Uint8Array,
+  targetOffset: number,
+  rowBytes: number,
+  rowCount: number,
+  pixelsPerRow: number,
+  samplesPerPixel: number,
+  bitsPerSample: number
+) {
+  const bytesPerSample = bitsPerSample / 8;
+  const sampleCount = pixelsPerRow * samplesPerPixel;
+  for (let row = 0; row < rowCount; row += 1) {
+    const rowOffset = targetOffset + row * rowBytes;
+    for (let sample = samplesPerPixel; sample < sampleCount; sample += 1) {
+      const offset = rowOffset + sample * bytesPerSample;
+      const previousOffset = offset - samplesPerPixel * bytesPerSample;
+      if (bitsPerSample === 8) {
+        target[offset] = (target[offset] + target[previousOffset]) & 0xff;
+      } else {
+        const value = target[offset] | (target[offset + 1] << 8);
+        const previous = target[previousOffset] | (target[previousOffset + 1] << 8);
+        const restored = (value + previous) & 0xffff;
+        target[offset] = restored & 0xff;
+        target[offset + 1] = restored >>> 8;
+      }
+    }
+  }
+}
+
+/** Decode one TIFF LZW segment with bounded dictionary and output storage. */
+function decodeTiffLzwSegment(
+  source: Uint8Array,
+  target: Uint8Array,
+  targetOffset: number,
+  expectedOutputBytes: number
+) {
+  const targetEnd = targetOffset + expectedOutputBytes;
+  if (
+    !Number.isSafeInteger(targetOffset) ||
+    targetOffset < 0 ||
+    targetOffset > target.length ||
+    !Number.isSafeInteger(expectedOutputBytes) ||
+    expectedOutputBytes <= 0 ||
+    expectedOutputBytes > target.length - targetOffset
+  ) {
+    throw new Error('TIFF LZW output has invalid target geometry.');
+  }
+
+  // Prefix and suffix links avoid UTIF's shared 2 MB phrase buffer, which valid streams can
+  // exhaust as they grow KwKwK phrases. The decoder now uses a fixed dictionary and stack.
+  const prefix = new Int16Array(4096);
+  const suffix = new Uint8Array(4096);
+  const phrase = new Uint8Array(4096);
+  for (let code = 0; code < 256; code += 1) {
+    suffix[code] = code;
+  }
+
+  let bitOffset = 0;
+  let codeWidth = 9;
+  let nextCode = 258;
+  let previousCode = -1;
+  let outputOffset = targetOffset;
+
+  const readCode = () => {
+    if (bitOffset + codeWidth > source.length * 8) {
+      throw new Error('TIFF LZW stream exceeds its compressed segment.');
+    }
+    const byteOffset = bitOffset >>> 3;
+    const value = (source[byteOffset] << 16) | ((source[byteOffset + 1] ?? 0) << 8) | (source[byteOffset + 2] ?? 0);
+    const code = (value >>> (24 - (bitOffset & 7) - codeWidth)) & ((1 << codeWidth) - 1);
+    bitOffset += codeWidth;
+    return code;
+  };
+
+  let decodedFirstByte = 0;
+  const buildPhrase = (code: number) => {
+    let currentCode = code;
+    let length = 0;
+    while (currentCode >= 256) {
+      if (currentCode >= nextCode || currentCode >= 4096 || length >= phrase.length - 1) {
+        throw new Error('TIFF LZW dictionary code is invalid.');
+      }
+      phrase[length] = suffix[currentCode];
+      length += 1;
+      currentCode = prefix[currentCode];
+    }
+    if (currentCode < 0 || currentCode > 255 || length >= phrase.length) {
+      throw new Error('TIFF LZW dictionary code is invalid.');
+    }
+    phrase[length] = currentCode;
+    length += 1;
+    decodedFirstByte = currentCode;
+    return length;
+  };
+
+  while (true) {
+    const code = readCode();
+    if (code === 256) {
+      codeWidth = 9;
+      nextCode = 258;
+      previousCode = -1;
+      continue;
+    }
+    if (code === 257) {
+      if (outputOffset - targetOffset !== expectedOutputBytes) {
+        throw new Error('TIFF LZW output does not match its strip geometry.');
+      }
+      return;
+    }
+
+    if (previousCode < 0) {
+      if (code >= 256) {
+        throw new Error('TIFF LZW dictionary code is invalid.');
+      }
+      if (outputOffset >= targetEnd) {
+        throw new Error('TIFF LZW output exceeds its target buffer.');
+      }
+      target[outputOffset] = code;
+      outputOffset += 1;
+      previousCode = code;
+      continue;
+    }
+
+    const isNextCode = code === nextCode;
+    if (code > nextCode || (isNextCode && nextCode >= 4096)) {
+      throw new Error('TIFF LZW dictionary code is invalid.');
+    }
+    const decodedLength = buildPhrase(isNextCode ? previousCode : code);
+    const firstByte = decodedFirstByte;
+    const outputLength = decodedLength + (isNextCode ? 1 : 0);
+    if (outputLength > targetEnd - outputOffset) {
+      throw new Error('TIFF LZW output exceeds its target buffer.');
+    }
+    for (let index = decodedLength - 1; index >= 0; index -= 1) {
+      target[outputOffset] = phrase[index];
+      outputOffset += 1;
+    }
+    if (isNextCode) {
+      target[outputOffset] = firstByte;
+      outputOffset += 1;
+    }
+
+    if (nextCode < 4096) {
+      prefix[nextCode] = previousCode;
+      suffix[nextCode] = firstByte;
+      nextCode += 1;
+      // TIFF's LZW early-change boundary matches UTIF's `totl + 1 == 1 << bits` rule.
+      if (codeWidth < 12 && nextCode + 1 === 1 << codeWidth) {
+        codeWidth += 1;
+      }
+    }
+    previousCode = code;
+  }
+}
+
+function decodeImageWithBoundedCompression(buffer: ArrayBuffer, page: TiffPage) {
+  const decoder = UTIF.decode as TiffDecodeWithDecompressor;
+  const originalDecompress = decoder._decompress;
+  if (typeof originalDecompress !== 'function') {
+    throw new Error('TIFF decoder does not expose its decompressor');
+  }
+
+  const tags = page as unknown as IfdTags;
+  const pageWidth = tagValue(tags, 't256');
+  const pageHeight = tagValue(tags, 't257');
+  if (pageWidth === undefined || pageHeight === undefined) {
+    throw new Error('TIFF image has invalid dimensions');
+  }
+
+  const tileWidth = tagValue(tags, 't322');
+  const tileHeight = tagValue(tags, 't323');
+  const tiled = tileWidth !== undefined && tileHeight !== undefined;
+  const declaredRowsPerStrip = tagValue(tags, 't278') ?? pageHeight;
+  const effectiveRowsPerStrip = Math.min(declaredRowsPerStrip, pageHeight);
+  const originalRowsPerStrip = tags.t278;
+
+  const bitsPerPixel = () => {
+    const bits = tagValues(tags, 't258');
+    return bits ? Math.min(32, bits[0] as number) * bits.length : (tagValue(tags, 't277') ?? 1);
+  };
+
+  const compression = tagValue(tags, 't259') ?? 1;
+  const offsetValues = tagValues(tags, tiled ? 't324' : 't273');
+  const byteCountValues = tagValues(tags, tiled ? 't325' : 't279');
+  if (!offsetValues) {
+    throw new Error('TIFF raster segment offsets are missing.');
+  }
+  const expectedSegmentCount = tiled
+    ? Math.ceil(pageWidth / tileWidth!) * Math.ceil(pageHeight / tileHeight!)
+    : Math.ceil(pageHeight / effectiveRowsPerStrip);
+  if (
+    !Number.isSafeInteger(expectedSegmentCount) ||
+    expectedSegmentCount !== offsetValues.length ||
+    expectedSegmentCount > MAX_TIFF_SEGMENTS
+  ) {
+    throw new Error('TIFF raster segment count exceeds its decoder budget.');
+  }
+
+  const rasterBitsPerPixel = bitsPerPixel();
+  const stripRowBytes = Math.ceil((pageWidth * rasterBitsPerPixel) / 8);
+  const tileRowBytes = tiled ? Math.ceil((tileWidth! * rasterBitsPerPixel) / 8) : 0;
+  if (
+    !Number.isSafeInteger(rasterBitsPerPixel) ||
+    rasterBitsPerPixel <= 0 ||
+    !Number.isSafeInteger(stripRowBytes) ||
+    stripRowBytes <= 0 ||
+    (tiled && (!Number.isSafeInteger(tileRowBytes) || tileRowBytes <= 0))
+  ) {
+    throw new Error('TIFF raster segment geometry is malformed.');
+  }
+
+  const segments: Array<{
+    sourceOffset: number;
+    compressedLength: number;
+    expectedOutputBytes: number;
+    rowCount: number;
+  }> = [];
+  let totalCompressedBytes = 0;
+  let totalSegmentOutputBytes = 0;
+  for (let index = 0; index < expectedSegmentCount; index += 1) {
+    const rowCount = tiled ? tileHeight! : Math.min(effectiveRowsPerStrip, pageHeight - index * effectiveRowsPerStrip);
+    const rowBytes = tiled ? tileRowBytes : stripRowBytes;
+    const expectedOutputBytes = rowBytes * rowCount;
+    const sourceOffset = offsetValues[index] as number;
+    const compressedLength = (byteCountValues?.[index] as number | undefined) ?? expectedOutputBytes;
+    if (
+      !Number.isSafeInteger(expectedOutputBytes) ||
+      expectedOutputBytes <= 0 ||
+      !Number.isSafeInteger(sourceOffset) ||
+      sourceOffset < 0 ||
+      !Number.isSafeInteger(compressedLength) ||
+      compressedLength <= 0 ||
+      sourceOffset > buffer.byteLength ||
+      compressedLength > buffer.byteLength - sourceOffset
+    ) {
+      throw new Error('TIFF raster segment lies outside its source or target bounds.');
+    }
+    if (compression === 1 && compressedLength !== expectedOutputBytes) {
+      throw new Error('TIFF uncompressed segment byte count does not match its geometry.');
+    }
+    if (compression === 5 && compressedLength > MAX_LZW_SEGMENT_BYTES) {
+      throw new Error('TIFF LZW segment exceeds the decoder bit-offset limit.');
+    }
+    if (compression !== 1) {
+      const segmentBudget = expectedOutputBytes * 4 + MAX_COMPRESSED_SEGMENT_OVERHEAD;
+      if (!Number.isSafeInteger(segmentBudget) || compressedLength > segmentBudget) {
+        throw new Error('TIFF compressed segment exceeds its decode budget.');
+      }
+    }
+    totalCompressedBytes += compressedLength;
+    totalSegmentOutputBytes += expectedOutputBytes;
+    if (!Number.isSafeInteger(totalCompressedBytes) || !Number.isSafeInteger(totalSegmentOutputBytes)) {
+      throw new Error('TIFF raster work exceeds its decode budget.');
+    }
+    segments.push({ sourceOffset, compressedLength, expectedOutputBytes, rowCount });
+  }
+  if (compression !== 1) {
+    const totalCompressedBudget = Math.min(
+      MAX_TIFF_BYTES,
+      totalSegmentOutputBytes * 4 + MAX_COMPRESSED_SEGMENT_OVERHEAD
+    );
+    if (!Number.isSafeInteger(totalCompressedBudget) || totalCompressedBytes > totalCompressedBudget) {
+      throw new Error('TIFF raster work exceeds its decode budget.');
+    }
+  }
+
+  if (hasTag(tags, 't278')) {
+    tags.t278 = [effectiveRowsPerStrip];
+  }
+  let segmentIndex = 0;
+
+  const boundedDecompress: TiffDecompressor = (
+    image,
+    ifds,
+    data,
+    sourceOffset,
+    compressedLength,
+    compression,
+    target,
+    targetOffset,
+    fillOrder
+  ) => {
+    const segment = segments[segmentIndex];
+    if (!segment) {
+      throw new Error('TIFF decoder requested more raster segments than its tags declare.');
+    }
+    segmentIndex += 1;
+    if (
+      sourceOffset !== segment.sourceOffset ||
+      compression !== (tagValue(tags, 't259') ?? 1) ||
+      (compression !== 1 && compressedLength !== segment.compressedLength)
+    ) {
+      throw new Error('TIFF decoder raster segment does not match its validated tags.');
+    }
+    sourceOffset = segment.sourceOffset;
+    compressedLength = segment.compressedLength;
+    if (
+      !Number.isSafeInteger(sourceOffset) ||
+      sourceOffset < 0 ||
+      !Number.isSafeInteger(compressedLength) ||
+      compressedLength < 0 ||
+      sourceOffset > data.length ||
+      compressedLength > data.length - sourceOffset
+    ) {
+      throw new Error('TIFF compressed segment is outside the source buffer.');
+    }
+    if (!Number.isSafeInteger(targetOffset) || targetOffset < 0 || targetOffset > target.length) {
+      throw new Error('TIFF decompressed segment is outside the target buffer.');
+    }
+
+    const remaining = target.length - targetOffset;
+
+    const originalWidth = image.width;
+    const originalHeight = image.height;
+    const imageTags = image as unknown as IfdTags;
+    const originalImageRows = imageTags.t278;
+    let rowBytes = 0;
+    let rowCount = 0;
+
+    if (tiled) {
+      image.width = tileWidth!;
+      image.height = tileHeight!;
+      rowBytes = tileRowBytes;
+      rowCount = tileHeight!;
+      imageTags.t278 = [rowCount];
+    } else {
+      rowBytes = stripRowBytes;
+      rowCount = segment.rowCount;
+      if (
+        !Number.isSafeInteger(rowBytes) ||
+        rowBytes <= 0 ||
+        targetOffset % rowBytes !== 0 ||
+        targetOffset > target.length
+      ) {
+        throw new Error('TIFF strip geometry is malformed.');
+      }
+      imageTags.t278 = [rowCount];
+    }
+
+    const expectedOutputBytes = segment.expectedOutputBytes;
+    const predictor = tagValue(tags, 't317') ?? 1;
+    const samplesPerPixel = tagValue(tags, 't277') ?? 1;
+    const sampleBits = tagValue(tags, 't258') ?? 1;
+
+    const restoreGeometry = () => {
+      image.width = originalWidth;
+      image.height = originalHeight;
+      if (originalImageRows === undefined) {
+        delete imageTags.t278;
+      } else {
+        imageTags.t278 = originalImageRows;
+      }
+    };
+
+    const applyPostprocessing = () => {
+      // UTIF's tail also reconstructs Predictor 2. Keep its endian conversion, but mask the
+      // predictor tag so the bounded implementation below is the only one that restores samples.
+      const imageWithoutPredictor = new Proxy(image, {
+        get: (view, property, receiver) => (property === 't317' ? undefined : Reflect.get(view, property, receiver)),
+      });
+      originalDecompress(imageWithoutPredictor, ifds, target, targetOffset, 0, 1, target, targetOffset, fillOrder);
+      if (predictor === 2) {
+        undoHorizontalPredictor(
+          target,
+          targetOffset,
+          rowBytes,
+          rowCount,
+          tiled ? tileWidth! : pageWidth,
+          samplesPerPixel,
+          sampleBits
+        );
+      }
+    };
+
+    try {
+      if (!Number.isSafeInteger(expectedOutputBytes) || expectedOutputBytes <= 0 || expectedOutputBytes > remaining) {
+        throw new Error('TIFF decompressed segment has invalid geometry.');
+      }
+      if (expectedOutputBytes > remaining || (!tiled && rowBytes * rowCount !== expectedOutputBytes)) {
+        throw new Error('TIFF decompressed segment has invalid geometry.');
+      }
+
+      if (compression === 1) {
+        target.set(data.subarray(sourceOffset, sourceOffset + compressedLength), targetOffset);
+        if (fillOrder === 2) {
+          for (let index = targetOffset; index < targetOffset + expectedOutputBytes; index += 1) {
+            target[index] = REVERSED_BYTE[target[index]];
+          }
+        }
+        applyPostprocessing();
+        return;
+      }
+
+      if (compression === 8) {
+        const source = new Uint8Array(data.buffer, data.byteOffset + sourceOffset, compressedLength);
+        const inflater = new Inflate({
+          windowBits: 15,
+          chunkSize: Math.max(1, Math.min(MAX_DEFLATE_CHUNK_BYTES, expectedOutputBytes)),
+        });
+        let bytesWritten = 0;
+        inflater.onData = (chunk) => {
+          if (chunk.length > expectedOutputBytes - bytesWritten) {
+            throw new Error('TIFF Deflate output exceeds its target buffer.');
+          }
+          target.set(chunk, targetOffset + bytesWritten);
+          bytesWritten += chunk.length;
+        };
+
+        const completed = inflater.push(source, true);
+        if (!completed || inflater.err !== 0 || !inflater.ended) {
+          const detail = inflater.msg ? ': ' + inflater.msg : '';
+          throw new Error('Failed to decode TIFF Deflate stream' + detail + '.');
+        }
+        if (bytesWritten !== expectedOutputBytes) {
+          throw new Error('TIFF Deflate output does not match its strip geometry.');
+        }
+        applyPostprocessing();
+        return;
+      }
+
+      if (compression === 5) {
+        const source = data.subarray(sourceOffset, sourceOffset + compressedLength);
+        decodeTiffLzwSegment(source, target, targetOffset, expectedOutputBytes);
+        applyPostprocessing();
+        return;
+      }
+
+      if (compression === 32773) {
+        let inputOffset = 0;
+        let outputOffset = targetOffset;
+        while (inputOffset < compressedLength) {
+          const controlByte = data[sourceOffset + inputOffset];
+          inputOffset += 1;
+          const control = controlByte < 128 ? controlByte : controlByte - 256;
+          if (control >= 0) {
+            const count = control + 1;
+            if (count > compressedLength - inputOffset) {
+              throw new Error('TIFF PackBits literal exceeds its compressed segment.');
+            }
+            if (count > expectedOutputBytes - (outputOffset - targetOffset)) {
+              throw new Error('TIFF PackBits output exceeds its target buffer.');
+            }
+            target.set(data.subarray(sourceOffset + inputOffset, sourceOffset + inputOffset + count), outputOffset);
+            inputOffset += count;
+            outputOffset += count;
+          } else if (control >= -127) {
+            if (inputOffset >= compressedLength) {
+              throw new Error('TIFF PackBits repeat exceeds its compressed segment.');
+            }
+            const count = 1 - control;
+            if (count > expectedOutputBytes - (outputOffset - targetOffset)) {
+              throw new Error('TIFF PackBits output exceeds its target buffer.');
+            }
+            target.fill(data[sourceOffset + inputOffset], outputOffset, outputOffset + count);
+            inputOffset += 1;
+            outputOffset += count;
+          }
+        }
+        if (outputOffset - targetOffset !== expectedOutputBytes) {
+          throw new Error('TIFF PackBits output does not match its strip geometry.');
+        }
+        applyPostprocessing();
+        return;
+      }
+
+      throw new Error('TIFF compression method ' + compression + ' is not supported.');
+    } finally {
+      restoreGeometry();
+    }
+  };
+
+  decoder._decompress = boundedDecompress;
+  try {
+    UTIF.decodeImage(buffer, page);
+    if (segmentIndex !== segments.length) {
+      throw new Error('TIFF decoder did not consume all raster segments.');
+    }
+  } finally {
+    decoder._decompress = originalDecompress;
+    if (originalRowsPerStrip === undefined) {
+      delete tags.t278;
+    } else {
+      tags.t278 = originalRowsPerStrip;
+    }
+  }
+}
+
+/** Convert supported TIFF ExtraSamples values into straight-alpha canvas pixels. */
+function normalizeTiffRgba(page: IfdTags, rgba: Uint8Array): Uint8Array {
+  if (tagValue(page, 't262') !== 2 || tagValue(page, 't277') !== 4) {
+    return rgba;
+  }
+  const extraSample = tagValue(page, 't338');
+  if (extraSample === 0) {
+    for (let offset = 3; offset < rgba.length; offset += 4) {
+      rgba[offset] = 255;
+    }
+    return rgba;
+  }
+  if (extraSample !== 1) {
+    return rgba;
+  }
+  for (let offset = 0; offset < rgba.length; offset += 4) {
+    const alpha = rgba[offset + 3];
+    if (alpha === 0) {
+      rgba[offset] = 0;
+      rgba[offset + 1] = 0;
+      rgba[offset + 2] = 0;
+      continue;
+    }
+    rgba[offset] = Math.min(255, Math.round((rgba[offset] * 255) / alpha));
+    rgba[offset + 1] = Math.min(255, Math.round((rgba[offset + 1] * 255) / alpha));
+    rgba[offset + 2] = Math.min(255, Math.round((rgba[offset + 2] * 255) / alpha));
+  }
+  return rgba;
+}
+
+/** Convert RGB16 directly so associated alpha is normalized before low sample bytes are discarded. */
+function convertTiffRgb16ToRgba(page: TiffPage, width: number, height: number): Uint8Array | undefined {
+  const tags = page as unknown as IfdTags;
+  if (tagValue(tags, 't262') !== 2 || tagValue(tags, 't258') !== 16) {
+    return undefined;
+  }
+  const samplesPerPixel = tagValue(tags, 't277');
+  const extraSample = samplesPerPixel === 4 ? tagValue(tags, 't338') : undefined;
+  if (samplesPerPixel !== 4 || extraSample !== 1) {
+    return undefined;
+  }
+  const data = tags.data;
+  if (!(data instanceof Uint8Array) || data.byteLength !== width * height * samplesPerPixel * 2) {
+    throw new Error('TIFF RGB16 raster has an invalid sample buffer.');
+  }
+  if (typeof tags.isLE !== 'boolean') {
+    throw new Error('TIFF decoder did not identify the sample byte order.');
+  }
+
+  const hasAlpha = true;
+  const associatedAlpha = true;
+  const rgba = new Uint8Array(width * height * 4);
+  // UTIF normalizes decoded 16-bit samples to little-endian; isLE records source file order.
+  const readSample = (offset: number) => data[offset] | (data[offset + 1] << 8);
+  const to8Bit = (sample: number) => Math.round((sample * 255) / 65535);
+
+  for (let pixel = 0; pixel < width * height; pixel += 1) {
+    const sourceOffset = pixel * samplesPerPixel * 2;
+    const targetOffset = pixel * 4;
+    const alpha = hasAlpha ? readSample(sourceOffset + 6) : 65535;
+    let red = readSample(sourceOffset);
+    let green = readSample(sourceOffset + 2);
+    let blue = readSample(sourceOffset + 4);
+    if (associatedAlpha) {
+      if (alpha === 0) {
+        red = 0;
+        green = 0;
+        blue = 0;
+      } else {
+        red = Math.min(65535, Math.round((red * 65535) / alpha));
+        green = Math.min(65535, Math.round((green * 65535) / alpha));
+        blue = Math.min(65535, Math.round((blue * 65535) / alpha));
+      }
+    }
+    rgba[targetOffset] = to8Bit(red);
+    rgba[targetOffset + 1] = to8Bit(green);
+    rgba[targetOffset + 2] = to8Bit(blue);
+    rgba[targetOffset + 3] = hasAlpha ? to8Bit(alpha) : 255;
+  }
+  return rgba;
+}
+
+function tiffPageToRgba(page: TiffPage, width: number, height: number): Uint8Array {
+  const rgb16 = convertTiffRgb16ToRgba(page, width, height);
+  return rgb16 ?? normalizeTiffRgba(page as unknown as IfdTags, UTIF.toRGBA8(page));
+}
+
+function copyTiffRgbaToCanvas(context: CanvasRenderingContext2D, data: Uint8Array, width: number, height: number) {
+  const imageData = context.createImageData(width, height);
+  imageData.data.set(data);
+  context.putImageData(imageData, 0, 0);
+}
+
+function tiffRgbaToCanvas(data: Uint8Array, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) {
+    throw new Error('Unable to create a canvas for TIFF decoding');
+  }
+  copyTiffRgbaToCanvas(context, data, width, height);
+  return canvas;
+}
+
+/** Encode the raster through a Blob URL so large inputs do not create a base64 data URI. */
+function tiffCanvasToImage(canvas: HTMLCanvasElement): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    let objectUrl: string | undefined;
+    const revokeObjectUrl = () => {
+      if (objectUrl === undefined) {
+        return;
+      }
+      const allocatedUrl = objectUrl;
+      objectUrl = undefined;
+      try {
+        URL.revokeObjectURL(allocatedUrl);
+      } catch {
+        // Releasing an already-revoked browser URL must not hide the image result.
+      }
+    };
+
+    try {
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          reject(new Error('Failed to encode TIFF image as PNG'));
+          return;
+        }
+        try {
+          const imageUrl = URL.createObjectURL(blob);
+          objectUrl = imageUrl;
+          const image = new Image();
+          image.onload = () => {
+            revokeObjectUrl();
+            resolve(image);
+          };
+          image.onerror = () => {
+            revokeObjectUrl();
+            reject(new Error('Failed to decode TIFF image'));
+          };
+          image.src = imageUrl;
+        } catch (error) {
+          revokeObjectUrl();
+          reject(error instanceof Error ? error : new Error('Failed to decode TIFF image'));
+        }
+      }, 'image/png');
+    } catch (error) {
+      revokeObjectUrl();
+      reject(error instanceof Error ? error : new Error('Failed to encode TIFF image as PNG'));
+    }
+  });
+}
+
+/**
+ * Read dimensions directly from the first IFD before `UTIF.decodeImage` allocates its page buffer.
+ * Missing, empty, or invalid dimension tags are rejected before that allocation begins.
+ */
+function readIfdDimensions(page: IfdTags): [number, number] {
+  const widthValues = assertIntegerTagValues(page, 't256', { minimum: 1, scalar: true });
+  const heightValues = assertIntegerTagValues(page, 't257', { minimum: 1, scalar: true });
+  if (!widthValues || !heightValues) {
+    throw new Error('TIFF image has invalid dimensions');
+  }
+
+  return [widthValues[0] as number, heightValues[0] as number];
 }
 
 export async function loadTiffFile(file: Blob): Promise<HTMLImageElement> {
-  const buffer = await file.arrayBuffer();
-  const pages = UTIF.decode(buffer);
-  const page = pages[0];
+  if (!Number.isSafeInteger(file.size) || file.size > MAX_TIFF_BYTES) {
+    throw new Error(`TIFF file is too large to open (${file.size} bytes). Maximum is ${MAX_TIFF_BYTES} bytes.`);
+  }
+  let buffer: ArrayBuffer | null = await file.arrayBuffer();
+  const pages = decodeWithBoundedIfdReader(buffer);
+  let page = pages[0] as (TiffPage & IfdTags) | undefined;
 
   if (!page) {
     throw new Error('TIFF file contains no image pages');
   }
 
-  // Anything not positive is left to the post-decode guard, which reports it as an invalid
-  // geometry rather than as a size problem.
-  const declared = readIfdDimensions(page);
-  if (declared) {
-    const [declaredWidth, declaredHeight] = declared;
-    if (declaredWidth > 0 && declaredHeight > 0) {
-      assertIfdWithinBudget(page, declaredWidth, declaredHeight);
-    }
-  }
+  // Validate source dimensions before UTIF copies them onto the page or allocates its raster.
+  const [width, height] = readIfdDimensions(page);
+  assertIfdWithinBudget(page, width, height, buffer.byteLength);
 
-  UTIF.decodeImage(buffer, page);
-  const { width, height } = page;
-  if (!width || !height) {
+  decodeImageWithBoundedCompression(buffer, page);
+  if (page.width !== width || page.height !== height) {
     throw new Error('TIFF image has invalid dimensions');
   }
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
-    throw new Error('TIFF image has invalid dimensions');
+  buffer = null;
+  let rgba: Uint8Array | null = tiffPageToRgba(page, width, height);
+  if (rgba.byteLength !== width * height * 4) {
+    throw new Error('TIFF image conversion produced an invalid RGBA buffer.');
   }
-  assertIfdWithinBudget(page, width, height);
-
-  const rgba = UTIF.toRGBA8(page);
-  return imageDataToImage({ data: rgba, width, height }, 'Failed to decode TIFF image');
+  delete (page as IfdTags).data;
+  page = undefined;
+  pages.length = 0;
+  const canvas = tiffRgbaToCanvas(rgba, width, height);
+  rgba = null;
+  return tiffCanvasToImage(canvas);
 }
 
 export async function encodeTiff(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -236,6 +1277,7 @@ export async function encodeTiff(canvas: HTMLCanvasElement): Promise<Blob> {
   // `MAX_TIFF_BYTES`, so the byte ceiling provably cannot bind and a second guard on it would
   // be a check no input can fail.
   assertPixelBudget(canvas.width, canvas.height, 'save');
+  assertEncodedTiffFitsDecodeBudget(canvas.width, canvas.height);
 
   const context = canvas.getContext('2d');
   if (!context) {

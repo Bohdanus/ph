@@ -51,9 +51,9 @@ export default function HistoryTab() {
   // render, and a control disabled by a mid-gesture render would stay disabled
   // after the release. These handlers are the guarantee, and they read the slot at
   // click time.
-  const handleRewind = (index: number) => {
+  const handleRewind = (historyId: string) => {
     if (isDocumentGestureOpen()) return;
-    resetHistoryTo(index);
+    resetHistoryTo({ historyId, documentId: store.documentId, documentRevision: store.documentRevision });
   };
 
   // `stopPropagation` runs first and unconditionally: acting on the eye control
@@ -72,11 +72,11 @@ export default function HistoryTab() {
         <div className="text-sm text-gray-500 dark:text-gray-400">No history yet.</div>
       ) : (
         <ul className="flex flex-col list-none p-0 gap-1 overflow-y-auto min-h-0">
-          {sortedHistory.map(({ item, originalIndex, isActive, isCurrent, title: itemTitle }) => {
+          {sortedHistory.map(({ item, isActive, isCurrent, title: itemTitle }) => {
             return (
               <li
                 key={item.id}
-                onClick={() => handleRewind(originalIndex)}
+                onClick={() => handleRewind(item.id)}
                 className={[
                   'flex items-center gap-2 rounded px-2 py-0 select-none cursor-pointer',
                   'border border-transparent cursor-pointer',

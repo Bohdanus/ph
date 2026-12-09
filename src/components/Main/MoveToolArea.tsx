@@ -136,6 +136,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   const interactionLayerIdRef = useRef<LayerId | null>(null);
   const interactionStartPosRef = useRef<Pos | null>(null);
   const interactionStartBoundsRef = useRef<Pos | null>(null);
+  const interactionStartCanvasRectRef = useRef<RectXYSorted | null>(null);
+  const noOpMovePreviewLayerRef = useRef<LayerId | null>(null);
   const interactionStartRotationRef = useRef<number | null>(null);
   const interactionCurrentRotationRef = useRef<number | null>(null);
   const isInteractionActiveRef = useRef(false);
@@ -257,10 +259,14 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   function startLayerInteraction(layerId: LayerId | null | undefined, pointerId: number | null) {
     const layer = layerId ? layers[layerId] : null;
     const rotation = isRotatableShapeLayer(layer) ? getLayerRotation(layer) : null;
+    const bounds = layer ? getLayerRect(layer) : null;
 
     interactionLayerIdRef.current = layerId ?? null;
     interactionStartPosRef.current = layer ? { ...layer.pos } : null;
-    interactionStartBoundsRef.current = layer ? { ...getLayerRect(layer) } : null;
+    interactionStartBoundsRef.current = bounds ? { ...bounds } : null;
+    interactionStartCanvasRectRef.current =
+      bounds === null ? null : posToSortedRect(documentToCanvasPos(bounds, documentFrame));
+    noOpMovePreviewLayerRef.current = null;
     interactionStartRotationRef.current = rotation;
     interactionCurrentRotationRef.current = rotation;
     isInteractionActiveRef.current = !!layer;
@@ -302,13 +308,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       const startPos = interactionStartPosRef.current;
       if (!layerId || !startPos) return;
 
-      const newPos = canvasToDocumentPos(sortedRectToPos(sortedRect), documentFrame);
-      const startBounds = interactionStartBoundsRef.current ?? startPos;
+      const startRect = interactionStartCanvasRectRef.current;
       const didPosChange =
-        startBounds.x !== newPos.x ||
-        startBounds.y !== newPos.y ||
-        startBounds.width !== newPos.width ||
-        startBounds.height !== newPos.height;
+        startRect === null ||
+        startRect.x1 !== sortedRect.x1 ||
+        startRect.y1 !== sortedRect.y1 ||
+        startRect.x2 !== sortedRect.x2 ||
+        startRect.y2 !== sortedRect.y2;
 
       const rotationArgs = getRotationArgsForInteraction();
       if (rotationArgs) {
@@ -316,7 +322,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
         return;
       }
 
-      if (!didPosChange) return;
+      if (!didPosChange) {
+        // The hook performs its final repaint after this callback. Defer cleanup
+        // until its pointer-up handler returns so that repaint cannot recreate an
+        // identity preview after it has already been cancelled.
+        noOpMovePreviewLayerRef.current = layerId;
+        return;
+      }
 
       const toolArgs = getArgs(sortedRect, layerId);
       await updateLayerByTool({ id: layerId, toolArgs });
@@ -450,6 +462,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
     handlePointerUp_useRect(event);
 
+    // `useRect` calls onChangeEnd before its final repaint. Clear a no-op preview
+    // only after that repaint has completed and before releasing interaction state.
+    const noOpPreviewLayerId = noOpMovePreviewLayerRef.current;
+    noOpMovePreviewLayerRef.current = null;
+    if (noOpPreviewLayerId) cancelLayerPreview(noOpPreviewLayerId);
+
     // After `handlePointerUp_useRect`, not before: that call is what runs
     // `onChangeEnd` and therefore `updateLayerByTool`, so releasing first would
     // open the keyboard for the one dispatch this gesture exists to make. The
@@ -471,6 +489,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     interactionLayerIdRef.current = null;
     interactionStartPosRef.current = null;
     interactionStartBoundsRef.current = null;
+    interactionStartCanvasRectRef.current = null;
     interactionStartRotationRef.current = null;
     interactionCurrentRotationRef.current = null;
     interactionPointerIdRef.current = null;
@@ -498,6 +517,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     interactionLayerIdRef.current = null;
     interactionStartPosRef.current = null;
     interactionStartBoundsRef.current = null;
+    interactionStartCanvasRectRef.current = null;
+    noOpMovePreviewLayerRef.current = null;
     interactionStartRotationRef.current = null;
     interactionCurrentRotationRef.current = null;
     interactionPointerIdRef.current = null;
@@ -552,6 +573,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       interactionLayerIdRef.current = null;
       interactionStartPosRef.current = null;
       interactionStartBoundsRef.current = null;
+      interactionStartCanvasRectRef.current = null;
+      noOpMovePreviewLayerRef.current = null;
       interactionStartRotationRef.current = null;
       interactionCurrentRotationRef.current = null;
     };

@@ -1,4 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { cloneDeep } from 'lodash-es';
 import { lastSavedSettings } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
@@ -91,8 +100,18 @@ type ToolState = {
 
 /* this provider is meant for fast updates. keep it away from Main component */
 export const CurrentToolProvider = ({ children }: { children: React.ReactNode }) => {
-  const [{ currentArgs: currentArgsRef, toolName, activeLayerId, durableDocument, durableStatus, previewLayers }] =
-    useStore();
+  const [
+    {
+      currentArgs: currentArgsRef,
+      toolName,
+      activeLayerId,
+      documentId,
+      documentRevision,
+      durableDocument,
+      durableStatus,
+      previewLayers,
+    },
+  ] = useStore();
   const [toolState, setToolState] = useState<ToolState>(() => ({
     toolName,
     args: cloneSavedToolArgs(toolName),
@@ -100,6 +119,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
   }));
   const [textEditFocusRequest, setTextEditFocusRequest] = useState<TextEditFocusRequest | null>(null);
   const textEditFocusRequestId = useRef(0);
+  const documentScopeRef = useRef({ documentId, documentRevision });
 
   const savedArgsForTool = useMemo(() => cloneSavedToolArgs(toolName), [toolName]);
   const toolArgs = toolState.toolName === toolName ? toolState.args : savedArgsForTool;
@@ -128,6 +148,20 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     },
     [currentArgsRef]
   );
+
+  useLayoutEffect(() => {
+    const previous = documentScopeRef.current;
+    documentScopeRef.current = { documentId, documentRevision };
+    if (previous.documentId === documentId && previous.documentRevision === documentRevision) return;
+
+    // Text drafts and focus requests point at layers in the outgoing document.
+    // The ordinary navigation effect intentionally waits while text is pending
+    // or a gesture is open, but neither transient state may cross a replacement.
+    setTextEditFocusRequest(null);
+    const hydrated =
+      durableStatus === 'current' ? durableToolArgsForNavigation(durableDocument, activeLayerId, toolName) : null;
+    hydrateToolArgs(hydrated ?? cloneSavedToolArgs(toolName), hydrated !== null);
+  }, [activeLayerId, documentId, documentRevision, durableDocument, durableStatus, hydrateToolArgs, toolName]);
 
   const requestTextEditFocus = useCallback((target: TextEditFocusTarget) => {
     const id = ++textEditFocusRequestId.current;
