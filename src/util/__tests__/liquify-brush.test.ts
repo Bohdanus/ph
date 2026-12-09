@@ -1,5 +1,5 @@
-// Imported from the reviewed-not-approved Drive candidate PEWORK-52 v5 (Drive id 1nkTFSZxtURNcW3rukKPKPRc_vLVV5SkF);
-// not yet independently reviewed; coordinate convention differs from liquify-field.ts (lattice vs pixel-centre).
+// Imported from Drive candidate PEWORK-52 v6 (Drive id 1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr). v6 differs from v5 only by this file's
+// added image-level semantics tests; sources are identical to v5. Lattice vs pixel-centre convention differs from liquify-field.ts.
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -217,6 +217,162 @@ describe('lookups beyond the brush disk', () => {
       }
       expect(checked).toBeGreaterThan(10000);
     }
+  });
+});
+
+describe('rendered semantics (image level)', () => {
+  // A tiny reference renderer: out(x) = bilinear sample of the source at x + U(x), edges clamped.
+  // These tests check what the field does to actual pixels, independent of the formulas in the
+  // kernels, so a reversed sign cannot pass by being consistently reversed everywhere.
+  const SIZE = 200;
+  const blob = (cx: number, cy: number, sigma: number): Float32Array => {
+    const image = new Float32Array(SIZE * SIZE);
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        image[y * SIZE + x] = Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * sigma * sigma));
+      }
+    }
+    return image;
+  };
+  const sampleBilinear = (image: Float32Array, px: number, py: number): number => {
+    const x = Math.min(SIZE - 1, Math.max(0, px));
+    const y = Math.min(SIZE - 1, Math.max(0, py));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const x1 = Math.min(SIZE - 1, x0 + 1);
+    const y1 = Math.min(SIZE - 1, y0 + 1);
+    const fx = x - x0;
+    const fy = y - y0;
+    return (
+      (image[y0 * SIZE + x0] * (1 - fx) + image[y0 * SIZE + x1] * fx) * (1 - fy) +
+      (image[y1 * SIZE + x0] * (1 - fx) + image[y1 * SIZE + x1] * fx) * fy
+    );
+  };
+  const render = (image: Float32Array, field: SparseDisplacementField): Float32Array => {
+    const out = new Float32Array(SIZE * SIZE);
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const [ux, uy] = read(field, x, y);
+        out[y * SIZE + x] = sampleBilinear(image, x + ux, y + uy);
+      }
+    }
+    return out;
+  };
+  const measure = (image: Float32Array): { x: number; y: number; peak: number } => {
+    let mass = 0;
+    let sumX = 0;
+    let sumY = 0;
+    let peak = 0;
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const value = image[y * SIZE + x];
+        mass += value;
+        sumX += value * x;
+        sumY += value * y;
+        peak = Math.max(peak, value);
+      }
+    }
+    return { x: sumX / mass, y: sumY / mass, peak };
+  };
+
+  it('an empty field renders the source bit-identically', () => {
+    const source = blob(100, 100, 7);
+    const out = render(source, new SparseDisplacementField());
+    expect(out.every((value, index) => value === source[index])).toBe(true);
+  });
+
+  it('push drags content in the direction of the stroke and does not drift sideways', () => {
+    const field = new SparseDisplacementField();
+    for (let k = 1; k <= 20; k++) {
+      applyLiquifyDab(field, {
+        mode: 'push',
+        center: { x: 50 + k * 2, y: 100 },
+        previousCenter: { x: 50 + (k - 1) * 2, y: 100 },
+        radius: 40,
+        strength: 1,
+      });
+    }
+    const moved = measure(render(blob(60, 100, 5), field));
+    expect(moved.x).toBeGreaterThan(80); // measured 89.6; a reversed push would land near 30
+    expect(moved.x).toBeLessThan(100);
+    expect(Math.abs(moved.y - 100)).toBeLessThan(0.5);
+    expect(moved.peak).toBeGreaterThan(0.9);
+  });
+
+  it("twirl_cw rotates content clockwise on screen (3 o'clock toward 6 o'clock) and ccw the opposite way", () => {
+    for (const mode of ['twirl_cw', 'twirl_ccw'] as const) {
+      const field = new SparseDisplacementField();
+      for (let k = 0; k < 16; k++) {
+        applyLiquifyDab(field, { mode, center: { x: 100, y: 100 }, radius: 60, radians: 0.05 });
+      }
+      const moved = measure(render(blob(130, 100, 4), field));
+      // Screen y grows downward, so clockwise from 3 o'clock means y increases (measured 109.5).
+      if (mode === 'twirl_cw') expect(moved.y).toBeGreaterThan(105);
+      else expect(moved.y).toBeLessThan(95);
+      expect(moved.x).toBeLessThan(130);
+      expect(Math.abs(Math.hypot(moved.x - 100, moved.y - 100) - 30)).toBeLessThan(1);
+    }
+  });
+
+  it('pucker pulls content toward the brush center and bloat pushes it away', () => {
+    for (const mode of ['pucker', 'bloat'] as const) {
+      const field = new SparseDisplacementField();
+      for (let k = 0; k < 10; k++) {
+        applyLiquifyDab(field, { mode, center: { x: 100, y: 100 }, radius: 60, rate: 0.1 });
+      }
+      const moved = measure(render(blob(130, 100, 4), field));
+      if (mode === 'pucker')
+        expect(moved.x).toBeLessThan(125); // measured 118.5
+      else expect(moved.x).toBeGreaterThan(133); // measured 138.9
+      expect(Math.abs(moved.y - 100)).toBeLessThan(0.5);
+    }
+  });
+
+  it('one resample of the source keeps detail that resampling per dab destroys (no generational blur)', () => {
+    const source = blob(60, 100, 3);
+    const field = new SparseDisplacementField();
+    let generational = source;
+    for (let k = 1; k <= 30; k++) {
+      const dab = {
+        mode: 'push',
+        center: { x: 50 + k * 1.3, y: 100 },
+        previousCenter: { x: 50 + (k - 1) * 1.3, y: 100 },
+        radius: 40,
+        strength: 1,
+      } as const;
+      applyLiquifyDab(field, dab);
+      const single = new SparseDisplacementField();
+      applyLiquifyDab(single, dab);
+      generational = render(generational, single);
+    }
+    const once = measure(render(source, field));
+    const repeated = measure(generational);
+    // Measured peaks: 0.950 single-pass, 0.768 generational (source peak is 1). Same destination.
+    expect(once.peak).toBeGreaterThan(0.9);
+    expect(repeated.peak).toBeLessThan(0.85);
+    expect(Math.abs(once.x - repeated.x)).toBeLessThan(2);
+  });
+
+  it('push then reconstruct to an empty field renders the source bit-identically', () => {
+    const source = blob(100, 100, 7);
+    const field = new SparseDisplacementField();
+    for (let k = 1; k <= 30; k++) {
+      applyLiquifyDab(field, {
+        mode: 'push',
+        center: { x: 80 + k * 1.5, y: 100 },
+        previousCenter: { x: 80 + (k - 1) * 1.5, y: 100 },
+        radius: 30,
+        strength: 1,
+      });
+    }
+    expect(measure(render(source, field)).x).toBeGreaterThan(110);
+    let dabs = 0;
+    while (field.tileCount > 0 && dabs < 100) {
+      applyLiquifyDab(field, { mode: 'reconstruct', center: { x: 105, y: 100 }, radius: 90, rate: 0.5 });
+      dabs++;
+    }
+    expect(field.tileCount).toBe(0);
+    expect(render(source, field).every((value, index) => value === source[index])).toBe(true);
   });
 });
 
