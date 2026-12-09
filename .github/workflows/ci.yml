@@ -86,6 +86,15 @@ jobs:
           if [[ "$CITATION_DIFF_BASE" =~ ^0+$ ]]; then CITATION_DIFF_BASE=origin/main; fi
           node scripts/check-new-line-citations.mjs --base "$CITATION_DIFF_BASE"
 
+      - name: Verify export baseline provenance on a Chrome pin change
+        # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
+        # touches a local push gate. Inactive while the pin is unchanged.
+        if: ${{ github.event_name == 'push' }}
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
+        run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
+
       - name: Lint
         run: npm run lint:check
 

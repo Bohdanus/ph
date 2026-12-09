@@ -418,6 +418,20 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
+- **Changing the Chrome for Testing pin.** After a push to main changes the pin,
+  `scripts/check-export-baseline-provenance.mjs` (the `CI checks` job, push events only) requires
+  `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json` with
+  `schema: 1`, the old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser
+  version, the captured source commit (a full SHA that carries the new pin and is an ancestor of the
+  pushed commit), the workflow commit, run id and attempt, and the SHA-256 of all seven
+  `drawing.<format>.png` files. Only baselines and this file may change after the captured source;
+  the digests are checked against the tracked bytes, so a metadata edit alone fails, while a
+  byte-identical recapture passes with fresh receipts. Capture the reviewed source commit first, then
+  add the snapshots and `provenance.json` in a later commit. While the pin is unchanged the check is
+  inactive and no legacy file needs backfilling. If the push base cannot be resolved the check reports
+  `unverified` and fails rather than certifying. The capture workflow's `source_sha` input does not
+  yet select the Chrome version (it still reads the trusted workflow's literal pin), so a capture of
+  a not-yet-landed bump is a separate follow-up.
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —
   the argument for the numbers is written out at that call site. A baseline
