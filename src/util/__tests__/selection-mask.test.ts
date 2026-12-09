@@ -89,4 +89,129 @@ describe('packed raster selection masks', () => {
     expect(isCanonicalRasterSelectionMask({ width: 1, height: 1, data: 'AA==' })).toBe(false);
     expect(encodeRasterSelectionMask(new Uint8Array(4), 2, 2, { x: 0, y: 0, width: 2, height: 2 })).toBeNull();
   });
+
+  describe('exhaustive small rectangles', () => {
+    const MAX_SIZE = 20;
+
+    function mulberry32(seed: number) {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    const patterns: Record<string, (x: number, y: number, random: () => number) => number> = {
+      full: () => 1,
+      checkerboard: (x, y) => (x + y) % 2,
+      'checkerboard (inverted)': (x, y) => (x + y + 1) % 2,
+      random: (_x, _y, random) => (random() < 0.5 ? 1 : 0),
+      'single last pixel': () => 0,
+    };
+
+    function build(width: number, height: number, pattern: string) {
+      const random = mulberry32(width * 1000 + height);
+      const mask = new Uint8Array(width * height);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) mask[y * width + x] = patterns[pattern]!(x, y, random);
+      }
+      if (pattern === 'single last pixel') mask[mask.length - 1] = 1;
+      return mask;
+    }
+
+    function pack(mask: Uint8Array) {
+      const packed = new Uint8Array(Math.ceil(mask.length / 8));
+      mask.forEach((value, index) => {
+        if (value === 1) packed[index >>> 3]! |= 1 << (index & 7);
+      });
+      return packed;
+    }
+
+    function toBase64(bytes: Uint8Array) {
+      return btoa(String.fromCharCode(...bytes));
+    }
+
+    it('round-trips every rectangle from 1x1 to 20x20 through encode, validation, and decode', () => {
+      for (let height = 1; height <= MAX_SIZE; height += 1) {
+        for (let width = 1; width <= MAX_SIZE; width += 1) {
+          const bounds: Pos = { x: 0, y: 0, width, height };
+          for (const pattern of Object.keys(patterns)) {
+            const label = `${width}x${height} ${pattern}`;
+            const source = build(width, height, pattern);
+            const encoded = encodeRasterSelectionMask(source, width, height, bounds);
+            if (!source.includes(1)) {
+              // A 1x1 checkerboard has no selected pixel; empty selections are never encoded.
+              expect(encoded, label).toBeNull();
+              continue;
+            }
+            expect(encoded, label).not.toBeNull();
+            expect(encoded!.data, label).toBe(toBase64(pack(source)));
+            expect(isCanonicalRasterSelectionMask(encoded), label).toBe(true);
+            const decoded = decodeRasterSelectionMask(encoded!);
+            expect(decoded, label).toEqual(pack(source));
+            for (let y = 0; y < height; y += 1) {
+              for (let x = 0; x < width; x += 1) {
+                expect(isRasterSelectionPixelSelectedAt(encoded!, x, y), `${label} @${x},${y}`).toBe(
+                  source[y * width + x] === 1
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    it('never encodes or accepts an empty selection at any rectangle size', () => {
+      for (let height = 1; height <= MAX_SIZE; height += 1) {
+        for (let width = 1; width <= MAX_SIZE; width += 1) {
+          const label = `${width}x${height}`;
+          expect(
+            encodeRasterSelectionMask(new Uint8Array(width * height), width, height, { x: 0, y: 0, width, height }),
+            label
+          ).toBeNull();
+          const emptyData = toBase64(new Uint8Array(Math.ceil((width * height) / 8)));
+          expect(isCanonicalRasterSelectionMask({ width, height, data: emptyData }), label).toBe(false);
+        }
+      }
+    });
+
+    it('regression: a fully selected 2x9 mask (packed byte count multiple of 3) is canonical', () => {
+      const mask = { width: 2, height: 9, data: '//8D' };
+      expect(isCanonicalRasterSelectionMask(mask)).toBe(true);
+      expect(decodeRasterSelectionMask(mask)).toEqual(Uint8Array.from([255, 255, 3]));
+    });
+
+    it('rejects junk in the unused padding bits of the final byte at every rectangle size', () => {
+      let checked = 0;
+      for (let height = 1; height <= MAX_SIZE; height += 1) {
+        for (let width = 1; width <= MAX_SIZE; width += 1) {
+          const usedBits = (width * height) % 8;
+          if (usedBits === 0) continue;
+          const packed = pack(build(width, height, 'full'));
+          for (let bit = usedBits; bit < 8; bit += 1) {
+            const dirty = packed.slice();
+            dirty[dirty.length - 1]! |= 1 << bit;
+            const mask = { width, height, data: toBase64(dirty) };
+            expect(isCanonicalRasterSelectionMask(mask), `${width}x${height} junk bit ${bit}`).toBe(false);
+            expect(decodeRasterSelectionMask(mask), `${width}x${height} junk bit ${bit}`).toBeNull();
+            checked += 1;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    });
+
+    it('rejects junk in Base64 padding bits and a wrong padding length', () => {
+      // 1x1 -> one byte, "AQ==": the low four bits of the second sextet are unused.
+      expect(isCanonicalRasterSelectionMask({ width: 1, height: 1, data: 'AQ==' })).toBe(true);
+      expect(isCanonicalRasterSelectionMask({ width: 1, height: 1, data: 'AQ=A' })).toBe(false);
+      expect(isCanonicalRasterSelectionMask({ width: 1, height: 1, data: 'AQE=' })).toBe(false);
+      // 4x4 -> two bytes, "//8=": the low two bits of the third sextet are unused.
+      expect(isCanonicalRasterSelectionMask({ width: 4, height: 4, data: '//8=' })).toBe(true);
+      expect(isCanonicalRasterSelectionMask({ width: 4, height: 4, data: '//9=' })).toBe(false);
+    });
+  });
 });

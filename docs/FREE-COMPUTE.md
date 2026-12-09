@@ -160,6 +160,23 @@ Benchmarks from TeamDay (Nov 6), RefusalRate (Nov 2), Branolabs (Nov 21), codyvo
 - `qwen/qwen3.8-27b:free` — variable availability
 - Poolside Laguna, Gemma 4, Inkling, Content Safety — withdrawn or 0/20 answered
 
+## Delegation policy for paid agents
+
+Delegate to free subagents by default; keep the paid agent for judgment, edits and publishing.
+Free models are medium-confidence: they miss things and state false things fluently, so a free
+result is a lead to verify, never evidence on its own.
+
+| Tier                      | Examples                                                                                                                                             | Rule                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Delegate freely           | Repo or chat search, log triage, listing call sites, summarising long files or docs, URL research, first-pass review of a diff, drafting test cases  | Read-only free child; return a short file-based summary; spot-check 2–3 claims against source       |
+| Delegate, then verify all | Review findings, root-cause hypotheses, doc drafts, shader or maths audits                                                                           | Treat every finding as unverified; reproduce each one before acting or reporting                    |
+| Paid agent only           | Code edits, migrations or DDL, anything that touches King state, merges and pushes, security or RLS decisions, deleting files, final review sign-off | No free child writes, decides or approves; a free review may _add_ findings, never _clear_ a change |
+
+Rules of thumb: give each child one bounded question and an output cap; run independent children in
+parallel (max 15); never paste a free model's conclusion into a ticket, ADR or review as fact
+without the reproduction; if all free routes fail or the read-only boundary cannot be verified,
+stop or get explicit operator authorization; never fall back to paid delegation silently.
+
 ## Token-Saving Patterns
 
 The dominant token cost in orchestrated work is the **root conversation context**, not

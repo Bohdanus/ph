@@ -345,6 +345,18 @@ account dashboard confirms Free tier; an API key alone is not evidence of free p
 This enables Groq in the automatic pool, but another eligible source may answer first; check the
 result's provider/model before treating a run as a Groq smoke test.
 
+**Qwen on Groq (checked 2026-12-09, not yet usable by the runner).** Groq's public docs list
+`qwen/qwen3.8-27b` as a _Preview_ model (131,072-token context, 16,384 max completion; preview models
+"may be discontinued at short notice"). The rate-limits page shows 30 RPM, 1K RPD, 8K TPM and 200K TPD
+for it, but that table is labelled as Developer-plan base limits; the Free-plan values and Free-plan
+access were **not** confirmed, and this host has no Groq key to probe with. The runner still permits
+only `openai/gpt-oss-120b` on Groq, and the OpenRouter `qwen/qwen3.8-27b:free` route was absent from the
+zero-price catalog when checked. To qualify Qwen as an additional free source: (1) with a confirmed
+Free-plan key run `GET /openai/v1/models` and confirm the ID is listed for that organization;
+(2) send one bounded completion and record `finish_reason`, usage and the 429 headers
+(`x-ratelimit-*`), which show the real Free limits; (3) only then add the ID to the runner allowlist
+with a unit test. With 8K TPM, expect it to suit small bounded reviews, not bulk sweeps.
+
 **Groq GPT-OSS-120B** is reasoning-capable and fast for bulk text sweeps; verify results before
 relying on them. [OpenAI overview](https://openai.com/index/introducing-gpt-oss/).
 
