@@ -173,6 +173,34 @@ describe('createDriveClient', () => {
     expect(seen[0]).toContain('drive.usercontent.google.com/download?id=x');
   });
 
+  it('refuses to save a sign-in page as a file when no token is set', async () => {
+    const html = {
+      ok: true,
+      url: 'https://accounts.google.com/v3/signin/identifier',
+      headers: { get: () => 'text/html; charset=utf-8' },
+      arrayBuffer: async () => new TextEncoder().encode('<html>sign in</html>').buffer,
+    };
+    const client = createDriveClient({ fetchImpl: async () => html });
+    await expect(client.bytes('x', { kind: 'download', fileName: 'a.patch' })).rejects.toThrow(
+      /sign-in or confirmation page/
+    );
+    // An HTML file that really is HTML is still allowed.
+    await expect(client.bytes('x', { kind: 'download', fileName: 'page.html' })).resolves.toBeInstanceOf(Uint8Array);
+  });
+
+  it('still returns bytes for a normal public download', async () => {
+    const ok = {
+      ok: true,
+      url: 'https://drive.usercontent.google.com/download?id=x',
+      headers: { get: () => 'application/octet-stream' },
+      arrayBuffer: async () => new TextEncoder().encode('payload').buffer,
+    };
+    const client = createDriveClient({ fetchImpl: async () => ok });
+    expect(new TextDecoder().decode(await client.bytes('x', { kind: 'download', fileName: 'a.patch' }))).toBe(
+      'payload'
+    );
+  });
+
   it('describes an expired token', async () => {
     const client = createDriveClient({ token: 't', fetchImpl: async () => ({ ok: false, status: 401 }) });
     await expect(client.metadata('x')).rejects.toThrow(/rejected or has expired/);

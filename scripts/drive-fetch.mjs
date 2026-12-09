@@ -116,6 +116,17 @@ export function planDownload(meta, { pdf = false } = {}) {
 
 export class DriveError extends Error {}
 
+/**
+ * Without a token Drive answers a private file with a redirect to a Google sign-in page
+ * (HTTP 200, HTML). That must never be saved as if it were the file.
+ */
+function looksLikeSignIn(response, plan) {
+  const type = String(response.headers?.get?.('content-type') ?? '').toLowerCase();
+  const finalUrl = String(response.url ?? '');
+  const wantsHtml = /\.html?$/i.test(plan.fileName ?? '');
+  return !wantsHtml && (type.includes('text/html') || /^https:\/\/accounts\.google\.com\//.test(finalUrl));
+}
+
 const describeFailure = (status, hasToken) => {
   if (status === 401) return 'the access token was rejected or has expired';
   if (status === 403 || status === 404) {
@@ -169,6 +180,12 @@ export function createDriveClient({ token = null, fetchImpl = globalThis.fetch }
         url = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download`;
       }
       const response = await call(url, `download of ${id}`);
+      if (!token && looksLikeSignIn(response, plan)) {
+        throw new DriveError(
+          `download of ${id}: Drive returned a sign-in or confirmation page, not the file; it is not public. ` +
+            'Set GOOGLE_DRIVE_ACCESS_TOKEN or pass --gcloud.'
+        );
+      }
       return new Uint8Array(await response.arrayBuffer());
     },
   };
