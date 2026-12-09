@@ -125,6 +125,10 @@ playwright/.auth
 !.kilo/plans/durable-replay-authority.md
 .serena
 
+# CI Issue Detection
+.ci-bisect-state
+.ci-reports
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
