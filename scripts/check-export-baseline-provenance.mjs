@@ -7,7 +7,9 @@
  * export baselines must carry compact, checked-in capture provenance:
  * `<snapshot dir>/provenance.json`. The check is inactive while the pin is unchanged, so legacy
  * baselines need no backfill. It never fetches, evaluates or executes anything named in a record; it
- * only compares recorded strings and hashes with the tracked bytes and with Git history.
+ * only compares recorded strings and hashes with the tracked bytes and with Git history. Because it is
+ * offline by design it cannot prove a run id exists or that the digests came from that run; it proves the
+ * record is complete, self-consistent, tied to a source commit carrying the new pin, and matches the bytes.
  *
  * Statuses: `inactive` (pin unchanged), `pass`, `fail`, `unverified` (the comparison could not be made;
  * never certified), `skipped` (not a push event). Only `inactive`, `pass` and `skipped` exit 0.
@@ -68,7 +70,9 @@ export function evaluateExportBaselineProvenance(facts) {
   if (!baseAvailable) {
     return {
       status: 'unverified',
-      problems: ['the push base is unavailable, so the pin comparison could not be made'],
+      problems: [
+        'the push base is unavailable or not an ancestor of the tested commit, so the pin comparison could not be made',
+      ],
     };
   }
   if (basePin === null || headPin === null) {
@@ -87,7 +91,10 @@ export function evaluateExportBaselineProvenance(facts) {
     return { status: 'fail', problems: [`the pin changed (${bump}) but ${PROVENANCE_PATH} is missing`] };
   }
   if (!isPlainObject(provenance)) {
-    return { status: 'fail', problems: [`${PROVENANCE_PATH} is not an object`] };
+    return {
+      status: 'fail',
+      problems: [`${PROVENANCE_PATH} is not a JSON object (missing, truncated or the wrong type)`],
+    };
   }
   if (provenance.schema !== 1) problems.push(`provenance schema must be 1, found ${JSON.stringify(provenance.schema)}`);
   if (provenance.oldPin !== basePin) {
@@ -172,6 +179,24 @@ export function evaluateExportBaselineProvenance(facts) {
   return { status: unverified && problems.every((p) => p.includes('could not')) ? 'unverified' : 'fail', problems };
 }
 
+/** Git control variables a hook or caller may export; they would redirect every call below. */
+const GIT_CONTROL_VARIABLES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_COMMON_DIR',
+  'GIT_CEILING_DIRECTORIES',
+];
+
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const name of GIT_CONTROL_VARIABLES) delete env[name];
+  return env;
+}
+
 function tryGit(args, cwd) {
   try {
     return execFileSync('git', args, {
@@ -179,6 +204,7 @@ function tryGit(args, cwd) {
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
       cwd,
+      env: cleanGitEnv(),
     });
   } catch {
     return null;
@@ -200,7 +226,10 @@ export function collectFacts({ base, headSha, root = '.' }) {
     typeof base === 'string' &&
     GIT_OBJECT_ID.test(base) &&
     !/^0+$/.test(base) &&
-    tryGit(['cat-file', '-e', `${base}^{commit}`], root) !== null;
+    tryGit(['cat-file', '-e', `${base}^{commit}`], root) !== null &&
+    // A force push or rebase can leave a base that is not in the tested history; comparing pins across
+    // unrelated commits certifies nothing.
+    tryGit(['merge-base', '--is-ancestor', base, headSha], root) !== null;
   const pinAtRev = (rev) => parsePin(tryGit(['show', `${rev}:${PIN_FILE}`], root));
   let provenance;
   const provenanceBytes = readRegularFile(`${root}/${PROVENANCE_PATH}`);
@@ -222,7 +251,11 @@ export function collectFacts({ base, headSha, root = '.' }) {
     readBaseline: (platform, name) => readRegularFile(`${root}/${SNAPSHOT_DIR}/${platform}/${name}`),
     isAncestor: (sha) => {
       try {
-        execFileSync('git', ['merge-base', '--is-ancestor', sha, headSha], { stdio: 'ignore', cwd: root });
+        execFileSync('git', ['merge-base', '--is-ancestor', sha, headSha], {
+          stdio: 'ignore',
+          cwd: root,
+          env: cleanGitEnv(),
+        });
         return true;
       } catch (error) {
         return error?.status === 1 ? false : null;

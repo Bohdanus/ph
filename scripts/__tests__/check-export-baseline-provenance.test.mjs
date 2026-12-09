@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   BASELINE_FILES,
@@ -16,6 +16,9 @@ import {
   parsePin,
   run,
 } from '../check-export-baseline-provenance.mjs';
+
+// The real-Git cases spawn a few dozen short `git` children; this is the declared budget the suite-budgets guard requires.
+vi.setConfig({ testTimeout: 15_000 });
 
 const OLD = '156.0.8078.80';
 const NEW = '158.0.1.2';
@@ -205,6 +208,7 @@ describe('run: event restriction and real Git', () => {
       {
         cwd: root,
         encoding: 'utf8',
+        env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
       }
     ).trim();
 
@@ -304,6 +308,36 @@ describe('run: event restriction and real Git', () => {
     const r = run(['--event', 'push', '--base', base], {}, root);
     expect(r.status).toBe('fail');
     expect(r.problems.join('\n')).toContain('linux/drawing.gif.png: tracked PNG is missing');
+  });
+
+  it('does not certify a base that is not an ancestor of the tested commit (force push)', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    commit(root, 'first');
+    g(root, 'checkout', '-q', '--orphan', 'other');
+    put(root, PIN_FILE, pinFile(NEW));
+    const unrelated = commit(root, 'unrelated history');
+    g(root, 'checkout', '-q', 'main');
+    expect(run(['--event', 'push', '--base', unrelated], {}, root).status).toBe('unverified');
+  });
+
+  it('ignores GIT_DIR exported by a hook or caller instead of reading the wrong repository', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, 'README.md', 'x');
+    commit(root, 'unrelated');
+    const decoy = repo();
+    put(decoy, PIN_FILE, pinFile(NEW));
+    commit(decoy, 'decoy with a different pin');
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(decoy, '.git');
+    try {
+      expect(run(['--event', 'push', '--base', base], {}, root).status).toBe('inactive');
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
   });
 
   it.each([
