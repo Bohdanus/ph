@@ -18,9 +18,10 @@ export default defineConfig({
     }),
     isolate: true,
     // The 5 s default is too tight for the CPU-heavy suites (tile codec, smudge, dodge/burn,
-    // large-raster transforms, exhaustive selection masks): they pass in 2-4.5 s on an idle host and
-    // time out under the load of several agents, which failed the full pre-push gate on docs-only
-    // changes. A generous ceiling still catches a hang; tests that assert speed measure it themselves.
+    // large-raster transforms, exhaustive selection masks): some take 4+ s when idle and time out
+    // under the load of several agents, which failed the full pre-push gate on docs-only changes.
+    // A 30 s ceiling still catches a hang. Per-file `vi.setConfig({ testTimeout })` overrides still
+    // apply (suite-budgets.test.mjs checks them); speed-critical cases assert their own timings.
     testTimeout: 30_000,
     // Vitest 5 changed the `clearMocks` default to `true`; this suite already depends on that
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
