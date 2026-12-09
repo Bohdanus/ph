@@ -983,3 +983,52 @@ describe('AutoSaveProvider: recovery banner', () => {
     expect(screen.queryByTestId('mock-banner')).not.toBeInTheDocument();
   });
 });
+
+describe('AutoSaveProvider: startup check window', () => {
+  beforeEach(() => {
+    setupCommonMocks();
+  });
+
+  it('does not delete an unseen copy when a clean document opens before the startup check ends', async () => {
+    let finishCheck: (record: unknown) => void = () => {};
+    loadAutosaveMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCheck = resolve;
+      })
+    );
+    const { api, rerender } = mount(() => {
+      storeState.hasImage = false;
+    });
+    expect(api.isCheckingAutosave).toBe(true);
+
+    storeState.hasImage = true;
+    storeState.hasUnsavedChanges = false;
+    storeState.documentId = 'opened-during-check';
+    await act(async () => {
+      rerender();
+    });
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishCheck({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('still retires the copy when a clean document replaces another after the check', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api, rerender } = mount(() => {
+      storeState.hasImage = true;
+      storeState.hasUnsavedChanges = false;
+      storeState.documentId = 'first';
+    });
+    await waitFor(() => expect(api.isCheckingAutosave).toBe(false));
+
+    storeState.documentId = 'second';
+    await act(async () => {
+      rerender();
+    });
+    await waitFor(() => expect(clearAutosaveMock).toHaveBeenCalledTimes(1));
+  });
+});
