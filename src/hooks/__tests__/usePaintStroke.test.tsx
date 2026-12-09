@@ -22,12 +22,14 @@ const storeStateMock = vi.hoisted(() => ({
   documentFrame: null as DocumentFrame | null,
 }));
 
+const dispatchMock = vi.hoisted(() => vi.fn());
+
 // Mocked directly rather than through `renderHook` + `StoreProvider`: the
 // provider pulls in the durable replay/materialization path, which does not
 // survive the test environment, and this hook's contract is the point
 // conversion it performs on the way out.
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeStateMock, vi.fn()],
+  useStore: () => [storeStateMock, dispatchMock],
 }));
 
 const pointerPositionMock = vi.hoisted(() => {
