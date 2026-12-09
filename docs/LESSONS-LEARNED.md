@@ -43,6 +43,11 @@ path. Keep entries short and verified; delete an entry when the underlying cause
 
 ## Docs and commits
 
+- **`feature merge MERGE_HEAD disappeared or changed; refusing to commit`** on an ordinary commit
+  after a rebase or merge: the commit guard treats a leftover `AUTO_MERGE` file in the worktree's git
+  dir as a merge in progress. Delete that one file (`rm "$(git rev-parse --git-dir)/AUTO_MERGE"`) and
+  commit again. A `--amend` is also refused in that state; make a new commit instead.
+
 - **Every tracked `.md` must be indexed in `docs/README.md`.** `scripts/__tests__/docs-index.test.mjs`
   runs in the pre-push gate and rejects the push otherwise (this cost one 17-minute round trip).
   Add the README row in the same commit as the new file.
