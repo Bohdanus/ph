@@ -524,3 +524,26 @@ describe('spotHealing algorithm invariants', () => {
     expect(recCanvas.pixels[centerIdx + 2]).toBeLessThan(200);
   });
 });
+
+describe('spotHealing seamless fill', () => {
+  it('leaves a uniform document unchanged (no seam correction is invented)', () => {
+    const data = fill([100, 120, 140]);
+    expect(run(data, args()).pixels).toEqual(data);
+  });
+
+  it('removes a speck by filling it from the surroundings without disturbing the ring around the dab', () => {
+    const data = fill([100, 100, 100]);
+    const width = documentSize.width;
+    const at = (x: number, y: number) => (y * width + x) * 4;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) data.set([255, 255, 255, 255], at(32 + dx, 32 + dy));
+
+    const canvas = run(data, args({ size: 20, hardness: 100, opacity: 1 }));
+
+    // The samples all come from the uniform surroundings, so the border difference is zero and the
+    // speck becomes exactly the surrounding colour.
+    expect(Array.from(canvas.pixels.subarray(at(32, 32), at(32, 32) + 4))).toEqual([100, 100, 100, 255]);
+    // Pixels beyond the dab radius are untouched.
+    expect(Array.from(canvas.pixels.subarray(at(32 + 11, 32), at(32 + 11, 32) + 4))).toEqual([100, 100, 100, 255]);
+  });
+});
