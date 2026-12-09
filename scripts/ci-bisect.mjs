@@ -13,20 +13,40 @@
  *   node scripts/ci-bisect.mjs status
  */
 
-import { spawnSync, spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
-const BISECT_STATE_DIR = join(REPO_ROOT, '.ci-bisect-state');
-const BISECT_LOG = join(BISECT_STATE_DIR, 'bisect-log.json');
-const BISECT_CONFIG = join(BISECT_STATE_DIR, 'config.json');
 
-function runCommand(cmd, args, options = {}) {
+/**
+ * Exit codes `git bisect run` gives special meaning: 125 skips the commit, and 128 or more
+ * aborts the whole bisect. Any other non-zero code below 128 marks the commit bad, so a test
+ * script that dies on "command not found" (127) condemns the commit it was running on.
+ */
+export const BISECT_SKIP_EXIT_CODE = 125;
+export const BISECT_ABORT_MIN_EXIT_CODE = 128;
+
+/** Where one bisect session keeps its files. `root` is the checkout that is being bisected. */
+export function makeContext(root = REPO_ROOT) {
+  const stateDir = join(root, '.ci-bisect-state');
+  return {
+    root,
+    stateDir,
+    logPath: join(stateDir, 'bisect-log.json'),
+    configPath: join(stateDir, 'config.json'),
+  };
+}
+
+const DEFAULT_CONTEXT = makeContext();
+
+export function runCommand(cmd, args, options = {}) {
   const result = spawnSync(cmd, args, {
-    cwd: REPO_ROOT,
+    cwd: options.cwd || REPO_ROOT,
     encoding: 'utf8',
     timeout: options.timeout || 300000,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -43,82 +63,122 @@ function runCommand(cmd, args, options = {}) {
   };
 }
 
-function runCommandAsync(cmd, args, options = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      cwd: REPO_ROOT,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...options.env },
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on('error', (err) => reject(new Error(`${cmd} ${args.join(' ')} failed: ${err.message}`)));
-    child.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(`${cmd} ${args.join(' ')} exited with ${code}: ${stderr || stdout}`));
-      } else {
-        resolve({ stdout: stdout.trim(), stderr: stderr.trim() });
-      }
-    });
-  });
+const SHA = '(?:[0-9a-f]{40}|[0-9a-f]{64})';
+// `git bisect run` prints "<sha> is the first bad commit" on a line of its own.
+const FIRST_BAD_RUN_FORMAT = new RegExp(`^(${SHA}) is the first bad commit\\s*$`, 'gim');
+// `git bisect log` records "# first bad commit: [<sha>] <subject>".
+const FIRST_BAD_LOG_FORMAT = new RegExp(`^#\\s*first bad commit:\\s*\\[(${SHA})\\]`, 'gim');
+
+/**
+ * Extract the first bad commit from git bisect text, or null when the text does not announce one.
+ *
+ * Git words this differently depending on where it is said: `git bisect run` (and the
+ * `bisect good|bad` step that finishes a session) prints "<sha> is the first bad commit",
+ * while `git bisect log` writes "# first bad commit: [<sha>] <subject>". Both are accepted here
+ * so no caller has to know which stream it holds. Matches are anchored to a whole line, so a
+ * subject or test output that merely mentions the phrase is not taken for the result; if a
+ * test script prints a matching line itself, the last one wins because git's own is printed last.
+ */
+export function parseFirstBadCommit(text) {
+  const source = String(text ?? '');
+  let found = null;
+  for (const format of [FIRST_BAD_RUN_FORMAT, FIRST_BAD_LOG_FORMAT]) {
+    format.lastIndex = 0;
+    for (const match of source.matchAll(format)) {
+      if (found === null || match.index >= found.index) found = { sha: match[1], index: match.index };
+    }
+  }
+  return found ? found.sha : null;
 }
 
-function ensureStateDir() {
-  if (!existsSync(BISECT_STATE_DIR)) {
-    mkdirSync(BISECT_STATE_DIR, { recursive: true });
+/**
+ * The wrapper `git bisect run` executes around a test script. It adds `set -e` and nothing
+ * else: the test script's own exit status reaches git unchanged, so 0 is good, 125 skips the
+ * commit, 128 or more aborts the bisect, and any other code marks the commit bad.
+ */
+export function buildBisectScript(testScript) {
+  return `#!/bin/bash\nset -e\n${testScript}\n`;
+}
+
+function resolveCommit(ref, cwd) {
+  const result = runCommand('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd });
+  if (result.status !== 0 || !result.stdout) return null;
+  return result.stdout;
+}
+
+/**
+ * Check that `good` and `bad` can be bisected: both name commits, `good` is a strict ancestor
+ * of `bad`, so the range is not empty. Returns the resolved shas and the number of commits in
+ * `good..bad`. Throws a message that says which check failed rather than leaving git to fail later.
+ */
+export function assertBisectRange(good, bad, { cwd = REPO_ROOT } = {}) {
+  const goodSha = resolveCommit(good, cwd);
+  if (!goodSha) throw new Error(`Invalid good commit: ${good}`);
+  const badSha = resolveCommit(bad, cwd);
+  if (!badSha) throw new Error(`Invalid bad commit: ${bad}`);
+  if (goodSha === badSha) throw new Error(`Good and bad are the same commit (${goodSha}); there is nothing to bisect`);
+
+  const ancestor = runCommand('git', ['merge-base', '--is-ancestor', goodSha, badSha], { cwd });
+  if (ancestor.status === 1) {
+    throw new Error(`Good commit ${goodSha} is not an ancestor of bad commit ${badSha}`);
+  }
+  if (ancestor.status !== 0) {
+    throw new Error(`git merge-base --is-ancestor failed (exit ${ancestor.status}): ${ancestor.stderr}`);
+  }
+
+  const count = runCommand('git', ['rev-list', '--count', `${goodSha}..${badSha}`], { cwd });
+  if (count.status !== 0) throw new Error(`git rev-list failed (exit ${count.status}): ${count.stderr}`);
+  const commits = Number(count.stdout);
+  if (!Number.isInteger(commits) || commits < 1) {
+    throw new Error(`No commits between ${goodSha} and ${badSha}`);
+  }
+  return { good: goodSha, bad: badSha, commits };
+}
+
+function ensureStateDir(ctx) {
+  if (!existsSync(ctx.stateDir)) {
+    mkdirSync(ctx.stateDir, { recursive: true });
   }
 }
 
-function loadConfig() {
-  if (!existsSync(BISECT_CONFIG)) return null;
-  return JSON.parse(readFileSync(BISECT_CONFIG, 'utf8'));
+function loadConfig(ctx) {
+  if (!existsSync(ctx.configPath)) return null;
+  return JSON.parse(readFileSync(ctx.configPath, 'utf8'));
 }
 
-function saveConfig(config) {
-  ensureStateDir();
-  writeFileSync(BISECT_CONFIG, JSON.stringify(config, null, 2));
+function saveConfig(config, ctx) {
+  ensureStateDir(ctx);
+  writeFileSync(ctx.configPath, JSON.stringify(config, null, 2));
 }
 
-function loadLog() {
-  if (!existsSync(BISECT_LOG)) return [];
-  return JSON.parse(readFileSync(BISECT_LOG, 'utf8'));
+function loadLog(ctx) {
+  if (!existsSync(ctx.logPath)) return [];
+  return JSON.parse(readFileSync(ctx.logPath, 'utf8'));
 }
 
-function appendLog(entry) {
-  ensureStateDir();
-  const log = loadLog();
+function appendLog(entry, ctx) {
+  ensureStateDir(ctx);
+  const log = loadLog(ctx);
   log.push({ ...entry, timestamp: new Date().toISOString() });
-  writeFileSync(BISECT_LOG, JSON.stringify(log, null, 2));
+  writeFileSync(ctx.logPath, JSON.stringify(log, null, 2));
 }
 
-function getCurrentCommit() {
-  const result = runCommand('git', ['rev-parse', 'HEAD']);
+function getCurrentCommit(ctx) {
+  const result = runCommand('git', ['rev-parse', 'HEAD'], { cwd: ctx.root });
   if (result.status !== 0) throw new Error('Not a git repository');
   return result.stdout;
 }
 
-function getCurrentBranch() {
-  const result = runCommand('git', ['symbolic-ref', '--short', 'HEAD']);
+function getCurrentBranch(ctx) {
+  const result = runCommand('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: ctx.root });
   return result.stdout || 'detached';
 }
 
-function validateCommit(commit) {
-  const result = runCommand('git', ['cat-file', '-t', commit]);
-  return result.status === 0 && result.stdout === 'commit';
-}
-
-function runTestScript(testScript) {
+function runTestScript(testScript, ctx) {
   console.log(`Running test script: ${testScript}`);
   const startTime = Date.now();
   try {
-    const result = runCommand('bash', ['-c', testScript], { timeout: 600000 });
+    const result = runCommand('bash', ['-c', testScript], { timeout: 600000, cwd: ctx.root });
     const duration = Date.now() - startTime;
     return { success: result.status === 0, output: result.stdout, error: result.stderr, duration };
   } catch (error) {
@@ -127,20 +187,41 @@ function runTestScript(testScript) {
   }
 }
 
-function bisectStart({ good, bad, testScript, name, autoRun }) {
+function recordCompletion(config, firstBadCommit, ctx, action) {
+  console.log(`\n=== BISECT COMPLETE ===`);
+  console.log(`First bad commit: ${firstBadCommit}`);
+  appendLog({ action, firstBadCommit }, ctx);
+  config.firstBadCommit = firstBadCommit;
+  config.completedAt = new Date().toISOString();
+  saveConfig(config, ctx);
+}
+
+export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFAULT_CONTEXT) {
   if (!good || !bad) throw new Error('--good and --bad commits are required');
   if (!testScript) throw new Error('--test-script is required');
-  if (!validateCommit(good)) throw new Error(`Invalid good commit: ${good}`);
-  if (!validateCommit(bad)) throw new Error(`Invalid bad commit: ${bad}`);
+  assertBisectRange(good, bad, { cwd: ctx.root });
 
   console.log(`Starting CI bisect:`);
   console.log(`  Good commit: ${good}`);
   console.log(`  Bad commit: ${bad}`);
   console.log(`  Test script: ${testScript}`);
 
-  runCommand('git', ['bisect', 'start']);
-  runCommand('git', ['bisect', 'bad', bad]);
-  runCommand('git', ['bisect', 'good', good]);
+  const originalCommit = getCurrentCommit(ctx);
+  const originalBranch = getCurrentBranch(ctx);
+
+  try {
+    for (const args of [
+      ['bisect', 'start'],
+      ['bisect', 'bad', bad],
+      ['bisect', 'good', good],
+    ]) {
+      const step = runCommand('git', args, { cwd: ctx.root });
+      if (step.status !== 0) throw new Error(`git ${args.join(' ')} failed (exit ${step.status}): ${step.stderr}`);
+    }
+  } catch (error) {
+    runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+    throw error;
+  }
 
   const config = {
     good,
@@ -148,59 +229,49 @@ function bisectStart({ good, bad, testScript, name, autoRun }) {
     testScript,
     name: name || `ci-bisect-${Date.now()}`,
     startedAt: new Date().toISOString(),
-    originalCommit: getCurrentCommit(),
-    originalBranch: getCurrentBranch(),
+    originalCommit,
+    originalBranch,
     autoRun: !!autoRun,
   };
-  saveConfig(config);
-  appendLog({ action: 'start', good, bad, testScript, config });
+  saveConfig(config, ctx);
+  appendLog({ action: 'start', good, bad, testScript, config }, ctx);
 
   console.log('Bisect started. Run the test script and then use "continue --good|--bad|--skip"');
-  console.log(`Current commit: ${getCurrentCommit()}`);
+  console.log(`Current commit: ${getCurrentCommit(ctx)}`);
 
   // Auto-run first test if configured
   if (config.autoRun) {
-    bisectAutoRun();
+    bisectAutoRun(ctx);
   }
 }
 
-function bisectContinue(result) {
-  const config = loadConfig();
+export function bisectContinue(result, ctx = DEFAULT_CONTEXT) {
+  const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session. Run "start" first.');
 
   if (!['good', 'bad', 'skip'].includes(result)) {
     throw new Error('Result must be one of: good, bad, skip');
   }
 
-  runCommand('git', ['bisect', result]);
-  appendLog({ action: 'continue', result, commit: getCurrentCommit() });
+  const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
+  appendLog({ action: 'continue', result, commit: getCurrentCommit(ctx) }, ctx);
 
-  const statusResult = runCommand('git', ['bisect', 'log']);
-  if (statusResult.stdout.includes('first bad commit')) {
-    const firstBadMatch = statusResult.stdout.match(/first bad commit:\s*\[?([a-f0-9]{40})\]?/i);
-    if (firstBadMatch) {
-      const firstBadCommit = firstBadMatch[1];
-      console.log(`\n=== BISECT COMPLETE ===`);
-      console.log(`First bad commit: ${firstBadCommit}`);
-      console.log(`Commit details:`);
-      const showResult = runCommand('git', ['show', '--stat', firstBadCommit]);
-      console.log(showResult.stdout);
-
-      appendLog({ action: 'complete', firstBadCommit });
-      config.firstBadCommit = firstBadCommit;
-      config.completedAt = new Date().toISOString();
-      saveConfig(config);
-      return;
-    }
+  const statusResult = runCommand('git', ['bisect', 'log'], { cwd: ctx.root });
+  const firstBadCommit = parseFirstBadCommit(`${step.stdout}\n${statusResult.stdout}`);
+  if (firstBadCommit) {
+    recordCompletion(config, firstBadCommit, ctx, 'complete');
+    console.log(`Commit details:`);
+    console.log(runCommand('git', ['show', '--stat', firstBadCommit], { cwd: ctx.root }).stdout);
+    return;
   }
 
-  const currentCommit = getCurrentCommit();
+  const currentCommit = getCurrentCommit(ctx);
   console.log(`\nBisect step: testing commit ${currentCommit}`);
   console.log(`Run your test script, then use "continue --good|--bad|--skip"`);
 }
 
-function bisectAutoRun() {
-  const config = loadConfig();
+export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
+  const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session. Run "start" first.');
   if (!config.autoRun) throw new Error('Auto-run not enabled for this session.');
 
@@ -209,10 +280,10 @@ function bisectAutoRun() {
 
   while (iteration < maxIterations) {
     iteration++;
-    const currentCommit = getCurrentCommit();
+    const currentCommit = getCurrentCommit(ctx);
     console.log(`\n[Auto-run ${iteration}] Testing commit ${currentCommit}`);
 
-    const testResult = runTestScript(config.testScript);
+    const testResult = runTestScript(config.testScript, ctx);
     console.log(`Auto-run test result: ${testResult.success ? 'PASS' : 'FAIL'}`);
     console.log(`Duration: ${testResult.duration}ms`);
     if (!testResult.success) {
@@ -220,34 +291,15 @@ function bisectAutoRun() {
     }
 
     const result = testResult.success ? 'good' : 'bad';
-    runCommand('git', ['bisect', result]);
-    appendLog({ action: 'continue', result, commit: currentCommit });
+    const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
+    appendLog({ action: 'continue', result, commit: currentCommit }, ctx);
 
-    const statusResult = runCommand('git', ['bisect', 'log']);
-    if (statusResult.stdout.includes('first bad commit')) {
-      const firstBadMatch = statusResult.stdout.match(/first bad commit:\s*\[?([a-f0-9]{40})\]?/i);
-      if (firstBadMatch) {
-        const firstBadCommit = firstBadMatch[1];
-        console.log(`\n=== BISECT COMPLETE ===`);
-        console.log(`First bad commit: ${firstBadCommit}`);
-        console.log(`Commit details:`);
-        const showResult = runCommand('git', ['show', '--stat', firstBadCommit]);
-        console.log(showResult.stdout);
-
-        appendLog({ action: 'complete', firstBadCommit });
-        config.firstBadCommit = firstBadCommit;
-        config.completedAt = new Date().toISOString();
-        saveConfig(config);
-        return;
-      }
-    }
-
-    if (statusResult.stdout.includes('bisect: no commits left to test')) {
-      console.log(`\n=== BISECT COMPLETE ===`);
-      console.log(`No bad commit found - all tested commits passed`);
-      appendLog({ action: 'complete', firstBadCommit: null, note: 'all commits passed' });
-      config.completedAt = new Date().toISOString();
-      saveConfig(config);
+    const statusResult = runCommand('git', ['bisect', 'log'], { cwd: ctx.root });
+    const firstBadCommit = parseFirstBadCommit(`${step.stdout}\n${statusResult.stdout}`);
+    if (firstBadCommit) {
+      recordCompletion(config, firstBadCommit, ctx, 'complete');
+      console.log(`Commit details:`);
+      console.log(runCommand('git', ['show', '--stat', firstBadCommit], { cwd: ctx.root }).stdout);
       return;
     }
   }
@@ -255,45 +307,43 @@ function bisectAutoRun() {
   throw new Error(`Auto-run exceeded maximum iterations (${maxIterations})`);
 }
 
-function bisectRun() {
-  const config = loadConfig();
+export function bisectRun(ctx = DEFAULT_CONTEXT) {
+  const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session. Run "start" first.');
 
   console.log(`Running automated bisect with test script: ${config.testScript}`);
 
-  const script = `#!/bin/bash\nset -e\n${config.testScript}`;
-  const scriptPath = join(BISECT_STATE_DIR, 'bisect-test.sh');
-  writeFileSync(scriptPath, script);
-  runCommand('chmod', ['+x', scriptPath]);
+  ensureStateDir(ctx);
+  const scriptPath = join(ctx.stateDir, 'bisect-test.sh');
+  writeFileSync(scriptPath, buildBisectScript(config.testScript));
+  chmodSync(scriptPath, 0o755);
 
-  const result = runCommand('git', ['bisect', 'run', scriptPath], { timeout: 3600000 });
+  const result = runCommand('git', ['bisect', 'run', scriptPath], { timeout: 3600000, cwd: ctx.root });
   console.log(result.stdout);
   if (result.stderr) console.error(result.stderr);
 
-  if (result.stdout.includes('first bad commit')) {
-    const firstBadMatch = result.stdout.match(/first bad commit:\s*\[?([a-f0-9]{40})\]?/i);
-    if (firstBadMatch) {
-      const firstBadCommit = firstBadMatch[1];
-      console.log(`\n=== BISECT COMPLETE ===`);
-      console.log(`First bad commit: ${firstBadCommit}`);
-      config.firstBadCommit = firstBadCommit;
-      config.completedAt = new Date().toISOString();
-      saveConfig(config);
-      appendLog({ action: 'auto-complete', firstBadCommit });
-    }
+  const firstBadCommit = parseFirstBadCommit(result.stdout);
+  if (firstBadCommit) {
+    recordCompletion(config, firstBadCommit, ctx, 'auto-complete');
+    return;
   }
+  if (result.status !== 0) {
+    throw new Error(
+      `git bisect run stopped without a result (exit ${result.status}). ` +
+        `A test script exit code of ${BISECT_ABORT_MIN_EXIT_CODE} or more aborts the bisect.`
+    );
+  }
+  throw new Error('git bisect run finished without reporting a first bad commit');
 }
 
-function bisectReset() {
-  runCommand('git', ['bisect', 'reset']);
-  if (existsSync(BISECT_STATE_DIR)) {
-    runCommand('rm', ['-rf', BISECT_STATE_DIR]);
-  }
+export function bisectReset(ctx = DEFAULT_CONTEXT) {
+  runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+  rmSync(ctx.stateDir, { recursive: true, force: true });
   console.log('Bisect reset and state cleaned up.');
 }
 
-function bisectStatus() {
-  const config = loadConfig();
+function bisectStatus(ctx = DEFAULT_CONTEXT) {
+  const config = loadConfig(ctx);
   if (!config) {
     console.log('No active bisect session.');
     return;
@@ -303,37 +353,37 @@ function bisectStatus() {
   console.log(`Good commit: ${config.good}`);
   console.log(`Bad commit: ${config.bad}`);
   console.log(`Test script: ${config.testScript}`);
-  console.log(`Current commit: ${getCurrentCommit()}`);
-  console.log(`Current branch: ${getCurrentBranch()}`);
+  console.log(`Current commit: ${getCurrentCommit(ctx)}`);
+  console.log(`Current branch: ${getCurrentBranch(ctx)}`);
 
-  const log = loadLog();
+  const log = loadLog(ctx);
   console.log(`\nLog entries: ${log.length}`);
   for (const entry of log.slice(-10)) {
     console.log(`  ${entry.timestamp} - ${entry.action}: ${entry.result || ''} ${entry.commit || ''}`);
   }
 }
 
-function bisectLog() {
-  const log = loadLog();
+function bisectLog(ctx = DEFAULT_CONTEXT) {
+  const log = loadLog(ctx);
   console.log(JSON.stringify(log, null, 2));
 }
 
-function bisectReplay() {
-  const config = loadConfig();
+function bisectReplay(ctx = DEFAULT_CONTEXT) {
+  const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session.');
 
-  const log = loadLog();
-  runCommand('git', ['bisect', 'reset']);
-  runCommand('git', ['bisect', 'start']);
-  runCommand('git', ['bisect', 'bad', config.bad]);
-  runCommand('git', ['bisect', 'good', config.good]);
+  const log = loadLog(ctx);
+  runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+  runCommand('git', ['bisect', 'start'], { cwd: ctx.root });
+  runCommand('git', ['bisect', 'bad', config.bad], { cwd: ctx.root });
+  runCommand('git', ['bisect', 'good', config.good], { cwd: ctx.root });
 
   for (const entry of log) {
     if (entry.action === 'continue' && entry.result) {
-      runCommand('git', ['bisect', entry.result]);
+      runCommand('git', ['bisect', entry.result], { cwd: ctx.root });
     }
   }
-  console.log(`Replayed to commit: ${getCurrentCommit()}`);
+  console.log(`Replayed to commit: ${getCurrentCommit(ctx)}`);
 }
 
 function main() {
@@ -365,7 +415,10 @@ Options for start:
   --bad <commit>        Known bad commit (test fails)
   --test-script <script>  Command to run tests (e.g., "npm run test:e2e")
   --name <name>         Optional session name
-  --auto-run            Automatically run test script at each step
+  --auto-run            Run the test script at every step during start itself (alternative to "run")
+
+Test script exit codes under "run" (git bisect run): 0 = good, 125 = skip this commit,
+128 or more = abort the bisect, anything else = bad.
 
 Examples:
   # Manual bisect
@@ -374,9 +427,12 @@ Examples:
   node scripts/ci-bisect.mjs continue --good
   node scripts/ci-bisect.mjs continue --bad
   
-  # Automated bisect
-  node scripts/ci-bisect.mjs start --good abc123 --bad def456 --test-script "npm run test:e2e" --auto-run
+  # Automated bisect through git bisect run
+  node scripts/ci-bisect.mjs start --good abc123 --bad def456 --test-script "npm run test:e2e"
   node scripts/ci-bisect.mjs run
+
+  # Automated bisect driven by this script (finishes inside start)
+  node scripts/ci-bisect.mjs start --good abc123 --bad def456 --test-script "npm run test:e2e" --auto-run
 `);
     process.exit(0);
   }
@@ -433,4 +489,4 @@ Examples:
   }
 }
 
-main();
+if (isEntryPoint(import.meta.url)) main();
