@@ -46,6 +46,7 @@ const toolIconNames = [
   'healing-brush',
   'invert',
   'curves',
+  'filter',
   'patch',
   'paint-bucket',
   'gradient',
@@ -205,7 +206,7 @@ describe('tool icon factories', () => {
       query: '?raw',
     }) as Record<string, string>;
 
-    expect(Object.keys(sources)).toHaveLength(63);
+    expect(Object.keys(sources)).toHaveLength(64);
     for (const [path, source] of Object.entries(sources)) {
       expect(nonInheritedPaintValues(source), path).toEqual([]);
     }
