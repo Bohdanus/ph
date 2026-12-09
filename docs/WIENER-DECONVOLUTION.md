@@ -102,7 +102,8 @@ The test asserts at K = 1e-4 a gain over 10 dB (measured +14.5 dB) and RMSE unde
 - **Tiling and seams (25C).** Only whole-image filtering; no overlap-save tiles, halo bookkeeping or tile-versus-whole
   agreement.
 - **Product wiring (25D).** No operation, history, undo, store, worker, GPU or UI integration; no consumer.
-- **TV-regularised Richardson-Lucy (25E)** and any iterative method.
+- **TV-regularised Richardson-Lucy (25E)** exists only as an experiment with a recorded comparison and recommendation:
+  see [`TV-RL-DECONVOLUTION.md`](TV-RL-DECONVOLUTION.md). No other iterative method.
 - **Blind deconvolution**, PSF estimation, spatially varying or per-channel PSFs, PSF resampling between resolutions.
 - Signal-spectrum estimation (K is a scalar), noise estimation, automatic K, highlight/saturation-aware handling,
   premultiplied alpha, colour-space handling, real-input half-spectrum speed-ups. Performance has not been measured or
