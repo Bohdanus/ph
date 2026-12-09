@@ -4,13 +4,28 @@
  * than the Chrome for Testing pin (PEWORK-65).
  *
  * The pin lives in `scripts/chrome-for-testing.ts`. Export baselines carry compact, checked-in capture
- * provenance: `<snapshot dir>/provenance.json`. The check is active for a push when any of these hold:
- *   - the pin changed between the push base and the tested commit;
- *   - any path under the snapshot directory (baselines or provenance.json) changed in that range, so a
- *     later push that adds or edits baselines or the record is verified even with an unchanged pin;
- *   - provenance.json exists at the tested commit and its `newPin` is the tested pin, so a record that
- *     claims the current browser keeps matching the tracked bytes on every later push.
- * Otherwise it is inactive, so legacy baselines need no backfill.
+ * provenance: `<snapshot dir>/provenance.json`. Whether the check is active is decided mostly from
+ * facts at the tested commit, so a failure stays failing on every later push until it is repaired:
+ *   - provenance.json exists at the tested commit (in any state): the record is always verified, so a
+ *     garbage or stale record (newPin is not the current pin) fails on every push, and a valid record
+ *     keeps matching the tracked bytes on every push;
+ *   - no record exists and the baselines are stale: the pin value in effect at the last commit that
+ *     touched the snapshot directory differs from the tested pin, i.e. the pin was bumped after the
+ *     baselines were last captured. This is decided by pin value, not by edits to the pin file;
+ *   - and, when the push base is available, the pin changed between base and tested commit, or any path
+ *     under the snapshot directory changed in that range (so baselines pushed without a record fail).
+ * Otherwise it is inactive. Legacy: baselines last touched before the pin file existed are attributed to
+ * the first pin ever recorded in the pin file's history, so a repository whose baselines predate the pin
+ * stays inactive until the pin value first changes. With no baseline history at all, nothing can be
+ * stale. If the push base is unavailable (all-zero, unknown, malformed or not an ancestor, e.g. a force
+ * push), head-only facts decide when they suffice (a record exists, or the baselines are stale);
+ * otherwise the result is `unverified`, because a push that added baselines without a record cannot be
+ * told apart from an untouched legacy tree.
+ *
+ * The receipts describe the tree as of the record commit: the newest commit whose record changed its
+ * evidence (newPin, or any platform's sourceSha or file digests) relative to its first parent. Later
+ * reformatting or annotation of provenance.json does not move it. Only baselines and the record may
+ * change between a capture's sourceSha and the record commit.
  *
  * Every byte it judges (the pin, provenance.json, the baselines) is read from Git objects at the tested
  * commit, never from the working tree, and a baseline or record counts only as a regular 100644 blob; a
@@ -82,64 +97,69 @@ function verdictFor(problems) {
  * @param {string|null} facts.headPin    Pin at the tested commit.
  * @param {string} facts.headSha         The tested commit.
  * @param {boolean|null} facts.snapshotsTouched  Some path under SNAPSHOT_DIR changed from base to tested commit
- *   (null when the diff could not be listed).
+ *   (null when the diff could not be listed or the base is unavailable).
+ * @param {string|null|undefined} facts.capturedPin  Pin in effect when the snapshot directory was last
+ *   changed (legacy: the first recorded pin when that predates the pin file); undefined with no baseline
+ *   history, null when it cannot be determined.
  * @param {unknown} facts.provenance     Parsed provenance.json at the tested commit, undefined when absent,
  *   null when present but not a regular file or not JSON.
  * @param {(platform: string, name: string) => Uint8Array|null} facts.readBaseline  Tracked PNG bytes.
- * @param {(sha: string) => boolean|null} facts.isAncestor  Is `sha` an ancestor of the commit that last
- *   wrote provenance.json.
+ * @param {(sha: string) => boolean|null} facts.isAncestor  Is `sha` an ancestor of the record commit.
  * @param {(sha: string) => string|null} facts.pinAt  Pin at an arbitrary commit.
- * @param {(sha: string) => string[]|null} facts.changedPathsSince  Paths changed from `sha` to the commit that
- *   last wrote provenance.json.
+ * @param {(sha: string) => string[]|null} facts.changedPathsSince  Paths changed from `sha` to the record commit.
  */
 export function evaluateExportBaselineProvenance(facts) {
   const {
     baseAvailable,
     basePin,
     headPin,
-    headSha,
     snapshotsTouched,
+    capturedPin,
     provenance,
     readBaseline,
     isAncestor,
     pinAt,
     changedPathsSince,
   } = facts;
-  if (!baseAvailable) {
+  const baseMissing =
+    'the push base is unavailable or not an ancestor of the tested commit, so the push range could not be compared';
+  if (headPin === null) {
     return verdictFor([
-      unverifiable(
-        'the push base is unavailable or not an ancestor of the tested commit, so the pin comparison could not be made'
-      ),
+      unverifiable(`the Chrome for Testing pin in ${PIN_FILE} is missing or ambiguous at the tested commit`),
     ]);
   }
-  if (basePin === null || headPin === null) {
-    return verdictFor([
-      unverifiable(
-        `the Chrome for Testing pin in ${PIN_FILE} is missing or ambiguous at the ${basePin === null ? 'base' : 'tested commit'}`
-      ),
-    ]);
+  if (baseAvailable && basePin === null) {
+    return verdictFor([unverifiable(`the Chrome for Testing pin in ${PIN_FILE} is missing or ambiguous at the base`)]);
   }
-  const pinChanged = basePin !== headPin;
-  const recordClaimsPin = isPlainObject(provenance) && provenance.newPin === headPin;
-  if (!pinChanged && !recordClaimsPin) {
-    if (snapshotsTouched === null) {
-      return verdictFor([unverifiable(`could not list the changes under ${SNAPSHOT_DIR} since the push base`)]);
+  const pinChanged = baseAvailable && basePin !== headPin;
+
+  let reason;
+  if (provenance === undefined) {
+    if (capturedPin === null) {
+      return verdictFor([unverifiable('could not determine the pin in effect when the baselines were last changed')]);
     }
-    if (!snapshotsTouched) return { status: 'inactive', problems: [] };
+    if (capturedPin !== undefined && capturedPin !== headPin) {
+      reason = `the baselines were last changed under pin ${capturedPin}, not the tested pin ${headPin}`;
+    } else if (!baseAvailable) {
+      return verdictFor([
+        unverifiable(`${baseMissing}, and no ${PROVENANCE_PATH} exists to verify from the tested commit`),
+      ]);
+    } else if (pinChanged) {
+      reason = `the pin changed (${basePin} -> ${headPin})`;
+    } else if (snapshotsTouched === null) {
+      return verdictFor([unverifiable(`could not list the changes under ${SNAPSHOT_DIR} since the push base`)]);
+    } else if (snapshotsTouched) {
+      reason = 'export baselines changed in this push';
+    } else {
+      return { status: 'inactive', problems: [] };
+    }
+    return verdictFor([fail(`${reason} but ${PROVENANCE_PATH} is missing`)]);
   }
 
   const problems = [];
-  const reason = pinChanged
-    ? `the pin changed (${basePin} -> ${headPin})`
-    : recordClaimsPin
-      ? `${PROVENANCE_PATH} claims the tested pin ${headPin}`
-      : `export baselines or ${PROVENANCE_PATH} changed in this push`;
-  if (provenance === undefined) {
-    return verdictFor([fail(`${reason} but ${PROVENANCE_PATH} is missing`)]);
-  }
   if (!isPlainObject(provenance)) {
     return verdictFor([
-      fail(`${reason} but ${PROVENANCE_PATH} is not a regular file holding a JSON object (wrong type, mode or syntax)`),
+      fail(`${PROVENANCE_PATH} is not a regular file holding a JSON object (wrong type, mode or syntax)`),
     ]);
   }
   if (provenance.schema !== 1)
@@ -186,7 +206,7 @@ export function evaluateExportBaselineProvenance(facts) {
     if (typeof capture.sourceSha === 'string' && GIT_OBJECT_ID.test(capture.sourceSha)) {
       const ancestor = isAncestor(capture.sourceSha);
       if (ancestor === null) {
-        problems.push(unverifiable(`${platform}: could not verify that sourceSha is an ancestor of ${headSha}`));
+        problems.push(unverifiable(`${platform}: could not verify that sourceSha is an ancestor of the record commit`));
       } else if (ancestor === false) {
         problems.push(fail(`${platform}: sourceSha is not an ancestor of the commit that wrote the provenance`));
       } else {
@@ -247,12 +267,13 @@ export function gitEnv(source = process.env) {
   return env;
 }
 
-function tryGit(args, cwd, encoding = 'utf8') {
+function tryGit(args, cwd, encoding = 'utf8', input = undefined) {
   try {
     return execFileSync('git', args, {
       encoding: encoding === 'buffer' ? undefined : encoding,
       maxBuffer: 64 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      input,
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
       cwd,
       env: gitEnv(),
     });
@@ -276,6 +297,105 @@ function readBlobAt(rev, path, root) {
   return tryGit(['cat-file', 'blob', match[3]], root, 'buffer');
 }
 
+/**
+ * Bytes of every regular 100644 blob under SNAPSHOT_DIR at `rev`, keyed by path, from one `ls-tree -r`
+ * and one `cat-file --batch`. Symlinks (including symlinked directories, whose contents are not in the
+ * tree) and other modes are left out. Null when Git cannot be read.
+ */
+function readSnapshotBlobs(rev, root) {
+  const listing = tryGit(['ls-tree', '-r', '-z', '--full-tree', rev, '--', SNAPSHOT_DIR], root);
+  if (listing === null) return null;
+  const entries = [];
+  for (const line of listing.split('\0')) {
+    const match = /^(\d{6}) (\w+) ([a-f0-9]+)\t(.*)$/s.exec(line);
+    if (match && match[1] === '100644' && match[2] === 'blob') entries.push({ oid: match[3], path: match[4] });
+  }
+  const blobs = new Map();
+  if (entries.length === 0) return blobs;
+  const out = tryGit(['cat-file', '--batch'], root, 'buffer', entries.map((entry) => `${entry.oid}\n`).join(''));
+  if (out === null) return null;
+  let offset = 0;
+  for (const entry of entries) {
+    const newline = out.indexOf(0x0a, offset);
+    const header = /^([a-f0-9]+) blob (\d+)$/.exec(out.subarray(offset, newline).toString('utf8'));
+    if (newline === -1 || !header || header[1] !== entry.oid) return null;
+    const size = Number(header[2]);
+    blobs.set(entry.path, out.subarray(newline + 1, newline + 1 + size));
+    offset = newline + 1 + size + 1;
+  }
+  return blobs;
+}
+
+const memo = (fn) => {
+  const cache = new Map();
+  return (key) => {
+    if (!cache.has(key)) cache.set(key, fn(key));
+    return cache.get(key);
+  };
+};
+
+/** The parts of a record that bind it to a capture; formatting and other fields do not count. */
+function recordEvidence(record) {
+  if (record === undefined) return 'absent';
+  if (!isPlainObject(record)) return 'invalid';
+  const captures = isPlainObject(record.captures) ? record.captures : {};
+  return JSON.stringify([
+    record.newPin,
+    Object.keys(captures)
+      .sort()
+      .map((platform) => {
+        const capture = isPlainObject(captures[platform]) ? captures[platform] : {};
+        const files = isPlainObject(capture.files) ? capture.files : {};
+        return [
+          platform,
+          capture.sourceSha,
+          Object.keys(files)
+            .sort()
+            .map((name) => [name, files[name]]),
+        ];
+      }),
+  ]);
+}
+
+const RECORD_HISTORY_LIMIT = 500;
+
+/**
+ * The newest commit whose provenance.json changed its evidence relative to its first parent. A commit
+ * that only reformats or annotates the record does not count. Null when it cannot be found.
+ */
+function findRecordCommit(headSha, recordAt, root) {
+  const out = tryGit(
+    ['log', `--max-count=${RECORD_HISTORY_LIMIT}`, '--format=%H', headSha, '--', PROVENANCE_PATH],
+    root
+  );
+  if (out === null) return null;
+  for (const commit of out.split('\n').filter((line) => GIT_OBJECT_ID.test(line))) {
+    const here = recordEvidence(recordAt(commit));
+    const parent = tryGit(['rev-parse', '--verify', '-q', `${commit}^1`], root)?.trim();
+    const before = parent ? recordEvidence(recordAt(parent)) : 'absent';
+    if (here === 'invalid' || here !== before) return commit;
+  }
+  return null;
+}
+
+/**
+ * Pin in effect when the snapshot directory was last changed. When that commit predates the pin file
+ * (legacy baselines), the first pin recorded in the pin file's history is used. Undefined with no
+ * baseline history; null when it cannot be determined.
+ */
+function pinWhenBaselinesLastChanged(headSha, pinAtRev, root) {
+  const last = tryGit(['log', '-1', '--format=%H', headSha, '--', SNAPSHOT_DIR], root);
+  if (last === null) return null;
+  const commit = last.trim();
+  if (commit === '') return undefined;
+  if (!GIT_OBJECT_ID.test(commit)) return null;
+  if (readBlobAt(commit, PIN_FILE, root) !== undefined) return pinAtRev(commit);
+  const history = tryGit(['log', '--reverse', '--format=%H', headSha, '--', PIN_FILE], root);
+  if (history === null) return null;
+  const first = history.split('\n').find((line) => GIT_OBJECT_ID.test(line) && pinAtRev(line) !== null);
+  return first === undefined ? null : pinAtRev(first);
+}
+
 /** Collect host facts from Git objects for a push of `headSha` over `base`. */
 export function collectFacts({ base, headSha, root = '.' }) {
   const baseAvailable =
@@ -286,42 +406,43 @@ export function collectFacts({ base, headSha, root = '.' }) {
     // A force push or rebase can leave a base that is not in the tested history; comparing pins across
     // unrelated commits certifies nothing.
     tryGit(['merge-base', '--is-ancestor', base, headSha], root) !== null;
-  const pinAtRev = (rev) => {
+  const pinAtRev = memo((rev) => {
     const bytes = readBlobAt(rev, PIN_FILE, root);
     return bytes ? parsePin(bytes.toString('utf8')) : null;
-  };
+  });
   const changedPaths = (from, to) => {
     const out = tryGit(['diff', '--name-only', '--no-renames', '-z', from, to, '--'], root);
     return out === null ? null : out.split('\0').filter(Boolean);
   };
 
-  let provenance;
-  const provenanceBytes = readBlobAt(headSha, PROVENANCE_PATH, root);
-  if (provenanceBytes === undefined) {
-    provenance = undefined;
-  } else if (provenanceBytes === null) {
-    provenance = null;
-  } else {
+  const recordAt = (rev) => {
+    const bytes = readBlobAt(rev, PROVENANCE_PATH, root);
+    if (bytes === undefined || bytes === null) return bytes;
     try {
-      provenance = JSON.parse(provenanceBytes.toString('utf8'));
+      return JSON.parse(bytes.toString('utf8'));
     } catch {
-      provenance = null;
+      return null;
     }
-  }
-  // Receipts describe the tree as of the commit that wrote them; later pushes may change other files.
-  const recordCommit = tryGit(['log', '-1', '--format=%H', headSha, '--', PROVENANCE_PATH], root)?.trim();
-  const record = recordCommit && GIT_OBJECT_ID.test(recordCommit) ? recordCommit : null;
+  };
+  const provenance = recordAt(headSha);
+  const record = provenance === undefined ? null : findRecordCommit(headSha, recordAt, root);
+  const capturedPin = provenance === undefined ? pinWhenBaselinesLastChanged(headSha, pinAtRev, root) : undefined;
 
   const changedSinceBase = baseAvailable ? changedPaths(base, headSha) : null;
+  let snapshotBlobs;
   return {
     baseAvailable,
     basePin: baseAvailable ? pinAtRev(base) : null,
     headPin: pinAtRev(headSha),
     headSha,
     snapshotsTouched: changedSinceBase === null ? null : changedSinceBase.some(isSnapshotPath),
+    capturedPin,
     provenance,
-    readBaseline: (platform, name) => readBlobAt(headSha, `${SNAPSHOT_DIR}/${platform}/${name}`, root) ?? null,
-    isAncestor: (sha) => {
+    readBaseline: (platform, name) => {
+      if (snapshotBlobs === undefined) snapshotBlobs = readSnapshotBlobs(headSha, root);
+      return snapshotBlobs?.get(`${SNAPSHOT_DIR}/${platform}/${name}`) ?? null;
+    },
+    isAncestor: memo((sha) => {
       if (record === null) return null;
       try {
         execFileSync('git', ['merge-base', '--is-ancestor', sha, record], {
@@ -333,9 +454,9 @@ export function collectFacts({ base, headSha, root = '.' }) {
       } catch (error) {
         return error?.status === 1 ? false : null;
       }
-    },
+    }),
     pinAt: pinAtRev,
-    changedPathsSince: (sha) => (record === null ? null : changedPaths(sha, record)),
+    changedPathsSince: memo((sha) => (record === null ? null : changedPaths(sha, record))),
   };
 }
 

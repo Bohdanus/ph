@@ -126,10 +126,47 @@ describe('evaluateExportBaselineProvenance', () => {
     expect(verdict()).toEqual({ status: 'pass', problems: [] });
   });
 
-  it('does not certify when the push base is unavailable', () => {
-    const r = verdict({ baseAvailable: false });
+  it('does not certify an unavailable push base when no record exists and the baselines are not stale', () => {
+    const r = verdict({ baseAvailable: false, basePin: null, provenance: undefined, snapshotsTouched: null });
     expect(r.status).toBe('unverified');
-    expect(r.problems[0]).toEqual({ kind: 'unverified', message: expect.stringContaining('could not be made') });
+    expect(r.problems[0]).toEqual({ kind: 'unverified', message: expect.stringContaining('could not be compared') });
+  });
+
+  it('verifies from the tested commit alone when the push base is unavailable but a record exists', () => {
+    expect(verdict({ baseAvailable: false, basePin: null, snapshotsTouched: null })).toEqual({
+      status: 'pass',
+      problems: [],
+    });
+  });
+
+  it('fails stale baselines without a record even when the push base is unavailable', () => {
+    const r = verdict({
+      baseAvailable: false,
+      basePin: null,
+      snapshotsTouched: null,
+      provenance: undefined,
+      capturedPin: OLD,
+    });
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain(`last changed under pin ${OLD}`);
+  });
+
+  it('stays failing on a later push when the pin was bumped after the baselines and no record exists', () => {
+    const r = verdict({ basePin: NEW, snapshotsTouched: false, provenance: undefined, capturedPin: OLD });
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('is missing');
+  });
+
+  it('stays failing on a later push when the record names a different pin', () => {
+    const p = validProvenance();
+    p.newPin = OLD;
+    expect(verdict({ basePin: NEW, snapshotsTouched: false, provenance: p }).status).toBe('fail');
+  });
+
+  it('does not certify when the pin the baselines were captured under cannot be determined', () => {
+    expect(verdict({ basePin: NEW, snapshotsTouched: false, provenance: undefined, capturedPin: null }).status).toBe(
+      'unverified'
+    );
   });
 
   it.each([
@@ -395,7 +432,7 @@ describe('run: event restriction and real Git', () => {
     commit(root, 'add garbage provenance');
     const r = run(['--event', 'push', '--base', base], {}, root);
     expect(r.status).toBe('fail');
-    expect(text(r)).toContain('changed in this push');
+    expect(text(r)).toContain('not a regular file holding a JSON object');
   });
 
   it('fails baselines added in a later push with an unchanged pin and no provenance', () => {
@@ -434,6 +471,106 @@ describe('run: event restriction and real Git', () => {
     const r = run(['--event', 'push', '--base', landed], {}, root);
     expect(r.status).toBe('fail');
     expect(text(r)).toContain('win32/drawing.bmp.png: tracked PNG does not match the recorded digest');
+  });
+
+  it('stays failing after a bump without receipts when a later unrelated push leaves the pin unchanged', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    for (const platform of PLATFORMS) {
+      for (const name of BASELINE_FILES) put(root, `${SNAPSHOT_DIR}/${platform}/${name}`, bytesFor(platform, name));
+    }
+    const base = commit(root, 'baselines on the old pin');
+    put(root, PIN_FILE, pinFile(NEW));
+    const p1 = commit(root, 'P1: bump with no receipts');
+    expect(run(['--event', 'push', '--base', base], {}, root).status).toBe('fail');
+    put(root, 'README.md', 'x');
+    commit(root, 'P2: unrelated');
+    const r = run(['--event', 'push', '--base', p1], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain(`baselines were last changed under pin ${OLD}`);
+  });
+
+  it('stays failing after a record with the wrong newPin when a later unrelated push leaves the pin unchanged', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    const base = commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    const source = commit(root, 'bump pin');
+    writeReceipts(root, source);
+    const record = JSON.parse(readFileSync(join(root, PROVENANCE_PATH), 'utf8'));
+    record.newPin = '157.0.0.0';
+    put(root, PROVENANCE_PATH, JSON.stringify(record));
+    const p1 = commit(root, 'P1: receipts naming the wrong pin');
+    expect(run(['--event', 'push', '--base', base], {}, root).status).toBe('fail');
+    put(root, 'README.md', 'x');
+    commit(root, 'P2: unrelated');
+    expect(run(['--event', 'push', '--base', p1], {}, root).status).toBe('fail');
+  });
+
+  it('keeps legacy baselines that predate the pin file inactive until the pin value first changes', () => {
+    const root = repo();
+    for (const platform of PLATFORMS) {
+      for (const name of BASELINE_FILES) put(root, `${SNAPSHOT_DIR}/${platform}/${name}`, bytesFor(platform, name));
+    }
+    commit(root, 'legacy baselines before any pin file');
+    put(root, PIN_FILE, pinFile(OLD));
+    commit(root, 'introduce the pin file');
+    put(root, PIN_FILE, `// reformatted\n${pinFile(OLD)}`);
+    const edited = commit(root, 'edit the pin file without changing the value');
+    put(root, 'README.md', 'x');
+    commit(root, 'unrelated');
+    expect(run(['--event', 'push', '--base', edited], {}, root).status).toBe('inactive');
+    put(root, PIN_FILE, pinFile(NEW));
+    const bump = commit(root, 'bump with no receipts');
+    put(root, 'README.md', 'y');
+    commit(root, 'unrelated after the bump');
+    expect(run(['--event', 'push', '--base', bump], {}, root).status).toBe('fail');
+  });
+
+  it('does not move the record commit for a pretty-print-only edit of provenance.json', () => {
+    const { root } = landedBump();
+    put(root, 'src/later.ts', 'export {};\n');
+    commit(root, 'later unrelated work');
+    const record = JSON.parse(readFileSync(join(root, PROVENANCE_PATH), 'utf8'));
+    put(root, PROVENANCE_PATH, `${JSON.stringify({ note: 'reformatted', ...record }, null, 2)}\n`);
+    const pretty = commit(root, 'prettier and an annotation on the record');
+    put(root, 'src/even-later.ts', 'export {};\n');
+    commit(root, 'more unrelated work');
+    expect(run(['--event', 'push', '--base', pretty], {}, root)).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('moves the record commit when the evidence changes, so source edits before it are strays', () => {
+    const { root } = landedBump();
+    put(root, 'src/later.ts', 'export {};\n');
+    commit(root, 'later unrelated work');
+    put(root, `${SNAPSHOT_DIR}/linux/drawing.png.png`, Buffer.from('recaptured'));
+    const record = JSON.parse(readFileSync(join(root, PROVENANCE_PATH), 'utf8'));
+    record.captures.linux.files['drawing.png.png'] = sha256(Buffer.from('recaptured'));
+    put(root, PROVENANCE_PATH, JSON.stringify(record));
+    const recaptured = commit(root, 'new receipts still naming the old source');
+    const r = run(['--event', 'push', '--base', recaptured], {}, root);
+    expect(r.status).toBe('fail');
+    expect(text(r)).toContain('src/later.ts');
+  });
+
+  it('verifies from the tested commit alone after a force push when a record exists', () => {
+    const { root } = landedBump();
+    g(root, 'checkout', '-q', '--orphan', 'other');
+    put(root, 'other.txt', 'x');
+    const unrelated = commit(root, 'unrelated history');
+    g(root, 'checkout', '-q', 'main');
+    expect(run(['--event', 'push', '--base', unrelated], {}, root)).toEqual({ status: 'pass', problems: [] });
+    expect(run(['--event', 'push', '--base', '0'.repeat(40)], {}, root)).toEqual({ status: 'pass', problems: [] });
+  });
+
+  it('fails stale baselines without a record after a force push', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    put(root, `${SNAPSHOT_DIR}/linux/drawing.png.png`, bytesFor('linux', 'drawing.png.png'));
+    commit(root, 'baselines on the old pin');
+    put(root, PIN_FILE, pinFile(NEW));
+    commit(root, 'bump with no receipts');
+    expect(run(['--event', 'push', '--base', '0'.repeat(40)], {}, root).status).toBe('fail');
   });
 
   it('passes a byte-identical recapture: baselines unchanged across the bump, fresh receipts for the new pin', () => {
@@ -554,7 +691,7 @@ describe('run: event restriction and real Git', () => {
 
 describe('wiring', () => {
   const ci = readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8');
-  const stepStart = ci.indexOf('- name: Verify export baseline provenance on a Chrome pin change');
+  const stepStart = ci.indexOf('- name: Verify export baseline provenance\n');
 
   it('runs the check only for push events, never pull_request or dispatch', () => {
     expect(stepStart).toBeGreaterThan(-1);

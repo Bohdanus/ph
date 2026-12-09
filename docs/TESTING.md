@@ -419,30 +419,44 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
 - **Changing the Chrome for Testing pin.** On push events (the `CI checks` job),
-  `scripts/check-export-baseline-provenance.mjs` requires
-  `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json` with
-  `schema: 1`, the old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser
-  version, the captured source commit (a full SHA that carries the new pin and is an ancestor of the
-  commit that wrote the record), the workflow commit, run id and attempt, and the SHA-256 of all seven
-  `drawing.<format>.png` files. The check is active when the pin changed between the push base and
-  the pushed commit, when any path under the export-baselines snapshot directory (baselines or
-  `provenance.json`) changed in that range, or when `provenance.json` exists and its `newPin` is the
-  current pin; it is inactive otherwise, so no legacy file needs backfilling. Pushing baselines or the
-  record in a later push than the pin bump is therefore still verified, and a record for the current
-  pin keeps being checked against the tracked bytes on every later push. When the pin changed in the
-  push, `oldPin` must be the base pin; otherwise only its four-part shape is checked. Only baselines
-  and the record may change between the captured source and the commit that wrote the record; the
-  digests are checked against the tracked bytes, so a metadata edit alone fails, while a
-  byte-identical recapture passes with fresh receipts. Capture the reviewed source commit first, then
-  add the snapshots and `provenance.json` in a later commit. Everything is read from Git objects at
-  the pushed commit, not the working tree; a baseline or record counts only as a regular `100644`
-  file, so a symlink or a symlinked directory reads as missing. Child Git runs with every inherited
+  `scripts/check-export-baseline-provenance.mjs` checks
+  `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json`: `schema: 1`, the
+  old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser version, the
+  captured source commit (a full SHA that carries the new pin and is an ancestor of the record
+  commit), the workflow commit, run id and attempt, and the SHA-256 of all seven
+  `drawing.<format>.png` files. Activation is decided mostly from the pushed commit, so a failure
+  stays failing on later pushes until it is repaired:
+  - if `provenance.json` exists (in any state) it is always verified, so a garbage record or one whose
+    `newPin` is not the current pin fails every push, and a valid record keeps matching the tracked
+    bytes;
+  - if it does not exist, the check fails when the pin value in effect at the last commit that changed
+    the snapshot directory differs from the current pin (the pin was bumped after the baselines were
+    captured). Edits to the pin file that keep the value do not count;
+  - with the push base available, it is also active when the pin or anything under the snapshot
+    directory changed in the push, so baselines pushed without a record fail.
+
+  Otherwise it is inactive and no legacy file needs backfilling: baselines last changed before the pin
+  file existed are attributed to the first pin recorded in the pin file's history, so they stay inactive
+  until the pin value first changes, and with no baseline history nothing can be stale. When the pin
+  changed in the push, `oldPin` must be the base pin; otherwise only its four-part shape is checked.
+  The record commit is the newest commit whose record changed its evidence (`newPin`, or a platform's
+  `sourceSha` or file digests); reformatting or annotating `provenance.json` does not move it. Only
+  baselines and the record may change between the captured source and the record commit; the digests
+  are checked against the tracked bytes, so a metadata edit alone fails, while a byte-identical
+  recapture passes with fresh receipts. Capture the reviewed source commit first, then add the
+  snapshots and `provenance.json` in a later commit. Everything is read from Git objects at the pushed
+  commit, not the working tree; a baseline or record counts only as a regular `100644` file, so a
+  symlink or a symlinked directory reads as missing or invalid. Child Git runs with every inherited
   `GIT_*` variable removed and replace objects disabled. The record is self-asserted, not
   authenticated: the check is offline and cannot prove a run exists or produced the digests. If the
-  push base cannot be resolved, or a Git fact cannot be read, the check reports `unverified` and fails
-  rather than certifying. The capture workflow's `source_sha` input does not yet select the Chrome
-  version (it still reads the trusted workflow's literal pin), so a capture of a not-yet-landed bump
-  is a separate follow-up.
+  push base is unavailable (all-zero, unknown, or not an ancestor after a force push), the pushed
+  commit alone decides when it can (a record exists, or the baselines are stale); otherwise the check
+  reports `unverified` and fails rather than certifying, because baselines added without a record
+  cannot be told apart from untouched legacy ones. A Git fact that cannot be read is also
+  `unverified`. The capture workflow's `source_sha` input does not yet select the Chrome version (it
+  still reads the trusted workflow's literal pin), so a capture of a not-yet-landed bump is a separate
+  follow-up.
+
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —
   the argument for the numbers is written out at that call site. A baseline
