@@ -6,6 +6,7 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path, { basename, delimiter, dirname, join } from 'node:path';
 import { MAX_KILO_OUTPUT_BYTES, resolveKiloCli, runKiloCompletion } from '../lib/free-model-kilo.mjs';
+import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 import { samePath } from '../lib/path-identity.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -2316,7 +2317,7 @@ setInterval(() => {}, 1000);`
       expect(spawnImpl).not.toHaveBeenCalled();
     }
 
-    for (const timeoutMs of [null, '1000', 0, 12 * 60 * 1000 + 1]) {
+    for (const timeoutMs of [null, '1000', 0, NEMOTRON_COMPLETION_TIMEOUT_MS + 1]) {
       const spawnImpl = vi.fn();
       await expect(
         runKiloCompletion({ command: '/fake-kilo', model, prompt: 'prompt', timeoutMs, spawnImpl })

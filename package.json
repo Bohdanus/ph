@@ -44,6 +44,7 @@
     "probe:console": "node scripts/probe-console.mjs",
     "free:models": "node scripts/free-model-pool.mjs",
     "free:quarantine": "node scripts/free-model-quarantine.mjs",
+    "free:review-batch": "node scripts/free-review-batch.mjs",
     "free:research": "node scripts/free-research.mjs",
     "free:chat-search": "node scripts/free-chat-search.mjs",
     "free:sweep": "node scripts/cron/free-model-sweep.mjs --report-only",
