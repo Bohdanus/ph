@@ -3,7 +3,7 @@ import { decide, failureExcerpt, main, parseArgs } from '../mirror-ff.mjs';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
-const ok = { clean: true, head: B, target: B, mirrorMain: A, mirrorIsAncestor: true };
+const ok = { clean: true, head: B, target: B, mirrorMain: A, mirrorIsAncestor: true, onOrigin: true };
 
 describe('decide', () => {
   it('pushes a fast-forward from a clean checkout at the target', () => {
@@ -32,6 +32,13 @@ describe('decide', () => {
     expect(decide({ ...ok, mirrorIsAncestor: false })).toMatchObject({
       action: 'refuse',
       reason: expect.stringContaining('land them on origin first'),
+    });
+  });
+
+  it('refuses a target that origin does not contain, so a local unpushed commit never reaches the mirror', () => {
+    expect(decide({ ...ok, onOrigin: false })).toMatchObject({
+      action: 'refuse',
+      reason: expect.stringContaining('not contained in origin/main'),
     });
   });
 
@@ -74,6 +81,7 @@ describe('parseArgs', () => {
     expect(parseArgs(['--sha', A, '--remote', 'm', '--dry-run'])).toEqual({ sha: A, remote: 'm', dryRun: true });
     expect(() => parseArgs(['--force'])).toThrow(/unknown argument/);
     expect(() => parseArgs(['--remote', 'a b'])).toThrow(/plain remote name/);
+    expect(() => parseArgs(['--remote', 'origin'])).toThrow(/origin is canonical/);
   });
 });
 
@@ -84,6 +92,7 @@ function fakeGit({
   origin = B,
   mirror = A,
   ancestor = true,
+  onOrigin = true,
   push = { status: 0, stdout: '', stderr: '' },
   mirrorTree = 't1',
   targetTree = 't1',
@@ -96,7 +105,7 @@ function fakeGit({
     if (cmd === 'fetch') return reply();
     if (cmd === 'status') return reply(status);
     if (cmd === 'push') return push;
-    if (cmd === 'merge-base') return reply('', ancestor ? 0 : 1);
+    if (cmd === 'merge-base') return reply('', (args.at(-1) === 'origin/main' ? onOrigin : ancestor) ? 0 : 1);
     if (cmd === 'rev-parse') {
       const ref = args.at(-1);
       if (ref === 'HEAD') return reply(`${head}\n`);
@@ -138,6 +147,13 @@ describe('main', () => {
       main(argv, git);
       expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
     }
+  });
+
+  it('never pushes a --sha that origin does not contain', () => {
+    const { git, calls } = fakeGit({ onOrigin: false });
+    expect(main(['--sha', B], git)).toBe(1);
+    expect(lines[0]).toMatch(/^refused: .*not contained in origin\/main/);
+    expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
   });
 
   it('exits 1 with a refusal when the mirror is not an ancestor', () => {

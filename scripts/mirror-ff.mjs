@@ -27,11 +27,16 @@ const MAX_FAILURE_LINES = 25;
 
 /**
  * The decision, without any git: what to do given the facts.
- * @param {{ clean: boolean; head: string; target: string; mirrorMain: string | null; mirrorIsAncestor: boolean }} facts
+ * @param {{ clean: boolean; head: string; target: string; mirrorMain: string | null; mirrorIsAncestor: boolean; onOrigin: boolean }} facts
  * @returns {{ action: 'push' | 'noop' | 'refuse'; reason: string }}
  */
-export function decide({ clean, head, target, mirrorMain, mirrorIsAncestor }) {
+export function decide({ clean, head, target, mirrorMain, mirrorIsAncestor, onOrigin }) {
   if (!/^[0-9a-f]{40}$/.test(target)) return { action: 'refuse', reason: 'the target is not a full 40-character sha' };
+  if (!onOrigin)
+    return {
+      action: 'refuse',
+      reason: 'the target is not contained in origin/main; the mirror only follows commits already landed on origin',
+    };
   if (!clean)
     return {
       action: 'refuse',
@@ -75,6 +80,8 @@ export function parseArgs(argv) {
     else throw new Error(`unknown argument ${arg}`);
   }
   if (!/^[\w.-]+$/.test(options.remote)) throw new Error('--remote must be a plain remote name');
+  if (options.remote === 'origin')
+    throw new Error('--remote origin is refused: origin is canonical and only ever receives work through main:landing');
   return options;
 }
 
@@ -115,6 +122,7 @@ export function main(argv, git = defaultRunGit) {
     target,
     mirrorMain,
     mirrorIsAncestor: mirrorMain !== null && git(['merge-base', '--is-ancestor', mirrorMain, target]).status === 0,
+    onOrigin: git(['merge-base', '--is-ancestor', target, 'origin/main']).status === 0,
   });
   const short = (sha) => String(sha).slice(0, 9);
   if (decision.action === 'refuse') {

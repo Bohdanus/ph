@@ -1,6 +1,6 @@
 # Agent gotchas
 
-Traps that cost real sessions time, with the move that avoids each. One line each; the source is named so a line can be re-checked. Add a line when a trap bites twice. AGENTS.md carries the rules; this is the why and the exact command.
+Traps that cost real sessions time, with the move that avoids each. One line each; the source is named so a line can be re-checked. Board facts (documents, PEMSG and PEDEC ids, leases, function signatures) come from the Supabase coordination store, not the repo: re-check them there before relying on a number. Add a line when a trap bites twice. AGENTS.md carries the rules; this is the why and the exact command.
 
 ## Keep tool output small
 
@@ -13,7 +13,7 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - To read a long document, filter its lines: `select left(l, 300) from documents, lateral regexp_split_to_table(body, E'\n') l where id = 2 and l ~* '(never|do not|must)' limit 40;`.
 - Drive: search `title contains 'PEWORK-143'` with a small page size and `excludeContentSnippets`. A listing such as `title contains '.patch'` at page size 100 is 53 KB. Read a patch with `download_file_content`, which saves to a file; open the file only as far as needed.
 - When a result is too large the harness saves it to a file and returns its path. Search that file with grep or python slices; do not read it whole.
-- CI: `node scripts/ci-brief.mjs <sha> --base <earlier sha>` prints about 25 lines. Never put a raw `gh run view --log` into context; one failed run is 600 KB.
+- CI: `node scripts/ci-brief.mjs <sha> --base <earlier sha>` prints about 20 lines, verdict first. A log it could not read makes the verdict NOT ACCEPTABLE, a red job with no parsed failure is named for hand reading, and exit 0 on a red run means only "nothing new against the base". Never put a raw `gh run view --log` into context; one failed run is 600 KB.
 - Gate and test output: pipe through `| grep -E "FAIL|Tests |error" | head -20`. `node scripts/mirror-ff.mjs` already prints one line and only the lines that name a failure.
 - Ask subagents for a word limit and a final verdict line. Their reports re-enter your context in full.
 

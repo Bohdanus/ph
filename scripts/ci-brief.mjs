@@ -6,56 +6,76 @@
  *
  * A failed run's raw log is hundreds of kilobytes; reading it into an agent's context is the
  * most expensive way to learn five test names. This reads the run through `gh`, keeps the
- * log out of the output, and prints the jobs that are not green, the distinct failing and
- * flaky test titles, and the most common error lines. With `--base` the same is read for a
- * second run and each failure is classed NEW (only in the first), COMMON (in both) or FIXED
- * (only in the base), which is the comparison the Done rule asks for: a red result is
- * evidence only when the same failure reproduces on the comparable base.
+ * log out of the output, and prints the verdict first, then the jobs that are not green, the
+ * distinct failing and flaky test titles, and the most common error lines. With `--base` the
+ * same is read for a second run and each failure is classed NEW (only in the first), COMMON
+ * (in both) or FIXED (only in the base), which is the comparison the Done rule asks for: a red
+ * result is evidence only when the same failure reproduces on the comparable base.
  *
- * Titles are keyed by file and title, never by line, so an unrelated edit that moves a test
- * does not turn a COMMON failure into a NEW one.
+ * Titles are keyed by project, file and full title, never by line, so an unrelated edit that
+ * moves a test does not turn a COMMON failure into a NEW one, and two tests whose titles share
+ * a long prefix are never merged.
  *
- * Exit: 0 when the run is green (or, with --base, has no NEW failure and no red job it did
- * not already have), 1 when it is not, 2 when a run cannot be resolved.
+ * A log that could not be read is never a pass: when `gh` cannot return a failed job's log the
+ * brief says so and the verdict is NOT ACCEPTABLE. A red job with no parsed test failure is
+ * listed as unattributed, because its cause has to be read by hand.
+ *
+ * Exit: 0 when the verdict is ACCEPTABLE (green; or, with --base, nothing new and nothing
+ * unread), 1 when it is not, 2 when a run cannot be resolved. Exit 0 can therefore mean a red
+ * run whose every failure is COMMON with the base; read the verdict line, not only the code.
  */
 import { spawnSync } from 'node:child_process';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 
 const DEFAULT_REPO = 'Bohdanus/ph';
 const DEFAULT_MAX_LINES = 40;
-const MAX_TITLE = 150;
+const DISPLAY_WIDTH = 150;
+const LIST_CAP = 15;
+const COMMON_CAP = 8;
+const FLAKY_CAP = 5;
 // Colour codes arrive as the escape byte, and from Windows runners as the two characters `^[`.
 const ANSI = /(?:\u001b|\^\[)\[[0-9;]*m/g;
 const TIMESTAMP = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/;
+const SUITE_LOAD_TITLE = '(suite failed to load)';
 
 /** @param {string} text */
 export const stripAnsi = (text) => text.replace(ANSI, '');
 
+const shorten = (text) => (text.length > DISPLAY_WIDTH ? `${text.slice(0, DISPLAY_WIDTH - 1)}…` : text);
+
 /**
- * A failure's identity: forward slashes, no `:line:col`, no `(123ms)` suffix, bounded.
- * @param {string} file @param {string} title
+ * A failure's identity: project, forward-slashed file without `:line:col`, and the title
+ * without a `(123ms)` suffix. Never truncated; only the display is.
+ * @param {string} file @param {string} title @param {string} [project]
  */
-export function failureKey(file, title) {
+export function failureKey(file, title, project = '') {
   const cleanFile = file
     .replaceAll('\\', '/')
     .replace(/:\d+(?::\d+)?$/, '')
     .trim();
   const cleanTitle = title.replace(/\s+\(\d+(?:\.\d+)?m?s\)\s*$/, '').trim();
-  return `${cleanFile} › ${cleanTitle}`.slice(0, MAX_TITLE);
+  return `${project ? `[${project.trim()}] ` : ''}${cleanFile} › ${cleanTitle}`;
 }
+
+/**
+ * @typedef {{ failed: string[]; flaky: string[]; causes: Array<[string, number]>; jobsWithTests: string[] }} Failures
+ */
 
 /**
  * Failing and flaky tests, and the most common error lines, from a `gh run view --log-failed`
  * dump. Playwright is read from its end-of-run summary (`N failed` / `N flaky` headings and the
  * indented `[project] › file:line:col › title` lines under them), which is the only place that
- * tells a failure from a flaky pass; vitest is read from its `FAIL file > title` lines.
+ * tells a failure from a flaky pass; the section ends at the first line that is not a test.
+ * Vitest is read from its `FAIL file > title` lines, a `FAIL file` line with no title (a suite
+ * that failed to load), and an `Unhandled Errors` banner.
  * @param {string} log
- * @returns {{ failed: string[]; flaky: string[]; causes: Array<[string, number]> }}
+ * @returns {Failures}
  */
 export function extractFailures(log) {
   const failed = new Set();
   const flaky = new Set();
   const errors = new Map();
+  const jobsWithTests = new Set();
   /** Playwright's section heading is per job, and jobs interleave in a combined log. */
   const modeByJob = new Map();
   for (const rawLine of stripAnsi(log).split('\n')) {
@@ -71,14 +91,25 @@ export function extractFailures(log) {
       );
       continue;
     }
-    const playwright = /^\s+\[[^\]]+\] › (\S+?) › (.+)$/.exec(line);
+    const playwright = /^\s+\[([^\]]+)\] › (\S+?) › (.+)$/.exec(line);
     if (playwright && modeByJob.get(job)) {
-      (modeByJob.get(job) === 'flaky' ? flaky : failed).add(failureKey(playwright[1], playwright[2]));
+      (modeByJob.get(job) === 'flaky' ? flaky : failed).add(failureKey(playwright[2], playwright[3], playwright[1]));
+      if (modeByJob.get(job) === 'failed') jobsWithTests.add(job);
       continue;
     }
-    const vitest = /^\s*FAIL\s+(\S+) > (.+)$/.exec(line);
+    if (line.trim() !== '') modeByJob.set(job, null);
+
+    const vitest = /^\s*FAIL\s+(?:\|([^|]+)\|\s+)?(\S+)(?: > (.+)| \[ .+ \])?\s*$/.exec(line);
     if (vitest) {
-      failed.add(failureKey(vitest[1], vitest[2].replaceAll(' > ', ' › ')));
+      failed.add(
+        failureKey(vitest[2], vitest[3] ? vitest[3].replaceAll(' > ', ' › ') : SUITE_LOAD_TITLE, vitest[1] ?? '')
+      );
+      jobsWithTests.add(job);
+      continue;
+    }
+    if (/^\s*(?:⎯+\s*)?Unhandled (?:Errors?|Rejections?)\b/.test(line)) {
+      failed.add(`${job || 'log'} › (unhandled error reported)`);
+      jobsWithTests.add(job);
       continue;
     }
     const error = /\bError: (.{3,110})/.exec(line);
@@ -89,7 +120,7 @@ export function extractFailures(log) {
   }
   for (const key of flaky) if (failed.has(key)) flaky.delete(key);
   const causes = [...errors].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 4);
-  return { failed: [...failed].sort(), flaky: [...flaky].sort(), causes };
+  return { failed: [...failed].sort(), flaky: [...flaky].sort(), causes, jobsWithTests: [...jobsWithTests] };
 }
 
 /**
@@ -109,64 +140,99 @@ export function compareFailures(head, base) {
 /** @param {Array<{ name: string; conclusion: string | null; status: string }>} jobs */
 export function summarizeJobs(jobs) {
   const bad = jobs.filter((job) => job.conclusion !== 'success' && job.conclusion !== 'skipped');
+  const tidy = (name) => name.replace(/\s+/g, ' ');
   return {
     ok: jobs.length - bad.length,
-    bad: bad.map((job) => `${job.conclusion ?? job.status} ${job.name.replace(/\s+/g, ' ').slice(0, 70)}`),
+    bad: bad.map((job) => `${job.conclusion ?? job.status} ${tidy(job.name).slice(0, 70)}`),
+    badNames: bad.map((job) => tidy(job.name)),
   };
 }
 
 /**
- * @param {{ run: any; head: ReturnType<typeof extractFailures>; jobs: ReturnType<typeof summarizeJobs>;
- *   base?: { run: any; head: ReturnType<typeof extractFailures>; jobs: ReturnType<typeof summarizeJobs> };
- *   maxLines?: number }} input
+ * @typedef {{ run: any; head: Failures; jobs: ReturnType<typeof summarizeJobs>;
+ *   logStatus: 'ok' | 'partial' | 'missing' | 'none-needed' }} RunReading
  */
-export function formatBrief({ run, head, jobs, base, maxLines = DEFAULT_MAX_LINES }) {
-  const lines = [];
+
+const jobTail = (bad) => bad.replace(/^\S+ /, '');
+const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
+
+/**
+ * The verdict, in one place, so the text and the exit code cannot disagree.
+ * @param {RunReading} head @param {RunReading} [base]
+ * @returns {{ acceptable: boolean; reasons: string[] }}
+ */
+export function assess(head, base) {
+  const reasons = [];
+  if (head.run.status !== 'completed') reasons.push(`the run is ${head.run.status}, not completed`);
+  if (unreadLog(head)) reasons.push(`the failed log was ${head.logStatus}: counts may be incomplete`);
+  if (!base) {
+    if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
+  } else {
+    if (unreadLog(base)) reasons.push(`the base's failed log was ${base.logStatus}: the comparison is unreliable`);
+    const added = compareFailures(head.head.failed, base.head.failed).added;
+    if (added.length) reasons.push(`${added.length} failure(s) are not on the base`);
+    const baseBad = new Set(base.jobs.bad.map(jobTail));
+    const newBad = head.jobs.bad.filter((bad) => !baseBad.has(jobTail(bad)));
+    if (newBad.length) reasons.push(`${newBad.length} job(s) are red here but not on the base`);
+  }
+  return { acceptable: reasons.length === 0, reasons };
+}
+
+const capList = (prefix, items, cap) => {
+  const shown = items.slice(0, cap).map((item) => `  ${prefix} ${shorten(item)}`);
+  if (items.length > cap) shown.push(`  ${prefix} ... ${items.length - cap} more`);
+  return shown;
+};
+
+/** @param {{ head: RunReading; base?: RunReading; maxLines?: number }} input */
+export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
   const label = (r) =>
     `${r.databaseId} ${r.workflowName ?? 'CI'} ${r.event ?? ''} ${String(r.headSha ?? '').slice(0, 9)} ${r.status}/${r.conclusion ?? '-'}`.replace(
       /\s+/g,
       ' '
     );
-  lines.push(`run ${label(run)}`);
-  lines.push(`jobs: ${jobs.ok} ok, ${jobs.bad.length} not ok${jobs.bad.length ? ':' : ''}`);
-  for (const bad of jobs.bad) lines.push(`  ${bad}`);
-  lines.push(`tests: ${head.failed.length} failing, ${head.flaky.length} flaky (distinct, by file and title)`);
+  const verdict = assess(head, base);
+  const lines = [`run ${label(head.run)}`];
+  const acceptedWord =
+    head.run.conclusion === 'success'
+      ? 'ACCEPTABLE'
+      : 'ACCEPTABLE AS BASELINE (still red, but nothing new against the base)';
+  lines.push(`verdict: ${verdict.acceptable ? acceptedWord : `NOT ACCEPTABLE (${verdict.reasons.join('; ')})`}`);
+  if (unreadLog(head)) lines.push(`WARNING: failed log ${head.logStatus} for this run; lists below may be incomplete`);
+  if (base && unreadLog(base))
+    lines.push(`WARNING: failed log ${base.logStatus} for the base run; the comparison may be wrong`);
+  lines.push(`jobs: ${head.jobs.ok} ok, ${head.jobs.bad.length} not ok${head.jobs.bad.length ? ':' : ''}`);
+  lines.push(...capList('', head.jobs.bad, 12).map((line) => line.replace('   ', '  ')));
+  lines.push(
+    `tests: ${head.head.failed.length} failing, ${head.head.flaky.length} flaky (distinct, by project, file and title)`
+  );
   if (base) {
-    const failedCmp = compareFailures(head.failed, base.head.failed);
+    const cmp = compareFailures(head.head.failed, base.head.failed);
     lines.push(
-      `base run ${label(base.run)}: NEW ${failedCmp.added.length}, COMMON ${failedCmp.common.length}, FIXED ${failedCmp.fixed.length}`
+      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length} (fixed not listed)`
     );
-    for (const key of failedCmp.added) lines.push(`  NEW    ${key}`);
-    for (const key of failedCmp.common) lines.push(`  COMMON ${key}`);
-    for (const key of failedCmp.fixed) lines.push(`  FIXED  ${key}`);
-    const baseBad = new Set(base.jobs.bad.map((bad) => bad.replace(/^\S+ /, '')));
-    const newBad = jobs.bad.filter((bad) => !baseBad.has(bad.replace(/^\S+ /, '')));
-    lines.push(
-      `jobs red here but not on the base: ${newBad.length}${newBad.length ? ` (${newBad.map((bad) => bad.replace(/^\S+ /, '')).join('; ')})` : ''}`
-    );
+    lines.push(...capList('NEW   ', cmp.added, LIST_CAP), ...capList('COMMON', cmp.common, COMMON_CAP));
+    const baseBad = new Set(base.jobs.bad.map(jobTail));
+    const newBad = head.jobs.bad.filter((bad) => !baseBad.has(jobTail(bad))).map(jobTail);
+    lines.push(`jobs red here but not on the base: ${newBad.length}${newBad.length ? ` (${newBad.join('; ')})` : ''}`);
   } else {
-    for (const key of head.failed) lines.push(`  FAIL  ${key}`);
+    lines.push(...capList('FAIL ', head.head.failed, LIST_CAP));
   }
-  for (const key of head.flaky) lines.push(`  flaky ${key}`);
-  if (head.causes.length)
-    lines.push(`common errors: ${head.causes.map(([text, count]) => `${count}x ${text}`).join(' | ')}`);
+  lines.push(...capList('flaky', head.head.flaky, FLAKY_CAP));
+  const attributed = new Set(head.head.jobsWithTests);
+  const unattributed = head.jobs.badNames.filter((name) => !attributed.has(name));
+  if (unattributed.length) {
+    lines.push(
+      `no failing test parsed for ${unattributed.length} red job(s), read their logs by hand: ${unattributed.map((name) => name.slice(0, 40)).join('; ')}`
+    );
+  }
+  if (head.head.causes.length)
+    lines.push(`common errors: ${head.head.causes.map(([text, count]) => `${count}x ${text}`).join(' | ')}`);
   if (lines.length > maxLines) {
     const dropped = lines.length - (maxLines - 1);
     return [...lines.slice(0, maxLines - 1), `... ${dropped} more lines dropped (--max ${maxLines})`].join('\n');
   }
   return lines.join('\n');
-}
-
-/**
- * Whether the brief says this run is acceptable evidence: green, or with a base, nothing new.
- * @param {{ run: any; head: ReturnType<typeof extractFailures>; jobs: ReturnType<typeof summarizeJobs>; base?: any }} input
- */
-export function isAcceptable({ run, head, jobs, base }) {
-  if (run.status !== 'completed') return false;
-  if (!base) return run.conclusion === 'success';
-  const failedCmp = compareFailures(head.failed, base.head.failed);
-  const baseBad = new Set(base.jobs.bad.map((bad) => bad.replace(/^\S+ /, '')));
-  return failedCmp.added.length === 0 && jobs.bad.every((bad) => baseBad.has(bad.replace(/^\S+ /, '')));
 }
 
 /** @param {string[]} argv */
@@ -224,7 +290,10 @@ export function resolveRun(target, repo, runGh = defaultRunGh) {
   return pool.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
 }
 
-/** @param {string} target @param {string} repo @param {RunGh} runGh */
+/**
+ * @param {string} target @param {string} repo @param {RunGh} runGh
+ * @returns {RunReading}
+ */
 export function readRun(target, repo, runGh = defaultRunGh) {
   const resolved = resolveRun(target, repo, runGh);
   const viewed = runGh([
@@ -239,12 +308,17 @@ export function readRun(target, repo, runGh = defaultRunGh) {
   if (viewed.status !== 0) throw new Error(`gh run view failed: ${viewed.stderr.trim().slice(0, 200)}`);
   const run = JSON.parse(viewed.stdout);
   const jobs = summarizeJobs(run.jobs ?? []);
-  let head = { failed: [], flaky: [], causes: [] };
+  /** @type {Failures} */
+  let head = { failed: [], flaky: [], causes: [], jobsWithTests: [] };
+  let logStatus = /** @type {RunReading['logStatus']} */ ('none-needed');
   if (jobs.bad.length) {
     const logged = runGh(['run', 'view', String(run.databaseId), '--repo', repo, '--log-failed']);
-    if (logged.status === 0) head = extractFailures(logged.stdout);
+    // A non-zero exit with output is a log that was cut short (one job's log failed to download).
+    // Use what arrived, and say it is partial: a dropped log must never read as a clean pass.
+    logStatus = logged.status === 0 ? 'ok' : logged.stdout.trim() ? 'partial' : 'missing';
+    if (logged.stdout.trim()) head = extractFailures(logged.stdout);
   }
-  return { run, head, jobs };
+  return { run, head, jobs, logStatus };
 }
 
 /** @param {string[]} argv @param {RunGh} runGh */
@@ -259,8 +333,8 @@ export function main(argv, runGh = defaultRunGh) {
   try {
     const head = readRun(options.target, options.repo, runGh);
     const base = options.base ? readRun(options.base, options.repo, runGh) : undefined;
-    process.stdout.write(`${formatBrief({ ...head, base, maxLines: options.max })}\n`);
-    return isAcceptable({ ...head, base }) ? 0 : 1;
+    process.stdout.write(`${formatBrief({ head, base, maxLines: options.max })}\n`);
+    return assess(head, base).acceptable ? 0 : 1;
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     return 2;

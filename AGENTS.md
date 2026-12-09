@@ -78,7 +78,7 @@ Keep pixel-substitution tools such as Color Replacement on their own args, proce
 
 ## Definition Of Done
 
-Never stop at landed. Done means, in order: Drive patch read and its adopt or reject stated in the commit; fresh read-only review with a negative control (two if cross-module); diff audit for stray files and stale docs; main:landing, push origin, node scripts/mirror-ff.mjs from a clean worktree (never ~/ph); node scripts/ci-brief.mjs <sha> --base <earlier sha> with every red job attributed; card evidence updated at Review, Done only with independent review, origin and mirror at the sha, and CI on that sha. Then list loose ends and take the next card.
+Never stop at landed. Done means, in order: Drive patch read and its adopt or reject stated in the commit; fresh read-only review with a negative control (two if cross-module); diff audit for stray files and stale docs; main:landing, push origin (without push authority, hand off the reviewed patch), node scripts/mirror-ff.mjs from a clean worktree (never ~/ph); node scripts/ci-brief.mjs <sha> --base <earlier sha> with every red job attributed; card evidence updated at Review, Done only with independent review, origin and mirror at the sha, and CI on that sha. Then list loose ends and take the next card.
 
 Keep tool output small: shape MCP queries (left(), limit, (fn(...)).state), never read raw CI logs. Traps: docs/AGENT-GOTCHAS.md.
 
