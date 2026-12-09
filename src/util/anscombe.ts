@@ -91,6 +91,7 @@ const gatInverseAlgebraicUnchecked = (d: number, p: GatParams): number =>
 
 /** Closed-form approximation of the unbiased inverse of the plain Anscombe transform (count units). */
 export const anscombeInverseClosedForm = (d: number): number => {
+  if (Number.isNaN(d)) return Number.NaN;
   if (!(d > ANSCOMBE_CLOSED_FORM_MIN_D)) return 0;
   const r = Math.sqrt(3 / 2);
   const d2 = d * d;

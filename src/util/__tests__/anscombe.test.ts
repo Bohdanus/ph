@@ -134,6 +134,11 @@ describe('generalized Anscombe transform', () => {
 });
 
 describe('closed-form inverse for the plain Anscombe transform', () => {
+  it('propagates NaN instead of reporting a finite count', () => {
+    expect(anscombeInverseClosedForm(Number.NaN)).toBeNaN();
+    expect(gatInverse(Number.NaN, { alpha: 2, sigma: 0, mu: 3 }, 'closedFormPoisson')).toBeNaN();
+  });
+
   it('is exactly 0 at the transform of a zero count and below', () => {
     expect(Math.abs(anscombeInverseClosedForm(ANSCOMBE_CLOSED_FORM_MIN_D))).toBeLessThan(1e-12);
     expect(anscombeInverseClosedForm(0)).toBe(0);

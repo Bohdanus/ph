@@ -10,6 +10,8 @@ import type { ColorsToolArgs } from './colors.ts';
 import type { LevelsToolArgs } from './levels.ts';
 import type { InvertToolArgs } from './invert.ts';
 import type { CurvesToolArgs } from './curves.ts';
+import type { FilterToolArgs } from './filter.ts';
+import { EMPTY_FILTER_STACK } from '../filters/filter-stack.ts';
 import { IDENTITY_CURVES } from '../util/curves-adjust.ts';
 import type { BlurToolArgs } from './blur.ts';
 import { DEFAULT_POLYGON_SIDES, DEFAULT_STAR_RATIO } from './shape.ts';
@@ -95,6 +97,7 @@ export const defaultSettings = {
   levels: { brightness: 0, contrast: 0, toolName: 'levels' } satisfies LevelsToolArgs,
   invert: { toolName: 'invert' } satisfies InvertToolArgs,
   curves: { toolName: 'curves', curves: IDENTITY_CURVES } satisfies CurvesToolArgs,
+  filter: { toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs,
   transform: {
     rotate: 0,
     mirrorH: false,

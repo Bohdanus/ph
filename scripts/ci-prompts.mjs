@@ -9,7 +9,9 @@
 
 import { writeFileSync } from 'node:fs';
 
-const PROMPTS = {
+import { isEntryPoint } from './lib/entrypoint.mjs';
+
+export const PROMPTS = {
   // Main analysis prompt for CI failure logs
   analyzeFailure: `
 You are an expert software engineer analyzing a CI failure. Given the following context:
@@ -240,24 +242,65 @@ Please provide:
 `,
 };
 
-function getPrompt(name, variables = {}) {
-  const template = PROMPTS[name];
-  if (!template) {
-    throw new Error(`Unknown prompt: ${name}`);
-  }
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
-  let result = template;
-  for (const [key, value] of Object.entries(variables)) {
-    result = result.replace(new RegExp(`\\{${key}\\}`, 'g'), value);
-  }
-  return result;
+/** The `{name}` placeholders a template uses, in order of first appearance. */
+export function placeholdersOf(template) {
+  return [...new Set([...template.matchAll(PLACEHOLDER)].map((match) => match[1]))];
 }
 
-function listPrompts() {
+/**
+ * Fill a prompt template.
+ *
+ * Substitution is a single pass, so a value that itself contains `{name}` or `$&` is inserted
+ * literally. A placeholder with no variable throws and lists every one that is missing, so a
+ * prompt is never sent with a literal `{author}` in it; pass `{ allowPartial: true }` to keep
+ * the unfilled placeholders on purpose.
+ */
+export function getPrompt(name, variables = {}, { allowPartial = false } = {}) {
+  if (!Object.hasOwn(PROMPTS, name)) {
+    throw new Error(`Unknown prompt: ${name}`);
+  }
+  const template = PROMPTS[name];
+
+  const missing = placeholdersOf(template).filter((key) => !Object.hasOwn(variables, key));
+  if (missing.length > 0 && !allowPartial) {
+    throw new Error(
+      `Prompt "${name}" is missing variables: ${missing.join(', ')}. ` +
+        `Pass them with --var name=value, or use --allow-partial to keep the placeholders.`
+    );
+  }
+
+  return template.replace(PLACEHOLDER, (placeholder, key) =>
+    Object.hasOwn(variables, key) ? String(variables[key]) : placeholder
+  );
+}
+
+export function listPrompts() {
   return Object.keys(PROMPTS);
 }
 
-async function main() {
+/** Parse the `--var key=value` and `--allow-partial` options; values may themselves contain `=`. */
+export function parsePromptOptions(args) {
+  const variables = {};
+  let outputFile = null;
+  let allowPartial = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--var' && i + 1 < args.length) {
+      const pair = args[++i];
+      const separator = pair.indexOf('=');
+      if (separator <= 0) throw new Error(`--var expects key=value, got: ${pair}`);
+      variables[pair.slice(0, separator)] = pair.slice(separator + 1);
+    } else if (args[i] === '--output') {
+      outputFile = args[++i];
+    } else if (args[i] === '--allow-partial') {
+      allowPartial = true;
+    }
+  }
+  return { variables, outputFile, allowPartial };
+}
+
+function main() {
   const args = process.argv.slice(2);
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
     console.log(`
@@ -265,19 +308,20 @@ CI Issue Detection - LLM Prompt Templates
 
 Usage:
   node scripts/ci-prompts.mjs list
-  node scripts/ci-prompts.mjs get <prompt-name> [--var key=value ...]
-  node scripts/ci-prompts.mjs save <prompt-name> --output <file> [--var key=value ...]
+  node scripts/ci-prompts.mjs get <prompt-name> [--var key=value ...] [--allow-partial]
+  node scripts/ci-prompts.mjs save <prompt-name> --output <file> [--var key=value ...] [--allow-partial]
 
 Available Prompts:
 ${Object.keys(PROMPTS)
   .map((k) => `  ${k}`)
   .join('\n')}
 
-Variables are substituted using {variableName} syntax.
+Variables are substituted using {variableName} syntax. A placeholder with no --var is an
+error; --allow-partial leaves it in the output instead.
 
 Examples:
   node scripts/ci-prompts.mjs get analyzeFailure --var repo=Bohdanus/ph --var runId=12345
-  node scripts/ci-prompts.mjs save analyzeBisectResult --output prompt.txt --var firstBadCommit=abc123
+  node scripts/ci-prompts.mjs save analyzeBisectResult --output prompt.txt --allow-partial --var firstBadCommit=abc123
 `);
     process.exit(0);
   }
@@ -298,16 +342,8 @@ Examples:
         const promptName = cmdArgs[0];
         if (!promptName) throw new Error('Prompt name required');
 
-        const variables = {};
-        for (let i = 1; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '--var' && i + 1 < cmdArgs.length) {
-            const [key, value] = cmdArgs[++i].split('=');
-            variables[key] = value;
-          }
-        }
-
-        const prompt = getPrompt(promptName, variables);
-        console.log(prompt);
+        const { variables, allowPartial } = parsePromptOptions(cmdArgs.slice(1));
+        console.log(getPrompt(promptName, variables, { allowPartial }));
         break;
       }
 
@@ -315,21 +351,10 @@ Examples:
         const promptName = cmdArgs[0];
         if (!promptName) throw new Error('Prompt name required');
 
-        let outputFile = null;
-        const variables = {};
-        for (let i = 1; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '--output') outputFile = cmdArgs[++i];
-          else if (cmdArgs[i] === '--var' && i + 1 < cmdArgs.length) {
-            const [key, value] = cmdArgs[++i].split('=');
-            variables[key] = value;
-          }
-        }
-
+        const { variables, outputFile, allowPartial } = parsePromptOptions(cmdArgs.slice(1));
         if (!outputFile) throw new Error('--output file required');
 
-        const prompt = getPrompt(promptName, variables);
-        const { writeFileSync } = await import('node:fs');
-        writeFileSync(outputFile, prompt);
+        writeFileSync(outputFile, getPrompt(promptName, variables, { allowPartial }));
         console.log(`Prompt saved to ${outputFile}`);
         break;
       }
@@ -343,4 +368,4 @@ Examples:
   }
 }
 
-main();
+if (isEntryPoint(import.meta.url)) main();
