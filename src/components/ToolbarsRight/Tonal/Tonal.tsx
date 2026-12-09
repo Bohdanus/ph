@@ -26,6 +26,8 @@ const CAPTION_CLASS = 'flex items-baseline justify-between gap-1';
 const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
+const CHECKBOX_LABEL_CLASS =
+  'flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300';
 
 /**
  * The shared Dodge AND Burn options bar.
@@ -41,12 +43,15 @@ const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs d
  * for anything that is not dodge or burn, which is the same "render nothing when the
  * tool is not this one" contract `Paint.tsx` has.
  *
- * NOT rendered, and this is a real omission rather than an oversight:
- * **Protect Skin Tone**. Photoshop ships it on both bars and it is a boolean that
- * changes which pixels the tool will touch. `DodgeBurnToolArgs` has no field for it, so
- * rendering the checkbox would be a control whose state is dropped on the next commit —
- * a switch that reads as on while doing nothing. It needs an args field first, and the
- * args type is owned outside this module.
+ * **Protect Tones** is the checkbox beside Exposure. It writes `DodgeBurnToolArgs.protectTones`,
+ * which the processor reads: on, the stroke runs through the hue-locked scene-linear model in
+ * `src/util/scene-linear-tonal.ts`; off or absent, through the original per-channel sRGB arithmetic.
+ * It is seeded on, as in Photoshop. It fires once per interaction like the Sponge's Vibrance, so it
+ * is not routed through the slider coalescer.
+ *
+ * NOT rendered, and this is a real omission rather than an oversight: **Airbrush**. It is the
+ * build-up-while-held behaviour, which the one-shot commit does not have, so a checkbox would be a
+ * control whose state is dropped on the next commit.
  *
  * The value readouts sit OUTSIDE their `<label>` rather than inside it as
  * `Paint.tsx` does. A `<label>`'s text content IS the control's accessible
@@ -107,6 +112,10 @@ const Tonal: React.FC<{}> = () => {
     patch({ ...args, range: value });
   };
 
+  const handleProtectTonesChange = (event: ChangeEvent<HTMLInputElement>) => {
+    patch({ ...args, protectTones: event.target.checked });
+  };
+
   const handleExposureChange = (event: ChangeEvent<HTMLInputElement>) => {
     publishSlider({ ...args, exposure: Number(event.target.value) });
   };
@@ -149,6 +158,20 @@ const Tonal: React.FC<{}> = () => {
           value={args.exposure}
           onChange={handleExposureChange}
         />
+      </div>
+
+      <div className={FIELD_CLASS}>
+        <div className={CAPTION_CLASS}>
+          <label className={CHECKBOX_LABEL_CLASS} htmlFor={`${activeTool}-protect-tones`}>
+            <input
+              id={`${activeTool}-protect-tones`}
+              type="checkbox"
+              checked={args.protectTones === true}
+              onChange={handleProtectTonesChange}
+            />
+            Protect Tones
+          </label>
+        </div>
       </div>
 
       <div className={FIELD_CLASS}>

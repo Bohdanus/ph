@@ -12,6 +12,7 @@ import {
   BRUSH_SIZE_MIN,
 } from '../../util/brush-engine.ts';
 import type { Size } from '../../contexts/general-types.ts';
+import { referenceHeal } from './heal-oracle.ts';
 
 const size: Size = { width: 9, height: 9 };
 
@@ -126,6 +127,25 @@ const gradientPixel = (x: number, y: number): [number, number, number, number] =
   255,
 ];
 
+/** Dense-solve reference for the same stroke; see heal-oracle.ts. */
+const reference = (
+  data: Uint8ClampedArray,
+  a: HealingBrushToolArgs,
+  offset: { x: number; y: number },
+  rasterSize: Size = size
+) =>
+  referenceHeal({
+    width: rasterSize.width,
+    height: rasterSize.height,
+    pixels: data,
+    offset,
+    points: a.points,
+    size: a.size,
+    hardness: a.hardness,
+    opacity: a.opacity,
+    spacing: HEALING_BRUSH_SPACING_PERCENT,
+  });
+
 beforeEach(() => {
   RecordingOffscreenCanvas.instances = [];
   vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas as unknown as typeof OffscreenCanvas);
@@ -213,37 +233,31 @@ describe('healingBrush luminance correction', () => {
 });
 
 describe('healingBrush exact pixel coverage', () => {
-  it('applies the exact luminance correction from an offset source pixel', () => {
-    const canvas = run(
-      gradientFixture(),
-      args({
-        size: 3,
-        hardness: 100,
-        opacity: 1,
-        source: { x: 1, y: 1 },
-        points: [{ x: 4, y: 4 }],
-        aligned: true,
-      })
-    );
+  it('seamlessly clones the offset source pixels over the dab', () => {
+    const fixture = gradientFixture();
+    const strokeArgs = args({
+      size: 3,
+      hardness: 100,
+      opacity: 1,
+      source: { x: 1, y: 1 },
+      points: [{ x: 4, y: 4 }],
+      aligned: true,
+    });
+    const canvas = run(fixture, strokeArgs);
+    const expected = reference(fixture, strokeArgs, { x: -3, y: -3 });
 
-    // The offset is (-3,-3), so every point in this 3x3 block is inside radius 1.5;
-    // the next axial pixels are distance 2 and remain untouched. Eight inner pixels
-    // receive a 17.94 luminance correction; the center's (1,1) source pixel is blue,
-    // so its correction is 11.1 and it rounds to [31, 111, 171].
-    const healedPixels: Array<[number, number, [number, number, number, number]]> = [
-      [3, 3, [18, 118, 118, 255]],
-      [4, 3, [38, 118, 118, 255]],
-      [5, 3, [58, 118, 118, 255]],
-      [3, 4, [18, 118, 118, 255]],
-      [4, 4, [31, 111, 171, 255]],
-      [5, 4, [58, 118, 118, 255]],
-      [3, 5, [18, 118, 118, 255]],
-      [4, 5, [38, 118, 118, 255]],
-      [5, 5, [58, 118, 118, 255]],
-    ];
-    for (const [x, y, expected] of healedPixels) {
-      expect(at(canvas.pixels, x, y)).toEqual(expected);
-    }
+    // The offset is (-3,-3), so every point in this 3x3 block is inside radius 1.5; the next axial
+    // pixels are distance 2 and remain untouched. The block keeps the source's texture and only a
+    // smooth correction (solved independently by the dense reference) joins it to its surroundings.
+    for (let y = 3; y <= 5; y++)
+      for (let x = 3; x <= 5; x++) expect(at(canvas.pixels, x, y)).toEqual(at(expected, x, y));
+    // Green and blue match the surroundings everywhere on the border, so they take no correction:
+    // the block keeps the source's own values, including the blue (1,1) source pixel at the centre.
+    for (let y = 3; y <= 5; y++)
+      for (let x = 3; x <= 5; x++) {
+        expect(at(canvas.pixels, x, y)[1]).toBe(100);
+        expect(at(canvas.pixels, x, y)[2]).toBe(x === 4 && y === 4 ? 160 : 100);
+      }
     for (const [x, y] of [
       [2, 4],
       [6, 4],
@@ -267,8 +281,13 @@ describe('healingBrush exact pixel coverage', () => {
       })
     );
 
-    expect(at(canvas.pixels, 3, 4)).toEqual([39, 109, 109, 255]);
-    expect(at(canvas.pixels, 3, 3)).toEqual([52, 104, 104, 255]);
+    const expected = reference(
+      gradientFixture(),
+      args({ size: 4, hardness: 0, opacity: 1, source: { x: 1, y: 1 }, points: [{ x: 4, y: 4 }], aligned: true }),
+      { x: -3, y: -3 }
+    );
+    expect(at(canvas.pixels, 3, 4)).toEqual(at(expected, 3, 4));
+    expect(at(canvas.pixels, 3, 3)).toEqual(at(expected, 3, 3));
     for (const [x, y] of [
       [2, 4],
       [6, 4],
@@ -313,7 +332,14 @@ describe('healingBrush exact pixel coverage', () => {
       })
     );
 
-    expect(at(canvas.pixels, 4, 4)).toEqual([56, 106, 136, 255]);
+    const expected = reference(
+      gradientFixture(),
+      args({ size: 3, hardness: 100, opacity: 0.5, source: { x: 1, y: 1 }, points: [{ x: 4, y: 4 }], aligned: true }),
+      { x: -3, y: -3 }
+    );
+    expect(at(canvas.pixels, 4, 4)).toEqual(at(expected, 4, 4));
+    // Half opacity lands between the untouched pixel and the full-opacity result.
+    expect(at(canvas.pixels, 4, 4)).not.toEqual(gradientPixel(4, 4));
   });
 
   it('keeps the historical last-dab offset for unaligned records without a samplingOffset', () => {
@@ -330,8 +356,18 @@ describe('healingBrush exact pixel coverage', () => {
       args({ size: 3, hardness: 100, opacity: 1, source: { x: 1, y: 1 }, points, aligned: false })
     );
 
-    expect(at(aligned.pixels, 6, 4)).toEqual([78, 118, 118, 255]);
-    expect(at(free.pixels, 6, 4)).toEqual([43, 123, 183, 255]);
+    const base: Partial<HealingBrushToolArgs> = {
+      size: 3,
+      hardness: 100,
+      opacity: 1,
+      source: { x: 1, y: 1 },
+      points,
+      aligned: true,
+    };
+    // Aligned records anchor on the first dab (offset -3,-3); free records on the last (offset -5,-3).
+    expect(aligned.pixels).toEqual(reference(gradientFixture(), args(base), { x: -3, y: -3 }));
+    expect(free.pixels).toEqual(reference(gradientFixture(), args({ ...base, aligned: false }), { x: -5, y: -3 }));
+    expect(at(free.pixels, 6, 4)).not.toEqual(at(aligned.pixels, 6, 4));
   });
 
   it('uses a persisted per-stroke offset in either alignment mode', () => {
@@ -366,7 +402,13 @@ describe('healingBrush exact pixel coverage', () => {
     );
 
     expect(unaligned.pixels).toEqual(aligned.pixels);
-    expect(at(unaligned.pixels, 6, 4)).toEqual([78, 118, 118, 255]);
+    expect(unaligned.pixels).toEqual(
+      reference(
+        gradientFixture(),
+        args({ size: 3, hardness: 100, opacity: 1, source: { x: 1, y: 1 }, points, aligned: true }),
+        samplingOffset
+      )
+    );
   });
 
   it('treats a persisted zero offset as distinct from a missing legacy offset', () => {
@@ -404,13 +446,31 @@ describe('healingBrush exact pixel coverage', () => {
 
     // The first dab changes (3,1), which the second dab uses as its source for (6,4).
     // Reading the live output there would compound the correction at the final center.
-    expect(at(canvas.pixels, 3, 1)).toEqual([18, 118, 118, 255]);
-    expect(at(canvas.pixels, 6, 4)).toEqual([78, 118, 118, 255]);
-
-    // Check the fixed source translation on an overlap pixel and at the far edge of the last dab.
-    // (3,4) samples source (0,1); (8,4) samples source (5,1).
-    expect(at(canvas.pixels, 3, 4)).toEqual([18, 118, 118, 255]);
-    expect(at(canvas.pixels, 8, 4)).toEqual([118, 118, 118, 255]);
+    // The whole stroke must equal the reference, which reads the original source everywhere.
+    const strokeArgs = args({
+      size: 8,
+      hardness: 100,
+      opacity: 1,
+      source: { x: 1, y: 1 },
+      aligned: true,
+      points: [
+        { x: 4, y: 4 },
+        { x: 6, y: 4 },
+      ],
+    });
+    const expected = reference(gradientFixture(), strokeArgs, { x: -3, y: -3 });
+    // Two different solvers may round a .5 boundary differently; allow one level, no more.
+    let worst = 0;
+    for (let i = 0; i < expected.length; i++) worst = Math.max(worst, Math.abs(canvas.pixels[i] - expected[i]));
+    expect(worst).toBeLessThanOrEqual(1);
+    for (const [x, y] of [
+      [3, 1],
+      [6, 4],
+      [3, 4],
+      [8, 4],
+    ]) {
+      expect(at(canvas.pixels, x, y)).toEqual(at(expected, x, y));
+    }
   });
 
   it('clamps source reads at both document edges', () => {
@@ -437,8 +497,20 @@ describe('healingBrush exact pixel coverage', () => {
       })
     );
 
-    expect(at(topLeft.pixels, 3, 3)).toEqual([18, 118, 118, 255]);
-    expect(at(bottomRight.pixels, 5, 5)).toEqual([142, 82, 82, 255]);
+    const base: Partial<HealingBrushToolArgs> = {
+      size: 3,
+      hardness: 100,
+      opacity: 1,
+      points: [{ x: 4, y: 4 }],
+      aligned: true,
+    };
+    // Offsets (-4,-4) and (+4,+4): every source read past the edge clamps to the nearest pixel.
+    expect(topLeft.pixels).toEqual(
+      reference(gradientFixture(), args({ ...base, source: { x: 0, y: 0 } }), { x: -4, y: -4 })
+    );
+    expect(bottomRight.pixels).toEqual(
+      reference(gradientFixture(), args({ ...base, source: { x: 8, y: 8 } }), { x: 4, y: 4 })
+    );
   });
 });
 

@@ -88,7 +88,7 @@ export function isCanonicalRasterSelectionMask(value: unknown): value is RasterS
       ? (values[0]! << 2) | (values[1]! >> 4)
       : byteLength % 3 === 2
         ? ((values[1]! & 15) << 4) | (values[2]! >> 2)
-        : (values[2]! << 6) | values[3]!;
+        : ((values[2]! & 3) << 6) | values[3]!;
   const usedBits = (width * height) % 8;
   return usedBits === 0 || (lastByte & ~((1 << usedBits) - 1)) === 0;
 }

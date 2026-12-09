@@ -1,6 +1,7 @@
 import { BRUSH_SPACING_DEFAULT, clampBrushTipSettings, type BrushTipSettings } from '../util/brush-engine.ts';
 import { buildStrokeCoverage } from '../util/stroke-coverage.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
+import { applyToneToRgba8 } from '../util/scene-linear-tonal.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -119,6 +120,16 @@ export type SpongeToolArgs = {
   /** The committed selection the stroke started under, in this raster's local space. */
   selection?: SelectionProcessorSnapshot;
   toolName: 'sponge';
+  /**
+   * Run the stroke through the hue-locked scene-linear model in `src/util/scene-linear-tonal.ts`
+   * instead of scaling encoded sRGB channels about a luma pivot. In that model Saturate with
+   * Vibrance on becomes the skin-safe vibrance curve, and lightness and hue are held.
+   *
+   * OPTIONAL on purpose: every history entry recorded before this field existed has no value, and
+   * `undefined` must keep meaning the original arithmetic, byte for byte, so replaying an old
+   * document cannot change it. Only the literal `true` opts in; any other value is the legacy path.
+   */
+  sceneLinear?: boolean;
 };
 
 export type SpongeToolSettings = Omit<SpongeToolArgs, 'points' | 'selection'>;
@@ -344,6 +355,29 @@ const scalePaintedChroma = (
 };
 
 /**
+ * The scene-linear stroke: the same coverage field, run through `scene-linear-tonal.ts`.
+ *
+ * Flow is the model's strength (`flow / 100`, clamped like the legacy path) and the tip's coverage is
+ * its per-pixel weight, so the product is the same `spongeAmount` the legacy path uses. Vibrance only
+ * ever meant something for Saturate (it was a headroom cap on the amplifying branch), so it selects
+ * the model's skin-safe `vibrance` mode only there; Desaturate ignores it, as before.
+ */
+const scalePaintedChromaLinear = (
+  data: Uint8ClampedArray,
+  size: Size,
+  coverage: Float32Array,
+  args: SpongeToolArgs
+): void => {
+  const strength = spongeAmount(args.flow, 1);
+  if (!(strength > 0)) return;
+  applyToneToRgba8(data, size, coverage, {
+    kind: 'sponge',
+    mode: args.mode === 'saturate' ? (args.vibrance ? 'vibrance' : 'saturate') : 'desaturate',
+    strength,
+  });
+};
+
+/**
  * The one implementation the exported processor reaches.
  *
  * `points` are in the same space as `size` and the buffer: the registry hands a raster tool
@@ -390,7 +424,11 @@ const applySponge = (
   const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
   if (!imageData.data || imageData.data.length === 0) return [canvas];
 
-  scalePaintedChroma(imageData.data, extent, coverage, args);
+  if (args.sceneLinear === true) {
+    scalePaintedChromaLinear(imageData.data, extent, coverage, args);
+  } else {
+    scalePaintedChroma(imageData.data, extent, coverage, args);
+  }
   ctx.putImageData(imageData, 0, 0);
 
   return [canvas];

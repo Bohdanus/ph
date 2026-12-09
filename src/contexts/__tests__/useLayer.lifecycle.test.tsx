@@ -551,7 +551,7 @@ describe('useLayers tempUpdateLayer tool boundaries', () => {
 });
 
 describe('useLayers incremental raster previews', () => {
-  it.each(incrementalToolNames)('%s sends only the appended segment over its previous preview', (toolName) => {
+  it.each(['eraser'] as const)('%s sends only the appended segment over its previous preview', (toolName) => {
     const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
     const firstPreview = createMockOffscreenCanvas(40, 20);
     const secondPreview = createMockOffscreenCanvas(40, 20);
@@ -641,6 +641,48 @@ describe('useLayers incremental raster previews', () => {
     expect(processorCalls[1]!.args).toBe(currentArgs);
     expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
     expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
+  });
+
+  // PEWORK-200: extending the previous preview with only the appended segment re-applies the shared
+  // endpoint dab and every overlap, so the live preview showed about twice the committed effect and
+  // snapped back on release. Tonal tools therefore render the whole stroke from the source raster,
+  // exactly as the commit does, whatever settings (Protect Tones, Scene-linear) are in force.
+  describe.each(['dodge', 'burn', 'sponge'] as const)('%s preview re-renders the whole stroke', (toolName) => {
+    it.each([
+      ['plain', {}],
+      ['Protect Tones / Scene-linear on', { protectTones: true, sceneLinear: true }],
+    ])('passes the full point list and the source raster, never previousCanvas (%s)', (_label, overrides) => {
+      const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
+      const outputs = [createMockOffscreenCanvas(40, 20), createMockOffscreenCanvas(40, 20)];
+      const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
+      vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
+        const output = outputs.shift();
+        if (!output) throw new Error('preview processor ran more than twice');
+        return (args) => {
+          processorCalls.push({ params, args });
+          return [output] as ToolResult;
+        };
+      });
+      const { result } = setup({
+        layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
+        activeLayerId: 'edited',
+      });
+      const previousPoints = [
+        { x: 2, y: 3 },
+        { x: 8, y: 9 },
+      ];
+      const previousArgs = incrementalStrokeArgs(toolName, previousPoints, overrides);
+      const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, { x: 14, y: 15 }], overrides);
+      act(() => {
+        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
+        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
+      });
+      expect(processorCalls).toHaveLength(2);
+      expect(processorCalls[1]!.args).toBe(currentArgs);
+      expect((processorCalls[1]!.args as { points: unknown[] }).points).toHaveLength(3);
+      expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
+      expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
+    });
   });
 
   it.each(incrementalToolNames)(
