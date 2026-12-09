@@ -61,6 +61,7 @@ export const patch =
         out[0] = donor.r;
         out[1] = donor.g;
         out[2] = donor.b;
+        out[3] = donor.a;
       },
     });
 

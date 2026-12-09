@@ -144,6 +144,60 @@ describe('solvePoissonCorrection', () => {
     expect(correctionAt(full, c, c, 0)).toBeCloseTo(80, 1);
   });
 
+  it('handles a non-affine (quadratic) guidance: border = guidance + 10 gives exactly +10 inside', () => {
+    // Ramp-only fixtures cannot expose a guidance bug (their Laplacian is zero). A quadratic does.
+    const size = 41;
+    // Integer-valued so the byte destination holds q + 10 exactly; border pixels stay below 255.
+    const q = (x: number, y: number) => (x - 20) ** 2 + (y - 20) ** 2;
+    const destination = raster(size, size, (x, y) => [q(x, y) + 10, q(x, y) + 10, q(x, y) + 10]);
+    const { c, result } = solveDisc(size, 12, destination, (x, y, out) => {
+      out[0] = out[1] = out[2] = q(x, y);
+    });
+    for (const [x, y] of [
+      [c, c],
+      [c - 7, c + 5],
+      [c + 9, c - 3],
+    ])
+      for (let ch = 0; ch < 3; ch += 1) expect(correctionAt(result!, x, y, ch)).toBeCloseTo(10, 1);
+  });
+
+  it('ignores transparent surroundings instead of darkening toward their RGB 0', () => {
+    const size = 31;
+    const destination = new Uint8ClampedArray(size * size * 4); // fully transparent, rgb 0
+    const { c, result } = solveDisc(size, 8, destination, (_x, _y, out) => {
+      out[0] = out[1] = out[2] = 180;
+      out[3] = 255;
+    });
+    expect(correctionAt(result!, c, c, 0)).toBe(0);
+    expect(result?.converged).toBe(true);
+  });
+
+  it('ignores a guidance pixel with zero alpha on the border', () => {
+    const size = 31;
+    const destination = raster(size, size, () => [90, 90, 90]);
+    const { c, result } = solveDisc(size, 8, destination, (_x, _y, out) => {
+      out[0] = out[1] = out[2] = 0;
+      out[3] = 0;
+    });
+    expect(correctionAt(result!, c, c, 1)).toBe(0);
+  });
+
+  it('uses only the opaque part of a half-transparent border', () => {
+    const size = 41;
+    // Left half opaque grey 100, right half transparent: only the opaque border may pull.
+    const destination = new Uint8ClampedArray(size * size * 4);
+    for (let y = 0; y < size; y += 1)
+      for (let x = 0; x < 20; x += 1) destination.set([100, 100, 100, 255], (y * size + x) * 4);
+    const { c, result } = solveDisc(size, 10, destination, (_x, _y, out) => {
+      out[0] = out[1] = out[2] = 0;
+      out[3] = 255;
+    });
+    const value = correctionAt(result!, c - 5, c, 0);
+    // Pulled toward 100 by the opaque side and never below 0 or above 100.
+    expect(value).toBeGreaterThan(50);
+    expect(value).toBeLessThanOrEqual(100.01);
+  });
+
   it('reports zero outside the solved box', () => {
     const destination = raster(40, 40, () => [10, 10, 10]);
     const { result } = solveDisc(40, 6, destination, (_x, _y, out) => void (out[0] = out[1] = out[2] = 0));

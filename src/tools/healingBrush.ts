@@ -70,6 +70,7 @@ const healDab = (
       out[0] = source.r;
       out[1] = source.g;
       out[2] = source.b;
+      out[3] = source.a;
     },
   });
 

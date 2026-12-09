@@ -49,7 +49,12 @@ export type PoissonCorrectionInput = {
   isInside: (x: number, y: number) => boolean;
   /** Destination RGBA bytes of the whole raster (read on the region's border only). */
   destination: Uint8ClampedArray;
-  /** Guidance colour at any raster pixel, written into `out` as r, g, b. */
+  /**
+   * Guidance colour at any raster pixel, written into `out` as r, g, b and, optionally, alpha in
+   * `out[3]` (omitted means opaque). A border pixel whose guidance or destination alpha is zero
+   * carries no colour information, so it is left out of the border (like the raster edge) rather
+   * than pulling the interior toward its meaningless RGB 0.
+   */
   guidance: (x: number, y: number, out: number[]) => void;
   /**
    * Upper bound on solver work (unknowns x iterations, per channel). A very large region stops
@@ -173,14 +178,18 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
 
   const degree = new Uint8Array(paddedLength);
   const rhs = [new Float64Array(count), new Float64Array(count), new Float64Array(count)];
-  const rgb = [0, 0, 0];
+  const rgb = [0, 0, 0, 255];
   let borderNodes = 0;
-  const addBorder = (nx: number, ny: number, i: number) => {
-    // A neighbour inside the raster but outside the region is a border node.
-    guidance(nx, ny, rgb);
+  /** Adds the neighbour as a border node; false when it has no usable colour (transparent). */
+  const addBorder = (nx: number, ny: number, i: number): boolean => {
     const at = (ny * width + nx) * 4;
+    if (!(destination[at + 3] > 0)) return false;
+    rgb[3] = 255;
+    guidance(nx, ny, rgb);
+    if (!(rgb[3] > 0)) return false;
     for (let c = 0; c < 3; c += 1) rhs[c][i] += destination[at + c] - rgb[c];
     borderNodes += 1;
+    return true;
   };
   for (let y = spanTop; y <= spanBottom; y += 1) {
     for (let x = spanLeft; x <= spanRight; x += 1) {
@@ -195,8 +204,8 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
       ];
       for (const [nx, ny, nLocal] of neighbours) {
         if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        if (!inside[nLocal] && !addBorder(nx, ny, i)) continue;
         degree[local] += 1;
-        if (!inside[nLocal]) addBorder(nx, ny, i);
       }
     }
   }

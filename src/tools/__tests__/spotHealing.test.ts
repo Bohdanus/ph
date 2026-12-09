@@ -546,4 +546,24 @@ describe('spotHealing seamless fill', () => {
     // Pixels beyond the dab radius are untouched.
     expect(Array.from(canvas.pixels.subarray(at(32 + 11, 32), at(32 + 11, 32) + 4))).toEqual([100, 100, 100, 255]);
   });
+
+  it('never reads the pixels of the dab it is filling (the fill depends only on what is outside it)', () => {
+    const width = documentSize.width;
+    const at = (x: number, y: number) => (y * width + x) * 4;
+    const make = (insideColour: number) => {
+      const data = fill([100, 100, 100]);
+      // A smooth backdrop so the fill is not trivially flat.
+      for (let y = 0; y < documentSize.height; y++)
+        for (let x = 0; x < width; x++) data.set([60 + x, 90 + y, 120, 255], at(x, y));
+      for (let y = 0; y < documentSize.height; y++)
+        for (let x = 0; x < width; x++)
+          if (Math.hypot(x - 32, y - 32) < 7) data.set([insideColour, 0, 255 - insideColour, 255], at(x, y));
+      return data;
+    };
+    // The tip is half-open at its radius, so only pixels strictly inside it are rewritten (and only
+    // those are painted above); the rim pixels are real border and stay identical in both rasters.
+    const a = run(make(10), args({ size: 14, hardness: 100, opacity: 1 })).pixels;
+    const b = run(make(240), args({ size: 14, hardness: 100, opacity: 1 })).pixels;
+    expect(a).toEqual(b);
+  });
 });
