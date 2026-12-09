@@ -855,7 +855,9 @@ describe('determinism and purity', () => {
 describe('featherCoverage cost limit (review fix)', () => {
   it('refuses a feather whose cost exceeds MAX_FEATHER_WORK and accepts one under it', () => {
     const big: CoverageMask = { x: 0, y: 0, width: 1200, height: 1200, data: new Float32Array(1200 * 1200) };
-    expect(() => featherCoverage(big, MAX_FEATHER_RADIUS)).toThrow(/clip the window or work in tiles/);
+    expect(() => featherCoverage(big, MAX_FEATHER_RADIUS)).toThrow(
+      /clip the window, work in tiles, or use a smaller radius/
+    );
     const small: CoverageMask = { x: 0, y: 0, width: 16, height: 16, data: new Float32Array(256).fill(1) };
     expect(() => featherCoverage(small, 4)).not.toThrow();
     expect(MAX_FEATHER_WORK).toBeGreaterThan(1e9);

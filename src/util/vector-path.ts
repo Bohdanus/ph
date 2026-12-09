@@ -637,9 +637,10 @@ export function coverageToUint8(mask: CoverageMask): Uint8Array {
 /** Largest accepted feather radius in pixels. */
 export const MAX_FEATHER_RADIUS = 512;
 /**
- * Largest feather cost accepted, in multiply-adds (both passes). A 200x200 mask at radius 512 is
- * about 2e9 and takes about 2 s on the main thread; this limit keeps one call under about 4 s.
- * Feather a clipped window, or in tiles, beyond it.
+ * Largest feather cost accepted, in multiply-adds (both passes), at about 1.25 ns each, so one
+ * call stays near 5 s on the main thread. Measured: a 2048x2048 mask at radius 64 is 1.85e9 and
+ * took 2.3 s; a 100x100 mask at radius 512 is 4.4e9 and is refused. Beyond the limit, clip the
+ * window, work in tiles, or use a smaller radius.
  */
 export const MAX_FEATHER_WORK = 4e9;
 /** The Gaussian kernel is truncated (and renormalized to sum 1) at this many sigmas. */
@@ -707,7 +708,7 @@ export function featherCoverage(mask: CoverageMask, radius: number, options: { c
   const work = (mask.height * window.width + window.width * window.height) * taps;
   if (!(work <= MAX_FEATHER_WORK)) {
     throw new RangeError(
-      `Feather of this mask at radius ${radius} costs about ${work.toExponential(2)} operations (limit ${MAX_FEATHER_WORK.toExponential(0)}); clip the window or work in tiles`
+      `Feather of this mask at radius ${radius} costs about ${work.toExponential(2)} operations (limit ${MAX_FEATHER_WORK.toExponential(0)}); clip the window, work in tiles, or use a smaller radius`
     );
   }
   const out: CoverageMask = { ...window, data: new Float32Array(window.width * window.height) };

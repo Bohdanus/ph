@@ -13,9 +13,9 @@ implemented. Live ticket state is in Supabase project `geqasetpxtiifukhnhir`
 | `mirror/main` (Bohdanus/ph)            | `98ae3128576b8f25925a34e227bbde94bea9352f`                 | `git ls-remote mirror`                |
 | Base the programme plan pinned         | `45acb47b53e2471cf1b2bff9ffad4febfe768fab`                 | PH plan; superseded by the rows above |
 
-Re-pinned 9 Dec 2026 evening: `origin/main` and `mirror/main` were tree-identical at
-`d9839d745` (origin) after the mirror reconciliation. Each section below states the ref it was
-measured at.
+Re-pinned 9 Dec 2026 evening: `origin/main` and `mirror/main` were tree-identical after the
+mirror reconciliation (last verified at `3d802e5f4`; origin has moved on since). Each section
+below states the ref it was measured at.
 
 `origin/main` has since moved past the first row through unrelated merges. Re-read the
 refs at pickup; neither row authorizes a landing.
