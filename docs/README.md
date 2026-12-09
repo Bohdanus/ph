@@ -205,6 +205,7 @@ hierarchy.
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                           |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                            |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                             |
+| `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                    |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                           |
 | `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                         |
 | `BLUR-GALLERY.md`                            | Blur Gallery CPU reference (PEWORK-195): radius fields, disc gather, highlight boost, limits                                 |
