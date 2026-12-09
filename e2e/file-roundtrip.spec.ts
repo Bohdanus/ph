@@ -615,6 +615,8 @@ test.describe('File round trip', () => {
     test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
 
     await openDocumentViaFileMenu(page, path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    // The Pixel Grid draws on the sampled document-pixel boundaries; see `hidePixelGrid`.
+    await hidePixelGrid(page);
     const canvas = getWorkspaceCanvas(page);
     const sourceBox = await canvas.boundingBox();
     if (!sourceBox) throw new Error('Canvas not found after opening the outgoing raster document');
@@ -720,6 +722,8 @@ test.describe('File round trip', () => {
     test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
 
     await openDocumentViaFileMenu(page, path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    // The Pixel Grid draws on the sampled document-pixel boundaries; see `hidePixelGrid`.
+    await hidePixelGrid(page);
     const canvas = getWorkspaceCanvas(page);
     const sourceBox = await canvas.boundingBox();
     if (!sourceBox) throw new Error('Canvas not found after opening the source fixture');
@@ -756,6 +760,7 @@ test.describe('File round trip', () => {
     await openDocumentViaFileMenu(page, savedPath);
 
     await expect(page.getByTestId('footer-dimensions')).toHaveText('Dimensions: 64 × 64 px');
+    await hidePixelGrid(page);
     const reopenedCanvas = getWorkspaceCanvas(page);
     const reopenedBox = await reopenedCanvas.boundingBox();
     if (!reopenedBox) throw new Error('Canvas not found after reopening the flattened SVG');
