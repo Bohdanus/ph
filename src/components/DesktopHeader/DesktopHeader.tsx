@@ -176,6 +176,7 @@ const DesktopHeader = () => {
   const viewMenuRef = useRef<HTMLLIElement>(null);
   const windowMenuRef = useRef<HTMLLIElement>(null);
   const selectMenuRef = useRef<HTMLLIElement>(null);
+  const filterMenuRef = useRef<HTMLLIElement>(null);
   const helpMenuRef = useRef<HTMLLIElement>(null);
 
   // One toggle for both hosts, so the click that opens a menu is also the click that
@@ -196,6 +197,7 @@ const DesktopHeader = () => {
     view: viewMenuRef,
     window: windowMenuRef,
     select: selectMenuRef,
+    filter: filterMenuRef,
     help: helpMenuRef,
   };
 
@@ -280,6 +282,9 @@ const DesktopHeader = () => {
         setOpenMenu(null);
       }
       if (openMenu === 'select' && selectMenuRef.current && !selectMenuRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
+      if (openMenu === 'filter' && filterMenuRef.current && !filterMenuRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
       }
       if (openMenu === 'help' && helpMenuRef.current && !helpMenuRef.current.contains(event.target as Node)) {
@@ -536,6 +541,40 @@ const DesktopHeader = () => {
                   data-testid="select-menu-deselect-button"
                 >
                   Deselect
+                </button>
+              </li>
+            </ul>
+          )}
+        </li>
+        {/* Adobe's `Filter` menu opens the Filter Gallery from `Filter ▸ Filter Gallery`
+            (https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html).
+            It is the one item here because it is the one filter surface that works end to end; the
+            individual filter commands Adobe lists under it are not offered until each is verified. */}
+        <li className="relative" ref={filterMenuRef}>
+          <button
+            className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
+            type="button"
+            onClick={() => toggleMenu('filter')}
+            aria-haspopup="true"
+            aria-expanded={openMenu === 'filter'}
+            data-testid="header-filter-menu-button"
+          >
+            Filter
+          </button>
+          {openMenu === 'filter' && (
+            <ul
+              className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
+              data-testid="header-filter-menu"
+            >
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage}
+                  onClick={() => handleToolSelection('filter')}
+                  data-testid="filter-menu-filter-gallery-button"
+                >
+                  Filter Gallery…
                 </button>
               </li>
             </ul>

@@ -372,7 +372,7 @@ describe('toolDescriptions', () => {
     it('ensures color/levels/invert/transform are described but marked as extra tools', () => {
       // These are "extraTools" in toolbar-mapping.ts - they appear in the toolbar but
       // are not standard paint/selection tools. They should have descriptions.
-      const extraTools: readonly ToolName[] = ['color', 'levels', 'invert', 'curves', 'transform'];
+      const extraTools: readonly ToolName[] = ['color', 'levels', 'invert', 'curves', 'filter', 'transform'];
       for (const name of extraTools) {
         expect(toolDescriptions[name], `${name}: missing description`).toBeDefined();
         // These tools are partial because they don't have full paint tool implementation
