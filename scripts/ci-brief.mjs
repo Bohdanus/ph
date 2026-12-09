@@ -139,11 +139,16 @@ export function compareFailures(head, base) {
 
 /** @param {Array<{ name: string; conclusion: string | null; status: string }>} jobs */
 export function summarizeJobs(jobs) {
-  const bad = jobs.filter((job) => job.conclusion !== 'success' && job.conclusion !== 'skipped');
+  // A job that has not finished has no conclusion yet (gh gives null or an empty string); it is
+  // running, not red, and counting it as red would blame a change for work still in progress.
+  const finished = (job) => job.status === 'completed';
+  const bad = jobs.filter((job) => finished(job) && job.conclusion !== 'success' && job.conclusion !== 'skipped');
+  const running = jobs.filter((job) => !finished(job)).length;
   const tidy = (name) => name.replace(/\s+/g, ' ');
   return {
-    ok: jobs.length - bad.length,
-    bad: bad.map((job) => `${job.conclusion ?? job.status} ${tidy(job.name).slice(0, 70)}`),
+    ok: jobs.length - bad.length - running,
+    running,
+    bad: bad.map((job) => `${job.conclusion || job.status} ${tidy(job.name).slice(0, 70)}`),
     badNames: bad.map((job) => tidy(job.name)),
   };
 }
@@ -201,7 +206,9 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
   if (unreadLog(head)) lines.push(`WARNING: failed log ${head.logStatus} for this run; lists below may be incomplete`);
   if (base && unreadLog(base))
     lines.push(`WARNING: failed log ${base.logStatus} for the base run; the comparison may be wrong`);
-  lines.push(`jobs: ${head.jobs.ok} ok, ${head.jobs.bad.length} not ok${head.jobs.bad.length ? ':' : ''}`);
+  lines.push(
+    `jobs: ${head.jobs.ok} ok, ${head.jobs.bad.length} not ok${head.jobs.running ? `, ${head.jobs.running} still running` : ''}${head.jobs.bad.length ? ':' : ''}`
+  );
   lines.push(...capList('', head.jobs.bad, 12).map((line) => line.replace('   ', '  ')));
   lines.push(
     `tests: ${head.head.failed.length} failing, ${head.head.flaky.length} flaky (distinct, by project, file and title)`
@@ -311,7 +318,8 @@ export function readRun(target, repo, runGh = defaultRunGh) {
   /** @type {Failures} */
   let head = { failed: [], flaky: [], causes: [], jobsWithTests: [] };
   let logStatus = /** @type {RunReading['logStatus']} */ ('none-needed');
-  if (jobs.bad.length) {
+  // An unfinished run has no failed log to read yet; its verdict already says it is not completed.
+  if (jobs.bad.length && run.status === 'completed') {
     const logged = runGh(['run', 'view', String(run.databaseId), '--repo', repo, '--log-failed']);
     // A non-zero exit with output is a log that was cut short (one job's log failed to download).
     // Use what arrived, and say it is partial: a dropped log must never read as a clean pass.
