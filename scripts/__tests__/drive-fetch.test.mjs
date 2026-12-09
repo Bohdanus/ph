@@ -1,0 +1,193 @@
+import { createHash } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import {
+  copyFromDrive,
+  createDriveClient,
+  DriveError,
+  parseArgs,
+  parseDriveRef,
+  planDownload,
+  safeName,
+} from '../drive-fetch.mjs';
+
+const FOLDER = 'application/vnd.google-apps.folder';
+const DOC = 'application/vnd.google-apps.document';
+const SHEET = 'application/vnd.google-apps.spreadsheet';
+
+const fakeDrive = (tree) => ({
+  async metadata(id) {
+    if (!tree[id]) throw new DriveError(`metadata for ${id}: not found`);
+    const { children, content, ...meta } = tree[id];
+    return { id, ...meta };
+  },
+  async children(id) {
+    return (tree[id].children ?? []).map((child) => ({ id: child, ...tree[child] }));
+  },
+  async bytes(id) {
+    return new TextEncoder().encode(tree[id].content ?? '');
+  },
+});
+
+const memoryIo = (existing = []) => {
+  const files = new Map(existing.map((path) => [path, 'old']));
+  return {
+    files,
+    exists: (path) => files.has(path),
+    mkdir: async () => {},
+    write: async (path, bytes) => void files.set(path, new TextDecoder().decode(bytes)),
+  };
+};
+
+describe('parseDriveRef', () => {
+  it.each([
+    ['https://drive.google.com/file/d/1AbCdEfGhIjK/view?usp=sharing', '1AbCdEfGhIjK'],
+    ['https://docs.google.com/document/d/1AbCdEfGhIjK/edit', '1AbCdEfGhIjK'],
+    ['https://docs.google.com/spreadsheets/d/1AbCdEfGhIjK/edit#gid=0', '1AbCdEfGhIjK'],
+    ['https://drive.google.com/drive/folders/1AbCdEfGhIjK?usp=sharing', '1AbCdEfGhIjK'],
+    ['https://drive.google.com/open?id=1AbCdEfGhIjK', '1AbCdEfGhIjK'],
+    ['1AbCdEfGhIjK', '1AbCdEfGhIjK'],
+  ])('reads %s', (input, id) => expect(parseDriveRef(input)).toBe(id));
+
+  it('rejects other hosts, junk and empty input', () => {
+    expect(parseDriveRef('https://evil.example/file/d/1AbCdEfGhIjK')).toBeNull();
+    expect(parseDriveRef('https://notgoogle.com/file/d/1AbCdEfGhIjK')).toBeNull();
+    expect(parseDriveRef('not a link')).toBeNull();
+    expect(parseDriveRef('')).toBeNull();
+    expect(parseDriveRef(undefined)).toBeNull();
+  });
+});
+
+describe('safeName', () => {
+  it('cannot escape the destination or name a reserved device', () => {
+    expect(safeName('../../etc/passwd')).not.toMatch(/[\\/]/);
+    expect(safeName('..')).toBe('_');
+    expect(safeName('a/b\\c')).toBe('a_b_c');
+    expect(safeName('CON.txt')).toBe('_CON.txt');
+    expect(safeName('')).toBe('file');
+    expect(safeName('x'.repeat(500)).length).toBe(200);
+  });
+});
+
+describe('planDownload', () => {
+  it('exports Google-native files as Office formats, or PDF on request', () => {
+    expect(planDownload({ id: 'a', name: 'Spec', mimeType: DOC })).toMatchObject({
+      kind: 'export',
+      fileName: 'Spec.docx',
+    });
+    expect(planDownload({ id: 'a', name: 'Plan.xlsx', mimeType: SHEET })).toMatchObject({ fileName: 'Plan.xlsx' });
+    expect(planDownload({ id: 'a', name: 'Spec', mimeType: DOC }, { pdf: true })).toMatchObject({
+      mimeType: 'application/pdf',
+      fileName: 'Spec.pdf',
+    });
+  });
+  it('downloads plain files, walks folders, and skips native types with no export', () => {
+    expect(planDownload({ id: 'a', name: 'x.patch', mimeType: 'text/plain' })).toEqual({
+      kind: 'download',
+      fileName: 'x.patch',
+    });
+    expect(planDownload({ id: 'a', name: 'd', mimeType: FOLDER })).toEqual({ kind: 'folder' });
+    expect(planDownload({ id: 'a', name: 'f', mimeType: 'application/vnd.google-apps.form' }).kind).toBe('unsupported');
+  });
+});
+
+describe('copyFromDrive', () => {
+  const tree = {
+    root: { name: 'Handoff', mimeType: FOLDER, children: ['f1', 'f2', 'sub'] },
+    f1: { name: 'a.patch', mimeType: 'text/plain', content: 'diff --git' },
+    f2: { name: '../escape.txt', mimeType: 'text/plain', content: 'x' },
+    sub: { name: 'Notes', mimeType: FOLDER, children: ['d1'] },
+    d1: { name: 'Spec', mimeType: DOC, content: 'doc-bytes' },
+  };
+
+  it('copies a folder recursively, sanitises names, and reports size and sha256', async () => {
+    const io = memoryIo();
+    const manifest = await copyFromDrive('root', '/out', {}, { client: fakeDrive(tree), io });
+    expect(manifest.map((entry) => entry.path).sort()).toEqual([
+      '/out/Handoff/Notes/Spec.docx',
+      '/out/Handoff/__escape.txt',
+      '/out/Handoff/a.patch',
+    ]);
+    const patch = manifest.find((entry) => entry.path.endsWith('a.patch'));
+    expect(patch.bytes).toBe(10);
+    expect(patch.sha256).toBe(createHash('sha256').update('diff --git').digest('hex'));
+    expect(io.files.get('/out/Handoff/a.patch')).toBe('diff --git');
+  });
+
+  it('refuses to overwrite unless forced', async () => {
+    const io = memoryIo(['/out/a.patch']);
+    const single = { x: { name: 'a.patch', mimeType: 'text/plain', content: 'new' } };
+    await expect(copyFromDrive('x', '/out', {}, { client: fakeDrive(single), io })).rejects.toThrow(/already exists/);
+    expect(io.files.get('/out/a.patch')).toBe('old');
+    await copyFromDrive('x', '/out', { force: true }, { client: fakeDrive(single), io });
+    expect(io.files.get('/out/a.patch')).toBe('new');
+  });
+
+  it('enforces --max-files and --max-bytes', async () => {
+    await expect(
+      copyFromDrive('root', '/out', { maxFiles: 1 }, { client: fakeDrive(tree), io: memoryIo() })
+    ).rejects.toThrow(/max-files/);
+    const big = { x: { name: 'big.bin', mimeType: 'application/octet-stream', size: '999' } };
+    await expect(
+      copyFromDrive('x', '/out', { maxBytes: 10 }, { client: fakeDrive(big), io: memoryIo() })
+    ).rejects.toThrow(/max-bytes/);
+  });
+
+  it('records, rather than fails on, a Google-native type it cannot export', async () => {
+    const form = { x: { name: 'Form', mimeType: 'application/vnd.google-apps.form' } };
+    const manifest = await copyFromDrive('x', '/out', {}, { client: fakeDrive(form), io: memoryIo() });
+    expect(manifest).toEqual([{ id: 'x', status: 'skipped', reason: expect.stringContaining('no export') }]);
+  });
+});
+
+describe('createDriveClient', () => {
+  it('sends the token only as an Authorization header, never in the URL', async () => {
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      seen.push({ url, init });
+      return {
+        ok: true,
+        json: async () => ({ id: 'x', name: 'n', mimeType: 'text/plain' }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    const client = createDriveClient({ token: 'secret-token', fetchImpl });
+    await client.metadata('x');
+    await client.bytes('x', { kind: 'download' });
+    await client.bytes('x', { kind: 'export', mimeType: 'application/pdf' });
+    for (const { url, init } of seen) {
+      expect(url).not.toContain('secret-token');
+      expect(init.headers.Authorization).toBe('Bearer secret-token');
+    }
+    expect(seen[2].url).toContain('/export?mimeType=application%2Fpdf');
+  });
+
+  it('without a token uses the public download URL and explains an unreadable file without leaking anything', async () => {
+    const seen = [];
+    const client = createDriveClient({
+      fetchImpl: async (url) => {
+        seen.push(url);
+        return { ok: false, status: 404 };
+      },
+    });
+    await expect(client.bytes('x', { kind: 'download' })).rejects.toThrow(/not public; set GOOGLE_DRIVE_ACCESS_TOKEN/);
+    expect(seen[0]).toContain('drive.usercontent.google.com/download?id=x');
+  });
+
+  it('describes an expired token', async () => {
+    const client = createDriveClient({ token: 't', fetchImpl: async () => ({ ok: false, status: 401 }) });
+    await expect(client.metadata('x')).rejects.toThrow(/rejected or has expired/);
+  });
+});
+
+describe('parseArgs', () => {
+  it('reads options and links', () => {
+    const o = parseArgs(['a', 'b', '--out', 'dir', '--pdf', '--force', '--max-files', '5']);
+    expect(o).toMatchObject({ refs: ['a', 'b'], out: 'dir', pdf: true, force: true, maxFiles: 5 });
+  });
+  it('rejects missing links, unknown options and bad numbers', () => {
+    expect(() => parseArgs([])).toThrow(/at least one/);
+    expect(() => parseArgs(['a', '--nope'])).toThrow(/unknown option/);
+    expect(() => parseArgs(['a', '--max-files', '0'])).toThrow(/positive integer/);
+    expect(() => parseArgs(['a', '--out'])).toThrow(/--out needs/);
+  });
+});
