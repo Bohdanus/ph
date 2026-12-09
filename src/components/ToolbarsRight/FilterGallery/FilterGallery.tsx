@@ -88,12 +88,16 @@ const FilterGallery: React.FC<{}> = () => {
         ))}
       </div>
 
+      {stack.filters.length === 0 && (
+        <p className="m-0 text-[11px] text-gray-500 dark:text-gray-400" data-testid="filter-gallery-empty">
+          No filters yet
+        </p>
+      )}
       <ol
         aria-label="Applied filters"
         className="m-0 flex list-none flex-col gap-1 p-0"
         data-testid="filter-gallery-stack"
       >
-        {stack.filters.length === 0 && <li className="text-[11px] text-gray-500 dark:text-gray-400">No filters yet</li>}
         {stack.filters.map((entry, index) => (
           <li key={entry.id} className="flex items-center gap-1 text-[11px]" data-testid="filter-gallery-entry">
             <label className="flex items-center gap-1">

@@ -121,7 +121,7 @@ No proposal code was carried over. It was a clean reimplementation, shaped by th
 | `npx vitest run src/components/DesktopHeader toolbar-mapping.test.ts src/util/__tests__ src/contexts/__tests__/history`                                                       | 96 files, 3371 passed, 119 expected-fail                                                                                                             |
 | `npm test` (full unit suite)                                                                                                                                                  | 507 files: 15,338 passed, 199 expected-fail, 29 skipped. The first run had 3 failures; on the committed tree all 3 pass on re-run (see the next row) |
 | re-run of the 3: `skills-mirrors.test.mjs`, `StoreContext.boundary-gates.test.ts`, `text.test.ts`                                                                             | 3 files, 165 passed                                                                                                                                  |
-| `npm run test:e2e -- e2e/filter-gallery-invert.spec.ts --workers=1` (Chrome for Testing 156.0.8078.80)                                                                        | 2 passed                                                                                                                                             |
+| `npm run test:e2e -- e2e/filter-gallery-invert.spec.ts --workers=1` (Chrome for Testing 156.0.8078.80)                                                                        | 2 passed at the first push; 4 passed after the review round (autosave-draft and no-WebGL2 tests added)                                               |
 
 **What the e2e asserts:**
 
@@ -156,7 +156,7 @@ against the CPU `invertPixels` (0 mismatches) and pins the GLSL lines it transcr
   redo. A PSD or PNG save-and-open was not run for this slice.
 - **WebGL2 missing, or context loss, in a real browser.** The CPU fallback and the GPU-failure
   fallback are unit-tested with a stubbed context only.
-- **The FilterGallery component** has no component-level unit test. It is covered by the e2e only.
+- **The FilterGallery component** was first covered by the e2e only; the review round added `FilterGallery.test.tsx` (button wiring, labels, double Apply).
 - **Platforms.** Windows and macOS were not run: Linux, WSL, Chrome 156 only. HiDPI projects were not
   run.
 
