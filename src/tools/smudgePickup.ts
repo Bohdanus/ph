@@ -9,7 +9,7 @@ import {
 } from '../util/smudge-linear-color.ts';
 import { SMUDGE_DEFAULT_SPACING, emitStrokeDabs, type Dab } from '../util/smudge-spline.ts';
 import type { Size } from '../contexts/general-types.ts';
-import type { SmudgeToolArgs } from './smudge.ts';
+import { smudge, type SmudgeToolArgs } from './smudge.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -22,6 +22,11 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
  * different, by design: colour now travels along the whole stroke).
  *
  * It is NOT registered anywhere. Wiring it in is the integrator's change; see the handoff.
+ *
+ * RESOURCE BUDGET. The engine works on a Float32 copy of the stroke's bounding region, about 37
+ * bytes per pixel (about 68 with `preserveTexture`). A long stroke across a big canvas could
+ * therefore need gigabytes, so a stroke whose region exceeds the budget below is handed to the
+ * shipped `smudge` processor instead of risking an out-of-memory tab.
  */
 export type SmudgePickupToolArgs = SmudgeToolArgs & {
   /** Start the stroke from the foreground colour, mixed in by `strength`. */
@@ -52,6 +57,11 @@ export const SMUDGE_TEXTURE_SCALE_MAX = 16;
 
 /** Spacing as a fraction of the diameter. It is a quality constant, not a setting: the decay laws are spacing-invariant. */
 export const SMUDGE_PICKUP_SPACING = SMUDGE_DEFAULT_SPACING;
+
+/** Region pixels above which the stroke falls back to the shipped smudge: about 0.9 GB of working memory. */
+export const SMUDGE_PICKUP_MAX_REGION_PIXELS = 24_000_000;
+/** The same limit with `preserveTexture`, whose guided filter needs about twice the working memory. */
+export const SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS = 8_000_000;
 
 export type PixelRect = { x: number; y: number; width: number; height: number };
 
@@ -238,6 +248,11 @@ export const smudgePickupRgba8InPlace = (
   return { left: dirty.left + x, top: dirty.top + y, right: dirty.right + x, bottom: dirty.bottom + y };
 };
 
+/** Whether the planned region fits the working-memory budget of the pickup engine. */
+export const smudgePickupWithinBudget = (plan: SmudgePickupPlan, args: SmudgePickupToolArgs): boolean =>
+  plan.region.width * plan.region.height <=
+  (args.preserveTexture === true ? SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS : SMUDGE_PICKUP_MAX_REGION_PIXELS);
+
 /** `Size` reduced to the integer extents a pixel buffer can address. */
 const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
 
@@ -252,6 +267,10 @@ const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, 
 export const smudgePickup =
   ({ bitmap, size }: ProcessorToolParams) =>
   (args: SmudgePickupToolArgs): ToolResult => {
+    const plan = planSmudgePickup(args, { width: extent(size.width), height: extent(size.height) });
+    // Decided before any allocation: a stroke too large for the engine never builds its canvas here.
+    if (plan && !smudgePickupWithinBudget(plan, args)) return smudge({ bitmap, size })(args);
+
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
 
@@ -259,8 +278,6 @@ export const smudgePickup =
 
     if (!Array.isArray(args.points) || args.points.length === 0) return [canvas];
     if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
-
-    const plan = planSmudgePickup(args, { width: extent(size.width), height: extent(size.height) });
     if (!plan) return [canvas];
 
     const { x, y, width, height } = plan.region;
