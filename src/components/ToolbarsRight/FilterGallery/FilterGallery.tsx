@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useFilterGallery } from '../../../hooks/useFilterGallery.ts';
 import {
@@ -49,8 +49,19 @@ const FilterGallery: React.FC<{}> = () => {
 
   const reset = () => setToolArgs({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
 
+  // Apply is async; a second click before it settles would commit the same stack twice.
+  const applyingRef = useRef(false);
+  const [applying, setApplying] = useState(false);
   const handleApply = async () => {
-    if (await applyStack(stack)) reset();
+    if (applyingRef.current) return;
+    applyingRef.current = true;
+    setApplying(true);
+    try {
+      if (await applyStack(stack)) reset();
+    } finally {
+      applyingRef.current = false;
+      setApplying(false);
+    }
   };
 
   const handleCancel = () => {
@@ -99,18 +110,18 @@ const FilterGallery: React.FC<{}> = () => {
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
               disabled={index === 0}
               onClick={() => update(moveFilter(stack, index, index - 1))}
-              aria-label={`Move ${labelOf(entry.type)} down`}
+              aria-label={`Move ${labelOf(entry.type)} up`}
             >
-              ↓
+              ↑
             </button>
             <button
               type="button"
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
               disabled={index === stack.filters.length - 1}
               onClick={() => update(moveFilter(stack, index, index + 1))}
-              aria-label={`Move ${labelOf(entry.type)} up`}
+              aria-label={`Move ${labelOf(entry.type)} down`}
             >
-              ↑
+              ↓
             </button>
             <button
               type="button"
@@ -129,7 +140,7 @@ const FilterGallery: React.FC<{}> = () => {
           type="button"
           className={PRIMARY_BUTTON}
           onClick={() => void handleApply()}
-          disabled={!hasActive}
+          disabled={!hasActive || applying}
           data-testid="filter-gallery-apply"
         >
           Apply

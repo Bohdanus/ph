@@ -172,3 +172,23 @@ against the CPU `invertPixels` (0 mismatches) and pins the GLSL lines it transcr
 3. **The proposal's other ~128 filters.** Should each come in through this stack and runner, one
    verified filter at a time, with its own GPU-vs-CPU test, as the catalog's disabled entries
    assume?
+
+## Addendum 2026-12-09: review round before landing
+
+Reviewers: Dot's v3 hardening supplement (document 6), a free Nemotron 3 Ultra read-only review of the
+filter sources, and a Sonnet review of the final diff. Every free-model finding was checked against the
+code before acting.
+
+| Finding                                                                          | Verdict                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Move buttons swapped (the ↓ button moved the entry toward the top)               | **Real, fixed.** Up now moves toward index 0; covered by `FilterGallery.test.tsx` (wiring and labels)                                                                                                                                                                    |
+| Apply stays enabled while the async commit runs, so a double click commits twice | **Real, fixed.** A ref guard plus a disabled button; covered by a unit test that clicks twice                                                                                                                                                                            |
+| `createSelectionAlphaMask(selection, size, selection)`                           | **False.** The same call is in the `curves` processor in `src/tools/curves.ts`; the third argument is the snapshot fallback                                                                                                                                              |
+| `previewLayers.current` read from store state                                    | **False.** The store exposes the ref; the e2e preview/Cancel/Apply flow depends on it and passes                                                                                                                                                                         |
+| The shader test never runs WebGL2                                                | Already covered: the e2e test compiles and links the real shaders and compares bytes with the CPU path                                                                                                                                                                   |
+| Gallery draft leaking through autosave (Dot's P0 hypothesis)                     | **Not reproduced for Cancel.** New e2e: draft previewed for 14 s, Cancel, 14 s, reload, Recover restores the original pixels. A reload with the gallery still open restores the draft, as it does for every previewing tool (autosave snapshots live previews by design) |
+| No-WebGL2 browser                                                                | New e2e overrides `OffscreenCanvas.getContext('webgl2')` to null: the preview and Apply run on the CPU backend and give the same pixels                                                                                                                                  |
+
+Still not tested: context loss in the middle of a run, saving and reopening a real PNG or PSD file,
+UI-level transparency, and Windows or macOS. Only one filter is available, so two-entry ordering is
+checked by the pure `moveFilter` unit tests and the button wiring, not end to end.

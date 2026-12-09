@@ -57,6 +57,28 @@ async function storedHistoryIndex(page: Page): Promise<number> {
   });
 }
 
+/** The autosave record's `savedAt`, or -1 when nothing is stored. Changes on every autosave write. */
+async function storedSavedAt(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const record = await new Promise<{ metadata: { savedAt: number } } | null>((resolve, reject) => {
+        const request = db.transaction('documents', 'readonly').objectStore('documents').get('current');
+        request.onsuccess = () => resolve(request.result ?? null);
+        request.onerror = () => reject(request.error);
+      });
+      return record?.metadata.savedAt ?? -1;
+    } finally {
+      db.close();
+    }
+  });
+}
+
 /** The History panel's rows, newest first. */
 const historyRows = (page: Page) => page.getByRole('listitem', { name: 'Click to go back to this state' });
 
@@ -262,5 +284,81 @@ test.describe('Filter Gallery: Invert end to end', () => {
     // Recovery opens the stored document as a new history (one `open document` state), as it does
     // for every tool on main, so the reopened pixels come from the stored document, not a replay.
     await expect(historyRows(page), 'recovery starts a new history').toHaveCount(1);
+  });
+
+  test('a cancelled gallery draft never survives autosave recovery', async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await page.keyboard.press('m');
+    await page.keyboard.press(`${MOD}+a`);
+    await waitForCommittedAnts(page, 'Ctrl+A selects the whole 800x600 document');
+    await page.keyboard.press(`${MOD}+j`);
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    await openFilterGallery(page);
+    // The copy is autosaved first, so the stored record is a dirty document the draft can overwrite.
+    await expect
+      .poll(() => storedSavedAt(page), { message: 'the copy is autosaved', timeout: 30_000 })
+      .toBeGreaterThan(0);
+    const beforeDraft = await storedSavedAt(page);
+
+    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
+    await expectDocumentLevel(page, 0, 'the draft previews the inverted layer');
+    // Give autosave every chance to snapshot the draft (it runs at most every 10 s).
+    await page.waitForTimeout(14_000);
+    const draftWasStored = (await storedSavedAt(page)) > beforeDraft;
+
+    await page.getByTestId('filter-gallery-cancel').click();
+    await expectDocumentLevel(page, 255, 'Cancel restores the original pixels');
+    await page.waitForTimeout(14_000);
+    test.info().annotations.push({ type: 'draft-autosaved-while-open', description: String(draftWasStored) });
+
+    await page.addInitScript((key) => {
+      try {
+        window.sessionStorage.removeItem(key);
+      } catch {
+        // Opaque origins have no session storage.
+      }
+    }, E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
+    const accept = (dialog: { type(): string; accept(): Promise<void> }) => {
+      if (dialog.type() === 'beforeunload') void dialog.accept();
+    };
+    page.on('dialog', accept);
+    try {
+      await page.reload();
+    } finally {
+      page.off('dialog', accept);
+    }
+    await expect(page.getByTestId('autosave-recovery-banner')).toBeVisible();
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    await expectDocumentLevel(page, 255, 'the recovered document holds the original pixels, not the cancelled draft');
+  });
+
+  test('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
+    await page.addInitScript(() => {
+      const original = OffscreenCanvas.prototype.getContext as (
+        this: OffscreenCanvas,
+        type: string,
+        ...rest: unknown[]
+      ) => unknown;
+      OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, type: string, ...rest: unknown[]) {
+        return type === 'webgl2' ? null : original.call(this, type, ...rest);
+      } as typeof OffscreenCanvas.prototype.getContext;
+    });
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await page.keyboard.press('m');
+    await page.keyboard.press(`${MOD}+a`);
+    await waitForCommittedAnts(page, 'Ctrl+A selects the whole 800x600 document');
+    await page.keyboard.press(`${MOD}+j`);
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    await openFilterGallery(page);
+
+    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
+    await expectDocumentLevel(page, 0, 'the CPU preview shows the inverted layer');
+    expect(await lastFilterBackend(page), 'the preview ran on the CPU').toBe('cpu');
+    await page.getByTestId('filter-gallery-apply').click();
+    await expectDocumentLevel(page, 0, 'Apply commits the same inverted pixels');
+    expect(await lastFilterBackend(page)).toBe('cpu');
   });
 });
