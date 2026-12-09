@@ -328,6 +328,8 @@ function getIncrementalDodgeBurnArgs(prevArgs: ToolArgs | undefined, currArgs: T
 
   if (prev.exposure !== curr.exposure) return null;
   if (prev.range !== curr.range) return null;
+  // Protect Tones switches the arithmetic, so a mid-stroke toggle cannot extend the old preview.
+  if ((prev.protectTones === true) !== (curr.protectTones === true)) return null;
   if (prev.size !== curr.size) return null;
   if (prev.hardness !== curr.hardness) return null;
 
