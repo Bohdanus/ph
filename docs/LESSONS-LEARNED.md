@@ -1,0 +1,78 @@
+# Lessons learned (recurring gotchas)
+
+Rule: when an agent hits the same gotcha twice, or loses more than ~15 minutes to one, add it
+here with the symptom, the cause and the fix, then land the doc on `main` through the normal
+path. Keep entries short and verified; delete an entry when the underlying cause is fixed in code.
+
+## Git and publishing
+
+### `git push` dies with "Connection ... closed by remote host" during the pre-push gate
+
+- **Symptom:** the gate runs for 6–17 minutes, then the push fails with
+  `Connection to github.com closed by remote host`; the remote ref did not move.
+- **Cause:** git opens the SSH connection before the hook runs, and it sits idle for the whole
+  gate, so it times out.
+- **Fix:** send keepalives for that one push, without editing any SSH config:
+  `GIT_SSH_COMMAND="ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=200 -o TCPKeepAlive=yes" git push …`.
+  Run it in the background and wait for the completion notice. Do not use `--no-verify` on origin.
+- **Not the cause:** the `[ph-heavy] gate:push: heavy slot held` line only reports that the
+  caller obtained the slot.
+
+### A non-fast-forward rejection after a 17-minute gate
+
+- **Symptom:** the gate passes, then `failed to push some refs`.
+- **Cause:** another publisher landed while the gate ran.
+- **Fix:** re-read the remote (`git ls-remote`), check ancestry and whether the tree is already
+  contained (`git merge-tree --write-tree A B` equal to A's tree means the merge adds nothing),
+  and drop a superseded merge instead of replaying it.
+
+### `git fetch origin main` does not update `origin/main`
+
+- **Symptom:** an ancestry check against `origin/main` says a commit is missing, or origin looks
+  rewound.
+- **Cause:** a bare `git fetch <remote> <branch>` only writes `FETCH_HEAD` here.
+- **Fix:** `git fetch origin '+refs/heads/main:refs/remotes/origin/main'`, and confirm with
+  `git ls-remote` before trusting an ancestry result.
+
+### Origin and mirror differ by SHA but not by content
+
+- **Symptom:** origin and mirror `main` have different SHAs.
+- **Cause:** one side holds extra merge commits.
+- **Fix:** compare `git rev-parse <ref>^{tree}` on both heads; equal trees mean no work is missing.
+  Fast-forward origin to the mirror head to restore SHA parity.
+
+## Docs and commits
+
+- **Every tracked `.md` must be indexed in `docs/README.md`.** `scripts/__tests__/docs-index.test.mjs`
+  runs in the pre-push gate and rejects the push otherwise (this cost one 17-minute round trip).
+  Add the README row in the same commit as the new file.
+- **lint-staged reformats `.md` on commit,** so the first commit attempt is refused. Run
+  `npx prettier --write` on new docs before committing.
+- A `sed` that replaces a placeholder in a prettier-formatted table can miss because prettier pads
+  cells. Match with a regex, or edit before formatting.
+
+## Tests
+
+- **Full-suite failures under load are not proof of a regression.** The full unit suite produced
+  timeouts and a 7-test failure while other agents held CPU; the same tree passed on re-run. Re-run
+  once, then compare with the failing test names before blaming a change.
+- The boundary gate checks tracked content: stage new files before running the full suite.
+- **Autosave runs at most every 10 s.** Do not poll IndexedDB `historyIndex` for less; read the
+  History panel rows instead. Recovery opens a new one-row history, so assert one row, not undo.
+- Switching from the Marquee tool to a menu tool records a `Selection` history entry (Curves does
+  the same on main). Take a baseline history count after the tool opens.
+
+## Tooling
+
+- `sleep N && cmd` in the Bash tool is blocked. Run the command in the background and wait for the
+  completion notice, or use an until-loop under Monitor.
+- Lint rule `react-hooks/purity` rejects `Date.now()` in render paths; derive ids deterministically.
+- `erasableSyntaxOnly` rejects TypeScript parameter properties; assign the field in the constructor.
+
+## King (coordination database)
+
+- Never supply `code` when inserting a message; the server assigns it (PEWORK-73 (a King work item) makes this
+  structural). Insert as `to_kind='agent'` with `source='native'`.
+- State changes need `set_config('app.actor', <uuid>, true)` in the same transaction.
+- Supersession check before publishing: reconcile the ticket, attempt and digest, and verify
+  ancestry, so contained work is not replayed (King message PEMSG-610 recorded duplicate landings).
