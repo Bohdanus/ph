@@ -1,0 +1,539 @@
+import { spawn } from 'node:child_process';
+import * as fsPromises from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isEntryPoint } from './lib/entrypoint.mjs';
+import {
+  MAX_FREE_COMPLETION_MAX_TOKENS,
+  NEMOTRON_3_ULTRA_FREE_MODEL,
+  NEMOTRON_COMPLETION_TIMEOUT_MS,
+} from './lib/free-model-policy.mjs';
+
+/**
+ * Parallel batch runner for read-only free-model review prompts.
+ *
+ * Several `free-model-pool.mjs` runs that share one quarantine file collide on its
+ * lock ("Quarantine state lock is held by process ..."). Each job here therefore gets its
+ * own pair of state files in a per-run temporary directory, passed through the
+ * environment variables the pool already reads. Jobs start from empty state: the shared
+ * quarantine and cooldown data are neither read nor updated by a batch.
+ */
+
+export const DEFAULT_CONCURRENCY = 3;
+export const MAX_CONCURRENCY = 6;
+export const DEFAULT_RETRIES = 1;
+export const MAX_RETRIES = 5;
+export const DEFAULT_PROVIDER = 'kilo';
+export const DEFAULT_MODEL = NEMOTRON_3_ULTRA_FREE_MODEL;
+export const DEFAULT_MAX_TOKENS = 8192;
+export const DEFAULT_RETRY_DELAY_MS = 5_000;
+export const MIN_COMPLETION_BODY_BYTES = 100;
+/**
+ * Outer per-attempt cap. It must stay above the inner completion timeout, or the batch
+ * would kill a run the pool is still entitled to wait for and report it as a hang.
+ */
+export const JOB_HARD_TIMEOUT_MS = NEMOTRON_COMPLETION_TIMEOUT_MS + 5 * 60 * 1000;
+export const MAX_CAPTURED_STDOUT_BYTES = 4 * 1024 * 1024;
+export const MAX_CAPTURED_STDERR_BYTES = 64 * 1024;
+const KILL_GRACE_MS = 5_000;
+const MAX_DETAIL_CHARS = 160;
+const PROMPT_EXTENSION = '.txt';
+const POOL_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), 'free-model-pool.mjs');
+const SHORT_ANSWER = /^(?:none|no findings?|no issues?|no problems?|n\/a)[.!\s]*$/i;
+const LOCK_PATTERN = /state lock is held/i;
+const ERROR_LINE_PATTERN = /No free model completed[^\n]*/;
+const TIMEOUT_PATTERN = /exceeded \d+ ms|timed out|timeout/i;
+
+export function usage() {
+  return (
+    'Usage: node scripts/free-review-batch.mjs --prompts <dir-or-files...> --out-dir <dir>\n' +
+    `       [--concurrency N (default ${DEFAULT_CONCURRENCY}, max ${MAX_CONCURRENCY})] [--retries R (default ${DEFAULT_RETRIES}, max ${MAX_RETRIES})]\n` +
+    `       [--provider ID (default ${DEFAULT_PROVIDER})] [--model ID (default ${DEFAULT_MODEL})] [--max-tokens N (default ${DEFAULT_MAX_TOKENS})]\n` +
+    `A directory contributes its ${PROMPT_EXTENSION} files. Each prompt X runs through scripts/free-model-pool.mjs and writes X.out in --out-dir.\n` +
+    'Writes summary.json and, last, done.flag. Exits non-zero if any job failed. Prompt contents are never printed.\n'
+  );
+}
+
+function parseInteger(value, name, min, max, errors) {
+  if (!/^\d+$/.test(value ?? '')) {
+    errors.push(`${name} must be an integer from ${min} to ${max}.`);
+    return undefined;
+  }
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    errors.push(`${name} must be an integer from ${min} to ${max}.`);
+    return undefined;
+  }
+  return number;
+}
+
+/** Pure argument parsing. Returns `{ help }` or `{ errors }` or `{ options }`. */
+export function parseArgs(argv) {
+  const errors = [];
+  const options = {
+    prompts: [],
+    outDir: undefined,
+    concurrency: DEFAULT_CONCURRENCY,
+    retries: DEFAULT_RETRIES,
+    provider: DEFAULT_PROVIDER,
+    model: DEFAULT_MODEL,
+    maxTokens: DEFAULT_MAX_TOKENS,
+  };
+  const scalarFlags = new Set(['--out-dir', '--concurrency', '--retries', '--provider', '--model', '--max-tokens']);
+  const tokens = [];
+  for (const arg of argv) {
+    const equals = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    if (equals > 0) tokens.push(arg.slice(0, equals), arg.slice(equals + 1));
+    else tokens.push(arg);
+  }
+  if (tokens.includes('--help') || tokens.includes('-h')) return { help: true };
+
+  const seen = new Set();
+  for (let index = 0; index < tokens.length; index += 1) {
+    const flag = tokens[index];
+    if (flag === '--prompts') {
+      while (index + 1 < tokens.length && !tokens[index + 1].startsWith('--')) {
+        index += 1;
+        options.prompts.push(tokens[index]);
+      }
+      seen.add(flag);
+      continue;
+    }
+    if (!scalarFlags.has(flag)) {
+      errors.push(`Unknown argument: ${flag.startsWith('--') ? flag : 'positional values need --prompts'}.`);
+      // Skip the unknown flag's own value so it is not reported a second time.
+      if (flag.startsWith('--') && tokens[index + 1] !== undefined && !tokens[index + 1].startsWith('--')) index += 1;
+      continue;
+    }
+    if (seen.has(flag)) errors.push(`${flag} was given more than once.`);
+    seen.add(flag);
+    const value = tokens[index + 1];
+    if (value === undefined || (value.startsWith('--') && value.length > 2)) {
+      errors.push(`${flag} needs a value.`);
+      continue;
+    }
+    index += 1;
+    switch (flag) {
+      case '--out-dir':
+        options.outDir = value;
+        break;
+      case '--concurrency':
+        options.concurrency = parseInteger(value, '--concurrency', 1, MAX_CONCURRENCY, errors) ?? options.concurrency;
+        break;
+      case '--retries':
+        options.retries = parseInteger(value, '--retries', 0, MAX_RETRIES, errors) ?? options.retries;
+        break;
+      case '--max-tokens':
+        options.maxTokens =
+          parseInteger(value, '--max-tokens', 1, MAX_FREE_COMPLETION_MAX_TOKENS, errors) ?? options.maxTokens;
+        break;
+      case '--provider':
+        if (!/^[A-Za-z0-9_-]+$/.test(value)) errors.push('--provider must be a provider ID such as kilo.');
+        else options.provider = value;
+        break;
+      case '--model':
+        if (!/^[A-Za-z0-9_./:-]+$/.test(value)) errors.push('--model must be a model ID.');
+        else options.model = value;
+        break;
+      default:
+        break;
+    }
+  }
+  if (options.prompts.length === 0) errors.push('--prompts needs at least one directory or file.');
+  if (!options.outDir) errors.push('--out-dir is required.');
+  return errors.length > 0 ? { errors } : { options };
+}
+
+/**
+ * Expands directories into their prompt files, in sorted order, and drops duplicates.
+ * `fs` is injectable: `{ stat, readdir }` from node:fs/promises.
+ */
+export async function resolvePromptFiles(inputs, { stat = fsPromises.stat, readdir = fsPromises.readdir } = {}) {
+  const files = [];
+  const seen = new Set();
+  for (const input of inputs) {
+    const absolute = resolve(input);
+    let info;
+    try {
+      info = await stat(absolute);
+    } catch {
+      throw new Error(`Prompt path does not exist: ${input}`);
+    }
+    const found = [];
+    if (info.isDirectory()) {
+      const names = (await readdir(absolute)).filter((name) => extname(name) === PROMPT_EXTENSION).sort();
+      for (const name of names) found.push(join(absolute, name));
+    } else {
+      found.push(absolute);
+    }
+    for (const file of found) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      files.push(file);
+    }
+  }
+  if (files.length === 0) throw new Error(`No ${PROMPT_EXTENSION} prompt files were found.`);
+  return files;
+}
+
+/** One unique, filesystem-safe job name per prompt file (`X.txt` becomes `X`). */
+export function assignJobNames(files) {
+  const used = new Set();
+  return files.map((file) => {
+    const extension = extname(file);
+    const raw = basename(file, extension).replace(/[^A-Za-z0-9._-]/g, '_') || 'prompt';
+    let name = raw;
+    for (let suffix = 2; used.has(name); suffix += 1) name = `${raw}-${suffix}`;
+    used.add(name);
+    return { name, promptFile: file };
+  });
+}
+
+/** The environment for one job: private copies of both state files that the pool reads. */
+export function buildJobEnv(baseEnv, stateDir, jobName) {
+  return {
+    ...baseEnv,
+    FREE_MODEL_QUARANTINE_FILE: join(stateDir, `${jobName}.quarantine.json`),
+    FREE_MODEL_POOL_STATE_FILE: join(stateDir, `${jobName}.pool-state.json`),
+  };
+}
+
+export function buildPoolArgs({ promptFile, provider, model, maxTokens }, poolScript = POOL_SCRIPT) {
+  return [
+    poolScript,
+    '--prompt-file',
+    promptFile,
+    '--provider',
+    provider,
+    '--model',
+    model,
+    '--max-tokens',
+    String(maxTokens),
+  ];
+}
+
+const truncate = (value) => (value.length > MAX_DETAIL_CHARS ? `${value.slice(0, MAX_DETAIL_CHARS)}...` : value);
+
+/**
+ * Splits the pool's stdout into header and completion body. The header is the `[source/model]`
+ * line through the first blank line; a header with nothing after it has no body.
+ */
+export function splitCompletion(stdout) {
+  const text = String(stdout ?? '').replace(/\r\n/g, '\n');
+  if (!text.startsWith('[')) return { header: null, body: text.trim() };
+  const blank = text.indexOf('\n\n');
+  if (blank < 0) return { header: text.trim(), body: '' };
+  return { header: text.slice(0, blank).trim(), body: text.slice(blank + 2).trim() };
+}
+
+/**
+ * Decides whether one attempt produced a usable completion.
+ * Returns `{ ok: true, bytes }` or `{ ok: false, reason, detail }` with reason one of
+ * `timeout`, `lock`, `error-line`, `error` or `empty`.
+ */
+export function classifyOutput({
+  code = 0,
+  signal = null,
+  stdout = '',
+  stderr = '',
+  timedOut = false,
+  spawnError = null,
+} = {}) {
+  if (spawnError) return { ok: false, reason: 'error', detail: truncate(`could not start: ${spawnError}`) };
+  if (timedOut) return { ok: false, reason: 'timeout', detail: 'killed after the batch hard timeout' };
+  const combined = `${stdout}\n${stderr}`;
+  if (LOCK_PATTERN.test(combined)) return { ok: false, reason: 'lock', detail: 'quarantine or pool state lock held' };
+  const errorLine = ERROR_LINE_PATTERN.exec(combined);
+  if (errorLine) {
+    return {
+      ok: false,
+      reason: TIMEOUT_PATTERN.test(errorLine[0]) ? 'timeout' : 'error-line',
+      detail: truncate(errorLine[0]),
+    };
+  }
+  if (code !== 0 || signal) {
+    return { ok: false, reason: 'error', detail: signal ? `terminated by ${signal}` : `exit code ${code}` };
+  }
+  const { header, body } = splitCompletion(stdout);
+  if (header === null) {
+    return String(stdout ?? '').trim() === ''
+      ? { ok: false, reason: 'empty', detail: 'no output' }
+      : { ok: false, reason: 'error', detail: 'output has no completion header' };
+  }
+  if (body === '') return { ok: false, reason: 'empty', detail: 'header only, no completion text' };
+  const bytes = Buffer.byteLength(body, 'utf8');
+  if (bytes < MIN_COMPLETION_BODY_BYTES && !SHORT_ANSWER.test(body)) {
+    return { ok: false, reason: 'empty', detail: `completion is ${bytes} bytes` };
+  }
+  return { ok: true, bytes };
+}
+
+/** Runs `worker(item, index)` over `items` with at most `limit` in flight; results keep input order. */
+export async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: lanes }, async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        try {
+          results[index] = await worker(items[index], index);
+        } catch (error) {
+          results[index] = { error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+    })
+  );
+  return results;
+}
+
+/** Runs one job, retrying failed attempts. `spawnJob` is injectable and must not reject. */
+export async function runJob(
+  job,
+  {
+    options,
+    stateDir,
+    baseEnv,
+    spawnJob,
+    sleep = () => Promise.resolve(),
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    now = Date.now,
+  }
+) {
+  const started = now();
+  const env = buildJobEnv(baseEnv, stateDir, job.name);
+  const args = buildPoolArgs({ promptFile: job.promptFile, ...options });
+  const maxAttempts = options.retries + 1;
+  let last = { code: null, signal: null, stdout: '', stderr: '', timedOut: false, spawnError: null };
+  let verdict;
+  let attempts = 0;
+  while (attempts < maxAttempts) {
+    attempts += 1;
+    try {
+      last = await spawnJob({ command: process.execPath, args, env, timeoutMs: JOB_HARD_TIMEOUT_MS });
+    } catch (error) {
+      last = { ...last, stdout: '', stderr: '', spawnError: error instanceof Error ? error.message : String(error) };
+    }
+    verdict = classifyOutput(last);
+    if (verdict.ok) break;
+    if (attempts < maxAttempts) await sleep(retryDelayMs);
+  }
+  return { job, attempts, verdict, output: last, durationMs: now() - started };
+}
+
+export function summarizeResult(result, outFile) {
+  const { job, attempts, verdict, durationMs } = result;
+  return {
+    name: job.name,
+    promptFile: job.promptFile,
+    outFile,
+    status: verdict.ok ? 'ok' : 'failed',
+    reason: verdict.ok ? null : verdict.reason,
+    detail: verdict.ok ? null : verdict.detail,
+    attempts,
+    bytes: verdict.ok ? verdict.bytes : Buffer.byteLength(result.output.stdout ?? '', 'utf8'),
+    durationMs,
+  };
+}
+
+export function formatTable(entries) {
+  const rows = entries.map((entry) => [
+    entry.name,
+    entry.status,
+    entry.reason ?? '-',
+    String(entry.attempts),
+    `${entry.bytes}B`,
+    `${(entry.durationMs / 1000).toFixed(1)}s`,
+  ]);
+  const header = ['job', 'status', 'reason', 'attempts', 'output', 'time'];
+  const widths = header.map((title, column) => Math.max(title.length, ...rows.map((row) => row[column].length)));
+  const render = (row) =>
+    row
+      .map((cell, column) => cell.padEnd(widths[column]))
+      .join('  ')
+      .trimEnd();
+  return [render(header), ...rows.map(render)].join('\n');
+}
+
+/**
+ * Runs the whole batch. Everything with a side effect is injectable: `spawnJob`, the
+ * filesystem operations, the clock and the sleep, so tests need no process or network.
+ */
+export async function runBatch(
+  options,
+  {
+    spawnJob,
+    fs = fsPromises,
+    baseEnv = process.env,
+    tempRoot = tmpdir(),
+    now = Date.now,
+    sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+    log = () => {},
+  } = {}
+) {
+  const outDir = resolve(options.outDir);
+  const files = await resolvePromptFiles(options.prompts, fs);
+  const jobs = assignJobNames(files);
+  await fs.mkdir(outDir, { recursive: true });
+  // A flag or summary from an earlier run would otherwise read as this run's completion.
+  await fs.rm(join(outDir, 'done.flag'), { force: true });
+  await fs.rm(join(outDir, 'summary.json'), { force: true });
+  const stateDir = await fs.mkdtemp(join(tempRoot, 'free-review-batch-'));
+  const started = now();
+  try {
+    const results = await runWithConcurrency(jobs, options.concurrency, async (job) => {
+      const result = await runJob(job, { options, stateDir, baseEnv, spawnJob, sleep, retryDelayMs, now });
+      const outFile = join(outDir, `${job.name}.out`);
+      await fs.writeFile(outFile, result.output.stdout ?? '', 'utf8');
+      const stderrText = result.verdict.ok ? '' : (result.output.stderr ?? '');
+      if (stderrText) await fs.writeFile(join(outDir, `${job.name}.err`), stderrText, 'utf8');
+      const entry = summarizeResult(result, outFile);
+      log(entry);
+      return entry;
+    });
+    const entries = results.map((entry, index) =>
+      entry.error === undefined
+        ? entry
+        : {
+            name: jobs[index].name,
+            promptFile: jobs[index].promptFile,
+            outFile: join(outDir, `${jobs[index].name}.out`),
+            status: 'failed',
+            reason: 'error',
+            detail: truncate(entry.error),
+            attempts: 0,
+            bytes: 0,
+            durationMs: 0,
+          }
+    );
+    const failed = entries.filter((entry) => entry.status !== 'ok').length;
+    const summary = {
+      model: options.model,
+      provider: options.provider,
+      concurrency: options.concurrency,
+      retries: options.retries,
+      total: entries.length,
+      ok: entries.length - failed,
+      failed,
+      durationMs: now() - started,
+      jobs: entries,
+    };
+    await fs.writeFile(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+    // Written last: its presence means every other file in the directory is final.
+    await fs.writeFile(join(outDir, 'done.flag'), failed === 0 ? 'done ok\n' : `done failed=${failed}\n`, 'utf8');
+    return { summary, entries };
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Default spawner: runs `command args` with captured, size-capped output, and kills the
+ * whole process group when `timeoutMs` passes. Never rejects.
+ */
+export function spawnPoolProcess(
+  { command, args, env, timeoutMs },
+  { spawnImpl = spawn, platform = process.platform } = {}
+) {
+  return new Promise((resolveResult) => {
+    const chunks = { stdout: [], stderr: [] };
+    const sizes = { stdout: 0, stderr: 0 };
+    const limits = { stdout: MAX_CAPTURED_STDOUT_BYTES, stderr: MAX_CAPTURED_STDERR_BYTES };
+    let timedOut = false;
+    let settled = false;
+    let killTimer;
+    let timer;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      resolveResult({
+        code: null,
+        signal: null,
+        timedOut,
+        spawnError: null,
+        ...result,
+        stdout: Buffer.concat(chunks.stdout).toString('utf8'),
+        stderr: Buffer.concat(chunks.stderr).toString('utf8'),
+      });
+    };
+    let child;
+    try {
+      child = spawnImpl(command, args, {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (error) {
+      finish({ spawnError: error.message });
+      return;
+    }
+    const signalGroup = (signal) => {
+      try {
+        if (platform === 'win32') child.kill(signal);
+        else process.kill(-child.pid, signal);
+      } catch {
+        // The process is already gone.
+      }
+    };
+    for (const stream of ['stdout', 'stderr']) {
+      child[stream].on('data', (chunk) => {
+        const room = limits[stream] - sizes[stream];
+        if (room > 0) chunks[stream].push(chunk.byteLength <= room ? chunk : chunk.subarray(0, room));
+        sizes[stream] += chunk.byteLength;
+      });
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup('SIGTERM');
+      killTimer = setTimeout(() => signalGroup('SIGKILL'), KILL_GRACE_MS);
+    }, timeoutMs);
+    child.once('error', (error) => finish({ spawnError: error.message }));
+    child.once('close', (code, signal) => finish({ code, signal }));
+  });
+}
+
+export async function main(
+  argv = process.argv.slice(2),
+  { stdout = process.stdout, stderr = process.stderr, ...deps } = {}
+) {
+  const parsed = parseArgs(argv);
+  if (parsed.help) {
+    stdout.write(usage());
+    return 0;
+  }
+  if (parsed.errors) {
+    stderr.write(`${parsed.errors.join('\n')}\n${usage()}`);
+    return 2;
+  }
+  let outcome;
+  try {
+    outcome = await runBatch(parsed.options, { spawnJob: spawnPoolProcess, ...deps });
+  } catch (error) {
+    stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 2;
+  }
+  const { summary, entries } = outcome;
+  stdout.write(`${formatTable(entries)}\n`);
+  stdout.write(
+    `${summary.ok}/${summary.total} ok, ${summary.failed} failed. Summary: ${join(resolve(parsed.options.outDir), 'summary.json')}\n`
+  );
+  return summary.failed === 0 ? 0 : 1;
+}
+
+if (isEntryPoint(import.meta.url)) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    });
+}

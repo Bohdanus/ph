@@ -25,6 +25,7 @@ import {
   zeroPriced,
 } from '../free-model-pool.mjs';
 import { COMPLETION_TIMEOUT_MS } from '../lib/free-model-kilo.mjs';
+import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 import { readQuarantineState } from '../lib/free-model-quarantine.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -408,7 +409,7 @@ describe('free model catalog filtering', () => {
       model,
       prompt: 'prompt',
       maxTokens: 4096,
-      timeoutMs: 12 * 60 * 1000,
+      timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS,
       providerOwned: true,
     });
   });
@@ -443,7 +444,7 @@ describe('free model catalog filtering', () => {
       model,
       prompt: 'prompt',
       maxTokens: 8192,
-      timeoutMs: 12 * 60 * 1000,
+      timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS,
     });
   });
 
@@ -484,7 +485,7 @@ describe('free model catalog filtering', () => {
       model,
       prompt: 'prompt',
       maxTokens: 8192,
-      timeoutMs: 12 * 60 * 1000,
+      timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS,
     });
   });
 
@@ -2183,7 +2184,7 @@ console.log(JSON.stringify({ type: 'step_finish', part: { reason: 'stop', cost: 
         command: '/missing-opencode',
         model: 'beam-free',
         prompt: 'prompt',
-        timeoutMs: 12 * 60 * 1000 + 1,
+        timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS + 1,
       })
     ).resolves.toMatchObject({ error: 'Invalid OpenCode timeout' });
   });
@@ -2366,7 +2367,11 @@ console.log(JSON.stringify({ type: 'step_finish', part: { reason: 'stop', cost: 
     expect(result).toMatchObject({ source: 'openrouter', model: 'o1:free', content: 'done' });
     expect(runKilo).toHaveBeenCalledTimes(1);
     expect(runKilo).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'nvidia/nemotron-3-ultra-550b-a55b:free', maxTokens: 4096, timeoutMs: 720_000 })
+      expect.objectContaining({
+        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        maxTokens: 4096,
+        timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS,
+      })
     );
     expect(result.requestCounts).toMatchObject({ kilo: 1, openrouter: 1 });
     expect(chat).toHaveBeenCalledTimes(1);
@@ -3173,7 +3178,7 @@ process.stdout.write('x'.repeat(2 * 1024 * 1024));`
     try {
       await completeWithFreeModel('prompt', { fetchImpl, openRouterKey: 'test', maxTokens: 1200 });
       expect(timeoutDurations).toContain(CONTROL_PLANE_TIMEOUT_MS);
-      expect(timeoutDurations).toContain(12 * 60 * 1000);
+      expect(timeoutDurations).toContain(NEMOTRON_COMPLETION_TIMEOUT_MS);
       expect(COMPLETION_TIMEOUT_MS).toBe(300_000);
       expect(JSON.parse(chat.mock.calls[0][1].body)).toMatchObject({
         max_tokens: 4096,
@@ -3613,7 +3618,7 @@ describe('free model runner CLI', () => {
           source: 'kilo',
           model,
           maxTokens: 8192,
-          timeoutMs: 12 * 60 * 1000,
+          timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS,
         })
       );
     } finally {

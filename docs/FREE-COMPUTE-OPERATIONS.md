@@ -20,7 +20,7 @@ quota; the exact Kilo route remains approved. Active quarantines are removed bef
 `npm run free:models -- --list` before a run.
 
 For Nemotron, request high reasoning where supported, a minimum 4,096-token response budget, and a
-12-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
+30-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
 subject to the provider's live endpoint ceiling. Kilo has no provider-side token-limit flag and
 receives a response-length instruction instead. Verify the resolved route, non-empty text, finish
 reason, and cost. The runner ranks Nemotron first across eligible providers, then Xing 4.0, and
@@ -116,7 +116,7 @@ keeping it out of process arguments and avoiding Kilo's file-attachment and
 external-directory permission checks. Do not add `--auto`: it would broaden permissions beyond the
 tool-free profile. The runner verifies a clean JSON completion, rejects tool events, serialized XML
 or Kilo function-call text, and reported non-zero cost. Nemotron
-inference has a 12-minute timeout; other inference routes use five minutes. Catalog and quota checks
+inference has a 30-minute timeout; other inference routes use five minutes. Catalog and quota checks
 use a separate 15-second timeout. It
 uses the public Kilo catalog only for model and exact-zero price discovery; it does not send
 inference requests anonymously to the public Gateway endpoint. The child environment is limited to
@@ -449,7 +449,7 @@ npm run free:chat-search -- --prompt-file ./query.txt --since 2026-10-21 --local
 ### Reasoning-model token budgets
 
 Nemotron's required profile is high reasoning where supported, at least 4,096 response tokens, and a
-12-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
+30-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
 request up to 65,536 subject to the endpoint ceiling. Kilo receives a response-length instruction
 because its CLI has no provider-side output limit. Other routes default to 1,200 tokens and five
 minutes; GPT-OSS on Groq retains its 1,024-token floor for hidden reasoning tokens. Catalog and quota
