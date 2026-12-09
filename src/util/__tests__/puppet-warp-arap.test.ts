@@ -1,0 +1,655 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PuppetWarpValidationError,
+  arapEnergy,
+  findFoldedTriangles,
+  meshComponents,
+  resolvePinRequests,
+  solveArap,
+  validateAlphaMask,
+  validateMesh,
+  validatePins,
+  validateSilhouette,
+  type Point2,
+  type PuppetPin,
+  type Triangle,
+  type TriangleMesh,
+} from '../puppet-warp-arap.ts';
+
+type MutableMesh = { vertices: Point2[]; triangles: Triangle[] };
+
+/**
+ * Grid of (cols x rows) quads, each split into two positive-area triangles (alternating diagonal so
+ * the mesh is not biased). `skip(c, r)` removes a quad; unused vertices are dropped and reindexed.
+ */
+function gridMesh(
+  cols: number,
+  rows: number,
+  options: { cell?: number; skip?: (c: number, r: number) => boolean } = {}
+): MutableMesh {
+  const cell = options.cell ?? 1;
+  const id = (c: number, r: number): number => r * (cols + 1) + c;
+  const raw: Triangle[] = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (options.skip?.(c, r)) {
+        continue;
+      }
+      const a = id(c, r);
+      const b = id(c + 1, r);
+      const d = id(c, r + 1);
+      const e = id(c + 1, r + 1);
+      if ((c + r) % 2 === 0) {
+        raw.push([a, b, e], [a, e, d]);
+      } else {
+        raw.push([a, b, d], [b, e, d]);
+      }
+    }
+  }
+  const remap = new Map<number, number>();
+  const vertices: Point2[] = [];
+  const triangles = raw.map((tri) => {
+    const mapped = tri.map((v) => {
+      let m = remap.get(v);
+      if (m === undefined) {
+        m = vertices.length;
+        remap.set(v, m);
+        vertices.push({ x: (v % (cols + 1)) * cell, y: Math.floor(v / (cols + 1)) * cell });
+      }
+      return m;
+    });
+    return [mapped[0], mapped[1], mapped[2]] as Triangle;
+  });
+  return { vertices, triangles };
+}
+
+const vertexAt = (mesh: TriangleMesh, x: number, y: number): number =>
+  mesh.vertices.findIndex((v) => v.x === x && v.y === y);
+
+const codes = (issues: readonly { code: string }[]): string[] => issues.map((i) => i.code);
+
+const rotateAbout = (p: Point2, center: Point2, angle: number, t: Point2): Point2 => {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const dx = p.x - center.x;
+  const dy = p.y - center.y;
+  return { x: c * dx - s * dy + center.x + t.x, y: s * dx + c * dy + center.y + t.y };
+};
+
+const maxDistance = (a: readonly Point2[], b: readonly Point2[]): number =>
+  Math.max(...a.map((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y)));
+
+describe('validateMesh', () => {
+  it('accepts a grid mesh, a mesh with a hole and a mesh with disconnected regions', () => {
+    expect(validateMesh(gridMesh(3, 3))).toEqual([]);
+    const withHole = gridMesh(3, 3, { skip: (c, r) => c === 1 && r === 1 });
+    expect(validateMesh(withHole)).toEqual([]);
+    const twoIslands = gridMesh(5, 1, { skip: (c) => c === 2 });
+    expect(validateMesh(twoIslands)).toEqual([]);
+    expect(meshComponents(twoIslands).count).toBe(2);
+    expect(meshComponents(withHole).count).toBe(1);
+  });
+
+  it('rejects an empty mesh', () => {
+    expect(codes(validateMesh({ vertices: [], triangles: [] }))).toContain('empty-mesh');
+  });
+
+  it('reports non-finite vertices', () => {
+    const mesh = gridMesh(1, 1);
+    mesh.vertices[0] = { x: Number.NaN, y: 0 };
+    expect(codes(validateMesh(mesh))).toContain('non-finite-vertex');
+  });
+
+  it('reports out-of-range, fractional and repeated triangle indices', () => {
+    const base = gridMesh(1, 1);
+    expect(codes(validateMesh({ ...base, triangles: [[0, 1, 9], base.triangles[1]] }))).toContain(
+      'triangle-index-out-of-range'
+    );
+    expect(codes(validateMesh({ ...base, triangles: [[0, 1, 1.5], base.triangles[1]] }))).toContain(
+      'triangle-index-out-of-range'
+    );
+    expect(codes(validateMesh({ ...base, triangles: [[0, 1, 1], base.triangles[1]] }))).toContain(
+      'repeated-vertex-in-triangle'
+    );
+  });
+
+  it('reports degenerate (collinear and coincident) and inverted triangles', () => {
+    const collinear: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 2, y: 0 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    expect(codes(validateMesh(collinear))).toEqual(['degenerate-triangle']);
+
+    const coincident: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    expect(codes(validateMesh(coincident))).toEqual(['degenerate-triangle']);
+
+    const sliver: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0.5, y: 1e-12 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    expect(codes(validateMesh(sliver))).toEqual(['degenerate-triangle']);
+
+    const base = gridMesh(1, 1);
+    const flipped: Triangle = [base.triangles[0][0], base.triangles[0][2], base.triangles[0][1]];
+    const issues = validateMesh({ ...base, triangles: [flipped, base.triangles[1]] });
+    expect(issues).toEqual([expect.objectContaining({ code: 'inverted-triangle', index: 0 })]);
+  });
+
+  it('reports duplicate triangles, non-manifold edges and unreferenced vertices', () => {
+    const base = gridMesh(1, 1);
+    expect(codes(validateMesh({ ...base, triangles: [...base.triangles, base.triangles[0]] }))).toContain(
+      'duplicate-triangle'
+    );
+
+    // Three triangles hanging off edge 0-1.
+    const fan: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0.5, y: 1 },
+        { x: 0.5, y: 2 },
+        { x: 0.5, y: 3 },
+      ],
+      triangles: [
+        [0, 1, 2],
+        [0, 1, 3],
+        [0, 1, 4],
+      ],
+    };
+    expect(codes(validateMesh(fan))).toContain('non-manifold-edge');
+
+    const stray = { ...base, vertices: [...base.vertices, { x: 9, y: 9 }] };
+    expect(validateMesh(stray)).toEqual([expect.objectContaining({ code: 'unreferenced-vertex', index: 4 })]);
+  });
+});
+
+describe('pins', () => {
+  const mesh = gridMesh(2, 2);
+
+  it('requires at least one pin and rejects bad vertex indices, targets and duplicates', () => {
+    expect(codes(validatePins(mesh, []))).toEqual(['no-pins']);
+    expect(codes(validatePins(mesh, [{ vertex: 99, target: { x: 0, y: 0 } }]))).toEqual(['pin-vertex-out-of-range']);
+    expect(codes(validatePins(mesh, [{ vertex: -1, target: { x: 0, y: 0 } }]))).toEqual(['pin-vertex-out-of-range']);
+    expect(codes(validatePins(mesh, [{ vertex: 1, target: { x: Infinity, y: 0 } }]))).toEqual([
+      'non-finite-pin-target',
+    ]);
+    expect(
+      codes(
+        validatePins(mesh, [
+          { vertex: 1, target: { x: 0, y: 0 } },
+          { vertex: 1, target: { x: 1, y: 1 } },
+        ])
+      )
+    ).toEqual(['duplicate-pin']);
+  });
+
+  it('resolves a pin request to the nearest corner and keeps the drag displacement', () => {
+    const { pins, issues } = resolvePinRequests(mesh, [{ at: { x: 1.9, y: 0.1 }, to: { x: 2.9, y: 1.1 } }]);
+    expect(issues).toEqual([]);
+    expect(pins).toEqual([{ vertex: vertexAt(mesh, 2, 0), target: { x: 3, y: 1 } }]);
+  });
+
+  it('reports requests outside the mesh, inside a hole, duplicates and non-finite input', () => {
+    const holey = gridMesh(3, 3, { skip: (c, r) => c === 1 && r === 1 });
+    const at = (x: number, y: number) => ({ at: { x, y }, to: { x, y } });
+    expect(codes(resolvePinRequests(holey, [at(-1, 0.5)]).issues)).toEqual(['pin-outside-mesh']);
+    expect(codes(resolvePinRequests(holey, [at(1.5, 1.5)]).issues)).toEqual(['pin-outside-mesh']);
+    expect(codes(resolvePinRequests(holey, [at(0.1, 0.1), at(0.2, 0.05)]).issues)).toEqual(['duplicate-pin']);
+    expect(codes(resolvePinRequests(holey, [at(Number.NaN, 0)]).issues)).toEqual(['non-finite-pin-request']);
+    expect(codes(resolvePinRequests(holey, []).issues)).toEqual(['no-pins']);
+  });
+
+  it('accepts a point on a boundary edge of the mesh', () => {
+    const { pins, issues } = resolvePinRequests(mesh, [{ at: { x: 0, y: 0.4 }, to: { x: 0, y: 0.4 } }]);
+    expect(issues).toEqual([]);
+    expect(pins[0].vertex).toBe(vertexAt(mesh, 0, 0));
+  });
+});
+
+describe('silhouette and alpha mask inputs', () => {
+  const square = (x: number, y: number, size: number, clockwise = false): Point2[] => {
+    const ring = [
+      { x, y },
+      { x: x + size, y },
+      { x: x + size, y: y + size },
+      { x, y: y + size },
+    ];
+    return clockwise ? ring : ring.reverse();
+  };
+  // shoelace: (0,0),(s,0),(s,s),(0,s) is positive, so the forward ring is the outer winding.
+  const outer = (x: number, y: number, size: number) => square(x, y, size, true);
+  const hole = (x: number, y: number, size: number) => square(x, y, size, false);
+
+  it('accepts holes and disconnected regions', () => {
+    expect(
+      validateSilhouette({
+        regions: [
+          { outer: outer(0, 0, 10), holes: [hole(2, 2, 3), hole(6, 6, 2)] },
+          { outer: outer(20, 0, 5), holes: [] },
+        ],
+      })
+    ).toEqual([]);
+  });
+
+  it('rejects an empty silhouette, short, non-finite, repeated-vertex and zero-area rings', () => {
+    expect(codes(validateSilhouette({ regions: [] }))).toEqual(['no-regions']);
+    const pt = (x: number, y: number) => ({ x, y });
+    expect(codes(validateSilhouette({ regions: [{ outer: [pt(0, 0), pt(1, 0)], holes: [] }] }))).toEqual([
+      'ring-too-few-vertices',
+    ]);
+    expect(
+      codes(
+        validateSilhouette({
+          regions: [{ outer: [pt(0, 0), pt(1, 0), pt(Number.NaN, 1)], holes: [] }],
+        })
+      )
+    ).toEqual(['non-finite-ring-vertex']);
+    expect(
+      codes(
+        validateSilhouette({
+          regions: [{ outer: [...outer(0, 0, 4), pt(0, 0)], holes: [] }],
+        })
+      )
+    ).toEqual(['repeated-ring-vertex']);
+    expect(codes(validateSilhouette({ regions: [{ outer: [pt(0, 0), pt(1, 1), pt(2, 2)], holes: [] }] }))).toEqual([
+      'zero-area-ring',
+    ]);
+  });
+
+  it('rejects wrong winding, self-intersection, a spike, crossing rings and a hole outside its outer', () => {
+    expect(codes(validateSilhouette({ regions: [{ outer: hole(0, 0, 4), holes: [] }] }))).toEqual([
+      'wrong-ring-orientation',
+    ]);
+    expect(codes(validateSilhouette({ regions: [{ outer: outer(0, 0, 10), holes: [outer(2, 2, 3)] }] }))).toEqual([
+      'wrong-ring-orientation',
+    ]);
+
+    const bowtie = [
+      { x: 0, y: 0 },
+      { x: 6, y: 4 },
+      { x: 6, y: 0 },
+      { x: 0, y: 3 },
+    ];
+    expect(codes(validateSilhouette({ regions: [{ outer: bowtie, holes: [] }] }))).toContain('ring-self-intersection');
+
+    const spike = [
+      { x: 0, y: 0 },
+      { x: 4, y: 0 },
+      { x: 8, y: 0 },
+      { x: 4, y: 0 },
+      { x: 4, y: 4 },
+      { x: 0, y: 4 },
+    ];
+    expect(codes(validateSilhouette({ regions: [{ outer: spike, holes: [] }] }))).toContain('ring-self-intersection');
+
+    expect(
+      codes(
+        validateSilhouette({
+          regions: [
+            { outer: outer(0, 0, 10), holes: [] },
+            { outer: outer(5, 5, 10), holes: [] },
+          ],
+        })
+      )
+    ).toContain('ring-intersection');
+
+    expect(
+      codes(
+        validateSilhouette({
+          regions: [{ outer: outer(0, 0, 10), holes: [hole(20, 20, 2)] }],
+        })
+      )
+    ).toEqual(['hole-outside-outer']);
+
+    // Hole touching the outer boundary is rejected (a constrained triangulation needs it disjoint).
+    expect(
+      codes(
+        validateSilhouette({
+          regions: [{ outer: outer(0, 0, 10), holes: [hole(0, 2, 3)] }],
+        })
+      )
+    ).toContain('ring-intersection');
+  });
+
+  it('validates the alpha mask', () => {
+    const ok = { width: 2, height: 2, alpha: [0, 255, 0, 0], threshold: 0 };
+    expect(validateAlphaMask(ok)).toEqual([]);
+    expect(codes(validateAlphaMask({ ...ok, alpha: [0, 0, 0, 0] }))).toEqual(['empty-alpha-mask']);
+    expect(codes(validateAlphaMask({ ...ok, alpha: [0, 1, 2] }))).toEqual(['invalid-alpha-mask']);
+    expect(codes(validateAlphaMask({ ...ok, width: 0 }))).toEqual(['invalid-alpha-mask']);
+    expect(codes(validateAlphaMask({ ...ok, threshold: 300 }))).toEqual(['invalid-alpha-mask']);
+    expect(codes(validateAlphaMask({ ...ok, alpha: [0, 300, 0, 0] }))).toEqual(['invalid-alpha-mask']);
+  });
+});
+
+describe('solveArap', () => {
+  const mesh = gridMesh(4, 3, { cell: 10 });
+
+  it('throws a validation error carrying the issues for invalid input', () => {
+    expect(() => solveArap({ vertices: [], triangles: [] }, [])).toThrow(PuppetWarpValidationError);
+    try {
+      solveArap(mesh, []);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(PuppetWarpValidationError);
+      expect(codes((error as PuppetWarpValidationError).issues)).toEqual(['no-pins']);
+    }
+    const dup: PuppetPin[] = [
+      { vertex: 0, target: { x: 0, y: 0 } },
+      { vertex: 0, target: { x: 1, y: 1 } },
+    ];
+    expect(() => solveArap(mesh, dup)).toThrow(/duplicate-pin/);
+    expect(() => solveArap(mesh, [{ vertex: 0, target: { x: 0, y: 0 } }], { maxIterations: -1 })).toThrow(
+      /invalid-option/
+    );
+    expect(() => solveArap(mesh, [{ vertex: 0, target: { x: 0, y: 0 } }], { initialPositions: [] })).toThrow(
+      /invalid-initial-positions/
+    );
+    const inverted = gridMesh(1, 1);
+    inverted.triangles[0] = [inverted.triangles[0][0], inverted.triangles[0][2], inverted.triangles[0][1]];
+    expect(() => solveArap(inverted, [{ vertex: 0, target: { x: 0, y: 0 } }])).toThrow(/inverted-triangle/);
+  });
+
+  it('a single pin is a pure translation of the whole mesh', () => {
+    const pin: PuppetPin = { vertex: vertexAt(mesh, 20, 10), target: { x: 27.5, y: -3.25 } };
+    const result = solveArap(mesh, [pin]);
+    const dx = 27.5 - 20;
+    const dy = -3.25 - 10;
+    mesh.vertices.forEach((v, i) => {
+      expect(result.positions[i].x).toBeCloseTo(v.x + dx, 10);
+      expect(result.positions[i].y).toBeCloseTo(v.y + dy, 10);
+    });
+    expect(result.energy).toBeLessThan(1e-18);
+    expect(result.foldedTriangles).toEqual([]);
+    expect(result.converged).toBe(true);
+    expect(result.heldVertices).toEqual([]);
+  });
+
+  it('a rigid motion of all pins reproduces the rigid transform with near-zero energy', () => {
+    const angle = 0.9;
+    const center = { x: 17, y: 4 };
+    const shift = { x: -6, y: 11 };
+    const pinVerts = [vertexAt(mesh, 0, 0), vertexAt(mesh, 40, 0), vertexAt(mesh, 20, 30)];
+    const pins = pinVerts.map((vertex) => ({
+      vertex,
+      target: rotateAbout(mesh.vertices[vertex], center, angle, shift),
+    }));
+    const result = solveArap(mesh, pins);
+    const expected = mesh.vertices.map((v) => rotateAbout(v, center, angle, shift));
+    expect(maxDistance(result.positions, expected)).toBeLessThan(1e-10);
+    expect(result.energy).toBeLessThan(1e-18);
+    expect(arapEnergy(mesh, expected)).toBeLessThan(1e-18);
+  });
+
+  it('two pins moved rigidly also give the exact rigid transform', () => {
+    const angle = -2.2;
+    const center = { x: 0, y: 0 };
+    const shift = { x: 3, y: 4 };
+    const pins = [vertexAt(mesh, 0, 0), vertexAt(mesh, 40, 30)].map((vertex) => ({
+      vertex,
+      target: rotateAbout(mesh.vertices[vertex], center, angle, shift),
+    }));
+    const result = solveArap(mesh, pins);
+    const expected = mesh.vertices.map((v) => rotateAbout(v, center, angle, shift));
+    expect(maxDistance(result.positions, expected)).toBeLessThan(1e-10);
+  });
+
+  it('a junk warm start still converges to the rigid answer for non-collinear pins', () => {
+    const angle = 0.5;
+    const center = { x: 20, y: 15 };
+    const shift = { x: 0, y: 0 };
+    const pins = [vertexAt(mesh, 0, 0), vertexAt(mesh, 40, 0), vertexAt(mesh, 0, 30)].map((vertex) => ({
+      vertex,
+      target: rotateAbout(mesh.vertices[vertex], center, angle, shift),
+    }));
+    const result = solveArap(mesh, pins, {
+      initialPositions: mesh.vertices,
+      maxIterations: 2000,
+      tolerance: 0,
+    });
+    const expected = mesh.vertices.map((v) => rotateAbout(v, center, angle, shift));
+    expect(maxDistance(result.positions, expected)).toBeLessThan(1e-6);
+  });
+
+  it('keeps pinned vertices exactly at their targets (bit for bit)', () => {
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 0.1234567890123, y: -0.987654321 } },
+      { vertex: vertexAt(mesh, 40, 0), target: { x: 47.31, y: 5.5 } },
+      { vertex: vertexAt(mesh, 20, 30), target: { x: 19.9, y: 35.1 } },
+    ];
+    const result = solveArap(mesh, pins);
+    for (const pin of pins) {
+      expect(result.positions[pin.vertex].x).toBe(pin.target.x);
+      expect(result.positions[pin.vertex].y).toBe(pin.target.y);
+    }
+  });
+
+  it('is energy non-increasing across iterations and improves a genuine deformation', () => {
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 0, y: 0 } },
+      { vertex: vertexAt(mesh, 0, 30), target: { x: 0, y: 30 } },
+      { vertex: vertexAt(mesh, 40, 0), target: { x: 36, y: 14 } },
+      { vertex: vertexAt(mesh, 40, 30), target: { x: 33, y: 38 } },
+    ];
+    const result = solveArap(mesh, pins, { maxIterations: 60, tolerance: 0 });
+    const history = result.energyHistory;
+    expect(history.length).toBe(result.iterations + 1);
+    expect(history[0]).toBeGreaterThan(0);
+    for (let k = 1; k < history.length; k += 1) {
+      expect(history[k]).toBeLessThanOrEqual(history[k - 1] * (1 + 1e-12) + 1e-14);
+    }
+    expect(history[history.length - 1]).toBeLessThan(history[0]);
+    expect(result.energy).toBe(history[history.length - 1]);
+    expect(result.energy).toBeCloseTo(arapEnergy(mesh, result.positions), 8);
+  });
+
+  it('is energy non-increasing from an arbitrary (non-rigid) warm start too', () => {
+    const initialPositions = mesh.vertices.map((v, i) => ({
+      x: v.x + 4 * Math.sin(i * 1.7),
+      y: v.y + 4 * Math.cos(i * 2.3),
+    }));
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 1, y: 2 } },
+      { vertex: vertexAt(mesh, 40, 30), target: { x: 38, y: 33 } },
+    ];
+    const history = solveArap(mesh, pins, { initialPositions, tolerance: 0, maxIterations: 40 }).energyHistory;
+    for (let k = 1; k < history.length; k += 1) {
+      expect(history[k]).toBeLessThanOrEqual(history[k - 1] * (1 + 1e-12) + 1e-14);
+    }
+    expect(history[history.length - 1]).toBeLessThan(history[0]);
+  });
+
+  it('closed-form local rotation matches a brute-force angle search for the energy', () => {
+    const positions = mesh.vertices.map((v, i) => ({
+      x: v.x * 1.1 + 2 * Math.sin(i),
+      y: v.y * 0.9 + 2 * Math.cos(1.3 * i),
+    }));
+    const neighbours = new Map<number, Map<number, number>>();
+    const addWeight = (i: number, j: number, w: number) => {
+      for (const [p, q] of [
+        [i, j],
+        [j, i],
+      ]) {
+        const row = neighbours.get(p) ?? new Map<number, number>();
+        row.set(q, (row.get(q) ?? 0) + w);
+        neighbours.set(p, row);
+      }
+    };
+    for (const [ia, ib, ic] of mesh.triangles) {
+      const [a, b, c] = [mesh.vertices[ia], mesh.vertices[ib], mesh.vertices[ic]];
+      const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      const cot = (p: Point2, q: Point2, r: Point2) => ((q.x - p.x) * (r.x - p.x) + (q.y - p.y) * (r.y - p.y)) / area2;
+      addWeight(ib, ic, 0.5 * cot(a, b, c));
+      addWeight(ic, ia, 0.5 * cot(b, c, a));
+      addWeight(ia, ib, 0.5 * cot(c, a, b));
+    }
+    let brute = 0;
+    for (const [i, row] of neighbours) {
+      let best = Infinity;
+      const steps = 20000;
+      for (let k = 0; k < steps; k += 1) {
+        const theta = (2 * Math.PI * k) / steps;
+        const cs = Math.cos(theta);
+        const sn = Math.sin(theta);
+        let e = 0;
+        for (const [j, w] of row) {
+          const ex = mesh.vertices[i].x - mesh.vertices[j].x;
+          const ey = mesh.vertices[i].y - mesh.vertices[j].y;
+          const dx = positions[i].x - positions[j].x - (cs * ex - sn * ey);
+          const dy = positions[i].y - positions[j].y - (sn * ex + cs * ey);
+          e += w * (dx * dx + dy * dy);
+        }
+        best = Math.min(best, e);
+      }
+      brute += best;
+    }
+    const exact = arapEnergy(mesh, positions);
+    expect(exact).toBeLessThanOrEqual(brute + 1e-9);
+    expect(Math.abs(exact - brute) / brute).toBeLessThan(1e-6);
+  });
+
+  it('matches the global-step optimality condition at the solution (stationarity)', () => {
+    // At convergence, perturbing any free vertex must not lower the energy.
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 0, y: 0 } },
+      { vertex: vertexAt(mesh, 40, 30), target: { x: 30, y: 38 } },
+    ];
+    const result = solveArap(mesh, pins, { maxIterations: 5000, tolerance: 1e-15 });
+    const pinned = new Set(pins.map((p) => p.vertex));
+    for (let v = 0; v < mesh.vertices.length; v += 1) {
+      if (pinned.has(v)) {
+        continue;
+      }
+      for (const [dx, dy] of [
+        [1e-4, 0],
+        [-1e-4, 0],
+        [0, 1e-4],
+        [0, -1e-4],
+      ]) {
+        const moved = result.positions.map((p, i) => (i === v ? { x: p.x + dx, y: p.y + dy } : p));
+        expect(arapEnergy(mesh, moved)).toBeGreaterThanOrEqual(result.energy - 1e-9);
+      }
+    }
+  });
+
+  it('holds a component with no pin at rest and deforms the pinned component independently', () => {
+    const islands = gridMesh(5, 1, { cell: 10, skip: (c) => c === 2 });
+    const comps = meshComponents(islands);
+    expect(comps.count).toBe(2);
+    const left = comps.componentOfVertex[vertexAt(islands, 0, 0)];
+    const pin: PuppetPin = { vertex: vertexAt(islands, 0, 0), target: { x: 5, y: 5 } };
+    const result = solveArap(islands, [pin]);
+    islands.vertices.forEach((v, i) => {
+      if (comps.componentOfVertex[i] === left) {
+        expect(result.positions[i].x).toBeCloseTo(v.x + 5, 10);
+        expect(result.positions[i].y).toBeCloseTo(v.y + 5, 10);
+      } else {
+        expect(result.positions[i]).toEqual(v);
+        expect(result.heldVertices).toContain(i);
+      }
+    });
+  });
+
+  it('treats one pin per component as a translation of each component', () => {
+    const islands = gridMesh(5, 1, { cell: 10, skip: (c) => c === 2 });
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(islands, 0, 0), target: { x: -1, y: 2 } },
+      { vertex: vertexAt(islands, 50, 10), target: { x: 53, y: 4 } },
+    ];
+    const result = solveArap(islands, pins);
+    const comps = meshComponents(islands);
+    islands.vertices.forEach((v, i) => {
+      const [dx, dy] = comps.componentOfVertex[i] === comps.componentOfVertex[pins[0].vertex] ? [-1, 2] : [3, -6];
+      expect(result.positions[i].x).toBeCloseTo(v.x + dx, 10);
+      expect(result.positions[i].y).toBeCloseTo(v.y + dy, 10);
+    });
+    expect(result.heldVertices).toEqual([]);
+  });
+
+  it('works on a mesh with a hole and keeps a rigid pin motion exact', () => {
+    const holey = gridMesh(4, 4, { cell: 5, skip: (c, r) => c === 1 && r === 1 });
+    const pins = [vertexAt(holey, 0, 0), vertexAt(holey, 20, 0), vertexAt(holey, 20, 20)].map((vertex) => ({
+      vertex,
+      target: rotateAbout(holey.vertices[vertex], { x: 3, y: 3 }, 1.2, { x: 1, y: -2 }),
+    }));
+    const result = solveArap(holey, pins);
+    const expected = holey.vertices.map((v) => rotateAbout(v, { x: 3, y: 3 }, 1.2, { x: 1, y: -2 }));
+    expect(maxDistance(result.positions, expected)).toBeLessThan(1e-10);
+  });
+
+  it('solves when every vertex is pinned (no free variables)', () => {
+    const tiny = gridMesh(1, 1);
+    const pins = tiny.vertices.map((v, vertex) => ({ vertex, target: { x: v.x * 2, y: v.y * 2 } }));
+    const result = solveArap(tiny, pins);
+    expect(result.positions).toEqual(pins.map((p) => p.target));
+    expect(result.iterations).toBe(0);
+    expect(result.converged).toBe(true);
+  });
+
+  it('detects fold-over and reports it without repairing it', () => {
+    const quad = gridMesh(1, 1); // triangles [0,1,3] and [0,3,2] with the (0,0)-(1,1) diagonal
+    const vertex = (x: number, y: number) => vertexAt(quad, x, y);
+    // Pin all four corners so that the (1,1) corner is dragged across the diagonal.
+    const pins: PuppetPin[] = [
+      { vertex: vertex(0, 0), target: { x: 0, y: 0 } },
+      { vertex: vertex(1, 0), target: { x: 1, y: 0 } },
+      { vertex: vertex(0, 1), target: { x: 0, y: 1 } },
+      { vertex: vertex(1, 1), target: { x: -0.5, y: -0.5 } },
+    ];
+    const result = solveArap(quad, pins);
+    expect(result.foldedTriangles.length).toBeGreaterThan(0);
+    for (const pin of pins) {
+      expect(result.positions[pin.vertex]).toEqual(pin.target);
+    }
+    expect(findFoldedTriangles(quad, quad.vertices)).toEqual([]);
+    const collapsed = quad.vertices.map(() => ({ x: 0, y: 0 }));
+    expect(findFoldedTriangles(quad, collapsed)).toEqual([0, 1]);
+  });
+
+  it('is deterministic and does not mutate its inputs', () => {
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 1, y: 1 } },
+      { vertex: vertexAt(mesh, 40, 0), target: { x: 35, y: 12 } },
+      { vertex: vertexAt(mesh, 20, 30), target: { x: 22, y: 33 } },
+    ];
+    const meshBefore = JSON.stringify(mesh);
+    const pinsBefore = JSON.stringify(pins);
+    const first = solveArap(mesh, pins);
+    const second = solveArap(mesh, pins);
+    expect(second).toEqual(first);
+    expect(JSON.stringify(mesh)).toBe(meshBefore);
+    expect(JSON.stringify(pins)).toBe(pinsBefore);
+
+    // Order of pins does not change the result.
+    const reversed = solveArap(mesh, [...pins].reverse());
+    expect(reversed.positions).toEqual(first.positions);
+  });
+
+  it('honours maxIterations and reports non-convergence', () => {
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 0, y: 0 } },
+      { vertex: vertexAt(mesh, 40, 30), target: { x: 20, y: 40 } },
+    ];
+    const capped = solveArap(mesh, pins, { maxIterations: 2, tolerance: 0 });
+    expect(capped.iterations).toBe(2);
+    expect(capped.converged).toBe(false);
+    const none = solveArap(mesh, pins, { maxIterations: 0 });
+    expect(none.iterations).toBe(0);
+    expect(none.energyHistory).toHaveLength(1);
+  });
+});
