@@ -52,6 +52,37 @@ Known gaps recorded on the tickets, not fixed here:
 | PEWORK-93              | 92, 89, 87     | blocked                               |
 | PEWORK-88, 94, 98, 101 | 88 / 101 chain | blocked; 94 and 98 need 101           |
 
+## Host target (PEWORK-172)
+
+Measured on `main` at `9cb23e04a`, in non-test `src/`:
+
+| Probe                                                                                 | Result                                                       |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Files using `navigator.gpu`, `GPUDevice`, `GPUBuffer`, `GPUTexture`, `requestAdapter` | 0                                                            |
+| `.wgsl` files tracked                                                                 | 0                                                            |
+| Files using a `webgl` context                                                         | 0                                                            |
+| Files using `OffscreenCanvas` (Canvas2D)                                              | 43                                                           |
+| `src/engine/`                                                                         | only `contracts/` (colour and raster descriptors, PEWORK-87) |
+
+The running host is Canvas2D with CPU raster maths. Any spec step that assumes a tiled
+WebGPU or WebGL2 host, WGSL kernels or GPU residency does not apply to the code as it
+stands, and belongs to the unbuilt PH-08 prototype. Until that prototype is admitted, a
+spec's GPU section is a design reference only, and the CPU function is the oracle.
+
+The spec files themselves live outside this repository and were not amended. This section
+is the in-repo record of the decision; each spec needs a matching addendum by its owner.
+The M0 host audit (what the target browsers and devices actually expose) still has no
+recorded result.
+
+## Existing-capabilities inventory, re-pinned (PEWORK-177)
+
+The earlier pins, `aed12e4c` (Notion) and `45acb47b` (PH plan), are ancestors of `main`
+and omit the 8 Dec merges. Present on `main` now: smudge engine, clone resampler, tile
+codec, Curves, the LUT Float32 fix, defringe and Local Laplacian (table above), plus the
+colour and raster contracts. Develop-graph modules (`develop-color`, `highlight-recovery`,
+`lens-geometry`, `pchip-curve`, `lut3d`) were already present at the plan's pin. Use the
+refs table, not either old pin, as the base for new work.
+
 ## Not established here
 
 - Exact-run CI outcomes for the origin SHA, and the review receipts for tickets still in
