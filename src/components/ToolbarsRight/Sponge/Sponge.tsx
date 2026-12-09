@@ -114,6 +114,10 @@ const Sponge: React.FC<{}> = () => {
     patch({ ...args, vibrance: event.target.checked });
   };
 
+  const handleSceneLinearChange = (event: ChangeEvent<HTMLInputElement>) => {
+    patch({ ...args, sceneLinear: event.target.checked });
+  };
+
   const handleFlowChange = (event: ChangeEvent<HTMLInputElement>) => {
     publishSlider({ ...args, flow: Number(event.target.value) });
   };
@@ -163,6 +167,20 @@ const Sponge: React.FC<{}> = () => {
           <label className={CHECKBOX_LABEL_CLASS} htmlFor="sponge-vibrance">
             <input id="sponge-vibrance" type="checkbox" checked={args.vibrance} onChange={handleVibranceChange} />
             Vibrance
+          </label>
+        </div>
+      </div>
+
+      <div className={FIELD_CLASS}>
+        <div className={CAPTION_CLASS}>
+          <label className={CHECKBOX_LABEL_CLASS} htmlFor="sponge-scene-linear">
+            <input
+              id="sponge-scene-linear"
+              type="checkbox"
+              checked={args.sceneLinear === true}
+              onChange={handleSceneLinearChange}
+            />
+            Scene-linear
           </label>
         </div>
       </div>

@@ -373,6 +373,8 @@ function getIncrementalSpongeArgs(prevArgs: ToolArgs | undefined, currArgs: Tool
   if (prev.mode !== curr.mode) return null;
   if (prev.flow !== curr.flow) return null;
   if (prev.vibrance !== curr.vibrance) return null;
+  // Scene-linear switches the arithmetic, so a mid-stroke toggle cannot extend the old preview.
+  if ((prev.sceneLinear === true) !== (curr.sceneLinear === true)) return null;
   if (prev.size !== curr.size) return null;
   if (prev.hardness !== curr.hardness) return null;
 
