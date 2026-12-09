@@ -143,6 +143,11 @@ describe('classifyOutput', () => {
     expect(classifyOutput(ok(`${HEADER}\nlooks fine\n`))).toMatchObject({ ok: false, reason: 'empty' });
   });
 
+  it('rejects a completion that is only a tool call', () => {
+    const call = `${HEADER}\n\n{"tool": "read", "path": "/tmp/project/src/util/fft2d.mjs"}\n`;
+    expect(classifyOutput(ok(call))).toMatchObject({ ok: false, reason: 'tool-call' });
+  });
+
   it('treats a header-only output as empty', () => {
     expect(classifyOutput(ok(`${HEADER}\n`))).toMatchObject({ ok: false, reason: 'empty' });
     expect(classifyOutput(ok(''))).toMatchObject({ ok: false, reason: 'empty' });

@@ -274,6 +274,7 @@ hierarchy.
 | `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
 | `WAVELET-DENOISE.md`                         | Frequency separation, SWT denoise and Anscombe CPU reference (PEWORK-104/110/167): coverage and gaps                                    |
 | `WIENER-DECONVOLUTION.md`                    | PSF contract, convolution/FFT oracles and global Wiener CPU reference (PEWORK-106): contract, numbers, gaps                             |
+| `TV-RL-DECONVOLUTION.md`                     | TV-regularised Richardson-Lucy experiment versus the Wiener reference (PEWORK-106, 25E): formulation, halo, numbers, recommendation     |
 | `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
 
 `scripts/lib/worktree-inventory/curated.mjs` no longer carries `ref:` entries
