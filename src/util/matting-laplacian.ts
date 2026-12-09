@@ -129,6 +129,7 @@ export const buildWindowStats = (
 ): WindowStats => {
   if (!(epsilon > 0) || !Number.isFinite(epsilon)) throw new RangeError('matting: epsilon must be positive and finite');
   const count = width * height;
+  if (active && active.length !== count) throw new RangeError('matting: active mask length must equal width * height');
   const ordinal = new Int32Array(count).fill(-1);
   const list: number[] = [];
   for (let y = 1; y <= height - 2; y++) {
@@ -284,6 +285,12 @@ export const conjugateGradient = (
   options: PcgOptions = {}
 ): PcgResult => {
   const n = b.length;
+  if (inverseDiagonal && inverseDiagonal.length !== n) {
+    throw new RangeError('conjugateGradient: inverseDiagonal length must equal b length');
+  }
+  if (options.initial && options.initial.length !== n) {
+    throw new RangeError('conjugateGradient: initial length must equal b length');
+  }
   const maxIterations = Math.max(0, Math.floor(options.maxIterations ?? 500));
   const tolerance = options.tolerance ?? 1e-6;
   const absoluteTolerance = options.absoluteTolerance ?? 1e-12;

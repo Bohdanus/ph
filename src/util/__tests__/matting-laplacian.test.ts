@@ -507,3 +507,19 @@ describe('conjugateGradient', () => {
     expect(warm.iterations).toBe(0);
   });
 });
+
+describe('input length validation', () => {
+  const identity = (x: Float64Array, out: Float64Array): void => {
+    out.set(x);
+  };
+
+  it('conjugateGradient rejects mismatched initial and inverseDiagonal lengths', () => {
+    const b = new Float64Array(10).fill(1);
+    expect(() => conjugateGradient(identity, b, null, { initial: new Float64Array(5) })).toThrow(RangeError);
+    expect(() => conjugateGradient(identity, b, new Float64Array(5))).toThrow(RangeError);
+  });
+
+  it('buildWindowStats rejects an active mask of the wrong length', () => {
+    expect(() => buildWindowStats(new Float32Array(5 * 5 * 3), 5, 5, undefined, new Uint8Array(3))).toThrow(RangeError);
+  });
+});
