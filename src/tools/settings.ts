@@ -365,6 +365,8 @@ export const defaultSettings = {
     mode: SPONGE_MODE_DEFAULT,
     flow: SPONGE_FLOW_DEFAULT,
     vibrance: true,
+    // Not seeded: `sceneLinear` is opt-in. Only a literal `true` selects the scene-linear model, and a
+    // stroke that carries no value (every stroke recorded before the field existed) replays unchanged.
     size: 40,
     hardness: 100,
     points: [],
