@@ -1,0 +1,1132 @@
+/**
+ * Puppet Warp reference model and as-rigid-as-possible (ARAP) oracle (PEWORK-189 / PH-33-S02).
+ *
+ * Dependency-free float64 reference. It is NOT wired into any tool, store or renderer. It exists to
+ * define the valid-input model and to be the oracle that a later sparse, pre-factored solver is
+ * checked against. Dense linear algebra, so it is only meant for tiny meshes (tens to a few hundred
+ * vertices). Mesh generation from an alpha silhouette (constrained Delaunay) is out of scope here;
+ * only the inputs it consumes are modelled and validated.
+ *
+ * Method: local-global ARAP surface-style optimisation in 2D (Sorkine and Alexa 2007, "As-Rigid-As-
+ * Possible Surface Modeling") with cotangent edge weights. Igarashi, Moscovich and Hughes 2005
+ * ("As-Rigid-As-Possible Shape Manipulation") is the puppet-pin formulation this serves. The 2D local
+ * step has a closed form, so no SVD is needed.
+ *
+ * Conventions:
+ * - Coordinates are layer pixels. A valid triangle has a strictly positive signed area, that is
+ *   cross(b - a, c - a) > 0 in the raw coordinates, whatever the axis direction means on screen.
+ * - Pins are vertex-indexed and exact: a pinned vertex is assigned its target and never solved.
+ * - A connected component with no pin is held at its rest positions. A component with one pin is a
+ *   pure translation. A component with two or more pins is deformed.
+ */
+
+export type Point2 = Readonly<{ x: number; y: number }>;
+
+/** Vertex indices of one triangle, with strictly positive signed area. */
+export type Triangle = readonly [number, number, number];
+
+export type TriangleMesh = Readonly<{
+  vertices: readonly Point2[];
+  triangles: readonly Triangle[];
+}>;
+
+/** A pin on an existing mesh vertex. `target` is where that vertex must end up. */
+export type PuppetPin = Readonly<{ vertex: number; target: Point2 }>;
+
+/**
+ * A pin as the user places it: `at` is a point in rest space, `to` is where that point is dragged.
+ * It resolves to the nearest vertex of the containing triangle; the vertex target is its rest
+ * position plus the drag displacement `to - at`.
+ */
+export type PinRequest = Readonly<{ at: Point2; to: Point2 }>;
+
+export type MeshIssueCode =
+  | 'empty-mesh'
+  | 'non-finite-vertex'
+  | 'triangle-index-out-of-range'
+  | 'repeated-vertex-in-triangle'
+  | 'degenerate-triangle'
+  | 'inverted-triangle'
+  | 'duplicate-triangle'
+  | 'non-manifold-edge'
+  | 'unreferenced-vertex';
+
+export type PinIssueCode =
+  | 'no-pins'
+  | 'pin-vertex-out-of-range'
+  | 'non-finite-pin-target'
+  | 'duplicate-pin'
+  | 'pin-outside-mesh'
+  | 'non-finite-pin-request';
+
+export type SilhouetteIssueCode =
+  | 'no-regions'
+  | 'ring-too-few-vertices'
+  | 'non-finite-ring-vertex'
+  | 'repeated-ring-vertex'
+  | 'zero-area-ring'
+  | 'wrong-ring-orientation'
+  | 'ring-self-intersection'
+  | 'ring-intersection'
+  | 'hole-outside-outer'
+  | 'invalid-alpha-mask'
+  | 'empty-alpha-mask';
+
+export type OptionIssueCode = 'invalid-option' | 'invalid-initial-positions';
+
+export type PuppetWarpIssueCode = MeshIssueCode | PinIssueCode | SilhouetteIssueCode | OptionIssueCode;
+
+export type PuppetWarpIssue = Readonly<{
+  code: PuppetWarpIssueCode;
+  message: string;
+  /** Index of the offending vertex, triangle, pin, region or ring, when one applies. */
+  index?: number;
+}>;
+
+export class PuppetWarpValidationError extends Error {
+  readonly issues: readonly PuppetWarpIssue[];
+
+  constructor(issues: readonly PuppetWarpIssue[]) {
+    super(
+      `Puppet Warp input is invalid: ${issues
+        .slice(0, 5)
+        .map((issue) => `${issue.code} (${issue.message})`)
+        .join('; ')}${issues.length > 5 ? `; and ${issues.length - 5} more` : ''}`
+    );
+    this.name = 'PuppetWarpValidationError';
+    this.issues = issues;
+  }
+}
+
+const DEFAULT_MIN_RELATIVE_AREA = 1e-9;
+const DEFAULT_MAX_ITERATIONS = 100;
+const DEFAULT_TOLERANCE = 1e-10;
+const ABSOLUTE_ENERGY_FLOOR = 1e-26;
+const POINT_LOCATION_TOLERANCE = 1e-9;
+const ROTATION_DEGENERATE_EPSILON = 1e-300;
+
+const isFinitePoint = (point: Point2): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
+
+const cross2 = (ax: number, ay: number, bx: number, by: number): number => ax * by - ay * bx;
+
+const triangleCross = (a: Point2, b: Point2, c: Point2): number => cross2(b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+
+// ---------------------------------------------------------------------------------------------
+// Mesh validation
+// ---------------------------------------------------------------------------------------------
+
+export type MeshValidationOptions = Readonly<{
+  /**
+   * A triangle is degenerate when |cross| <= minRelativeArea * (longest edge)^2. This is a
+   * scale-free sliver test (height over base). Default 1e-9.
+   */
+  minRelativeArea?: number;
+}>;
+
+/**
+ * Checks the rest mesh. Returns every issue found; an empty array means the mesh is a valid solver
+ * input. Not checked: geometric overlap between non-adjacent triangles, and non-manifold vertices
+ * (two fans sharing one vertex), which the solver accepts.
+ */
+export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions = {}): PuppetWarpIssue[] {
+  const minRelativeArea = options.minRelativeArea ?? DEFAULT_MIN_RELATIVE_AREA;
+  const issues: PuppetWarpIssue[] = [];
+  const { vertices, triangles } = mesh;
+
+  if (vertices.length === 0 || triangles.length === 0) {
+    issues.push({ code: 'empty-mesh', message: 'mesh needs at least one vertex and one triangle' });
+  }
+
+  const finiteVertex: boolean[] = [];
+  for (let i = 0; i < vertices.length; i += 1) {
+    const ok = isFinitePoint(vertices[i]);
+    finiteVertex.push(ok);
+    if (!ok) {
+      issues.push({
+        code: 'non-finite-vertex',
+        index: i,
+        message: `vertex ${i} has a non-finite coordinate`,
+      });
+    }
+  }
+
+  const referenced = new Array<boolean>(vertices.length).fill(false);
+  const edgeUse = new Map<number, number>();
+  const seenTriangles = new Set<string>();
+  const vertexCount = vertices.length;
+
+  for (let t = 0; t < triangles.length; t += 1) {
+    const tri = triangles[t];
+    let indicesOk = true;
+    for (const v of tri) {
+      if (!Number.isInteger(v) || v < 0 || v >= vertexCount) {
+        indicesOk = false;
+      }
+    }
+    if (!indicesOk) {
+      issues.push({
+        code: 'triangle-index-out-of-range',
+        index: t,
+        message: `triangle ${t} references a vertex index outside 0..${vertexCount - 1}`,
+      });
+      continue;
+    }
+    for (const v of tri) {
+      referenced[v] = true;
+    }
+    if (tri[0] === tri[1] || tri[1] === tri[2] || tri[0] === tri[2]) {
+      issues.push({
+        code: 'repeated-vertex-in-triangle',
+        index: t,
+        message: `triangle ${t} repeats a vertex`,
+      });
+      continue;
+    }
+
+    const key = [...tri].sort((p, q) => p - q).join(',');
+    if (seenTriangles.has(key)) {
+      issues.push({
+        code: 'duplicate-triangle',
+        index: t,
+        message: `triangle ${t} duplicates an earlier triangle`,
+      });
+    } else {
+      seenTriangles.add(key);
+    }
+
+    for (let e = 0; e < 3; e += 1) {
+      const a = tri[e];
+      const b = tri[(e + 1) % 3];
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      const edgeKey = lo * vertexCount + hi;
+      edgeUse.set(edgeKey, (edgeUse.get(edgeKey) ?? 0) + 1);
+    }
+
+    if (!tri.every((v) => finiteVertex[v])) {
+      continue;
+    }
+    const [pa, pb, pc] = [vertices[tri[0]], vertices[tri[1]], vertices[tri[2]]];
+    const area2 = triangleCross(pa, pb, pc);
+    const maxEdge2 = Math.max(
+      (pb.x - pa.x) ** 2 + (pb.y - pa.y) ** 2,
+      (pc.x - pb.x) ** 2 + (pc.y - pb.y) ** 2,
+      (pa.x - pc.x) ** 2 + (pa.y - pc.y) ** 2
+    );
+    if (Math.abs(area2) <= minRelativeArea * maxEdge2) {
+      issues.push({
+        code: 'degenerate-triangle',
+        index: t,
+        message: `triangle ${t} has (near-)zero area`,
+      });
+    } else if (area2 < 0) {
+      issues.push({
+        code: 'inverted-triangle',
+        index: t,
+        message: `triangle ${t} has negative signed area; triangles must be wound with positive area`,
+      });
+    }
+  }
+
+  for (const [edgeKey, uses] of edgeUse) {
+    if (uses > 2) {
+      issues.push({
+        code: 'non-manifold-edge',
+        message: `edge ${Math.floor(edgeKey / vertexCount)}-${edgeKey % vertexCount} is shared by ${uses} triangles`,
+      });
+    }
+  }
+
+  for (let i = 0; i < vertices.length; i += 1) {
+    if (!referenced[i]) {
+      issues.push({
+        code: 'unreferenced-vertex',
+        index: i,
+        message: `vertex ${i} belongs to no triangle`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * Connected components of the mesh, linked by shared vertices. `componentOfVertex[v]` is the
+ * component id; ids are assigned in order of the lowest vertex index, so they are deterministic.
+ */
+export function meshComponents(mesh: TriangleMesh): {
+  count: number;
+  componentOfVertex: number[];
+} {
+  const n = mesh.vertices.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (v: number): number => {
+    let root = v;
+    while (parent[root] !== root) {
+      root = parent[root];
+    }
+    let cursor = v;
+    while (parent[cursor] !== root) {
+      const next = parent[cursor];
+      parent[cursor] = root;
+      cursor = next;
+    }
+    return root;
+  };
+  for (const [a, b, c] of mesh.triangles) {
+    const ra = find(a);
+    const rb = find(b);
+    const rc = find(c);
+    const lo = Math.min(ra, rb, rc);
+    parent[ra] = lo;
+    parent[rb] = lo;
+    parent[rc] = lo;
+  }
+  const idOfRoot = new Map<number, number>();
+  const componentOfVertex = new Array<number>(n);
+  for (let v = 0; v < n; v += 1) {
+    const root = find(v);
+    let id = idOfRoot.get(root);
+    if (id === undefined) {
+      id = idOfRoot.size;
+      idOfRoot.set(root, id);
+    }
+    componentOfVertex[v] = id;
+  }
+  return { count: idOfRoot.size, componentOfVertex };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pins
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Checks vertex-indexed pins against a mesh. At least one pin is required; two or more pins on one
+ * connected component deform it, one pin translates it.
+ */
+export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): PuppetWarpIssue[] {
+  const issues: PuppetWarpIssue[] = [];
+  if (pins.length === 0) {
+    issues.push({ code: 'no-pins', message: 'at least one pin is required' });
+  }
+  const seen = new Set<number>();
+  for (let p = 0; p < pins.length; p += 1) {
+    const pin = pins[p];
+    if (!Number.isInteger(pin.vertex) || pin.vertex < 0 || pin.vertex >= mesh.vertices.length) {
+      issues.push({
+        code: 'pin-vertex-out-of-range',
+        index: p,
+        message: `pin ${p} targets vertex ${pin.vertex}, outside the mesh`,
+      });
+      continue;
+    }
+    if (!isFinitePoint(pin.target)) {
+      issues.push({
+        code: 'non-finite-pin-target',
+        index: p,
+        message: `pin ${p} has a non-finite target`,
+      });
+    }
+    if (seen.has(pin.vertex)) {
+      issues.push({
+        code: 'duplicate-pin',
+        index: p,
+        message: `pin ${p} duplicates an earlier pin on vertex ${pin.vertex}`,
+      });
+    }
+    seen.add(pin.vertex);
+  }
+  return issues;
+}
+
+/**
+ * Resolves rest-space pin requests to vertex pins. A request outside every triangle (including one
+ * that falls in a hole or in the gap between regions) is reported as `pin-outside-mesh`. Triangle
+ * choice is the lowest triangle index containing the point; the vertex is the nearest of that
+ * triangle's corners, ties going to the lower vertex index. Two requests that resolve to one vertex
+ * are reported as `duplicate-pin`. The mesh must itself be valid.
+ */
+export function resolvePinRequests(
+  mesh: TriangleMesh,
+  requests: readonly PinRequest[]
+): { pins: PuppetPin[]; issues: PuppetWarpIssue[] } {
+  const pins: PuppetPin[] = [];
+  const issues: PuppetWarpIssue[] = [];
+  if (requests.length === 0) {
+    issues.push({ code: 'no-pins', message: 'at least one pin is required' });
+  }
+  const claimed = new Set<number>();
+  for (let r = 0; r < requests.length; r += 1) {
+    const { at, to } = requests[r];
+    if (!isFinitePoint(at) || !isFinitePoint(to)) {
+      issues.push({
+        code: 'non-finite-pin-request',
+        index: r,
+        message: `pin request ${r} has a non-finite coordinate`,
+      });
+      continue;
+    }
+    let found = -1;
+    for (let t = 0; t < mesh.triangles.length && found < 0; t += 1) {
+      const [ia, ib, ic] = mesh.triangles[t];
+      const a = mesh.vertices[ia];
+      const b = mesh.vertices[ib];
+      const c = mesh.vertices[ic];
+      const area2 = triangleCross(a, b, c);
+      if (!(area2 > 0)) {
+        continue;
+      }
+      const la = cross2(b.x - at.x, b.y - at.y, c.x - at.x, c.y - at.y) / area2;
+      const lb = cross2(c.x - at.x, c.y - at.y, a.x - at.x, a.y - at.y) / area2;
+      const lc = cross2(a.x - at.x, a.y - at.y, b.x - at.x, b.y - at.y) / area2;
+      if (la >= -POINT_LOCATION_TOLERANCE && lb >= -POINT_LOCATION_TOLERANCE && lc >= -POINT_LOCATION_TOLERANCE) {
+        found = t;
+      }
+    }
+    if (found < 0) {
+      issues.push({
+        code: 'pin-outside-mesh',
+        index: r,
+        message: `pin request ${r} is not inside any triangle`,
+      });
+      continue;
+    }
+    let best = -1;
+    let bestDist = Infinity;
+    for (const v of [...mesh.triangles[found]].sort((p, q) => p - q)) {
+      const dist = (mesh.vertices[v].x - at.x) ** 2 + (mesh.vertices[v].y - at.y) ** 2;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = v;
+      }
+    }
+    if (claimed.has(best)) {
+      issues.push({
+        code: 'duplicate-pin',
+        index: r,
+        message: `pin request ${r} resolves to vertex ${best}, which an earlier pin already holds`,
+      });
+      continue;
+    }
+    claimed.add(best);
+    const rest = mesh.vertices[best];
+    pins.push({ vertex: best, target: { x: rest.x + (to.x - at.x), y: rest.y + (to.y - at.y) } });
+  }
+  return { pins, issues };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Silhouette (meshing input) model
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One connected region of the layer silhouette. Rings are simple closed polygons given without a
+ * repeated closing vertex, in layer pixel coordinates. The outer ring has positive shoelace signed
+ * area and each hole negative, so the interior is on a consistent side.
+ */
+export type SilhouetteRegion = Readonly<{
+  outer: readonly Point2[];
+  holes: readonly (readonly Point2[])[];
+}>;
+
+/** Disconnected regions are separate entries; each becomes its own mesh component. */
+export type SilhouetteInput = Readonly<{ regions: readonly SilhouetteRegion[] }>;
+
+/** The raster the silhouette is extracted from: a pixel is inside when alpha > threshold. */
+export type AlphaMaskInput = Readonly<{
+  width: number;
+  height: number;
+  /** Row-major, one alpha value (0..255) per pixel. */
+  alpha: ArrayLike<number>;
+  threshold: number;
+}>;
+
+export function validateAlphaMask(mask: AlphaMaskInput): PuppetWarpIssue[] {
+  const issues: PuppetWarpIssue[] = [];
+  const dimsOk = Number.isInteger(mask.width) && Number.isInteger(mask.height) && mask.width > 0 && mask.height > 0;
+  if (!dimsOk || !(mask.threshold >= 0 && mask.threshold <= 255)) {
+    issues.push({
+      code: 'invalid-alpha-mask',
+      message: 'width and height must be positive integers and threshold within 0..255',
+    });
+    return issues;
+  }
+  if (mask.alpha.length !== mask.width * mask.height) {
+    issues.push({
+      code: 'invalid-alpha-mask',
+      message: `alpha has ${mask.alpha.length} entries, expected ${mask.width * mask.height}`,
+    });
+    return issues;
+  }
+  let any = false;
+  for (let i = 0; i < mask.alpha.length; i += 1) {
+    const a = mask.alpha[i];
+    if (!(a >= 0 && a <= 255)) {
+      issues.push({
+        code: 'invalid-alpha-mask',
+        index: i,
+        message: `alpha value at ${i} is outside 0..255`,
+      });
+      return issues;
+    }
+    if (a > mask.threshold) {
+      any = true;
+    }
+  }
+  if (!any) {
+    issues.push({
+      code: 'empty-alpha-mask',
+      message: 'no pixel is above the alpha threshold, so there is nothing to mesh',
+    });
+  }
+  return issues;
+}
+
+const ringSignedArea = (ring: readonly Point2[]): number => {
+  let sum = 0;
+  for (let i = 0; i < ring.length; i += 1) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum / 2;
+};
+
+const pointInRing = (point: Point2, ring: readonly Point2[]): boolean => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const a = ring[i];
+    const b = ring[j];
+    if (a.y > point.y !== b.y > point.y) {
+      const xAt = a.x + ((point.y - a.y) * (b.x - a.x)) / (b.y - a.y);
+      if (point.x < xAt) {
+        inside = !inside;
+      }
+    }
+  }
+  return inside;
+};
+
+const orient = (a: Point2, b: Point2, c: Point2): number => Math.sign(triangleCross(a, b, c));
+
+const onSegment = (a: Point2, b: Point2, p: Point2): boolean =>
+  Math.min(a.x, b.x) <= p.x && p.x <= Math.max(a.x, b.x) && Math.min(a.y, b.y) <= p.y && p.y <= Math.max(a.y, b.y);
+
+/** True when closed segments ab and cd share any point (crossing, touching or overlapping). */
+const segmentsIntersect = (a: Point2, b: Point2, c: Point2, d: Point2): boolean => {
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  if (o1 !== o2 && o3 !== o4) {
+    return true;
+  }
+  return (
+    (o1 === 0 && onSegment(a, b, c)) ||
+    (o2 === 0 && onSegment(a, b, d)) ||
+    (o3 === 0 && onSegment(c, d, a)) ||
+    (o4 === 0 && onSegment(c, d, b))
+  );
+};
+
+/**
+ * Checks the contours that a constrained triangulation would consume. Naive O(n^2) segment tests:
+ * this is an oracle-scale check. Not checked: an island region lying inside another region's solid
+ * area (outer rings of different regions are only required not to touch or cross).
+ */
+export function validateSilhouette(input: SilhouetteInput): PuppetWarpIssue[] {
+  const issues: PuppetWarpIssue[] = [];
+  if (input.regions.length === 0) {
+    issues.push({ code: 'no-regions', message: 'silhouette has no region' });
+    return issues;
+  }
+
+  type Ring = { points: readonly Point2[]; label: string; region: number; isHole: boolean };
+  const rings: Ring[] = [];
+  const wellFormed: boolean[] = [];
+
+  input.regions.forEach((region, r) => {
+    const candidates: Ring[] = [
+      { points: region.outer, label: `region ${r} outer ring`, region: r, isHole: false },
+      ...region.holes.map((hole, h) => ({
+        points: hole,
+        label: `region ${r} hole ${h}`,
+        region: r,
+        isHole: true,
+      })),
+    ];
+    for (const ring of candidates) {
+      rings.push(ring);
+      const pts = ring.points;
+      if (pts.length < 3) {
+        issues.push({
+          code: 'ring-too-few-vertices',
+          index: r,
+          message: `${ring.label} has ${pts.length} vertices, needs at least 3`,
+        });
+        wellFormed.push(false);
+        continue;
+      }
+      if (!pts.every(isFinitePoint)) {
+        issues.push({
+          code: 'non-finite-ring-vertex',
+          index: r,
+          message: `${ring.label} has a non-finite coordinate`,
+        });
+        wellFormed.push(false);
+        continue;
+      }
+      let ok = true;
+      for (let i = 0; i < pts.length; i += 1) {
+        const next = pts[(i + 1) % pts.length];
+        if (pts[i].x === next.x && pts[i].y === next.y) {
+          issues.push({
+            code: 'repeated-ring-vertex',
+            index: r,
+            message: `${ring.label} repeats vertex ${i} (consecutive, or closing vertex repeated)`,
+          });
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) {
+        wellFormed.push(false);
+        continue;
+      }
+      const area = ringSignedArea(pts);
+      if (area === 0) {
+        issues.push({
+          code: 'zero-area-ring',
+          index: r,
+          message: `${ring.label} has zero area`,
+        });
+        wellFormed.push(false);
+        continue;
+      }
+      if (ring.isHole ? area > 0 : area < 0) {
+        issues.push({
+          code: 'wrong-ring-orientation',
+          index: r,
+          message: `${ring.label} has the wrong winding: outer rings need positive and holes negative signed area`,
+        });
+      }
+      wellFormed.push(true);
+    }
+  });
+
+  const segmentsOf = (ring: Ring): [Point2, Point2][] =>
+    ring.points.map((p, i) => [p, ring.points[(i + 1) % ring.points.length]]);
+
+  for (let i = 0; i < rings.length; i += 1) {
+    if (!wellFormed[i]) {
+      continue;
+    }
+    const ringI = rings[i];
+    const segsI = segmentsOf(ringI);
+    const n = segsI.length;
+    for (let s = 0; s < n; s += 1) {
+      for (let u = s + 1; u < n; u += 1) {
+        const adjacent = u === s + 1 || (s === 0 && u === n - 1);
+        const [a, b] = segsI[s];
+        const [c, d] = segsI[u];
+        let hit: boolean;
+        if (adjacent) {
+          // Neighbouring segments always share one endpoint; they only conflict when they fold
+          // back on each other (collinear and pointing the same way from the shared vertex).
+          const shared = u === s + 1 ? b : a;
+          const farA = u === s + 1 ? a : b;
+          const farB = u === s + 1 ? d : c;
+          hit =
+            orient(farA, shared, farB) === 0 &&
+            (farA.x - shared.x) * (farB.x - shared.x) + (farA.y - shared.y) * (farB.y - shared.y) > 0;
+        } else {
+          hit = segmentsIntersect(a, b, c, d);
+        }
+        if (hit) {
+          issues.push({
+            code: 'ring-self-intersection',
+            index: ringI.region,
+            message: `${ringI.label} intersects itself between segments ${s} and ${u}`,
+          });
+          s = n;
+          break;
+        }
+      }
+    }
+    for (let j = i + 1; j < rings.length; j += 1) {
+      if (!wellFormed[j]) {
+        continue;
+      }
+      const segsJ = segmentsOf(rings[j]);
+      const crossing = segsI.some(([a, b]) => segsJ.some(([c, d]) => segmentsIntersect(a, b, c, d)));
+      if (crossing) {
+        issues.push({
+          code: 'ring-intersection',
+          index: ringI.region,
+          message: `${ringI.label} touches or crosses ${rings[j].label}`,
+        });
+      }
+    }
+  }
+
+  // Holes must sit inside their own outer ring. With no crossing (checked above) one vertex decides.
+  let ringIndex = 0;
+  input.regions.forEach((region, r) => {
+    const outerIndex = ringIndex;
+    ringIndex += 1 + region.holes.length;
+    if (!wellFormed[outerIndex]) {
+      return;
+    }
+    region.holes.forEach((hole, h) => {
+      if (!wellFormed[outerIndex + 1 + h]) {
+        return;
+      }
+      if (!pointInRing(hole[0], region.outer)) {
+        issues.push({
+          code: 'hole-outside-outer',
+          index: r,
+          message: `region ${r} hole ${h} is not inside its outer ring`,
+        });
+      }
+    });
+  });
+
+  return issues;
+}
+
+// ---------------------------------------------------------------------------------------------
+// ARAP oracle
+// ---------------------------------------------------------------------------------------------
+
+type Neighbor = { vertex: number; weight: number };
+
+/**
+ * Cotangent edge weights: w_ij = 1/2 * sum of cot(angle opposite edge ij) over incident triangles.
+ * Weights can be negative on obtuse triangles; that is fine for the minimiser (see solveArap).
+ * Neighbour lists are sorted by vertex index for determinism.
+ */
+function buildAdjacency(mesh: TriangleMesh): Neighbor[][] {
+  const weights = new Map<number, number>();
+  const n = mesh.vertices.length;
+  const add = (i: number, j: number, w: number): void => {
+    const key = Math.min(i, j) * n + Math.max(i, j);
+    weights.set(key, (weights.get(key) ?? 0) + w);
+  };
+  for (const [ia, ib, ic] of mesh.triangles) {
+    const a = mesh.vertices[ia];
+    const b = mesh.vertices[ib];
+    const c = mesh.vertices[ic];
+    const area2 = Math.abs(triangleCross(a, b, c));
+    const cotAt = (p: Point2, q: Point2, r: Point2): number =>
+      ((q.x - p.x) * (r.x - p.x) + (q.y - p.y) * (r.y - p.y)) / area2;
+    add(ib, ic, 0.5 * cotAt(a, b, c));
+    add(ic, ia, 0.5 * cotAt(b, c, a));
+    add(ia, ib, 0.5 * cotAt(c, a, b));
+  }
+  const adjacency: Neighbor[][] = Array.from({ length: n }, () => []);
+  for (const [key, weight] of weights) {
+    const i = Math.floor(key / n);
+    const j = key % n;
+    adjacency[i].push({ vertex: j, weight });
+    adjacency[j].push({ vertex: i, weight });
+  }
+  for (const list of adjacency) {
+    list.sort((p, q) => p.vertex - q.vertex);
+  }
+  return adjacency;
+}
+
+/**
+ * Per-vertex optimal rotation (cos, sin) for the current positions: the closed-form 2D minimiser of
+ * sum_j w_ij |e'_ij - R e_ij|^2 over proper rotations R. With S = sum w e e'^T the maximiser of
+ * tr(R S) is theta = atan2(S01 - S10, S00 + S11). Valid for signed weights, because |R e| = |e|.
+ */
+function localRotations(
+  adjacency: readonly Neighbor[][],
+  rest: readonly Point2[],
+  current: Float64Array
+): { cos: Float64Array; sin: Float64Array } {
+  const n = rest.length;
+  const cos = new Float64Array(n);
+  const sin = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    let s00 = 0;
+    let s01 = 0;
+    let s10 = 0;
+    let s11 = 0;
+    for (const { vertex: j, weight } of adjacency[i]) {
+      const ex = rest[i].x - rest[j].x;
+      const ey = rest[i].y - rest[j].y;
+      const fx = current[2 * i] - current[2 * j];
+      const fy = current[2 * i + 1] - current[2 * j + 1];
+      s00 += weight * ex * fx;
+      s01 += weight * ex * fy;
+      s10 += weight * ey * fx;
+      s11 += weight * ey * fy;
+    }
+    const c = s00 + s11;
+    const s = s01 - s10;
+    const norm = Math.hypot(c, s);
+    if (norm > ROTATION_DEGENERATE_EPSILON) {
+      cos[i] = c / norm;
+      sin[i] = s / norm;
+    } else {
+      cos[i] = 1;
+      sin[i] = 0;
+    }
+  }
+  return { cos, sin };
+}
+
+function energyWithRotations(
+  adjacency: readonly Neighbor[][],
+  rest: readonly Point2[],
+  current: Float64Array,
+  rotations: { cos: Float64Array; sin: Float64Array }
+): number {
+  let energy = 0;
+  for (let i = 0; i < rest.length; i += 1) {
+    const c = rotations.cos[i];
+    const s = rotations.sin[i];
+    for (const { vertex: j, weight } of adjacency[i]) {
+      const ex = rest[i].x - rest[j].x;
+      const ey = rest[i].y - rest[j].y;
+      const rx = c * ex - s * ey;
+      const ry = s * ex + c * ey;
+      const dx = current[2 * i] - current[2 * j] - rx;
+      const dy = current[2 * i + 1] - current[2 * j + 1] - ry;
+      energy += weight * (dx * dx + dy * dy);
+    }
+  }
+  return energy;
+}
+
+const toFlat = (points: readonly Point2[]): Float64Array => {
+  const out = new Float64Array(points.length * 2);
+  points.forEach((p, i) => {
+    out[2 * i] = p.x;
+    out[2 * i + 1] = p.y;
+  });
+  return out;
+};
+
+/**
+ * ARAP energy of a deformed configuration: sum over vertices i and neighbours j of
+ * w_ij |e'_ij - R_i e_ij|^2 with each R_i the optimal rotation for those positions. Zero for any
+ * rigid motion of the whole mesh (in exact arithmetic). The mesh must be valid.
+ */
+export function arapEnergy(mesh: TriangleMesh, positions: readonly Point2[]): number {
+  if (positions.length !== mesh.vertices.length) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'invalid-initial-positions',
+        message: `positions has ${positions.length} entries, mesh has ${mesh.vertices.length} vertices`,
+      },
+    ]);
+  }
+  const adjacency = buildAdjacency(mesh);
+  const flat = toFlat(positions);
+  return energyWithRotations(adjacency, mesh.vertices, flat, localRotations(adjacency, mesh.vertices, flat));
+}
+
+/**
+ * Fold-over detection: indices of triangles whose signed area under `positions` is not strictly
+ * positive, that is, flipped or collapsed relative to the rest orientation.
+ */
+export function findFoldedTriangles(mesh: TriangleMesh, positions: readonly Point2[]): number[] {
+  const folded: number[] = [];
+  mesh.triangles.forEach(([a, b, c], t) => {
+    if (!(triangleCross(positions[a], positions[b], positions[c]) > 0)) {
+      folded.push(t);
+    }
+  });
+  return folded;
+}
+
+/** In-place dense Cholesky factorisation A = L L^T (lower triangle of `a`, row-major n x n). */
+function choleskyFactor(a: Float64Array, n: number): boolean {
+  for (let j = 0; j < n; j += 1) {
+    let diag = a[j * n + j];
+    for (let k = 0; k < j; k += 1) {
+      diag -= a[j * n + k] * a[j * n + k];
+    }
+    if (!(diag > 0) || !Number.isFinite(diag)) {
+      return false;
+    }
+    const pivot = Math.sqrt(diag);
+    a[j * n + j] = pivot;
+    for (let i = j + 1; i < n; i += 1) {
+      let sum = a[i * n + j];
+      for (let k = 0; k < j; k += 1) {
+        sum -= a[i * n + k] * a[j * n + k];
+      }
+      a[i * n + j] = sum / pivot;
+    }
+  }
+  return true;
+}
+
+function choleskySolve(l: Float64Array, n: number, rhs: Float64Array): void {
+  for (let i = 0; i < n; i += 1) {
+    let sum = rhs[i];
+    for (let k = 0; k < i; k += 1) {
+      sum -= l[i * n + k] * rhs[k];
+    }
+    rhs[i] = sum / l[i * n + i];
+  }
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let sum = rhs[i];
+    for (let k = i + 1; k < n; k += 1) {
+      sum -= l[k * n + i] * rhs[k];
+    }
+    rhs[i] = sum / l[i * n + i];
+  }
+}
+
+export type SolveOptions = Readonly<{
+  /** Maximum local-global iterations. Default 100. */
+  maxIterations?: number;
+  /**
+   * Stop when the energy decrease of one iteration is at most `tolerance` times the previous
+   * energy. Default 1e-10.
+   */
+  tolerance?: number;
+  /**
+   * Warm start for free vertices (for example the previous drag frame). Pinned and held vertices
+   * are overwritten. Default: rigid best fit of each component's pins applied to the rest shape.
+   */
+  initialPositions?: readonly Point2[];
+}>;
+
+export type SolveResult = Readonly<{
+  positions: Point2[];
+  /** ARAP energy of `positions`. */
+  energy: number;
+  /** Energy of the initial guess, then after each iteration; never increases beyond rounding. */
+  energyHistory: number[];
+  iterations: number;
+  converged: boolean;
+  /** Triangles with non-positive signed area in `positions`. Reported, never repaired. */
+  foldedTriangles: number[];
+  /** Vertices of components with no pin; they stay at their rest positions. */
+  heldVertices: number[];
+}>;
+
+/**
+ * Local-global ARAP solve with exact pin constraints.
+ *
+ * Initial guess: for each component, the rigid transform (rotation about the pin centroid, plus
+ * translation) that best fits its pin rest positions to their targets, applied to the whole
+ * component. With one pin this is the pure translation; if the pins moved rigidly it is already the
+ * exact answer.
+ *
+ * Iteration: the local step picks the optimal rotation per vertex for the current positions; the
+ * global step minimises the energy over the free vertices for those rotations (a dense Cholesky
+ * system factored once, since the cotangent Laplacian does not change). Each half step cannot raise
+ * the energy, so the history is non-increasing. This reaches a local minimum, not necessarily a
+ * global one, because ARAP is non-convex in the rotations.
+ *
+ * Throws PuppetWarpValidationError for an invalid mesh, pins or options.
+ */
+export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], options: SolveOptions = {}): SolveResult {
+  const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  const optionIssues: PuppetWarpIssue[] = [];
+  if (!Number.isInteger(maxIterations) || maxIterations < 0) {
+    optionIssues.push({
+      code: 'invalid-option',
+      message: 'maxIterations must be a non-negative integer',
+    });
+  }
+  if (!(tolerance >= 0) || !Number.isFinite(tolerance)) {
+    optionIssues.push({
+      code: 'invalid-option',
+      message: 'tolerance must be a finite number >= 0',
+    });
+  }
+  const n = mesh.vertices.length;
+  const initial = options.initialPositions;
+  if (initial && (initial.length !== n || !initial.every(isFinitePoint))) {
+    optionIssues.push({
+      code: 'invalid-initial-positions',
+      message: `initialPositions must have ${n} finite points`,
+    });
+  }
+  const issues = [...validateMesh(mesh), ...validatePins(mesh, pins), ...optionIssues];
+  if (issues.length > 0) {
+    throw new PuppetWarpValidationError(issues);
+  }
+
+  const adjacency = buildAdjacency(mesh);
+  const { count: componentCount, componentOfVertex } = meshComponents(mesh);
+  const pinOfVertex = new Map<number, Point2>(pins.map((pin) => [pin.vertex, pin.target]));
+  const pinsOfComponent: PuppetPin[][] = Array.from({ length: componentCount }, () => []);
+  for (const pin of pins) {
+    pinsOfComponent[componentOfVertex[pin.vertex]].push(pin);
+  }
+
+  // Fixed vertices: pinned ones (at their target) and all vertices of pin-less components (at rest).
+  const current = toFlat(mesh.vertices);
+  const heldVertices: number[] = [];
+  const isFixed = new Array<boolean>(n).fill(false);
+  const rigidOfComponent = pinsOfComponent.map((componentPins) => {
+    if (componentPins.length === 0) {
+      return null;
+    }
+    let rcx = 0;
+    let rcy = 0;
+    let tcx = 0;
+    let tcy = 0;
+    for (const pin of componentPins) {
+      rcx += mesh.vertices[pin.vertex].x;
+      rcy += mesh.vertices[pin.vertex].y;
+      tcx += pin.target.x;
+      tcy += pin.target.y;
+    }
+    rcx /= componentPins.length;
+    rcy /= componentPins.length;
+    tcx /= componentPins.length;
+    tcy /= componentPins.length;
+    let dot = 0;
+    let crs = 0;
+    for (const pin of componentPins) {
+      const ax = mesh.vertices[pin.vertex].x - rcx;
+      const ay = mesh.vertices[pin.vertex].y - rcy;
+      const bx = pin.target.x - tcx;
+      const by = pin.target.y - tcy;
+      dot += ax * bx + ay * by;
+      crs += cross2(ax, ay, bx, by);
+    }
+    const norm = Math.hypot(dot, crs);
+    const cos = norm > ROTATION_DEGENERATE_EPSILON ? dot / norm : 1;
+    const sin = norm > ROTATION_DEGENERATE_EPSILON ? crs / norm : 0;
+    return { rcx, rcy, tcx, tcy, cos, sin };
+  });
+
+  for (let v = 0; v < n; v += 1) {
+    const rigid = rigidOfComponent[componentOfVertex[v]];
+    const target = pinOfVertex.get(v);
+    if (target) {
+      isFixed[v] = true;
+      current[2 * v] = target.x;
+      current[2 * v + 1] = target.y;
+    } else if (!rigid) {
+      isFixed[v] = true;
+      heldVertices.push(v);
+    } else if (initial) {
+      current[2 * v] = initial[v].x;
+      current[2 * v + 1] = initial[v].y;
+    } else {
+      const dx = mesh.vertices[v].x - rigid.rcx;
+      const dy = mesh.vertices[v].y - rigid.rcy;
+      current[2 * v] = rigid.cos * dx - rigid.sin * dy + rigid.tcx;
+      current[2 * v + 1] = rigid.sin * dx + rigid.cos * dy + rigid.tcy;
+    }
+  }
+
+  const freeIndex = new Int32Array(n).fill(-1);
+  const freeVertices: number[] = [];
+  for (let v = 0; v < n; v += 1) {
+    if (!isFixed[v]) {
+      freeIndex[v] = freeVertices.length;
+      freeVertices.push(v);
+    }
+  }
+  const nf = freeVertices.length;
+
+  let factor: Float64Array | null = null;
+  if (nf > 0) {
+    factor = new Float64Array(nf * nf);
+    for (const v of freeVertices) {
+      const row = freeIndex[v];
+      for (const { vertex: j, weight } of adjacency[v]) {
+        factor[row * nf + row] += weight;
+        if (freeIndex[j] >= 0) {
+          factor[row * nf + freeIndex[j]] -= weight;
+        }
+      }
+    }
+    if (!choleskyFactor(factor, nf)) {
+      throw new PuppetWarpValidationError([
+        {
+          code: 'degenerate-triangle',
+          message: 'the reduced system is not positive definite; the mesh is numerically degenerate (slivers)',
+        },
+      ]);
+    }
+  }
+
+  let rotations = localRotations(adjacency, mesh.vertices, current);
+  let energy = energyWithRotations(adjacency, mesh.vertices, current, rotations);
+  const energyHistory = [energy];
+  let restScale = 0;
+  for (let i = 0; i < n; i += 1) {
+    for (const { vertex: j, weight } of adjacency[i]) {
+      restScale +=
+        weight * ((mesh.vertices[i].x - mesh.vertices[j].x) ** 2 + (mesh.vertices[i].y - mesh.vertices[j].y) ** 2);
+    }
+  }
+  const floor = ABSOLUTE_ENERGY_FLOOR * Math.max(Math.abs(restScale), 1);
+
+  let iterations = 0;
+  let converged = nf === 0 || energy <= floor;
+  while (!converged && iterations < maxIterations) {
+    // Global step: rotations fixed, minimise over free vertices.
+    const rhsX = new Float64Array(nf);
+    const rhsY = new Float64Array(nf);
+    for (const v of freeVertices) {
+      const row = freeIndex[v];
+      let bx = 0;
+      let by = 0;
+      for (const { vertex: j, weight } of adjacency[v]) {
+        const ex = mesh.vertices[v].x - mesh.vertices[j].x;
+        const ey = mesh.vertices[v].y - mesh.vertices[j].y;
+        const cAvg = 0.5 * (rotations.cos[v] + rotations.cos[j]);
+        const sAvg = 0.5 * (rotations.sin[v] + rotations.sin[j]);
+        bx += weight * (cAvg * ex - sAvg * ey);
+        by += weight * (sAvg * ex + cAvg * ey);
+        if (freeIndex[j] < 0) {
+          bx += weight * current[2 * j];
+          by += weight * current[2 * j + 1];
+        }
+      }
+      rhsX[row] = bx;
+      rhsY[row] = by;
+    }
+    if (factor) {
+      choleskySolve(factor, nf, rhsX);
+      choleskySolve(factor, nf, rhsY);
+    }
+    for (const v of freeVertices) {
+      current[2 * v] = rhsX[freeIndex[v]];
+      current[2 * v + 1] = rhsY[freeIndex[v]];
+    }
+
+    // Local step for the new positions; the energy at this point is the one reported.
+    rotations = localRotations(adjacency, mesh.vertices, current);
+    const next = energyWithRotations(adjacency, mesh.vertices, current, rotations);
+    iterations += 1;
+    energyHistory.push(next);
+    const decrease = energy - next;
+    energy = next;
+    if (next <= floor || decrease <= tolerance * Math.abs(energy + decrease)) {
+      converged = true;
+    }
+  }
+
+  const positions: Point2[] = [];
+  for (let v = 0; v < n; v += 1) {
+    const pinned = pinOfVertex.get(v);
+    positions.push(pinned ? { x: pinned.x, y: pinned.y } : { x: current[2 * v], y: current[2 * v + 1] });
+  }
+
+  return {
+    positions,
+    energy,
+    energyHistory,
+    iterations,
+    converged,
+    foldedTriangles: findFoldedTriangles(mesh, positions),
+    heldVertices,
+  };
+}
