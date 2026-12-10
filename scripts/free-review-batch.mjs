@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -28,7 +29,13 @@ export const DEFAULT_PROVIDER = 'kilo';
 export const DEFAULT_MODEL = NEMOTRON_3_ULTRA_FREE_MODEL;
 export const DEFAULT_MAX_TOKENS = 8192;
 export const DEFAULT_RETRY_DELAY_MS = 5_000;
-export const MIN_COMPLETION_BODY_BYTES = 100;
+/**
+ * Shortest completion accepted without matching a short "no findings" answer. Usefulness is the
+ * reader's call; this only rejects fragments, so a terse but real review of a few lines passes.
+ */
+export const MIN_COMPLETION_BODY_BYTES = 24;
+/** Lock file that gives one run exclusive use of its output directory. */
+export const OUT_DIR_LOCK = '.batch.lock';
 /**
  * Outer per-attempt cap. It must stay above the inner completion timeout, or the batch
  * would kill a run the pool is still entitled to wait for and report it as a hang.
@@ -51,7 +58,8 @@ export function usage() {
     `       [--concurrency N (default ${DEFAULT_CONCURRENCY}, max ${MAX_CONCURRENCY})] [--retries R (default ${DEFAULT_RETRIES}, max ${MAX_RETRIES})]\n` +
     `       [--provider ID (default ${DEFAULT_PROVIDER})] [--model ID (default ${DEFAULT_MODEL})] [--max-tokens N (default ${DEFAULT_MAX_TOKENS})]\n` +
     `A directory contributes its ${PROMPT_EXTENSION} files. Each prompt X runs through scripts/free-model-pool.mjs and writes X.out in --out-dir.\n` +
-    'Writes summary.json and, last, done.flag. Exits non-zero if any job failed. Prompt contents are never printed.\n'
+    'Writes summary.json and, last, done.flag, both carrying a run id. Takes --out-dir exclusively (use a fresh one per run).\n' +
+    'Exits non-zero if any job failed. Prompt contents are never printed.\n'
   );
 }
 
@@ -230,7 +238,7 @@ export function splitCompletion(stdout) {
 /**
  * Decides whether one attempt produced a usable completion.
  * Returns `{ ok: true, bytes }` or `{ ok: false, reason, detail }` with reason one of
- * `timeout`, `lock`, `error-line`, `error` or `empty`.
+ * `timeout`, `lock`, `error-line`, `error`, `tool-call` or `empty`.
  */
 export function classifyOutput({
   code = 0,
@@ -242,9 +250,12 @@ export function classifyOutput({
 } = {}) {
   if (spawnError) return { ok: false, reason: 'error', detail: truncate(`could not start: ${spawnError}`) };
   if (timedOut) return { ok: false, reason: 'timeout', detail: 'killed after the batch hard timeout' };
-  const combined = `${stdout}\n${stderr}`;
-  if (LOCK_PATTERN.test(combined)) return { ok: false, reason: 'lock', detail: 'quarantine or pool state lock held' };
-  const errorLine = ERROR_LINE_PATTERN.exec(combined);
+  const { header, body } = splitCompletion(stdout);
+  // Only transport text is scanned for pool errors: a review that quotes an error message is
+  // still a review. With a completion header that is the header and stderr; without one, all output.
+  const transport = header === null ? `${stdout}\n${stderr}` : `${header}\n${stderr}`;
+  if (LOCK_PATTERN.test(transport)) return { ok: false, reason: 'lock', detail: 'quarantine or pool state lock held' };
+  const errorLine = ERROR_LINE_PATTERN.exec(transport);
   if (errorLine) {
     return {
       ok: false,
@@ -255,7 +266,6 @@ export function classifyOutput({
   if (code !== 0 || signal) {
     return { ok: false, reason: 'error', detail: signal ? `terminated by ${signal}` : `exit code ${code}` };
   }
-  const { header, body } = splitCompletion(stdout);
   if (header === null) {
     return String(stdout ?? '').trim() === ''
       ? { ok: false, reason: 'empty', detail: 'no output' }
@@ -267,7 +277,7 @@ export function classifyOutput({
     return { ok: false, reason: 'tool-call', detail: 'completion is a tool call, not a review' };
   }
   const bytes = Buffer.byteLength(body, 'utf8');
-  if (bytes < MIN_COMPLETION_BODY_BYTES && !SHORT_ANSWER.test(body)) {
+  if (!/\p{L}/u.test(body) || (bytes < MIN_COMPLETION_BODY_BYTES && !SHORT_ANSWER.test(body))) {
     return { ok: false, reason: 'empty', detail: `completion is ${bytes} bytes` };
   }
   return { ok: true, bytes };
@@ -328,12 +338,16 @@ export async function runJob(
   return { job, attempts, verdict, output: last, durationMs: now() - started };
 }
 
+export const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+
 export function summarizeResult(result, outFile) {
   const { job, attempts, verdict, durationMs } = result;
   return {
     name: job.name,
     promptFile: job.promptFile,
+    promptSha256: job.promptSha256 ?? null,
     outFile,
+    outputSha256: sha256(result.output.stdout ?? ''),
     status: verdict.ok ? 'ok' : 'failed',
     reason: verdict.ok ? null : verdict.reason,
     detail: verdict.ok ? null : verdict.detail,
@@ -364,7 +378,14 @@ export function formatTable(entries) {
 
 /**
  * Runs the whole batch. Everything with a side effect is injectable: `spawnJob`, the
- * filesystem operations, the clock and the sleep, so tests need no process or network.
+ * filesystem operations, the clock, the sleep and the run id, so tests need no process or network.
+ *
+ * BINDING. A run takes `--out-dir` exclusively through `OUT_DIR_LOCK` (created with `wx`), so a
+ * second run on the same directory refuses to start instead of overwriting this one's outputs.
+ * Every prompt and output is recorded by SHA-256 with the run id; before the summary is written,
+ * each prompt and output file is read back and compared, and a mismatch fails that job
+ * (`prompt-changed` or `output-changed`). `summary.json` and `done.flag` carry the run id, so a
+ * reader can check that a summary belongs to the run it started.
  */
 export async function runBatch(
   options,
@@ -377,18 +398,32 @@ export async function runBatch(
     sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
     log = () => {},
+    runId = randomUUID(),
+    pid = process.pid,
   } = {}
 ) {
   const outDir = resolve(options.outDir);
   const files = await resolvePromptFiles(options.prompts, fs);
   const jobs = assignJobNames(files);
   await fs.mkdir(outDir, { recursive: true });
-  // A flag or summary from an earlier run would otherwise read as this run's completion.
-  await fs.rm(join(outDir, 'done.flag'), { force: true });
-  await fs.rm(join(outDir, 'summary.json'), { force: true });
-  const stateDir = await fs.mkdtemp(join(tempRoot, 'free-review-batch-'));
-  const started = now();
+  const lockFile = join(outDir, OUT_DIR_LOCK);
   try {
+    await fs.writeFile(lockFile, `${JSON.stringify({ runId, pid })}\n`, { encoding: 'utf8', flag: 'wx' });
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+    throw new Error(
+      `Output directory ${outDir} is in use by another batch run (${lockFile} exists). ` +
+        'Use a fresh --out-dir per run; delete the lock only after checking that no run is still writing there.'
+    );
+  }
+  let stateDir;
+  try {
+    // A flag or summary from an earlier run would otherwise read as this run's completion.
+    await fs.rm(join(outDir, 'done.flag'), { force: true });
+    await fs.rm(join(outDir, 'summary.json'), { force: true });
+    for (const job of jobs) job.promptSha256 = sha256(await fs.readFile(job.promptFile, 'utf8'));
+    stateDir = await fs.mkdtemp(join(tempRoot, 'free-review-batch-'));
+    const started = now();
     const results = await runWithConcurrency(jobs, options.concurrency, async (job) => {
       const result = await runJob(job, { options, stateDir, baseEnv, spawnJob, sleep, retryDelayMs, now });
       const outFile = join(outDir, `${job.name}.out`);
@@ -405,7 +440,9 @@ export async function runBatch(
         : {
             name: jobs[index].name,
             promptFile: jobs[index].promptFile,
+            promptSha256: jobs[index].promptSha256 ?? null,
             outFile: join(outDir, `${jobs[index].name}.out`),
+            outputSha256: null,
             status: 'failed',
             reason: 'error',
             detail: truncate(entry.error),
@@ -414,8 +451,32 @@ export async function runBatch(
             durationMs: 0,
           }
     );
+    for (const entry of entries) {
+      if (entry.status !== 'ok') continue;
+      const readBack = async (path) => {
+        try {
+          return sha256(await fs.readFile(path, 'utf8'));
+        } catch {
+          return null;
+        }
+      };
+      if ((await readBack(entry.promptFile)) !== entry.promptSha256) {
+        Object.assign(entry, {
+          status: 'failed',
+          reason: 'prompt-changed',
+          detail: 'prompt file changed during the run',
+        });
+      } else if ((await readBack(entry.outFile)) !== entry.outputSha256) {
+        Object.assign(entry, {
+          status: 'failed',
+          reason: 'output-changed',
+          detail: "output file no longer holds this run's completion",
+        });
+      }
+    }
     const failed = entries.filter((entry) => entry.status !== 'ok').length;
     const summary = {
+      runId,
       model: options.model,
       provider: options.provider,
       concurrency: options.concurrency,
@@ -428,10 +489,15 @@ export async function runBatch(
     };
     await fs.writeFile(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
     // Written last: its presence means every other file in the directory is final.
-    await fs.writeFile(join(outDir, 'done.flag'), failed === 0 ? 'done ok\n' : `done failed=${failed}\n`, 'utf8');
+    await fs.writeFile(
+      join(outDir, 'done.flag'),
+      failed === 0 ? `done ok run=${runId}\n` : `done failed=${failed} run=${runId}\n`,
+      'utf8'
+    );
     return { summary, entries };
   } finally {
-    await fs.rm(stateDir, { recursive: true, force: true });
+    if (stateDir) await fs.rm(stateDir, { recursive: true, force: true });
+    await fs.rm(lockFile, { force: true });
   }
 }
 

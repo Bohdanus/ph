@@ -138,9 +138,14 @@ update the shared quarantine or cooldown data.
   (default `kilo`), `--model` (default Nemotron 3 Ultra), `--max-tokens` (default 8192). A directory
   contributes its `.txt` files; prompt `X.txt` writes `X.out` (plus `X.err` on failure).
 - A job is ok only when the pool exits 0 and the output has a completion after the header. Timeout,
-  lock, error-line, empty and too-short (under 100 bytes, other than a `NONE`-style answer) outputs
-  are retried, then recorded as failed with the reason in `summary.json`. `done.flag` is written last;
-  wait for it rather than for partial files. The command prints one line per job, never prompt text,
+  lock, error-line, tool-call, empty and fragment (no letters, or under 24 bytes other than a
+  `NONE`-style answer) outputs are retried, then recorded as failed with the reason in `summary.json`.
+  Pool errors are looked for only in the header and stderr, so a review that quotes an error message
+  still counts. `done.flag` is written last; wait for it rather than for partial files.
+- Use a fresh `--out-dir` per run. The run takes it exclusively (`.batch.lock`); a second run on the
+  same directory refuses to start. `summary.json` and `done.flag` carry a run id, and each job records
+  its prompt and output SHA-256; a prompt or output that changed before the summary fails that job
+  (`prompt-changed`, `output-changed`). Check the run id before using a summary. The command prints one line per job, never prompt text,
   and exits non-zero if any job failed. A job whose provider is unavailable fails alone; the rest run.
 - Run it as ONE tracked background command, not one shell per prompt. Run jobs sequentially (one
   after another) only with `--concurrency 1`.
