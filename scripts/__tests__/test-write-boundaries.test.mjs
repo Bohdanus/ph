@@ -312,6 +312,11 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'publish-main.test.mjs': {
+    scope:
+      'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
   'process-identity.test.mjs': {
     scope: 'Unit tests with mocked procfs; no actual filesystem mutations, subprocesses, or database access.',
     patterns: '',
