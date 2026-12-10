@@ -125,6 +125,14 @@ function hasNonFalseContinueOnError(jobBlock) {
   });
 }
 
+function parseJobId(value) {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(?:(["'])([a-z_][a-z0-9_-]*)\1|([a-z_][a-z0-9_-]*))$/i);
+  const jobId = match?.[2] ?? match?.[3];
+  if (!jobId) throw new Error('Expected a workflow job ID');
+  return jobId;
+}
+
 function readJobNeeds(jobBlock) {
   const activeLines = jobBlock
     .replace(/\r\n?/g, '\n')
@@ -147,7 +155,8 @@ function readJobNeeds(jobBlock) {
     return inlineList[1]
       .split(',')
       .map((jobName) => jobName.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .map(parseJobId);
   if (!/^\s*needs\s*:\s*(?:#.*)?$/.test(needsLine)) {
     throw new Error('Expected needs to be a flow list or an indented job list');
   }
@@ -157,9 +166,9 @@ function readJobNeeds(jobBlock) {
     if (!line.trim()) continue;
     const indent = line.match(/^\s*/)[0].length;
     if (indent <= fieldIndent) break;
-    const item = line.match(/^\s*-\s*([a-z][a-z0-9-]*)\s*(?:#.*)?$/i);
+    const item = line.match(/^\s*-\s*(.*?)\s*(?:#.*)?$/);
     if (!item) throw new Error('Expected each needs list item to name one workflow job');
-    dependencies.push(item[1]);
+    dependencies.push(parseJobId(item[1]));
   }
   return dependencies;
 }
@@ -364,6 +373,11 @@ describe('E2E timeout contract', () => {
   it.each([
     ['  ci:\n    needs: [validate-dispatch, ci-checks]', ['validate-dispatch', 'ci-checks']],
     ['  ci:\n    needs:\n      - validate-dispatch\n      - ci-checks', ['validate-dispatch', 'ci-checks']],
+    ['  ci:\n    needs: ["validate_dispatch", \'_ci-checks\']', ['validate_dispatch', '_ci-checks']],
+    [
+      '  ci:\n    needs:\n      - _validate_dispatch\n      - ci_checks-1 # required check',
+      ['_validate_dispatch', 'ci_checks-1'],
+    ],
     ['  ci:\n    # needs: [audit]\n    needs: [ci-checks]', ['ci-checks']],
   ])('reads active workflow needs from %s', (jobBlock, expected) => {
     expect(readJobNeeds(jobBlock)).toEqual(expected);
