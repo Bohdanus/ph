@@ -30,8 +30,8 @@ const REVIEWED = {
   },
   'chat-loose-end-scan.test.mjs': {
     scope:
-      'Runs Python unittests against in-memory SQLite fixtures; PYTHONDONTWRITEBYTECODE prevents Python from writing cache files into the checkout.',
-    patterns: `subprocess:spawnSync=1`,
+      'Probes for Python 3.7+ and runs unittests against in-memory SQLite fixtures; PYTHONDONTWRITEBYTECODE prevents Python cache files in the checkout, and the Python suite has no filesystem writes.',
+    patterns: `subprocess:spawnSync=2`,
   },
   'codex-family.test.mjs': {
     scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
