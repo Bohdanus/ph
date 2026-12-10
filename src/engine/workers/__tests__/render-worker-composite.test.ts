@@ -147,7 +147,9 @@ const translateInput = (revision: number, dx = 2, dy = -1, omit: string[] = []) 
 
 function frameOf(outcome: CompositeOutcome) {
   if (outcome.status !== 'frame') throw new Error(`expected a frame, got ${JSON.stringify(outcome)}`);
-  return outcome.frame;
+  const { pixels } = outcome.frame;
+  if (!pixels) throw new Error('expected a frame with pixels');
+  return { ...outcome.frame, pixels };
 }
 
 describe('composite in the render worker (loopback)', () => {
@@ -369,6 +371,7 @@ describe('composite rules in the worker core', () => {
     operationId,
     revision,
     grid: g,
+    output: { pixels: true, present: false },
     spec: {
       mode: 'translate',
       dx: 0,
@@ -513,7 +516,8 @@ const frameReply = (operationId: string, extra: Record<string, unknown> = {}) =>
   width: W,
   height: H,
   pixels: new Float32Array(W * H * 4).fill(0.5),
-  stats: { tilesWithContent: 6, tilesReferenced: 0, gpu: null },
+  presented: false,
+  stats: { tilesWithContent: 6, tilesReferenced: 0, gpu: null, canvas: null },
   ...extra,
 });
 

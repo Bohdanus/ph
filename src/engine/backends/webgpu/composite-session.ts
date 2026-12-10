@@ -15,18 +15,33 @@
  *  - Refusals (nonresident tile, atlas full, over budget) are returned, never published.
  *  - A loss reported only after a run has already read back its result does not discard it:
  *    the mapped readback completed, so its bytes are the kernel's output.
+ *  - Per-render options (slice 7) go to the runner on every attempt: `readback: false` leaves a
+ *    GPU frame's pixels empty, and a `present` target is asked again on the retry after a loss,
+ *    with the new device, so the canvas is configured for it. CPU frames are never presented
+ *    here; their pixels are always filled.
  */
 import { assembleTiles, compositeNormalTiled, type TileGrid, translateCloneTiled } from '../cpu/composite-reference';
-import { runGpuCompositeCached } from './composite-cache';
-import type { GpuCompositeRequest, GpuRunOptions, GpuRunResult, runGpuComposite } from './composite-gpu';
+import { type CachedRunOptions, type RenderOptions, runGpuCompositeCached } from './composite-cache';
+import type { GpuCompositeRequest, GpuRunOptions, GpuRunResult } from './composite-gpu';
 
 export type Frame = {
   revision: number;
+  /** Empty for a GPU frame rendered with `readback: false`. */
   pixels: Float32Array;
   path: 'gpu' | 'cpu';
   /** Device generation that produced a GPU frame; 0 for CPU frames. */
   generation: number;
+  /** True when the runner presented this frame to its `present` target. */
+  presented: boolean;
 };
+
+/** A GPU runner: `runGpuCompositeCached`, `runGpuComposite` (never presents), or a test double. */
+export type CompositeRunner = (
+  device: GPUDevice,
+  grid: TileGrid,
+  request: GpuCompositeRequest,
+  options: CachedRunOptions
+) => Promise<GpuRunResult & { presented?: boolean }>;
 
 export type RenderOutcome =
   | { status: 'published'; frame: Frame }
@@ -40,7 +55,7 @@ export type SessionOptions = GpuRunOptions & {
   /** How long a runner error waits for `device.lost` before it is treated as a real failure. */
   lossGraceMs?: number;
   /** Injection point for tests; defaults to the caching runner (one compositor per device). */
-  runner?: typeof runGpuComposite;
+  runner?: CompositeRunner;
 };
 
 export type SessionStats = {
@@ -92,14 +107,18 @@ export class CompositeSession {
     return this.lastPublished;
   }
 
-  async render(revision: number, request: GpuCompositeRequest): Promise<RenderOutcome> {
+  async render(
+    revision: number,
+    request: GpuCompositeRequest,
+    renderOptions: RenderOptions = {}
+  ): Promise<RenderOutcome> {
     if (this.disposed) throw new Error('session disposed');
     if (!Number.isSafeInteger(revision) || revision <= this.lastSubmitted) {
       throw new Error(`revision ${revision} must be an integer greater than ${this.lastSubmitted}`);
     }
     this.lastSubmitted = revision;
 
-    let produced: { pixels: Float32Array; path: 'gpu' | 'cpu'; generation: number } | undefined;
+    let produced: { pixels: Float32Array; path: 'gpu' | 'cpu'; generation: number; presented: boolean } | undefined;
     // Each pass either produces a result, refuses, or observes a new loss; losses are bounded
     // by maxDeviceRecreations, after which ensureDevice returns null and the CPU path ends it.
     while (!produced) {
@@ -110,12 +129,15 @@ export class CompositeSession {
       if (!live) {
         const cpu = this.renderCpu(request);
         if (cpu.status === 'refused') return cpu;
-        produced = { pixels: cpu.pixels, path: 'cpu', generation: 0 };
+        produced = { pixels: cpu.pixels, path: 'cpu', generation: 0, presented: false };
         break;
       }
-      let result: GpuRunResult;
+      let result: GpuRunResult & { presented?: boolean };
       try {
-        result = await (this.options.runner ?? runGpuCompositeCached)(live.device, this.grid, request, this.options);
+        result = await (this.options.runner ?? runGpuCompositeCached)(live.device, this.grid, request, {
+          ...this.options,
+          ...renderOptions,
+        });
       } catch (error) {
         // The runner can fail on a lost device before `device.lost` has resolved, so give the
         // loss a bounded grace period to arrive before treating the error as a real failure.
@@ -130,7 +152,12 @@ export class CompositeSession {
         continue;
       }
       if (result.status === 'refused') return result;
-      produced = { pixels: result.pixels, path: 'gpu', generation: live.generation };
+      produced = {
+        pixels: result.pixels,
+        path: 'gpu',
+        generation: live.generation,
+        presented: result.presented === true,
+      };
     }
 
     if (revision <= this.lastPublished) {

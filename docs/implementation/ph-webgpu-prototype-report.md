@@ -331,6 +331,156 @@ byte-identical:
 | A reference resolves to a copy (residency lost)                     | Loopback reuse tests; the real-worker e2e              |
 | The client never sends references                                   | Eight loopback and scripted tests; the real-worker e2e |
 
+## Slice 7: presenting without a readback (2026-12-11)
+
+A composite can now be drawn to a canvas the render worker owns, instead of (or as well as) being
+read back. Slice 5 measured why: at 2048×2048 a warm 3-layer composite took 2.2 ms on the GPU,
+and 62.6 ms with a full rgba32float readback. The protocol and worker rules (protocol version 4,
+`attach-canvas`, `output`, cancel and context rules) are in
+[the worker report](ph-worker-capability-report.md#presenting-protocol-version-4-pework-88-slice-7).
+
+**GPU present** (`src/engine/backends/webgpu/present-pass.ts`, `composite-cache.ts`):
+
+- `GpuCompositor.run(grid, request, { readback?, present? })`. A `present` target has a canvas
+  `format` and `acquire(device, width, height)`, which returns the canvas texture configured for
+  that device, or null to skip.
+- **The present point.** The run calls `acquire` once the composite's submission is done on the
+  GPU, then synchronously encodes and submits the present pass. Nothing is awaited between the
+  decision and the submit, so a cancel or a newer revision seen by `acquire` is final.
+- **The present pass** is one full-screen triangle. Each fragment loads its own texel of the
+  output with `textureLoad` (no sampler, no filtering) and writes the canvas format. The output
+  texture gained `TEXTURE_BINDING`; the bind group layout is explicit, `unfilterable-float`. The
+  pipeline is compiled once per device and format.
+- **Completion and loss.** The present submission also clears a 4-byte probe buffer, and the run
+  maps it. That waits until the present's GPU work is done, and fails on a lost device. The
+  session then retries on a new device, and `acquire` configures the canvas for it.
+- **No readback unless asked.** The readback buffer and its budget reservation are now created by
+  the first run that reads back, not with the output. A present-only worker never allocates it.
+- `CompositeSession.render(revision, request, { readback?, present? })` passes these to the
+  runner on every attempt, and frames say whether they were `presented`.
+
+**Display policy.** The shader and its CPU twin (`src/engine/backends/cpu/display-encode.ts`)
+apply the same steps to linear, premultiplied, unbounded working content (PH-04):
+
+1. Alpha is clamped to [0, 1]. At alpha 0 the pixel is transparent black, whatever its colour.
+2. RGB is unpremultiplied and clamped per channel to [0, 1]. **HDR above 1 clips to 1, and
+   negative (out-of-gamut) values clip to 0.** This is a display clip only: no tone mapping, no
+   gamut mapping, and the document is not changed.
+3. Each channel is encoded with the sRGB transfer function. The shader computes it by hand rather
+   than writing through an `-srgb` view, so both paths use one formula.
+4. The canvas is `alphaMode: 'premultiplied'`, so the encoded colour is multiplied by alpha again
+   in encoded space; the 8-bit canvas format quantizes it. On a 2D canvas the CPU path writes
+   straight-alpha bytes through `ImageData` (a 65 536-step table, within one 8-bit step of the
+   exact formula).
+
+The canvas format is `navigator.gpu.getPreferredCanvasFormat()`: `bgra8unorm` on this machine.
+
+**CPU fallback: present, not refuse.** Without WebGPU the worker encodes the CPU frame with the
+same policy and calls `putImageData` on the canvas's 2D context, inside the worker. A canvas keeps
+its first context type, so a frame from the other path is refused `present-unavailable`.
+
+**Budget.** The worker's default GPU budget went from 64 MiB to 512 MiB, because 2048² needs a
+64 MiB output alone, plus 64 MiB for a readback and 192 MiB for 3 layers of tiles.
+
+### Verified in the real worker (Apple metal-3, Chrome for Testing 156, headless)
+
+`e2e/render-worker-present.spec.ts` reads the canvas back **in the test only**: two animation
+frames after the reply, the page draws the placeholder into a 2D canvas and calls `getImageData`.
+Expected values are the CPU reference converted with the display policy. The comparison is in
+premultiplied 8-bit units, with tolerances fixed beforehand: alpha within 1, colour within 2 (the
+canvas's rounding, the probe's unpremultiply rounding, and on the 2D path the table or the 2D
+canvas's own premultiply). The 203×157 test images have HDR and negative straight RGB, and alpha
+0, 1 and in between, so every rule of the policy is exercised.
+
+| Check                                                 | GPU path (WebGPU canvas)                                                                   | CPU path (WebGPU hidden, 2D canvas)                        |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| Translation, present only (2 offsets), max deviation  | colour 0.98, alpha 0.50                                                                    | colour 1.71, alpha 0.50                                    |
+| Normal, 3 layers, present and pixels, max deviation   | colour 0.96, alpha 0.50                                                                    | colour 1.75, alpha 0.50                                    |
+| 8 presents sent back to back                          | 1 and 8 presented, 2–7 `stale`; canvas shows 8                                             | all 8 presented in order; canvas shows 8                   |
+| Cancel sent right after a composite                   | `cancelled`; canvas unchanged; not counted                                                 | presented before the cancel was read: frame, `afterCancel` |
+| Device destroyed after the 2nd and 4th canvas texture | retried on devices 2 and 3, canvas reconfigured each time; all 4 presents within tolerance | n/a                                                        |
+
+The device-loss test wraps the worker module and destroys the device right after
+`getCurrentTexture` returns, once during a present-only composite and once during one that also
+reads back. Each frame names its device generation, and `stats.canvas.configurations` shows one
+configuration per device.
+
+### Latency: present vs readback
+
+Warm, 3 layers of normal composition, 256-texel tiles sent by id (resident: every warm frame sent
+48 or 192 references and the GPU uploaded nothing), rgba32float banks. Medians of 15 (GPU), and
+of 9 at 1024² and 5 at 2048² (CPU), two runs. Every interval starts at the top of an animation
+frame callback on the page, when it calls `client.composite()`:
+
+- **post:** `composite()` returns. The client has validated the caller's whole spec, every sample
+  of every tile included, chosen references, and posted.
+- **present, ack:** the frame reply is resolved. In between, the worker resolved references,
+  composited, ran the present pass and waited for it on the GPU. No pixels cross.
+- **present, next frame:** the first animation frame callback after the ack. The browser shows a
+  worker canvas from its next frame, so this bounds when the page can show the frame; it is not a
+  measured display time. The frame interval was 16.7 ms. When the main thread is busy past a
+  frame deadline, the callback runs as soon as it is free.
+- **readback, frame:** the same composite with pixels: the float readback, its transfer and the
+  client's finiteness scan.
+- **readback, put:** plus encoding with the same policy on the main thread and `putImageData`
+  into a main-thread canvas.
+- **readback, next frame:** the first animation frame callback after the put.
+
+| Path | Size  | post        | present, ack | present, next frame | readback, frame | readback, put | readback, next frame |
+| ---- | ----- | ----------- | ------------ | ------------------- | --------------- | ------------- | -------------------- |
+| GPU  | 1024² | 6.6, 6.6 ms | 9.7, 10.0 ms | 16.7, 16.7 ms       | 16.2, 15.5 ms   | 27.2, 26.6 ms | 27.3, 26.6 ms        |
+| GPU  | 2048² | 25.4, 25.2  | 31.7, 31.5   | 31.7, 31.5          | 59.5, 54.1      | 101.8, 94.3   | 102.0, 94.5          |
+| CPU  | 1024² | 6.6, 6.5    | 43.3, 44.2   | 49.5, 49.2          | 35.5, 35.6      | 45.6, 45.8    | 49.3, 49.0           |
+| CPU  | 2048² | 26.7, 25.4  | 176.1, 174.7 | 176.1, 174.8        | 142.2, 146.4    | 185.8, 186.6  | 186.0, 186.8         |
+
+What this shows:
+
+- **On the GPU, presenting is 3 times faster to a displayable frame at 2048²** (about 32 ms
+  against about 98 ms), and the main thread does no per-pixel work for it.
+- **The worker and GPU share of a warm present is small:** ack minus post is about 3 ms at 1024²
+  and 6 ms at 2048².
+- **The largest remaining cost is on the client.** `composite()` validates every sample of the
+  caller's tiles, 12.6 M pixels at 2048², even when every tile goes as a reference: 25 ms. A
+  reference names content that was validated when it was uploaded, so skipping that scan for
+  references would bring a warm 2048² present to roughly 7 ms (an estimate from the measured
+  ack minus post, not measured). Not done here: it changes slice 6's
+  rule that the whole request is validated before anything is sent.
+- **On the CPU path presenting saves little.** The composite dominates, and the worker's encode
+  and put cost about what the transfer, main-thread encode and put cost. What it buys is a main
+  thread free of the 40 ms encode at 2048².
+
+**Mutation checks.** Each mutant below was applied, the named tests run, and the file restored
+byte-identical (`cmp`):
+
+| Mutant                                                                     | Caught by                                                                                       |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A GPU present ignores the present-point check (cancelled, disposed, older) | Loopback "cancel before the present point", "dispose"; e2e GPU cancel: a frame, not `cancelled` |
+| A CPU present ignores the check                                            | Loopback "a cancel read before the render returns wins on the CPU path"                         |
+| A superseded composite is answered `stale` but still runs and presents     | Loopback "newer wins"; e2e GPU order test                                                       |
+| The shader skips the sRGB encode                                           | e2e GPU colour: 73.7 against 2                                                                  |
+| The shader clips premultiplied colour (no unpremultiply)                   | e2e GPU colour: 34.8 against 2                                                                  |
+| The CPU encoder skips the unpremultiply                                    | Two display-encode unit tests; e2e CPU colour: 34.9 against 2                                   |
+| The canvas is not configured again for a new device                        | Presenter unit test; loopback device-loss test; e2e device loss                                 |
+
+One mutant survived: removing the probe-buffer wait. The e2e device-loss test still passed,
+because `CompositeSession` also discards a run whose device it saw lost. Most likely the run's
+error-scope pops gave `device.lost` time to resolve first. The wait stays: it makes the reply mean the GPU
+finished the present, and the loss check independent of when `device.lost` resolves. No test
+here tells the two apart.
+
+**Not verified.**
+
+- **Display timing.** The animation-frame bound is not a measured on-screen time.
+- **HDR and wide-gamut output.** The canvas is standard-range sRGB; an extended-range or
+  display-p3 canvas is not tried.
+- **Other GPUs and browsers.** Only Chrome on Apple metal-3; OffscreenCanvas with WebGPU in other
+  browsers is untested.
+- **A real driver loss during a present.** The tests destroy the device from the page's code.
+- **A GPU canvas receiving CPU frames** (after device recreations run out) is refused
+  `present-unavailable` by design; this is covered by unit tests only.
+- **The revision guard at the present point** cannot be reached by any message order, so no test
+  makes it fire.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
@@ -342,7 +492,11 @@ The remaining PH-08 steps are open:
   it, LRU thrashes, and every warm render becomes a refusal plus a resend: correct, but slow.
 - **Eviction in a real worker.** The default store never fills in the e2e, so eviction and the
   automatic resend are proven only over the loopback and against the core.
-- **Presenting frames without a readback.**
+- **Presenting from the application.** Slice 7 built the present path; nothing in the
+  application attaches a canvas yet.
+- **The client's validation of referenced tiles.** It costs 25 ms of a 32 ms warm present at
+  2048² (slice 7).
+- **HDR display.** Presents clip to standard-range sRGB.
 - **Latency on other GPUs.**
 
 Format choice per map must follow the measured storage matrix in
