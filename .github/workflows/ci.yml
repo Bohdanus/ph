@@ -86,6 +86,17 @@ jobs:
           if [[ "$CITATION_DIFF_BASE" =~ ^0+$ ]]; then CITATION_DIFF_BASE=origin/main; fi
           node scripts/check-new-line-citations.mjs --base "$CITATION_DIFF_BASE"
 
+      - name: Verify export baseline provenance
+        # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
+        # touches a local push gate. Decided from the pushed commit: an existing provenance.json is always
+        # verified; without one it fails if the pin differs from the first pin or a baseline PNG changed
+        # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
+        if: ${{ github.event_name == 'push' }}
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
+        run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
+
       - name: Lint
         run: npm run lint:check
 
