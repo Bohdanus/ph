@@ -1,9 +1,11 @@
 ---
 name: notion-pool-work
-description: Poll the Photo Editor Notion pool, evaluate Dot-routed handoffs, and implement only currently authorized work in an isolated task worktree. Use for recurring pool checks or Notion handoffs.
+description: Retired. Do not use for active project coordination; follow docs/SUPABASE-WORKFLOW.md and current Supabase records.
 ---
 
 # Notion Pool Work
+
+> **Retired for active coordination.** Supabase is the current coordination source of truth. This file is preserved as migration history only. Do not poll, claim, assign, ACK, or publish work through Notion.
 
 Use the connected Notion workspace to resume the Photo Editor work queue. The selected topology is one Dot coordinator with many independent workers. Treat Notion as a coordination record; it does not wake clients, authenticate agents, lock repository files, or grant Git permissions.
 
