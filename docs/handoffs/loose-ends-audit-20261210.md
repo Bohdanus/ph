@@ -13,7 +13,7 @@ The reports' session totals, worktree counts, status labels, “ready” claims,
 ## Candidate and current refs
 
 - Candidate worktree: `~/.codex/worktrees/canonical-main-20261207/ph/.kilo/worktrees/loose-ends-merge-20261210`
-- Branch: `task/loose-ends-merge-20261210-20261210`; candidate sync commit `4d1545d7e` has `0e509429e910830d116be82619cb3371718594a8` as its second parent. Local `main` subsequently advanced to `b7c5ee50a9da0342a57d2536eaf6cf73eeffa33c` through a separate protected landing of the bisect-root-cause branch. This candidate still needs to merge that current local `main` before landing.
+- Branch: `task/loose-ends-merge-20261210-20261210`; the earlier sync commit `4d1545d7e` includes remote/local main `0e509429e910830d116be82619cb3371718594a8`. The candidate has now been refreshed to current local main `b7c5ee50a9da0342a57d2536eaf6cf73eeffa33c` through a two-parent merge on this task branch. The candidate changes beyond that base are the content reviewed for landing.
 - At the latest read-only remote check, `origin/main` and `mirror/main` remain at `0e509429e910830d116be82619cb3371718594a8`; neither remote was pushed. CI run `48603257017` is for that remote SHA, not local `b7c5ee50a`; it remains in progress with confirmed failures in Windows platform tests, three browser E2E shards, and CI checks while a macOS shard is active. No CI result exists yet for local `main` `b7c5ee50a`.
 - `main:landing -- status --json` last reported `mode: legacy`, designated main clean and frozen at `b7c5ee50a`, unoccupied, and with no lease. Refresh this status immediately before landing.
 
