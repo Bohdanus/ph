@@ -1,11 +1,40 @@
-import { useRef, type RefObject } from 'react';
+import { useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointsToLayerLocal } from '../../util/layer-space.ts';
+import type { Pos } from '../../contexts/general-types.ts';
+import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import type { SmudgeToolArgs } from '../../tools/smudge.ts';
+import { SMUDGE_ALGORITHM_PICKUP } from '../../tools/smudgeV2.ts';
+
+/**
+ * The args one gesture records. Everything the renderer needs beyond the toolbar settings is
+ * captured ONCE, at pointer-down, and stored with the stroke, so replay never consults the
+ * current toolbar, foreground colour or layer geometry:
+ *
+ * - `algorithm: 2`: new strokes use the carried-pickup renderer; recorded strokes without the
+ *   field keep the original one (`smudgeTool` in `src/tools/smudgeV2.ts`).
+ * - `color`: the foreground at gesture start, which `Finger Painting` dips into.
+ * - `fingerPainting`: the checkbox, REVERSED while Alt/Option is held at pointer-down, which is
+ *   Photoshop's rule ("If the option is off, Alt-dragging dips the tool into the foreground
+ *   color. If Finger Painting is turned on, Alt-dragging smudges normally").
+ * - `layerBounds` / `documentBounds` (the document frame): let the stroke carry pixels past a
+ *   small layer's edge into the document and grow the layer to hold them.
+ */
+export const smudgeGestureArgs = (
+  settings: SmudgeToolArgs,
+  gesture: { foreground: string; altKey: boolean; layerBounds: Pos | null; documentBounds: Pos }
+): SmudgeToolArgs => ({
+  ...settings,
+  algorithm: SMUDGE_ALGORITHM_PICKUP,
+  color: gesture.foreground,
+  fingerPainting: (settings.fingerPainting === true) !== gesture.altKey,
+  ...(gesture.layerBounds ? { layerBounds: { ...gesture.layerBounds } } : {}),
+  documentBounds: { ...gesture.documentBounds },
+});
 
 type smudgeToolAreaProps = {
   className?: string;
@@ -61,7 +90,8 @@ type smudgeToolAreaProps = {
  * second repaint path would only add a re-render per pointer move for the same result.
  */
 export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize }] = useStore();
+  const [{ containerRef, activeLayerId, layers, totalSize, documentFrame, color: foreground }] = useStore();
+  const documentBounds: Pos = { ...(documentFrame ?? documentFrameFromSize(totalSize)) };
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs } = useCurrentTool();
 
@@ -86,12 +116,36 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
    */
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
+  const altKeyRef = useRef(false);
+  const gestureArgsRef = useRef<SmudgeToolArgs | null>(null);
+  /**
+   * The toolbar, foreground and Alt choice are frozen at pointer-down; the GEOMETRY is stamped from
+   * the same `rasterBounds` that rebases this call's points, so the recorded layer bounds always
+   * describe the raster the points address, even if the layer moved under the gesture.
+   */
+  const currentGestureArgs = (): SmudgeToolArgs => ({
+    ...(gestureArgsRef.current ??
+      smudgeGestureArgs(args, { foreground, altKey: altKeyRef.current, layerBounds: null, documentBounds })),
+    ...(rasterBounds ? { layerBounds: { ...rasterBounds } } : {}),
+    documentBounds: { ...documentBounds },
+  });
 
-  const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
+  const {
+    onPointerDown: startStroke,
+    onPointerMove,
+    onPointerUp,
+    onPointerLeave,
+  } = usePaintStroke(
     { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: activeLayerId },
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
+        gestureArgsRef.current = smudgeGestureArgs(args, {
+          foreground,
+          altKey: altKeyRef.current,
+          layerBounds: rasterBounds,
+          documentBounds,
+        });
       },
       onMove: (points) => {
         /**
@@ -106,7 +160,7 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
          */
         tempUpdateLayer({
           id: activeLayerId!,
-          toolArgs: { ...args, points: documentPointsToLayerLocal(points, rasterBounds) },
+          toolArgs: { ...currentGestureArgs(), points: documentPointsToLayerLocal(points, rasterBounds) },
         });
       },
       onCommit: async (points) => {
@@ -116,17 +170,24 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
         // (`src/contexts/useHistory.ts` — `applyRasterTool`).
         await updateLayerByTool({
           id: activeLayerId!,
-          toolArgs: { ...args, points: documentPointsToLayerLocal(points, rasterBounds) },
+          toolArgs: { ...currentGestureArgs(), points: documentPointsToLayerLocal(points, rasterBounds) },
         });
         previewLayerIdRef.current = null;
+        gestureArgsRef.current = null;
       },
       onCancel: () => {
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;
+        gestureArgsRef.current = null;
         if (layerId) cancelLayerPreview(layerId);
       },
     }
   );
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    altKeyRef.current = event.altKey;
+    startStroke(event);
+  };
 
   return (
     <div

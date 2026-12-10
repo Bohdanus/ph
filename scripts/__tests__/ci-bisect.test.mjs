@@ -22,7 +22,7 @@ import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/c
 vi.setConfig({ testTimeout: 30_000 });
 
 /** The pattern the code used on `git bisect run` output before the shared parser existed. */
-const OLD_LOG_STYLE_PATTERN = /first bad commit:\s*\[?([a-f0-9]{40})\]?/i;
+const OLD_LOG_STYLE_PATTERN = /first (?:bad|'bad') commit:\s*\[?([a-f0-9]{40})\]?/i;
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -119,6 +119,7 @@ describe('parseFirstBadCommit against a real git bisect', () => {
       // The bug this pins: the log-style pattern never matches what `git bisect run` prints.
       expect(OLD_LOG_STYLE_PATTERN.exec(run.stdout)).toBeNull();
       expect(OLD_LOG_STYLE_PATTERN.exec(log.stdout)?.[1]).toBe(repo.shas[2]);
+      expect(OLD_LOG_STYLE_PATTERN.exec(`# first 'bad' commit: [${repo.shas[2]}] commit 3`)?.[1]).toBe(repo.shas[2]);
     } finally {
       removeDir(scriptDir);
     }

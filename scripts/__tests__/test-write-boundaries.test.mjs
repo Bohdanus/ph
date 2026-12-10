@@ -48,8 +48,8 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Report and repository writes are confined to unique temporary directories cleaned by afterEach; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
-    patterns: `filesystem-write:writeFileSync=1 subprocess:spawnSync=4`,
+      'Report and repository writes plus source dependency and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=2 subprocess:spawnSync=4`,
   },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
