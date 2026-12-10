@@ -355,6 +355,22 @@ describe('run: event restriction and real Git', () => {
     expect(run(['--event', 'push', '--base', base], {}, root)).toEqual({ status: 'pass', problems: [] });
   });
 
+  it('reports a shallow clone as unverified instead of passing a bump with changed baselines', () => {
+    const root = repo();
+    put(root, PIN_FILE, pinFile(OLD));
+    commit(root, 'base');
+    put(root, PIN_FILE, pinFile(NEW));
+    put(root, `${SNAPSHOT_DIR}/${PLATFORMS[0]}/${BASELINE_FILES[0]}`, 'changed');
+    commit(root, 'bump pin and recapture without a record');
+    expect(run(['--event', 'push', '--base', '0'.repeat(40)], {}, root).status).toBe('fail');
+    const shallow = mkdtempSync(join(tmpdir(), 'provenance-'));
+    roots.push(shallow);
+    g(shallow, 'clone', '-q', '--depth', '1', `file://${root}`, '.');
+    const r = run(['--event', 'push', '--base', '0'.repeat(40)], {}, shallow);
+    expect(r.status).toBe('unverified');
+    expect(text(r)).toContain('shallow clone');
+  });
+
   it('is inactive for a push that does not touch the pin and has no provenance', () => {
     const root = repo();
     put(root, PIN_FILE, pinFile(OLD));
