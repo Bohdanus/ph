@@ -1,11 +1,24 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runCommand } from '../ci-bisect.mjs';
-import { GH_AUTH_HINT, getCommitRange, runBisectForPush, runGhApi } from '../ci-issue-detect.mjs';
+import {
+  analyzeRun,
+  analyzePush,
+  buildFailureSignatureBisectScript,
+  ensureReportReceipt,
+  extractFailureEvidence,
+  generateReport,
+  GH_AUTH_HINT,
+  getCommitRange,
+  getCommitRangeMetadata,
+  getCommitHistory,
+  runBisectForPush,
+  runGhApi,
+} from '../ci-issue-detect.mjs';
 import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/ci-temp-repo.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -89,6 +102,14 @@ describe('runGhApi', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('bounds API output and does not retry a deterministic buffer overflow', () => {
+    const { run, calls } = scripted(new Error('spawnSync gh ENOBUFS'));
+
+    expect(() => runGhApi('/x', 'o/r', { run, sleep: vi.fn() })).toThrow(/deterministic overflow was not retried/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].options.maxBuffer).toBe(2 * 1024 * 1024);
+  });
+
   it('explains an empty response rather than leaking a JSON parse error', () => {
     const { run } = scripted({ status: 0, stdout: '', stderr: '' });
     let message = '';
@@ -105,6 +126,594 @@ describe('runGhApi', () => {
   it('reports output that is not JSON', () => {
     const { run } = scripted({ status: 0, stdout: '<html>sign in</html>', stderr: '' });
     expect(() => runGhApi('/x', 'o/r', { run, sleep: vi.fn() })).toThrow(/not JSON: <html>/);
+  });
+});
+
+describe('extractFailureEvidence', () => {
+  it('keeps bounded failure context, strips ANSI styling, and redacts common credentials', () => {
+    const raw = [
+      'setup output that is not relevant',
+      '\u001b[31mFAIL\u001b[39m src/example.test.ts > rejects a broken export',
+      '##[error] AssertionError: expected 1 to be 2; token=secret-value authorization: Bearer abc.def.ghi github_pat_123456789012345678901234567890 ^[[36;1mcoloured^[[0m',
+    ].join('\n');
+
+    const evidence = extractFailureEvidence(raw);
+    expect(evidence.excerpt).toContain('FAIL src/example.test.ts');
+    expect(evidence.excerpt).toContain('AssertionError');
+    expect(evidence.excerpt).toContain('token=[REDACTED]');
+    expect(evidence.excerpt).toContain('Bearer [REDACTED]');
+    expect(evidence.excerpt).toContain('[REDACTED_TOKEN]');
+    expect(evidence.excerpt).toContain('coloured');
+    expect(evidence.excerpt).not.toContain('^[');
+    expect(evidence.excerpt).not.toContain('\u001b');
+    expect(evidence.matchedLines).toBeGreaterThan(0);
+    expect(evidence.truncated).toBe(false);
+  });
+
+  it('prefers final workflow failure markers over earlier expected errors in test output', () => {
+    const raw = [
+      ...Array.from({ length: 20 }, (_, index) => `Error: expected diagnostic from passing case ${index}`),
+      'Vitest failure summary follows',
+      '##[error] AssertionError: actual failed test at the end of the run',
+      'Test Files 1 failed | 551 passed',
+      '##[error]Process completed with exit code 1',
+    ].join('\n');
+
+    const evidence = extractFailureEvidence(raw);
+
+    expect(evidence.strategy).toBe('failure-markers');
+    expect(evidence.excerpt).toContain('actual failed test at the end of the run');
+    expect(evidence.excerpt).toContain('Test Files 1 failed');
+    expect(evidence.excerpt).not.toContain('expected diagnostic from passing case');
+    expect(evidence.excerpt).not.toContain('Process completed with exit code');
+  });
+
+  it('caps excerpts and marks missing markers with a short log tail', () => {
+    const long = `${'x'.repeat(100)}\n${'y'.repeat(100)}`;
+    const bounded = extractFailureEvidence(long, { maxChars: 50 });
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.excerpt.length).toBeLessThanOrEqual(50);
+    expect(bounded.excerpt).toContain('[earlier evidence omitted]');
+    expect(bounded.excerpt).toContain('y'.repeat(20));
+  });
+});
+
+describe('analyzeRun', () => {
+  it('validates run identity and attempt inputs before making API calls', () => {
+    const run = vi.fn();
+    expect(() => analyzeRun('../123', 'o/r', { run })).toThrow(/--run-id/);
+    expect(() => analyzeRun('123', 'o/r?bad', { run })).toThrow(/--repo/);
+    expect(() => analyzeRun('123', 'o/r', { runAttempt: 0, run })).toThrow(/--attempt/);
+    expect(() => analyzeRun('123', 'o/r', { expectedHeadSha: 'short', run })).toThrow(/--head-sha/);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('retries transient failed-job log retrieval and reports how many attempts it took', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'f'.repeat(40),
+    };
+    const job = {
+      id: 456,
+      name: 'CI checks',
+      conclusion: 'failure',
+      steps: [{ name: 'Test', number: 10, conclusion: 'failure' }],
+    };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [job] }),
+      fail('HTTP 502: Actions log service temporarily unavailable'),
+      { status: 0, stdout: '##[error] recovered log excerpt', stderr: '' }
+    );
+    const sleep = vi.fn();
+
+    const result = analyzeRun('123', 'o/r', { run, sleep });
+
+    expect(calls).toHaveLength(4);
+    expect(sleep.mock.calls).toEqual([[1000]]);
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      attempts: 2,
+      excerpt: expect.stringContaining('recovered log excerpt'),
+    });
+  });
+
+  it('does not retry authentication failures when retrieving job logs', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: '1'.repeat(40),
+    };
+    const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), fail('HTTP 401 Bad credentials'));
+    const sleep = vi.fn();
+
+    const result = analyzeRun('123', 'o/r', { run, sleep });
+
+    expect(calls).toHaveLength(3);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({ status: 'unavailable', attempts: 1 });
+  });
+
+  it('caps transient job-log retries at three attempts', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: '2'.repeat(40),
+    };
+    const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [job] }),
+      fail('HTTP 502 temporary log failure'),
+      fail('HTTP 503 temporary log failure'),
+      fail('HTTP 504 temporary log failure'),
+      { status: 0, stdout: 'unused response after retry cap', stderr: '' }
+    );
+    const sleep = vi.fn();
+
+    const result = analyzeRun('123', 'o/r', { run, sleep });
+
+    expect(calls).toHaveLength(5);
+    expect(sleep.mock.calls).toEqual([[1000], [2000]]);
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'unavailable',
+      attempts: 3,
+      reason: expect.stringContaining('gave up after 3 attempts'),
+    });
+  });
+
+  it('preserves attempt/platform identity and captures only bounded logs for failed jobs', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 2,
+      display_title: 'CI 123',
+      conclusion: 'failure',
+      head_sha: 'a'.repeat(40),
+      event: 'push',
+    };
+    const job = {
+      id: 456,
+      name: 'e2e (windows, shard 1 of 2)',
+      conclusion: 'failure',
+      labels: ['windows-latest'],
+      runner_name: 'GitHub Actions 14',
+      started_at: '2026-12-10T10:00:00Z',
+      completed_at: '2026-12-10T10:01:00Z',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+    };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), {
+      status: 0,
+      stdout: 'e2e\tRun Playwright specs\t##[error] AssertionError: expected 1 to be 2',
+      stderr: '',
+    });
+
+    const result = analyzeRun('123', 'o/r', {
+      run,
+      runAttempt: 2,
+      expectedHeadSha: 'a'.repeat(40),
+    });
+
+    expect(result.run.run_attempt).toBe(2);
+    expect(result.nonSuccessJobs[0]).toMatchObject({
+      conclusion: 'failure',
+      labels: ['windows-latest'],
+      runner_name: 'GitHub Actions 14',
+      failureEvidence: { status: 'captured', excerpt: expect.stringContaining('AssertionError') },
+    });
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/2');
+    expect(calls[1].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/2/jobs?per_page=100&page=1');
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+    expect(calls[2].options.maxBuffer).toBeGreaterThan(1024 * 1024);
+    expect(calls[2].options.env).toEqual({ GH_REPO: 'o/r' });
+  });
+
+  it('fetches a failed job log before the containing workflow run finishes', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: '',
+      head_sha: 'f'.repeat(40),
+      status: 'in_progress',
+    };
+    const job = { id: 456, name: 'e2e-unit', conclusion: 'failure', steps: [] };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), {
+      status: 0,
+      stdout: '##[error] Failed Tests 1\nFAIL e2e/helpers/example.test.ts > detects failure',
+      stderr: '',
+    });
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      strategy: 'failure-markers',
+      excerpt: expect.stringContaining('detects failure'),
+    });
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+  });
+
+  it('rejects a workflow attempt whose API head SHA differs from the event', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 2,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'a'.repeat(40),
+    };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [] }));
+
+    expect(() => analyzeRun('123', 'o/r', { run, runAttempt: 2, expectedHeadSha: 'b'.repeat(40) })).toThrow(
+      /head SHA different from the event/
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/2');
+  });
+
+  it('rejects an API response whose run attempt differs from the triggering attempt', () => {
+    const { run, calls } = scripted(ok({ id: 123, run_attempt: 3, head_sha: 'a'.repeat(40) }));
+
+    expect(() => analyzeRun('123', 'o/r', { run, runAttempt: 2, expectedHeadSha: 'a'.repeat(40) })).toThrow(
+      /attempt different from the event/
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/2');
+  });
+
+  it('does not fetch logs for cancelled jobs and reports jobs beyond the cap', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'b'.repeat(40),
+    };
+    const cancelled = { id: 789, name: 'cancelled shard', conclusion: 'cancelled', steps: [] };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [cancelled] }));
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({ status: 'not-collected' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('paginates job results so failures after the first 100 jobs are still reported', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'c'.repeat(40),
+    };
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      name: `successful job ${index + 1}`,
+      conclusion: 'success',
+      steps: [],
+    }));
+    const failure = { id: 101, name: 'failure after page one', conclusion: 'failure', steps: [] };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ total_count: 101, jobs: firstPage }),
+      ok({ total_count: 101, jobs: [failure] }),
+      { status: 0, stdout: '##[error] failure after page one', stderr: '' }
+    );
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.jobs).toHaveLength(101);
+    expect(result.nonSuccessJobs.map((job) => job.name)).toEqual(['failure after page one']);
+    expect(calls[1].args[1]).toContain('page=1');
+    expect(calls[2].args[1]).toContain('page=2');
+  });
+
+  it('links the matching Playwright report when an E2E job log has no failure marker', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 2,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'd'.repeat(40),
+    };
+    const job = {
+      id: 456,
+      name: 'e2e (windows, windows-latest, 1, 2, 40, npm run test:e2e:install)',
+      conclusion: 'failure',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+    };
+    const artifact = {
+      id: 789,
+      name: 'playwright-report-windows-shard-1-123-attempt-2',
+      size_in_bytes: 4096,
+      expired: false,
+    };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [job] }),
+      { status: 0, stdout: 'cleanup completed without a recognized failure marker', stderr: '' },
+      ok({ total_count: 1, artifacts: [artifact] })
+    );
+
+    const result = analyzeRun('123', 'o/r', { run });
+    const evidence = result.nonSuccessJobs[0].failureEvidence;
+
+    expect(evidence.strategy).toBe('tail-fallback');
+    expect(evidence.artifactLookup).toBe('matched');
+    expect(evidence.relatedArtifacts).toEqual([
+      { ...artifact, url: 'https://github.com/o/r/actions/runs/123/artifacts/789' },
+    ]);
+    expect(calls[3].args[1]).toContain('/actions/runs/123/artifacts?per_page=100&page=1');
+  });
+
+  it('records artifact lookup failure without discarding the run analysis', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'e'.repeat(40),
+    };
+    const job = {
+      id: 456,
+      name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)',
+      conclusion: 'failure',
+      steps: [],
+    };
+    const { run } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [job] }),
+      { status: 0, stdout: 'no recognized markers', stderr: '' },
+      { status: 1, stdout: '', stderr: 'HTTP 403 artifact access denied' }
+    );
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      strategy: 'tail-fallback',
+      artifactLookup: 'unavailable',
+    });
+  });
+});
+
+describe('generateReport', () => {
+  it('writes attempt identity, job evidence, and a sanitized reproduction command to JSON and Markdown', () => {
+    const reportDir = makeTempDir('ph-ci-report-output-');
+    try {
+      const reportPath = join(reportDir, 'ci-analysis-123.json');
+      const result = generateReport(
+        {
+          run: {
+            id: 123,
+            run_attempt: 2,
+            display_title: 'CI 123',
+            conclusion: 'failure',
+            head_sha: 'a'.repeat(40),
+            event: 'push',
+          },
+          nonSuccessJobs: [
+            {
+              id: 456,
+              name: 'CI checks',
+              conclusion: 'failure',
+              labels: ['ubuntu-latest'],
+              started_at: 'start',
+              completed_at: 'finish',
+              steps: [{ name: 'Test', number: 10, conclusion: 'failure' }],
+              failureEvidence: {
+                status: 'captured',
+                artifactLookup: 'matched',
+                relatedArtifacts: [
+                  {
+                    id: 999,
+                    name: 'playwright-report-windows-shard-1-123-attempt-2',
+                    size_in_bytes: 4 * 1024 * 1024,
+                    expired: false,
+                    url: 'https://github.com/o/r/actions/runs/123/artifacts/999',
+                  },
+                ],
+                excerpt: 'FAIL unit.test.ts\nAssertionError: expected one item\n```\n# forged heading',
+              },
+            },
+          ],
+          bisect: {
+            status: 'found',
+            firstBadCommit: 'a'.repeat(40),
+            reproductionCommand: 'npm test -- token=secret-value `subcommand`',
+            bisectOutput: 'FAIL reproduction output token=secret-value',
+          },
+        },
+        reportPath
+      );
+
+      const json = JSON.parse(readFileSync(result.jsonPath, 'utf8'));
+      const markdown = readFileSync(result.mdPath, 'utf8');
+      expect(json.analysis.run.run_attempt).toBe(2);
+      expect(json.analysis.nonSuccessJobs[0].failureEvidence.excerpt).toContain('AssertionError');
+      expect(json.analysis.bisect.reproductionCommand).toContain('token=[REDACTED]');
+      expect(json.analysis.bisect.reproductionCommand).not.toContain('secret-value');
+      expect(json.analysis.bisect.bisectOutput).toContain('token=[REDACTED]');
+      expect(json.analysis.bisect.bisectOutput).not.toContain('secret-value');
+      expect(markdown).toContain('Run attempt**: 2');
+      expect(markdown).toContain('CI checks');
+      expect(markdown).toContain('AssertionError');
+      expect(markdown).toContain('````text');
+      expect(markdown).toContain('```\n# forged heading');
+      expect(markdown).toContain(
+        '[playwright-report-windows-shard-1-123-attempt-2](https://github.com/o/r/actions/runs/123/artifacts/999)'
+      );
+      expect(markdown).not.toContain('secret-value');
+      expect(markdown).toContain('First bad for selected reproduction');
+    } finally {
+      removeDir(reportDir);
+    }
+  });
+});
+
+describe('ensureReportReceipt', () => {
+  let reportDir;
+  beforeEach(() => {
+    reportDir = makeTempDir('ph-ci-receipt-');
+  });
+  afterEach(() => removeDir(reportDir));
+
+  const expected = (extra = {}) => ({
+    runId: '123',
+    headSha: 'a'.repeat(40),
+    runAttempt: 2,
+    reportDir,
+    ...extra,
+  });
+
+  it('preserves a readable detailed report that matches the exact event attempt and SHA', () => {
+    generateReport(
+      { run: { id: '123', run_attempt: 2, head_sha: 'a'.repeat(40), conclusion: 'failure' } },
+      join(reportDir, 'ci-analysis-123.json')
+    );
+
+    expect(ensureReportReceipt(expected()).status).toBe('detailed-report-verified');
+  });
+
+  it('replaces missing or mismatched output with a small read-back-verified receipt', () => {
+    generateReport(
+      { run: { id: '123', run_attempt: 1, head_sha: 'b'.repeat(40), conclusion: 'failure' } },
+      join(reportDir, 'ci-analysis-123.json')
+    );
+
+    const receipt = ensureReportReceipt(
+      expected({ setupOutcome: 'success', installOutcome: 'success', analysisOutcome: 'failure' })
+    );
+    const json = readFileSync(receipt.jsonPath, 'utf8');
+    const markdown = readFileSync(receipt.markdownPath, 'utf8');
+    const parsed = JSON.parse(json);
+
+    expect(receipt).toMatchObject({ status: 'fallback-receipt-verified', failedStage: 'analysis' });
+    expect(parsed.analysis).toMatchObject({
+      status: 'diagnosis-unavailable',
+      run: { id: '123', head_sha: 'a'.repeat(40), run_attempt: 2 },
+      failedStage: 'analysis',
+    });
+    expect(markdown).toContain('Run attempt: 2');
+    expect(markdown).toContain('Event head SHA: ' + 'a'.repeat(40));
+    expect(Buffer.byteLength(json)).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(4096);
+    expect(statSync(receipt.jsonPath).size).toBe(Buffer.byteLength(json));
+    expect(
+      ensureReportReceipt(expected({ setupOutcome: 'success', installOutcome: 'success', analysisOutcome: 'failure' }))
+        .status
+    ).toBe('fallback-receipt-verified');
+  });
+
+  it('preserves large run IDs as strings and reports the earliest failed stage', () => {
+    const receipt = ensureReportReceipt(
+      expected({
+        runId: '98765432109876543210',
+        setupOutcome: 'failure',
+        installOutcome: 'success',
+        analysisOutcome: 'success',
+      })
+    );
+
+    expect(receipt.failedStage).toBe('setup-node');
+    expect(JSON.parse(readFileSync(receipt.jsonPath, 'utf8')).analysis.run.id).toBe('98765432109876543210');
+    expect(readFileSync(receipt.markdownPath, 'utf8')).toContain('98765432109876543210');
+  });
+
+  it('updates an initial unknown receipt when checkout failure becomes known', () => {
+    expect(ensureReportReceipt(expected()).failedStage).toBe('unknown');
+
+    const receipt = ensureReportReceipt(expected({ checkoutOutcome: 'failure' }));
+
+    expect(receipt).toMatchObject({ status: 'fallback-receipt-verified', failedStage: 'checkout' });
+    expect(JSON.parse(readFileSync(receipt.jsonPath, 'utf8')).analysis.failedStage).toBe('checkout');
+  });
+
+  it('replaces detailed JSON whose Markdown belongs to another attempt', () => {
+    const report = generateReport(
+      { run: { id: '123', run_attempt: 2, head_sha: 'a'.repeat(40), conclusion: 'failure' } },
+      join(reportDir, 'ci-analysis-123.json')
+    );
+    writeFileSync(report.mdPath, '- **Run ID**: 123\n- **Run attempt**: 1\n- **Head SHA**: ' + 'a'.repeat(40));
+
+    const receipt = ensureReportReceipt(expected());
+
+    expect(receipt.status).toBe('fallback-receipt-verified');
+    expect(JSON.parse(readFileSync(receipt.jsonPath, 'utf8')).analysis.run.run_attempt).toBe(2);
+    expect(readFileSync(receipt.markdownPath, 'utf8')).toContain('Run attempt: 2');
+  });
+});
+
+describe('CI Failure Analysis workflow artifact contract', () => {
+  it('uploads the exact hidden report files and fails if they are missing', () => {
+    const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
+    const workflow = readFileSync(workflowPath, 'utf8');
+
+    expect(workflow).toContain('.ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.json');
+    expect(workflow).toContain('.ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.md');
+    expect(workflow).toContain(
+      'name: ci-failure-analysis-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}'
+    );
+    expect(workflow).toContain('include-hidden-files: true');
+    expect(workflow).toContain('if-no-files-found: error');
+    expect(workflow).not.toContain('--test-script "npm run test:e2e:unit"');
+    expect(workflow).not.toContain('ref: ${{ github.event.workflow_run.head_sha }}');
+    expect(workflow).toContain(
+      'group: ci-failure-analysis-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}'
+    );
+    expect(workflow).toContain('cancel-in-progress: false');
+    expect(workflow).toContain('RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}');
+    expect(workflow).toContain('HEAD_SHA: ${{ github.event.workflow_run.head_sha }}');
+    expect(workflow).toContain('Ensure exact report or fallback receipt');
+    expect(workflow).toContain('name: Ensure initial failure receipt after checkout attempt');
+    expect(workflow).toContain('if: ${{ always() }}');
+    expect(workflow).toContain("if: ${{ always() && steps.checkout.outcome == 'success' }}");
+    expect(workflow.indexOf('name: Checkout')).toBeLessThan(
+      workflow.indexOf('name: Ensure initial failure receipt after checkout attempt')
+    );
+  });
+
+  it('admits only failed in-repository main pushes before checkout or install', () => {
+    const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
+    const workflow = readFileSync(workflowPath, 'utf8');
+    for (const expression of [
+      "github.event.workflow_run.conclusion == 'failure'",
+      "github.event.workflow_run.event == 'push'",
+      "github.event.workflow_run.head_branch == 'main'",
+      'github.event.workflow_run.head_repository.full_name == github.repository',
+    ]) {
+      expect(workflow).toContain(expression);
+    }
+
+    const repository = 'Bohdanus/ph';
+    const admits = (run) =>
+      run.conclusion === 'failure' &&
+      run.event === 'push' &&
+      run.head_branch === 'main' &&
+      run.head_repository?.full_name === repository;
+    const trusted = {
+      conclusion: 'failure',
+      event: 'push',
+      head_branch: 'main',
+      head_repository: { full_name: repository },
+    };
+    const cases = [
+      ['same-repository main push failure', trusted, true],
+      ['pull request from a branch named main', { ...trusted, event: 'pull_request' }, false],
+      ['dispatch event', { ...trusted, event: 'workflow_dispatch' }, false],
+      ['feature branch push', { ...trusted, head_branch: 'feature' }, false],
+      ['foreign repository push', { ...trusted, head_repository: { full_name: 'fork/ph' } }, false],
+      ['deleted or missing head repository', { ...trusted, head_repository: null }, false],
+      ['successful run', { ...trusted, conclusion: 'success' }, false],
+    ];
+    for (const [label, run, expected] of cases) expect(admits(run), label).toBe(expected);
   });
 });
 
@@ -140,6 +749,79 @@ describe('getCommitRange', () => {
   it('treats an empty range as an error', () => {
     expect(() => getCommitRange(repo.shas[3], repo.shas[3], { cwd: repo.dir })).toThrow(/nothing to bisect|No commits/);
   });
+
+  it('returns only commit IDs and parents from the local graph', () => {
+    expect(getCommitRangeMetadata(repo.shas[0], repo.shas[2], { cwd: repo.dir })).toEqual([
+      { sha: repo.shas[1], parents: [repo.shas[0]] },
+      { sha: repo.shas[2], parents: [repo.shas[1]] },
+    ]);
+    const history = getCommitHistory(repo.shas[4], { cwd: repo.dir });
+    expect(history.status).toBe('complete');
+    expect(history.commits[0]).toEqual({ sha: repo.shas[4], parents: [repo.shas[3]] });
+  });
+});
+
+describe('analyzePush', () => {
+  let repo;
+  beforeEach(() => {
+    repo = makeRepo({ commits: 5, badFrom: 3 });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    removeDir(repo.dir);
+  });
+
+  it('keeps the push boundary unknown without an authentic before SHA', () => {
+    const calls = [];
+    const run = (cmd, args, options) => {
+      calls.push(cmd);
+      return runCommand(cmd, args, options);
+    };
+
+    const result = analyzePush(repo.shas[4], 'o/r', { cwd: repo.dir, run });
+
+    expect(result).toMatchObject({
+      commitsInPush: [],
+      baseSha: null,
+      afterSha: repo.shas[4],
+      rangeStatus: 'unknown',
+    });
+    expect(result.headCommit).toEqual({ sha: repo.shas[4], parents: [repo.shas[3]] });
+    expect(calls).not.toContain('gh');
+  });
+
+  it('uses a supplied boundary only after local ancestry and range verification', () => {
+    const result = analyzePush(repo.shas[4], 'o/r', { cwd: repo.dir, beforeSha: repo.shas[0] });
+
+    expect(result).toMatchObject({
+      commitsInPush: repo.shas.slice(1),
+      baseSha: repo.shas[0],
+      afterSha: repo.shas[4],
+      rangeStatus: 'operator-supplied-boundaries',
+      rangeError: null,
+    });
+    expect(result.rangeCommits[0].parents).toEqual([repo.shas[0]]);
+  });
+});
+
+describe('buildFailureSignatureBisectScript', () => {
+  it('requires a literal signature and skips commits with unrelated failures', () => {
+    const script = buildFailureSignatureBisectScript('npm test', 'selected failure marker');
+
+    expect(script).toContain("grep -Fq -- 'selected failure marker'");
+    expect(script).toContain('exit 125');
+    expect(() => buildFailureSignatureBisectScript('npm test', '')).toThrow(/literal expected failure signature/);
+  });
+
+  it('matches a literal signature that contains a shell quote', () => {
+    const signature = "Error: can't connect";
+    const bad = buildFailureSignatureBisectScript(`printf '%s\\n' "${signature}"; exit 1`, signature);
+    const good = buildFailureSignatureBisectScript(`printf '%s\\n' "${signature}"; exit 0`, signature);
+
+    expect(spawnSync('bash', ['-c', bad], { encoding: 'utf8' })).toMatchObject({ status: 1 });
+    expect(spawnSync('bash', ['-c', good], { encoding: 'utf8' })).toMatchObject({ status: 125 });
+  });
 });
 
 describe('runBisectForPush', () => {
@@ -158,8 +840,24 @@ describe('runBisectForPush', () => {
     removeDir(reportDir);
   });
 
-  const push = (extra = {}) => ({ commitsInPush: repo.shas.slice(1), baseSha: null, ...extra });
-  const options = (extra = {}) => ({ cwd: repo.dir, reportDir, ...extra });
+  const failureSignature = 'selected regression signature';
+  const reproduction = `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; fi`;
+  const push = (extra = {}) => {
+    const baseSha = extra.baseSha ?? repo.shas[0];
+    const afterSha = extra.afterSha ?? repo.shas[4];
+    const baseIndex = repo.shas.indexOf(baseSha);
+    const afterIndex = repo.shas.indexOf(afterSha);
+    return {
+      rangeStatus: 'operator-supplied-boundaries',
+      baseSha,
+      afterSha,
+      commitsInPush: extra.commitsInPush ?? repo.shas.slice(baseIndex + 1, afterIndex + 1),
+      ...extra,
+    };
+  };
+  const options = (extra = {}) => ({ cwd: repo.dir, reportDir, expectedFailure: failureSignature, ...extra });
+  const bisect = (info = push(), script = reproduction, extraOptions = {}) =>
+    runBisectForPush(info, 'o/r', script, options(extraOptions));
 
   /** A runner that really runs git, remembers each bisect call, and can be told to throw. */
   function recording({ throwOn } = {}) {
@@ -177,21 +875,27 @@ describe('runBisectForPush', () => {
     return { run, calls };
   }
 
-  it('finds the first bad commit and leaves the checkout out of bisect mode', () => {
-    const result = runBisectForPush(push(), 'o/r', 'test ! -f broken', options());
-    expect(result.firstBadCommit).toBe(repo.shas[2]);
+  it('finds the first bad commit only after both endpoints verify the selected failure', () => {
+    const result = bisect();
+    expect(result).toMatchObject({ status: 'attributed-for-selected-reproduction', firstBadCommit: repo.shas[2] });
     expect(isBisecting(repo.dir)).toBe(false);
     expect(git(repo.dir, ['symbolic-ref', '--short', 'HEAD']).stdout).toBe('main');
   });
 
   it('uses the push base when one is given', () => {
-    const result = runBisectForPush(push({ baseSha: repo.shas[1] }), 'o/r', 'test ! -f broken', options());
+    const result = bisect(push({ baseSha: repo.shas[1] }));
     expect(result.firstBadCommit).toBe(repo.shas[2]);
+  });
+
+  it('can attribute a one-commit range when both endpoints prove the signature change', () => {
+    const result = bisect(push({ baseSha: repo.shas[1], afterSha: repo.shas[2] }));
+
+    expect(result).toMatchObject({ status: 'attributed-for-selected-reproduction', firstBadCommit: repo.shas[2] });
   });
 
   it('resets the bisect even when `bisect run` throws', () => {
     const { run, calls } = recording({ throwOn: 'bisect run' });
-    expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }))).toThrow(/simulated timeout/);
+    expect(() => bisect(push(), reproduction, { run })).toThrow(/simulated timeout/);
     expect(calls.at(-1).command).toBe('bisect reset');
     expect(calls.at(-1).cwd).not.toBe(repo.dir);
     expect(isBisecting(repo.dir)).toBe(false);
@@ -203,7 +907,7 @@ describe('runBisectForPush', () => {
     const originalLog = git(repo.dir, ['bisect', 'log']).stdout;
     const originalHead = git(repo.dir, ['rev-parse', 'HEAD']).stdout;
 
-    const result = runBisectForPush(push(), 'o/r', 'test ! -f broken', options());
+    const result = bisect();
 
     expect(result.firstBadCommit).toBe(repo.shas[2]);
     expect(isBisecting(repo.dir)).toBe(true);
@@ -213,7 +917,7 @@ describe('runBisectForPush', () => {
 
   it('runs every bisect command in a disposable clone', () => {
     const { run, calls } = recording();
-    runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
+    bisect(push(), reproduction, { run });
     const bisectCalls = calls.filter((call) => call.command.startsWith('bisect'));
     expect(bisectCalls.map((call) => call.command)).toEqual([
       'bisect start',
@@ -233,7 +937,7 @@ describe('runBisectForPush', () => {
     expect(existsSync(checkout)).toBe(false);
   });
 
-  it('links installed dependencies into the clone and removes only the link during cleanup', () => {
+  it('preserves source dependencies when cleaning the linked clone', () => {
     const sourceNodeModules = join(repo.dir, 'node_modules');
     mkdirSync(sourceNodeModules);
     const dependencySentinel = join(sourceNodeModules, 'bisect-cleanup-sentinel.txt');
@@ -252,8 +956,32 @@ describe('runBisectForPush', () => {
     runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
 
     expect(cloneNodeModules).toBe(realpathSync(sourceNodeModules));
-    expect(existsSync(join(cloneRoot, 'node_modules'))).toBe(false);
+    expect(existsSync(cloneRoot)).toBe(false);
     expect(readFileSync(dependencySentinel, 'utf8')).toBe('source dependencies must survive clone cleanup');
+  });
+
+  it('cleans the temporary checkout if linking source dependencies fails', () => {
+    const sourceNodeModules = join(repo.dir, 'node_modules');
+    mkdirSync(sourceNodeModules);
+    const { run: recordedRun } = recording();
+    let sessionRoot;
+    const run = (cmd, args, opts) => {
+      const result = recordedRun(cmd, args, opts);
+      if (cmd === 'git' && args[0] === 'clone' && result.status === 0) {
+        const cloneRoot = args[3];
+        sessionRoot = dirname(cloneRoot);
+        mkdirSync(join(cloneRoot, 'node_modules'));
+      }
+      return result;
+    };
+
+    try {
+      expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }))).toThrow();
+      expect(sessionRoot).toBeDefined();
+      expect(existsSync(sessionRoot)).toBe(false);
+    } finally {
+      if (sessionRoot && existsSync(sessionRoot)) removeDir(sessionRoot);
+    }
   });
 
   it('refuses an in-checkout temp path before creating the report directory', () => {
@@ -268,11 +996,50 @@ describe('runBisectForPush', () => {
     expect(existsSync(unsafeReportDir)).toBe(false);
   });
 
-  it('reports a run that git aborted as an error, and still resets', () => {
-    const result = runBisectForPush(push(), 'o/r', 'exit 130', options());
+  it('does not bisect when the bad endpoint no longer reproduces the signature', () => {
+    const result = bisect(push(), 'true');
+
+    expect(result).toMatchObject({ status: 'not-reproduced' });
     expect(result.firstBadCommit).toBeUndefined();
-    expect(result.error).toMatch(/did not complete/);
-    expect(isBisecting(repo.dir)).toBe(false);
+  });
+
+  it('does not bisect when the supplied good endpoint also reproduces the failure', () => {
+    const result = bisect(push(), `printf '%s\\n' '${failureSignature}'; exit 1`);
+
+    expect(result).toMatchObject({ status: 'baseline-not-good' });
+    expect(result.firstBadCommit).toBeUndefined();
+  });
+
+  it('does not attribute an unrelated failure at the bad endpoint', () => {
+    const result = bisect(push(), `if test -f broken; then echo unrelated-error; exit 1; fi`);
+
+    expect(result).toMatchObject({ status: 'not-reproduced' });
+    expect(result.firstBadCommit).toBeUndefined();
+  });
+
+  it('does not start without explicit boundaries and a failure-specific reproduction', () => {
+    const { run, calls } = recording();
+    const unknown = push({ rangeStatus: 'unknown', baseSha: null, afterSha: null });
+    const result = bisect(unknown, reproduction, { run });
+
+    expect(result).toMatchObject({ status: 'skipped' });
+    expect(calls).toEqual([]);
+    expect(bisect(push(), 'true', { expectedFailure: null })).toMatchObject({ status: 'skipped' });
+  });
+
+  it('rejects a supplied commit list that differs from its verified boundaries', () => {
+    const { run, calls } = recording();
+    const result = bisect(push({ commitsInPush: [repo.shas[1]] }), reproduction, { run });
+
+    expect(result).toMatchObject({ status: 'range-mismatch' });
+    expect(calls).toEqual([]);
+  });
+
+  it('reports an endpoint infrastructure abort without attempting attribution', () => {
+    const result = bisect(push(), 'exit 130');
+
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(result.firstBadCommit).toBeUndefined();
   });
 
   it('passes a per-run test wrapper to Git and removes it with the temporary clone', () => {
@@ -284,25 +1051,35 @@ describe('runBisectForPush', () => {
       return runCommand(cmd, args, opts);
     };
 
-    runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
+    bisect(push(), reproduction, { run });
 
-    expect(wrapperContents).toContain('set -e\ntest ! -f broken');
+    expect(wrapperContents).toContain(`grep -Fq -- '${failureSignature}'`);
+    expect(wrapperContents).toContain('exit 125');
     expect(existsSync(join(reportDir, 'bisect-test.sh'))).toBe(false);
   });
 
-  it('throws before touching git when the range is not bisectable', () => {
+  it('throws before creating a clone when the supplied range is not bisectable', () => {
     const { run, calls } = recording();
-    expect(() => runBisectForPush(push({ baseSha: repo.shas[4] }), 'o/r', 'true', options({ run }))).toThrow(
-      /not an ancestor|nothing to bisect/
-    );
+    const invalid = push({ baseSha: repo.shas[4], afterSha: repo.shas[3], commitsInPush: [repo.shas[3]] });
+    expect(() => bisect(invalid, reproduction, { run })).toThrow(/not an ancestor|nothing to bisect/);
     expect(calls).toEqual([]);
   });
 
-  it('does not bisect a push of one commit', () => {
+  it('does not bisect when the supplied range has no verified commits', () => {
     const { run, calls } = recording();
-    const result = runBisectForPush({ commitsInPush: [repo.shas[4]] }, 'o/r', 'true', options({ run }));
-    expect(result).toEqual({ firstBadCommit: repo.shas[4] });
+    const result = bisect(push({ commitsInPush: [] }), reproduction, { run });
+    expect(result).toMatchObject({ status: 'insufficient-range' });
+    expect(result.firstBadCommit).toBeUndefined();
     expect(calls).toEqual([]);
+  });
+
+  it('redacts output from the selected reproduction before returning bisect evidence', () => {
+    const script = `if test -f broken; then printf 'token=secret-value ${failureSignature}\\n'; exit 1; fi`;
+    const result = bisect(push(), script);
+
+    expect(result.firstBadCommit).toBe(repo.shas[2]);
+    expect(result.bisectOutput).toContain('token=[REDACTED]');
+    expect(result.bisectOutput).not.toContain('secret-value');
   });
 });
 

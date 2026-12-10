@@ -16,6 +16,7 @@ import {
   declineDiscardPrompt,
   discardPrompt,
 } from './helpers/discard-prompt';
+import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
  * PEWORK-66: the autosave recovery copy must outlive Recover. The stored copy is the only durable
@@ -275,7 +276,7 @@ test.describe('autosave recovery retention', () => {
     page,
   }) => {
     // Seeding waits for a committed autosave and two waits must outlast the autosave debounce.
-    test.setTimeout(90_000);
+    test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
     const seeded = await openCleanDocumentWhileCheckIsHeld(page);
 
     // An uncommitted text draft makes B dirty; the explicit Cancel discards it (Escape would commit).
@@ -314,7 +315,7 @@ test.describe('autosave recovery retention', () => {
     page,
   }) => {
     // Seeding waits for a committed autosave and two waits must outlast the autosave debounce.
-    test.setTimeout(90_000);
+    test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
     const seeded = await openCleanDocumentWhileCheckIsHeld(page);
 
     // Real unsaved work on B before the app learns about A.

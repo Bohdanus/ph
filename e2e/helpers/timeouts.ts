@@ -69,3 +69,6 @@ export const EXPORT_LAYOUT_SWEEP_TEST_TIMEOUT_MS = 120_000;
 
 /** Full HiDPI Draw preview/commit comparison copies both backing stores and checks every device pixel. */
 export const HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS = 90_000;
+
+/** Autosave recovery tests seed IndexedDB state, hold startup reads, and verify recovery across document changes. */
+export const AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS = 90_000;
