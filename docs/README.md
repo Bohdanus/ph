@@ -188,24 +188,21 @@ Three homes for an open defect, split by what broke. A defect goes in one of the
 
 ## Not maintained here
 
-Eight root-level files are point-in-time reports: an investigation of one tree on
-one date, or a disposition record for documents that were stashed and recovered.
-The hardening harvest handoff and the dated history audit below are additional
-point-in-time reports. These documents are **not
-current**, nothing in the live set depends on them, and they are not part of this
-hierarchy.
+Several root-level files and the archive below retain point-in-time reports: investigations of
+one tree on one date, or disposition records for documents that were stashed and recovered. They
+are **not current** and are not maintained as part of this hierarchy.
 
 | File                                         | What it is                                                                                                                              |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `archive/AUDIT-STASHED-DOCS.md`              | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `archive/FOCUSED-REVIEW-2026-09-28.md`       | A dated four-subsystem review, recorded rather than fixed                                                                               |
 | `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
 | `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
 | `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
 | `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `archive/MIGRATION_NEXT_STEPS_SUNDAY.md`     | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `archive/CANVAS-RESOLUTION-PLAN.md`          | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
@@ -219,14 +216,14 @@ hierarchy.
 | File                                         | What it is                                                                                                                              |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `archive/AUDIT-STASHED-DOCS.md`              | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `archive/FOCUSED-REVIEW-2026-09-28.md`       | A dated four-subsystem review, recorded rather than fixed                                                                               |
 | `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
 | `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
 | `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
 | `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `archive/MIGRATION_NEXT_STEPS_SUNDAY.md`     | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `archive/CANVAS-RESOLUTION-PLAN.md`          | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
@@ -239,14 +236,14 @@ hierarchy.
 | File                                         | What it is                                                                                                                              |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------            |
 | `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `archive/AUDIT-STASHED-DOCS.md`              | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `archive/FOCUSED-REVIEW-2026-09-28.md`       | A dated four-subsystem review, recorded rather than fixed                                                                               |
 | `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
 | `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
 | `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
 | `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `archive/MIGRATION_NEXT_STEPS_SUNDAY.md`     | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `archive/CANVAS-RESOLUTION-PLAN.md`          | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
@@ -259,14 +256,14 @@ hierarchy.
 | File                                         | What it is                                                                                                                              |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------            |
 | `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `archive/AUDIT-STASHED-DOCS.md`              | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `archive/FOCUSED-REVIEW-2026-09-28.md`       | A dated four-subsystem review, recorded rather than fixed                                                                               |
 | `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
 | `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
 | `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
 | `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `archive/MIGRATION_NEXT_STEPS_SUNDAY.md`     | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `archive/CANVAS-RESOLUTION-PLAN.md`          | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
@@ -281,7 +278,7 @@ hierarchy.
 
 `scripts/lib/worktree-inventory/curated.mjs` no longer carries `ref:` entries
 pointing to `TEST_ISSUES.md` (they were replaced with `AUDIT-STASHED-DOCS.md` refs
-in bea9ab29). `../AUDIT-STASHED-DOCS.md` cross-references the original
+in bea9ab29). `archive/AUDIT-STASHED-DOCS.md` cross-references the original
 `TEST_ISSUES.md` sections by name.
 
 Do not hand-maintain a count of how many files mention them here. That number was
