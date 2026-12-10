@@ -175,7 +175,9 @@ const references = (w: Wire) => w.tiles.filter((t) => !('content' in t)).map((t)
 
 function frameOf(outcome: CompositeOutcome) {
   if (outcome.status !== 'frame') throw new Error(`expected a frame, got ${JSON.stringify(outcome)}`);
-  return outcome.frame;
+  const { pixels } = outcome.frame;
+  if (!pixels) throw new Error('expected a frame with pixels');
+  return { ...outcome.frame, pixels };
 }
 
 const translate = (revision: number, tiles: (AnonymousTile | UploadTile)[], dx = 2, dy = -1): CompositeInput => ({
@@ -198,14 +200,24 @@ describe('tile identity through the render worker (loopback)', () => {
     await lb.settle();
     const f1 = frameOf(await first.done);
     expect(f1.pixels).toEqual(translateClone(source, 2, -1).pixels);
-    expect(f1.stats).toEqual({ tilesWithContent: 6, tilesReferenced: 0, gpu: { uploaded: 6, reused: 0, evicted: 0 } });
+    expect(f1.stats).toEqual({
+      tilesWithContent: 6,
+      tilesReferenced: 0,
+      gpu: { uploaded: 6, reused: 0, evicted: 0 },
+      canvas: null,
+    });
     expect(references(wire[0])).toEqual([]);
 
     const second = client.composite(translate(2, tiles, -1, 1));
     await lb.settle();
     const f2 = frameOf(await second.done);
     expect(f2.pixels).toEqual(translateClone(source, -1, 1).pixels);
-    expect(f2.stats).toEqual({ tilesWithContent: 0, tilesReferenced: 6, gpu: { uploaded: 0, reused: 6, evicted: 0 } });
+    expect(f2.stats).toEqual({
+      tilesWithContent: 0,
+      tilesReferenced: 6,
+      gpu: { uploaded: 0, reused: 6, evicted: 0 },
+      canvas: null,
+    });
     // On the wire: references only, nothing transferred.
     expect(withContent(wire[1])).toEqual([]);
     expect(wire[1].transfer).toEqual([]);
@@ -231,7 +243,12 @@ describe('tile identity through the render worker (loopback)', () => {
     const f2 = frameOf(await run.done);
     expect(f2.pixels).toEqual(mixed(source, other, ['1,0']).pixels);
     expect(withContent(wire[1])).toEqual(['1,0']);
-    expect(f2.stats).toEqual({ tilesWithContent: 1, tilesReferenced: 5, gpu: { uploaded: 1, reused: 5, evicted: 0 } });
+    expect(f2.stats).toEqual({
+      tilesWithContent: 1,
+      tilesReferenced: 5,
+      gpu: { uploaded: 1, reused: 5, evicted: 0 },
+      canvas: null,
+    });
     // The bump went out with content first time: no refusal, no resend.
     expect(f2.resent).toBe(false);
 
@@ -242,7 +259,12 @@ describe('tile identity through the render worker (loopback)', () => {
     const f3 = frameOf(await undo.done);
     expect(f3.pixels).toEqual(source.pixels);
     expect(withContent(wire[2]).sort()).toEqual(['0,1', '1,0']);
-    expect(f3.stats).toEqual({ tilesWithContent: 2, tilesReferenced: 4, gpu: { uploaded: 2, reused: 4, evicted: 0 } });
+    expect(f3.stats).toEqual({
+      tilesWithContent: 2,
+      tilesReferenced: 4,
+      gpu: { uploaded: 2, reused: 4, evicted: 0 },
+      canvas: null,
+    });
     expect(client.tileStats().resends).toBe(0);
   });
 
@@ -348,6 +370,7 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesWithContent: 0,
       tilesReferenced: 18,
       gpu: { uploaded: 0, reused: 12, evicted: 0 },
+      canvas: null,
     });
   });
 
@@ -362,7 +385,7 @@ describe('tile identity through the render worker (loopback)', () => {
     const f = frameOf(await run.done);
     expect(f.path).toBe('cpu');
     expect(f.pixels).toEqual(translateClone(source, 3, 2).pixels);
-    expect(f.stats).toEqual({ tilesWithContent: 0, tilesReferenced: 6, gpu: null });
+    expect(f.stats).toEqual({ tilesWithContent: 0, tilesReferenced: 6, gpu: null, canvas: null });
   });
 
   it.each([
@@ -433,7 +456,15 @@ async function bareCore(tileStoreBytes?: number) {
   /** Sends one composite and waits for the worker to finish with it. */
   const sendSpec = async (revision: number, spec: unknown, g: CompositeGrid = grid) => {
     posted.length = 0;
-    await core.handle({ ...SID, type: 'composite', operationId: `c${++n}`, revision, grid: g, spec });
+    await core.handle({
+      ...SID,
+      type: 'composite',
+      operationId: `c${++n}`,
+      revision,
+      grid: g,
+      spec,
+      output: { pixels: true, present: false },
+    });
     for (let i = 0; i < 20; i++) {
       await new Promise<void>((r) => {
         setTimeout(r, 0);
