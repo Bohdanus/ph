@@ -4,21 +4,22 @@ description: >-
   Analyzes non-browser CI failures (lint, typecheck, test, build, audit) from the
   `ci` and `e2e-unit` jobs in GitHub Actions with read-only subagents who inspect
   bounded CI error logs, then has the coordinator apply, review, commit, and merge fixes.
-  Intentionally IGNORES browser-environment-dependent e2e spec failures (visual
-  regression baselines, pixel diffs, canvas rendering on Linux headless) unless
-  the failure is a logic defect that is OS-agnostic.
+  Does not "fix" browser-environment-dependent e2e failures (visual baselines,
+  pixel diffs, canvas rendering) by weakening assertions, and does not dismiss
+  them either: each stays open until its artifacts are inspected and a comparable
+  run establishes a disposition.
 ---
 
 # CI Failure Mitigation Skill
 
 This skill mitigates **non-browser CI failures** in the `ph` photo editor. It is
 triggered when a CI run shows red in the `ci` or `e2e-unit` job, or in the `e2e` job
-for **logic defects that are OS-agnostic** (not environment-specific rendering or
-baseline mismatches).
+for failures whose cause the evidence establishes. Browser-pixel failures are never
+waived without that evidence (see classification below).
 
-## ⚠️ What This Skill IGNORES
+## ⚠️ Browser / OS-specific e2e failures: do not paper over, do not dismiss
 
-### Browser / OS-specific e2e failures (do NOT attempt to fix):
+### Do NOT change code or assertions just to make these pass, and do NOT call them "ignorable" without evidence:
 
 - **Visual regression** — `e2e/export/visual-regression.spec.ts` JPEG/WebP/AVIF
   baseline comparisons, canvas pixel diffs, screenshot mismatches
@@ -26,9 +27,10 @@ baseline mismatches).
   - **Mouse/keyboard** interaction timing differences in headless mode
   - **Layout** differences due to font rendering or scrollbar width
 
-> All of these are documented in `e2e/OPEN_PROBLEMS.md`. If an e2e failure appears
-> to be in a browser spec but is actually a logic defect (e.g., "undo button not
-> enabled", "expected state X but got Y"), the skill MAY address it.
+> Known cases are documented in `e2e/OPEN_PROBLEMS.md`. Environment dependence is a
+> _reproduction requirement_ (run on the matching runner/browser pin), not a waiver.
+> If a failure in a browser spec turns out to be a logic defect (e.g., "undo button
+> not enabled", "expected state X but got Y"), address it as one.
 
 ### Known e2e environment-bound issues:
 
@@ -58,20 +60,27 @@ baseline mismatches).
 Some e2e tests fail on CI but are NOT environment-bound — they indicate real logic
 defects. The skill must distinguish:
 
-| Failure Type                               | Classification    | Action                                                                                           |
-| ------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------ |
-| Visual regression baseline mismatch        | Environment-bound | IGNORE — document in OPEN_PROBLEMS.md                                                            |
-| Baseline missing for a platform            | Environment-bound | Do not skip; record on the matching runner, review every image, and commit the platform baseline |
-| Canvas pixel comparison                    | Environment-bound | IGNORE — document in OPEN_PROBLEMS.md                                                            |
-| CDP capture-size assertion                 | Environment-bound | IGNORE — documented in OPEN_PROBLEMS.md                                                          |
-| `undo` button not enabled / state mismatch | **Logic defect**  | **FIX**                                                                                          |
-| Expected state X but got Y (non-rendering) | **Logic defect**  | **FIX**                                                                                          |
-| Accessibility axe violations               | **Logic defect**  | **FIX**                                                                                          |
-| ErrorBoundary omits diagnostics            | **Logic defect**  | **FIX**                                                                                          |
-| Test interrupted (crash/hang)              | **Logic defect**  | **FIX**                                                                                          |
+Classify by the exact failed stage, assertion and available evidence. `unknown`,
+`not run`, `incomplete` and `infrastructure` are valid classifications; do not
+pretend to know the cause.
 
-**When in doubt, classify as environment-bound and document it.** Only fix if the
-failure is clearly about application logic, not rendering on a specific OS/browser.
+| Failure Type                               | Classification (until evidence says otherwise) | Action                                                                                                |
+| ------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Visual regression baseline mismatch        | Open — suspected environment-bound             | Inspect the diff artifacts and compare on the matching runner; only then record in OPEN_PROBLEMS.md   |
+| Baseline missing for a platform            | Environment-bound                              | Do not skip; record on the matching runner, review every image, and commit the platform baseline      |
+| Canvas pixel comparison                    | Open — suspected environment-bound             | Inspect artifacts and a comparable run before any disposition                                         |
+| CDP capture-size assertion                 | Open — suspected environment-bound             | Same: artifact inspection plus comparable run                                                         |
+| `undo` button not enabled / state mismatch | **Logic defect** (if reproduced)               | **FIX**                                                                                               |
+| Expected state X but got Y (non-rendering) | **Logic defect** (if reproduced)               | **FIX**                                                                                               |
+| Accessibility axe violations               | **Logic defect**                               | **FIX**                                                                                               |
+| ErrorBoundary omits diagnostics            | **Logic defect**                               | **FIX**                                                                                               |
+| Test interrupted / cancelled / timed out   | **Unknown or infrastructure**                  | Not automatically a product defect: find the interrupting cause (runner cancel, timeout, crash) first |
+| Fails then passes on retry                 | **Flaky**                                      | Still flaky under the existing fail-on-flaky policy; not a pass                                       |
+
+**When in doubt, classify as `unknown` and gather evidence; do not default to
+environment-bound.** Fix only what the evidence ties to application logic. Aggregate
+or audit-only failures do not create extra incidents; follow the current job names
+and nonblocking audit policy in the workflow.
 
 ## Architecture
 
@@ -187,7 +196,7 @@ or logic defects, returns:
       "testFile": "e2e/sponge-tool.spec.ts",
       "testName": "Vibrance confines a saturate stroke to one gamut-boundary channel per pixel",
       "classification": "logic-defect",
-      "reason": "Test interrupted: undo button not enabled — state management issue, not rendering"
+      "reason": "Reproduced: undo button not enabled after the stroke — state management issue, not rendering"
     }
   ],
   "logicDefects": ["sponge-tool.spec.ts — Vibrance confines a saturate stroke to one gamut-boundary channel per pixel"],
@@ -324,11 +333,20 @@ When an e2e failure is classified as environment-bound, the coordinator must:
 2. **If not documented** — add an entry with:
    - Exact test path and name
    - Error message
-   - Why it is environment-bound (not a logic defect)
+   - The evidence that it is environment-bound (artifact inspection and a comparable run), not an assumption
    - Any relevant context about the baseline
 
 This ensures environment-bound failures are **recorded as known issues** rather than
 being "fixed" by weakening assertions.
+
+## Coordination and Ownership
+
+- Live claims, evidence and handoffs go through the Supabase coordination board / King.
+  Notion is a read-only archive: do not write handoffs there.
+- Start work with `npm run task:start` and land through the active landing contract;
+  the manual worktree/merge commands in this document are illustrative, not authoritative.
+- Do not rely on pool dispatch or stale ownership copied from old instructions; check
+  who currently owns the scope before editing.
 
 ## Model Selection Guide
 
@@ -362,9 +380,9 @@ npm run lint:check && npm run tsc && npm run test
 
 ## Never
 
-- Attempt to fix visual regression or canvas rendering e2e failures
+- Change code or assertions merely to turn a visual regression or canvas rendering failure green
 - Weaken assertions, add skips, or suppress failures to make CI green
 - Use `git add -A` — stage specific files only
 - Merge without passing lint, typecheck, and unit-test gates locally, plus required E2E mirror validation
-- Fix e2e environment-bound failures by changing code — document them instead
+- Fix an evidenced environment-bound failure by changing application code — document it instead
 - Forget the Chat trailer on commits

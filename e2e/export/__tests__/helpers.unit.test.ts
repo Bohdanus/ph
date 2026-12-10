@@ -683,6 +683,7 @@ interface LocatorSurface {
   getAttribute: Mock<(name: string) => Promise<string | null>>;
   boundingBox: Mock<() => Promise<Box | null>>;
   evaluate: Mock<(read: (element: unknown, arg?: unknown) => unknown, arg?: unknown) => Promise<unknown>>;
+  evaluateAll: Mock<(read: (elements: never[], arg: never) => unknown, arg: unknown) => Promise<unknown>>;
   setInputFiles: Mock<(file: string) => Promise<void>>;
   or: Mock<(locator: LocatorSurface) => LocatorSurface>;
   nth: Mock<(index: number) => LocatorSurface>;
@@ -795,6 +796,18 @@ function createLocatorMock(overrides: Partial<LocatorSurface> = {}): LocatorSurf
     boundingBox: vi.fn().mockResolvedValue(null),
     evaluate: vi.fn(async (read: (element: unknown, arg?: unknown) => unknown, arg?: unknown) =>
       read(FAKE_CANVAS_ELEMENT, arg)
+    ),
+    // A settled rail with the draw tile on it, which is what `clickToolButton` reads before it
+    // routes. Only the DOM members the page function reads are provided.
+    evaluateAll: vi.fn(async (read: (elements: never[], arg: never) => unknown, arg: unknown) =>
+      read(
+        ['left-toolbar-tools', 'tool-button-draw'].map((testId) => ({
+          getAttribute: (name: string) => (name === 'data-testid' ? testId : null),
+          getBoundingClientRect: () => ({ width: 40, height: 40 }),
+          checkVisibility: () => true,
+        })) as never[],
+        arg as never
+      )
     ),
     setInputFiles: vi.fn().mockResolvedValue(undefined),
     or: vi.fn(),

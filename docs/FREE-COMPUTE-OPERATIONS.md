@@ -20,7 +20,7 @@ quota; the exact Kilo route remains approved. Active quarantines are removed bef
 `npm run free:models -- --list` before a run.
 
 For Nemotron, request high reasoning where supported, a minimum 4,096-token response budget, and a
-12-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
+30-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
 subject to the provider's live endpoint ceiling. Kilo has no provider-side token-limit flag and
 receives a response-length instruction instead. Verify the resolved route, non-empty text, finish
 reason, and cost. The runner ranks Nemotron first across eligible providers, then Xing 4.0, and
@@ -116,7 +116,7 @@ keeping it out of process arguments and avoiding Kilo's file-attachment and
 external-directory permission checks. Do not add `--auto`: it would broaden permissions beyond the
 tool-free profile. The runner verifies a clean JSON completion, rejects tool events, serialized XML
 or Kilo function-call text, and reported non-zero cost. Nemotron
-inference has a 12-minute timeout; other inference routes use five minutes. Catalog and quota checks
+inference has a 30-minute timeout; other inference routes use five minutes. Catalog and quota checks
 use a separate 15-second timeout. It
 uses the public Kilo catalog only for model and exact-zero price discovery; it does not send
 inference requests anonymously to the public Gateway endpoint. The child environment is limited to
@@ -345,6 +345,18 @@ account dashboard confirms Free tier; an API key alone is not evidence of free p
 This enables Groq in the automatic pool, but another eligible source may answer first; check the
 result's provider/model before treating a run as a Groq smoke test.
 
+**Qwen on Groq (checked 2026-12-09, not yet usable by the runner).** Groq's public docs list
+`qwen/qwen3.8-27b` as a _Preview_ model (131,072-token context, 16,384 max completion; preview models
+"may be discontinued at short notice"). The rate-limits page shows 30 RPM, 1K RPD, 8K TPM and 200K TPD
+for it, but that table is labelled as Developer-plan base limits; the Free-plan values and Free-plan
+access were **not** confirmed, and this host has no Groq key to probe with. The runner still permits
+only `openai/gpt-oss-120b` on Groq, and the OpenRouter `qwen/qwen3.8-27b:free` route was absent from the
+zero-price catalog when checked. To qualify Qwen as an additional free source: (1) with a confirmed
+Free-plan key run `GET /openai/v1/models` and confirm the ID is listed for that organization;
+(2) send one bounded completion and record `finish_reason`, usage and the 429 headers
+(`x-ratelimit-*`), which show the real Free limits; (3) only then add the ID to the runner allowlist
+with a unit test. With 8K TPM, expect it to suit small bounded reviews, not bulk sweeps.
+
 **Groq GPT-OSS-120B** is reasoning-capable and fast for bulk text sweeps; verify results before
 relying on them. [OpenAI overview](https://openai.com/index/introducing-gpt-oss/).
 
@@ -437,7 +449,7 @@ npm run free:chat-search -- --prompt-file ./query.txt --since 2026-10-21 --local
 ### Reasoning-model token budgets
 
 Nemotron's required profile is high reasoning where supported, at least 4,096 response tokens, and a
-12-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
+30-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
 request up to 65,536 subject to the endpoint ceiling. Kilo receives a response-length instruction
 because its CLI has no provider-side output limit. Other routes default to 1,200 tokens and five
 minutes; GPT-OSS on Groq retains its 1,024-token floor for hidden reasoning tokens. Catalog and quota

@@ -66,6 +66,22 @@ describe('sRGB8 <-> linear premultiplied codec', () => {
     expect(Array.from(encoded)).toEqual([0, 0, 0, 0]);
   });
 
+  it('writes clean transparent bytes when the alpha byte would round to 0, and keeps colour from the first alpha byte up', () => {
+    const encoded = new Uint8ClampedArray(4);
+    // 0.4/255 rounds to alpha byte 0: colour under alpha 0 would be meaningless bytes.
+    encodeLinearPremulToSrgb8Pixel(new Float32Array([0.0012, 0.0008, 0.0004, 0.4 / 255]), 0, encoded, 0);
+    expect(Array.from(encoded)).toEqual([0, 0, 0, 0]);
+    // 0.6/255 rounds to alpha byte 1 and keeps its colour.
+    encodeLinearPremulToSrgb8Pixel(new Float32Array([0.0016, 0.001, 0.0005, 0.6 / 255]), 0, encoded, 0);
+    expect(encoded[3]).toBe(1);
+    expect(encoded[0] + encoded[1] + encoded[2]).toBeGreaterThan(0);
+    // Across the whole faint range no pixel is left with colour under alpha 0.
+    for (let alpha = ALPHA_EPSILON * 1.5; alpha < 0.5 / 255; alpha += 0.0001) {
+      encodeLinearPremulToSrgb8Pixel(new Float32Array([alpha, alpha, alpha, alpha]), 0, encoded, 0);
+      expect(Array.from(encoded)).toEqual([0, 0, 0, 0]);
+    }
+  });
+
   it('clamps an over-range premultiplied pixel instead of wrapping', () => {
     const encoded = new Uint8ClampedArray(4);
     encodeLinearPremulToSrgb8Pixel(new Float32Array([2, 2, -1, 1.5]), 0, encoded, 0);

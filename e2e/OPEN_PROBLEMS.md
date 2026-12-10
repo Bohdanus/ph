@@ -500,16 +500,19 @@ them is `bfce8f3`, and it is on `main`. Two required follow-up: the mobile/touch
 remains open, while the unpinned Chrome finding was subsequently fixed by installing
 the reviewed Chrome for Testing version and its entry was removed.
 
-**Five `## P…` entries appear below this line, and only one of them is one of those two** —
+**Four `## P…` entries appear below this line, and only one of them is one of those two** —
 `P3 — no mobile or HiDPI project, and no touch anywhere`. The `P2` about per-layer rendering
 records a separate, reproducible difference on Chrome 157.
 The other two,
 `P3 — re-verification: the tablet band's option-row floor…` and
-`P2 — the mobile bottom bar scrolls 615px with no affordance…`, were filed by later passes
+`P2 — committed export baselines have no pinned-browser provenance`, were filed by later passes
 against this tree and are not among the 33. They are here rather than above the section
 because they were raised while auditing the fixes, and moving them would break the audit
 trail for no gain — but a reader counting the entries to work out which findings survived will
-count five, and the two-line arithmetic above is the one to trust.
+count four, and the two-line arithmetic above is the one to trust. (A later
+`P2 — the mobile bottom bar scrolls 615px with no affordance…` was resolved: the bar has
+"Scroll tools left/right" buttons, and `mobile-shell.spec.ts` › `Tablet touch bottom bar`
+covers both the pointer buttons and horizontal touch swipes at 744×1133. Its entry is deleted.)
 
 The source repository is frozen at `78be956` and its own ledger is not maintained, so that
 review has no other home. The list of what it claimed and what turned out to be already
@@ -554,8 +557,8 @@ baselines remains a deliberate operator decision.
 `playwright.config.ts` declares one project, with no project-level mobile emulation or touch
 profile. Some specs do opt into touch per test: `layers.spec.ts` covers tablet layer reorder,
 `text-edit.spec.ts` uses touchscreen taps for tablet re-entry, and `canvas-growth.spec.ts` runs a
-tablet touch case. `mobile-shell.spec.ts` still only resizes a viewport and drives its bar with the
-mouse; this particular flow has no touch reachability assertion. Separately, `check-dpr.spec.ts`
+tablet touch case, and `mobile-shell.spec.ts` › `Tablet touch bottom bar` swipes the bottom bar by
+CDP touch events at 744×1133 and asserts the Layers tile ends fully visible. Separately, `check-dpr.spec.ts`
 has test-scoped coverage at device scale factors 1 and 2, but the full suite is not 2x-clean as
 described below.
 
@@ -613,7 +616,7 @@ of the shell layout` in
 export and says nothing about presentation. Broader high-DPI coverage remains open: these
 checks do not make the full suite 2x-clean, nor do they exercise mobile/touch input. The
 app side, and the app work that has to land first, is in
-`CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
+`docs/archive/CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
 resolution is done: export renders its own surface from `(layers, size, documentFrame)` in
 `src/contexts/export-canvas.ts` and no longer reads the visible canvas.
 
@@ -659,50 +662,6 @@ Nothing else it raised is in question: the row still has to overflow its own box
 end (`expect(scrolled.scrollLeft, 'the row must scroll to its end')`), and both are asserted. The
 decision between "widen the row" and "the floor was derived correctly all along" needs someone who
 can say which, so this entry stays open rather than being deleted on a green run.
-
----
-
-## P2 — the mobile bottom bar scrolls 615px with no affordance, and nothing tests it
-
-`src/components/Mobile/MobileBottomBar.tsx`, `e2e/no-document-overflow.spec.ts`
-
-`nav[data-testid="mobile-bottom-bar"]` is `overflow-x-auto` and carries every
-`mobileToolGroups` entry in one row — 18 focusable tiles, 16 groups plus Options and
-Layers, separated by 5 dividers. Measured, it overflows its own width by **615px** at a
-744×1133 viewport and by **969px** at 390×844, which is the reference phone size the rest
-of the mobile suite already uses. It now carries `scrollbar-none`, so the only cue that
-most of those tiles are off-screen is gone. A user with a mouse and no trackpad has
-nothing left to drag: the bar is `position: fixed`, so the document behind it does not
-scroll either.
-
-This is the same trade the left tool rail makes, and the rail's version was deliberate and
-pinned — the rail scrolls and stays reachable by wheel, arrows and touch. The difference
-is magnitude, and it is now starker than it was: **the rail no longer overflows at either
-size at all** — 0px at iPad 10.2" portrait (810×1080), whose slot is 834px against a 16-row
-grid of 822px, and 0px at iPad mini landscape (1133×744) — where it used to overflow by 71px
-and 5px respectively, before the fit stopped reserving a fifth of the slot it measures.
-This bar overflows by 615px at the same width and by 969px on a phone. A 5px overflow hides a
-cue for something already within reach of a scroll; a 969px one hides most of the tool list.
-
-**The CSS is pinned; the overflow is not.** `no-document-overflow.spec.ts` asserts this
-bar is a scroll container with `scrollbar-width: none`, which is a statement about the
-stylesheet and would still pass if the group list grew or shrank by a factor of ten. No
-test reads the bar's `scrollWidth` against its `clientWidth`.
-
-The open question is a product one, not a defect report: a tool bar with 969px of hidden
-overflow needs either a visible scroll affordance or a different layout — the tool sheet
-already exists as `MobileToolSheet`, and wrapping is the other obvious answer. What keeps
-it undecided is coverage, recorded in the `P3 — no dedicated mobile/HiDPI project` entry below:
-touch is enabled in a few test-scoped cases, but this toolbar flow has no touchscreen reachability
-test.
-`mobile-shell.spec.ts` does run at a device width (it sets `test.use({ viewport: { width:
-390, height: 844 } })`) and it drives the bar with `page.mouse`, so what is missing is
-touch emulation and a reachability assertion — not a device width, which it already has.
-
-**Exact remaining verification:** decide the affordance, implement it, and add a
-reachability test that scrolls the bar to its last tile and asserts that tile is inside
-the viewport — the same shape as the rail's swatch test in
-`e2e/no-document-overflow.spec.ts`.
 
 ## Checked here and rejected
 

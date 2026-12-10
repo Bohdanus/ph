@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+const MAIN_REF = 'refs/heads/main';
+
+function run(command, args, { cwd, env = process.env } = {}) {
+  const result = spawnSync(command, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || '').trim();
+    throw new Error(detail || `${command} ${args.join(' ')} failed (${result.status})`);
+  }
+  return result.stdout.trim();
+}
+
+function git(args, options) {
+  return run('git', args, options);
+}
+
+function readRemoteMain(remote, cwd, dependencies) {
+  const output = dependencies.git(['ls-remote', '--exit-code', remote, MAIN_REF], { cwd });
+  const rows = output.split('\n').filter(Boolean);
+  if (rows.length !== 1) throw new Error(`${remote} did not return exactly one ${MAIN_REF} ref`);
+  const [sha, ref] = rows[0].trim().split(/\s+/);
+  if (ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
+    throw new Error(`${remote} returned an invalid ${MAIN_REF} response`);
+  }
+  return sha.toLowerCase();
+}
+
+function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
+  const fetchRef = `refs/codex/publish-main/${process.pid}-${randomUUID()}/${remote}`;
+  let fetched = false;
+  try {
+    dependencies.git(['fetch', '--no-tags', '--no-write-fetch-head', remote, `${MAIN_REF}:${fetchRef}`], { cwd });
+    fetched = true;
+    const fetchedSha = dependencies.git(['rev-parse', '--verify', `${fetchRef}^{commit}`], { cwd });
+    if (fetchedSha.toLowerCase() !== expectedSha) {
+      throw new Error(`${remote}/main changed between ls-remote and fetch; retry with fresh refs`);
+    }
+    return fetchedSha.toLowerCase();
+  } finally {
+    if (fetched) dependencies.git(['update-ref', '-d', fetchRef], { cwd });
+  }
+}
+
+function assertAncestor(older, newer, message, cwd, dependencies) {
+  const result = dependencies.gitResult(['merge-base', '--is-ancestor', older, newer], { cwd });
+  if (result.status === 1) throw new Error(message);
+  if (result.status !== 0) throw new Error(result.stderr?.trim() || `could not verify ancestry: ${message}`);
+}
+
+function pushPinnedSha(remote, sha, cwd, dependencies) {
+  dependencies.git(['push', remote, `${sha}:${MAIN_REF}`], { cwd });
+}
+
+export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} } = {}) {
+  if (!FULL_SHA.test(sha ?? '')) throw new Error('provide the full 40-character reviewed commit SHA');
+  const normalizedSha = sha.toLowerCase();
+  const deps = {
+    git: dependencies.git ?? ((args, options) => git(args, options)),
+    gitResult:
+      dependencies.gitResult ??
+      ((args, options) => {
+        const result = spawnSync('git', args, {
+          cwd: options.cwd,
+          env: options.env ?? process.env,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        if (result.error) throw result.error;
+        return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+      }),
+  };
+
+  const resolvedSha = deps.git(['rev-parse', '--verify', `${normalizedSha}^{commit}`], { cwd }).toLowerCase();
+  if (resolvedSha !== normalizedSha) throw new Error('the supplied SHA does not resolve to that exact commit');
+
+  const initialOriginSha = readRemoteMain('origin', cwd, deps);
+  const initialMirrorSha = readRemoteMain('mirror', cwd, deps);
+  const originSha = fetchRemoteMain('origin', initialOriginSha, cwd, deps);
+  const mirrorSha = fetchRemoteMain('mirror', initialMirrorSha, cwd, deps);
+
+  assertAncestor(originSha, normalizedSha, 'origin/main is not an ancestor of the reviewed commit', cwd, deps);
+  assertAncestor(
+    mirrorSha,
+    originSha,
+    'mirror/main contains commits that are not in origin/main; audit mirror-only history before publishing',
+    cwd,
+    deps
+  );
+
+  if (originSha !== normalizedSha) {
+    if (readRemoteMain('origin', cwd, deps) !== originSha) {
+      throw new Error('origin/main moved during preflight; no refs were published');
+    }
+    try {
+      pushPinnedSha('origin', normalizedSha, cwd, deps);
+    } catch (error) {
+      const currentOriginSha = readRemoteMain('origin', cwd, deps);
+      if (currentOriginSha === normalizedSha) {
+        // The server may have accepted the update before the connection failed.
+      } else if (currentOriginSha !== originSha) {
+        throw new Error(
+          `origin/main changed from ${originSha} to ${currentOriginSha} while publishing ${normalizedSha}; this command could not confirm the requested publication and did not update mirror/main. Fetch, review the live tip, and rerun with its accepted SHA.`,
+          { cause: error }
+        );
+      } else {
+        throw new Error(
+          `origin push failed while origin/main remained at ${originSha}; mirror/main was not updated. Resolve the Git push error, then retry with the reviewed SHA. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        );
+      }
+    }
+  }
+
+  const publishedOriginSha = readRemoteMain('origin', cwd, deps);
+  if (publishedOriginSha !== normalizedSha) {
+    throw new Error(`origin/main is ${publishedOriginSha}, expected reviewed SHA ${normalizedSha}`);
+  }
+
+  const currentMirrorSha = readRemoteMain('mirror', cwd, deps);
+  if (currentMirrorSha !== mirrorSha) {
+    throw new Error(
+      `mirror/main moved during publication (${mirrorSha} -> ${currentMirrorSha}); origin/main is published at ${normalizedSha}, mirror was left untouched. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push.`
+    );
+  }
+  if (readRemoteMain('origin', cwd, deps) !== normalizedSha) {
+    throw new Error(
+      `origin/main moved before mirror sync; origin/main is no longer ${normalizedSha}, and mirror was left untouched. Review the new origin tip and rerun with its accepted SHA; never force-push.`
+    );
+  }
+  if (currentMirrorSha !== normalizedSha) {
+    try {
+      pushPinnedSha('mirror', normalizedSha, cwd, deps);
+    } catch (error) {
+      const currentMirrorTip = readRemoteMain('mirror', cwd, deps);
+      if (currentMirrorTip === normalizedSha) {
+        // The server may have accepted the update before the connection failed.
+      } else if (currentMirrorTip === mirrorSha) {
+        throw new Error(
+          `mirror push failed while mirror/main remained at ${mirrorSha}; origin/main is published at ${normalizedSha}, and no mirror update was confirmed. Resolve the Git push error, then retry with the accepted origin SHA. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        );
+      } else {
+        throw new Error(
+          `mirror/main changed from ${mirrorSha} to ${currentMirrorTip} during publication; origin/main is published at ${normalizedSha}, but the mirror was not updated to it. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error }
+        );
+      }
+    }
+  }
+
+  const publishedMirrorSha = readRemoteMain('mirror', cwd, deps);
+  if (publishedMirrorSha !== normalizedSha) {
+    throw new Error(
+      `origin/main is published at ${normalizedSha}, but mirror/main is ${publishedMirrorSha}; audit mirror-only history and rerun with the accepted origin SHA. Never force-push.`
+    );
+  }
+  const finalOriginSha = readRemoteMain('origin', cwd, deps);
+  if (finalOriginSha !== normalizedSha) {
+    throw new Error(
+      `mirror/main is published at ${normalizedSha}, but origin/main moved to ${finalOriginSha}; review the new origin tip and rerun with its accepted SHA.`
+    );
+  }
+  return { sha: normalizedSha, origin: finalOriginSha, mirror: publishedMirrorSha };
+}
+
+export function parseArgs(argv) {
+  if (argv.length !== 2 || argv[0] !== '--sha' || !FULL_SHA.test(argv[1] ?? '')) {
+    throw new Error('usage: node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>');
+  }
+  return { sha: argv[1].toLowerCase() };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    const { sha } = parseArgs(process.argv.slice(2));
+    const result = await publishMain(sha);
+    process.stdout.write(`published origin/main and mirror/main at ${result.sha}\n`);
+  } catch (error) {
+    process.stderr.write(`publish-main: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}

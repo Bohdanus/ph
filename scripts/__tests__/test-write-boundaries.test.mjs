@@ -6,6 +6,11 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'check-export-baseline-provenance.test.mjs': {
+    scope:
+      'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
+    patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
+  },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
@@ -31,6 +36,24 @@ const REVIEWED = {
     scope:
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
     patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
+  },
+  'free-review-batch.test.mjs': {
+    scope: 'Pure argument, classification and scheduling logic with an injected spawner and filesystem; no real I/O.',
+    patterns: ``,
+  },
+  'ci-bisect.test.mjs': {
+    scope:
+      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
+    patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
+  },
+  'ci-issue-detect.test.mjs': {
+    scope:
+      'Uses the shared temporary-repository fixture; the spawned children are git in that repository and an import-quietness check of the script.',
+    patterns: `subprocess:spawnSync=2`,
+  },
+  'ci-prompts.test.mjs': {
+    scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
+    patterns: `subprocess:spawnSync=2`,
   },
   'entrypoint.test.mjs': {
     scope:
@@ -165,6 +188,21 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'ci-brief.test.mjs': {
+    scope:
+      'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'mirror-ff.test.mjs': {
+    scope:
+      'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',
+    patterns: '',
+  },
+  'drive-fetch.test.mjs': {
+    scope:
+      'The Drive client and the destination are both injected fakes (an in-memory file map and a stub fetch); nothing touches the network, the filesystem or a subprocess.',
+    patterns: '',
+  },
   'ph-lock.test.mjs': {
     scope:
       'Lock keeper, detached owner-group crash, process-group, and queue fixtures use a unique temporary directory and are removed after each test.',
@@ -272,6 +310,11 @@ const REVIEWED = {
   },
   'platform.test.mjs': {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'publish-main.test.mjs': {
+    scope:
+      'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
   'process-identity.test.mjs': {

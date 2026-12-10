@@ -45,7 +45,7 @@ import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos 
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
 import { isValidTextLayerGeometry } from './text-layer-edit.ts';
-import { getActiveSelection, selectionPointPathsToContours } from '../util/selection.ts';
+import { getActiveSelection } from '../util/selection.ts';
 import {
   type ActionType,
   HIDE_LAYER_ACTION,
@@ -69,9 +69,6 @@ import { normalizeBlurToolArgs } from '../tools/blur.ts';
 import { canvasRectToLocal } from '../util/rect.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
-import type { EraserToolArgs } from '../tools/eraser.ts';
-import type { DodgeBurnToolArgs } from '../tools/dodgeBurn.ts';
-import type { SpongeToolArgs } from '../tools/sponge.ts';
 import type { HistoryItem, NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
@@ -170,93 +167,6 @@ type EditableToolLayerSource = {
   isBedrock?: false;
 };
 
-/**
- * Extend only a legacy eraser brush-mode stroke from the previous preview.
- *
- * Incremental is allowed ONLY when:
- * - Both current and previous are eraser brush-mode (not pencil, not block)
- * - Flow is absent from both args: Flow-aware strokes need the original per-stroke alpha budget
- * - All raster-affecting settings are identical (lineWidth, alpha, hardness, spacing, color)
- * - Previous points are an exact prefix of current points
- * The shared endpoint is preserved so brush spacing/falloff remains continuous.
- * Any mismatch falls back to full processing.
- */
-export const getIncrementalEraserArgs = (toolArgs: ToolArgs, previousToolArgs?: ToolArgs): EraserToolArgs | null => {
-  if (toolArgs.toolName !== 'eraser' || !previousToolArgs || previousToolArgs.toolName !== 'eraser') return null;
-
-  const current = toolArgs as EraserToolArgs;
-  const previous = previousToolArgs as EraserToolArgs;
-
-  // Only brush mode supports incremental
-  if (current.mode !== 'brush' || previous.mode !== 'brush') return null;
-  if (typeof current.flow === 'number' || typeof previous.flow === 'number') return null;
-
-  // All raster-affecting settings must be identical
-  if (
-    current.lineWidth !== previous.lineWidth ||
-    current.alpha !== previous.alpha ||
-    current.flow !== previous.flow ||
-    current.hardness !== previous.hardness ||
-    current.spacing !== previous.spacing ||
-    current.color !== previous.color
-  ) {
-    return null;
-  }
-
-  const currentSelection = current.selection;
-  const previousSelection = previous.selection;
-  if ((currentSelection === undefined) !== (previousSelection === undefined)) return null;
-  if (currentSelection && previousSelection) {
-    const currentContours = selectionPointPathsToContours(currentSelection.points);
-    const previousContours = selectionPointPathsToContours(previousSelection.points);
-    const currentMask = currentSelection.rasterMask;
-    const previousMask = previousSelection.rasterMask;
-    if (
-      currentSelection.featherRadius !== previousSelection.featherRadius ||
-      currentSelection.antiAlias !== previousSelection.antiAlias ||
-      (currentMask === undefined) !== (previousMask === undefined) ||
-      (currentMask !== undefined &&
-        previousMask !== undefined &&
-        (currentMask.x !== previousMask.x ||
-          currentMask.y !== previousMask.y ||
-          currentMask.width !== previousMask.width ||
-          currentMask.height !== previousMask.height ||
-          currentMask.data !== previousMask.data)) ||
-      currentContours.length !== previousContours.length ||
-      !currentContours.every(
-        (contour, contourIndex) =>
-          contour.length === previousContours[contourIndex]?.length &&
-          contour.every(
-            (point, pointIndex) =>
-              point.x === previousContours[contourIndex]?.[pointIndex]?.x &&
-              point.y === previousContours[contourIndex]?.[pointIndex]?.y
-          )
-      )
-    ) {
-      return null;
-    }
-  }
-
-  const currentPoints = current.points;
-  const previousPoints = previous.points;
-  if (
-    !currentPoints ||
-    !previousPoints ||
-    previousPoints.length === 0 ||
-    currentPoints.length <= previousPoints.length
-  ) {
-    return null;
-  }
-  if (
-    !previousPoints.every((point, index) => point.x === currentPoints[index]?.x && point.y === currentPoints[index]?.y)
-  ) {
-    return null;
-  }
-
-  // Preserve the shared endpoint (previousPoints.length - 1) so spacing/falloff is continuous
-  return { ...current, points: currentPoints.slice(previousPoints.length - 1) };
-};
-
 function isTransformArgs(args: ToolArgs): args is TransformToolArgs {
   return args.toolName === 'transform';
 }
@@ -314,87 +224,6 @@ function canvasFilterRefusal(candidateToolName: ToolName): Error | null {
  * rather than a layer that silently locks itself.
  */
 const isLayerLocked = (layer: Layer): boolean => layer.locked === true;
-
-/**
- * Returns the appended Dodge/Burn args only when tool name, exposure, range, size, hardness, and
- * the exact point prefix are unchanged. The shared endpoint is preserved to maintain continuity.
- */
-function getIncrementalDodgeBurnArgs(prevArgs: ToolArgs | undefined, currArgs: ToolArgs): DodgeBurnToolArgs | null {
-  if (!prevArgs || prevArgs.toolName !== currArgs.toolName) return null;
-  if (!isDodgeBurnToolArgs(prevArgs) || !isDodgeBurnToolArgs(currArgs)) return null;
-
-  const prev = prevArgs as DodgeBurnToolArgs;
-  const curr = currArgs as DodgeBurnToolArgs;
-
-  if (prev.exposure !== curr.exposure) return null;
-  if (prev.range !== curr.range) return null;
-  if (prev.size !== curr.size) return null;
-  if (prev.hardness !== curr.hardness) return null;
-
-  const prevPoints = prev.points;
-  const currPoints = curr.points;
-
-  if (!Array.isArray(prevPoints) || !Array.isArray(currPoints)) return null;
-  if (prevPoints.length === 0) return null;
-
-  // Current points must start with the previous points as a prefix
-  if (currPoints.length <= prevPoints.length) return null;
-
-  // Check exact point prefix match
-  for (let i = 0; i < prevPoints.length; i++) {
-    const pp = prevPoints[i];
-    const cp = currPoints[i];
-    if (pp.x !== cp.x || pp.y !== cp.y) return null;
-  }
-
-  // Preserve shared endpoint: last point of prev === first new point of curr
-  // This is already enforced by the prefix check above since the prefix includes the last point
-
-  return { ...curr, points: currPoints.slice(prevPoints.length - 1) };
-}
-
-function isDodgeBurnToolArgs(args: ToolArgs): args is DodgeBurnToolArgs {
-  return args.toolName === 'dodge' || args.toolName === 'burn';
-}
-
-/**
- * Returns the appended Sponge args only when tool name, mode, flow, vibrance, size, hardness, and
- * the exact point prefix are unchanged. The shared endpoint is preserved to maintain continuity.
- */
-function getIncrementalSpongeArgs(prevArgs: ToolArgs | undefined, currArgs: ToolArgs): SpongeToolArgs | null {
-  if (!prevArgs || prevArgs.toolName !== currArgs.toolName) return null;
-  if (currArgs.toolName !== 'sponge') return null;
-
-  const prev = prevArgs as SpongeToolArgs;
-  const curr = currArgs as SpongeToolArgs;
-
-  if (prev.mode !== curr.mode) return null;
-  if (prev.flow !== curr.flow) return null;
-  if (prev.vibrance !== curr.vibrance) return null;
-  if (prev.size !== curr.size) return null;
-  if (prev.hardness !== curr.hardness) return null;
-
-  const prevPoints = prev.points;
-  const currPoints = curr.points;
-
-  if (!Array.isArray(prevPoints) || !Array.isArray(currPoints)) return null;
-  if (prevPoints.length === 0) return null;
-
-  // Current points must start with the previous points as a prefix
-  if (currPoints.length <= prevPoints.length) return null;
-
-  // Check exact point prefix match
-  for (let i = 0; i < prevPoints.length; i++) {
-    const pp = prevPoints[i];
-    const cp = currPoints[i];
-    if (pp.x !== cp.x || pp.y !== cp.y) return null;
-  }
-
-  // Preserve shared endpoint: last point of prev === first new point of curr
-  // This is already enforced by the prefix check above since the prefix includes the last point
-
-  return { ...curr, points: currPoints.slice(prevPoints.length - 1) };
-}
 
 // A frame allocates SIX surfaces at its own size — the staging canvas `drawLayersToCanvas`
 // composites into (`layer-renderer.ts:195`), the visible canvas it resizes to (`:238`), the
@@ -1930,43 +1759,12 @@ export const useLayers = () => {
       return true;
     }
 
-    // Check for incremental eraser brush-mode
-    let incrementalEraserArgs: EraserToolArgs | null = null;
-    let canIncrementalEraser = false;
-    if (toolArgs.toolName === 'eraser' && preview?.layer.tmpCanvas) {
-      incrementalEraserArgs = getIncrementalEraserArgs(toolArgs, preview.toolArgs);
-      canIncrementalEraser = incrementalEraserArgs !== null;
-    }
-
-    // Check for incremental dodge/burn
-    let incrementalDodgeBurnArgs: DodgeBurnToolArgs | null = null;
-    if (
-      !canIncrementalEraser &&
-      (toolArgs.toolName === 'dodge' || toolArgs.toolName === 'burn') &&
-      preview?.layer.tmpCanvas
-    ) {
-      incrementalDodgeBurnArgs = getIncrementalDodgeBurnArgs(preview.toolArgs, toolArgs);
-    }
-    const canIncrementalDodgeBurn = incrementalDodgeBurnArgs !== null;
-
-    // Check for incremental sponge
-    let incrementalSpongeArgs: SpongeToolArgs | null = null;
-    if (
-      !canIncrementalEraser &&
-      !canIncrementalDodgeBurn &&
-      toolArgs.toolName === 'sponge' &&
-      preview?.layer.tmpCanvas
-    ) {
-      incrementalSpongeArgs = getIncrementalSpongeArgs(preview.toolArgs, toolArgs);
-    }
-    const canIncrementalSponge = incrementalSpongeArgs !== null;
-
-    const processorLayer =
-      canIncrementalEraser || canIncrementalDodgeBurn || canIncrementalSponge ? preview!.layer : layer;
-    const bitmap =
-      canIncrementalEraser || canIncrementalDodgeBurn || canIncrementalSponge
-        ? preview!.layer.tmpCanvas
-        : (layer.tmpCanvas ?? layer.bitmap);
+    // No stroke tool extends its previous preview (PEWORK-200 for Dodge, Burn and Sponge, PEWORK-234
+    // for the Eraser). Extending with only the appended segment re-applies the shared endpoint dab
+    // and every overlap, and restarts the dab spacing at the segment start, so the preview drifts from
+    // the commit and snaps back on release. Every preview re-renders the whole stroke from the
+    // committed raster, which is exactly what the commit does.
+    const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap && (processor.commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
       return false;
@@ -1981,25 +1779,11 @@ export const useLayers = () => {
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
-      input = bitmap ? stageProcessorInputForTool(processorLayer, bitmap, processor) : null;
+      input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
       const processorParams: ProcessorToolParams | CreatorToolParams = input
         ? ({ bitmap: input.bitmap, size: input.rasterSize } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
-      // Pass previousCanvas only for the legacy incremental eraser brush-mode path.
-      if (canIncrementalEraser && preview?.layer.tmpCanvas) {
-        (processorParams as ProcessorToolParams).previousCanvas = preview.layer.tmpCanvas;
-      }
-      // Pass previousCanvas for incremental dodge/burn
-      if (canIncrementalDodgeBurn && preview?.layer.tmpCanvas) {
-        (processorParams as ProcessorToolParams).previousCanvas = preview.layer.tmpCanvas;
-      }
-      // Pass previousCanvas for incremental sponge
-      if (canIncrementalSponge && preview?.layer.tmpCanvas) {
-        (processorParams as ProcessorToolParams).previousCanvas = preview.layer.tmpCanvas;
-      }
-      result = processor.imageProcessor(processorParams)(
-        incrementalEraserArgs ?? incrementalDodgeBurnArgs ?? incrementalSpongeArgs ?? toolArgs
-      );
+      result = processor.imageProcessor(processorParams)(toolArgs);
     } catch (error) {
       console.error(error);
       return false;

@@ -134,11 +134,11 @@ function lastDrawnLayers(): readonly Layer[] {
   return drawnLayers(drawLayersToCanvas.mock.calls.length - 1);
 }
 
-const incrementalToolNames = ['eraser', 'dodge', 'burn', 'sponge'] as const;
-type IncrementalToolName = (typeof incrementalToolNames)[number];
+const strokeToolNames = ['eraser', 'dodge', 'burn', 'sponge'] as const;
+type StrokeToolName = (typeof strokeToolNames)[number];
 
-function incrementalStrokeArgs(
-  toolName: IncrementalToolName,
+function strokeArgs(
+  toolName: StrokeToolName,
   points: { x: number; y: number }[],
   overrides: Record<string, unknown> = {}
 ): ToolArgs {
@@ -147,7 +147,7 @@ function incrementalStrokeArgs(
     dodge: { exposure: 45, range: 'midtones', size: 16, hardness: 60 },
     burn: { exposure: 45, range: 'midtones', size: 16, hardness: 60 },
     sponge: { mode: 'saturate', flow: 50, vibrance: true, size: 16, hardness: 60 },
-  } satisfies Record<IncrementalToolName, Record<string, unknown>>;
+  } satisfies Record<StrokeToolName, Record<string, unknown>>;
 
   return { ...settings[toolName], ...overrides, toolName, points } as ToolArgs;
 }
@@ -550,116 +550,27 @@ describe('useLayers tempUpdateLayer tool boundaries', () => {
   });
 });
 
-describe('useLayers incremental raster previews', () => {
-  it.each(incrementalToolNames)('%s sends only the appended segment over its previous preview', (toolName) => {
-    const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
-    const firstPreview = createMockOffscreenCanvas(40, 20);
-    const secondPreview = createMockOffscreenCanvas(40, 20);
-    const outputs = [firstPreview, secondPreview];
-    const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
-    vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
-      const output = outputs.shift();
-      if (!output) throw new Error('incremental preview processor ran more than twice');
-      return (args) => {
-        processorCalls.push({ params, args });
-        return [output] as ToolResult;
-      };
-    });
-
-    const { result } = setup({
-      layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
-      activeLayerId: 'edited',
-    });
-    const previousPoints = [
-      { x: 2, y: 3 },
-      { x: 8, y: 9 },
-    ];
-    const nextPoint = { x: 14, y: 15 };
-    const previousArgs = incrementalStrokeArgs(toolName, previousPoints);
-    const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, nextPoint]);
-
-    act(() => {
-      result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
-      result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
-    });
-
-    expect(processorCalls).toHaveLength(2);
-    expect(processorCalls[0]!.args).toBe(previousArgs);
-    expect((processorCalls[0]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
-    expect(processorCalls[1]!.args).toMatchObject({
-      ...currentArgs,
-      points: [previousPoints[1], nextPoint],
-    });
-    expect((processorCalls[1]!.args as { points: unknown[] }).points).not.toBe(
-      (currentArgs as { points: unknown[] }).points
-    );
-    expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(firstPreview);
-    expect((processorCalls[1]!.params as { previousCanvas: unknown }).previousCanvas).toBe(firstPreview);
-    expect(result.current.store.previewLayers.current.edited?.toolArgs).toBe(currentArgs);
-    expect(result.current.store.previewLayers.current.edited?.layer.tmpCanvas).toBe(secondPreview);
-  });
-
-  it.each(incrementalToolNames)('%s falls back to the committed raster when a stroke setting changes', (toolName) => {
-    const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
-    const firstPreview = createMockOffscreenCanvas(40, 20);
-    const secondPreview = createMockOffscreenCanvas(40, 20);
-    const outputs = [firstPreview, secondPreview];
-    const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
-    vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
-      const output = outputs.shift();
-      if (!output) throw new Error('incremental preview processor ran more than twice');
-      return (args) => {
-        processorCalls.push({ params, args });
-        return [output] as ToolResult;
-      };
-    });
-
-    const { result } = setup({
-      layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
-      activeLayerId: 'edited',
-    });
-    const previousPoints = [
-      { x: 2, y: 3 },
-      { x: 8, y: 9 },
-    ];
-    const nextPoint = { x: 14, y: 15 };
-    const changedSetting = {
-      eraser: { hardness: 56 },
-      dodge: { exposure: 46 },
-      burn: { exposure: 46 },
-      sponge: { flow: 51 },
-    } satisfies Record<IncrementalToolName, Record<string, unknown>>;
-    const previousArgs = incrementalStrokeArgs(toolName, previousPoints);
-    const currentArgs = incrementalStrokeArgs(toolName, [...previousPoints, nextPoint], changedSetting[toolName]);
-
-    act(() => {
-      result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
-      result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
-    });
-
-    expect(processorCalls).toHaveLength(2);
-    expect(processorCalls[1]!.args).toBe(currentArgs);
-    expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
-    expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
-  });
-
-  it.each(incrementalToolNames)(
-    '%s falls back to the committed raster when the previous point prefix changes',
-    (toolName) => {
+describe('useLayers stroke previews', () => {
+  // PEWORK-200 (Dodge, Burn, Sponge) and PEWORK-234 (Eraser): extending the previous preview with only
+  // the appended segment re-applies the shared endpoint dab and every overlap, so the live preview
+  // drifted from the committed effect and snapped back on release. Every stroke tool therefore renders
+  // the whole stroke from the source raster, exactly as the commit does, whatever settings are in force.
+  describe.each(strokeToolNames)('%s preview re-renders the whole stroke', (toolName) => {
+    it.each([
+      ['plain', {}],
+      ['Protect Tones / Scene-linear on', { protectTones: true, sceneLinear: true }],
+    ])('passes the full point list and the source raster, never previousCanvas (%s)', (_label, overrides) => {
       const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
-      const firstPreview = createMockOffscreenCanvas(40, 20);
-      const secondPreview = createMockOffscreenCanvas(40, 20);
-      const outputs = [firstPreview, secondPreview];
+      const outputs = [createMockOffscreenCanvas(40, 20), createMockOffscreenCanvas(40, 20)];
       const processorCalls: Array<{ params: unknown; args: ToolArgs }> = [];
       vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
         const output = outputs.shift();
-        if (!output) throw new Error('incremental preview processor ran more than twice');
+        if (!output) throw new Error('preview processor ran more than twice');
         return (args) => {
           processorCalls.push({ params, args });
           return [output] as ToolResult;
         };
       });
-
       const { result } = setup({
         layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
         activeLayerId: 'edited',
@@ -668,22 +579,19 @@ describe('useLayers incremental raster previews', () => {
         { x: 2, y: 3 },
         { x: 8, y: 9 },
       ];
-      const nextPoint = { x: 14, y: 15 };
-      const changedPrefix = [{ x: 90, y: 91 }, previousPoints[1]!, nextPoint];
-      const previousArgs = incrementalStrokeArgs(toolName, previousPoints);
-      const currentArgs = incrementalStrokeArgs(toolName, changedPrefix);
-
+      const previousArgs = strokeArgs(toolName, previousPoints, overrides);
+      const currentArgs = strokeArgs(toolName, [...previousPoints, { x: 14, y: 15 }], overrides);
       act(() => {
         result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previousArgs });
         result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: currentArgs });
       });
-
       expect(processorCalls).toHaveLength(2);
       expect(processorCalls[1]!.args).toBe(currentArgs);
+      expect((processorCalls[1]!.args as { points: unknown[] }).points).toHaveLength(3);
       expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
       expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
-    }
-  );
+    });
+  });
 });
 
 describe('useLayers updateLayerByTool', () => {

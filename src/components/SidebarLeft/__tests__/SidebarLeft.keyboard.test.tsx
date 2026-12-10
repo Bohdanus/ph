@@ -77,7 +77,9 @@ describe('SidebarLeft keyboard activation', () => {
   });
 
   afterEach(() => {
-    // The capture stub below replaces a global, so it does not come back on its own.
+    // Drain any pending fake timers (rAF callbacks scheduled as setTimeout under the fake clock)
+    // before restoring real timers. Then unstub all globals unconditionally.
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 

@@ -318,17 +318,10 @@ export const eraser =
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
 
-    // Only legacy Brush strokes can extend the previous preview. Flow-aware strokes need the
-    // original alpha for their per-stroke Opacity budget, so they always restart from the bitmap.
-    const sourceBitmap =
-      'previousCanvas' in params &&
-      params.previousCanvas &&
-      eraserArgs.mode === 'brush' &&
-      typeof eraserArgs.flow !== 'number'
-        ? params.previousCanvas
-        : 'bitmap' in params
-          ? params.bitmap
-          : null;
+    // Always the committed layer raster, never a previous preview (PEWORK-234): each dab multiplies
+    // alpha by (1 - weight), so extending a preview with only the appended segment would erase the
+    // shared endpoint again and restart the dab spacing, and the preview would not match the commit.
+    const sourceBitmap = 'bitmap' in params ? params.bitmap : null;
     if (sourceBitmap) ctx.drawImage(sourceBitmap, 0, 0, size.width, size.height);
 
     const { mode } = eraserArgs;
