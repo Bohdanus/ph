@@ -84,6 +84,7 @@ const MINIMUM_FACTOR = 3;
 const BUDGETED = [
   'agent-board.test.mjs',
   'agents-citations.test.mjs',
+  'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',
   'ci-bisect.test.mjs',
   'ci-issue-detect.test.mjs',

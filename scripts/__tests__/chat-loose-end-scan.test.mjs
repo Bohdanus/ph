@@ -3,7 +3,11 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Spawns the Python scanner tests: the cost is a Python start-up per run, not computation.
+// About 0.3 s on a warm macOS machine (2026-12-10); a cold Windows Python start is far slower.
+vi.setConfig({ testTimeout: 30_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const PYTHON_TEST = resolve(REPO_ROOT, '.skills/chat-loose-end-scan/test_scan.py');
