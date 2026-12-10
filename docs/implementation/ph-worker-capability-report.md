@@ -1,8 +1,8 @@
 # PH-07 render-worker prototype: protocol, ownership and capability report
 
 Card: PEWORK-86 (PH-07). Status: isolated prototype. Nothing in the application imports it; it is
-reachable only from its unit tests and `e2e/render-worker-harness.spec.ts`. No tool, history or
-persistence path uses it.
+reachable only from its unit tests, `e2e/render-worker-harness.spec.ts` and
+`e2e/render-worker-composite.spec.ts`. No tool, history or persistence path uses it.
 
 ## Scope delivered and scope deferred
 
@@ -27,16 +27,20 @@ Delivered:
 
 Deferred to later cards:
 
-- **WebGPU execution:** PH-08 (PEWORK-88).
+- **WebGPU execution:** PH-08 (PEWORK-88). Its slice 4 runs the GPU compositor in this
+  worker; see [Composites (protocol version 2)](#composites-protocol-version-2).
 - **The proof that a storage format works in a real pipeline with readback:** PH-37-S02 (PEWORK-212).
 - **Read-set leases:** PH-06 (PEWORK-85).
 - **The production bridge:** PH-11/12.
 
 ## Messages
 
-The client sends `initialize`, `execute`, `cancel`, `release`, `probe-capabilities` and `dispose`.
+`WORKER_PROTOCOL_VERSION` is 2. A worker and a client of different versions refuse each other at
+`initialize`.
 
-The worker replies with `ready`, `accepted`, `progress`, `result`, `cancelled`, `error`, `capabilities` and `disposed`.
+The client sends `initialize`, `execute`, `composite`, `cancel`, `release`, `probe-capabilities` and `dispose`.
+
+The worker replies with `ready`, `accepted`, `progress`, `result`, `frame`, `stale`, `refused`, `cancelled`, `error`, `capabilities` and `disposed`.
 
 Every message carries `sessionId`, `documentId` and `generation`. Operation messages also carry `operationId`, and `execute` and `result` carry `algorithmVersion`.
 
@@ -64,13 +68,72 @@ Every message carries `sessionId`, `documentId` and `generation`. Operation mess
   - Progress after a cancel request is not passed on.
 - **Results:** a result must match the request's width, height and algorithm version, and every sample must be finite. The worker also refuses non-finite output itself. Values are checked after the float32 store, since `3e38 × 10` is finite as a double but infinite in float32.
 
+## Composites (protocol version 2)
+
+PEWORK-88 slice 4 runs `CompositeSession` (see
+[the WebGPU prototype report](ph-webgpu-prototype-report.md)) inside this worker.
+
+**Request.** `composite` carries `operationId`, a document `revision`, a `grid` (`width`,
+`height`, `tileSize`) and a `spec`:
+
+- `normal`: layers, each with an `opacity` and a tile list;
+- `translate`: `dx`, `dy` and the source tile list.
+
+Each tile is `{ tx, ty, content }`, where `content` is a Float32Array, `'empty'` or
+`'nonresident'`. A tile missing from the list is nonresident.
+
+**Validation.** The parser rejects:
+
+- a revision that is not a non-negative safe integer;
+- a grid side above 8192, an area above 16 Mpx, a tile side above 1024, or more than 65 536 tiles
+  per layer;
+- 0 or more than 64 layers, or an opacity that is not a number in [0, 1];
+- an offset that is not a safe integer;
+- a tile outside the grid, a tile listed twice, or a payload that is not a Float32Array of the
+  tile's real size (edge tiles are partial; a detached buffer fails here);
+- a sample that breaks the colour policy: non-finite RGB, or alpha outside [0, 1].
+
+Tile arrays from another realm are rewrapped as local Float32Arrays over the same buffer, because
+the composite code tells content from markers with `instanceof`.
+
+**Worker rules.**
+
+- **One at a time:** composites run one at a time on one session per grid, so the GPU budget
+  holds for the whole worker. A new grid disposes the previous session and its device.
+- **Revision order:** revisions must strictly increase across the worker. A non-increasing one is
+  refused with `revision-order` and never accepted.
+- **Superseding:** a composite still waiting when a newer one is accepted is answered `stale`,
+  naming the newer revision, and never runs.
+- **Refusals:** a nonresident tile, a full atlas or an over-budget footprint is answered
+  `refused`, never as a frame.
+- **Cancel:** the GPU run cannot be interrupted. Cancelling a running composite drops its frame
+  when the run ends, and the worker posts `cancelled` instead. A waiting composite is removed at
+  once.
+- **Device:** the device comes from `navigator.gpu` in the worker scope, with a fresh adapter for
+  every device. Without WebGPU, frames come from the CPU reference, and each frame names its path
+  (`gpu` or `cpu`) and its device generation.
+- **Dispose:** `dispose` destroys the session's device.
+- **Failures:** any other render failure is answered `error` with code `internal`.
+
+**Client rules.** A composite ends as exactly one of `frame`, `stale`, `refused`, `cancelled`,
+`error`, `restarted` or `failed`. A frame is used only if:
+
+- it follows `accepted`;
+- it answers the requested revision at the requested size;
+- every sample is finite.
+
+Cancel wins: once `cancel()` is called, the composite ends as `cancelled`, even if its frame,
+`stale` or `refused` was already on its way.
+
 ## Buffer ownership
 
-| Transfer                   | Sender keeps                                    | Receiver owns                              | Release rule                                                                                                             |
-| -------------------------- | ----------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `execute.input.pixels`     | The caller's original array, never transferred. | A private copy, transferred to the worker. | The caller's array stays the authoritative source. The client never transfers it, so it is never detached.               |
-| `result.output.pixels`     | Nothing. The worker drops its reference.        | The client, then the caller of `execute`.  | The worker has nothing to publish after it sends. If the client discards the result (cancel, stale), it is just dropped. |
-| `accepted` acknowledgement | n/a                                             | n/a                                        | Marks that the worker holds the input. It is required before progress or a result is believed.                           |
+| Transfer                   | Sender keeps                                    | Receiver owns                               | Release rule                                                                                                             |
+| -------------------------- | ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `execute.input.pixels`     | The caller's original array, never transferred. | A private copy, transferred to the worker.  | The caller's array stays the authoritative source. The client never transfers it, so it is never detached.               |
+| `result.output.pixels`     | Nothing. The worker drops its reference.        | The client, then the caller of `execute`.   | The worker has nothing to publish after it sends. If the client discards the result (cancel, stale), it is just dropped. |
+| `composite` tile contents  | The caller's original arrays.                   | A private copy of each, transferred.        | Same rule as `execute`: validated in place first, then copied, so a malformed request sends nothing.                     |
+| `frame.pixels`             | Nothing. The session keeps no frame reference.  | The client, then the caller of `composite`. | Transferred. A frame view that does not own its whole buffer is copied first, so nothing else is transferred with it.    |
+| `accepted` acknowledgement | n/a                                             | n/a                                         | Marks that the worker holds the input. It is required before progress or a result is believed.                           |
 
 The render worker never holds the only copy of anything. After a restart or a worker failure, the
 caller resubmits from its own canonical store. The client deliberately keeps no tile for a
