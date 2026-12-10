@@ -7,9 +7,10 @@ import {
   isValidWorkingSample,
   LEGACY_CANVAS_COLOR,
   LINEAR_SRGB_WORKING,
+  parseColorDescriptor,
   sameColorMeaning,
 } from '../color';
-import { assertRasterDescriptor, RasterContractError, roundTripsExactly } from '../raster';
+import { assertRasterDescriptor, parseRasterDescriptor, RasterContractError, roundTripsExactly } from '../raster';
 
 /** Round to nearest-even IEEE half precision, returned as a double. Reference for the exhaustive checks. */
 function roundToHalf(x: number): number {
@@ -107,6 +108,99 @@ describe('raster descriptor', () => {
     expect(() => assertRasterDescriptor({ ...ok, width: 2 ** 30, height: 2 ** 30 })).toThrow(/safe integer/);
     expect(() => assertRasterDescriptor({ ...ok, width: 2 ** 40, height: 2 ** 40 })).toThrow(RasterContractError);
     expect(() => assertRasterDescriptor({ ...ok, width: 4096, height: 4096 })).not.toThrow();
+  });
+});
+
+describe('descriptor ownership', () => {
+  const rasterInput = () => ({
+    version: 1,
+    width: 4,
+    height: 2,
+    format: 'rgba16f',
+    color: { ...LINEAR_SRGB_WORKING },
+  });
+
+  it('assert functions validate in place and take no copy', () => {
+    const color: Record<string, unknown> = { ...LEGACY_CANVAS_COLOR };
+    assertColorDescriptor(color);
+    // The narrowed reference is still the caller's object, so a later change is visible through it.
+    (color as Record<string, unknown>).transfer = 'gamma';
+    expect(color.transfer).toBe('gamma');
+    expect(() => assertColorDescriptor(color)).toThrow(ColorContractError);
+  });
+
+  it('parseColorDescriptor returns a frozen copy the input can no longer change', () => {
+    const input: Record<string, unknown> = { ...LINEAR_SRGB_WORKING, extra: 'dropped' };
+    const parsed = parseColorDescriptor(input);
+    expect(parsed).not.toBe(input);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(parsed).toEqual(LINEAR_SRGB_WORKING);
+    input.transfer = 'srgb-encoded';
+    input.premultiplied = true;
+    expect(parsed.transfer).toBe('linear');
+    expect(parsed.premultiplied).toBe(false);
+    expect(() => {
+      (parsed as { transfer: string }).transfer = 'srgb-encoded';
+    }).toThrow(TypeError);
+  });
+
+  it('parseColorDescriptor reads each field once, so a getter cannot change after validation', () => {
+    let reads = 0;
+    const input = {
+      ...LINEAR_SRGB_WORKING,
+      get transfer() {
+        reads += 1;
+        return reads === 1 ? 'linear' : 'gamma';
+      },
+    };
+    const parsed = parseColorDescriptor(input);
+    expect(reads).toBe(1);
+    expect(parsed.transfer).toBe('linear');
+  });
+
+  it('parseColorDescriptor rejects what assertColorDescriptor rejects', () => {
+    expect(() => parseColorDescriptor(null)).toThrow(ColorContractError);
+    expect(() => parseColorDescriptor({ ...LEGACY_CANVAS_COLOR, version: 2 })).toThrow(/unsupported/);
+    expect(() => parseColorDescriptor({ ...LEGACY_CANVAS_COLOR, zeroAlpha: 'keep' })).toThrow(ColorContractError);
+  });
+
+  it('parseRasterDescriptor returns a deep-frozen copy, nested colour included', () => {
+    const input = rasterInput();
+    const parsed = parseRasterDescriptor(input);
+    expect(parsed).not.toBe(input);
+    expect(parsed.color).not.toBe(input.color);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(Object.isFrozen(parsed.color)).toBe(true);
+    input.width = 999;
+    input.format = 'rgba8-unorm';
+    input.color.transfer = 'srgb-encoded';
+    input.color = { ...LEGACY_CANVAS_COLOR };
+    expect(parsed.width).toBe(4);
+    expect(parsed.format).toBe('rgba16f');
+    expect(parsed.color).toEqual(LINEAR_SRGB_WORKING);
+    expect(() => {
+      (parsed as { width: number }).width = 8;
+    }).toThrow(TypeError);
+    expect(() => {
+      (parsed.color as { transfer: string }).transfer = 'srgb-encoded';
+    }).toThrow(TypeError);
+  });
+
+  it('parseRasterDescriptor keeps the assert error types and order', () => {
+    expect(() => parseRasterDescriptor({ ...rasterInput(), width: -1 })).toThrow(RasterContractError);
+    expect(() => parseRasterDescriptor({ ...rasterInput(), color: { version: 2 } })).toThrow(ColorContractError);
+    // A raster fault is reported before a colour fault, as in assertRasterDescriptor.
+    expect(() => parseRasterDescriptor({ ...rasterInput(), format: 'rgb8', color: null })).toThrow(RasterContractError);
+  });
+
+  it('holds no typed arrays: unknown members, typed arrays included, are not carried over', () => {
+    // A typed array with elements cannot be frozen, which is why a future buffer member would have
+    // to be documented as shared rather than frozen.
+    expect(() => Object.freeze(new Float32Array(1))).toThrow(TypeError);
+    const pixels = new Float32Array(32);
+    const parsed = parseRasterDescriptor({ ...rasterInput(), pixels });
+    expect(Object.keys(parsed).sort()).toEqual(['color', 'format', 'height', 'version', 'width']);
+    expect(Object.values(parsed)).not.toContain(pixels);
   });
 });
 
