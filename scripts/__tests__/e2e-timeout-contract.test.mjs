@@ -111,6 +111,59 @@ function readJobBlock(workflow, jobName) {
   return workflow.slice(jobStart + 1, jobEnd);
 }
 
+function hasNonFalseContinueOnError(jobBlock) {
+  return jobBlock.split('\n').some((line) => {
+    if (line.trimStart().startsWith('#')) return false;
+    return [...line.matchAll(/["']?continue-on-error["']?\s*:\s*/g)].some((match) => {
+      const value = line
+        .slice(match.index + match[0].length)
+        .split('#', 1)[0]
+        .split(/[\]},]/, 1)[0]
+        .trim();
+      return !/^false$/i.test(value);
+    });
+  });
+}
+
+function readJobNeeds(jobBlock) {
+  const activeLines = jobBlock
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('#'));
+  const jobHeader = activeLines.find((line) => line.trim());
+  if (!jobHeader) throw new Error('Expected a workflow job block');
+  const jobIndent = jobHeader.match(/^\s*/)[0].length;
+  const fieldIndent = jobIndent + 2;
+  const needsIndexes = activeLines.flatMap((line, index) => {
+    const lineIndent = line.match(/^\s*/)[0].length;
+    return lineIndent === fieldIndent && /^\s*needs\s*:/.test(line) ? [index] : [];
+  });
+  if (needsIndexes.length !== 1) throw new Error('Expected exactly one active needs field in the workflow job');
+
+  const needsIndex = needsIndexes[0];
+  const needsLine = activeLines[needsIndex];
+  const inlineList = needsLine.match(/^\s*needs\s*:\s*\[([^\]]*)\]\s*(?:#.*)?$/);
+  if (inlineList)
+    return inlineList[1]
+      .split(',')
+      .map((jobName) => jobName.trim())
+      .filter(Boolean);
+  if (!/^\s*needs\s*:\s*(?:#.*)?$/.test(needsLine)) {
+    throw new Error('Expected needs to be a flow list or an indented job list');
+  }
+
+  const dependencies = [];
+  for (const line of activeLines.slice(needsIndex + 1)) {
+    if (!line.trim()) continue;
+    const indent = line.match(/^\s*/)[0].length;
+    if (indent <= fieldIndent) break;
+    const item = line.match(/^\s*-\s*([a-z][a-z0-9-]*)\s*(?:#.*)?$/i);
+    if (!item) throw new Error('Expected each needs list item to name one workflow job');
+    dependencies.push(item[1]);
+  }
+  return dependencies;
+}
+
 function readFixedJobTimeoutMinutes(jobBlock, jobName) {
   const timeoutMatch = jobBlock.match(/^[ \t]+timeout-minutes:[ \t]+(\d+)[ \t]*$/m);
   if (!timeoutMatch) throw new Error(`Could not find a fixed timeout-minutes value for the ${jobName} job`);
@@ -271,12 +324,49 @@ describe('E2E timeout contract', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
     const activeLines = gate.split('\n').filter((line) => !line.trimStart().startsWith('#'));
 
-    expect(gate).toContain('if: ${{ always() }}');
-    expect(gate).toMatch(
-      /^    needs: \[validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline\]$/m
-    );
+    expect(activeLines.some((line) => /^\s*if:\s*\$\{\{\s*always\(\)\s*\}\}$/.test(line))).toBe(true);
+    expect(readJobNeeds(gate).sort()).toEqual([
+      'ci-checks',
+      'e2e',
+      'e2e-skip-baseline',
+      'e2e-unit',
+      'validate-dispatch',
+      'windows-platform-tests',
+    ]);
     // A job- or step-level continue-on-error would make a failed guard report green.
-    expect(activeLines.some((line) => /^\s*continue-on-error\s*:/.test(line))).toBe(false);
+    expect(hasNonFalseContinueOnError(gate)).toBe(false);
+  });
+
+  it.each(['validate-dispatch', 'ci-checks', 'e2e-unit', 'windows-platform-tests', 'e2e', 'e2e-skip-baseline'])(
+    'keeps required dependency job %s failure-sensitive',
+    (jobName) => {
+      const job = readJobBlock(ciWorkflow, jobName);
+
+      expect(hasNonFalseContinueOnError(job)).toBe(false);
+    }
+  );
+
+  it.each([
+    ['continue-on-error: false', false],
+    ['continue-on-error: false # explicit failure-sensitive value', false],
+    ['continue-on-error: False', false],
+    ['continue-on-error: FALSE', false],
+    ['continue-on-error: true', true],
+    ['continue-on-error: ${{ matrix.experimental }}', true],
+    ['steps: [{name: Check, run: npm test, continue-on-error: false}]', false],
+    ['steps: [{name: Check, run: npm test, continue-on-error: true}]', true],
+    ['steps: [{"continue-on-error": true}]', true],
+    ['# continue-on-error: true', false],
+  ])('classifies the failure-sensitivity of %s', (line, expected) => {
+    expect(hasNonFalseContinueOnError(line)).toBe(expected);
+  });
+
+  it.each([
+    ['  ci:\n    needs: [validate-dispatch, ci-checks]', ['validate-dispatch', 'ci-checks']],
+    ['  ci:\n    needs:\n      - validate-dispatch\n      - ci-checks', ['validate-dispatch', 'ci-checks']],
+    ['  ci:\n    # needs: [audit]\n    needs: [ci-checks]', ['ci-checks']],
+  ])('reads active workflow needs from %s', (jobBlock, expected) => {
+    expect(readJobNeeds(jobBlock)).toEqual(expected);
   });
 
   it.each([
