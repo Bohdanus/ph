@@ -63,3 +63,5 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - A scripted replace can silently match nothing after prettier reformats a file. Assert the anchor exists (`assert s.count(a) == 1`).
 - macOS `sed -i` needs a backup suffix argument; use python for in-place edits in scripts.
 - Do not cite line numbers in prose; name the test or identifier.
+- Never use `git stash` for a negative control. The stash list is shared by every worktree of the repo, and `git stash push -- <paths>` on already committed files stashes nothing, so the next `pop` applies another session's old stash. Write the old file with `git show HEAD~1:<path> > <path>`, run, then `git checkout HEAD -- <path>`.
+- A stash apply or merge can leave `AUTO_MERGE` in the worktree's git dir, and the commit guard then refuses with "MERGE_HEAD disappeared". If there is no `MERGE_HEAD`, the marker is stale and can be removed.
