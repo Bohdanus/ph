@@ -97,14 +97,14 @@ Relevant settings:
 **Priority order — check each until you find content:**
 
 1. **Extension Transcripts (readable event stream)**
-   `<User>/globalStorage/github.copilot-chat/transcripts/*.jsonl`  
-   The Copilot Chat writer uses the extension's `storageUri`; this commonly resolves under user `globalStorage`, but verify the active product/profile and actual path. Each JSONL entry has a type and data payload. The current upstream writer uses transcript version 1 and producer `copilot-agent`; its cleanup targets 20 files, oldest first, but skips active sessions, so more than 20 files may remain. Cleanup runs when a session starts.
+   `<extension-context.storageUri>/transcripts/*.jsonl`
+   The current writer creates `transcripts/` beneath the extension context's workspace-specific `storageUri`; resolve that URI for the active product/profile and do not assume the files are in `globalStorage`. The URI may be unavailable when no workspace or folder is open. This is one workspace-scoped transcript store, not a complete index for every Copilot session. Each JSONL entry has a type and data payload. The current upstream writer uses transcript version 1 and producer `copilot-agent`; its cleanup targets 20 files, oldest first, but skips active sessions, so more than 20 files may remain. Cleanup runs when a session starts. See the [upstream writer](https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts) and [ExtensionContext API](https://code.visualstudio.com/api/references/vscode-api#ExtensionContext).
    This store is separate from Chronicle's SQLite index; presence or absence in one does not prove presence or absence in the other.
 
 2. **chatSessions Delta Journals (append-only, must replay)**  
    `<User>/workspaceStorage/<hash>/chatSessions/*.jsonl`  
    **Format:** `kind: 0` (root), `kind: 1` (set), `kind: 2` (append), `kind: 3` (delete).  
-   **Known issue (VS Code #295813, Feb 2026, Copilot Chat v0.37.6):** Often persist only `kind: 0` with empty `requests: []` — subsequent conversation turns are NOT written to disk. Check the last `kind: 0` entry's `requests.length` before assuming content exists.
+   **One reported case (VS Code #295813, Feb 2026, Copilot Chat v0.37.6):** The reporter described a workspace where the `kind: 0` snapshot contained one request despite several exchanges. The issue was closed as not planned with an `info-needed` label, so it does not establish a general persistence failure. If a target chat appears incomplete, inspect and replay its journal entries and corroborate against other stores.
 
 3. **Legacy/Other**  
    `<User>/globalStorage/emptyWindowChatSessions/*.jsonl`  
@@ -115,10 +115,10 @@ Relevant settings:
 **Always read `workspace.json` first** to map hash → folder: `{"folder": "file:///path/to/repo"}`.  
 **Known session-loss issues:**
 
-- **VS Code #298602 (March 2026):** After VS Code/Copilot Chat updates, recent sessions may vanish from `globalStorage/github.copilot-chat` entirely. Check `state.vscdb` for orphaned session indexes.
-- **VS Code #305818 (March 2026):** Renamed/moved workspaces generate a new `workspaceStorage/<hash>`, orphaning prior sessions. The old hash's `chatSessions/` files (and any older `GitHub.copilot-chat/transcripts/` under that hash) remain readable on disk.
-- **VS Code #345833 (closed, milestone 1.147):** Reported Copilot SDK sessions unavailable after a Dev Container rebuild. The issue discussion notes that SDK state was stored in the container; when investigating a similar report, verify the actual remote VS Code data and SDK state paths rather than assuming the registry is the transcript. See [the issue](https://github.com/microsoft/vscode/issues/345833).
-- **VS Code #343406 (open as of Dec 3, 2026):** A Remote SSH report describes existing Copilot CLI sessions being tombstoned after a switch to an untitled multi-root workspace, with their session databases left empty. Treat it as a diagnostic report, not proof of the cause in another installation. See [the issue](https://github.com/microsoft/vscode/issues/343406).
+- **VS Code #298602 (March 2026):** One report described a missing recent chat after an update; it was closed as a duplicate of [#298507](https://github.com/microsoft/vscode/issues/298507). Treat it as a case-specific diagnostic lead, not evidence of a general update regression. Inspect the relevant workspace and extension stores and their indexes for the affected profile.
+- **VS Code #305818 (open feature request, Backlog, checked Dec 10, 2026):** Proposes finding and relinking sessions under an old `workspaceStorage/<hash>` after workspace moves or renames. Inspect the old hash when investigating a missing chat; the proposal is not evidence that every move loses session data. Extension transcripts, if present, are under the old extension context's actual `storageUri`.
+- **VS Code #345833 (closed as completed, milestone 1.147):** Reported Copilot SDK sessions unavailable after a Dev Container rebuild. The reporter confirmed preservation with the Dev Containers state-volume setting in a prerelease; maintainers said stable rollout would be gradual and disabled by default initially. Check current Dev Containers and VS Code settings before applying this historical workaround. See [the issue](https://github.com/microsoft/vscode/issues/345833).
+- **VS Code #343406 (open, stale/triage-needed as checked Dec 10, 2026):** A Remote SSH report describes Copilot CLI sessions being tombstoned after a switch to an untitled multi-root workspace. Treat it as a diagnostic report, not proof of the cause in another installation. See [the issue](https://github.com/microsoft/vscode/issues/343406).
 
 ## Query Chronicle SQLite
 
@@ -342,11 +342,11 @@ for index, request in enumerate(requests):
 PY
 ```
 
-**Watch for:** `requests: []` — the delta journal recorded a session start but no conversation turns. This is common; the transcript store in `globalStorage/github.copilot-chat/transcripts/` is more reliable.
+**Watch for:** an empty or short `requests` array in a `kind: 0` root entry is not enough to conclude that later turns are missing. Replay the journal's `kind: 1` and `kind: 2` updates, then compare with other available stores. Issue [#295813](https://github.com/microsoft/vscode/issues/295813) is a single closed report, not confirmation of a common failure.
 
 ### Replay Extension Transcript JSONL (preferred — readable events)
 
-For extension transcripts (`<globalStorage>/github.copilot-chat/transcripts/*.jsonl`), search the event payload:
+For extension transcripts under the active extension context's `storageUri/transcripts/`, search the event payload:
 
 ```bash
 jq -R -r --arg q 'TERM' '
@@ -586,7 +586,7 @@ inspect only a relevant turn and redact sensitive content before reporting it.
 
 The Copilot SDK persists session state separately from the Agent Host registry and the per-session VS Code database. Its default state root is commonly `~/.copilot/session-state/`; the SDK can report the actual `sessionStatePath` for a live session. Prefer that reported path when available instead of deriving one from a VS Code session URI. Configuration and host locations can differ, and not every Copilot session uses this store. SDK state may contain `events.jsonl`; inspect the relevant entries only and redact sensitive content.
 
-The SDK persistence guide describes saving session state after the first message and resuming it later. A Dev Container rebuild can remove state kept only inside the container; see the historical report in [VS Code issue #345833](https://github.com/microsoft/vscode/issues/345833).
+The SDK persistence guide describes saving session state after the first message and resuming it later. [VS Code issue #345833](https://github.com/microsoft/vscode/issues/345833) was closed after a Dev Containers state-volume setting was tested for preserving Copilot SDK sessions across rebuilds; verify current product settings if this remains an issue.
 
 ### Recent Activity Is Not Running State
 
@@ -613,16 +613,18 @@ Do not dump entire databases or unrelated sessions. If a session is missing from
 
 **Key diagnostic:** If Chronicle has no sessions for a workspace you know had Copilot Chat activity, check:
 
-1. `globalStorage/github.copilot-chat/transcripts/` — newer event-stream format, may have content Chronicle missed
+1. Resolve the extension context's `storageUri` and check its `transcripts/` directory — it may contain content Chronicle missed
 2. `workspaceStorage/<hash>/chatSessions/` — replay delta journal, but watch for empty `requests`
 3. Whether the workspace was opened in a different VS Code profile/window (different hash)
 4. Whether the user used a different tool (Kilo, Cursor, etc.) — Chronicle only tracks VS Code Copilot Chat
-5. If sessions vanished after an update: check `state.vscdb` for orphaned session indexes (VS Code #298602)
+5. If a session is missing after an update, inspect the relevant workspace storage, extension storage, and `state.vscdb`; VS Code #298602 is a single report closed as a duplicate, not evidence of a general regression.
 6. The chat may be a Copilot Agent session: check `agent-host.db` (`chats_v2.metadata` → `data.summary`), the relevant workspace's `state.vscdb` (`agentSessions.model.cache` → `label`), and `agentSessionData/<uuid>/session.db` (`session_metadata.customTitle`). These stores are separate from Chronicle and may not retain a complete transcript.
 
 ## References
 
 - VS Code session history and Chronicle: https://code.visualstudio.com/docs/agents/run/sessions/session-history
+- Copilot transcript writer: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts
+- VS Code `ExtensionContext` storage URIs: https://code.visualstudio.com/api/references/vscode-api#ExtensionContext
 - VS Code Agent Host session-provider addressing: https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/sessions/providers/agentHost/AGENT_HOST_SESSIONS_PROVIDER.md
 - VS Code Agent Host session identity storage: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/agentHostDatabase.ts
 - VS Code Agent Host session identity mapping: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/sessionStorageIdentity.ts
