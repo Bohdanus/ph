@@ -64,10 +64,13 @@ export function runCommand(cmd, args, options = {}) {
 }
 
 const SHA = '(?:[0-9a-f]{40}|[0-9a-f]{64})';
+// The term is printed bare by older Git and single-quoted since Git 2.56 ("first 'bad' commit"),
+// so both spellings are accepted; a quote on one side only is not.
+const BAD_TERM = "(?:bad|'bad')";
 // `git bisect run` prints "<sha> is the first bad commit" on a line of its own.
-const FIRST_BAD_RUN_FORMAT = new RegExp(`^(${SHA}) is the first bad commit\\s*$`, 'gim');
-// `git bisect log` records "# first bad commit: [<sha>] <subject>".
-const FIRST_BAD_LOG_FORMAT = new RegExp(`^#\\s*first bad commit:\\s*\\[(${SHA})\\]`, 'gim');
+const FIRST_BAD_RUN_FORMAT = new RegExp(`^(${SHA}) is the first ${BAD_TERM} commit\\s*$`, 'gim');
+// `git bisect log` records "# first bad commit: [<sha>] <subject>"; "# possible first ..." is not a result.
+const FIRST_BAD_LOG_FORMAT = new RegExp(`^#\\s*first ${BAD_TERM} commit:\\s*\\[(${SHA})\\]`, 'gim');
 
 /**
  * Extract the first bad commit from git bisect text, or null when the text does not announce one.
