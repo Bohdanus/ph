@@ -116,11 +116,11 @@ prefer current Adobe/primary sources, verify load-bearing claims with two source
 and record URL, version, claim status (`sourced`, `inferred`, `override`, `Unverified`) in the
 research note or handoff. Resolve source conflicts by version; local code describes this app, not
 Photoshop. See [`docs/TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md).
-For Notion-backed project context, follow [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md); verify
+For Supabase-backed project coordination, follow [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md); verify
 repository and Git state directly before acting on a task or recording it as complete. Read
 relevant agent handoffs and reviews, disposition their material findings against current
 repository evidence, and route verified changes through the normal worktree, review, test, and
-landing lifecycle. Notion completion status is not proof of integration or authorization.
+landing lifecycle. Supabase work-item status is not proof of integration or authorization.
 
 Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **Handoff**. Reviewers
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
