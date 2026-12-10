@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 const testDirectory = import.meta.dirname;
 const ciWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/ci.yml'), 'utf8');
@@ -112,17 +113,26 @@ function readJobBlock(workflow, jobName) {
 }
 
 function hasNonFalseContinueOnError(jobBlock) {
-  return jobBlock.split('\n').some((line) => {
-    if (line.trimStart().startsWith('#')) return false;
-    return [...line.matchAll(/["']?continue-on-error["']?\s*:\s*/g)].some((match) => {
-      const value = line
-        .slice(match.index + match[0].length)
-        .split('#', 1)[0]
-        .split(/[\]},]/, 1)[0]
-        .trim();
-      return !/^false$/i.test(value);
-    });
-  });
+  const parsedWorkflow = parseYaml(`jobs:\n${jobBlock}`);
+  const jobs = parsedWorkflow?.jobs;
+  const jobNames = jobs && Object.keys(jobs);
+  if (!jobNames || jobNames.length !== 1) throw new Error('Expected exactly one job in the workflow block');
+
+  const job = jobs[jobNames[0]];
+  if (!job || typeof job !== 'object' || Array.isArray(job)) throw new Error('Expected a workflow job mapping');
+  if (Object.hasOwn(job, 'continue-on-error') && job['continue-on-error'] !== false) return true;
+
+  return (
+    Array.isArray(job.steps) &&
+    job.steps.some(
+      (step) =>
+        step &&
+        typeof step === 'object' &&
+        !Array.isArray(step) &&
+        Object.hasOwn(step, 'continue-on-error') &&
+        step['continue-on-error'] !== false
+    )
+  );
 }
 
 function parseJobId(value) {
@@ -356,18 +366,22 @@ describe('E2E timeout contract', () => {
   );
 
   it.each([
-    ['continue-on-error: false', false],
-    ['continue-on-error: false # explicit failure-sensitive value', false],
-    ['continue-on-error: False', false],
-    ['continue-on-error: FALSE', false],
-    ['continue-on-error: true', true],
-    ['continue-on-error: ${{ matrix.experimental }}', true],
-    ['steps: [{name: Check, run: npm test, continue-on-error: false}]', false],
-    ['steps: [{name: Check, run: npm test, continue-on-error: true}]', true],
-    ['steps: [{"continue-on-error": true}]', true],
-    ['# continue-on-error: true', false],
-  ])('classifies the failure-sensitivity of %s', (line, expected) => {
-    expect(hasNonFalseContinueOnError(line)).toBe(expected);
+    ['  sample:\n    continue-on-error: false', false],
+    ['  sample:\n    continue-on-error: false # explicit failure-sensitive value', false],
+    ['  sample:\n    continue-on-error: False', false],
+    ['  sample:\n    continue-on-error: FALSE', false],
+    ['  sample:\n    continue-on-error: true', true],
+    ['  sample:\n    continue-on-error: ${{ matrix.experimental }}', true],
+    ['  sample:\n    steps: [{name: Check, run: npm test, continue-on-error: false}]', false],
+    ['  sample:\n    steps: [{name: Check, run: npm test, continue-on-error: true}]', true],
+    ['  sample:\n    steps: [{run: npm test, "continue-on-error": true}]', true],
+    [
+      `  sample:\n    steps:\n      - name: "Test continue-on-error: true"\n        run: "echo 'continue-on-error: true'"`,
+      false,
+    ],
+    ['  sample:\n    steps:\n      - uses: example/action@v1\n        with:\n          continue-on-error: true', false],
+  ])('classifies the failure-sensitivity of %s', (jobBlock, expected) => {
+    expect(hasNonFalseContinueOnError(jobBlock)).toBe(expected);
   });
 
   it.each([
