@@ -13,6 +13,10 @@ open. It marks no algorithm implemented.
 - **Legacy canvas bytes are display-encoded.** `assertTransferMatches` refuses to hand them to
   code that needs linear light; conversion must be explicit.
 - **Unknown descriptor versions are rejected,** never read as version 1.
+- **Assertion validates in place; parsing takes ownership.** `assertColorDescriptor` and
+  `assertRasterDescriptor` narrow the caller's own object and copy nothing, so it can still
+  change afterwards. `parseColorDescriptor` and `parseRasterDescriptor` return a deep-frozen copy
+  of the known fields (nested `color` included) that later changes to the input cannot reach.
 - **Exact storage and tolerance-based colour maths are different claims.** `roundTripsExactly`
   is for the first. Its half/single-float rows are checked exhaustively in the tests and the other
   rows are asserted by hand: 8-bit codes survive half
