@@ -106,6 +106,81 @@ async function seedTwoLayerDocument(page: Page): Promise<StoredCopy> {
 
 const banner = (page: Page) => page.getByTestId('autosave-recovery-banner');
 
+const HOLD_STARTUP_CHECK_FLAG = 'pework66.holdStartupCheck';
+
+/**
+ * Installs, for every later load, a count of writes to the autosave database and, when the session
+ * flag is set, a hold on the app's startup recovery read: the read itself runs and its transaction
+ * completes normally, but delivery of the result to the app waits for `window.__releaseStartupCheck()`.
+ * Nothing in the app is changed; this only reorders when the app learns what the read found.
+ */
+async function instrumentAutosaveDatabase(page: Page) {
+  await page.addInitScript((flag) => {
+    const w = window as unknown as {
+      __autosaveWrites: number;
+      __startupReadCompleted: boolean;
+      __releaseStartupCheck?: () => void;
+    };
+    w.__autosaveWrites = 0;
+    w.__startupReadCompleted = false;
+    const countWrites = (name: 'put' | 'add' | 'delete' | 'clear') => {
+      const original = IDBObjectStore.prototype[name] as (...args: unknown[]) => IDBRequest;
+      (IDBObjectStore.prototype as unknown as Record<string, unknown>)[name] = function (
+        this: IDBObjectStore,
+        ...args: unknown[]
+      ) {
+        if (this.transaction.db.name === 'lightshop-autosave') w.__autosaveWrites += 1;
+        return original.apply(this, args);
+      };
+    };
+    countWrites('put');
+    countWrites('add');
+    countWrites('delete');
+    countWrites('clear');
+
+    let hold = false;
+    try {
+      hold = window.sessionStorage.getItem(flag) === '1';
+    } catch {
+      // Opaque origins have no session storage.
+    }
+    if (!hold) return;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    w.__releaseStartupCheck = release;
+    let first = true;
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (
+      this: IDBDatabase,
+      ...args: Parameters<IDBDatabase['transaction']>
+    ): IDBTransaction {
+      const transaction = originalTransaction.apply(this, args);
+      const mode = args[1] ?? 'readonly';
+      if (first && this.name === 'lightshop-autosave' && mode === 'readonly') {
+        first = false;
+        let handler: ((this: IDBTransaction, event: Event) => unknown) | null = null;
+        Object.defineProperty(transaction, 'oncomplete', {
+          configurable: true,
+          get: () => handler,
+          set: (value: typeof handler) => {
+            handler = value;
+          },
+        });
+        transaction.addEventListener('complete', (event) => {
+          w.__startupReadCompleted = true;
+          void gate.then(() => handler?.call(transaction, event));
+        });
+      }
+      return transaction;
+    };
+  }, HOLD_STARTUP_CHECK_FLAG);
+}
+
+const autosaveWrites = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __autosaveWrites: number }).__autosaveWrites);
+
 test.describe('autosave recovery retention', () => {
   test('a recovered document is offered again, byte for byte, after an immediate second reload', async ({ page }) => {
     const seeded = await seedTwoLayerDocument(page);
@@ -144,5 +219,74 @@ test.describe('autosave recovery retention', () => {
     await page.getByTestId('autosave-recovery-dismiss-button').click();
     await expect(banner(page)).toBeHidden();
     await expect.poll(() => readStoredCopy(page)).toBeNull();
+  });
+
+  test('a Text Cancel on a document opened while the startup check is pending keeps the crashed copy', async ({
+    page,
+  }) => {
+    await instrumentAutosaveDatabase(page);
+    // Seed A as the other tests do, without the production-boot script (the held check keeps the
+    // development baseline document from opening anyway).
+    await page.goto('/');
+    const canvas = getWorkspaceCanvas(page);
+    await expect(canvas).toBeVisible();
+    const seedBox = await canvas.boundingBox();
+    if (!seedBox) throw new Error('Workspace canvas has no visible coordinates');
+    await clickToolButton(page, 'draw');
+    await drawLine(page, seedBox, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
+    await waitForCanvasRedraw(page, seedBox);
+    await expect.poll(async () => (await readStoredCopy(page))?.historyIndex ?? -1, { timeout: 20_000 }).toBe(1);
+    const seeded = await readStoredCopy(page);
+    if (!seeded) throw new Error('autosave fixture vanished');
+
+    await page.evaluate((flag) => window.sessionStorage.setItem(flag, '1'), HOLD_STARTUP_CHECK_FLAG);
+    await reload(page);
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { __startupReadCompleted: boolean }).__startupReadCompleted)
+      )
+      .toBe(true);
+    await expect(banner(page), 'the copy is not offered while its read is held').toBeHidden();
+
+    // The user opens a new, clean document B while the app still does not know about A.
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-new-button').click();
+    await expect(page.getByTestId('new-image-dialog')).toBeVisible();
+    await page.getByTestId('new-image-dialog-submit-button').click();
+    await expect(page.getByTestId('new-image-dialog')).toBeHidden();
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await expect(page.getByTestId('layer-row'), 'B is a clean one-layer document').toHaveCount(1);
+
+    // An uncommitted text draft makes B dirty; the explicit Cancel discards it (Escape would commit).
+    await clickToolButton(page, 'text');
+    await expect(page.locator('#text-color')).toBeVisible();
+    const box = await getWorkspaceCanvas(page).boundingBox();
+    if (!box) throw new Error('Workspace canvas has no visible coordinates');
+    await drawLine(page, box, 200, 200, 600, 320);
+    const overlay = page.getByTestId('text-edit-overlay');
+    await expect(overlay).toBeVisible();
+    await overlay.focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('draft');
+    // Longer than the autosave debounce: an unguarded build writes B here.
+    await page.waitForTimeout(2_500);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(overlay).toHaveCount(0);
+    await page.waitForTimeout(2_500);
+
+    expect(await autosaveWrites(page), 'nothing was written to or deleted from the slot').toBe(0);
+    expect(await readStoredCopy(page), 'the slot still holds the exact crashed copy').toEqual(seeded);
+
+    await page.evaluate(() => {
+      window.sessionStorage.removeItem('pework66.holdStartupCheck');
+      (window as unknown as { __releaseStartupCheck: () => void }).__releaseStartupCheck();
+    });
+    await expect(banner(page), 'the crashed copy is offered once its read is delivered').toBeVisible();
+    expect(await readStoredCopy(page)).toEqual(seeded);
+    expect(await autosaveWrites(page)).toBe(0);
+
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(banner(page)).toBeHidden();
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
   });
 });
