@@ -275,6 +275,23 @@ describe('E2E timeout contract', () => {
     );
   });
 
+  it.each([
+    ['validate-dispatch', 'VALIDATE_DISPATCH_RESULT'],
+    ['ci-checks', 'CI_CHECKS_RESULT'],
+    ['e2e-unit', 'E2E_UNIT_RESULT'],
+    ['windows-platform-tests', 'WINDOWS_PLATFORM_TESTS_RESULT'],
+    ['e2e', 'E2E_RESULT'],
+    ['e2e-skip-baseline', 'E2E_SKIP_BASELINE_RESULT'],
+  ])('fails the aggregate gate unless %s succeeds', (jobName, resultVariable) => {
+    const gate = readJobBlock(ciWorkflow, 'ci');
+
+    expect(gate).toContain(`${resultVariable}: \${{ needs.${jobName}.result }}`);
+    const failureGuard = gate.split('\n').find((line) => line.includes(`[[ "$${resultVariable}" == "success" ]] ||`));
+
+    expect(failureGuard).toBeDefined();
+    expect(failureGuard).toContain('exit 1;');
+  });
+
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
     const lfWorkflow = ciWorkflow.replace(/\r\n?/g, '\n');
     const crlfWorkflow = lfWorkflow.replace(/\n/g, '\r\n');
