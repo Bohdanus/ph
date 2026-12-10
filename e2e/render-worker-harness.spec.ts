@@ -123,4 +123,72 @@ test.describe('render worker harness (PEWORK-86)', () => {
     });
     console.log(`PEWORK-86 capability report: ${JSON.stringify(report)}`);
   });
+
+  test('measures cold start, message overhead, operation time and cancel acknowledgement separately', async ({
+    page,
+  }, testInfo) => {
+    const timings = await page.evaluate(async (clientUrl) => {
+      const { RenderClient } = await import(/* @vite-ignore */ clientUrl);
+      const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+      const tile = (side: number) => ({ width: side, height: side, pixels: new Float32Array(side * side * 4) });
+
+      // Cold start: a new Worker each time, from construction to `ready`.
+      const cold: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const c = new RenderClient({ sessionId: 'e2e', documentId: `cold-${i}` });
+        const t0 = performance.now();
+        await c.start();
+        cold.push(performance.now() - t0);
+        c.dispose();
+      }
+
+      const client = new RenderClient({ sessionId: 'e2e', documentId: 'timing' });
+      await client.start();
+      // Message overhead: a 1x1 tile, so the round trip is almost all messaging.
+      const roundTrip: number[] = [];
+      for (let i = 0; i < 40; i++) {
+        const t0 = performance.now();
+        await client.execute({ kind: 'invert-rgb' }, tile(1)).done;
+        roundTrip.push(performance.now() - t0);
+      }
+      // A 512x512 gain, end to end (copy, transfer, compute, transfer back).
+      const op512: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        await client.execute({ kind: 'gain-rgb', gain: 2 }, tile(512)).done;
+        op512.push(performance.now() - t0);
+      }
+      // Cancel acknowledgement: from cancel() to the operation settling as cancelled.
+      const cancelAck: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        let cancelledAt = 0;
+        let id = '';
+        const run = client.execute({ kind: 'invert-rgb' }, tile(1024), () => {
+          if (cancelledAt === 0) {
+            cancelledAt = performance.now();
+            client.cancel(id);
+          }
+        });
+        id = run.operationId;
+        const outcome = await run.done;
+        if (outcome.status === 'cancelled') cancelAck.push(performance.now() - cancelledAt);
+      }
+      client.dispose();
+      return {
+        coldStartMs: { median: median(cold), samples: cold },
+        roundTrip1x1Ms: { median: median(roundTrip), max: Math.max(...roundTrip) },
+        gain512Ms: { median: median(op512), samples: op512 },
+        cancelAckMs: { median: cancelAck.length ? median(cancelAck) : null, samples: cancelAck },
+      };
+    }, CLIENT_MODULE);
+    expect(timings.cancelAckMs.samples).toHaveLength(5);
+    for (const v of [timings.coldStartMs.median, timings.roundTrip1x1Ms.median, timings.gain512Ms.median]) {
+      expect(Number.isFinite(v)).toBe(true);
+    }
+    await testInfo.attach('worker-timings.json', {
+      body: JSON.stringify(timings, null, 2),
+      contentType: 'application/json',
+    });
+    console.log(`PEWORK-86 timings: ${JSON.stringify(timings)}`);
+  });
 });
