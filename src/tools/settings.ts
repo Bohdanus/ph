@@ -338,7 +338,15 @@ export const defaultSettings = {
     toolName: 'gradient',
   } satisfies GradientToolArgs,
   sharpen: { amount: 50, radius: 1, toolName: 'sharpen' } satisfies SharpenToolArgs,
-  smudge: { size: 40, hardness: 100, strength: 50, points: [], toolName: 'smudge' } satisfies SmudgeToolArgs,
+  smudge: {
+    size: 40,
+    hardness: 100,
+    strength: 50,
+    mode: 'normal',
+    fingerPainting: false,
+    points: [],
+    toolName: 'smudge',
+  } satisfies SmudgeToolArgs,
   dodge: {
     exposure: 50,
     range: 'midtones',

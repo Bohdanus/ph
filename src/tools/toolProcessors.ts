@@ -27,7 +27,7 @@ import { reposition } from './reposition.ts';
 import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
-import { smudge } from './smudge.ts';
+import { smudgeTool } from './smudgeV2.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
@@ -335,7 +335,7 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     commit: 'raster',
     replay: replay('raster-processor', true),
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
-    imageProcessor: smudge,
+    imageProcessor: smudgeTool,
   },
   dodge: {
     commit: 'raster',

@@ -96,16 +96,49 @@ describe('Smudge toolbar', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders exactly the three controls the smudge args can hold', () => {
+  it("renders Photoshop's bar: three sliders, the Mode menu and Finger Painting, in that order", () => {
     render(<Smudge />);
 
-    // `SmudgeToolArgs` has `size`, `hardness`, `strength` and the stroke. The stroke is
-    // geometry the tool area owns, and the four Photoshop controls this bar omits (Mode,
-    // Finger Painting, Flow, Brush Preset Picker) have no field to write, so three sliders is
-    // the whole contract.
+    // Size, Hardness, Mode, Strength, Finger Painting. `Sample All Layers` is deliberately
+    // absent: the processor sees only the active layer's raster, so it could not honour it.
     expect(screen.getAllByRole('slider')).toHaveLength(3);
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('combobox')).toHaveLength(1);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    const order = [getSize(), getHardness(), screen.getByRole('combobox', { name: 'Mode' }), getStrength()].map(
+      (element) => element.id
+    );
+    expect(order).toEqual(['smudge-size', 'smudge-hardness', 'smudge-mode', 'smudge-strength']);
+    expect(screen.queryByRole('checkbox', { name: /sample all layers/i })).not.toBeInTheDocument();
+  });
+
+  it("lists Photoshop's seven Smudge modes and writes the chosen one", () => {
+    resetToolArgs();
+    render(<Smudge />);
+
+    const menu = screen.getByRole('combobox', { name: 'Mode' });
+    expect(Array.from(menu.querySelectorAll('option')).map((option) => option.textContent)).toEqual([
+      'Normal',
+      'Darken',
+      'Lighten',
+      'Hue',
+      'Saturation',
+      'Color',
+      'Luminosity',
+    ]);
+    expect(menu).toHaveValue('normal');
+
+    fireEvent.change(menu, { target: { value: 'lighten' } });
+    expect(lastPublished()).toMatchObject({ mode: 'lighten' });
+  });
+
+  it('toggles Finger Painting, off by default', () => {
+    resetToolArgs();
+    render(<Smudge />);
+
+    const box = screen.getByRole('checkbox', { name: 'Finger Painting' });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    expect(lastPublished()).toMatchObject({ fingerPainting: true });
   });
 
   it('renders the seeded default on every control', () => {
@@ -239,6 +272,8 @@ describe('Smudge toolbar', () => {
         size: 64,
         hardness: 100,
         strength: 50,
+        mode: 'normal',
+        fingerPainting: false,
         points: [],
       });
     });
