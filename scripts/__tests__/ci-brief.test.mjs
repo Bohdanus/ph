@@ -335,6 +335,105 @@ describe('assess: one condition at a time', () => {
       expect(formatBrief({ head, base })).toContain('jobs red here but not on the base: 0');
     });
 
+    it('does not call a timed-out head job new and marks its evidence incomplete', () => {
+      const head = {
+        ...same,
+        run: run(2, 'b'.repeat(40), 'timed_out'),
+        jobs: { ok: 4, running: 0, bad: ['timed_out e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) timed out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head, base })).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('marks a timed-out workflow incomplete even when the jobs API has no timed-out job', () => {
+      const head = { ...same, run: run(2, 'b'.repeat(40), 'timed_out') };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['the run concluded timed_out; evidence is incomplete'],
+      });
+    });
+
+    it('does not call head-only failures new when the base run timed out without an interrupted job row', () => {
+      const timedOutBase = {
+        ...base,
+        run: run(1, 'a', 'timed_out'),
+        head: failures(),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: ['job two'] }),
+        jobs: summarizeJobs([{ name: 'job two', conclusion: 'failure', status: 'completed' }]),
+      };
+
+      expect(assess(head, timedOutBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base run concluded timed_out; comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      const brief = formatBrief({ head, base: timedOutBase });
+      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED t2');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('does not call a prior failure fixed when the head run timed out without an interrupted job row', () => {
+      const timedOutHead = {
+        ...same,
+        run: run(2, 'b'.repeat(40), 'timed_out'),
+        head: failures(),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+      const failedBase = {
+        ...base,
+        head: failures(['t1']),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(timedOutHead, failedBase)).toEqual({
+        acceptable: false,
+        reasons: ['the run concluded timed_out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+    });
+
+    it('does not call a prior failure fixed when its matching head job timed out', () => {
+      const interruptedJob = 'e2e (macos shard 1)';
+      const timedOutHead = {
+        ...same,
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: [`timed_out ${interruptedJob}`],
+          badNames: [interruptedJob],
+        },
+        head: failures(),
+      };
+      const failedBase = {
+        ...base,
+        head: failures(['t1'], [], [], [], { t1: [interruptedJob] }),
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: [`failure ${interruptedJob}`],
+          badNames: [interruptedJob],
+        },
+      };
+
+      expect(assess(timedOutHead, failedBase)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) timed out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+    });
+
     it('refuses to compare against a base with a cancelled job', () => {
       const cancelledBase = {
         ...base,
@@ -357,6 +456,30 @@ describe('assess: one condition at a time', () => {
       expect(formatBrief({ head: completeHead, base: cancelledBase })).toContain(
         'jobs red here but not on the base: 0'
       );
+    });
+
+    it('does not call a failure from the matching timed-out base job new', () => {
+      const timedOutBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['timed_out e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: ['e2e (macos shard 1)'] }),
+        jobs: { ok: 4, running: 0, bad: ['failure e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, timedOutBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base has 1 timed-out job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      const brief = formatBrief({ head, base: timedOutBase });
+      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('jobs red here but not on the base: 0');
     });
 
     it('does not call test failures from a cancelled base job new', () => {

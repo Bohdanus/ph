@@ -60,6 +60,9 @@ describe('redactEvidence', () => {
       'pw-secret',
       'secret-value',
       'token-value',
+      'primary-secret',
+      'secondary-secret',
+      'secondary phrase with spaces',
     ];
     const input = [
       githubPat,
@@ -91,6 +94,14 @@ describe('redactEvidence', () => {
       '{"Authorization":{"scheme":"ApiKey","credential":"nested-secret"}}',
       '{"Authorization":{"scheme":"Bearer","credential":"credential \\"with quotes\\""}}',
       'Authorization: Bearer bearer-secret, user=alice',
+      'Authorization: Bearer primary-secret, ApiKey secondary-secret',
+      'Authorization: Bearer primary-secret, Custom secondary-secret',
+      'Authorization: Basic primary-secret, ApiKey secondary-secret',
+      'Authorization: Bearer "primary-secret", ApiKey secondary-secret',
+      'Authorization: Bearer primary-secret, user=alice ApiKey secondary-secret',
+      'Authorization: Bearer primary-secret, and ApiKey secondary-secret',
+      'Authorization: Bearer primary-secret, Custom=secondary-secret',
+      'Authorization: Bearer primary-secret, Custom secondary phrase with spaces',
       'Authorization: Bearer bearer phrase with spaces, user=alice',
       'Bearer standalone-bearer-secret',
       `Bearer "${bearerPassphrase}"`,
@@ -159,6 +170,14 @@ describe('redactEvidence', () => {
         '{"Authorization":"[REDACTED]"}',
         '{"Authorization":"[REDACTED]"}',
         'Authorization: Bearer [REDACTED], user=alice',
+        'Authorization: Bearer [REDACTED], ApiKey [REDACTED]',
+        'Authorization: Bearer [REDACTED], Custom [REDACTED]',
+        'Authorization: Basic [REDACTED], ApiKey [REDACTED]',
+        'Authorization: Bearer "[REDACTED]", ApiKey [REDACTED]',
+        'Authorization: Bearer [REDACTED], user=alice [REDACTED]',
+        'Authorization: Bearer [REDACTED], and [REDACTED]',
+        'Authorization: Bearer [REDACTED], Custom=[REDACTED]',
+        'Authorization: Bearer [REDACTED], Custom [REDACTED]',
         'Authorization: Bearer [REDACTED], user=alice',
         'Bearer [REDACTED]',
         'Bearer "[REDACTED]"',
@@ -193,5 +212,15 @@ describe('redactEvidence', () => {
         'FAIL: preserve evidence after malformed authorization line',
       ].join('\n')
     );
+  });
+
+  it.each([
+    '{"Authorization":{"credential":"nested-secret"\nFAIL: later assertion details',
+    '{"Authorization":{\n  "credential":"nested-secret"\nFAIL: later assertion details',
+  ])('redacts malformed authorization values without hiding the next CI log line', (input) => {
+    const redacted = redactEvidence(input);
+
+    expect(redacted).not.toContain('nested-secret');
+    expect(redacted).toBe('{"Authorization":"[REDACTED]"\nFAIL: later assertion details');
   });
 });

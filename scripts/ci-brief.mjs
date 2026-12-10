@@ -189,6 +189,10 @@ export function summarizeJobs(jobs) {
 
 const jobTail = (bad) => bad.replace(/^\S+ /, '');
 const isCancelledJob = (bad) => bad.startsWith('cancelled ');
+const isTimedOutJob = (bad) => bad.startsWith('timed_out ');
+const isIncompleteJob = (bad) => isCancelledJob(bad) || isTimedOutJob(bad);
+const isIncompleteRun = (run) => ['cancelled', 'timed_out'].includes(run.conclusion);
+const isRunOnlyIncomplete = (reading) => isIncompleteRun(reading.run) && !reading.jobs.bad.some(isIncompleteJob);
 const normalizeJobName = (name) => String(name).replace(/\s+/g, ' ').trim();
 const jobDisplayAt = (bad) => normalizeJobName(jobTail(bad));
 const jobNameAt = (jobs, index, bad) => {
@@ -204,11 +208,26 @@ const jobNameAt = (jobs, index, bad) => {
 };
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
 
-/** Failures seen only in a head job whose same-named baseline job was cancelled are unclassified. */
+const sourceMatchesIncompleteJob = (source, { fullName, displayed }) =>
+  fullName ? fullName === source : normalizeJobName(source.slice(0, 70)) === displayed;
+const failureSourcesMatchOnlyIncompleteJobs = (failures, key, incompleteJobs) => {
+  const sources = failures.jobNamesByFailure?.[key];
+  return Boolean(
+    sources?.length && sources.every((source) => incompleteJobs.some((job) => sourceMatchesIncompleteJob(source, job)))
+  );
+};
+const failureSourcesOverlapIncompleteJobs = (failures, key, incompleteJobs) => {
+  const sources = failures.jobNamesByFailure?.[key];
+  return Boolean(
+    sources?.length && sources.some((source) => incompleteJobs.some((job) => sourceMatchesIncompleteJob(source, job)))
+  );
+};
+
+/** Failures that may have come from an interrupted matching job are unclassified. */
 function compareRunFailures(head, base) {
   const comparison = compareFailures(head.head.failed, base.head.failed);
-  const cancelledBaseJobs = base.jobs.bad.flatMap((bad, index) =>
-    isCancelledJob(bad)
+  const incompleteBaseJobs = base.jobs.bad.flatMap((bad, index) =>
+    isIncompleteJob(bad)
       ? [
           {
             fullName: jobNameAt(base.jobs, index, bad),
@@ -217,27 +236,40 @@ function compareRunFailures(head, base) {
         ]
       : []
   );
-  if (!cancelledBaseJobs.length) return { ...comparison, uncompared: [] };
+  const incompleteHeadJobs = head.jobs.bad.flatMap((bad, index) =>
+    isIncompleteJob(bad)
+      ? [
+          {
+            fullName: jobNameAt(head.jobs, index, bad),
+            displayed: jobDisplayAt(bad),
+          },
+        ]
+      : []
+  );
   const uncompared = [];
   const added = comparison.added.filter((key) => {
-    const sources = head.head.jobNamesByFailure?.[key];
-    // Old fixtures / callers without provenance stay conservative: do not suppress a failure
-    // unless we can prove that all of its observed head sources match cancelled base jobs.
-    if (
-      !sources?.length ||
-      !sources.every((source) =>
-        cancelledBaseJobs.some(({ fullName, displayed }) =>
-          fullName ? fullName === source : normalizeJobName(source.slice(0, 70)) === displayed
-        )
-      )
-    )
+    // Keep an observed head failure new unless its provenance proves that every occurrence
+    // corresponds to an interrupted base job.
+    if (!isRunOnlyIncomplete(base) && !failureSourcesMatchOnlyIncompleteJobs(head.head, key, incompleteBaseJobs))
       return true;
+    uncompared.push(key);
+    return false;
+  });
+  const fixed = comparison.fixed.filter((key) => {
+    // Missing output from an interrupted head job cannot prove that a baseline failure is fixed.
+    const sources = base.head.jobNamesByFailure?.[key];
+    const mayHaveBeenInterrupted =
+      isRunOnlyIncomplete(head) ||
+      (incompleteHeadJobs.length > 0 &&
+        (!sources?.length || failureSourcesOverlapIncompleteJobs(base.head, key, incompleteHeadJobs)));
+    if (!mayHaveBeenInterrupted) return true;
     uncompared.push(key);
     return false;
   });
   return {
     ...comparison,
     added,
+    fixed,
     uncompared,
   };
 }
@@ -249,14 +281,14 @@ function compareRunJobs(head, base) {
     baseJobs.push({
       fullName: jobNameAt(base.jobs, index, bad),
       displayed: jobDisplayAt(bad),
-      cancelled: isCancelledJob(bad),
+      incomplete: isIncompleteJob(bad),
     });
   });
   const added = [];
   const uncompared = [];
 
   head.jobs.bad.forEach((bad, index) => {
-    if (isCancelledJob(bad)) return;
+    if (isIncompleteJob(bad)) return;
     const identity = { fullName: jobNameAt(head.jobs, index, bad), displayed: jobDisplayAt(bad) };
     if (!identity.fullName) {
       uncompared.push(jobTail(bad));
@@ -264,7 +296,9 @@ function compareRunJobs(head, base) {
     }
 
     const exactMatches = baseJobs.filter(({ fullName }) => fullName === identity.fullName);
-    if (exactMatches.some(({ cancelled }) => cancelled)) {
+    if (exactMatches.some(({ incomplete }) => incomplete)) {
+      uncompared.push(jobTail(bad));
+    } else if (isRunOnlyIncomplete(base)) {
       uncompared.push(jobTail(bad));
     } else if (
       exactMatches.length === 0 &&
@@ -291,6 +325,10 @@ export function assess(head, base) {
   const cancelledHeadJobs = head.jobs.bad.filter(isCancelledJob);
   if (cancelledHeadJobs.length)
     reasons.push(`${cancelledHeadJobs.length} job(s) were cancelled; evidence is incomplete`);
+  const timedOutHeadJobs = head.jobs.bad.filter(isTimedOutJob);
+  if (timedOutHeadJobs.length) reasons.push(`${timedOutHeadJobs.length} job(s) timed out; evidence is incomplete`);
+  if (!cancelledHeadJobs.length && !timedOutHeadJobs.length && isIncompleteRun(head.run))
+    reasons.push(`the run concluded ${head.run.conclusion}; evidence is incomplete`);
   if (!base) {
     if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
   } else {
@@ -298,6 +336,11 @@ export function assess(head, base) {
     const cancelledBaseJobs = base.jobs.bad.filter(isCancelledJob);
     if (cancelledBaseJobs.length)
       reasons.push(`the base has ${cancelledBaseJobs.length} cancelled job(s); comparison is incomplete`);
+    const timedOutBaseJobs = base.jobs.bad.filter(isTimedOutJob);
+    if (timedOutBaseJobs.length)
+      reasons.push(`the base has ${timedOutBaseJobs.length} timed-out job(s); comparison is incomplete`);
+    if (!cancelledBaseJobs.length && !timedOutBaseJobs.length && isIncompleteRun(base.run))
+      reasons.push(`the base run concluded ${base.run.conclusion}; comparison is incomplete`);
     const added = compareRunFailures(head, base).added;
     if (added.length) reasons.push(`${added.length} failure(s) are not on the base`);
     const jobComparison = compareRunJobs(head, base);

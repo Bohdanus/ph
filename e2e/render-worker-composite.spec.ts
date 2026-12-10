@@ -317,7 +317,7 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
             spec: { mode: 'translate', dx, dy: 1, tiles: tilesOf(source) },
           });
 
-          // --- cancel right after submitting: the client ends it as cancelled whatever the worker sent
+          // --- cancel right after submitting: the client ends it as cancelled whichever race wins
           const cancelled = client.composite(translateTo(1, 3));
           client.cancel(cancelled.operationId);
           const cancelOutcome = await cancelled.done;
@@ -374,14 +374,10 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
       // Cancel wins at the client on either path.
       expect(run.cancelOutcome).toEqual({ status: 'cancelled' });
       expect(run.workerRepliesForCancelled[0]).toBe('accepted');
-      if (run.expectedPath === 'gpu') {
-        // The GPU run was still in flight when the cancel arrived: the worker itself posted no frame.
-        expect(run.workerRepliesForCancelled).toEqual(['accepted', 'cancelled']);
-      } else {
-        // The CPU render finishes inside the composite message, before the cancel is read; the
-        // worker's frame is then dropped by the client.
-        expect(run.workerRepliesForCancelled).toEqual(['accepted', 'frame']);
-      }
+      // Device detection and fallback can resolve before or after the worker reads cancel. Either
+      // worker terminal reply is valid; the client must still report cancellation and drop a frame.
+      expect(run.workerRepliesForCancelled).toHaveLength(2);
+      expect(['cancelled', 'frame']).toContain(run.workerRepliesForCancelled[1]);
       expect(run.afterCancel).toEqual({ status: 'frame', path: run.expectedPath });
 
       // Frames reach the client in strictly increasing revision order, and match their revision.

@@ -23,6 +23,8 @@ const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth
 const JSON_AUTHORIZATION_OBJECT = /(["']?authorization["']?\s*[:=]\s*)([\[{])/gi;
 const AUTHORIZATION_HEADER =
   /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
+const AUTHORIZATION_LOG_BOUNDARY =
+  /^\s*(?:##\[(?:error|warning|notice)\]|(?:FAIL|FATAL|ERROR|WARN(?:ING)?|INFO|DEBUG)\b|[A-Za-z_$][\w$]*(?:Error|Exception):|\d{4}-\d\d-\d\dT|at\s+\S|\[[^\]]+\] › )/i;
 const BEARER_CREDENTIAL = /(\bBearer\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9._~+\/-]+=*)/gi;
 const isAuthorizationDiagnostic = (scheme, value) => {
   const normalizedScheme = scheme.toLowerCase();
@@ -41,6 +43,22 @@ const redactKeyValue = (match, prefix) => {
   const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
   return `${prefix}${quote}[REDACTED]${quote}`;
 };
+
+function unterminatedStructuredValueEnd(text, start) {
+  let lineBreak = text.indexOf('\n', start);
+  if (lineBreak < 0) return text.length;
+
+  while (lineBreak >= 0) {
+    const lineStart = lineBreak + 1;
+    const nextBreak = text.indexOf('\n', lineStart);
+    const lineEnd = nextBreak < 0 ? text.length : nextBreak;
+    if (AUTHORIZATION_LOG_BOUNDARY.test(text.slice(lineStart, lineEnd).replace(/\r$/, ''))) return lineBreak;
+    if (nextBreak < 0) return text.length;
+    lineBreak = nextBreak;
+  }
+
+  return text.length;
+}
 
 function structuredValueEnd(text, start) {
   const first = text[start];
@@ -62,16 +80,13 @@ function structuredValueEnd(text, start) {
       stack.push(character === '{' ? '}' : ']');
     } else if (character === '}' || character === ']') {
       if (stack.pop() !== character) {
-        // The structure is malformed, so hide the rest of this log line. Stopping at the
-        // mismatched closer can expose later fields from the same credential-bearing line;
-        // consuming the whole excerpt would erase unrelated failure context after it.
-        const lineEnd = text.indexOf('\n', index);
-        return lineEnd < 0 ? text.length : lineEnd;
+        // Keep hiding malformed structured content until a recognizable CI log line starts.
+        return unterminatedStructuredValueEnd(text, index);
       }
       if (stack.length === 0) return index + 1;
     }
   }
-  return text.length;
+  return unterminatedStructuredValueEnd(text, start);
 }
 
 function redactStructuredAuthorization(text) {
@@ -89,6 +104,46 @@ function redactStructuredAuthorization(text) {
   }
 
   return cursor === 0 ? text : output + text.slice(cursor);
+}
+
+function redactAuthorizationSuffix(suffix) {
+  const parts = suffix.split(/([,;])/);
+  let output = '';
+
+  for (let index = 0; index < parts.length; index += 2) {
+    const delimiter = parts[index - 1] ?? '';
+    const segment = parts[index];
+    if (!segment?.trim()) {
+      output += `${delimiter}${segment ?? ''}`;
+      continue;
+    }
+
+    const leading = /^\s*/.exec(segment)[0];
+    const trailing = /\s*$/.exec(segment)[0];
+    const content = segment.slice(leading.length).trimEnd();
+    const safeAttribute = /^(user|username)=([^\s,;]+)(?:\s+(.*))?$/i.exec(content);
+    if (safeAttribute) {
+      const remainder = safeAttribute[3];
+      output += `${delimiter}${leading}${safeAttribute[1]}=${safeAttribute[2]}${remainder ? ' [REDACTED]' : ''}${trailing}`;
+      continue;
+    }
+
+    const [scheme, ...valueParts] = content.split(/\s+/);
+    const value = valueParts.join(' ');
+    if (isAuthorizationDiagnostic(scheme, value)) {
+      output += `${delimiter}${segment}`;
+      continue;
+    }
+
+    if (/^[A-Za-z][A-Za-z0-9_-]*=[^\s]+$/.test(content)) {
+      output += `${delimiter}${leading}${content.slice(0, content.indexOf('=') + 1)}[REDACTED]${trailing}`;
+      continue;
+    }
+
+    output += `${delimiter}${leading}${scheme} [REDACTED]${trailing}`;
+  }
+
+  return output;
 }
 
 /** Redact common credential forms before CI evidence is displayed or persisted. */
@@ -113,12 +168,9 @@ export function redactEvidence(text) {
       const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : '';
       const credential = doubleQuoted ?? singleQuoted ?? bare;
       if (AUTHORIZATION_TOKEN_SCHEMES.has(normalizedScheme)) {
-        if (normalizedScheme === 'bearer' && !quote) {
-          const delimiter = suffix.search(/[,;]/);
-          const trailing = delimiter < 0 ? '' : suffix.slice(delimiter);
-          return `${prefix}${scheme}${separator}[REDACTED]${trailing}`;
-        }
-        return `${prefix}${scheme}${separator}${quote}[REDACTED]${quote}${suffix}`;
+        const delimiter = suffix.search(/[,;]/);
+        const trailing = delimiter < 0 ? '' : redactAuthorizationSuffix(suffix.slice(delimiter));
+        return `${prefix}${scheme}${separator}${quote}[REDACTED]${quote}${trailing}`;
       }
       if (AUTHORIZATION_REST_SCHEMES.has(normalizedScheme)) return `${prefix}${scheme} [REDACTED]`;
       if (isAuthorizationDiagnostic(scheme, `${credential ?? ''}${suffix}`)) return match;
