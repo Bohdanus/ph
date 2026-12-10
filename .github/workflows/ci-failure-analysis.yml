@@ -11,58 +11,121 @@ permissions:
 
 jobs:
   analyze-failure:
-    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    # Branch filters alone do not prove this was an in-repository push to main.
+    # Reject PRs, foreign/deleted repositories, dispatches, and other branches before checkout or install.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # One analysis at a time per branch: a newer failure replaces a running older one instead of
-    # stacking 60-minute bisect jobs. At job level so that runs of CI that passed, whose job is
-    # skipped by the `if` above, never reach the group and cannot cancel an analysis.
+    # Keep attempts independent so a newer CI failure cannot cancel an older run's evidence capture.
+    # The per-attempt key also makes duplicate event deliveries serialize without replacing another run.
     concurrency:
-      group: ci-failure-analysis-${{ github.event.workflow_run.head_branch }}
-      cancel-in-progress: true
+      group: ci-failure-analysis-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+      cancel-in-progress: false
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          # workflow_run has a privileged token; keep analyzer code on the trusted default branch.
+          # The failed run's head SHA is fetched as data through the Actions API, never checked out.
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Ensure initial failure receipt after checkout attempt
+        if: ${{ always() }}
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$HEAD_SHA" =~ ^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$ ]]
+          umask 077
+          mkdir -p .ci-reports
+          generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          failed_stage="unknown"
+          if [[ "$CHECKOUT_OUTCOME" == "failure" ]]; then failed_stage="checkout"; fi
+          json_path=".ci-reports/ci-analysis-${RUN_ID}.json"
+          markdown_path=".ci-reports/ci-analysis-${RUN_ID}.md"
+          json_tmp="${json_path}.tmp"
+          markdown_tmp="${markdown_path}.tmp"
+          printf '{"generatedAt":"%s","analysis":{"status":"diagnosis-unavailable","run":{"id":"%s","head_sha":"%s","run_attempt":%s},"failedStage":"%s","reason":"Analyzer has not produced a verified report."}}\n' \
+            "$generated_at" "$RUN_ID" "$HEAD_SHA" "$RUN_ATTEMPT" "$failed_stage" > "$json_tmp"
+          printf '# CI Failure Analysis Receipt\n\n- Run ID: %s\n- Run attempt: %s\n- Event head SHA: %s\n- Failed stage: %s\n- Diagnosis: unavailable; inspect the workflow job for the analysis failure.\n' \
+            "$RUN_ID" "$RUN_ATTEMPT" "$HEAD_SHA" "$failed_stage" > "$markdown_tmp"
+          mv "$json_tmp" "$json_path"
+          mv "$markdown_tmp" "$markdown_path"
+
       - name: Setup Node
+        id: setup-node
         uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
 
       - name: Install dependencies
+        id: install
         run: npm ci
 
       - name: Run CI Failure Analysis
+        id: analyze
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           REPO: ${{ github.repository }}
         run: |
           mkdir -p .ci-reports
           node scripts/ci-issue-detect.mjs analyze \
             --run-id "$RUN_ID" \
-            --repo "$REPO" \
-            --test-script "npm run test:e2e:unit"
+            --attempt "$RUN_ATTEMPT" \
+            --head-sha "$HEAD_SHA" \
+            --repo "$REPO"
+
+      - name: Ensure exact report or fallback receipt
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          SETUP_OUTCOME: ${{ steps.setup-node.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          ANALYSIS_OUTCOME: ${{ steps.analyze.outcome }}
+        run: |
+          node scripts/ci-issue-detect.mjs ensure-receipt \
+            --run-id "$RUN_ID" \
+            --attempt "$RUN_ATTEMPT" \
+            --head-sha "$HEAD_SHA" \
+            --checkout-outcome "$CHECKOUT_OUTCOME" \
+            --setup-outcome "$SETUP_OUTCOME" \
+            --install-outcome "$INSTALL_OUTCOME" \
+            --analysis-outcome "$ANALYSIS_OUTCOME"
 
       - name: Upload Analysis Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-failure-analysis-${{ github.event.workflow_run.id }}
+          name: ci-failure-analysis-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
-            .ci-reports/
-          if-no-files-found: ignore
+            .ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.json
+            .ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.md
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 30
 
       - name: Post Analysis Summary
         if: always()
         run: |
-          REPORT_FILE=$(find .ci-reports -name "*.md" | head -1)
+          REPORT_FILE=".ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.md"
           if [ -f "$REPORT_FILE" ]; then
             echo "## CI Failure Analysis Report" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY

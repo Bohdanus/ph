@@ -43,6 +43,9 @@ const PLAYWRIGHT_LOG = [
   row(WIN, '    Error: one checkbox: Vibrance'),
   row(WIN, '  400 passed (20m)'),
 ].join('\n');
+const JOB_API_LOG = PLAYWRIGHT_LOG.split('\n')
+  .map((line) => line.split('\t').slice(2).join('\t'))
+  .join('\n');
 
 const vitestRow = (job, message) => `${job}\tRun script unit tests\t${STAMP}${message}`;
 const VITEST_LOG = [
@@ -458,10 +461,10 @@ function fakeGh(routes) {
   return { runGh, calls };
 }
 const isList = (a) => a[1] === 'list';
-const isLog = (a) => a.includes('--log-failed');
+const isLog = (a) => a[0] === 'api' && a[1] === '--allow-escape-sequences' && a[2]?.includes('/actions/jobs/');
 const isView = (a) => a.includes('--json');
 const viewOf = (r, jobList) => JSON.stringify({ ...r, jobs: jobList });
-const redJob = [{ name: 'e2e', conclusion: 'failure', status: 'completed' }];
+const redJob = [{ databaseId: 456, name: 'e2e', conclusion: 'failure', status: 'completed' }];
 const greenJob = [{ name: 'e2e', conclusion: 'success', status: 'completed' }];
 
 describe('resolveRun', () => {
@@ -516,7 +519,7 @@ describe('readRun: log status', () => {
 
   it('reads the failed log when a job is red and marks it ok', () => {
     const { runGh } = fakeGh([
-      [isLog, PLAYWRIGHT_LOG],
+      [isLog, JOB_API_LOG],
       [isView, view],
     ]);
     const result = readRun('123456789', 'o/r', runGh);
@@ -526,7 +529,7 @@ describe('readRun: log status', () => {
 
   it('marks a log gh could not finish as partial and still uses what arrived', () => {
     const { runGh } = fakeGh([
-      [isLog, () => ({ status: 1, stderr: 'connection reset', stdout: PLAYWRIGHT_LOG })],
+      [isLog, () => ({ status: 1, stderr: 'connection reset', stdout: JOB_API_LOG })],
       [isView, view],
     ]);
     const result = readRun('123456789', 'o/r', runGh);
@@ -534,15 +537,66 @@ describe('readRun: log status', () => {
     expect(result.head.failed).toHaveLength(2);
   });
 
-  it('does not ask for a failed log while the run is still going', () => {
+  it('reads completed failed-job logs while the workflow run is still going', () => {
     const running = JSON.stringify({
       ...run(9, 'f', null, 'in_progress'),
-      jobs: [{ name: 'e2e', conclusion: 'failure', status: 'completed' }],
+      jobs: [{ databaseId: 456, name: 'e2e', conclusion: 'failure', status: 'completed' }],
     });
-    const { runGh, calls } = fakeGh([[isView, running]]);
+    const { runGh, calls } = fakeGh([
+      [isLog, '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails'],
+      [isView, running],
+    ]);
     const result = readRun('123456789', 'o/r', runGh);
-    expect(calls.some(isLog)).toBe(false);
+    expect(calls.some(isLog)).toBe(true);
+    expect(result.head.failed).toEqual(['[Google Chrome] e2e/example.spec.ts › fails']);
     expect(assess(result).reasons.join()).toContain('not completed');
+  });
+
+  it('does not spend log reads on jobs cancelled by fail-fast', () => {
+    const cancelled = viewOf(run(9, 'f', null), [
+      { databaseId: 456, name: 'e2e (macos)', conclusion: 'cancelled', status: 'completed' },
+    ]);
+    const { runGh, calls } = fakeGh([[isView, cancelled]]);
+
+    const result = readRun('123456789', 'o/r', runGh);
+
+    expect(result.logStatus).toBe('none-needed');
+    expect(calls.some(isLog)).toBe(false);
+  });
+
+  it('keeps job attribution when a raw job-log line contains tabs', () => {
+    const tabbed = viewOf(run(9, 'f'), [
+      { databaseId: 456, name: 'Windows platform tests', conclusion: 'failure', status: 'completed' },
+    ]);
+    const log = [
+      '  1 failed\tstep detail\tmore detail',
+      '    [Google Chrome] › e2e/example.spec.ts:1:1 › tabbed title\tstep detail\tmore detail',
+    ].join('\n');
+    const { runGh } = fakeGh([
+      [isLog, log],
+      [isView, tabbed],
+    ]);
+
+    const result = readRun('123456789', 'o/r', runGh);
+
+    expect(result.head.jobsWithTests).toEqual(['Windows platform tests']);
+    expect(result.head.failed).toHaveLength(1);
+  });
+
+  it('passes a bounded timeout to each job-log command', () => {
+    const timeouts = [];
+    const runGh = (args, timeoutMs) => {
+      if (isView(args)) return { status: 0, stdout: view, stderr: '' };
+      if (isLog(args)) {
+        timeouts.push(timeoutMs);
+        return { status: 0, stdout: '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected command' };
+    };
+
+    readRun('123456789', 'o/r', runGh);
+
+    expect(timeouts).toEqual([30_000]);
   });
 
   it('marks a log gh could not return at all as missing, never as zero failures that pass', () => {
@@ -579,7 +633,7 @@ describe('main', () => {
     const red = run1(
       ['123456789'],
       [
-        [isLog, PLAYWRIGHT_LOG],
+        [isLog, JOB_API_LOG],
         [isView, redView],
       ]
     );
@@ -589,7 +643,7 @@ describe('main', () => {
   });
 
   it('returns 1 when a log was only partly read, even though every failure is common', () => {
-    const partial = () => ({ status: 1, stderr: 'reset', stdout: PLAYWRIGHT_LOG });
+    const partial = () => ({ status: 1, stderr: 'reset', stdout: JOB_API_LOG });
     const result = run1(
       ['123456789', '--base', '987654321'],
       [
