@@ -116,7 +116,8 @@ error. A mutant that swaps texel coordinates in the WGSL fails the test.
 
 - Each device has a generation number. A result from a generation whose `device.lost` has
   resolved is discarded and the render is retried. A runner error caused by the loss is also
-  retried; any other error is thrown.
+  retried; it waits up to `lossGraceMs` (100 ms) for `device.lost`, because the error can arrive
+  first. Any other error is thrown.
 - The session asks its provider for a fresh device, recreating it at most
   `maxDeviceRecreations` times (default 2). After that, or when there is no adapter, renders run
   on the CPU reference with the same refusal rules. Each frame records which path produced it.
@@ -126,7 +127,7 @@ error. A mutant that swaps texel coordinates in the WGSL fails the test.
 
 **Tests.**
 
-- 8 unit tests use fake devices. A mutant without the lost-generation discard fails them, and so
+- 10 unit tests use fake devices. A mutant without the lost-generation discard fails them, and so
   does one without the stale check.
 - `e2e/webgpu-composite-session.spec.ts` runs on Apple metal-3 and destroys the device both
   between renders and in the middle of a render. All 16 frames matched the CPU reference

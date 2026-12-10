@@ -36,6 +36,8 @@ export type DeviceProvider = () => Promise<GPUDevice | null>;
 
 export type SessionOptions = GpuRunOptions & {
   maxDeviceRecreations?: number;
+  /** How long a runner error waits for `device.lost` before it is treated as a real failure. */
+  lossGraceMs?: number;
   /** Injection point for tests; defaults to the real kernel runner. */
   runner?: typeof runGpuComposite;
 };
@@ -100,6 +102,8 @@ export class CompositeSession {
     // Each pass either produces a result, refuses, or observes a new loss; losses are bounded
     // by maxDeviceRecreations, after which ensureDevice returns null and the CPU path ends it.
     while (!produced) {
+      // A render in flight when dispose() runs must not request a new device.
+      if (this.disposed) throw new Error('session disposed');
       const live = await this.ensureDevice();
       if (this.disposed) throw new Error('session disposed');
       if (!live) {
@@ -112,14 +116,16 @@ export class CompositeSession {
       try {
         result = await (this.options.runner ?? runGpuComposite)(live.device, this.grid, request, this.options);
       } catch (error) {
-        if (this.lostGenerations.has(live.generation)) {
-          this.stats_.lostResultsDiscarded++;
+        // The runner can fail on a lost device before `device.lost` has resolved, so give the
+        // loss a bounded grace period to arrive before treating the error as a real failure.
+        if (await this.lostWithin(live, this.options.lossGraceMs ?? 100)) {
+          if (!this.disposed) this.stats_.lostResultsDiscarded++;
           continue;
         }
         throw error;
       }
       if (this.lostGenerations.has(live.generation)) {
-        this.stats_.lostResultsDiscarded++;
+        if (!this.disposed) this.stats_.lostResultsDiscarded++;
         continue;
       }
       if (result.status === 'refused') return result;
@@ -149,6 +155,27 @@ export class CompositeSession {
     }
   }
 
+  private async lostWithin(live: Live, ms: number): Promise<boolean> {
+    if (this.lostGenerations.has(live.generation)) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const lost = await Promise.race([
+      live.device.lost.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (lost) this.markLost(live);
+    return lost;
+  }
+
+  private markLost(live: Live): void {
+    if (this.lostGenerations.has(live.generation)) return;
+    this.lostGenerations.add(live.generation);
+    this.stats_.devicesLost++;
+    if (this.live === live) this.live = null;
+  }
+
   private ensureDevice(): Promise<Live | null> {
     if (this.live && !this.lostGenerations.has(this.live.generation)) return Promise.resolve(this.live);
     if (this.pendingDevice) return this.pendingDevice;
@@ -170,12 +197,7 @@ export class CompositeSession {
         }
         const live: Live = { device, generation: ++this.generation };
         this.live = live;
-        void device.lost.then(() => {
-          if (this.lostGenerations.has(live.generation)) return;
-          this.lostGenerations.add(live.generation);
-          this.stats_.devicesLost++;
-          if (this.live === live) this.live = null;
-        });
+        void device.lost.then(() => this.markLost(live));
         return live;
       });
     return this.pendingDevice;

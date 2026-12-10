@@ -169,6 +169,7 @@ describe('CompositeSession device loss', () => {
       {
         format: 'rgba16float',
         slicesPerBank: 4,
+        lossGraceMs: 5,
         runner: async () => {
           throw new Error('WebGPU validation error: x');
         },
@@ -176,6 +177,28 @@ describe('CompositeSession device loss', () => {
       () => {}
     );
     await expect(failing.render(1, request)).rejects.toThrow(/validation/);
+  });
+
+  it('a runner error that arrives before device.lost resolves is still treated as a loss', async () => {
+    const h = harness();
+    let calls = 0;
+    const runner = async (device: GPUDevice): Promise<GpuRunResult> => {
+      calls++;
+      if (calls === 1) {
+        setTimeout(() => (device as FakeDevice).loseNow(), 5); // loss reported after the error
+        throw new Error('mapAsync failed');
+      }
+      return h.runner(device);
+    };
+    const session = new CompositeSession(
+      h.provider,
+      grid,
+      { format: 'rgba16float', slicesPerBank: 4, runner },
+      () => {}
+    );
+    const out = await session.render(1, request);
+    expect(out.status).toBe('published');
+    expect(session.stats).toMatchObject({ devicesLost: 1, lostResultsDiscarded: 1 });
   });
 
   it('after the recreation budget is spent, renders run on the CPU reference', async () => {
@@ -215,6 +238,23 @@ describe('CompositeSession device loss', () => {
     expect(frames[0].path).toBe('cpu');
     const refused = await session.render(2, { mode: 'translate', source: () => 'nonresident', dx: 0, dy: 0 });
     expect(refused).toEqual({ status: 'refused', reason: 'nonresident', tile: { tx: 0, ty: 0 } });
+  });
+
+  it('a render in flight during dispose rejects without requesting another device', async () => {
+    const h = harness();
+    const session = new CompositeSession(
+      h.provider,
+      grid,
+      { format: 'rgba16float', slicesPerBank: 4, runner: h.runner },
+      () => {}
+    );
+    h.hold(1);
+    const pending = session.render(1, request);
+    await flush();
+    session.dispose();
+    h.holds[0].release();
+    await expect(pending).rejects.toThrow(/disposed/);
+    expect(h.devices).toHaveLength(1);
   });
 
   it('dispose destroys the device and is not counted as a loss', async () => {
