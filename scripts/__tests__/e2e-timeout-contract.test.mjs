@@ -269,10 +269,14 @@ describe('E2E timeout contract', () => {
 
   it('enforces required checks in the CI gate job', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
+    const activeLines = gate.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+
     expect(gate).toContain('if: ${{ always() }}');
     expect(gate).toMatch(
       /^    needs: \[validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline\]$/m
     );
+    // A job- or step-level continue-on-error would make a failed guard report green.
+    expect(activeLines.some((line) => /^\s*continue-on-error\s*:/.test(line))).toBe(false);
   });
 
   it.each([
@@ -286,10 +290,14 @@ describe('E2E timeout contract', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
 
     expect(gate).toContain(`${resultVariable}: \${{ needs.${jobName}.result }}`);
-    const failureGuard = gate.split('\n').find((line) => line.includes(`[[ "$${resultVariable}" == "success" ]] ||`));
+    const activeFailureGuard = gate
+      .split('\n')
+      .find((line) =>
+        new RegExp(`^\\s*\\[\\[ "\\$${resultVariable}" == "success" \\]\\] \\|\\| \\{.*exit 1;.*\\}$`).test(line)
+      );
 
-    expect(failureGuard).toBeDefined();
-    expect(failureGuard).toContain('exit 1;');
+    // Anchor at the start of the active shell line so a commented-out guard cannot satisfy this check.
+    expect(activeFailureGuard).toBeDefined();
   });
 
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
