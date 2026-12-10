@@ -175,9 +175,14 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
 - Drive v6 (`1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr`, 9 Dec 2026) supersedes v5: sources identical, plus 156 lines of image-level tests for push, twirl, pucker and bloat direction. Those tests are imported into `liquify-brush.test.ts` (33 pass).
 - Imported tiled candidate (`liquify-tiled-field.ts`, `liquify-brush.ts`): independently reviewed 9 Dec 2026 for sign and
   density (all nine brush modes and the density weight are correct) and approved only as unwired reference code. Known limits
-  before any wiring: no cap on push substeps (a non-finite or huge step hangs; a 5000 px step at radius 1 takes 730 ms);
-  `FreezeMask` quantisation stalls adjustments below about 1/255 per dab; `importTiles` accepts loose keys (`"5"`, `"01,2"`) and
+  before any wiring: `FreezeMask` quantisation stalls adjustments below about 1/255 per dab; `importTiles` accepts loose keys (`"5"`, `"01,2"`) and
   Float64 tiles; both modules export a different `LiquifyDabOptions`; and its lattice coordinates differ from this module's pixel centres.
+- Push work budget (PEWORK-220): `planLiquifyPush` computes a push dab's substeps (the `LIQUIFY_PUSH_CFL` rule, unchanged) and an
+  upper bound on window pixels (`(ceil(2 * radius) + 10)^2` per substep) before any field access. Over
+  `LIQUIFY_MAX_PUSH_SUBSTEPS` (4096) or `LIQUIFY_MAX_PUSH_WORK_PIXELS` (2^27), `applyLiquifyDab` throws `LiquifyPushBudgetError`
+  (a `RangeError` carrying the plan) and writes nothing; the step is never clamped or stretched. The plan ignores `bounds`, so an
+  off-canvas drag is charged like an on-canvas one. Any step across a 4096 px document's diagonal passes from radius 3.4 px up;
+  a caller that must accept longer steps splits the segment into several dabs.
 - Brush strength is a unitless 0..1, not Adobe's pressure/rate/density; the mapping is open.
 
 ## 4. Verification run
