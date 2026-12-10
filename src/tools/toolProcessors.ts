@@ -36,7 +36,6 @@ import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 export type ProcessorToolParams = {
   size: Size;
   bitmap: BitmapSource;
-  previousCanvas?: BitmapSource;
   backingScale?: number;
 };
 

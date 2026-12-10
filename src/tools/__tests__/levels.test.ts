@@ -219,22 +219,6 @@ describe('levels processor', () => {
     });
   });
 
-  describe('previousCanvas parameter handling', () => {
-    it('ignores previousCanvas in ProcessorToolParams (levels does not composite)', () => {
-      const previousCanvas = createMockImageBitmap(40, 24);
-      const paramsWithPrevious: ProcessorToolParams = { size, bitmap, previousCanvas };
-
-      const [result] = levels(paramsWithPrevious)({ brightness: 25, contrast: 30, toolName: 'levels' });
-
-      const canvas = lastCanvas();
-      expect(canvas.width).toBe(size.width);
-      expect(canvas.height).toBe(size.height);
-      expect(canvas.ctx.filter).toBe('brightness(116.67%) contrast(130%)');
-      expect(canvas.ctx.drawImage).toHaveBeenCalledWith(bitmap, 0, 0);
-      expect(result).toBe(canvas as unknown as OffscreenCanvas);
-    });
-  });
-
   describe('invalid ProcessorToolParams', () => {
     it('creates processor without throwing when bitmap is missing (mock limitation)', () => {
       // The mock drawImage doesn't throw on undefined, but a real browser would.

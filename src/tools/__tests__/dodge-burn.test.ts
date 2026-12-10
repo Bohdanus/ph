@@ -116,7 +116,7 @@ const pixelAt = (data: Uint8ClampedArray, x: number, y: number): Rgba => ({
 });
 
 const render = (processor: typeof dodge | typeof burn, data: Uint8ClampedArray, a: DodgeBurnToolArgs) => {
-  const [canvas] = processor({ size: documentSize, bitmap: sourceBitmap(data), previousCanvas: undefined })(a);
+  const [canvas] = processor({ size: documentSize, bitmap: sourceBitmap(data) })(a);
   return canvas as unknown as RecordingOffscreenCanvas;
 };
 
@@ -295,10 +295,10 @@ describe('dodge processor', () => {
     expect(p.a).toBe(128);
   });
 
-  it('applies dodge incrementally over previousCanvas', () => {
+  it('stacks a second dodge stroke over the result of the first', () => {
     // First pass
     const canvas1 = render(dodge, fill([100, 100, 100]), args({ exposure: 50, range: 'midtones', size: 10 }));
-    // Second pass using previousCanvas as source
+    // Second stroke, rendered from the first stroke's committed result
     const canvas2 = render(dodge, canvas1.pixels, args({ exposure: 50, range: 'midtones', size: 10 }));
     // The centre pixel should be brighter after two passes
     expect(pixelAt(canvas2.pixels, 256, 256).r).toBeGreaterThan(pixelAt(canvas1.pixels, 256, 256).r);
@@ -366,14 +366,14 @@ describe('burn processor', () => {
     expect(p.a).toBe(128);
   });
 
-  it('applies burn incrementally over previousCanvas', () => {
+  it('stacks a second burn stroke over the result of the first', () => {
     // First pass
     const canvas1 = render(
       burn,
       fill([100, 100, 100]),
       args({ exposure: 50, range: 'midtones', size: 10, toolName: 'burn' })
     );
-    // Second pass using previousCanvas as source
+    // Second stroke, rendered from the first stroke's committed result
     const canvas2 = render(burn, canvas1.pixels, args({ exposure: 50, range: 'midtones', size: 10, toolName: 'burn' }));
     // The centre pixel should be darker after two passes
     expect(pixelAt(canvas2.pixels, 256, 256).r).toBeLessThan(pixelAt(canvas1.pixels, 256, 256).r);
@@ -797,7 +797,7 @@ describe('protectTones', () => {
       expect(Array.from(second.pixels)).toEqual(Array.from(first.pixels));
     });
 
-    it('applies incrementally over previousCanvas, like the legacy path', () => {
+    it('stacks a second stroke over the result of the first', () => {
       const first = render(dodge, fill([100, 100, 100]), args({ exposure: 50, size: 10, protectTones: true }));
       const second = render(dodge, first.pixels, args({ exposure: 50, size: 10, protectTones: true }));
       expect(pixelAt(second.pixels, 256, 256).r).toBeGreaterThan(pixelAt(first.pixels, 256, 256).r);
