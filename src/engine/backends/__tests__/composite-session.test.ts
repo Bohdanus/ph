@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { splitIntoTiles, tileKey, translateClone } from '../cpu/composite-reference';
 import type { GpuCompositeRequest, GpuRunResult } from '../webgpu/composite-gpu';
+import type { CachedRunOptions } from '../webgpu/composite-cache';
 import { CompositeSession, type Frame } from '../webgpu/composite-session';
 
 const grid = { width: 4, height: 2, tileSize: 2 };
@@ -271,5 +272,52 @@ describe('CompositeSession device loss', () => {
     expect(h.devices[0].destroyed).toBe(true);
     expect(session.stats.devicesLost).toBe(0);
     await expect(session.render(2, request)).rejects.toThrow(/disposed/);
+  });
+});
+
+describe('CompositeSession render options (slice 7)', () => {
+  it('passes per-render options to the runner on every attempt and reports whether it presented', async () => {
+    const h = harness();
+    const seen: { device: GPUDevice; options: CachedRunOptions }[] = [];
+    const present = { format: 'bgra8unorm' as GPUTextureFormat, acquire: () => null };
+    const runner = async (device: GPUDevice, _g: unknown, _r: unknown, options: CachedRunOptions) => {
+      seen.push({ device, options });
+      if (seen.length === 1) {
+        (device as FakeDevice).loseNow();
+        await flush();
+        throw new Error('mapAsync failed: device lost');
+      }
+      return { ...(await h.runner(device)), presented: true };
+    };
+    const session = new CompositeSession(
+      h.provider,
+      grid,
+      { format: 'rgba16float', slicesPerBank: 4, runner },
+      () => {}
+    );
+    const out = await session.render(1, request, { readback: false, present });
+    expect(out).toMatchObject({ status: 'published', frame: { generation: 2, presented: true } });
+    // The retry after the loss asks the same target again, now with the new device.
+    expect(seen.map((s) => [s.device, s.options.readback, s.options.present])).toEqual([
+      [h.devices[0], false, present],
+      [h.devices[1], false, present],
+    ]);
+    expect(seen[1].options).toMatchObject({ format: 'rgba16float', slicesPerBank: 4 });
+
+    const plain = await session.render(2, request);
+    expect(plain).toMatchObject({ status: 'published', frame: { presented: true } });
+    expect(seen[2].options.readback).toBeUndefined();
+    expect(seen[2].options.present).toBeUndefined();
+  });
+
+  it('a runner that does not report presenting gives frames that were not presented', async () => {
+    const h = harness();
+    const session = new CompositeSession(
+      h.provider,
+      grid,
+      { format: 'rgba16float', slicesPerBank: 4, runner: h.runner },
+      () => {}
+    );
+    expect(await session.render(1, request)).toMatchObject({ frame: { presented: false } });
   });
 });

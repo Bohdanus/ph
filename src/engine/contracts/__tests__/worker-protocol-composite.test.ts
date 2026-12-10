@@ -6,6 +6,7 @@ import {
   MAX_COMPOSITE_PIXELS,
   MAX_COMPOSITE_SIDE,
   MAX_COMPOSITE_TILE_SIDE,
+  MAX_TILE_ID_LENGTH,
   parseWorkerRequest,
   parseWorkerResponse,
   WORKER_PROTOCOL_VERSION,
@@ -28,6 +29,7 @@ const translate = {
   operationId: 'c1',
   revision: 3,
   grid,
+  output: { pixels: true, present: false },
   spec: {
     mode: 'translate',
     dx: -1,
@@ -47,6 +49,7 @@ const normal = {
   operationId: 'c2',
   revision: 0,
   grid,
+  output: { pixels: true, present: false },
   spec: {
     mode: 'normal',
     layers: [
@@ -65,8 +68,8 @@ function withLayer(layer: unknown) {
 }
 
 describe('composite request parsing', () => {
-  it('speaks protocol version 2', () => {
-    expect(WORKER_PROTOCOL_VERSION).toBe(2);
+  it('speaks protocol version 4', () => {
+    expect(WORKER_PROTOCOL_VERSION).toBe(4);
   });
 
   it('accepts translate and normal requests and keeps only known fields', () => {
@@ -81,7 +84,8 @@ describe('composite request parsing', () => {
     expect(foreign instanceof Float32Array).toBe(false);
     const parsed = parseWorkerRequest(withTiles([{ tx: 0, ty: 0, content: foreign }]));
     if (parsed.type !== 'composite' || parsed.spec.mode !== 'translate') throw new Error('unexpected parse');
-    const content = parsed.spec.tiles[0].content;
+    const first = parsed.spec.tiles[0];
+    const content = 'content' in first ? first.content : null;
     expect(content instanceof Float32Array).toBe(true);
     expect((content as Float32Array).buffer).toBe(foreign.buffer);
   });
@@ -174,12 +178,18 @@ const frame = {
   width: 2,
   height: 1,
   pixels: new Float32Array(8),
+  presented: false,
+  stats: { tilesWithContent: 1, tilesReferenced: 2, gpu: { uploaded: 1, reused: 2, evicted: 0 }, canvas: null },
 };
+const cpuStats = { tilesWithContent: 1, tilesReferenced: 2, gpu: null, canvas: null };
 
 describe('composite response parsing', () => {
   it('accepts frames, stale and refused replies', () => {
     expect(parseWorkerResponse(frame)).toEqual(frame);
-    expect(parseWorkerResponse({ ...frame, path: 'cpu', deviceGeneration: 0 })).toMatchObject({ path: 'cpu' });
+    expect(parseWorkerResponse({ ...frame, path: 'cpu', deviceGeneration: 0, stats: cpuStats })).toMatchObject({
+      path: 'cpu',
+    });
+    expect(parseWorkerResponse({ ...frame, stats: cpuStats })).toMatchObject({ stats: { gpu: null } });
     const stale = { ...ID, type: 'stale', operationId: 'c1', revision: 3, newerRevision: 4 };
     expect(parseWorkerResponse(stale)).toEqual(stale);
     const refused = {
@@ -189,6 +199,7 @@ describe('composite response parsing', () => {
       revision: 3,
       reason: 'nonresident',
       tile: { tx: 1, ty: 0 },
+      unknownTiles: [],
     };
     expect(parseWorkerResponse(refused)).toEqual(refused);
     expect(parseWorkerResponse({ ...refused, reason: 'over-budget', tile: null })).toMatchObject({
@@ -209,7 +220,7 @@ describe('composite response parsing', () => {
   it.each([
     ['an unknown path', { ...frame, path: 'npu' }],
     ['a GPU frame with device generation 0', { ...frame, deviceGeneration: 0 }],
-    ['a CPU frame with a device generation', { ...frame, path: 'cpu', deviceGeneration: 2 }],
+    ['a CPU frame with a device generation', { ...frame, path: 'cpu', deviceGeneration: 2, stats: cpuStats }],
     ['a fractional revision', { ...frame, revision: 0.5 }],
     ['a zero width', { ...frame, width: 0, pixels: new Float32Array(0) }],
     ['a short pixel array', { ...frame, pixels: new Float32Array(4) }],
@@ -221,20 +232,247 @@ describe('composite response parsing', () => {
     ],
     [
       'an unknown refusal reason',
-      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'busy', tile: null },
+      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'busy', tile: null, unknownTiles: [] },
     ],
     [
       'a nonresident refusal without a tile',
-      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'nonresident', tile: null },
+      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'nonresident', tile: null, unknownTiles: [] },
     ],
     [
       'an atlas-full refusal that names a tile',
-      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'atlas-full', tile: { tx: 0, ty: 0 } },
+      {
+        ...ID,
+        type: 'refused',
+        operationId: 'c',
+        revision: 3,
+        reason: 'atlas-full',
+        tile: { tx: 0, ty: 0 },
+        unknownTiles: [],
+      },
     ],
     [
       'a refusal naming a negative tile',
-      { ...ID, type: 'refused', operationId: 'c', revision: 3, reason: 'nonresident', tile: { tx: -1, ty: 0 } },
+      {
+        ...ID,
+        type: 'refused',
+        operationId: 'c',
+        revision: 3,
+        reason: 'nonresident',
+        tile: { tx: -1, ty: 0 },
+        unknownTiles: [],
+      },
     ],
+  ])('rejects %s', (_name, value) => {
+    expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
+  });
+});
+
+describe('composite tile identity (protocol version 3)', () => {
+  const upload = (tx: number, ty: number, tileId: string | number, tileVersion: number) => ({
+    tx,
+    ty,
+    content: tile(tx, ty),
+    tileId,
+    tileVersion,
+  });
+  const ref = (tx: number, ty: number, tileId: string | number, tileVersion: number) => ({
+    tx,
+    ty,
+    tileId,
+    tileVersion,
+  });
+
+  it('accepts uploads, references and plain tiles together, keeping ids and versions', () => {
+    const tiles = [
+      upload(0, 0, 'layer-a/0,0', 4),
+      ref(1, 0, 17, 0),
+      { tx: 2, ty: 0, content: tile(2, 0) },
+      { tx: 0, ty: 1, content: 'empty' },
+      ref(2, 1, 'x'.repeat(MAX_TILE_ID_LENGTH), Number.MAX_SAFE_INTEGER),
+    ];
+    const parsed = parseWorkerRequest(withTiles(tiles));
+    if (parsed.type !== 'composite' || parsed.spec.mode !== 'translate') throw new Error('unexpected parse');
+    expect(parsed.spec.tiles).toEqual(tiles);
+    // A reference stays a reference: no content appears.
+    expect('content' in parsed.spec.tiles[1]).toBe(false);
+  });
+
+  it('accepts one id used on several layers: content once, references elsewhere, in either order', () => {
+    const value = {
+      ...normal,
+      spec: {
+        mode: 'normal',
+        layers: [
+          { opacity: 1, tiles: [ref(0, 0, 'shared', 2)] },
+          { opacity: 0.5, tiles: [upload(0, 0, 'shared', 2)] },
+          { opacity: 0.5, tiles: [ref(0, 0, 'shared', 2)] },
+        ],
+      },
+    };
+    expect(parseWorkerRequest(value)).toEqual(value);
+  });
+
+  it('rewraps a foreign-realm upload as a local array over the same buffer', () => {
+    const foreign = runInNewContext('new Float32Array(16).fill(0.5)') as Float32Array;
+    const parsed = parseWorkerRequest(withTiles([{ tx: 0, ty: 0, content: foreign, tileId: 'a', tileVersion: 1 }]));
+    if (parsed.type !== 'composite' || parsed.spec.mode !== 'translate') throw new Error('unexpected parse');
+    const t = parsed.spec.tiles[0];
+    const content = 'content' in t ? t.content : null;
+    expect(content instanceof Float32Array && content.buffer === foreign.buffer).toBe(true);
+  });
+
+  it.each([
+    ['an empty string id', [ref(0, 0, '', 1)]],
+    ['an over-long string id', [ref(0, 0, 'x'.repeat(MAX_TILE_ID_LENGTH + 1), 1)]],
+    ['a negative numeric id', [ref(0, 0, -1, 1)]],
+    ['a fractional numeric id', [ref(0, 0, 1.5, 1)]],
+    ['an unsafe numeric id', [ref(0, 0, 2 ** 53, 1)]],
+    ['an object id', [{ tx: 0, ty: 0, tileId: { id: 1 }, tileVersion: 1 }]],
+    ['an id without a version', [{ tx: 0, ty: 0, tileId: 'a' }]],
+    ['a version without an id', [{ tx: 0, ty: 0, tileVersion: 1 }]],
+    ['an upload without an id', [{ tx: 0, ty: 0, content: tile(0, 0), tileVersion: 1 }]],
+    ['a negative version', [ref(0, 0, 'a', -1)]],
+    ['a fractional version', [ref(0, 0, 'a', 0.5)]],
+    ['a string version', [{ tx: 0, ty: 0, tileId: 'a', tileVersion: '1' }]],
+    ['an identified empty tile', [{ tx: 0, ty: 0, content: 'empty', tileId: 'a', tileVersion: 1 }]],
+    ['an identified nonresident tile', [{ tx: 0, ty: 0, content: 'nonresident', tileId: 'a', tileVersion: 1 }]],
+    ['one id with two versions', [upload(0, 0, 'a', 1), ref(1, 0, 'a', 2)]],
+    ['content for one id given twice', [upload(0, 0, 'a', 1), { ...upload(2, 0, 'a', 1), content: tile(0, 0) }]],
+    ['an upload of the wrong size', [{ ...upload(2, 1, 'a', 1), content: tile(0, 0) }]],
+    ['an upload with a non-finite sample', [{ ...upload(0, 0, 'a', 1), content: tile(0, 0, Number.NaN) }]],
+    ['a reference listed twice at one tile', [ref(0, 0, 'a', 1), ref(0, 0, 'b', 1)]],
+  ])('rejects %s', (_name, tiles) => {
+    expect(() => parseWorkerRequest(withTiles(tiles))).toThrow(WorkerProtocolError);
+  });
+
+  it('rejects one id with two versions across layers', () => {
+    const value = {
+      ...normal,
+      spec: {
+        mode: 'normal',
+        layers: [
+          { opacity: 1, tiles: [upload(0, 0, 9, 1)] },
+          { opacity: 1, tiles: [ref(0, 0, 9, 2)] },
+        ],
+      },
+    };
+    expect(() => parseWorkerRequest(value)).toThrow(/two versions/);
+  });
+
+  const unknownTile = {
+    ...ID,
+    type: 'refused',
+    operationId: 'c1',
+    revision: 3,
+    reason: 'unknown-tile',
+    tile: null,
+    unknownTiles: [
+      { tx: 1, ty: 0, tileId: 'a', tileVersion: 2 },
+      { tx: 0, ty: 1, tileId: 5, tileVersion: 0 },
+    ],
+  };
+
+  it('accepts an unknown-tile refusal naming its tiles', () => {
+    expect(parseWorkerResponse(unknownTile)).toEqual(unknownTile);
+  });
+
+  it.each([
+    ['an unknown-tile refusal naming nothing', { ...unknownTile, unknownTiles: [] }],
+    ['an unknown-tile refusal without the list', { ...unknownTile, unknownTiles: undefined }],
+    ['an unknown-tile refusal that names a tile', { ...unknownTile, tile: { tx: 0, ty: 0 } }],
+    [
+      'an atlas-full refusal listing unknown tiles',
+      { ...unknownTile, reason: 'atlas-full', unknownTiles: unknownTile.unknownTiles },
+    ],
+    ['an unknown tile with a bad id', { ...unknownTile, unknownTiles: [{ tx: 0, ty: 0, tileId: '', tileVersion: 0 }] }],
+    ['an unknown tile without a version', { ...unknownTile, unknownTiles: [{ tx: 0, ty: 0, tileId: 'a' }] }],
+    ['an unknown tile that is not an object', { ...unknownTile, unknownTiles: ['a'] }],
+    ['a frame without stats', { ...frame, stats: undefined }],
+    ['a CPU frame with GPU counts', { ...frame, path: 'cpu', deviceGeneration: 0 }],
+    [
+      'a frame with a negative upload count',
+      { ...frame, stats: { ...frame.stats, gpu: { ...frame.stats.gpu, uploaded: -1 } } },
+    ],
+    ['a frame with GPU counts that are not an object', { ...frame, stats: { ...frame.stats, gpu: 3 } }],
+    ['a frame with a fractional reference count', { ...frame, stats: { ...frame.stats, tilesReferenced: 0.5 } }],
+  ])('rejects %s', (_name, value) => {
+    expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
+  });
+});
+
+describe('presenting (protocol version 4)', () => {
+  const canvas = { [Symbol.toStringTag]: 'OffscreenCanvas', width: 1, height: 1 };
+
+  it('accepts a composite asking for pixels, a present, or both', () => {
+    for (const output of [
+      { pixels: true, present: false },
+      { pixels: false, present: true },
+      { pixels: true, present: true },
+    ]) {
+      expect(parseWorkerRequest({ ...translate, output })).toMatchObject({ output });
+    }
+  });
+
+  it.each([
+    ['no output', { ...translate, output: undefined }],
+    ['an output asking for nothing', { ...translate, output: { pixels: false, present: false } }],
+    ['an output with a non-boolean', { ...translate, output: { pixels: 1, present: false } }],
+    ['an output without present', { ...translate, output: { pixels: true } }],
+    ['an attach without a canvas', { ...ID, type: 'attach-canvas', requestId: 'a', canvas: undefined }],
+    ['an attach with a plain object', { ...ID, type: 'attach-canvas', requestId: 'a', canvas: { width: 1 } }],
+    ['an attach without a request ID', { ...ID, type: 'attach-canvas', requestId: '', canvas }],
+  ])('rejects a request with %s', (_name, value) => {
+    expect(() => parseWorkerRequest(value)).toThrow(WorkerProtocolError);
+  });
+
+  it('accepts an attach with an OffscreenCanvas, keeping the same object', () => {
+    const parsed = parseWorkerRequest({ ...ID, type: 'attach-canvas', requestId: 'a', canvas, extra: 1 });
+    expect(parsed).toEqual({ ...ID, type: 'attach-canvas', requestId: 'a', canvas });
+    expect(parsed.type === 'attach-canvas' && parsed.canvas).toBe(canvas);
+  });
+
+  const canvasStats = { context: 'webgpu', presents: 3, configurations: 1 };
+  const presented = { ...frame, pixels: null, presented: true, stats: { ...frame.stats, canvas: canvasStats } };
+
+  it('accepts presented frames with or without pixels, the canvas-attached reply and the new refusal', () => {
+    expect(parseWorkerResponse(presented)).toEqual(presented);
+    expect(parseWorkerResponse({ ...presented, pixels: new Float32Array(8) })).toMatchObject({ presented: true });
+    const cpu = {
+      ...presented,
+      path: 'cpu',
+      deviceGeneration: 0,
+      stats: { ...cpuStats, canvas: { ...canvasStats, context: '2d' } },
+    };
+    expect(parseWorkerResponse(cpu)).toMatchObject({ stats: { canvas: { context: '2d' } } });
+    // A canvas that has not taken a context yet, reported on a pixels-only frame.
+    const unused = { ...frame, stats: { ...frame.stats, canvas: { context: null, presents: 0, configurations: 0 } } };
+    expect(parseWorkerResponse(unused)).toMatchObject({ presented: false });
+    const attached = { ...ID, type: 'canvas-attached', requestId: 'a' };
+    expect(parseWorkerResponse(attached)).toEqual(attached);
+    const refused = {
+      ...ID,
+      type: 'refused',
+      operationId: 'c',
+      revision: 1,
+      reason: 'present-unavailable',
+      tile: null,
+      unknownTiles: [],
+    };
+    expect(parseWorkerResponse(refused)).toEqual(refused);
+  });
+
+  it.each([
+    ['a frame with neither pixels nor a present', { ...frame, pixels: null }],
+    ['a frame without presented', { ...frame, presented: undefined }],
+    ['a frame with a non-boolean presented', { ...presented, presented: 1 }],
+    ['a presented frame that reports no canvas', { ...presented, stats: { ...frame.stats, canvas: null } }],
+    ['a frame without canvas stats', { ...frame, stats: { ...frame.stats, canvas: undefined } }],
+    [
+      'an unknown canvas context',
+      { ...presented, stats: { ...frame.stats, canvas: { ...canvasStats, context: 'gl' } } },
+    ],
+    ['a negative present count', { ...presented, stats: { ...frame.stats, canvas: { ...canvasStats, presents: -1 } } }],
+    ['a canvas-attached reply without a request ID', { ...ID, type: 'canvas-attached', requestId: '' }],
   ])('rejects %s', (_name, value) => {
     expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
   });

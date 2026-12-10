@@ -259,7 +259,261 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
       expect(run.normal.maxErr).toBeGreaterThanOrEqual(0);
       expect(run.normal.maxErr).toBeLessThanOrEqual(run.normal.tol);
       if (run.expectedPath === 'cpu') expect(run.normal.maxErr).toBe(0);
-      expect(run.refusal).toEqual({ status: 'refused', reason: 'nonresident', tile: { tx: 1, ty: 1 } });
+      expect(run.refusal).toEqual({
+        status: 'refused',
+        reason: 'nonresident',
+        tile: { tx: 1, ty: 1 },
+        unknownTiles: [],
+      });
+      expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
+    });
+
+    test(`stable tile ids: frames equal the CPU reference, warm renders send references and the compositor reuses them (${scope.name})`, async ({
+      page,
+    }, testInfo) => {
+      test.setTimeout(180_000);
+      const run = await page.evaluate(
+        async ({ urls, hideGpu }) => {
+          const { RenderClient } = await import(/* @vite-ignore */ urls.client);
+          const R = await import(/* @vite-ignore */ urls.ref);
+          type Stats = {
+            tilesWithContent: number;
+            tilesReferenced: number;
+            gpu: { uploaded: number; reused: number; evicted: number } | null;
+          };
+          type Outcome = {
+            status: string;
+            frame?: { path: string; pixels: Float32Array; stats: Stats; resent: boolean };
+          };
+          const W = 203;
+          const H = 157;
+          const TS = 64;
+          const grid = { width: W, height: H, tileSize: TS };
+          const helpers = (globalThis as unknown as { __pework88: Helpers }).__pework88;
+          const { makeImage, tilesOf } = helpers.data(W, H, TS, 7);
+          const withIds = (img: Img, prefix: string, version = 1) =>
+            tilesOf(img).map((t) => ({ ...t, tileId: `${prefix}:${t.tx},${t.ty}`, tileVersion: version }));
+
+          const client = new RenderClient({
+            sessionId: 'e2e',
+            documentId: 'composite-tile-ids',
+            createWorker: () => helpers.createWorker(hideGpu),
+          });
+          const ready = await client.start();
+          const report = await client.probeCapabilities();
+          const expectedPath = report?.webgpu.status === 'available' ? 'gpu' : 'cpu';
+          const paths = new Set<string>();
+          let revision = 0;
+          const record = (out: Outcome) => {
+            if (out.status === 'frame' && out.frame) paths.add(out.frame.path);
+            return out.frame?.stats ?? null;
+          };
+          const mismatchesOf = (out: Outcome, want: Float32Array) => {
+            if (out.status !== 'frame' || !out.frame) return -1;
+            let n = 0;
+            for (let i = 0; i < want.length; i++) if (out.frame.pixels[i] !== want[i]) n++;
+            return n;
+          };
+
+          // --- translation: the first render uploads, later ones reference the same tiles
+          const source = makeImage();
+          const sourceTiles = withIds(source, 'src');
+          const translate: { dx: number; dy: number; mismatches: number; stats: Stats | null }[] = [];
+          for (const [dx, dy] of [
+            [0, 0],
+            [13, 7],
+            [-150, -100],
+            [64, -64],
+          ]) {
+            const out: Outcome = await client.composite({
+              revision: ++revision,
+              grid,
+              spec: { mode: 'translate', dx, dy, tiles: sourceTiles },
+            }).done;
+            translate.push({
+              dx,
+              dy,
+              mismatches: mismatchesOf(out, R.translateClone(source, dx, dy).pixels),
+              stats: record(out),
+            });
+          }
+
+          // --- one tile edited: a new version with new content; the frame shows the edit, exactly
+          const patch = makeImage();
+          const editedTile = tilesOf(patch).find((t) => t.tx === 1 && t.ty === 1)!;
+          const edited = sourceTiles.map((t) =>
+            t.tx === 1 && t.ty === 1 ? { ...t, content: editedTile.content, tileVersion: 2 } : t
+          );
+          const editedImage = new Float32Array(source.pixels);
+          for (let y = TS; y < 2 * TS; y++) {
+            const row = (y * W + TS) * 4;
+            editedImage.set(patch.pixels.subarray(row, row + TS * 4), row);
+          }
+          const editOut: Outcome = await client.composite({
+            revision: ++revision,
+            grid,
+            spec: { mode: 'translate', dx: 0, dy: 0, tiles: edited },
+          }).done;
+          const edit = { mismatches: mismatchesOf(editOut, editedImage), stats: record(editOut) };
+
+          // --- normal: three identified layers (one empty tile) and a hidden one, cold then warm
+          const images: Img[] = [makeImage(), makeImage(), makeImage()];
+          const opacities = [1, 0.6, 0.85];
+          const cleared = new Float32Array(images[1].pixels);
+          for (let y = TS; y < 2 * TS; y++) cleared.fill(0, (y * W + 2 * TS) * 4, (y * W + 3 * TS) * 4);
+          const expected = R.compositeNormal(
+            W,
+            H,
+            [images[0], { ...images[1], pixels: cleared }, images[2]].map((image, i) => ({
+              image,
+              opacity: opacities[i],
+            }))
+          ).pixels;
+          const layers = images.map((img, i) => ({
+            opacity: opacities[i],
+            tiles: withIds(img, `layer${i}`).map((t) =>
+              i === 1 && t.tx === 2 && t.ty === 1 ? { tx: t.tx, ty: t.ty, content: 'empty' } : t
+            ),
+          }));
+          layers.push({ opacity: 0, tiles: [] });
+          let maxAbs = 0;
+          for (const img of images) for (const v of img.pixels) maxAbs = Math.max(maxAbs, Math.abs(v));
+          const tol = 3 * 8 * 2 ** -24 * (1 + maxAbs);
+          const normal: { maxErr: number; stats: Stats | null }[] = [];
+          for (let i = 0; i < 2; i++) {
+            const out: Outcome = await client.composite({
+              revision: ++revision,
+              grid,
+              spec: { mode: 'normal', layers },
+            }).done;
+            let maxErr = -1;
+            if (out.status === 'frame' && out.frame) {
+              maxErr = 0;
+              for (let k = 0; k < expected.length; k++) {
+                maxErr = Math.max(maxErr, Math.abs(out.frame.pixels[k] - expected[k]));
+              }
+            }
+            normal.push({ maxErr, stats: record(out) });
+          }
+
+          // --- 512 x 512 latency with identified tiles: the first render is cold, the rest warm
+          const BW = 512;
+          const BT = 128;
+          const big = helpers.data(BW, BW, BT, 99);
+          const bigGrid = { width: BW, height: BW, tileSize: BT };
+          const bigIds = (img: Img, prefix: string) =>
+            big.tilesOf(img).map((t) => ({ ...t, tileId: `${prefix}:${t.tx},${t.ty}`, tileVersion: 1 }));
+          const bigSource = bigIds(big.makeImage(), 'big-src');
+          const bigLayers = [big.makeImage(), big.makeImage(), big.makeImage()].map((img, i) => ({
+            opacity: [1, 0.5, 0.75][i],
+            tiles: bigIds(img, `big-layer${i}`),
+          }));
+          const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+          const translate512: number[] = [];
+          const normal512: number[] = [];
+          const cold512 = { translateMs: 0, normalMs: 0 };
+          let warmStats: { translate: Stats | null; normal: Stats | null } = { translate: null, normal: null };
+          for (let i = 0; i < 11; i++) {
+            let t0 = performance.now();
+            const tOut: Outcome = await client.composite({
+              revision: ++revision,
+              grid: bigGrid,
+              spec: { mode: 'translate', dx: i, dy: -i, tiles: bigSource },
+            }).done;
+            const tMs = performance.now() - t0;
+            t0 = performance.now();
+            const nOut: Outcome = await client.composite({
+              revision: ++revision,
+              grid: bigGrid,
+              spec: { mode: 'normal', layers: bigLayers },
+            }).done;
+            const nMs = performance.now() - t0;
+            if (i === 0) {
+              cold512.translateMs = tMs;
+              cold512.normalMs = nMs;
+            } else {
+              translate512.push(tMs);
+              normal512.push(nMs);
+            }
+            warmStats = { translate: record(tOut), normal: record(nOut) };
+          }
+
+          const stats = client.stats();
+          const tileStats = client.tileStats();
+          client.dispose();
+          return {
+            ready,
+            expectedPath,
+            paths: [...paths],
+            translate,
+            edit,
+            normal,
+            tol,
+            warmStats,
+            stats,
+            tileStats,
+            timing: {
+              grid512ColdTranslateMs: cold512.translateMs,
+              grid512ColdNormalMs: cold512.normalMs,
+              translate512WarmMedianMs: median(translate512),
+              translate512WarmMaxMs: Math.max(...translate512),
+              normal3Layers512WarmMedianMs: median(normal512),
+              normal3Layers512WarmMaxMs: Math.max(...normal512),
+            },
+          };
+        },
+        { urls: MODULES, hideGpu: scope.hideGpu }
+      );
+
+      console.log(`PEWORK-88 worker tile ids (${scope.name}): ${JSON.stringify(run)}`);
+      await testInfo.attach('worker-tile-ids.json', {
+        body: JSON.stringify(run, null, 2),
+        contentType: 'application/json',
+      });
+
+      expect(run.ready).toBe(true);
+      if (scope.hideGpu) expect(run.expectedPath).toBe('cpu');
+      expect(run.paths).toEqual([run.expectedPath]);
+      const gpu = run.expectedPath === 'gpu';
+
+      // (a) Frames equal the CPU reference: translation exactly, normal within the fixed bound.
+      for (const t of run.translate) expect(t.mismatches, JSON.stringify(t)).toBe(0);
+      expect(run.edit.mismatches).toBe(0);
+      for (const n of run.normal) {
+        expect(n.maxErr).toBeGreaterThanOrEqual(0);
+        expect(n.maxErr).toBeLessThanOrEqual(run.tol);
+        if (!gpu) expect(n.maxErr).toBe(0);
+      }
+
+      // (b) The first render sends content; warm renders send only references, and on the GPU
+      // the compositor uploads nothing and reuses the resident tiles.
+      const [cold, ...warm] = run.translate.map((t) => t.stats!);
+      expect(cold).toMatchObject({ tilesWithContent: 12, tilesReferenced: 0 });
+      for (const s of warm) {
+        expect(s).toMatchObject({ tilesWithContent: 0, tilesReferenced: 12 });
+        if (gpu) {
+          expect(s.gpu!.uploaded).toBe(0);
+          expect(s.gpu!.reused).toBeGreaterThan(0);
+        } else {
+          expect(s.gpu).toBeNull();
+        }
+      }
+      if (gpu) expect(cold.gpu!.uploaded).toBeGreaterThan(0);
+      // The edit sends one tile's content; the GPU uploads exactly that tile.
+      expect(run.edit.stats).toMatchObject({ tilesWithContent: 1, tilesReferenced: 11 });
+      if (gpu) expect(run.edit.stats!.gpu).toMatchObject({ uploaded: 1 });
+      // Normal, warm: references only (the empty tile is plain), nothing uploaded on the GPU.
+      expect(run.normal[0].stats).toMatchObject({ tilesWithContent: 36, tilesReferenced: 0 });
+      expect(run.normal[1].stats).toMatchObject({ tilesWithContent: 1, tilesReferenced: 35 });
+      if (gpu) {
+        expect(run.normal[1].stats!.gpu).toMatchObject({ uploaded: 0, evicted: 0 });
+        expect(run.normal[1].stats!.gpu!.reused).toBeGreaterThan(0);
+        expect(run.warmStats.translate!.gpu!.uploaded).toBe(0);
+        expect(run.warmStats.normal!.gpu!.uploaded).toBe(0);
+      }
+      expect(run.warmStats.translate).toMatchObject({ tilesWithContent: 0, tilesReferenced: 16 });
+      expect(run.warmStats.normal).toMatchObject({ tilesWithContent: 0, tilesReferenced: 48 });
+      expect(run.tileStats.resends).toBe(0);
       expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
     });
 
