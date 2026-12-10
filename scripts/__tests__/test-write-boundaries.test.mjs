@@ -281,7 +281,7 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Task provisioning and designated-main race fixtures use unique temporary Git repositories and worktrees; hook and install operations stay within each fixture.',
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=3 filesystem-write:writeFileSync=6 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
   },
   'tool-descriptions.test.mjs': {
@@ -342,7 +342,7 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Git and filesystem fixtures include designated-main replacement after acquiring the landing lock; temporary repositories and worktrees use unique OS paths and are cleaned up in afterEach.',
+      'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:writeFileSync=6 filesystem-write:rmSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
   },
   'ph-lock.test.mjs': {
