@@ -315,7 +315,7 @@ describe('the Brush eraser live preview (PEWORK-234)', () => {
     expect(Array.from(withPrevious)).toEqual(Array.from(erasedPixels(strokeArgs(points.length))));
   });
 
-  it('shows exactly the committed pixels after every pointer move of a soft, translucent stroke', () => {
+  it('documents why the preview may not extend itself: the old segment-by-segment extension differs from the commit', () => {
     const committed = erasedPixels(strokeArgs(points.length));
     // What the old incremental path built: each move erased only the appended segment (from the
     // shared endpoint) over the previous preview. Soft tip + Opacity 0.7 makes the re-stamped
@@ -331,7 +331,6 @@ describe('the Brush eraser live preview (PEWORK-234)', () => {
     expect(Array.from(extended)).not.toEqual(Array.from(committed));
     // The preview now re-renders the whole point list from the committed raster at every move, so
     // its last frame is the commit itself; the routing test in useLayer.lifecycle pins that call.
-    expect(Array.from(erasedPixels(strokeArgs(points.length)))).toEqual(Array.from(committed));
   });
 });
 

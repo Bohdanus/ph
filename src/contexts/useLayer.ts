@@ -1764,7 +1764,6 @@ export const useLayers = () => {
     // and every overlap, and restarts the dab spacing at the segment start, so the preview drifts from
     // the commit and snaps back on release. Every preview re-renders the whole stroke from the
     // committed raster, which is exactly what the commit does.
-    const processorLayer = layer;
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap && (processor.commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
@@ -1780,7 +1779,7 @@ export const useLayers = () => {
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
-      input = bitmap ? stageProcessorInputForTool(processorLayer, bitmap, processor) : null;
+      input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
       const processorParams: ProcessorToolParams | CreatorToolParams = input
         ? ({ bitmap: input.bitmap, size: input.rasterSize } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
