@@ -78,3 +78,6 @@ export const WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS = 120_000;
 
 /** WebGPU storage self-tests request adapters and read back several texture formats, including fallback. */
 export const WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS = 90_000;
+
+/** Worker tests launch repeated workers and measure startup, transfer, compute, and cancellation latency. */
+export const RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS = 120_000;

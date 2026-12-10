@@ -8,11 +8,14 @@
  * the capability report the worker sees in its own scope.
  */
 import { expect, test } from './fixtures/extended-test';
+import { RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const CLIENT_MODULE = '/src/engine/workers/render-client.ts';
 const OPS_MODULE = '/src/engine/backends/cpu/tile-ops.ts';
 
 test.describe('render worker harness (PEWORK-86)', () => {
+  test.describe.configure({ timeout: RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });

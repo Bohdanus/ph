@@ -6,6 +6,7 @@ import {
   DEFAULT_TEST_TIMEOUT_MS,
   HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS,
   PAINT_TOOLS_TEST_TIMEOUT_MS,
+  RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS,
   SEARCH_TEST_TIMEOUT_MS,
 } from '../timeouts';
 
@@ -160,6 +161,7 @@ describe('per-test timeouts are named, not inlined', () => {
     expect(PAINT_TOOLS_TEST_TIMEOUT_MS).toBe(120_000);
     expect(SEARCH_TEST_TIMEOUT_MS).toBe(180_000);
     expect(HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS).toBe(90_000);
+    expect(RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS).toBe(120_000);
   });
 });
 
