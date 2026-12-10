@@ -65,10 +65,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { Board, resolveBoardDir } from './lib/agent-board/db.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 /**
  * Run git and return trimmed stdout, or null when git could not answer.
  *
@@ -493,6 +493,6 @@ function main() {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   process.exitCode = main();
 }

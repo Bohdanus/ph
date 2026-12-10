@@ -17,7 +17,8 @@ import { isDocumentGestureOpen } from './document-gesture.ts';
 
 export interface UseAppType {
   setBlankImage: (data: NewDocumentBlankParams, options?: { hasUnsavedChanges?: boolean }) => void;
-  setImageFromUpload: (data: ImageUploadResponse) => Promise<void>;
+  /** Resolves `true` when the document was replaced, `false` when the import was declined or superseded. */
+  setImageFromUpload: (data: ImageUploadResponse, options?: DocumentImportOptions) => Promise<boolean>;
 
   handleImageSave: (data: ImageSaveResponse) => void;
 
@@ -40,6 +41,21 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
 
 let imageImportRevision = 0;
 
+export interface DocumentImportOptions {
+  /** Open a layered document as unsaved work instead of a clean file (crash recovery). */
+  hasUnsavedChanges?: boolean;
+  /**
+   * The `documentImportRevision()` observed when the caller decided to import. If any other
+   * document replacement has begun since, this import has been overtaken and opens nothing.
+   */
+  startedAtRevision?: number;
+}
+
+/** A token that changes whenever a document replacement (open, import, new) begins. */
+export function documentImportRevision(): number {
+  return imageImportRevision;
+}
+
 /**
  * Custom hook for accessing and managing application-level state and utilities.
 
@@ -50,25 +66,16 @@ export const useApp = (): UseAppType => {
   const [
     {
       canvasRef,
+      getCurrentState,
       currentArgs: currentArgsRef,
       toolOverlayRef,
       rectOverlayRef,
-      toolName,
-      activeSelectionId,
-      selections,
-      selectionCleared,
-      totalSize,
-      documentFrame: currentFrame,
-      history,
-      historyIndex,
-      branchRevision = 0,
       clearPreviewLayers,
       adoptLayerBitmaps,
     },
     dispatch,
   ] = useStore();
   const { createBlankLayer, createLayerFromBitmap, commitDirtyTool } = useLayers();
-  const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
 
   function handleImageCreate(size: Size) {
     if (canvasRef.current) {
@@ -97,12 +104,13 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  async function setImageFromUpload(data: ImageUploadResponse) {
+  async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
     const { fileName } = data;
+    if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
       const { size, layers, warnings } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
-        return;
+        return false;
       const importRevision = ++imageImportRevision;
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       const rasterResults = await Promise.allSettled(
@@ -122,7 +130,7 @@ export const useApp = (): UseAppType => {
       }
       if (importRevision !== imageImportRevision) {
         closeOwnedRasters(createdRasters);
-        return;
+        return false;
       }
       const immutableRasterById = new Map(
         imageLayers.map(([id], index) => [
@@ -176,7 +184,7 @@ export const useApp = (): UseAppType => {
               activeLayerId,
               deletedLayers: {},
               hasImage: true,
-              hasUnsavedChanges: false,
+              hasUnsavedChanges: options.hasUnsavedChanges ?? false,
               toolName: 'reposition',
               selections: [],
               activeSelectionId: null,
@@ -200,7 +208,7 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw error;
       }
-      return;
+      return true;
     }
     const importRevision = ++imageImportRevision;
     const { image } = data;
@@ -210,9 +218,10 @@ export const useApp = (): UseAppType => {
       true,
       () => importRevision === imageImportRevision
     );
-    if (!created) return;
+    if (!created) return false;
     handleImageCreate(size);
     _setFileName(fileName);
+    return true;
   }
 
   function goToTool(nextToolName: ToolName) {
@@ -224,25 +233,21 @@ export const useApp = (): UseAppType => {
     // before the switch.
     if (!hasOpenDocumentGesture && commitDirtyTool() === null) return false;
 
+    // `commitDirtyTool` may itself publish a same-turn edit. Resolve the state
+    // afterward so the tool switch does not make its selection-clear decision
+    // from this hook's render snapshot.
+    const currentState = getCurrentState();
+
     // Keep a pixel selection for operations that read its mask and for non-destructive tools. A
     // pixel tool that does not apply selection coverage clears it before editing so its visible
     // boundary cannot promise a constraint that the operation ignores.
     if (
       !hasOpenDocumentGesture &&
-      nextToolName !== toolName &&
+      nextToolName !== currentState.toolName &&
       !preservesSelectionOnToolSwitch(nextToolName) &&
-      activeSelectionId
+      currentState.activeSelectionId
     ) {
-      appendSelectionClear({
-        selections,
-        activeSelectionId,
-        selectionCleared,
-        history,
-        historyIndex,
-        branchRevision,
-        documentFrame,
-        dispatch,
-      });
+      appendSelectionClear({ getCurrentState, dispatch });
     }
 
     dispatch({ type: 'SET_TOOL_NAME', payload: nextToolName });

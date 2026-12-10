@@ -5,12 +5,17 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { deriveRemoveLayerEntry, deriveSetLayerPropertiesEntry } from '../history-adapter.ts';
 import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
+import { replayHistory } from '../history-replay.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
+import { createLayerSource } from '../layer-utils.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { DurableHistoryEntry } from '../history-model.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 import {
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
@@ -22,6 +27,7 @@ import {
   SET_DOCUMENT_FRAME_ACTION,
   SET_LAYER_OPACITY_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
+  SET_LAYER_FILL_OPACITY_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
   UNLOCK_LAYER_ACTION,
@@ -71,7 +77,7 @@ const layer: Layer = {
 
 function useLayerHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers() };
+  return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 
 function setup(layers: LayersRecord = { [layer.id]: layer }) {
@@ -160,18 +166,129 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  resetDocumentGestures();
   drawLayersToCanvas.mockClear();
   planHistoryAppend.mockClear();
   planHistoryAppend.mockImplementation(realPlanHistoryAppend);
 });
 
 afterEach(() => {
+  resetDocumentGestures();
   drawLayersToCanvas.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('useLayers retained history commits', () => {
+  it('rebases same-render keyboard nudges and keeps legacy and durable replay aligned', async () => {
+    const result = setupWithEditableLayer();
+    const id = result.current.store.activeLayerId!;
+    act(() => {
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'reposition' });
+    });
+    const nudgeFromThisRender = result.current.layers.nudgeLayerByKeyboard;
+
+    act(() => {
+      expect(nudgeFromThisRender({ id, deltaX: 1, deltaY: 0, distance: 1 })).toBe(true);
+      expect(nudgeFromThisRender({ id, deltaX: 1, deltaY: 0, distance: 1 })).toBe(true);
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]?.pos.x).toBe(2);
+    expect(store.history).toHaveLength(3);
+    expect(store.history.slice(1).map((entry) => entry.args)).toEqual([
+      { toolName: 'reposition', move: { x: 1, y: 0 } },
+      { toolName: 'reposition', move: { x: 2, y: 0 } },
+    ]);
+    const replay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    expect(replay.layers[id]?.pos.x).toBe(2);
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.pos.x).toBe(2);
+    expect(store.durableStatus).toBe('current');
+
+    await act(async () => {
+      await result.current.history.undo();
+    });
+    expect(result.current.store.layers[id]?.pos.x).toBe(1);
+    await act(async () => {
+      await result.current.history.redo();
+    });
+    expect(result.current.store.layers[id]?.pos.x).toBe(2);
+
+    const shiftNudgeFromThisRender = result.current.layers.nudgeLayerByKeyboard;
+    act(() => {
+      expect(shiftNudgeFromThisRender({ id, deltaX: 1, deltaY: 0, distance: 10 })).toBe(true);
+      expect(shiftNudgeFromThisRender({ id, deltaX: 1, deltaY: 0, distance: 10 })).toBe(true);
+    });
+    expect(result.current.store.layers[id]?.pos.x).toBe(22);
+    expect(result.current.store.history.slice(-2).map((entry) => entry.args)).toEqual([
+      { toolName: 'reposition', move: { x: 12, y: 0 } },
+      { toolName: 'reposition', move: { x: 22, y: 0 } },
+    ]);
+    expect(replayDurableDocument(result.current.store.durableDocument!).layers[id]?.snapshot.pos.x).toBe(22);
+  });
+
+  it('keeps baked presentation caches and moves their bounds with a keyboard nudge', () => {
+    const bitmap = { width: 800, height: 600 } as ImageBitmap;
+    const tmpCanvas = document.createElement('canvas');
+    const originalBounds = { x: 4, y: 6, width: 800, height: 600 };
+    const editableLayer = {
+      ...documentLayer('editable', 0, false),
+      bitmap,
+      tmpCanvas,
+      presentationBounds: originalBounds,
+    };
+    const result = setupWithDocument({ [editableLayer.id]: editableLayer });
+    const id = editableLayer.id;
+    act(() => result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'reposition' }));
+    const nudgeFromThisRender = result.current.layers.nudgeLayerByKeyboard;
+
+    act(() => {
+      expect(nudgeFromThisRender({ id, deltaX: 1, deltaY: -1, distance: 2 })).toBe(true);
+    });
+
+    expect(result.current.store.layers[id]?.bitmap).toBe(bitmap);
+    expect(result.current.store.layers[id]?.tmpCanvas).toBe(tmpCanvas);
+    expect(result.current.store.layers[id]?.presentationBounds).toEqual({ x: 6, y: 4, width: 800, height: 600 });
+  });
+
+  it('clears only an identity Move preview before applying a keyboard nudge', () => {
+    const result = setupWithEditableLayer();
+    const id = result.current.store.activeLayerId!;
+    act(() => {
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'reposition' });
+    });
+    act(() => {
+      expect(
+        result.current.layers.tempUpdateLayer({ id, toolArgs: { toolName: 'reposition', move: { x: 0, y: 0 } } })
+      ).toBe(true);
+    });
+    expect(result.current.store.previewLayers.current[id]).toBeDefined();
+
+    const nudgeFromThisRender = result.current.layers.nudgeLayerByKeyboard;
+    act(() => {
+      expect(nudgeFromThisRender({ id, deltaX: 1, deltaY: 0, distance: 1 })).toBe(true);
+    });
+
+    expect(result.current.store.previewLayers.current[id]).toBeUndefined();
+    expect(result.current.store.layers[id]?.pos.x).toBe(1);
+    expect(result.current.store.history).toHaveLength(2);
+    expect(result.current.store.history[1]).toMatchObject({
+      actionName: TOOL_ACTION,
+      layerId: id,
+      args: { toolName: 'reposition', move: { x: 1, y: 0 } },
+    });
+  });
+
   it('commits a previewed blur as one retained operation and one history entry', () => {
     const result = setup();
     act(() => {
@@ -189,6 +306,100 @@ describe('useLayers retained history commits', () => {
     expect(result.current.store.history).toMatchObject([
       { actionName: TOOL_ACTION, layerId: layer.id, args: { toolName: 'blur', radius: 12 } },
     ]);
+  });
+
+  it('flushes a preview over same-turn properties and plans against the live timeline', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      editable: documentLayer('editable', 1, false),
+      top: documentLayer('top', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    act(() => result.current.layers.setActiveLayer('editable'));
+    const id = 'editable';
+    const tempUpdateLayer = result.current.layers.tempUpdateLayer;
+    const toggleVisibility = result.current.layers.toggleVisibility;
+    const updateLayer = result.current.layers.updateLayer;
+    const moveLayerAfter = result.current.layers.moveLayerAfter;
+    const commitDirtyTool = result.current.layers.commitDirtyTool;
+
+    act(() => {
+      expect(tempUpdateLayer({ id, toolArgs: { toolName: 'blur', radius: 12 } })).toBe(true);
+      toggleVisibility(id);
+      updateLayer(id, { name: 'Renamed during Blur' }, RENAME_LAYER_ACTION);
+      updateLayer(id, { opacity: 0.42 }, SET_LAYER_OPACITY_ACTION);
+      updateLayer(id, { fillOpacity: 0.6 }, SET_LAYER_FILL_OPACITY_ACTION);
+      updateLayer(id, { blendMode: 'multiply' }, SET_LAYER_BLEND_MODE_ACTION);
+      moveLayerAfter(id, 'top');
+      commitDirtyTool();
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]).toMatchObject({
+      name: 'Renamed during Blur',
+      visible: false,
+      opacity: 0.42,
+      fillOpacity: 0.6,
+      blendMode: 'multiply',
+    });
+    expect(store.layers[id]!.order).toBeGreaterThan(store.layers.top!.order);
+    expect(store.history.slice(1).map((entry) => entry.actionName)).toEqual([
+      HIDE_LAYER_ACTION,
+      RENAME_LAYER_ACTION,
+      SET_LAYER_OPACITY_ACTION,
+      SET_LAYER_FILL_OPACITY_ACTION,
+      SET_LAYER_BLEND_MODE_ACTION,
+      REORDER_ACTION,
+      TOOL_ACTION,
+    ]);
+    expect(planHistoryAppend.mock.calls.at(-1)?.[0]).toMatchObject({
+      item: { layerId: id, actionName: TOOL_ACTION },
+      timeline: { cursor: 6, branchRevision: 6 },
+    });
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    const expectedProperties = {
+      name: store.layers[id]!.name,
+      visible: store.layers[id]!.visible,
+      opacity: store.layers[id]!.opacity,
+      fillOpacity: store.layers[id]!.fillOpacity,
+      blendMode: store.layers[id]!.blendMode,
+      order: store.layers[id]!.order,
+    };
+    expect(legacyReplay.layers[id]).toMatchObject(expectedProperties);
+    expect(durableReplay.layers[id]?.snapshot).toMatchObject(expectedProperties);
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('drops a staged preview if the layer becomes locked before it is flushed', () => {
+    const result = setupWithEditableLayer();
+    const id = result.current.store.activeLayerId!;
+    const tempUpdateLayer = result.current.layers.tempUpdateLayer;
+    const updateLayer = result.current.layers.updateLayer;
+    const commitDirtyTool = result.current.layers.commitDirtyTool;
+
+    act(() => {
+      expect(tempUpdateLayer({ id, toolArgs: { toolName: 'blur', radius: 12 } })).toBe(true);
+      updateLayer(id, { locked: true }, LOCK_LAYER_ACTION);
+      commitDirtyTool();
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]?.locked).toBe(true);
+    expect(store.history.map((entry) => entry.actionName)).toEqual([OPEN_DOCUMENT_ACTION, LOCK_LAYER_ACTION]);
+    expect(store.previewLayers.current[id]).toBeUndefined();
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.locked).toBe(true);
   });
 
   it('records nothing for a commit with no preview to promote', () => {
@@ -241,6 +452,135 @@ describe('useLayers retained history commits', () => {
         args: { layerToMoveId: 'bottom', afterWhichLayerId: 'top' },
       },
     ]);
+  });
+
+  it('rebases repeated retained relative arrangements against the live order', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      a: documentLayer('a', 1, false),
+      b: documentLayer('b', 2, false),
+      c: documentLayer('c', 3, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    act(() => result.current.layers.setActiveLayer('a'));
+    const arrangeFromThisRender = result.current.layers.arrangeLayer;
+
+    act(() => {
+      arrangeFromThisRender('bring-forward');
+      arrangeFromThisRender('bring-forward');
+    });
+
+    const store = result.current.store;
+    const order = (layers: LayersRecord) =>
+      Object.values(layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id);
+    expect(order(store.layers)).toEqual(['base', 'b', 'c', 'a']);
+    expect(store.history.slice(1)).toMatchObject([
+      { actionName: REORDER_ACTION, args: { layerToMoveId: 'a', afterWhichLayerId: 'b' } },
+      { actionName: REORDER_ACTION, args: { layerToMoveId: 'a', afterWhichLayerId: 'c' } },
+    ]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(order(legacyReplay.layers)).toEqual(order(store.layers));
+    expect(
+      Object.entries(durableReplay.layers)
+        .sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order)
+        .map(([id]) => id)
+    ).toEqual(order(store.layers));
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('refuses a retained reorder when the live layer becomes locked in the same turn', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+      top: documentLayer('top', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const updateFromThisRender = result.current.layers.updateLayer;
+    const moveFromThisRender = result.current.layers.moveLayerAfter;
+
+    act(() => {
+      updateFromThisRender('target', { locked: true }, LOCK_LAYER_ACTION);
+      moveFromThisRender('target', 'top');
+    });
+
+    const store = result.current.store;
+    const order = (layers: LayersRecord) =>
+      Object.values(layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id);
+    expect(store.layers.target?.locked).toBe(true);
+    expect(order(store.layers)).toEqual(['base', 'target', 'top']);
+    expect(store.history.map((entry) => entry.actionName)).toEqual([OPEN_DOCUMENT_ACTION, LOCK_LAYER_ACTION]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(order(legacyReplay.layers)).toEqual(order(store.layers));
+    expect(
+      Object.entries(durableReplay.layers)
+        .sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order)
+        .map(([id]) => id)
+    ).toEqual(order(store.layers));
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('does not append a reorder after the moved layer is removed in the same turn', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+      top: documentLayer('top', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const removeFromThisRender = result.current.layers.removeLayer;
+    const moveFromThisRender = result.current.layers.moveLayerAfter;
+
+    act(() => {
+      removeFromThisRender('target');
+      moveFromThisRender('target', 'top');
+    });
+
+    const store = result.current.store;
+    expect(store.layers.target).toBeUndefined();
+    expect(store.history.map((entry) => entry.actionName)).toEqual([OPEN_DOCUMENT_ACTION, REMOVE_ACTION]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(legacyReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(Object.keys(durableReplay.layers).sort()).toEqual(Object.keys(store.layers).sort());
+    expect(store.durableStatus).toBe('current');
   });
 
   it('records a removal and leaves the deleted record without bitmaps', () => {
@@ -409,6 +749,246 @@ describe('useLayers removeLayer', () => {
     expect(planHistoryAppend).not.toHaveBeenCalled();
     expect(result.current.store.history).toBe(before);
   });
+
+  it('rebases a retained removal callback after a same-turn append', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const createBlankFromThisRender = result.current.layers.createBlankLayer;
+    const removeFromThisRender = result.current.layers.removeLayer;
+
+    act(() => {
+      createBlankFromThisRender({
+        color: '#ff0000',
+        opacity: 0.75,
+        isBedrock: false,
+        pos: { x: 16, y: 12, width: 20, height: 20 },
+      });
+      removeFromThisRender('target');
+    });
+
+    const store = result.current.store;
+    const appendedLayerId = store.history[1]?.layerId;
+    expect(store.history).toHaveLength(3);
+    expect(store.history[2]).toMatchObject({ actionName: REMOVE_ACTION, layerId: 'target' });
+    expect(store.layers.target).toBeUndefined();
+    expect(appendedLayerId).toBeTruthy();
+    expect(store.layers[appendedLayerId!]).toBeDefined();
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(legacyReplay.layers).sort());
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(durableReplay.layers).sort());
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('resolves a removed insertion anchor against the live active layer', async () => {
+    const initialLayers = {
+      a: documentLayer('a', 0, false),
+      b: documentLayer('b', 1, false),
+      c: documentLayer('c', 2, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const createBlankFromThisRender = result.current.layers.createBlankLayer;
+    const removeFromThisRender = result.current.layers.removeLayer;
+
+    await act(async () => {
+      removeFromThisRender('b');
+      createBlankFromThisRender(
+        {
+          color: '#ff0000',
+          opacity: 1,
+          isBedrock: false,
+          pos: { x: 16, y: 12, width: 20, height: 20 },
+        },
+        false,
+        'b'
+      );
+      await Promise.resolve();
+    });
+
+    const store = result.current.store;
+    const createdId = store.history.at(-1)?.layerId;
+    expect(store.history.slice(1)).toMatchObject([
+      { actionName: REMOVE_ACTION, layerId: 'b' },
+      { actionName: NEW_LAYER_ACTION, insertAfterLayerId: 'a' },
+    ]);
+    expect(createdId).toBeTruthy();
+    expect(store.layers.b).toBeUndefined();
+    expect(
+      Object.values(store.layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id)
+    ).toEqual(['a', createdId, 'c']);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(
+      Object.values(legacyReplay.layers)
+        .sort((left, right) => left.order - right.order)
+        .map((item) => item.id)
+    ).toEqual(['a', createdId, 'c']);
+    expect(
+      Object.entries(durableReplay.layers)
+        .sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order)
+        .map(([id]) => id)
+    ).toEqual(['a', createdId, 'c']);
+  });
+
+  it('refuses retained source replacement and rotated crop callbacks after a same-turn removal', () => {
+    const initialLayers = {
+      a: documentLayer('a', 0, false),
+      b: documentLayer('b', 1, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const removeFromThisRender = result.current.layers.removeLayer;
+    const replaceFromThisRender = result.current.layers.replaceLayerSource;
+    const cropFromThisRender = result.current.layers.applyDocumentCrop;
+    let replaced: Layer | null | undefined;
+    let cropped: boolean | undefined;
+
+    act(() => {
+      removeFromThisRender('a');
+      replaced = replaceFromThisRender('a', {
+        kind: 'tool',
+        args: { toolName: 'text', text: 'Replacement' } as ToolArgs,
+        pos: { x: 0, y: 0, width: 40, height: 20 },
+      });
+      cropped = cropFromThisRender({ x1: 0, y1: 0, x2: 400, y2: 300 }, 15);
+    });
+
+    const store = result.current.store;
+    expect(replaced).toBeNull();
+    expect(cropped).toBe(false);
+    expect(store.layers.a).toBeUndefined();
+    expect(store.layers.b).toBeDefined();
+    expect(store.history).toHaveLength(2);
+    expect(store.history[1]).toMatchObject({ actionName: REMOVE_ACTION, layerId: 'a' });
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(legacyReplay.layers)).toEqual(['b']);
+    expect(Object.keys(durableReplay.layers)).toEqual(['b']);
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('keeps a removal and rename from retained same-render callbacks consistent', () => {
+    const initialLayers = {
+      a: documentLayer('a', 0, false),
+      b: documentLayer('b', 1, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const removeFromThisRender = result.current.layers.removeLayer;
+    const updateFromThisRender = result.current.layers.updateLayer;
+
+    act(() => {
+      removeFromThisRender('a');
+      updateFromThisRender('b', { name: 'Renamed B' }, RENAME_LAYER_ACTION);
+    });
+
+    const store = result.current.store;
+    expect(store.layers).toMatchObject({ b: { id: 'b', name: 'Renamed B' } });
+    expect(store.layers.a).toBeUndefined();
+    expect(store.deletedLayers.a).toMatchObject({ id: 'a', bitmap: null, tmpCanvas: null });
+    expect(store.history).toHaveLength(3);
+    expect(store.history.slice(1)).toMatchObject([
+      { actionName: REMOVE_ACTION, layerId: 'a' },
+      { actionName: RENAME_LAYER_ACTION, layerId: 'b', args: { name: 'Renamed B' } },
+    ]);
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(legacyReplay.layers).sort());
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(durableReplay.layers).sort());
+    expect(legacyReplay.layers.b?.name).toBe('Renamed B');
+    expect(durableReplay.layers.b?.snapshot.name).toBe('Renamed B');
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('refuses a retained removal callback after the document is replaced', () => {
+    const result = setupWithDocument({
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+    });
+    const removeFromOutgoingDocument = result.current.layers.removeLayer;
+    const replacementLayers = { target: documentLayer('target', 0, false) };
+    const replacementFrame = documentFrameFromSize(documentSize);
+
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'replacement-document',
+          history: [
+            {
+              id: 'replacement-baseline',
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: 'target',
+              documentSource: { layers: replacementLayers, size: documentSize, frame: replacementFrame },
+            },
+          ],
+          historyIndex: 0,
+          updates: {
+            layers: replacementLayers,
+            totalSize: documentSize,
+            documentFrame: replacementFrame,
+            hasImage: true,
+          },
+        },
+      });
+    });
+    const replacementHistory = result.current.store.history;
+
+    act(() => {
+      removeFromOutgoingDocument('target');
+    });
+
+    expect(result.current.store.documentId).toBe('replacement-document');
+    expect(result.current.store.layers.target).toBeDefined();
+    expect(result.current.store.history).toBe(replacementHistory);
+  });
 });
 
 describe('useLayers layer-property writers', () => {
@@ -442,6 +1022,70 @@ describe('useLayers layer-property writers', () => {
       operation: { kind: 'set-layer-properties', layerId: id, patch: { opacity: 0.42 } },
     });
     expect(store.durableDocument!.cursor).toBe(0);
+  });
+
+  it('rebases a retained property callback after a same-turn append', () => {
+    const initialLayers = {
+      base: documentLayer('base', 0),
+      target: documentLayer('target', 1, false),
+    };
+    const result = setupWithDocument(initialLayers);
+    const createBlankFromThisRender = result.current.layers.createBlankLayer;
+    const updateFromThisRender = result.current.layers.updateLayer;
+
+    act(() => {
+      createBlankFromThisRender({
+        color: '#ff0000',
+        opacity: 0.75,
+        isBedrock: false,
+        pos: { x: 16, y: 12, width: 20, height: 20 },
+      });
+      updateFromThisRender('target', { opacity: 0.42 }, SET_LAYER_OPACITY_ACTION);
+    });
+
+    const store = result.current.store;
+    const appendedLayerId = store.history[1]?.layerId;
+    expect(store.history).toHaveLength(3);
+    expect(store.history[2]).toMatchObject({
+      actionName: SET_LAYER_OPACITY_ACTION,
+      layerId: 'target',
+      args: { opacity: 0.42 },
+    });
+    expect(store.layers.target?.opacity).toBe(0.42);
+    expect(appendedLayerId).toBeTruthy();
+    expect(store.layers[appendedLayerId!]).toBeDefined();
+
+    const legacyReplay = replayHistory(
+      store.history,
+      store.historyIndex,
+      store.totalSize,
+      {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (currentLayer) => currentLayer,
+      },
+      store.documentFrame
+    );
+    const durableReplay = replayDurableDocument(store.durableDocument!);
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(legacyReplay.layers).sort());
+    expect(Object.keys(store.layers).sort()).toEqual(Object.keys(durableReplay.layers).sort());
+    expect(store.durableStatus).toBe('current');
+  });
+
+  it('refuses layer-property writes while a document gesture owns the document', () => {
+    const editableLayer = documentLayer('editable', 0, false);
+    const result = setupWithDocument({ [editableLayer.id]: editableLayer });
+    const history = result.current.store.history;
+    expect(claimDocumentGesture('patch-tool', 77)).toBe(true);
+
+    act(() => {
+      result.current.layers.updateLayer('editable', { opacity: 0.42 }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.removeLayer('editable');
+    });
+
+    expect(result.current.store.layers.editable?.opacity).toBe(1);
+    expect(result.current.store.layers.editable).toBeDefined();
+    expect(result.current.store.history).toBe(history);
   });
 
   it('routes a blend-mode edit through the append boundary and durable property operation', () => {
@@ -551,6 +1195,31 @@ describe('useLayers layer-property writers', () => {
     expect(result.current.store.layers[id].operations[0]?.kind).toBe('affine-transform');
   });
 
+  it('keeps the unpromoted blank raster through a live rotated crop', () => {
+    const id = 'blank-layer';
+    const raster = document.createElement('canvas');
+    const blankLayer: Layer = {
+      ...documentLayer(id, 0, false),
+      tmpCanvas: raster,
+      bitmap: null,
+      presentationBounds: null,
+    };
+    const result = setupWithDocument({ [id]: blankLayer });
+    let committed = false;
+
+    act(() => {
+      committed = result.current.layers.applyDocumentCrop({ x1: 30, y1: 40, x2: 300, y2: 250 }, 17);
+    });
+
+    expect(committed).toBe(true);
+    expect(result.current.store.layers[id]).toMatchObject({
+      tmpCanvas: raster,
+      bitmap: null,
+      presentationBounds: null,
+    });
+    expect(result.current.store.layers[id].operations).toHaveLength(1);
+  });
+
   it('keeps an unrotated crop as the existing frame-only history operation', () => {
     const result = setupWithEditableLayer();
     let committed = false;
@@ -643,6 +1312,36 @@ describe('useLayers layer-property writers', () => {
     // The document baseline is not a durable entry, so the cursor lags the
     // legacy one and must never lead it.
     expect(store.durableDocument!.cursor).toBeLessThan(store.historyIndex);
+  });
+
+  it('rebases repeated retained visibility toggles against the live layer state', () => {
+    const result = setupWithDocument();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const toggleFromThisRender = result.current.layers.toggleVisibility;
+
+    act(() => {
+      toggleFromThisRender(id);
+      toggleFromThisRender(id);
+    });
+
+    const store = result.current.store;
+    expect(store.layers[id]?.visible).toBe(true);
+    expect(store.history.slice(1).map((entry) => entry.actionName)).toEqual([HIDE_LAYER_ACTION, SHOW_LAYER_ACTION]);
+    expect(store.history.slice(1).map((entry) => entry.args)).toEqual([{ visible: false }, { visible: true }]);
+    expect(
+      replayHistory(
+        store.history,
+        store.historyIndex,
+        store.totalSize,
+        {
+          createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+            createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+          applyRasterTool: (layer) => layer,
+        },
+        store.documentFrame
+      ).layers[id]?.visible
+    ).toBe(true);
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.visible).toBe(true);
   });
 
   it('applies only the derived property to the runtime layer, not every field the caller passed', () => {

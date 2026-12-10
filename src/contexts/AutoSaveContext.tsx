@@ -12,7 +12,7 @@ import {
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
-import { useApp } from '../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
 import { loadAutosave, saveAutosave, clearAutosave, isAutosaveAvailable } from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
@@ -23,6 +23,17 @@ import type { TextToolArgs } from '../tools/text.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
+
+/** Whether two records describe the same stored copy, not merely the same document. */
+function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
+  return (
+    left.savedAt === right.savedAt &&
+    left.documentId === right.documentId &&
+    left.documentRevision === right.documentRevision &&
+    left.branchRevision === right.branchRevision &&
+    left.historyIndex === right.historyIndex
+  );
+}
 
 function textDraftContentKey(args: TextToolArgs): string {
   const { rect, editingLayerId, placeholderUntouched, ...content } = args;
@@ -130,6 +141,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
   const [isCheckingAutosave, setIsCheckingAutosave] = useState(() => isAutosaveAvailable());
+  // Read by the save effect without becoming its dependency: the check finishing must not restart the
+  // save debounce.
+  const isCheckingAutosaveRef = useRef(isCheckingAutosave);
+  useLayoutEffect(() => {
+    isCheckingAutosaveRef.current = isCheckingAutosave;
+  }, [isCheckingAutosave]);
   const [pendingAutosave, setPendingAutosave] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
@@ -262,7 +279,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // from a crashed previous session is preserved until the user acts on it.
         const wasDirty = prevHadUnsavedWorkRef.current;
         const documentChanged = prevDocumentIdRef.current !== documentId;
-        if (wasDirty || documentChanged) {
+        // Until the startup check has finished, a stored copy may exist that the user has not been
+        // offered yet; replacing the document then must not delete it unseen.
+        if (wasDirty || (documentChanged && !isCheckingAutosaveRef.current)) {
           void clearStoredAutosave().catch((error) => {
             console.error('AutoSave: Failed to clear stored autosave', error);
           });
@@ -419,8 +438,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   }, [performAutosave]);
 
   const recoverFromAutosave = useCallback(async () => {
-    if (!autosaveMetadata || recovering) return;
+    if (!autosaveMetadata || recoveringRef.current) return;
 
+    // Any document replacement the user starts after this point wins over this recovery.
+    const startedAtRevision = documentImportRevision();
     setDismissError(null);
     setRecovering(true);
     recoveringRef.current = true;
@@ -429,30 +450,48 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       if (!record) return;
 
       const { size, layers: psdLayers, warnings } = await loadPsd(record.buffer);
-      await setImageFromUploadRef.current({
-        fileName: record.metadata.fileName,
-        document: { size, layers: psdLayers, warnings },
-      });
-      await clearStoredAutosave();
-      setAutosaveMetadata(null);
+      // The recovered document is still unsaved work, so the stored copy is kept: it is the only
+      // durable copy until a newer autosave of this document commits over it, or the user saves
+      // or explicitly dismisses. Clearing it here lost the work on the next reload.
+      const opened = await setImageFromUploadRef.current(
+        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings } },
+        { hasUnsavedChanges: true, startedAtRevision }
+      );
+      // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
+      if (opened) setAutosaveMetadata(null);
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
       recoveringRef.current = false;
       setRecovering(false);
     }
-  }, [autosaveMetadata, recovering, clearStoredAutosave]);
+  }, [autosaveMetadata]);
 
   const dismissAutosave = useCallback(async () => {
+    // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
+    if (!autosaveMetadata || recoveringRef.current) return;
+    const offered = autosaveMetadata;
     setDismissError(null);
     try {
-      await clearStoredAutosave();
-      setAutosaveMetadata(null);
+      // Delete only the copy the prompt offered. If a newer copy has replaced it since, the
+      // offered copy is already gone and the newer one is not the user's to lose by this click.
+      let newerCopy: AutosaveMetadata | null = null;
+      await enqueueStorageOperation(async () => {
+        const record = await loadAutosave();
+        if (record && !sameAutosaveCopy(record.metadata, offered)) {
+          newerCopy = record.metadata;
+          return;
+        }
+        autosaveGenerationRef.current += 1;
+        storedVersionRef.current = null;
+        if (record) await clearAutosave();
+      });
+      setAutosaveMetadata(newerCopy);
     } catch (error) {
       console.error('AutoSave: Failed to dismiss recovery copy', error);
       setDismissError('Could not clear the recovery copy. Please try again.');
     }
-  }, [clearStoredAutosave]);
+  }, [autosaveMetadata, enqueueStorageOperation]);
 
   const value = useMemo<AutoSaveContextType>(
     () => ({

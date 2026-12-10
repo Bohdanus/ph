@@ -1,7 +1,7 @@
 import type { ToolDescription } from './types.ts';
 
 export const transformDescriptions: Record<
-  'reposition' | 'transform' | 'levels' | 'invert' | 'color',
+  'reposition' | 'transform' | 'levels' | 'invert' | 'curves' | 'filter' | 'color',
   ToolDescription
 > = {
   reposition: {
@@ -474,6 +474,161 @@ export const transformDescriptions: Record<
       'https://helpx.adobe.com/photoshop/web/get-set-up/preferences-and-settings/keyboard-shortcuts.html',
       'https://community.adobe.com/questions-712/where-is-the-invert-command-1172919',
       'https://www.adobe.com/products/photoshop/invert-mask.html',
+    ],
+  },
+
+  curves: {
+    photoshopName: 'Curves — the Image > Adjustments command, not a Tools panel Tool',
+    summary:
+      "Photoshop's Curves remaps tones through a draggable curve for the whole image or for one colour channel at a time.",
+    purpose:
+      "Curves is the fine-grained tonal and colour correction: instead of three Levels sliders it gives a curve whose horizontal axis is the input value and whose vertical axis is the output value, and any number of points can be placed on it. Dragging a point up lightens that tonal range and dragging it down darkens it, and the points stay anchored until they are moved, so one tonal area can be changed while the others are left alone. The curve can be edited for the composite RGB image or for the red, green or blue channel separately, which is how a colour cast is removed or a toned look is built. Chosen from Image > Adjustments it changes the layer's pixels directly; the non-destructive route is a Curves adjustment layer.",
+    options: [
+      {
+        control: 'Channel',
+        detail:
+          'Menu that chooses which curve is shown and edited: the composite RGB curve, or the Red, Green or Blue channel.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/Curves/Curves.tsx:24',
+      },
+      {
+        control: 'Curve',
+        detail:
+          'The plot itself: click to add a point, drag to move it, and delete a point to remove it. THIS APP DIVERGES: at most 16 points per curve, the end points move vertically only, and the curve is a monotone cubic spline, which cannot overshoot between points. Whether Photoshop interpolates with the same spline is not established here.',
+        status: 'partial',
+        appRef: 'src/components/ToolbarsRight/Curves/CurveEditor.tsx:1',
+      },
+      {
+        control: 'Preset',
+        detail:
+          'Menu of saved and predefined curve sets. THIS APP DIVERGES: no preset menu and no way to save a curve.',
+        status: 'missing',
+      },
+      {
+        control: 'Auto',
+        detail:
+          'Applies an automatic correction using the current Auto Color Correction Options. THIS APP DIVERGES: no Auto button.',
+        status: 'missing',
+      },
+      {
+        control: 'On-image adjustment tool',
+        detail: 'Drag in the image to move the curve at the tone under the cursor. THIS APP DIVERGES: not implemented.',
+        status: 'missing',
+      },
+      {
+        control: 'Eyedroppers',
+        detail:
+          'Set the black point, grey point and white point from a pixel in the image. THIS APP DIVERGES: not implemented.',
+        status: 'missing',
+      },
+      {
+        control: 'Show Clipping',
+        detail: 'Shows which pixels the black and white points would clip. THIS APP DIVERGES: not implemented.',
+        status: 'missing',
+      },
+      {
+        control: 'Preview',
+        detail:
+          'Shows the adjustment on the image while the dialog is open. THIS APP DIVERGES: no live preview; the adjustment is computed once, when Apply is pressed.',
+        status: 'missing',
+      },
+    ],
+    modifiers: [],
+    shortcuts: [
+      {
+        keys: 'Cmd+M',
+        action:
+          'Open the Curves dialog from Image > Adjustments. THIS APP DIVERGES: not bound here; Curves is reached from the menu only.',
+      },
+    ],
+    implementation: 'partial',
+    implementationRefs: [
+      'src/tools/curves.ts:33',
+      'src/util/curves-adjust.ts:84',
+      'src/tools/toolProcessors.ts:314',
+      'src/hooks/useApplyCurves.ts:21',
+      'src/components/ToolbarsRight/Curves/Curves.tsx:24',
+      'src/components/DesktopHeader/DesktopHeader.tsx:133',
+    ],
+    appNotes:
+      "Curves is a destructive command here, as Image > Adjustments > Curves is in Photoshop: Apply commits one raster history state to the active layer and clips to the active selection, with a feathered or anti-aliased edge blended by its selection coverage. There is no adjustment layer, so a Curves adjustment cannot be re-edited afterwards. The tool is partial rather than implemented because the dialog around the curve is mostly absent (see the options above) and because the combination order of the composite and channel curves is an unverified assumption: the app runs the composite curve first and each channel curve second, on the strength of one community answer about Photoshop, with no Adobe statement found, and another editor runs them the other way round. The curves work on 8-bit sRGB values; there is no 16-bit or HDR path. Alpha is left as it is. The command refuses the bedrock layer, as Invert does, and does nothing while another tool's live preview is uncommitted on the layer. Provenance: when this entry was written Adobe's Curves page was retrieved but only its navigation came back, not the article body, so the option names above rest on the earlier Adobe manual page and on a third-party shortcut list, and they have not been checked against the current article.",
+    sources: [
+      'https://helpx.adobe.com/photoshop/desktop/adjust-color/color-corrections/adjust-color-and-tone-with-curves.html',
+      'https://www.manualsdir.com/manuals/753896/adobe-photoshop-cs4.html?page=178',
+      'https://jkost.com/blog/2019/10/working-with-the-curves-in-photoshop.html',
+      'https://www.uniquephoto.com/community/qa/how-do-the-rgb-and-individual-channel-curves-interact-in-a-single-photoshop-curves-adjustment',
+    ],
+  },
+
+  filter: {
+    photoshopName: 'Filter Gallery — the Filter menu command, not a Tools panel Tool',
+    summary:
+      "Photoshop's Filter Gallery stacks several filters on the active layer, each applied to the result of the ones below it, with a live preview.",
+    purpose:
+      'The Filter Gallery applies more than one filter in one pass: a filter is chosen from the gallery, a new effect layer adds a second, and the list of applied filters can be reordered, hidden or deleted before the result is committed. Each filter works on the result of the filters below it, so the order changes the outcome. On a Smart Object the stack stays editable as a Smart Filter; on a normal layer it changes the pixels.',
+    options: [
+      {
+        control: 'Filter list',
+        detail:
+          'The categories of filters the gallery offers. THIS APP DIVERGES: only Invert is available, as the first filter verified end to end; a few other filters are listed and disabled with the reason. Photoshop does not offer Invert in the gallery at all: it is an Image > Adjustments command there.',
+        status: 'partial',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+      {
+        control: 'New effect layer',
+        detail: 'Adds another filter on top of the stack.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+      {
+        control: 'Show/hide effect',
+        detail: 'The eye beside an applied filter turns it off without removing it.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+      {
+        control: 'Delete effect layer',
+        detail: 'Removes the selected filter from the stack.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+      {
+        control: 'Reorder',
+        detail:
+          'Dragging an applied filter to a new position in the list. THIS APP DIVERGES: up and down buttons instead of dragging.',
+        status: 'partial',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+      {
+        control: 'Filter settings',
+        detail:
+          'Each filter’s own sliders and options. THIS APP DIVERGES: Invert has none, and no other filter is available yet.',
+        status: 'missing',
+      },
+      {
+        control: 'Preview and zoom',
+        detail:
+          'The large preview pane and its zoom. THIS APP DIVERGES: the preview is drawn on the canvas itself, at the canvas zoom, with no separate pane.',
+        status: 'partial',
+        appRef: 'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      },
+    ],
+    modifiers: [],
+    shortcuts: [],
+    implementation: 'partial',
+    implementationRefs: [
+      'src/tools/filter.ts:1',
+      'src/filters/filter-stack.ts:1',
+      'src/filters/webgl2-filter-runner.ts:1',
+      'src/tools/toolProcessors.ts:1',
+      'src/components/ToolbarsRight/FilterGallery/FilterGallery.tsx:1',
+      'src/components/DesktopHeader/DesktopHeader.tsx:1',
+    ],
+    appNotes:
+      'Destructive on a normal layer, as Photoshop is outside Smart Objects: Apply commits one raster history state to the active layer, clipped to the active selection; Cancel discards the preview and records nothing. Switching tools while a preview is showing commits it, as Brightness/Contrast does. Filters run on the GPU through WebGL2 with an integer pipeline that is byte-identical to the CPU reference, which replay falls back to where WebGL2 is missing, so a document reopens with the same pixels on any device. There are no Smart Filters here. This is the first slice of the PEWORK-153 intake of the impl/ai-filters-phase1-20261123 proposal; the rest of that proposal is not in this app.',
+    sources: [
+      'https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html',
+      'https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/filter-gallery.html',
     ],
   },
 

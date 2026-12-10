@@ -370,8 +370,10 @@ function expectOutgoingDocumentKilled(result: Result) {
   // would mean the replacement left no active layer at all, and a stale id would mean
   // it named a layer the new document does not have. `Object.keys(layers)[0]` is not
   // the answer — key order is insertion order, which is not layer order.
-  expect(store.activeLayerId).toBeTruthy();
-  expect(store.layers).toHaveProperty(store.activeLayerId as string);
+  expect(store.activeLayerId).not.toBeNull();
+  expect(typeof store.activeLayerId).toBe('string');
+  expect(store.activeLayerId!.length).toBeGreaterThan(0);
+  expect(store.layers).toHaveProperty(store.activeLayerId!);
   expect(store.selections).toEqual([]);
   expect(store.activeSelectionId).toBeNull();
   expect(store.selectionDraft).toEqual({ status: 'idle' });

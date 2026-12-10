@@ -56,11 +56,14 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`HISTORY-MIGRATION.md`](HISTORY-MIGRATION.md)                               | The durable-history migration contract and cutover sequence                   |
 | [`HISTORY-MIGRATION-AUDIT-20261107.md`](HISTORY-MIGRATION-AUDIT-20261107.md) | Dated audit of durable-history parity gates and open export findings          |
 
-## Architecture proposals
+## Architecture decisions and proposals
 
 | Document                                                                                                                   | Its one job                                                                                           |
 | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration |
+| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                   |
+| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                  |
+| [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                             |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                    |
 
 ## Working practice
@@ -74,6 +77,10 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                           | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Handoffs between Notion's Dot coordinator and authorized Codex repository work                       |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
+| [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
+| [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
+| [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
+| [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
 | [`CHAT-ID.md`](CHAT-ID.md)                                                                             | Resolving the host-native chat ID used in commit trailers                                            |
 | [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                             | Using Notion as verified project context through the official MCP connector                          |
 | [`KILO.md`](KILO.md)                                                                                   | The agent-facing Kilo config, including the parts no tracked file holds                              |
@@ -82,6 +89,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`TESTING.md`](TESTING.md)                                                                             | Every gate, what it proves, and what to read when it fails                                           |
 | [`E2E-MIRROR.md`](E2E-MIRROR.md)                                                                       | The `mirror` workflow: broad headless E2E runs and Linux baseline capture                            |
 | [`FREE-REMOTE-COMPUTE.md`](FREE-REMOTE-COMPUTE.md)                                                     | Targeted Linux/ARM64 checks on the project's remote EC2 host                                         |
+| [`LESSONS-LEARNED.md`](LESSONS-LEARNED.md)                                                             | Recurring gotchas with symptom, cause and fix (push gate, fetch refs, docs index, King)              |
 | [`FREE-COMPUTE-OPERATIONS.md`](FREE-COMPUTE-OPERATIONS.md)                                             | Current free-runner setup, safe credential discovery, and provider-specific checks                   |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)             | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/skills/parallel-test-hardening/SKILL.md`](../.kilo/skills/parallel-test-hardening/SKILL.md) | The wave-based workflow for hardening tests with small parallel agents                               |
@@ -89,22 +97,27 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`../.kilo/skills/adr-tracking/SKILL.md`](../.kilo/skills/adr-tracking/SKILL.md)                       | Kilo-local mirror of the ADR tracking procedure; keep identical to the repo skill                    |
 | [`../.kilo/skills/main-branch-sync/SKILL.md`](../.kilo/skills/main-branch-sync/SKILL.md)               | Kilo-local mirror of the main-branch diagnosis and safe landing procedure                            |
 | [`../.kilo/skills/pipeline-health/SKILL.md`](../.kilo/skills/pipeline-health/SKILL.md)                 | Kilo-local mirror of the pipeline-health procedure; keep identical to the repo skill                 |
+| [`../.kilo/skills/claude-desktop/SKILL.md`](../.kilo/skills/claude-desktop/SKILL.md)                   | Kilo-local mirror of the read-only Claude Desktop inspection procedure                               |
 | [`../README.md`](../README.md)                                                                         | Install, run, test, and the CI jobs — for a new clone                                                |
 | [`WSL-SETUP.md`](WSL-SETUP.md)                                                                         | Set up and run the project inside WSL2 on Windows                                                    |
 | [`../e2e/README.md`](../e2e/README.md)                                                                 | The Playwright suite: helpers, conventions, and how to add a spec                                    |
 | [`../e2e/MIGRATION-TODO.md`](../e2e/MIGRATION-TODO.md)                                                 | What the history migration left undone, in the e2e suite's own words                                 |
 | [`E2E-HARDENING-PLAN.md`](E2E-HARDENING-PLAN.md)                                                       | The e2e hardening campaign: who owns which file, what order, and what not to schedule again          |
+| [`CI-ISSUE-DETECTION.md`](CI-ISSUE-DETECTION.md)                                                       | CI issue detection machinery: config, scripts, and git operations                                    |
+| [`CI-ISSUE-DETECTION-PROBLEMS.md`](CI-ISSUE-DETECTION-PROBLEMS.md)                                     | Open problems in the CI issue detection machinery                                                    |
 
 ### Skills
 
 This is the entrypoint for repository procedures. Codex must open the selected `.skills/*.md`
-playbook explicitly; applicable Codex runtime skills live at
-`$CODEX_HOME/skills/<skill-name>/SKILL.md` (default `~/.codex/skills/`). Kilo runtime copies live
-under `.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
+playbook explicitly. Current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+are `.agents/skills/` in a repository and `~/.agents/skills/` for personal skills. Current
+[VS Code Copilot skill locations](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference)
+are project `.github/skills/` and personal `~/.copilot/skills/`. Kilo runtime copies live under
+`.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
 
 The tracked `.skills/` files are canonical for every procedure and its supporting files. General
-skills must be complete, byte-identical copies across `.skills/`, `.kilo/skills/`, and the Codex
-skill directory. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
+skills installed as runtime copies must be complete, byte-identical copies of their `.skills/`
+source. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
 host-specific skill in `.skills/` so it survives independently of ignored runtime copies. Kilo
 runtime skills are full copies, not abbreviated loaders. `AGENTS.md` states repository rules, a
 skill states a procedure, and an agent profile defines its tool permissions.
@@ -126,6 +139,7 @@ available in Kilo for Copilot workflows, but are not Codex skills.
 | [`../.skills/codex-chat-history.md`](../.skills/codex-chat-history.md)                 | Locate and query OpenAI Codex CLI session history from local SQLite state database and JSONL rollout files. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-chat-history.md`](../.skills/copilot-chat-history.md)             | Locate and query GitHub Copilot Chat panel and Agent sessions from Chronicle, agent-host, and JSONL stores. Read-only, local-first                                                                                                                                        |
 | [`../.skills/copilot-subagent-launch.md`](../.skills/copilot-subagent-launch.md)       | Launch and troubleshoot task-scoped subagents in GitHub Copilot Chat for VS Code                                                                                                                                                                                          |
+| [`../.skills/claude-desktop.md`](../.skills/claude-desktop.md)                         | Safely inspect Claude Desktop with supported workflows and read-only local access                                                                                                                                                                                         |
 | [`../.skills/free-model-agent-rotation.md`](../.skills/free-model-agent-rotation.md)   | Route bounded research, text-sweep, and simple review subtasks through currently free model providers without paid fallback                                                                                                                                               |
 | [`../.skills/free-model-chat-sweep.md`](../.skills/free-model-chat-sweep.md)           | Review Kilo and Codex history for free-model failure patterns, then apply evidence-backed expiring quarantine actions                                                                                                                                                     |
 | [`../.skills/hard-merge.md`](../.skills/hard-merge.md)                                 | Merge two branches with overlapping features, recovering requirements from chat history and arbitrating conflicts against Photoshop                                                                                                                                       |
@@ -165,6 +179,7 @@ Three homes for an open defect, split by what broke. A defect goes in one of the
 | [`../TEST-FLAKES.md`](../TEST-FLAKES.md)                                                                                                           | Intermittent and unreliable test behaviour                                            |
 | [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md)                                                                                               | Latent defects in the e2e suite's own code — none fails a current run                 |
 | [`handoffs/`](handoffs/)                                                                                                                           | One per branch review-and-merge, named `docs/handoffs/<branch>-<topic>.md`            |
+| [`handoffs/PEWORK-153-report.md`](handoffs/PEWORK-153-report.md)                                                                                   | Report for the filter intake: ADR audit, reproduced failures and the Invert slice     |
 | [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps             |
 | [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                              |
 | [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch |
@@ -178,19 +193,89 @@ point-in-time reports. These documents are **not
 current**, nothing in the live set depends on them, and they are not part of this
 hierarchy.
 
-| File                                         | What it is                                                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                    |
-| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                   |
-| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                    |
-| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                               |
-| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                     |
-| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                 |
-| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes |
-| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                     |
-| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                             |
-| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                             |
-| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                     |
+| File                                         | What it is                                                                                                                              |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
+| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
+| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
+| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
+| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
+| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
+| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
+| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
+| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
+| `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
+| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
+| `BLUR-GALLERY.md`                            | Blur Gallery CPU reference (PEWORK-195): radius fields, disc gather, highlight boost, limits                                            |
+| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
+| File                                         | What it is                                                                                                                              |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
+| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
+| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
+| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
+| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
+| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
+| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
+| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
+| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
+| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
+| `AUTO-ALIGN-BLEND.md`                        | ECC registration and Laplacian-pyramid fusion reference for Auto-Align/Auto-Blend (PEWORK-193): evidence, not-done list, open questions |
+| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
+| File                                         | What it is                                                                                                                              |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------            |
+| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
+| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
+| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
+| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
+| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
+| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
+| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
+| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
+| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
+| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
+| `PERSPECTIVE-WARP.md`                        | Perspective Warp model and Adaptive Wide Angle prototype brief (PEWORK-190): decisions, limits, open questions                          |
+| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
+| File                                         | What it is                                                                                                                              |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------            |
+| `../RECOVERY.md`                             | Preserves recovery instructions for an unreviewed inventory patch; do not apply wholesale                                               |
+| `../AUDIT-STASHED-DOCS.md`                   | Disposition record for three recovered stashed documents. Its two `docs/*.md` subjects are itself obsolete                              |
+| `../FOCUSED-REVIEW-2026-09-28.md`            | A dated four-subsystem review, recorded rather than fixed                                                                               |
+| `../HISTORY-MIGRATION-CONFLICT-AUDIT.md`     | The four artifacts the history migration left in conflict, and the checklist for auditing them                                          |
+| `HISTORY-MIGRATION-AUDIT-20261107.md`        | Read-only history migration audit at main `659ca8e`; findings are a dated snapshot, not current contract                                |
+| `../MERGE-INTEGRITY-AUDIT.md`                | What concurrent-branch work left unresolved: open merges, colliding handoff numbers, gates that miss a class                            |
+| `../ORCHESTRATION_GOTCHAS_RESEARCH.md`       | Dated, point-in-time evidence audit of parallel-agent coordination research and safeguards; revalidate before policy changes            |
+| `../MIGRATION_NEXT_STEPS_SUNDAY.md`          | The history-migration map, audited at `main` @ `f7757cf`                                                                                |
+| `../CANVAS-RESOLUTION-PLAN.md`               | A retina-resolution investigation and plan, scoped to `fix/canvas-contain-scale`                                                        |
+| `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
+| `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
+| `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
+| `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
+| `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
+| `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
+| `WAVELET-DENOISE.md`                         | Frequency separation, SWT denoise and Anscombe CPU reference (PEWORK-104/110/167): coverage and gaps                                    |
+| `WIENER-DECONVOLUTION.md`                    | PSF contract, convolution/FFT oracles and global Wiener CPU reference (PEWORK-106): contract, numbers, gaps                             |
+| `TV-RL-DECONVOLUTION.md`                     | TV-regularised Richardson-Lucy experiment versus the Wiener reference (PEWORK-106, 25E): formulation, halo, numbers, recommendation     |
+| `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
 
 `scripts/lib/worktree-inventory/curated.mjs` no longer carries `ref:` entries
 pointing to `TEST_ISSUES.md` (they were replaced with `AUDIT-STASHED-DOCS.md` refs

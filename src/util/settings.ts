@@ -8,6 +8,8 @@ import type { CropToolArgs } from '../tools/crop.ts';
 import type { BlurToolArgs } from '../tools/blur.ts';
 import type { ColorsToolArgs } from '../tools/colors.ts';
 import type { LevelsToolArgs } from '../tools/levels.ts';
+import type { CurvesToolArgs } from '../tools/curves.ts';
+import type { FilterToolArgs } from '../tools/filter.ts';
 import type { FillToolArgs } from '../tools/fill.ts';
 import type { ColorReplacementToolArgs } from '../tools/colorReplacement.ts';
 import type { RedEyeToolArgs } from '../tools/redEye.ts';
@@ -157,6 +159,10 @@ export function saveLastSettings(args: ToolArgs) {
     lastSavedSettings.color = cloneDeep(args as ColorsToolArgs);
   } else if (toolName === 'levels') {
     lastSavedSettings.levels = cloneDeep(args as LevelsToolArgs);
+  } else if (toolName === 'curves') {
+    lastSavedSettings.curves = cloneDeep(args as CurvesToolArgs);
+  } else if (toolName === 'filter') {
+    lastSavedSettings.filter = cloneDeep(args as FilterToolArgs);
   } else if (
     toolName === 'elliptical-selection' ||
     toolName === 'quick-selection' ||

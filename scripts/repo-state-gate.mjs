@@ -28,7 +28,7 @@
  * WHAT IT COSTS
  * -------------
  * Two git spawns per worktree — `rev-parse --absolute-git-dir` and
- * `diff --name-only --diff-filter=U` — plus one `worktree list`, so it scales with
+ * `ls-files --unmerged` — plus one `worktree list`, so it scales with
  * the fleet: seconds on a fleet of this repository's size. That is the right trade for
  * a command a person runs when they are about to land something, and the wrong trade
  * for a hook, which is the other half of why it is not one. The worktree count is
@@ -290,7 +290,9 @@ function mainCheckoutFinding(name, mainPath, detail) {
 }
 
 function readMainCheckoutStatus(mainPath) {
-  return spawnSync('git', ['status', '--porcelain=v1', '--untracked-files=all', '-z'], {
+  // A report: `--no-optional-locks` keeps `status` from refreshing and rewriting the
+  // designated checkout's index under `index.lock`, where a landing could be using it.
+  return spawnSync('git', ['--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '-z'], {
     cwd: mainPath,
     encoding: 'utf8',
     timeout: 10_000,

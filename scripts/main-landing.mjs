@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { readMergeHeadRefs, resolveWorktree } from './main-worktree-guard.mjs';
-import { readOperations } from './lib/git-operation-state.mjs';
+import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
 import { isNativeChatId } from './lib/native-chat-id.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { isProcessGroupIdentity, setProcessGroupIdentityTitle } from './lib/ph-lock/group-identity.mjs';
@@ -51,6 +51,7 @@ import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './
 import { buildLandingMessage } from './lib/landing/message.mjs';
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
 const HEARTBEAT_MS = 30_000;
@@ -365,16 +366,29 @@ function processState(owner) {
 }
 
 function mainGitState(paths) {
-  const status = gitResult(['-C', paths.mainPath, 'status', '--porcelain=v1', '--untracked-files=all']);
+  // Read-only on purpose: neither probe may refresh and rewrite the designated
+  // checkout's index. `status` honours `--no-optional-locks`; `git diff` does not, so
+  // the unmerged paths come from `ls-files --unmerged` via `unmergedPaths`.
+  const status = gitResult([
+    '-C',
+    paths.mainPath,
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v1',
+    '--untracked-files=all',
+  ]);
   if (status.status !== 0) throw new Error((status.stderr || status.stdout || 'main status failed').trim());
-  const unmerged = gitResult(['-C', paths.mainPath, 'diff', '--name-only', '--diff-filter=U', '-z']);
-  if (unmerged.status !== 0)
-    throw new Error((unmerged.stderr || unmerged.stdout || 'unmerged-path check failed').trim());
+  let unmerged;
+  try {
+    unmerged = unmergedPaths(paths.mainPath);
+  } catch (error) {
+    throw new Error(String(error?.stderr || error?.message || 'unmerged-path check failed').trim());
+  }
   return {
     branch: gitText(['-C', paths.mainPath, 'symbolic-ref', '--short', 'HEAD']),
     operations: readOperations(paths.mainGitDir),
     dirty: status.stdout.trim().length > 0,
-    unmerged: unmerged.stdout.split('\0').filter(Boolean),
+    unmerged,
   };
 }
 
@@ -2581,7 +2595,7 @@ function runUnderLandLock(command) {
   return result.status ?? 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(SCRIPT_PATH)) {
+if (isEntryPoint(import.meta.url)) {
   const command =
     hasLandLock || process.argv[2] === 'watch'
       ? main()

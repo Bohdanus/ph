@@ -418,6 +418,49 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
+- **Changing the Chrome for Testing pin.** On push events (the `CI checks` job),
+  `scripts/check-export-baseline-provenance.mjs` checks
+  `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json`: `schema: 1`, the
+  old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser version, the
+  captured source commit (a full SHA that carries the new pin and is an ancestor of the record
+  commit), the workflow commit, run id and attempt, and the SHA-256 of all seven
+  `drawing.<format>.png` files. Activation is decided from the pushed commit alone, so a failure stays
+  failing on later pushes until it is repaired, whatever those pushes touch:
+  - if `provenance.json` exists (in any state) it is always verified, so a garbage record or one whose
+    `newPin` is not the current pin fails every push, and a valid record keeps matching the tracked
+    bytes;
+  - if it does not exist, the check fails when the current pin differs from the first pin value in the
+    pin file's history, or when any of the 21 baseline PNGs differs (mode or content) from the commit
+    where that first pin was recorded. Other files in the snapshot directory do not count. Otherwise it
+    is inactive.
+
+  Legacy: baselines that predate the pin file are treated as captured under the first pin, so a
+  repository whose pin has never changed and whose baselines are unchanged since the pin file appeared
+  stays inactive and needs no backfill. Historical pin values that cannot be parsed are skipped when
+  finding the first pin; only an unreadable pin at the pushed commit reports `unverified`. A shallow
+  clone cannot see the first pin, so with no record it reports `unverified`; CI checks out with
+  `fetch-depth: 0`. The push
+  base is used only for `oldPin`: when it is available, readable and carries a different pin, `oldPin`
+  must equal it; otherwise only its four-part shape is checked. So a force push or an all-zero base is
+  judged from the pushed commit like any other push. The record commit is the newest commit whose
+  record changed its evidence (`newPin`, or a platform's `sourceSha` or file digests); reformatting or
+  annotating `provenance.json` does not move it. Only baselines and the record may change between the
+  captured source and the record commit; the digests are checked against the tracked bytes, so a
+  metadata edit alone fails, while a byte-identical recapture passes with fresh receipts.
+
+  Required order: commit the reviewed source (with the new pin), capture from it, then commit the
+  snapshots and `provenance.json`, and only after that merge main. Merging main between the capture and
+  the record puts main's files in the source-to-record range, and the check fails them as strays.
+
+  Everything is read from Git objects at the pushed commit, not the working tree; a baseline or record
+  counts only as a regular `100644` file, so a symlink or a symlinked directory reads as missing or
+  invalid. Child Git runs with every inherited `GIT_*` variable removed, replace objects disabled,
+  system and global config ignored, `--no-follow` on history and `--no-renames` on diffs. The record is
+  self-asserted, not authenticated: the check is offline and cannot prove a run exists or produced the
+  digests. A Git fact that cannot be read reports `unverified`, which fails rather than certifying. The
+  capture workflow's `source_sha` input does not yet select the Chrome version (it still reads the
+  trusted workflow's literal pin), so a capture of a not-yet-landed bump is a separate follow-up.
+
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —
   the argument for the numbers is written out at that call site. A baseline

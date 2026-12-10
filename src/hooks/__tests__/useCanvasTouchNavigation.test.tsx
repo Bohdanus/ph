@@ -49,8 +49,10 @@ const pointerCaptures = new Map<number, Element>();
 const pointerCaptureMethodNames = ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture'] as const;
 const originalPointerCaptureMethods = new Map<string, PropertyDescriptor | undefined>();
 
+const dispatch = vi.hoisted(() => vi.fn());
+
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [state, vi.fn()],
+  useStore: () => [state, dispatch],
 }));
 
 vi.mock('../useWorkspaceFitScale.ts', () => ({

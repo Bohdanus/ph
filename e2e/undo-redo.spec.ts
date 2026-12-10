@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { expect, test, type Page } from './fixtures/extended-test';
-import { expectNoDiscardPrompt } from './helpers/discard-prompt';
+import { acceptDiscardPrompt } from './helpers/discard-prompt';
 import {
   bandCentreY,
   bandInkFlags,
@@ -677,11 +677,18 @@ test.describe('Undo and redo', () => {
       });
     }
 
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByTestId('header-file-menu-button').click();
-    await page.getByTestId('header-file-open-button').click();
-    await expectNoDiscardPrompt(page);
-    await (await chooser).setFiles(path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png'));
+    // The converted background and committed stroke are unsaved work, so File > Open must
+    // ask before replacing them. Awaiting the chooser together with the menu flow keeps an
+    // early failure there from also leaving the chooser wait to reject after the test ends.
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      (async () => {
+        await page.getByTestId('header-file-menu-button').click();
+        await page.getByTestId('header-file-open-button').click();
+        await acceptDiscardPrompt(page);
+      })(),
+    ]);
+    await chooser.setFiles(path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png'));
     await expect(historyRows, 'the opened raster starts with one history row').toHaveCount(1);
     await expect(getWorkspaceCanvas(page)).toHaveJSProperty('width', 64);
     await expect(getWorkspaceCanvas(page)).toHaveJSProperty('height', 64);

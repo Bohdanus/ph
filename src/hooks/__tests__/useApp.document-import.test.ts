@@ -40,7 +40,10 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ ...harness.state, adoptLayerBitmaps: harness.adoptLayerBitmaps }, harness.dispatch],
+  useStore: () => [
+    { ...harness.state, getCurrentState: () => harness.state, adoptLayerBitmaps: harness.adoptLayerBitmaps },
+    harness.dispatch,
+  ],
 }));
 
 vi.mock('../../contexts/useLayer.ts', () => ({ useLayers: () => harness.layerMocks }));
@@ -172,9 +175,9 @@ describe('useApp document import', () => {
     harness.state.rectOverlayRef.current = null;
     const canvas = harness.state.canvasRef.current!;
 
-    await expect(
-      useApp().setImageFromUpload({ fileName: 'partial.psd', document: documentOf({}) })
-    ).resolves.toBeUndefined();
+    await expect(useApp().setImageFromUpload({ fileName: 'partial.psd', document: documentOf({}) })).resolves.toBe(
+      true
+    );
 
     expect([canvas.width, canvas.height]).toEqual([20, 30]);
   });

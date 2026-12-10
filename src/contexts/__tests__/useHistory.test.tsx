@@ -129,9 +129,17 @@ const storeStateMock = vi.hoisted(() => ({
 }));
 
 const dispatchMock = vi.hoisted(() => vi.fn());
+const commitDirtyToolMock = vi.hoisted(() => vi.fn(() => ({})));
 
 vi.mock('../StoreContext.tsx', () => ({
   useStore: () => [storeStateMock, dispatchMock],
+}));
+
+// This suite calls `useHistory()` directly against a deliberately mocked store,
+// rather than rendering a React hook tree. Keep the unrelated layer hook behind
+// a boundary; real StoreProvider commit behavior is covered in useLayer.text.
+vi.mock('../useLayer.ts', () => ({
+  useLayers: () => ({ commitDirtyTool: commitDirtyToolMock }),
 }));
 
 const { useHistory, clearUndoRedoTimings, getUndoRedoTimingStats } = await import('../useHistory.ts');
@@ -1054,6 +1062,26 @@ describe('useHistory undo replay', () => {
     setup();
     const historyApi = useHistory();
     for (const index of [-1, 2, 0.5, NaN]) historyApi.resetHistoryTo(index);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves stable history targets against the live timeline and rejects stale document identity or revision', async () => {
+    resetStoreState(createHistory('layerSource'));
+    dispatchMock.mockImplementation(createDispatch());
+    const historyApi = useHistory();
+
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'document-1', documentRevision: 0 });
+
+    expect(dispatchedActions()).toContainEqual(
+      expect.objectContaining({
+        type: 'APPLY_HISTORY_REPLAY',
+        payload: expect.objectContaining({ timeline: expect.objectContaining({ cursor: 1 }) }),
+      })
+    );
+
+    dispatchMock.mockClear();
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'replacement-document', documentRevision: 0 });
+    await historyApi.resetHistoryTo({ historyId: 'h-2', documentId: 'document-1', documentRevision: 1 });
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 

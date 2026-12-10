@@ -79,6 +79,14 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // makes document and canvas coordinates identical, so a conversion that
       // dropped the offset would still satisfy every assertion in this file.
       documentFrame: { x: 30, y: 40, width: 200, height: 120 },
+      getCurrentState: () => ({
+        activeSelectionId: h.activeSelectionId,
+        selections: h.selections,
+        totalSize: { width: 200, height: 120 },
+        documentFrame: { x: 30, y: 40, width: 200, height: 120 },
+        history: [],
+        historyIndex: -1,
+      }),
     },
     h.dispatch,
   ],

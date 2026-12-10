@@ -842,9 +842,10 @@ anybody knew was that a person ran the audit's `find` by hand.
 `npm run repo:state` reports it. It is `scripts/repo-state-gate.mjs`, and it reads
 git's own markers — `MERGE_HEAD`, `SQUASH_MSG`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
 `BISECT_LOG`, `rebase-merge/`, `rebase-apply/` — plus
-`git diff --name-only --diff-filter=U`, which is what separates an unmerged index
-entry from an ordinary edit. `git ls-files -u` separates them too and returns the same
-paths; `-U` was chosen because its output is already one path per record.
+`git ls-files --unmerged`, which is what separates an unmerged index entry from an
+ordinary edit. `git diff --name-only --diff-filter=U` returns the same paths but is not
+read-only: it refreshes stat-stale index entries and rewrites the index under
+`index.lock`, ignoring `--no-optional-locks`, so a report must not use it.
 `--json` prints the same findings for a caller that wants them as data.
 For an `AUTO_MERGE` marker without a primary operation marker, the JSON keeps the marker visible
 but sets `operation` to `null`; the marker does not establish that an operation is active or which

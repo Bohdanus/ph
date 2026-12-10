@@ -2,16 +2,24 @@
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join, posix as posixPath } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const BASELINE_VERSION = 2;
 const TEST_OUTCOMES = new Set(['expected', 'unexpected', 'flaky', 'skipped']);
+// Playwright's TestStatus union, used for both a test's expectedStatus and each attempt's status.
 const EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
 // Keep these in sync with the e2e job's 3-platform by 2-shard matrix. The
 // aggregator fails closed if a platform or shard disappears from that matrix.
 const E2E_PLATFORMS = ['linux', 'windows', 'macos'];
 const E2E_SHARDS = [1, 2];
-const SHARD_ARTIFACT_NAME = /^playwright-report-(linux|windows|macos)-shard-([12])-\d+-attempt-\d+$/;
+const SHARD_ARTIFACT_NAME = /^playwright-report-(linux|windows|macos)-shard-([12])-(\d+-attempt-\d+)$/;
+// Playwright's top-level report error when `globalTimeout` stops the named runner task.
+// A teardown timeout comes after the tests have finished, so it explains no unrun test.
+const GLOBAL_TIMEOUT_ERROR = /^Timed out waiting \d+(?:\.\d+)?s for the (?!teardown for ).+ to run$/;
+const INCOMPLETE_COVERAGE = 'INCOMPLETE COVERAGE: the E2E reports do not account for every expected-to-run test';
+const REJECTED_OUTCOMES = 'Rejected E2E outcomes';
+const BASELINE_MISMATCH = 'Skipped-test set differs from e2e/skip-baseline.json';
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -112,12 +120,42 @@ function formatIdentity(identity) {
   return `${identity.file} :: ${path} (${project}, id ${JSON.stringify(identity.projectId)}; ${identity.specId})`;
 }
 
+function compareNotRun(left, right) {
+  return compareIdentity(left.identity, right.identity);
+}
+
 /**
- * Collect final skipped outcomes from Playwright's v2 JSON report.
- * The report's `stats.skipped` is a second, runner-produced count that catches
- * missed nested suites or an unexpected reporter schema before comparison.
+ * Evidence, from the report itself, that Playwright stopped this run before every
+ * test could finish: a global-timeout error, or any attempt ended `interrupted`.
  */
-export function collectSkippedTests(report) {
+function interruptionEvidence(report, interruptedAttempts) {
+  if (report.errors !== undefined && !Array.isArray(report.errors)) {
+    throw new Error('Playwright JSON report errors must be an array when present');
+  }
+  const evidence = (report.errors ?? [])
+    .map((error) => (isRecord(error) && typeof error.message === 'string' ? error.message : ''))
+    .map((message) => stripVTControlCharacters(message).trim())
+    .filter((message) => GLOBAL_TIMEOUT_ERROR.test(message));
+  if (interruptedAttempts > 0) {
+    evidence.push(`${interruptedAttempts} test attempt${interruptedAttempts === 1 ? '' : 's'} ended "interrupted"`);
+  }
+  return evidence;
+}
+
+/**
+ * Classify the final outcomes in Playwright's v2 JSON report.
+ *
+ * Playwright gives a test the outcome `skipped` in two different situations
+ * (`computeTestCaseOutcome`): a skip annotation set its expectedStatus to `skipped`, or
+ * the test never finished an attempt — no attempt started, an attempt was cut off as
+ * `skipped`, or an attempt ended `interrupted`. Only the first is a skip that the
+ * baseline can review. The second is coverage the shard did not deliver; it is returned
+ * in `notRun` with the report's own interruption evidence, never as a skip.
+ *
+ * The report's `stats.skipped` is a second, runner-produced count of both kinds that
+ * catches missed nested suites or an unexpected reporter schema before comparison.
+ */
+export function classifyE2EReport(report) {
   requireRecord(report, 'Playwright JSON report');
   requireRecord(report.stats, 'Playwright JSON report stats');
   if (!Number.isSafeInteger(report.stats.skipped) || report.stats.skipped < 0) {
@@ -126,6 +164,9 @@ export function collectSkippedTests(report) {
   if (!Array.isArray(report.suites)) throw new Error('Playwright JSON report suites must be an array');
 
   const skippedTests = [];
+  const notRun = [];
+  const expectedFailures = [];
+  let interruptedAttempts = 0;
   const seen = new Set();
 
   function visitSuite(suiteValue, parents, isFileSuite) {
@@ -175,21 +216,41 @@ export function collectSkippedTests(report) {
           projectName: test.projectName,
         };
 
+        if (!Array.isArray(test.results)) {
+          throw new Error(`Playwright JSON report test has no results array: ${formatIdentity(identity)}`);
+        }
+        const attempts = test.results.map((resultValue) => {
+          const result = requireRecord(resultValue, `Playwright JSON report result in ${file}`);
+          if (!EXPECTED_STATUSES.has(result.status)) {
+            throw new Error(
+              `Playwright JSON report result in ${file} has unknown status ${JSON.stringify(result.status)}`
+            );
+          }
+          if (result.status === 'interrupted') interruptedAttempts += 1;
+          return result.status;
+        });
+
         // Playwright treats a failed assertion as successful when its outcome is
         // `expected`; `test.fail()` sets expectedStatus to `failed`. The skip
         // baseline is the only cross-platform report gate, so reject that exact
         // green outcome rather than letting a broken E2E test pass.
         if (test.status === 'expected' && test.expectedStatus === 'failed') {
-          throw new Error(`Playwright JSON report declares a test expected to fail: ${formatIdentity(identity)}`);
+          expectedFailures.push(identity);
+          continue;
         }
         if (test.status !== 'skipped') continue;
-        // An interrupted shard can report tests it never reached as skipped while their
-        // expectedStatus remains passed; those are not reviewed skips.
+        // A skipped outcome without a skip/failure expectation is a test that never
+        // finished an attempt (for example one an interrupted shard never reached); it
+        // is not a reviewed skip.
         if (test.expectedStatus !== 'skipped' && test.expectedStatus !== 'failed') {
-          throw new Error(
-            `Playwright JSON report marks a test skipped without a skip/failure expectation: ${formatIdentity(identity)} ` +
-              `(expectedStatus ${JSON.stringify(test.expectedStatus)})`
-          );
+          if (attempts.some((status) => status !== 'skipped' && status !== 'interrupted')) {
+            throw new Error(
+              `Playwright JSON report marks a test skipped although an attempt finished: ${formatIdentity(identity)} ` +
+                `(attempts ${JSON.stringify(attempts)})`
+            );
+          }
+          notRun.push({ identity, expectedStatus: test.expectedStatus, attempts });
+          continue;
         }
 
         const key = identityKey(identity);
@@ -206,12 +267,64 @@ export function collectSkippedTests(report) {
 
   for (const suite of report.suites) visitSuite(suite, [], true);
 
-  if (skippedTests.length !== report.stats.skipped) {
+  const skippedOutcomes = skippedTests.length + notRun.length;
+  if (skippedOutcomes !== report.stats.skipped) {
     throw new Error(
-      `Playwright JSON report stats.skipped is ${report.stats.skipped}, but the suite traversal found ${skippedTests.length} skipped tests`
+      `Playwright JSON report stats.skipped is ${report.stats.skipped}, but the suite traversal found ${skippedOutcomes} skipped tests`
     );
   }
-  return skippedTests.sort(compareIdentity);
+  return {
+    skipped: skippedTests.sort(compareIdentity),
+    notRun: notRun.sort(compareNotRun),
+    interruption: interruptionEvidence(report, interruptedAttempts),
+    expectedFailures: expectedFailures.sort(compareIdentity),
+  };
+}
+
+function describeNotRun({ identity, expectedStatus, attempts }) {
+  const attemptText = attempts.length
+    ? `${attempts.length} attempt${attempts.length === 1 ? '' : 's'} ended ${attempts.map((status) => JSON.stringify(status)).join(', ')}`
+    : 'no attempt started';
+  return `${formatIdentity(identity)} (expectedStatus ${JSON.stringify(expectedStatus)}; ${attemptText})`;
+}
+
+/**
+ * Explain the tests one report did not run. With interruption evidence they are the
+ * shard's incomplete coverage; without it the cause is unproven, which still fails.
+ */
+function notRunFindings(label, { notRun, interruption }) {
+  if (!notRun.length) return [];
+  const count = `${notRun.length} expected-to-run test${notRun.length === 1 ? '' : 's'}`;
+  const summary = interruption.length
+    ? `${label} was interrupted (${interruption.join('; ')}); ${count} did not run, so ${notRun.length === 1 ? 'it is not a skip' : 'they are not skips'}:`
+    : `${label} reports ${count} as skipped without a skip annotation, and the report records no global timeout or interrupted attempt that explains it:`;
+  return [summary, ...notRun.map((entry) => `  ${describeNotRun(entry)}`)];
+}
+
+function failureMessage(sections) {
+  return sections
+    .filter(([, lines]) => lines.length)
+    .map(([title, lines]) => `${title}:\n${lines.map((line) => `  ${line}`).join('\n')}`)
+    .join('\n');
+}
+
+/**
+ * Collect the reviewable skips from one Playwright v2 JSON report. A report that also
+ * contains tests that never ran, or a test.fail() outcome accepted as passing, fails.
+ */
+export function collectSkippedTests(report) {
+  const classified = classifyE2EReport(report);
+  const message = failureMessage([
+    [INCOMPLETE_COVERAGE, notRunFindings('Playwright JSON report', classified)],
+    [
+      REJECTED_OUTCOMES,
+      classified.expectedFailures.map(
+        (identity) => `Playwright JSON report declares a test expected to fail: ${formatIdentity(identity)}`
+      ),
+    ],
+  ]);
+  if (message) throw new Error(message);
+  return classified.skipped;
 }
 
 /**
@@ -220,7 +333,8 @@ export function collectSkippedTests(report) {
  * silently become stale.
  */
 export function assertE2ESkipBaseline(report, baseline, platform) {
-  const actual = collectSkippedTests(report);
+  const classified = classifyE2EReport(report);
+  const actual = classified.skipped;
   const entries = validateBaseline(baseline);
   if (platform !== undefined && !E2E_PLATFORMS.includes(platform)) {
     throw new Error(`Platform is not in the e2e matrix: ${JSON.stringify(platform)}`);
@@ -235,14 +349,34 @@ export function assertE2ESkipBaseline(report, baseline, platform) {
   const expectedByKey = new Map(expected.map((identity) => [identityKey(identity), identity]));
   const added = actual.filter((identity) => !expectedByKey.has(identityKey(identity)));
   const removed = expected.filter((identity) => !actualByKey.has(identityKey(identity)));
+  // A reviewed skip may sit among the tests an incomplete report never reached.
+  const complete = classified.notRun.length === 0;
 
-  if (added.length || removed.length) {
-    const details = [
-      ...added.map((identity) => `  unexpected skip: ${formatIdentity(identity)}`),
-      ...removed.map((identity) => `  baseline entry no longer skipped: ${formatIdentity(identity)}`),
-    ];
-    throw new Error(`Skipped-test set differs from e2e/skip-baseline.json:\n${details.join('\n')}`);
-  }
+  const message = failureMessage([
+    [
+      INCOMPLETE_COVERAGE,
+      [
+        ...notRunFindings('Playwright JSON report', classified),
+        ...(complete ? [] : removed).map(
+          (identity) => `reviewed skip not confirmed because coverage is incomplete: ${formatIdentity(identity)}`
+        ),
+      ],
+    ],
+    [
+      REJECTED_OUTCOMES,
+      classified.expectedFailures.map(
+        (identity) => `Playwright JSON report declares a test expected to fail: ${formatIdentity(identity)}`
+      ),
+    ],
+    [
+      BASELINE_MISMATCH,
+      [
+        ...added.map((identity) => `unexpected skip: ${formatIdentity(identity)}`),
+        ...(complete ? removed : []).map((identity) => `baseline entry no longer skipped: ${formatIdentity(identity)}`),
+      ],
+    ],
+  ]);
+  if (message) throw new Error(message);
 
   return actual;
 }
@@ -252,12 +386,19 @@ export function assertE2ESkipBaseline(report, baseline, platform) {
  * A shard sees only part of the suite, so comparing any one report to the full
  * baseline would reject the other shard's expected skips. Each expected
  * identity must appear exactly once per platform across the two reports.
+ *
+ * Every report is examined before failing, so a missing, unreadable or interrupted
+ * shard does not hide an independent problem in another report. A shard entry is
+ * `{ platform, shard, report }`, or `{ platform, shard, error }` when its report could
+ * not be read.
  */
 export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
   if (!Array.isArray(shardReports)) throw new Error('Shard reports must be an array');
   const expected = validateBaseline(baseline);
   const expectedByKey = new Map(expected.map((entry) => [identityKey(entry.identity), entry]));
   const reportsByPlatform = new Map(E2E_PLATFORMS.map((platform) => [platform, new Map()]));
+  const incompletePlatforms = new Set();
+  const shardFindings = [];
 
   for (const [index, entryValue] of shardReports.entries()) {
     const entry = requireRecord(entryValue, `Shard report ${index}`);
@@ -273,32 +414,64 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
       throw new Error(`Duplicate E2E report for ${entry.platform} shard ${entry.shard}`);
     }
 
-    const skipped = collectSkippedTests(entry.report);
-    for (const identity of skipped) {
-      const expectedEntry = expectedByKey.get(identityKey(identity));
-      if (!expectedEntry || !expectedEntry.platforms.includes(entry.platform)) {
-        throw new Error(`Unexpected skip in ${entry.platform} shard ${entry.shard}: ${formatIdentity(identity)}`);
+    const label = `${entry.platform} shard ${entry.shard}`;
+    const findings = {
+      order: E2E_PLATFORMS.indexOf(entry.platform) * E2E_SHARDS.length + E2E_SHARDS.indexOf(entry.shard),
+      coverage: [],
+      rejected: [],
+      mismatches: [],
+    };
+    shardFindings.push(findings);
+
+    let classified;
+    if (entry.error !== undefined) {
+      findings.coverage.push(
+        `${label} report is unreadable: ${requireNonEmptyString(entry.error, `Shard report ${index}.error`)}`
+      );
+    } else {
+      try {
+        classified = classifyE2EReport(entry.report);
+      } catch (error) {
+        findings.coverage.push(`${label} report is invalid: ${error.message}`);
       }
     }
-    reportsForPlatform.set(entry.shard, skipped);
+    reportsForPlatform.set(entry.shard, classified?.skipped ?? []);
+    if (!classified) {
+      incompletePlatforms.add(entry.platform);
+      continue;
+    }
+
+    if (classified.notRun.length) incompletePlatforms.add(entry.platform);
+    findings.coverage.push(...notRunFindings(label, classified));
+    findings.rejected.push(
+      ...classified.expectedFailures.map(
+        (identity) => `${label} declares a test expected to fail: ${formatIdentity(identity)}`
+      )
+    );
+    for (const identity of classified.skipped) {
+      const expectedEntry = expectedByKey.get(identityKey(identity));
+      if (!expectedEntry || !expectedEntry.platforms.includes(entry.platform)) {
+        findings.mismatches.push(`Unexpected skip in ${label}: ${formatIdentity(identity)}`);
+      }
+    }
   }
 
   const missingReports = [];
   for (const platform of E2E_PLATFORMS) {
     const reportsForPlatform = reportsByPlatform.get(platform);
     for (const shard of E2E_SHARDS) {
-      if (!reportsForPlatform.has(shard)) missingReports.push(`${platform} shard ${shard}`);
+      if (reportsForPlatform.has(shard)) continue;
+      missingReports.push(`${platform} shard ${shard}`);
+      incompletePlatforms.add(platform);
     }
   }
-  if (missingReports.length) {
-    throw new Error(`Missing E2E shard report(s): ${missingReports.join(', ')}`);
-  }
 
+  const unconfirmed = [];
   const mismatches = [];
   for (const platform of E2E_PLATFORMS) {
     const seenCounts = new Map();
     for (const shard of E2E_SHARDS) {
-      for (const identity of reportsByPlatform.get(platform).get(shard)) {
+      for (const identity of reportsByPlatform.get(platform).get(shard) ?? []) {
         const key = identityKey(identity);
         seenCounts.set(key, (seenCounts.get(key) ?? 0) + 1);
       }
@@ -307,17 +480,32 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline) {
     for (const { identity, platforms } of expected) {
       if (!platforms.includes(platform)) continue;
       const count = seenCounts.get(identityKey(identity)) ?? 0;
-      if (count === 0) {
-        mismatches.push(`  baseline entry no longer skipped on ${platform}: ${formatIdentity(identity)}`);
+      if (count === 0 && incompletePlatforms.has(platform)) {
+        unconfirmed.push(
+          `reviewed skip not confirmed on ${platform} because its coverage is incomplete: ${formatIdentity(identity)}`
+        );
+      } else if (count === 0) {
+        mismatches.push(`baseline entry no longer skipped on ${platform}: ${formatIdentity(identity)}`);
       } else if (count > 1) {
-        mismatches.push(`  skipped in more than one ${platform} shard: ${formatIdentity(identity)}`);
+        mismatches.push(`skipped in more than one ${platform} shard: ${formatIdentity(identity)}`);
       }
     }
   }
 
-  if (mismatches.length) {
-    throw new Error(`Skipped-test set differs from e2e/skip-baseline.json:\n${mismatches.join('\n')}`);
-  }
+  shardFindings.sort((left, right) => left.order - right.order);
+  const message = failureMessage([
+    [
+      INCOMPLETE_COVERAGE,
+      [
+        ...(missingReports.length ? [`Missing E2E shard report(s): ${missingReports.join(', ')}`] : []),
+        ...shardFindings.flatMap((findings) => findings.coverage),
+        ...unconfirmed,
+      ],
+    ],
+    [REJECTED_OUTCOMES, shardFindings.flatMap((findings) => findings.rejected)],
+    [BASELINE_MISMATCH, [...shardFindings.flatMap((findings) => findings.mismatches), ...mismatches]],
+  ]);
+  if (message) throw new Error(message);
 
   return expected.map((entry) => entry.identity);
 }
@@ -339,6 +527,7 @@ async function readJson(file, label) {
 async function readShardReports(artifactsDirectory) {
   const entries = await readdir(artifactsDirectory, { withFileTypes: true });
   const reports = [];
+  const provenances = new Set();
 
   for (const entry of entries) {
     if (!entry.isDirectory()) throw new Error(`Unexpected non-directory in E2E artifacts: ${entry.name}`);
@@ -346,11 +535,20 @@ async function readShardReports(artifactsDirectory) {
     if (!match) throw new Error(`Unexpected E2E report artifact name: ${entry.name}`);
     const platform = match[1];
     const shard = Number(match[2]);
+    provenances.add(match[3]);
     const reportPath = join(artifactsDirectory, entry.name, 'test-results', 'results.json');
-    const report = await readJson(reportPath, `${platform} shard ${shard} Playwright JSON report`);
-    reports.push({ platform, shard, report });
+    // An unreadable report is reported with the other shards' findings, not instead of them.
+    try {
+      reports.push({ platform, shard, report: await readJson(reportPath, 'Playwright JSON report') });
+    } catch (error) {
+      reports.push({ platform, shard, error: error.message });
+    }
   }
 
+  // Coverage from another run or attempt is not evidence for this one.
+  if (provenances.size > 1) {
+    throw new Error(`E2E report artifacts come from more than one run/attempt: ${[...provenances].sort().join(', ')}`);
+  }
   return reports;
 }
 
@@ -392,7 +590,7 @@ async function main() {
   process.stdout.write(`E2E skip baseline matches (${skipped.length} skipped tests).\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`E2E skip baseline failed: ${error.message}\n`);
     process.exitCode = 1;

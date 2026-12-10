@@ -78,6 +78,7 @@ const getRange = () => screen.getByLabelText('Range') as HTMLSelectElement;
 const getExposure = () => screen.getByLabelText('Exposure') as HTMLInputElement;
 const getSize = () => screen.getByLabelText('Size') as HTMLInputElement;
 const getHardness = () => screen.getByLabelText('Hardness') as HTMLInputElement;
+const getProtectTones = () => screen.getByLabelText('Protect Tones') as HTMLInputElement;
 
 /** The visible caption of the control, label text plus live readout. */
 const caption = (control: HTMLElement) => control.parentElement?.textContent ?? '';
@@ -116,19 +117,80 @@ describe('Tonal toolbar', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['dodge', 'burn'] as const)('renders the same four controls for the %s tool', (toolName) => {
+  it.each(['dodge', 'burn'] as const)('renders the same five controls for the %s tool', (toolName) => {
     resetState({ toolName });
     resetToolArgs(toolName);
     render(<Tonal />);
 
-    // ONE component serves both tools because Photoshop's two bars are the same four controls
+    // ONE component serves both tools because Photoshop's two bars are the same five controls
     // under two names, and the only difference between the args is the `toolName` the writes
     // carry. Rendering the same control set for both is what makes a change to the set unable
     // to land on one tool and miss the other.
     expect(screen.getAllByRole('slider')).toHaveLength(3);
     expect(screen.getAllByRole('combobox')).toHaveLength(1);
-    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
+
+  describe('Protect Tones checkbox', () => {
+    it.each(['dodge', 'burn'] as const)('is rendered checked by the seeded %s default, as in Photoshop', (toolName) => {
+      resetState({ toolName });
+      resetToolArgs(toolName);
+      render(<Tonal />);
+
+      const checkbox = getProtectTones();
+      expect(checkbox).toHaveAttribute('type', 'checkbox');
+      expect(checkbox).toHaveAttribute('id', `${toolName}-protect-tones`);
+      expect(checkbox).toBeChecked();
+    });
+
+    it('reads a missing field (a bar from before the option existed) as unchecked', () => {
+      const { protectTones: _dropped, ...legacy } = defaultSettings.dodge;
+      toolState.initial = structuredClone(legacy);
+      render(<Tonal />);
+
+      expect(getProtectTones()).not.toBeChecked();
+    });
+
+    it('shows unchecked when the args carry protectTones: false', () => {
+      resetToolArgs('dodge', { protectTones: false });
+      render(<Tonal />);
+
+      expect(getProtectTones()).not.toBeChecked();
+    });
+
+    it.each(['dodge', 'burn'] as const)(
+      'writes protectTones with the %s toolName on click, once, unthrottled',
+      (toolName) => {
+        resetState({ toolName });
+        const seeded = resetToolArgs(toolName, { exposure: 70, range: 'highlights' });
+        render(<Tonal />);
+
+        fireEvent.click(getProtectTones());
+
+        // A switch is not a slider: the write is immediate, not parked behind the frame coalescer.
+        expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+        expect(rafCallbacks).toHaveLength(0);
+        expect(lastArgs()).toEqual({ ...seeded, protectTones: false, toolName });
+        expect(getProtectTones()).not.toBeChecked();
+
+        fireEvent.click(getProtectTones());
+        expect(lastArgs()).toEqual({ ...seeded, protectTones: true, toolName });
+        expect(getProtectTones()).toBeChecked();
+      }
+    );
+
+    it("keeps the other controls' values when it is toggled", () => {
+      resetToolArgs('dodge', { exposure: 33, size: 77, hardness: 12, range: 'shadows' });
+      render(<Tonal />);
+
+      fireEvent.click(getProtectTones());
+
+      expect(getExposure()).toHaveValue('33');
+      expect(getSize()).toHaveValue('77');
+      expect(getHardness()).toHaveValue('12');
+      expect(getRange()).toHaveValue('shadows');
+    });
   });
 
   it.each(['dodge', 'burn'] as const)('renders the seeded default of the %s tool on every control', (toolName) => {
@@ -258,6 +320,7 @@ describe('Tonal toolbar', () => {
         size: 40,
         hardness: 100,
         points: [],
+        protectTones: true,
       });
     });
 
@@ -288,6 +351,7 @@ describe('Tonal toolbar', () => {
         size: 70,
         hardness: 100,
         points: [],
+        protectTones: true,
       });
     });
 
@@ -335,6 +399,7 @@ describe('Tonal toolbar', () => {
         size: 40,
         hardness: 30,
         points: [],
+        protectTones: true,
       });
     });
   });

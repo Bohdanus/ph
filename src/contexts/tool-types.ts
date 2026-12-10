@@ -30,6 +30,8 @@ import type { SpotHealingToolArgs } from '../tools/spotHealing.ts';
 import type { HealingBrushToolArgs } from '../tools/healingBrush.ts';
 import type { PatchToolArgs } from '../tools/patch.ts';
 import type { InvertToolArgs } from '../tools/invert.ts';
+import type { CurvesToolArgs } from '../tools/curves.ts';
+import type { FilterToolArgs } from '../tools/filter.ts';
 
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 
@@ -40,6 +42,10 @@ export type ToolArgsByName = {
   levels: LevelsToolArgs;
   /** `Image ▸ Adjustments ▸ Invert`: a one-shot command with no options bar, never the current tool. */
   invert: InvertToolArgs;
+  /** `Image ▸ Adjustments ▸ Curves`: four monotone curves applied to the layer's pixels on Apply. */
+  curves: CurvesToolArgs;
+  /** `Filter ▸ Filter Gallery`: an ordered filter stack, previewed live and committed on Apply. */
+  filter: FilterToolArgs;
   transform: TransformToolArgs;
   crop: CropToolArgs;
   draw: DrawToolArgs;

@@ -93,7 +93,7 @@ afterEach(() => {
 });
 
 describe('patch regression contracts', () => {
-  it('matches donor luminance to the target with exact output channels', () => {
+  it('clones the donor unchanged when its surroundings already match the target', () => {
     const pixels = pixelsFilled(100, 100, 100);
     const donorOffset = (4 * SIZE.width + 4) * 4;
     pixels[donorOffset] = 255;
@@ -102,9 +102,10 @@ describe('patch regression contracts', () => {
 
     const canvas = run(pixels, args());
 
-    // Gray 100 has luma 100; red 255 has luma 76.245. Applying the 23.755
-    // correction to the donor yields [255, 24, 24] after byte clamping.
-    expect(rgbaAt(canvas.pixels, 0, 0)).toEqual([255, 24, 24, 255]);
+    // The single target pixel's border is its neighbours (1,0) and (0,1), both gray 100; the donor's
+    // matching neighbours are gray 100 too, so the border difference is zero, the Poisson correction
+    // is zero, and the result is the donor itself (no luminance shift is applied any more).
+    expect(rgbaAt(canvas.pixels, 0, 0)).toEqual([255, 0, 0, 255]);
   });
 
   it('keeps diffusion step 6 distinct from step 7 at the patch interior', () => {
@@ -121,8 +122,10 @@ describe('patch regression contracts', () => {
       args({ sourceRect: { x: 0, y: 0, width: 9, height: 9 }, donorPoint: { x: 1, y: 0 }, diffusion: 7 })
     );
 
-    // At the center, step 6 retains 1/7 coverage; step 7 has zero interior weight.
-    expect(rgbaAt(diffusionSix.pixels, 4, 4)).toEqual([26, 0, 0, 255]);
+    // The patch covers the whole raster, so it has no border to match and the correction is zero
+    // (a plain clone). At the center, step 6 retains 1/7 coverage of the red donor: round(255 / 7) = 36;
+    // step 7 has zero interior weight.
+    expect(rgbaAt(diffusionSix.pixels, 4, 4)).toEqual([36, 0, 0, 255]);
     expect(rgbaAt(diffusionSeven.pixels, 4, 4)).toEqual([0, 0, 0, 255]);
   });
 

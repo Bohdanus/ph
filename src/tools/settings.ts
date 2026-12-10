@@ -9,6 +9,10 @@ import type { TransformToolArgs } from './transform.ts';
 import type { ColorsToolArgs } from './colors.ts';
 import type { LevelsToolArgs } from './levels.ts';
 import type { InvertToolArgs } from './invert.ts';
+import type { CurvesToolArgs } from './curves.ts';
+import type { FilterToolArgs } from './filter.ts';
+import { EMPTY_FILTER_STACK } from '../filters/filter-stack.ts';
+import { IDENTITY_CURVES } from '../util/curves-adjust.ts';
 import type { BlurToolArgs } from './blur.ts';
 import { DEFAULT_POLYGON_SIDES, DEFAULT_STAR_RATIO } from './shape.ts';
 import type { FigureType, ShapeToolSettings, ShapeToolArgs } from './shape.ts';
@@ -92,6 +96,8 @@ export const defaultSettings = {
   color: { grayscale: 0, sepia: 0, saturation: 0, toolName: 'color' } satisfies ColorsToolArgs,
   levels: { brightness: 0, contrast: 0, toolName: 'levels' } satisfies LevelsToolArgs,
   invert: { toolName: 'invert' } satisfies InvertToolArgs,
+  curves: { toolName: 'curves', curves: IDENTITY_CURVES } satisfies CurvesToolArgs,
+  filter: { toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs,
   transform: {
     rotate: 0,
     mirrorH: false,
@@ -340,6 +346,9 @@ export const defaultSettings = {
     hardness: 100,
     points: [],
     toolName: 'dodge',
+    // Photoshop ships Protect Tones on. Only the SEEDED value is on: a recorded stroke that predates
+    // the field has none and still replays on the original arithmetic (see `DodgeBurnToolArgs`).
+    protectTones: true,
   } satisfies DodgeBurnToolArgs,
   burn: {
     exposure: 50,
@@ -348,6 +357,7 @@ export const defaultSettings = {
     hardness: 100,
     points: [],
     toolName: 'burn',
+    protectTones: true,
   } satisfies DodgeBurnToolArgs,
   // Flow seeds at the midpoint and Vibrance at ON. Both are choices Adobe declines to
   // document — its Mode and Flow pages are imperative throughout — so the reasoning and the
@@ -358,6 +368,8 @@ export const defaultSettings = {
     mode: SPONGE_MODE_DEFAULT,
     flow: SPONGE_FLOW_DEFAULT,
     vibrance: true,
+    // Not seeded: `sceneLinear` is opt-in. Only a literal `true` selects the scene-linear model, and a
+    // stroke that carries no value (every stroke recorded before the field existed) replays unchanged.
     size: 40,
     hardness: 100,
     points: [],
@@ -456,6 +468,7 @@ export type SavedSettings =
   | BlurToolArgs
   | ColorsToolArgs
   | LevelsToolArgs
+  | CurvesToolArgs
   | TransformToolArgs
   | CropToolArgs
   | RepositionToolArgs

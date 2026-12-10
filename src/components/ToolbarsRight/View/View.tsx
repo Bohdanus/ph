@@ -8,6 +8,7 @@ import {
   formatZoomPresetPercent,
   minimumSliderZoomForCurrentView,
   minimumZoomOverrideForMagnification,
+  resetViewTransformPreservingPreferences,
   VIEW_ZOOM_SLIDER_STEPS,
   ZOOM_PRESETS,
   relativeViewZoomForMagnification,
@@ -26,13 +27,13 @@ function ViewButtons({
   devicePixelRatio: number;
   testIdPrefix?: string;
 }) {
-  const [{ setViewState }] = useStore();
+  const [{ viewState, setViewState }] = useStore();
   return (
     <div className="flex items-center gap-1">
       <button
         data-testid={testIdPrefix ? `${testIdPrefix}-fit-on-screen` : undefined}
         type="button"
-        onClick={() => setViewState(DEFAULT_VIEW_STATE)}
+        onClick={() => setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE))}
         className="text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
       >
         Fit On Screen

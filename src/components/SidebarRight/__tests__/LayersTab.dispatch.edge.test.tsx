@@ -15,7 +15,11 @@ import { createMockHistory } from '@/__tests__/fixtures/history.ts';
  * names the action that arrives or proves none arrives at all.
  */
 type DispatchRecord = { type: string; payload: Record<string, unknown> };
-type StoreWithDispatch = MockStoreState & { dispatch: ReturnType<typeof vi.fn> };
+type StoreWithDispatch = MockStoreState & {
+  dispatch: ReturnType<typeof vi.fn>;
+  getCurrentState: () => StoreWithDispatch;
+  isStoreMounted: () => boolean;
+};
 
 const { storeRef } = vi.hoisted(() => ({
   storeRef: { current: null as unknown },
@@ -51,6 +55,8 @@ function seedStore(overrides: Partial<MockStoreState> = {}) {
     previewLayers: PREVIEW_LAYERS_REF as unknown as MockStoreState['previewLayers'],
     dispatch: vi.fn(),
   } as unknown as StoreWithDispatch;
+  state.getCurrentState = () => state;
+  state.isStoreMounted = () => true;
   storeRef.current = state;
   return state;
 }

@@ -7,7 +7,6 @@ import { readWindowsUserOpenRouterKey as readWindowsUserOpenRouterKeyFromHost } 
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { resolveKiloCli, runKiloCompletion } from './lib/free-model-kilo.mjs';
 import {
   freeModelProfile,
@@ -41,6 +40,7 @@ import {
   recordModelFailure,
 } from './lib/free-model-pool-state.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const KILO_MODELS = 'https://api.kilo.ai/api/gateway/models';
 const OPENROUTER_MODELS = 'https://openrouter.ai/api/v1/models';
 const OPENROUTER_CHAT = 'https://openrouter.ai/api/v1/chat/completions';
@@ -2608,10 +2608,10 @@ function usage() {
     '       node scripts/free-research.mjs --prompt-file PATH --url-list PATH --output-file PATH [--max-tokens N]\n' +
     '--list fetches public model catalogs; configured=null means local CLI credentials were not checked.\n' +
     'configured=false means provider credentials/opt-in are missing, not that a model is invalid.\n' +
-    'Model strength determines routing priority: exact Nemotron 3 Ultra routes are attempted across eligible providers before weaker models. Nemotron requests use high reasoning where supported, at least 4,096 output tokens, and a 12-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
+    'Model strength determines routing priority: exact Nemotron 3 Ultra routes are attempted across eligible providers before weaker models. Nemotron requests use high reasoning where supported, at least 4,096 output tokens, and a 30-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
     'Kilo completions use the authenticated Kilo CLI; set KILO_CLI only when its automatic discovery fails.\n' +
     'When both --provider and --model are set, only that exact pair is eligible; either flag alone limits only that dimension.\n' +
-    'Nemotron inference uses 12 minutes; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
+    'Nemotron inference uses 30 minutes; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
     'Groq routing requires GROQ_API_KEY and GROQ_FREE_PLAN=1 because its catalog does not expose free pricing.\n' +
     'OpenCode free models run through the opencode CLI with tool permissions denied.\n' +
     '--openrouter-quota reports the server-side daily free-model request count without sending an inference request.\n' +
@@ -2898,7 +2898,7 @@ export async function main(
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntryPoint(import.meta.url)) {
   main()
     .then((code) => {
       process.exitCode = code;

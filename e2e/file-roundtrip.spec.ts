@@ -496,6 +496,38 @@ async function openDocumentViaFileMenu(page: Page, filePath: string): Promise<vo
   await fileChooser.setFiles(filePath);
 }
 
+/**
+ * Turns the Pixel Grid preference off through the Zoom tool's own toggle and proves that
+ * the overlay is gone before any exact-colour read.
+ *
+ * The Pixel Grid is a view overlay (`pixel-grid-overlay` in `src/components/Main/Main.tsx`),
+ * on by default, and it appears above 500% physical magnification. The 64px fixture fits
+ * the suite's 974x583 canvas box at 9.11x, so after the open the overlay draws a
+ * 0.42-alpha black line on every document-pixel boundary. The fixed sample points fall on
+ * those boundaries: 0.25 and 0.75 of 64 are columns 16 and 48, and the 0.5 row is row 32.
+ * With the grid on, the radius-2 windows averaged rgb(217, 0, 0) and rgb(0, 0, 217) at DPR 1,
+ * while the backing store held the fixture's exact bytes and the canvas box was unchanged
+ * by the open. With the grid off, every captured document pixel more than half a document
+ * pixel from the split was exact at DPR 1 and 2. Aiming the windows at cell centres is too
+ * tight to be reliable: at DPR 1 the grid changed pixels from about 1 CSS px before to
+ * 2.4 CSS px after each boundary, which leaves under 6 clean pixels of a 9.11px cell for a
+ * 5px window.
+ *
+ * The overlay is not document pixels, so the preference is switched off for the reads.
+ * Selecting the Zoom tool can reflow the options bar, so callers measure the canvas box
+ * after this returns.
+ */
+async function hidePixelGrid(page: Page): Promise<void> {
+  await clickToolButton(page, 'zoom');
+  const toggle = page.getByTestId('pixel-grid-toggle');
+  await toggle.uncheck();
+  await expect(toggle, 'the Pixel Grid preference should be off').not.toBeChecked();
+  await expect(
+    page.getByTestId('pixel-grid-overlay'),
+    'no Pixel Grid lines should cover the document being sampled'
+  ).toBeHidden();
+}
+
 async function openDocumentFromCleanState(page: Page, filePath: string): Promise<void> {
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
@@ -514,12 +546,13 @@ test.describe('File round trip', () => {
   test("opening a file puts that file's own pixels on the canvas", async ({ page }, testInfo) => {
     test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
 
-    const canvas = getWorkspaceCanvas(page);
-    const box = await canvas.boundingBox();
-    if (!box) throw new Error('Canvas not found');
-
     await openDocumentViaFileMenu(page, path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    await hidePixelGrid(page);
 
+    // Measured after the open and the tool switch in `hidePixelGrid`, the last two things
+    // that could reflow the workspace before the reads.
+    const box = await getWorkspaceCanvas(page).boundingBox();
+    if (!box) throw new Error('Canvas not found');
     const content = integralClip(documentContentRect(box, FIXTURE_DOCUMENT_SIZE));
     await waitForCanvasPixels(page, content, fixtureHalvesRendered, {
       description: "the fixture's red and blue halves at their exact values",
@@ -582,6 +615,8 @@ test.describe('File round trip', () => {
     test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
 
     await openDocumentViaFileMenu(page, path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    // The Pixel Grid draws on the sampled document-pixel boundaries; see `hidePixelGrid`.
+    await hidePixelGrid(page);
     const canvas = getWorkspaceCanvas(page);
     const sourceBox = await canvas.boundingBox();
     if (!sourceBox) throw new Error('Canvas not found after opening the outgoing raster document');
@@ -687,6 +722,8 @@ test.describe('File round trip', () => {
     test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
 
     await openDocumentViaFileMenu(page, path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    // The Pixel Grid draws on the sampled document-pixel boundaries; see `hidePixelGrid`.
+    await hidePixelGrid(page);
     const canvas = getWorkspaceCanvas(page);
     const sourceBox = await canvas.boundingBox();
     if (!sourceBox) throw new Error('Canvas not found after opening the source fixture');
@@ -723,6 +760,7 @@ test.describe('File round trip', () => {
     await openDocumentViaFileMenu(page, savedPath);
 
     await expect(page.getByTestId('footer-dimensions')).toHaveText('Dimensions: 64 × 64 px');
+    await hidePixelGrid(page);
     const reopenedCanvas = getWorkspaceCanvas(page);
     const reopenedBox = await reopenedCanvas.boundingBox();
     if (!reopenedBox) throw new Error('Canvas not found after reopening the flattened SVG');

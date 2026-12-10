@@ -2,8 +2,9 @@
  * Document-scoped "a pointer gesture that writes the document is in progress" flag.
  *
  * WHAT IT IS FOR. A gesture that commits on release — a rectangle draw, a layer
- * move, a brush stroke, a shape draw, a polygon's anchor or body drag, a freehand
- * lasso — holds the document in a state its own writer will append to later. A
+ * move, a brush stroke, a shape draw, a color-replacement stroke, a quick-selection
+ * stroke, a Patch Tool drag, a polygon's anchor or body drag, a freehand lasso —
+ * holds the document in a state its own writer will append to later. A
  * keyboard shortcut that runs in that window mutates the document behind the
  * gesture's back, and the two interleavings that do it silently lose committed
  * work: an undo/redo replaces `selections` from the SAME `history` array, so
@@ -46,7 +47,10 @@ export type DocumentGestureKind =
   | 'paint-stroke'
   | 'brush-stroke'
   | 'shape-draw'
-  | 'eraser-stroke';
+  | 'eraser-stroke'
+  | 'color-replacement'
+  | 'quick-selection'
+  | 'patch-tool';
 
 export type DocumentGesture = {
   kind: DocumentGestureKind;

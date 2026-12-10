@@ -2,7 +2,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { ensureOwnerRecord, currentGitDir, currentBranch } from './lib/ownership/index.mjs';
 import { samePath } from './lib/path-identity.mjs';
@@ -13,11 +12,12 @@ import {
   freezeStatus,
   thawCheckout,
 } from './lib/landing/converge.mjs';
-import { readOperations } from './lib/git-operation-state.mjs';
+import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import { resolvePaths } from './main-landing.mjs';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 function run(command, args, { cwd, env = process.env, timeout = 60_000 } = {}) {
   const result = spawnSync(command, args, {
     cwd,
@@ -74,19 +74,24 @@ function sameExistingPath(left, right) {
 }
 
 function mainStatus(paths) {
-  const status = run('git', ['-C', paths.mainPath, 'status', '--porcelain=v1', '--untracked-files=all'], {
-    cwd: paths.mainPath,
-  });
+  // Read-only on purpose; see `mainGitState` in main-landing.mjs for why the unmerged
+  // paths do not come from `git diff`.
+  const status = run(
+    'git',
+    ['-C', paths.mainPath, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all'],
+    { cwd: paths.mainPath }
+  );
   if (status.status !== 0) throw new Error((status.stderr || status.stdout || 'main status failed').trim());
-  const unmerged = run('git', ['-C', paths.mainPath, 'diff', '--name-only', '--diff-filter=U', '-z'], {
-    cwd: paths.mainPath,
-  });
-  if (unmerged.status !== 0)
-    throw new Error((unmerged.stderr || unmerged.stdout || 'unmerged-path check failed').trim());
+  let unmerged;
+  try {
+    unmerged = unmergedPaths(paths.mainPath);
+  } catch (error) {
+    throw new Error(String(error?.stderr || error?.message || 'unmerged-path check failed').trim());
+  }
   return {
     dirty: status.stdout.trim().length > 0,
     operations: readOperations(paths.mainGitDir),
-    unmerged: unmerged.stdout.split(String.fromCharCode(0)).filter(Boolean),
+    unmerged,
     occupied: existsSync(paths.lockDir),
   };
 }
@@ -365,7 +370,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 1;
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isEntryPoint(import.meta.url)) {
   main().then((code) => {
     process.exitCode = code;
   });

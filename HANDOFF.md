@@ -10,7 +10,7 @@ For imports, retire numbered entries with an explicit list heading such as `### 
 A descriptive numbered heading ending in a status word is ambiguous and makes `swarm import`
 refuse the batch; remove the status word for a live entry.
 
-### Items 0, 2-4, 5-10, 11-30, 33-44, 46-54, 56-62, 64-66, 67-73, 75, 77, 81-82, 84-85, 87-93, 95, 96-97, 100-102, 104-106, 108, 111-112, 114, 115, 117-118, 122, 124-138, 140-142, 144-145, 147-150, 154-155, 157-159, 161, 165-166, 168, 170, 175-177, 180, 185-188, 190-192, 194-196, 198-200, 202-203, 204-208, 210-214, 219-220, 222, 224-227, 230-232 — deleted
+### Items 0, 2-4, 5-10, 11-30, 33-44, 46-54, 56-62, 64-66, 67-73, 75, 77, 81-82, 84-85, 87-93, 95, 96-97, 100-102, 104-106, 108, 111-112, 114, 115, 117-118, 122, 124-138, 140-142, 144-145, 147-150, 154-159, 161, 165-166, 168, 170, 172, 175-178, 180, 185-188, 190-192, 194-196, 198-200, 202-203, 204-208, 210-214, 219-220, 222, 224-227, 230-232 — deleted
 
 Numbers only, and that is deliberate. This heading is the machine-readable record that keeps the
 board from re-filing a number as new work
@@ -1012,9 +1012,9 @@ rail, and must NEVER be hidden"
      DELETES it rather than rewording it." They are gone — `extraTools` is now disjoint from
      `toolbarMap` and `toolbar-mapping.test.ts` pins it in both directions. What it decided is
      carried forward: the rail half is in `docs/PHOTOSHOP-UX.md`'s open-violations bullet, the
-     operator's later "will be implemented" signal and the unanswered adjustment-layer question
-     are in `docs/TOOLS-TOO-HARD.md` and `docs/PHOTOSHOP-UX.md`, the unanswered
-     adjustment-layer question is §172. The label question was §170; it is resolved and
+     operator's later "will be implemented" signal is in `docs/TOOLS-TOO-HARD.md` and
+     `docs/PHOTOSHOP-UX.md`, and the accepted adjustment scope is in
+     `docs/adr/0003-entry-mid-scope.md`. The label question was §170; it is resolved and
      implemented, so it is deleted, and the rule it settled now lives in
      `docs/TOOLS-TOO-HARD.md`'s enabled-items entry. -->
 
@@ -1369,65 +1369,6 @@ process rule, converting "rogue commits nobody can attribute" into "a dirty tree
 is enforced at the commit, not by the reader"), `kilo.jsonc` (`permission`), `AGENTS.md` (delegation
 section)
 
-## 156. `fix/overnight-test-red` must not be merged: it restores an attribute a written prohibition forbids, and its one remaining change is a decision the operator has already refused
-
-The branch is 12 commits that fixed a genuinely red suite, and merging it is still wrong.
-Two of its changes block that, for different reasons, and one of those reasons has since
-stopped applying — which is the part worth re-deriving rather than trusting.
-
-**The blocker: it reverses `1dcc25cb`.** `renderToolGroup` in `SidebarLeft.tsx` changes
-
-```
--  aria-pressed={identity === undefined ? group.some((tool) => tool.name === toolName) : undefined}
-+  aria-pressed={isGroupActive}
-```
-
-`identity` present _is_ the three-dots tile — the code's own comment says the tile is the
-one caller that passes an `identity` — so the branch adds `aria-pressed` to the overflow
-tile. `e2e/OPEN_PROBLEMS.md`'s "P2 — a collapsed tool's selection assertion is GROUP-level, so it
-passes for any member of the collapsed set" entry forbids this in bold: restoring `aria-pressed`
-there
-"would announce a pressed toggle for whichever hidden tool happens to be selected, on a
-control whose only job is to open a menu — the exact defect `1dcc25cb` corrected." That same
-entry calls it a product change to be decided deliberately, with no
-`docs/OVERRIDES.md` entry. Per `AGENTS.md` the prohibition outranks the branch, an agent may
-not add an override to settle it, and the operator has now refused it explicitly.
-
-**The second reason is stale, and merging on it would be regressive.** The branch replaces
-the assertion `gives every non-primary worktree a curated entry, so none is undocumented`
-with `requires a curated entry for the worktree this suite runs from, if it holds work`,
-narrowing a machine-wide invariant to one directory. That rule **no longer exists on
-`main`**: it was removed on purpose, and `describe('the curated table')` in
-`scripts/__tests__/worktree-inventory.test.mjs` carries a header explaining why —
-it demanded a curated entry for every live in-repo worktree, which is what an in-flight task
-looks like for its whole life, so it was red from the first minute of every task in every
-OTHER checkout too, and it compared a COMMITTED file against LIVE machine state that nothing
-can make agree. The replacement asserts the RISK instead, over the real repository with the
-curated entry REMOVED, pinning that no curated field except `mustNotPrune` can move a verdict.
-Merging the branch would therefore not narrow that rule; it would **reintroduce a weaker
-version of a rule `main` deliberately deleted.**
-
-**Fix.** Do not merge this branch, for either reason. Its landable parts were worth taking
-and were taken as fresh commits against `main` rather than as a merge: the GTM/font removal
-in `index.html`, the `runRecordPath` option in `scripts/e2e-run.mjs`, the `toolbar-fit`
-1→8 split. The rest is either already superseded by `main` in a stronger form
-(`e2e/text-tool.spec.ts`'s colour helper, the `type-crop` and Text-tool descriptions, which
-`8bf2cc7e` and `92d6a2f9` replaced with a fuller audit, and the `TEST-FLAKES.md` renumber) or
-refused. Two further changes are excluded and should stay excluded: the branch's `AGENTS.md`
-hunk rewrites the local-gate table to an OLDER shape than main's, dropping `test:e2e:unit`
-from `gate:verify` and removing `test:staged` from the commit hook; and its
-`e2e/sidebar-flyout.spec.ts` hunk relaxes a `beforeEach` from `page.goto('/')` to
-`waitUntil: 'domcontentloaded'`, a readiness reduction nothing has reviewed. If the product
-does want `aria-pressed` on the three-dots tile, it goes into `docs/OVERRIDES.md` in the
-operator's hand — an agent records the finding and stops, which is what this entry is.
-
-**Files.** `fix/overnight-test-red:src/components/SidebarLeft/SidebarLeft.tsx` (`renderToolGroup`),
-`fix/overnight-test-red:scripts/__tests__/worktree-inventory.test.mjs` (the
-`it('requires a curated entry for the worktree this suite runs from, if it holds work')` title),
-`scripts/__tests__/worktree-inventory.test.mjs` (`describe('the curated table')`),
-`e2e/OPEN_PROBLEMS.md` (the GROUP-level collapsed-tool assertion entry), `AGENTS.md` (model policy,
-overrides)
-
 ## 164. Centered 1px strokes can antialias across rows; Photoshop pixel-grid parity is unproven
 
 `src/tools/shape.ts` — `setShapeCtx()`, `src/tools/draw.ts` — `setupDrawCtx()`, `src/util/draw.ts` —
@@ -1597,55 +1538,6 @@ and their doc comments, and the five menu triggers), `src/util/selection.ts`,
 `src/contexts/psd-utils.ts` (the unsupported-key warning list),
 `docs/TOOLS-TOO-HARD.md` (the Select and Mask and Select ▸ Modify entries), `docs/FEATURES.md`
 
-## 172. Whether `Image ▸ Adjustments` bakes pixels or creates adjustment layers is unanswered, and it changes the durable schema
-
-**Problem.** The operator signalled on 2026-10-01 that Levels, Colors and the other
-`Image ▸ Adjustments` commands "will be implemented", and named this as the load-bearing question
-before any of that work starts. **It is still unanswered, and it is an architecture decision rather
-than a UI one.** The two answers are not the same amount of work and they do not produce the same
-document:
-
-- **Baked pixels.** `Image ▸ Adjustments` applies a retained filter operation to the active layer.
-  The machinery exists — `layer.operations[]` re-rendered as a CSS filter string by `getLayerFilter()`
-  (`src/contexts/layer-renderer.ts`, applied inside `drawLayerSource()`). The gap is only that the
-  operations cannot
-  be re-edited and there is no Properties panel.
-- **Real adjustment layers.** Each adjustment becomes its own layer with its own settings and a mask.
-  This needs a layer kind, a settings payload that survives serialization, a mask, and a Properties
-  panel that can write back settings no tool owns — plus a history story, because an adjustment's
-  parameters change without changing pixels and the linear history model has no entry for that.
-
-**Why it is a question and not a defect.** Nothing is broken; something is undecided, and the
-undecided thing is which document model the app has. `loadPsd()`'s unsupported-key warning list in
-`src/contexts/psd-utils.ts` refuses
-`adjustment`, `mask` and `clipping` on import, so a PSD written by Photoshop with any of them loses
-them on the way in today. Choosing baked pixels leaves that refusal in place for a feature that is
-one Photoshop adjustment; choosing adjustment layers makes it the first thing to fix. **This cannot
-be derived from the tree**, because both answers are implementable and Adobe does not choose between
-them for you — Photoshop has both, and which one a clone offers is a product decision.
-
-**Needed by:** before the first real adjustment is built. Building `Levels` against the wrong answer
-means re-doing the durable path, and `AGENTS.md`'s architecture-status note is explicit that the
-legacy `HistoryItem[]` path is the production replay authority while the durable document is still a
-shadow projection — a second schema change on top of an in-flight cutover is how that work gets
-harder to finish, not easier.
-
-**Answer (operator writes this line and nothing else):**
-
-**Default if unanswered — baked pixels on the active layer, and the adjustment-layer refusal in
-`psd-utils.ts` stays.** It is the smaller change, it is the only one the existing operation stack can
-support, and it is reversible later because a baked adjustment can be re-expressed as a layer while
-the reverse is lossy. Recorded as an assumption by the merging agent on 2026-10-01. Note what the
-default does NOT settle: it does not make the adjustment re-editable, and it does not make the
-Properties panel exist, so either answer still leaves `docs/TOOLS-TOO-HARD.md`'s adjustment-layers
-entry open.
-
-**Files.** `src/contexts/psd-utils.ts` (`loadPsd()`'s unsupported-key warning list),
-`src/contexts/layer-types.ts` (`FilterLayerOperation`, `AffineLayerOperation`, `LayerOperation`),
-`src/contexts/layer-renderer.ts` (`getLayerFilter()`), `src/contexts/history-model.ts`, `AGENTS.md`
-§Architecture
-status, `docs/TOOLS-TOO-HARD.md` (the adjustment-layers entry), `docs/FEATURES.md`
-
 ## 173. `color`, `levels` and `transform` are unreachable below 768px, because the rail is not the only thing `toolbarMap` drives
 
 **Problem.** The rail removal deleted one three-wide group from `toolbarMap`, and `toolbarMap` is also
@@ -1733,24 +1625,6 @@ the operator's to write.
 `src/contexts/UnsavedChangesContext.tsx`, `src/contexts/useFile.tsx` (the `proposedName` the save
 dialog is rendered with), `src/components/SaveDialog/SaveDialog.tsx` (its own title),
 `src/contexts/StoreContext.tsx` (`projectPublishedTimeline()`), `docs/FEATURES.md`
-
-## 178. `fix/rail-drop-draw` is parked on a premise OVR-2 voided
-
-**Problem.** The branch deletes the `draw` tool; OVR-2 in `docs/OVERRIDES.md` keeps the tile, so
-its premise is void. It is still a live ref at `603356ac` and carries a broken assertion —
-`e2e/history-panel.spec.ts`'s `drawRows` locator
-(`historyRows(page).filter({ hasText: /^draw/ })`, used by the
-`test('the panel lists one row per committed edit, newest first')` case) repoints the stroke filter
-to `/^brush/`, then still asserts
-`toContainText('draw')`.
-
-**Why it is parked.** Insurance only. OVR-2 marks Dashed Pen and Spray a temporary hold on controls
-the paint bar lacks, so `draw` may be deleted later and this is the work for that day.
-
-**What is needed.** Do not merge it; do not dispose of it. If `draw` is deleted, re-derive the
-removal from `main` — do not resurrect `603356ac`, which is far behind `main`
-(`git rev-list --left-right --count main...fix/rail-drop-draw` — 646 behind, 1 ahead at the time of
-writing, and the behind figure grows every time anything lands) and carries the mutant above.
 
 ## 179. `fix/migration-review-sweep` cannot merge, and one of its hunks reopens a blank-canvas defect
 

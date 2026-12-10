@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 
+import { isEntryPoint } from './lib/entrypoint.mjs';
 const MAIN_REF = 'refs/heads/main';
 
 function git(args, cwd, { binary = false } = {}) {
@@ -116,4 +116,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (isEntryPoint(import.meta.url)) main();

@@ -1,0 +1,258 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  ANSCOMBE_CLOSED_FORM_MIN_D,
+  ANSCOMBE_PARAMS,
+  anscombeInverseClosedForm,
+  estimatePoissonGaussianNoise,
+  gatDomainMin,
+  gatForward,
+  gatForwardArray,
+  gatInverse,
+  gatInverseAlgebraic,
+  gatInverseArray,
+  predictedNoiseStd,
+  type GatParams,
+} from '../anscombe.ts';
+
+/** mulberry32 seeded PRNG. */
+const rng = (seed: number): (() => number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const makeSamplers = (seed: number) => {
+  const u = rng(seed);
+  const gauss = (): number => {
+    const a = Math.max(u(), 1e-300);
+    return Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * u());
+  };
+  /** Exact Poisson by multiplication of uniforms (Knuth); lambda must stay below ~700. */
+  const poisson = (lambda: number): number => {
+    const limit = Math.exp(-lambda);
+    let k = 0;
+    let p = 1;
+    do {
+      k++;
+      p *= u();
+    } while (p > limit);
+    return k - 1;
+  };
+  return { u, gauss, poisson };
+};
+
+const PARAM_GRID: GatParams[] = [];
+for (const alpha of [0.25, 1, 2, 7.5]) {
+  for (const sigma of [0, 0.5, 3]) {
+    for (const mu of [0, 5, -2]) PARAM_GRID.push({ alpha, sigma, mu });
+  }
+}
+
+describe('generalized Anscombe transform', () => {
+  it('algebraic inverse recovers the input to roundoff across gains, read noise and offsets', () => {
+    for (const p of PARAM_GRID) {
+      const lo = gatDomainMin(p);
+      for (const z of [lo, lo + 0.1, 0, 1, 10, 255, 1e4, 3e6].filter((v) => v >= lo)) {
+        const back = gatInverseAlgebraic(gatForward(z, p), p);
+        expect(Math.abs(back - z)).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(z)) + 1e-9);
+      }
+    }
+  });
+
+  it('uses alpha * D^2 / 4, and the D^2 / (4 alpha) form is measurably wrong for alpha != 1', () => {
+    const p: GatParams = { alpha: 2, sigma: 0, mu: 0 };
+    const z = 100;
+    const d = gatForward(z, p);
+    const right = gatInverseAlgebraic(d, p);
+    const wrong = (d * d) / (4 * p.alpha) - (3 / 8) * p.alpha;
+    expect(right).toBeCloseTo(z, 9);
+    expect(Math.abs(wrong - z)).toBeGreaterThan(50);
+    expect((wrong + (3 / 8) * p.alpha) / (right + (3 / 8) * p.alpha)).toBeCloseTo(1 / (p.alpha * p.alpha), 9);
+  });
+
+  it('reduces to the classic Anscombe 2 sqrt(x + 3/8) for unit gain', () => {
+    expect(gatForward(5, ANSCOMBE_PARAMS)).toBeCloseTo(2 * Math.sqrt(5 + 3 / 8), 14);
+    expect(gatForward(0, ANSCOMBE_PARAMS)).toBeCloseTo(ANSCOMBE_CLOSED_FORM_MIN_D, 14);
+  });
+
+  it('clips below the domain to 0 and is monotone above it', () => {
+    for (const p of PARAM_GRID) {
+      const lo = gatDomainMin(p);
+      expect(gatForward(lo - 1, p)).toBe(0);
+      expect(gatForward(lo, p)).toBe(0);
+      expect(gatForward(lo + 1, p)).toBeGreaterThan(0);
+      expect(gatForward(lo + 3, p)).toBeGreaterThan(gatForward(lo + 2, p));
+    }
+  });
+
+  it('stabilises the variance of Poisson-Gaussian data to about 1', () => {
+    const { poisson, gauss } = makeSamplers(2026);
+    const p: GatParams = { alpha: 2, sigma: 2, mu: 3 };
+    for (const mean of [8, 30, 120]) {
+      // E[z] = alpha * y + mu; choose y so the mean signal is `mean`.
+      const y = (mean - p.mu) / p.alpha;
+      const n = 20000;
+      const d: number[] = [];
+      const raw: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const z = p.alpha * poisson(y) + p.mu + p.sigma * gauss();
+        raw.push(z);
+        d.push(gatForward(z, p));
+      }
+      const std = (v: number[]): number => {
+        const m = v.reduce((s, x) => s + x, 0) / v.length;
+        return Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1));
+      };
+      expect(std(d)).toBeGreaterThan(0.93);
+      expect(std(d)).toBeLessThan(1.07);
+      // The raw data is signal-dependent: variance model alpha*(mean - mu) + sigma^2.
+      expect(std(raw) ** 2 / (p.alpha * (mean - p.mu) + p.sigma ** 2)).toBeGreaterThan(0.9);
+      expect(std(raw) ** 2 / (p.alpha * (mean - p.mu) + p.sigma ** 2)).toBeLessThan(1.1);
+    }
+  });
+
+  it('rejects invalid parameters', () => {
+    expect(() => gatForward(1, { alpha: 0, sigma: 0, mu: 0 })).toThrow(RangeError);
+    expect(() => gatForward(1, { alpha: 1, sigma: -1, mu: 0 })).toThrow(RangeError);
+    expect(() => gatInverse(1, { alpha: 1, sigma: 0, mu: Number.NaN })).toThrow(RangeError);
+  });
+
+  it('array helpers accept 8-bit input and round-trip to float32 precision', () => {
+    const p: GatParams = { alpha: 3, sigma: 1.5, mu: 0 };
+    const bytes = Uint8ClampedArray.from({ length: 256 }, (_, i) => i);
+    const d = gatForwardArray(bytes, p);
+    const back = gatInverseArray(d, p);
+    for (let i = 0; i < 256; i++) expect(Math.abs(back[i] - i)).toBeLessThan(2e-4 * Math.max(1, i));
+    expect(() => gatForwardArray(bytes, p, new Float32Array(3))).toThrow(RangeError);
+  });
+});
+
+describe('closed-form inverse for the plain Anscombe transform', () => {
+  it('propagates NaN instead of reporting a finite count', () => {
+    expect(anscombeInverseClosedForm(Number.NaN)).toBeNaN();
+    expect(gatInverse(Number.NaN, { alpha: 2, sigma: 0, mu: 3 }, 'closedFormPoisson')).toBeNaN();
+  });
+
+  it('is exactly 0 at the transform of a zero count and below', () => {
+    expect(Math.abs(anscombeInverseClosedForm(ANSCOMBE_CLOSED_FORM_MIN_D))).toBeLessThan(1e-12);
+    expect(anscombeInverseClosedForm(0)).toBe(0);
+    expect(anscombeInverseClosedForm(-3)).toBe(0);
+    expect(gatInverse(0.5, { alpha: 2, sigma: 0, mu: 4 }, 'closedFormPoisson')).toBe(4);
+  });
+
+  it('is less biased than the algebraic inverse of the mean stabilised value (Monte Carlo)', () => {
+    const { poisson } = makeSamplers(99);
+    for (const lambda of [3, 10, 30]) {
+      const n = 60000;
+      let sumD = 0;
+      for (let i = 0; i < n; i++) sumD += gatForward(poisson(lambda), ANSCOMBE_PARAMS);
+      const meanD = sumD / n;
+      const algebraic = gatInverseAlgebraic(meanD, ANSCOMBE_PARAMS);
+      const closed = gatInverse(meanD, ANSCOMBE_PARAMS, 'closedFormPoisson');
+      expect(Math.abs(closed - lambda) / lambda).toBeLessThan(0.02);
+      expect(Math.abs(closed - lambda)).toBeLessThan(Math.abs(algebraic - lambda));
+    }
+  });
+
+  it('applies gain and offset and refuses a Gaussian term', () => {
+    const p: GatParams = { alpha: 4, sigma: 0, mu: 10 };
+    expect(gatInverse(8, p, 'closedFormPoisson')).toBeCloseTo(4 * anscombeInverseClosedForm(8) + 10, 12);
+    expect(() => gatInverse(8, { alpha: 1, sigma: 1, mu: 0 }, 'closedFormPoisson')).toThrow(RangeError);
+  });
+});
+
+describe('estimatePoissonGaussianNoise', () => {
+  const synth = (
+    width: number,
+    height: number,
+    p: GatParams,
+    seed: number,
+    signal: (x: number, y: number) => number
+  ): Float32Array => {
+    const { poisson, gauss } = makeSamplers(seed);
+    const out = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        out[y * width + x] = p.alpha * poisson(signal(x, y)) + p.mu + p.sigma * gauss();
+      }
+    }
+    return out;
+  };
+
+  const expectWithin = (actual: number, expected: number, rel: number): void => {
+    expect(Math.abs(actual - expected) / expected).toBeLessThan(rel);
+  };
+
+  it('recovers gain and the noise-level curve of a gradient within 10%', () => {
+    const truth: GatParams = { alpha: 2, sigma: 3, mu: 0 };
+    const w = 256;
+    // Signal ramp from 10 to 100 photons => mean 20..200 signal units, plus a gentle vertical slope.
+    const data = synth(w, w, truth, 31, (x, y) => 10 + (90 * x) / w + 5 * (y / w));
+    const est = estimatePoissonGaussianNoise(data, w, w, { mu: 0 });
+    expectWithin(est.alpha, truth.alpha, 0.1);
+    for (const m of [30, 60, 100, 150, 200]) {
+      expectWithin(predictedNoiseStd(est, m), predictedNoiseStd(truth, m), 0.1);
+    }
+    expect(est.patches).toBe((w / 8) ** 2);
+  });
+
+  it('honours a known black offset mu', () => {
+    const truth: GatParams = { alpha: 1.5, sigma: 4, mu: 12 };
+    const w = 256;
+    const data = synth(w, w, truth, 8, (x) => 5 + (120 * x) / w);
+    const est = estimatePoissonGaussianNoise(data, w, w, { mu: truth.mu });
+    expectWithin(est.alpha, truth.alpha, 0.1);
+    for (const m of [30, 80, 150]) expectWithin(predictedNoiseStd(est, m), predictedNoiseStd(truth, m), 0.1);
+  });
+
+  it('is robust to textured patches and works on one channel of an interleaved image', () => {
+    const truth: GatParams = { alpha: 2, sigma: 3, mu: 0 };
+    const w = 256;
+    const flat = synth(w, w, truth, 5, (x) => 10 + (90 * x) / w);
+    // Add strong texture to a quarter of the image (a checker far above the noise).
+    const inter = new Float32Array(w * w * 3);
+    for (let y = 0; y < w; y++) {
+      for (let x = 0; x < w; x++) {
+        const textured = y < w / 4 && ((x >> 1) + (y >> 1)) % 2 === 0;
+        inter[(y * w + x) * 3 + 1] = flat[y * w + x] + (textured ? 60 : 0);
+        inter[(y * w + x) * 3] = 7; // other channels must be ignored
+      }
+    }
+    const est = estimatePoissonGaussianNoise(inter, w, w, { channels: 3, channel: 1 });
+    expectWithin(est.alpha, truth.alpha, 0.1);
+    for (const m of [40, 100, 180]) expectWithin(predictedNoiseStd(est, m), predictedNoiseStd(truth, m), 0.1);
+  });
+
+  it('measures the std of pure Gaussian noise on a constant image', () => {
+    const { gauss } = makeSamplers(12);
+    const w = 128;
+    const data = new Float32Array(w * w);
+    for (let i = 0; i < data.length; i++) data[i] = 100 + 5 * gauss();
+    const est = estimatePoissonGaussianNoise(data, w, w);
+    expectWithin(predictedNoiseStd(est, 100), 5, 0.1);
+  });
+
+  it('skips clipped patches via validRange and is deterministic', () => {
+    const truth: GatParams = { alpha: 1, sigma: 2, mu: 0 };
+    const w = 128;
+    const raw = synth(w, w, truth, 77, (x) => 2 + (60 * x) / w);
+    const clipped = Float32Array.from(raw, (v) => Math.min(v, 40));
+    const a = estimatePoissonGaussianNoise(clipped, w, w, { validRange: [0, 39.5] });
+    const b = estimatePoissonGaussianNoise(clipped, w, w, { validRange: [0, 39.5] });
+    expect(a).toEqual(b);
+    expect(a.patches).toBeLessThan((w / 8) ** 2);
+    for (const m of [10, 20]) expectWithin(predictedNoiseStd(a, m), predictedNoiseStd(truth, m), 0.15);
+  });
+
+  it('rejects images with too few patches and bad options', () => {
+    expect(() => estimatePoissonGaussianNoise(new Float32Array(16 * 8), 16, 8)).toThrow(RangeError);
+    expect(() => estimatePoissonGaussianNoise(new Float32Array(10), 16, 16)).toThrow(RangeError);
+    expect(() => estimatePoissonGaussianNoise(new Float32Array(64 * 64), 64, 64, { patchSize: 2 })).toThrow(RangeError);
+  });
+});
