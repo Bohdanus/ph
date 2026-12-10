@@ -2,7 +2,7 @@
  * Raster storage contract (PH-04). Describes how samples are HELD, separately from what they
  * mean (`color.ts`). Types and pure checks only.
  */
-import { assertColorDescriptor, type ColorDescriptor } from './color';
+import { assertColorDescriptor, type ColorDescriptor, parseColorDescriptor } from './color';
 
 export type RasterStorageFormat = 'rgba8-unorm' | 'rgba16-unorm' | 'rgba16f' | 'rgba32f';
 
@@ -23,6 +23,13 @@ export class RasterContractError extends Error {
 
 const FORMATS: readonly RasterStorageFormat[] = ['rgba8-unorm', 'rgba16-unorm', 'rgba16f', 'rgba32f'];
 
+/**
+ * Throws unless `value` is a well-formed raster descriptor, including its colour descriptor.
+ *
+ * Ownership: like `assertColorDescriptor`, this validates in place and takes no copy; the
+ * caller's object and its nested `color` stay mutable through other references. Use
+ * `parseRasterDescriptor` when the descriptor must not change after validation.
+ */
 export function assertRasterDescriptor(value: unknown): asserts value is RasterDescriptor {
   const d = value as Partial<RasterDescriptor> | null;
   if (d === null || typeof d !== 'object') throw new RasterContractError('raster descriptor must be an object');
@@ -41,6 +48,26 @@ export function assertRasterDescriptor(value: unknown): asserts value is RasterD
     throw new RasterContractError(`unknown storage format: ${String(d.format)}`);
   }
   assertColorDescriptor(d.color);
+}
+
+/**
+ * Validates `value` and returns a deep-frozen copy of its known fields: the top level and the
+ * nested `color` are both new frozen objects (the colour part comes from
+ * `parseColorDescriptor`), so later changes to the caller's objects cannot reach it. Errors and
+ * their order match `assertRasterDescriptor`. The descriptor holds no pixel buffers or typed
+ * arrays; a future field that does must document whether it is shared, since a typed array
+ * with elements cannot be frozen.
+ */
+export function parseRasterDescriptor(value: unknown): RasterDescriptor {
+  let copy: unknown = value;
+  if (value !== null && typeof value === 'object') {
+    const d = value as Record<string, unknown>;
+    copy = { version: d.version, width: d.width, height: d.height, format: d.format, color: d.color };
+  }
+  assertRasterDescriptor(copy);
+  // The colour copy is validated again on its own snapshot, so the result is valid even if a
+  // getter on the caller's colour object changed between the two reads.
+  return Object.freeze({ ...copy, color: parseColorDescriptor(copy.color) });
 }
 
 /** Bits of integer code precision a UNORM format carries, or null for float formats. */

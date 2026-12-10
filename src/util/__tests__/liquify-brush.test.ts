@@ -2,17 +2,22 @@
 // added image-level semantics tests; sources are identical to v5. Lattice vs pixel-centre convention differs from liquify-field.ts.
 import { describe, expect, it } from 'vitest';
 
+import type { Point } from '../../contexts/general-types.ts';
 import {
   LIQUIFY_JACOBIAN_EPSILON,
   LIQUIFY_MAX_PUSH_STRENGTH,
+  LIQUIFY_MAX_PUSH_SUBSTEPS,
+  LIQUIFY_MAX_PUSH_WORK_PIXELS,
   LIQUIFY_MAX_RADIAL_RATE,
   LIQUIFY_PUSH_CFL,
   LIQUIFY_MAX_RADIUS,
+  LiquifyPushBudgetError,
   applyLiquifyDab,
   jacobianDeterminant,
   liquifyWeight,
   type LiquifyDab,
   minJacobianDeterminant,
+  planLiquifyPush,
 } from '../liquify-brush.ts';
 import { FreezeMask, SparseDisplacementField } from '../liquify-tiled-field.ts';
 
@@ -736,5 +741,137 @@ describe('acceptance gates', () => {
     // The scrub must actually exercise the guard; without it this seed reaches det about 0.003.
     expect(dampedDabs).toBeGreaterThan(0);
     expect(minJacobianDeterminant(field, 10, 10, 180, 180)).toBeGreaterThanOrEqual(LIQUIFY_JACOBIAN_EPSILON - 1e-6);
+  });
+});
+
+describe('push work budget', () => {
+  /** FNV-1a over the sorted tile keys and the raw Float32 bytes, so equal hashes mean equal bytes. */
+  function fieldHash(field: SparseDisplacementField): string {
+    let hash = 0x811c9dc5;
+    const mix = (byte: number): void => {
+      hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+    };
+    const tiles = field.exportTiles();
+    const keys = [...tiles.keys()].sort();
+    for (const key of keys) {
+      for (let i = 0; i < key.length; i++) mix(key.charCodeAt(i));
+      const tile = tiles.get(key)!;
+      for (const byte of new Uint8Array(tile.buffer, tile.byteOffset, tile.byteLength)) mix(byte);
+    }
+    return `${keys.length}:${hash.toString(16).padStart(8, '0')}`;
+  }
+
+  const strength = 0.9;
+  /** Horizontal step whose `length / (0.38 * radius)` is `ratio`, so the plan has `ceil(ratio)` substeps. */
+  const stepFor = (ratio: number, radius: number): number => (ratio * LIQUIFY_PUSH_CFL * radius) / strength;
+  const pushDab = (from: Point, step: number, radius: number): LiquifyDab & { mode: 'push' } => ({
+    mode: 'push',
+    center: { x: from.x + step, y: from.y },
+    previousCenter: from,
+    radius,
+    strength,
+  });
+
+  function normalStroke(field: SparseDisplacementField): void {
+    let previous = { x: 60, y: 80 };
+    for (let k = 1; k <= 40; k++) {
+      const center = { x: 60 + k * 3, y: 80 + 20 * Math.sin(k / 6) };
+      applyLiquifyDab(field, {
+        mode: 'push',
+        center,
+        previousCenter: previous,
+        radius: 30,
+        strength: 0.6,
+        density: 0.7,
+      });
+      previous = center;
+    }
+  }
+
+  it('keeps a normal stroke byte-identical to the output recorded before the budget existed', () => {
+    const field = new SparseDisplacementField();
+    normalStroke(field);
+    expect(fieldHash(field)).toBe('1:91fd3091');
+  });
+
+  it('plans from the stability rule alone and charges the radius-only window bound per substep', () => {
+    expect(planLiquifyPush(pushDab({ x: 0, y: 0 }, 0, 10))).toEqual({ substeps: 0, workPixels: 0 });
+    // ceil(2 * 10) + 2 * 4 + 2 = 30 px a side for every center fraction.
+    expect(planLiquifyPush(pushDab({ x: 0.3, y: 0 }, stepFor(2.5, 10), 10))).toEqual({ substeps: 3, workPixels: 2700 });
+    // Off-canvas or not, the plan is the same.
+    expect(planLiquifyPush(pushDab({ x: -1e6, y: -1e6 }, stepFor(2.5, 10), 10))).toEqual({
+      substeps: 3,
+      workPixels: 2700,
+    });
+  });
+
+  it('runs a push at exactly LIQUIFY_MAX_PUSH_SUBSTEPS substeps, byte-identical to the pre-budget output', () => {
+    const dab = pushDab({ x: 10.25, y: 20 }, stepFor(LIQUIFY_MAX_PUSH_SUBSTEPS - 0.5, 0.5), 0.5);
+    const plan = planLiquifyPush(dab);
+    expect(plan.substeps).toBe(LIQUIFY_MAX_PUSH_SUBSTEPS);
+    expect(plan.workPixels).toBeLessThan(LIQUIFY_MAX_PUSH_WORK_PIXELS);
+    const field = new SparseDisplacementField();
+    expect(applyLiquifyDab(field, dab)).toEqual({ pixelsWritten: 4096, damping: 1 });
+    expect(fieldHash(field)).toBe('4:3dd02077');
+  });
+
+  it('runs a push at the largest substep count within LIQUIFY_MAX_PUSH_WORK_PIXELS, byte-identical to the pre-budget output', () => {
+    // Radius 100: 210 px windows, so the work budget binds at floor(2^27 / 210^2) = 3043 substeps.
+    const dab = pushDab({ x: -60000, y: 32 }, stepFor(3042.5, 100), 100);
+    const plan = planLiquifyPush(dab);
+    expect(plan.substeps).toBe(3043);
+    expect(plan.substeps).toBeLessThan(LIQUIFY_MAX_PUSH_SUBSTEPS);
+    expect(plan.workPixels).toBeLessThanOrEqual(LIQUIFY_MAX_PUSH_WORK_PIXELS);
+    expect((plan.substeps + 1) * 210 * 210).toBeGreaterThan(LIQUIFY_MAX_PUSH_WORK_PIXELS);
+    const field = new SparseDisplacementField();
+    // The drag crosses a 64 px document, so only the few substeps near it touch the field.
+    expect(applyLiquifyDab(field, dab, { bounds: { width: 64, height: 64 } }).pixelsWritten).toBe(18626);
+    expect(fieldHash(field)).toBe('1:70c9e3e2');
+  });
+
+  it.each([
+    ['one substep over LIQUIFY_MAX_PUSH_SUBSTEPS', { x: 10.25, y: 20 }, LIQUIFY_MAX_PUSH_SUBSTEPS + 0.5, 0.5],
+    ['one substep over LIQUIFY_MAX_PUSH_WORK_PIXELS', { x: -60000, y: 32 }, 3043.5, 100],
+  ] as const)('rejects a push %s with a typed error and no field or mask mutation', (_label, from, ratio, radius) => {
+    const field = new SparseDisplacementField();
+    normalStroke(field);
+    const freeze = new FreezeMask();
+    applyLiquifyDab(field, { mode: 'freeze', center: { x: 100, y: 80 }, radius: 20, strength: 0.5 }, { freeze });
+    const before = fieldHash(field);
+    const frozenBefore = [freeze.tileCount, freeze.get(100, 80), freeze.get(110, 85)];
+    const dab = pushDab({ x: from.x, y: from.y }, stepFor(ratio, radius), radius);
+    const plan = planLiquifyPush(dab);
+    let error: unknown;
+    try {
+      applyLiquifyDab(field, dab, { freeze, bounds: { width: 200, height: 200 } });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(LiquifyPushBudgetError);
+    expect(error).toBeInstanceOf(RangeError);
+    expect((error as LiquifyPushBudgetError).plan).toEqual(plan);
+    expect(plan.substeps > LIQUIFY_MAX_PUSH_SUBSTEPS || plan.workPixels > LIQUIFY_MAX_PUSH_WORK_PIXELS).toBe(true);
+    expect(fieldHash(field)).toBe(before);
+    expect([freeze.tileCount, freeze.get(100, 80), freeze.get(110, 85)]).toEqual(frozenBefore);
+  });
+
+  it('bounds an off-canvas long drag: rejected up front instead of iterating its substeps', () => {
+    const field = new SparseDisplacementField();
+    const bounds = { width: 64, height: 64 };
+    // About 1.2e8 substeps under the old unbounded loop.
+    const huge = pushDab({ x: 0, y: -10000 }, 1e9, 20);
+    const started = performance.now();
+    expect(() => applyLiquifyDab(field, huge, { bounds })).toThrow(LiquifyPushBudgetError);
+    expect(performance.now() - started).toBeLessThan(1000);
+    // A step whose length overflows to Infinity is rejected the same way.
+    const overflow = pushDab({ x: -1.7e308, y: -10000 }, 0, 20);
+    overflow.center = { x: 1.7e308, y: -10000 };
+    expect(() => applyLiquifyDab(field, overflow, { bounds })).toThrow(LiquifyPushBudgetError);
+    // An off-canvas drag within the budget runs and writes nothing.
+    expect(applyLiquifyDab(field, pushDab({ x: 0, y: -10000 }, 5000, 20), { bounds })).toEqual({
+      pixelsWritten: 0,
+      damping: 1,
+    });
+    expect(field.tileCount).toBe(0);
   });
 });
