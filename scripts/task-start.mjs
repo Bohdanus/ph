@@ -198,11 +198,6 @@ export async function provisionTask({
   if (adopt === null) validateSlug(slug);
 
   const repoRoot = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
-  const paths = resolvePaths(repoRoot);
-  // In a bare clone, every checkout is a linked worktree, so none has its
-  // git-dir equal to the common dir. Anchor new task worktrees to the
-  // registered main mirror instead of nesting them under the caller.
-  const worktreeRoot = realpathSync(paths.mainPath);
   const lock = await acquireLock('land', {
     cwd: repoRoot,
     command: 'task:start',
@@ -215,6 +210,14 @@ export async function provisionTask({
 
   let result;
   try {
+    // Recovery may replace the registered main checkout while this task:start
+    // invocation waits for the land lane. Resolve its path only after the lock
+    // is ours, so provisioning cannot continue with a stale checkout path.
+    const paths = resolvePaths(repoRoot);
+    // In a bare clone, every checkout is a linked worktree, so none has its
+    // git-dir equal to the common dir. Anchor new task worktrees to the
+    // registered main mirror instead of nesting them under the caller.
+    const worktreeRoot = realpathSync(paths.mainPath);
     const { mainSha } = ensureMainReady(repoRoot, paths, {
       beforeFreeze: ({ freeze }) => {
         if (adopt !== null) return;
