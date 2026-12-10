@@ -28,6 +28,7 @@ describe('redactEvidence', () => {
       refreshToken,
       'bearer-secret',
       'standalone-bearer-secret',
+      'standalone multi-word passphrase',
       'basic-secret',
       basicAuthorization,
       apiAuthorization,
@@ -105,6 +106,7 @@ describe('redactEvidence', () => {
       'Authorization: Bearer bearer phrase with spaces, user=alice',
       'Bearer standalone-bearer-secret',
       `Bearer "${bearerPassphrase}"`,
+      'Bearer standalone multi-word passphrase',
       'Bearer token123 user=alice',
       'Error: invalid Bearer token: expired because scope is missing',
       'x-api-key: x-api-key-value',
@@ -181,6 +183,7 @@ describe('redactEvidence', () => {
         'Authorization: Bearer [REDACTED], user=alice',
         'Bearer [REDACTED]',
         'Bearer "[REDACTED]"',
+        'Bearer [REDACTED]',
         'Bearer [REDACTED] user=alice',
         'Error: invalid Bearer [REDACTED]: expired because scope is missing',
         'x-api-key: [REDACTED]',
@@ -222,5 +225,15 @@ describe('redactEvidence', () => {
 
     expect(redacted).not.toContain('nested-secret');
     expect(redacted).toBe('{"Authorization":"[REDACTED]"\nFAIL: later assertion details');
+  });
+
+  it('fails closed when an unterminated quoted authorization value crosses a log line', () => {
+    const input = '{"Authorization":"Bearer primary-secret\nFAIL: secondary-secret';
+
+    const redacted = redactEvidence(input);
+
+    expect(redacted).not.toContain('primary-secret');
+    expect(redacted).not.toContain('secondary-secret');
+    expect(redacted).toBe('{"Authorization":"[REDACTED]"');
   });
 });

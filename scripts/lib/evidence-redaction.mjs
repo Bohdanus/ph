@@ -20,12 +20,13 @@ const AUTHORIZATION_TOKEN_SCHEMES = new Set([
   'token',
 ]);
 const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth', 'scram-sha-1', 'scram-sha-256']);
-const JSON_AUTHORIZATION_OBJECT = /(["']?authorization["']?\s*[:=]\s*)([\[{])/gi;
+const JSON_AUTHORIZATION_VALUE = /(["']?authorization["']?\s*[:=]\s*)([\[{"'])/gi;
 const AUTHORIZATION_HEADER =
   /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
 const AUTHORIZATION_LOG_BOUNDARY =
   /^\s*(?:##\[(?:error|warning|notice)\]|(?:FAIL|FATAL|ERROR|WARN(?:ING)?|INFO|DEBUG)\b|[A-Za-z_$][\w$]*(?:Error|Exception):|\d{4}-\d\d-\d\dT|at\s+\S|\[[^\]]+\] › )/i;
-const BEARER_CREDENTIAL = /(\bBearer\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9._~+\/-]+=*)/gi;
+const BEARER_CREDENTIAL =
+  /(\bBearer[ \t]+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9._~+\/-]+=*(?:[ \t]+(?!(?:user|username)=)[^\s,;:]+)*)/gi;
 const isAuthorizationDiagnostic = (scheme, value) => {
   const normalizedScheme = scheme.toLowerCase();
   const normalizedValue = value.trimStart();
@@ -86,21 +87,40 @@ function structuredValueEnd(text, start) {
       if (stack.length === 0) return index + 1;
     }
   }
-  return unterminatedStructuredValueEnd(text, start);
+  // A line that looks like a log message may still be part of a malformed quoted
+  // credential. Without a closing quote, fail closed for the rest of the excerpt.
+  return quote ? text.length : unterminatedStructuredValueEnd(text, start);
+}
+
+function quotedValueEnd(text, start) {
+  const quote = text[start];
+  let escaped = false;
+
+  for (let index = start + 1; index < text.length; index += 1) {
+    const character = text[index];
+    if (escaped) escaped = false;
+    else if (character === '\\') escaped = true;
+    else if (character === quote) return index + 1;
+  }
+
+  return text.length;
 }
 
 function redactStructuredAuthorization(text) {
   let output = '';
   let cursor = 0;
   let match;
-  JSON_AUTHORIZATION_OBJECT.lastIndex = 0;
+  JSON_AUTHORIZATION_VALUE.lastIndex = 0;
 
-  while ((match = JSON_AUTHORIZATION_OBJECT.exec(text))) {
+  while ((match = JSON_AUTHORIZATION_VALUE.exec(text))) {
     const valueStart = match.index + match[0].length - 1;
-    const valueEnd = structuredValueEnd(text, valueStart);
+    const valueEnd =
+      text[valueStart] === '{' || text[valueStart] === '['
+        ? structuredValueEnd(text, valueStart)
+        : quotedValueEnd(text, valueStart);
     output += `${text.slice(cursor, match.index)}${match[1]}"[REDACTED]"`;
     cursor = valueEnd;
-    JSON_AUTHORIZATION_OBJECT.lastIndex = valueEnd;
+    JSON_AUTHORIZATION_VALUE.lastIndex = valueEnd;
   }
 
   return cursor === 0 ? text : output + text.slice(cursor);
