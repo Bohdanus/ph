@@ -5,8 +5,8 @@
  *   node scripts/ci-brief.mjs <sha-or-run-id> [--base <sha-or-run-id>] [--repo OWNER/NAME] [--max N]
  *
  * A failed run's raw log is hundreds of kilobytes; reading it into an agent's context is the
- * most expensive way to learn five test names. This reads the run through `gh`, keeps the
- * log out of the output, and prints the verdict first, then the jobs that are not green, the
+ * most expensive way to learn five test names. This reads the run and each completed red job
+ * through `gh`, keeps raw logs out of the output, and prints the verdict first, then the jobs that are not green, the
  * distinct failing and flaky test titles, and the most common error lines. With `--base` the
  * same is read for a second run and each failure is classed NEW (only in the first), COMMON
  * (in both) or FIXED (only in the base), which is the comparison the Done rule asks for: a red
@@ -33,6 +33,10 @@ const DISPLAY_WIDTH = 150;
 const LIST_CAP = 15;
 const COMMON_CAP = 8;
 const FLAKY_CAP = 5;
+const MAX_FAILED_JOB_LOGS = 20;
+const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const GH_COMMAND_TIMEOUT_MS = 30_000;
+const MAX_JOB_LOG_READ_BUDGET_MS = 60_000;
 // Colour codes arrive as the escape byte, and from Windows runners as the two characters `^[`.
 const ANSI = /(?:\u001b|\^\[)\[[0-9;]*m/g;
 const TIMESTAMP = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/;
@@ -62,8 +66,8 @@ export function failureKey(file, title, project = '') {
  */
 
 /**
- * Failing and flaky tests, and the most common error lines, from a `gh run view --log-failed`
- * dump. Playwright is read from its end-of-run summary (`N failed` / `N flaky` headings and the
+ * Failing and flaky tests, and the most common error lines, from one or more failed-job logs.
+ * Playwright is read from its end-of-run summary (`N failed` / `N flaky` headings and the
  * indented `[project] › file:line:col › title` lines under them), which is the only place that
  * tells a failure from a flaky pass; the section ends at the first line that is not a test.
  * Vitest is read from its `FAIL file > title` lines, a `FAIL file` line with no title (a suite
@@ -261,12 +265,21 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** @typedef {(args: string[]) => { status: number | null; stdout: string; stderr: string }} RunGh */
+/** @typedef {(args: string[], timeoutMs?: number) => { status: number | null; stdout: string; stderr: string }} RunGh */
 
 /** @type {RunGh} */
-const defaultRunGh = (args) => {
-  const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+const defaultRunGh = (args, timeoutMs = GH_COMMAND_TIMEOUT_MS) => {
+  const isJobLog = args.some((arg) => /^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/\d+\/logs$/.test(arg));
+  const result = spawnSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: isJobLog ? MAX_JOB_LOG_BYTES : 8 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? result.error?.message ?? '',
+  };
 };
 
 /**
@@ -318,13 +331,66 @@ export function readRun(target, repo, runGh = defaultRunGh) {
   /** @type {Failures} */
   let head = { failed: [], flaky: [], causes: [], jobsWithTests: [] };
   let logStatus = /** @type {RunReading['logStatus']} */ ('none-needed');
-  // An unfinished run has no failed log to read yet; its verdict already says it is not completed.
-  if (jobs.bad.length && run.status === 'completed') {
-    const logged = runGh(['run', 'view', String(run.databaseId), '--repo', repo, '--log-failed']);
-    // A non-zero exit with output is a log that was cut short (one job's log failed to download).
-    // Use what arrived, and say it is partial: a dropped log must never read as a clean pass.
-    logStatus = logged.status === 0 ? 'ok' : logged.stdout.trim() ? 'partial' : 'missing';
-    if (logged.stdout.trim()) head = extractFailures(logged.stdout);
+  // Completed jobs publish their own logs before the containing matrix workflow finishes.
+  // Read only those jobs, with an 8 MiB per-log bound, so an active run can already be triaged.
+  const failedJobs = (run.jobs ?? []).filter(
+    (job) =>
+      job.status === 'completed' &&
+      job.conclusion !== 'success' &&
+      job.conclusion !== 'skipped' &&
+      job.conclusion !== 'cancelled'
+  );
+  if (failedJobs.length) {
+    const failed = new Set();
+    const flaky = new Set();
+    const jobsWithTests = new Set();
+    const causes = new Map();
+    let captured = 0;
+    let unavailable = 0;
+    const jobsToRead = failedJobs.slice(0, MAX_FAILED_JOB_LOGS);
+    const logReadStarted = Date.now();
+    for (let index = 0; index < jobsToRead.length; index += 1) {
+      const job = jobsToRead[index];
+      const remainingMs = MAX_JOB_LOG_READ_BUDGET_MS - (Date.now() - logReadStarted);
+      if (remainingMs <= 0) {
+        unavailable += jobsToRead.length - index;
+        break;
+      }
+      const jobId = job.databaseId ?? job.id;
+      if (!Number.isSafeInteger(Number(jobId)) || Number(jobId) < 1) {
+        unavailable += 1;
+        continue;
+      }
+      const logged = runGh(
+        ['api', '--allow-escape-sequences', `/repos/${repo}/actions/jobs/${jobId}/logs`],
+        Math.min(GH_COMMAND_TIMEOUT_MS, remainingMs)
+      );
+      const hasLogText = Boolean(logged.stdout.trim());
+      if (logged.status !== 0 || !hasLogText) {
+        unavailable += 1;
+      }
+      if (!hasLogText) continue;
+      captured += 1;
+      const jobName = String(job.name ?? 'unknown job')
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim();
+      const prefixedLog = logged.stdout
+        .split(/\r?\n/)
+        .map((line) => `${jobName}\t\t${line}`)
+        .join('\n');
+      const parsed = extractFailures(prefixedLog);
+      for (const item of parsed.failed) failed.add(item);
+      for (const item of parsed.flaky) flaky.add(item);
+      for (const item of parsed.jobsWithTests) jobsWithTests.add(item);
+      for (const [message, count] of parsed.causes) causes.set(message, (causes.get(message) ?? 0) + count);
+    }
+    head = {
+      failed: [...failed].sort(),
+      flaky: [...flaky].sort(),
+      causes: [...causes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 4),
+      jobsWithTests: [...jobsWithTests].sort(),
+    };
+    logStatus = unavailable || failedJobs.length > MAX_FAILED_JOB_LOGS ? (captured ? 'partial' : 'missing') : 'ok';
   }
   return { run, head, jobs, logStatus };
 }

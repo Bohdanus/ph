@@ -63,6 +63,7 @@ export function runCommand(cmd, args, options = {}) {
     cwd: options.cwd || REPO_ROOT,
     encoding: 'utf8',
     timeout: options.timeout || 300000,
+    maxBuffer: options.maxBuffer ?? 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...options.env },
     windowsHide: true,
@@ -197,11 +198,28 @@ function runTestScript(testScript, ctx) {
   try {
     const result = runCommand('bash', ['-c', testScript], { timeout: 600000, cwd: ctx.root });
     const duration = Date.now() - startTime;
-    return { success: result.status === 0, output: result.stdout, error: result.stderr, duration };
+    return {
+      status: result.status,
+      success: result.status === 0,
+      output: result.stdout,
+      error: result.stderr,
+      duration,
+    };
   } catch (error) {
     const duration = Date.now() - startTime;
-    return { success: false, output: '', error: error.message, duration };
+    // A spawn failure or timeout says nothing about the commit's correctness. Make it an
+    // abort so --auto-run cannot turn unavailable test infrastructure into a false bad commit.
+    return { status: BISECT_ABORT_MIN_EXIT_CODE, success: false, output: '', error: error.message, duration };
   }
+}
+
+/** Map a test exit code to the action Git's bisect protocol expects. */
+export function classifyBisectExitCode(status) {
+  if (!Number.isInteger(status) || status < 0) return 'abort';
+  if (status === 0) return 'good';
+  if (status === BISECT_SKIP_EXIT_CODE) return 'skip';
+  if (status >= BISECT_ABORT_MIN_EXIT_CODE) return 'abort';
+  return 'bad';
 }
 
 function recordCompletion(config, firstBadCommit, ctx, action) {
@@ -319,9 +337,14 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
       console.log(`Error: ${testResult.error}`);
     }
 
-    const result = testResult.success ? 'good' : 'bad';
+    const result = classifyBisectExitCode(testResult.status);
+    if (result === 'abort') {
+      throw new Error(
+        `Auto-run aborted without classifying ${currentCommit} (exit ${testResult.status}): ${testResult.error || 'test requested abort'}. The bisect is left in place for inspection or explicit reset.`
+      );
+    }
     const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
-    appendLog({ action: 'continue', result, commit: currentCommit }, ctx);
+    appendLog({ action: 'continue', result, exitCode: testResult.status, commit: currentCommit }, ctx);
 
     const statusResult = runCommand('git', ['bisect', 'log'], { cwd: ctx.root });
     const firstBadCommit = parseFirstBadCommit(`${step.stdout}\n${statusResult.stdout}`);

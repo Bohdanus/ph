@@ -21,7 +21,9 @@ import {
   chmodSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from 'node:fs';
 import { join, resolve, dirname, relative, sep, isAbsolute } from 'node:path';
@@ -29,7 +31,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { assertBisectRange, buildBisectScript, parseFirstBadCommit, runCommand } from './ci-bisect.mjs';
+import { assertBisectRange, classifyBisectExitCode, parseFirstBadCommit, runCommand } from './ci-bisect.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -41,6 +43,85 @@ const GH_AUTH_FAILURE =
   /gh auth login|GH_TOKEN|GITHUB_TOKEN|not logged in|authentication required|requires authentication|bad credentials|HTTP 401/i;
 const GH_TRANSIENT_FAILURE =
   /HTTP (?:5\d\d|429)|rate limit|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|connection (?:reset|refused)|temporar|TLS handshake/i;
+const MAX_CAPTURED_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const MAX_GITHUB_API_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_FAILURE_EVIDENCE_CHARS = 4_000;
+const MAX_FAILED_JOB_LOGS = 20;
+const MAX_JOB_PAGES = 100;
+const MAX_COMMIT_GRAPH_ROWS = 64;
+const MAX_PUSH_RANGE_COMMITS = 128;
+const MAX_COMMIT_GRAPH_BYTES = 512 * 1024;
+const MAX_REPRODUCTION_OUTPUT_BYTES = 1024 * 1024;
+const MAX_REPORT_BYTES = 1024 * 1024;
+const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+// `gh run view --log` renders ESC bytes as the visible two-character sequence `^[`.
+const VISIBLE_ANSI_ESCAPE = /\^\[\[[0-?]*[ -/]*[@-~]/g;
+const PRIMARY_FAILURE_EVIDENCE_LINE =
+  /##\[error\](?!\s*Process completed with exit code)|::error\b|\bFAIL\s+\S+|\bFailed Tests?\s+\d+|\bTest Files?\s+\d+\s+failed|\bTests?\s+\d+\s+failed/i;
+const GENERIC_FAILURE_COMPLETION_LINE = /##\[error\]\s*Process completed with exit code \d+/i;
+const FAILURE_EVIDENCE_LINE =
+  /##\[error\]|::error\b|\bFAIL(?:ED)?\b|AssertionError|(?:Type|Range|Reference|Syntax)Error:|TimeoutError|Error:\s|Test Files?\s+.*\bfailed\b|\bTests?\s+.*\bfailed\b|INCOMPLETE COVERAGE|Missing E2E shard report|Process completed with exit code/i;
+const SECRET_TEXT = /\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g;
+
+function redactEvidence(text) {
+  return String(text)
+    .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
+    .replace(/(authorization\s*:\s*(?:bearer|token)\s+)[^\s]+/gi, '$1[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]')
+    .replace(
+      /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret)["']?\s*[:=]\s*["']?)[^\s"'`,;}]+/gi,
+      '$1[REDACTED]'
+    );
+}
+
+/** Extract a small, redacted diagnostic excerpt from a failed job's raw Actions log. */
+export function extractFailureEvidence(logText, { maxChars = MAX_FAILURE_EVIDENCE_CHARS } = {}) {
+  const lines = String(logText ?? '')
+    .replace(ANSI_ESCAPE, '')
+    .replace(VISIBLE_ANSI_ESCAPE, '')
+    .split(/\r?\n/);
+  const primaryMatches = [];
+  const fallbackMatches = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (PRIMARY_FAILURE_EVIDENCE_LINE.test(lines[index])) primaryMatches.push(index);
+    else if (FAILURE_EVIDENCE_LINE.test(lines[index])) fallbackMatches.push(index);
+  }
+
+  const matchedLines = primaryMatches.length || fallbackMatches.length;
+  const strategy = primaryMatches.length
+    ? 'failure-markers'
+    : fallbackMatches.length
+      ? 'context-fallback'
+      : 'tail-fallback';
+  const selected = new Set();
+  const selectedMatches = primaryMatches.length ? primaryMatches : fallbackMatches;
+  if (selectedMatches.length) {
+    for (const index of selectedMatches) {
+      for (let offset = Math.max(0, index - 1); offset <= Math.min(lines.length - 1, index + 1); offset += 1) {
+        if (primaryMatches.length && GENERIC_FAILURE_COMPLETION_LINE.test(lines[offset])) continue;
+        if (lines[offset].trim()) selected.add(offset);
+      }
+    }
+  } else {
+    // Some tools return only a failed exit code and no recognizable error marker. Preserve a
+    // short tail, and mark it as a fallback so it is not mistaken for a diagnosed failure.
+    const nonEmpty = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.trim());
+    for (const { index } of nonEmpty.slice(-40)) selected.add(index);
+  }
+
+  let excerpt = redactEvidence(
+    [...selected]
+      .sort((a, b) => a - b)
+      .map((index) => lines[index])
+      .join('\n')
+  );
+  const truncated = excerpt.length > maxChars;
+  if (truncated) {
+    const marker = '[earlier evidence omitted]\n';
+    excerpt = marker.slice(0, maxChars) + excerpt.slice(-Math.max(0, maxChars - marker.length));
+  }
+  return { excerpt, matchedLines, truncated, strategy };
+}
 
 /** Block the thread for `ms`; the scripts are synchronous throughout, so a timer would not help. */
 function sleepSync(ms) {
@@ -64,12 +145,23 @@ export function runGhApi(
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let result;
     try {
-      result = run('gh', ['api', endpoint], { timeout, env: { GH_REPO: repo } });
+      result = run('gh', ['api', endpoint], {
+        timeout,
+        maxBuffer: MAX_GITHUB_API_RESPONSE_BYTES,
+        env: { GH_REPO: repo },
+      });
     } catch (error) {
-      if (/ENOENT/.test(error.message)) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (/ENOENT/.test(detail)) {
         throw new Error('gh CLI not found on PATH; install it from https://cli.github.com and authenticate it');
       }
-      lastError = new Error(`gh api ${endpoint} failed: ${error.message}`);
+      if (/ENOBUFS|maxBuffer|buffer length exceeded/i.test(detail)) {
+        throw new Error(
+          `gh api ${endpoint} exceeded the ${MAX_GITHUB_API_RESPONSE_BYTES}-byte output cap; deterministic overflow was not retried`
+        );
+      }
+      lastError = new Error(`gh api ${endpoint} failed: ${detail}`);
+      if (!GH_TRANSIENT_FAILURE.test(detail)) throw lastError;
       if (attempt < attempts) sleep(baseDelayMs * 2 ** (attempt - 1));
       continue;
     }
@@ -103,56 +195,375 @@ function ensureReportDir(dir = REPORT_DIR) {
   }
 }
 
-function getRunJobs(runId, repo) {
-  return runGhApi(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, repo);
+function atomicWriteText(path, content) {
+  const temporaryPath = `${path}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(temporaryPath, content, { encoding: 'utf8', mode: 0o600 });
+  renameSync(temporaryPath, path);
 }
 
-function analyzeRun(runId, repo) {
-  console.log(`Analyzing run ${runId} in ${repo}...`);
-
-  const run = runGhApi(`/repos/${repo}/actions/runs/${runId}`, repo);
-  const jobs = getRunJobs(runId, repo);
-
-  const failedJobs = jobs.jobs.filter((j) => j.conclusion === 'failure');
-  const cancelledJobs = jobs.jobs.filter((j) => j.conclusion === 'cancelled');
-
-  console.log(`Run: ${run.display_title} (${run.conclusion})`);
-  console.log(`Head SHA: ${run.head_sha}`);
-  console.log(`Event: ${run.event}`);
-  console.log(`Jobs: ${jobs.jobs.length} total, ${failedJobs.length} failed, ${cancelledJobs.length} cancelled`);
-
-  const failedJobDetails = [];
-  for (const job of failedJobs) {
-    console.log(`\n--- Failed Job: ${job.name} ---`);
-    console.log(`  Started: ${job.started_at}`);
-    console.log(`  Completed: ${job.completed_at}`);
-    console.log(`  Conclusion: ${job.conclusion}`);
-
-    // Get logs for failed steps
-    const steps = job.steps || [];
-    const failedSteps = steps.filter((s) => s.conclusion === 'failure');
-    for (const step of failedSteps) {
-      console.log(`  Failed Step: ${step.name} (${step.number})`);
-    }
-
-    failedJobDetails.push({
-      name: job.name,
-      id: job.id,
-      started_at: job.started_at,
-      completed_at: job.completed_at,
-      steps: failedSteps.map((s) => ({ name: s.name, number: s.number, conclusion: s.conclusion })),
-    });
-  }
-
+function reportPaths(runId, reportDir = REPORT_DIR) {
   return {
-    run,
-    jobs: jobs.jobs,
-    failedJobs: failedJobDetails,
+    jsonPath: join(reportDir, `ci-analysis-${runId}.json`),
+    markdownPath: join(reportDir, `ci-analysis-${runId}.md`),
   };
 }
 
-function findPushCommits(repo, sha) {
-  return { commit: runGhApi(`/repos/${repo}/commits/${sha}`, repo) };
+function reportPairMatches(runId, headSha, runAttempt, reportDir = REPORT_DIR) {
+  const paths = reportPaths(runId, reportDir);
+  try {
+    const jsonStat = statSync(paths.jsonPath);
+    const markdownStat = statSync(paths.markdownPath);
+    if (
+      jsonStat.size === 0 ||
+      jsonStat.size > MAX_REPORT_BYTES ||
+      markdownStat.size === 0 ||
+      markdownStat.size > MAX_REPORT_BYTES
+    ) {
+      return null;
+    }
+    const report = JSON.parse(readFileSync(paths.jsonPath, 'utf8'));
+    const analysis = report?.analysis;
+    const run = analysis?.run;
+    if (
+      String(run?.id) !== String(runId) ||
+      typeof run?.head_sha !== 'string' ||
+      run.head_sha.toLowerCase() !== headSha.toLowerCase() ||
+      Number(run?.run_attempt) !== runAttempt
+    ) {
+      return null;
+    }
+    const markdown = readFileSync(paths.markdownPath, 'utf8');
+    const lines = new Set(markdown.split(/\r?\n/));
+    const hasDetailedIdentity =
+      lines.has(`- **Run ID**: ${runId}`) &&
+      lines.has(`- **Run attempt**: ${runAttempt}`) &&
+      lines.has(`- **Head SHA**: ${headSha}`);
+    if (hasDetailedIdentity) return 'detailed-report-verified';
+
+    const failedStages = new Set([
+      'checkout',
+      'setup-node',
+      'npm-ci',
+      'analysis',
+      'report-validation',
+      'unknown',
+      'cancelled',
+    ]);
+    const hasReceiptIdentity =
+      analysis.status === 'diagnosis-unavailable' &&
+      failedStages.has(analysis.failedStage) &&
+      lines.has(`- Run ID: ${runId}`) &&
+      lines.has(`- Run attempt: ${runAttempt}`) &&
+      lines.has(`- Event head SHA: ${headSha}`) &&
+      lines.has(`- Failed stage: ${analysis.failedStage}`);
+    return hasReceiptIdentity ? 'fallback-receipt-verified' : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ensure an exact run/attempt report exists; replace incomplete output with a small verified receipt. */
+export function ensureReportReceipt({
+  runId,
+  headSha,
+  runAttempt,
+  checkoutOutcome = 'unknown',
+  setupOutcome = 'unknown',
+  installOutcome = 'unknown',
+  analysisOutcome = 'unknown',
+  reportDir = REPORT_DIR,
+} = {}) {
+  assertSafeId(String(runId ?? ''), /^\d{1,20}$/, '--run-id');
+  assertSafeId(String(headSha ?? ''), /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--head-sha');
+  if (!Number.isSafeInteger(Number(runAttempt)) || Number(runAttempt) < 1) {
+    throw new Error('--attempt must be a positive integer');
+  }
+  const normalizedRunId = String(runId);
+  const normalizedHeadSha = String(headSha).toLowerCase();
+  const normalizedAttempt = Number(runAttempt);
+  ensureReportDir(reportDir);
+  const paths = reportPaths(normalizedRunId, reportDir);
+  const stages = ['checkout', 'setup-node', 'npm-ci', 'analysis'];
+  const outcomes = [checkoutOutcome, setupOutcome, installOutcome, analysisOutcome].map((value) =>
+    String(value).toLowerCase()
+  );
+  const failureIndex = outcomes.findIndex((value) => value === 'failure');
+  const failedStage =
+    failureIndex >= 0
+      ? stages[failureIndex]
+      : outcomes.includes('cancelled')
+        ? 'cancelled'
+        : outcomes.every((value) => value === 'success')
+          ? 'report-validation'
+          : 'unknown';
+  const verifiedStatus = reportPairMatches(normalizedRunId, normalizedHeadSha, normalizedAttempt, reportDir);
+  if (verifiedStatus === 'detailed-report-verified') return { status: verifiedStatus, ...paths };
+  if (verifiedStatus === 'fallback-receipt-verified') {
+    const existing = JSON.parse(readFileSync(paths.jsonPath, 'utf8'));
+    if (existing.analysis.failedStage === failedStage) {
+      return { status: verifiedStatus, ...paths, failedStage };
+    }
+  }
+  const receipt = {
+    generatedAt: new Date().toISOString(),
+    analysis: {
+      status: 'diagnosis-unavailable',
+      run: { id: normalizedRunId, head_sha: normalizedHeadSha, run_attempt: normalizedAttempt },
+      failedStage,
+      reason: 'Detailed analysis did not produce a matching, readable report pair.',
+    },
+  };
+  const markdown = [
+    '# CI Failure Analysis Receipt',
+    '',
+    `- Run ID: ${normalizedRunId}`,
+    `- Run attempt: ${normalizedAttempt}`,
+    `- Event head SHA: ${normalizedHeadSha}`,
+    `- Failed stage: ${failedStage}`,
+    '- Diagnosis: unavailable; detailed analysis output was missing or failed read-back validation.',
+    '',
+  ].join('\n');
+  const json = JSON.stringify(receipt, null, 2);
+  if (Buffer.byteLength(json) > 4_096 || Buffer.byteLength(markdown) > 4_096) {
+    throw new Error('The fallback CI receipt exceeded its 4 KiB bound');
+  }
+  atomicWriteText(paths.jsonPath, json);
+  atomicWriteText(paths.markdownPath, markdown);
+
+  const written = JSON.parse(readFileSync(paths.jsonPath, 'utf8'));
+  const writtenRun = written?.analysis?.run;
+  const writtenMarkdown = readFileSync(paths.markdownPath, 'utf8');
+  const receiptLines = new Set(writtenMarkdown.split(/\r?\n/));
+  if (
+    String(writtenRun?.id) !== normalizedRunId ||
+    writtenRun?.head_sha !== normalizedHeadSha ||
+    writtenRun?.run_attempt !== normalizedAttempt ||
+    written?.analysis?.status !== 'diagnosis-unavailable' ||
+    written?.analysis?.failedStage !== failedStage ||
+    !receiptLines.has(`- Run ID: ${normalizedRunId}`) ||
+    !receiptLines.has(`- Run attempt: ${normalizedAttempt}`) ||
+    !receiptLines.has(`- Event head SHA: ${normalizedHeadSha}`) ||
+    !receiptLines.has(`- Failed stage: ${failedStage}`)
+  ) {
+    throw new Error('The fallback CI receipt did not pass read-back verification');
+  }
+  return { status: 'fallback-receipt-verified', ...paths, failedStage };
+}
+
+function getRunJobs(runId, repo, { attempt: runAttempt, ...options } = {}) {
+  const jobs = [];
+  const endpoint = runAttempt
+    ? `/repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs`
+    : `/repos/${repo}/actions/runs/${runId}/jobs`;
+  for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
+    const result = runGhApi(`${endpoint}?per_page=100&page=${page}`, repo, options);
+    if (!Array.isArray(result.jobs))
+      throw new Error(`GitHub Actions jobs response for page ${page} is missing the jobs array`);
+    const pageJobs = result.jobs;
+    jobs.push(...pageJobs);
+    const totalCount = Number.isSafeInteger(result.total_count) ? result.total_count : null;
+    if (pageJobs.length < 100 && (totalCount === null || jobs.length >= totalCount)) return { ...result, jobs };
+    if (pageJobs.length === 0) {
+      throw new Error(`GitHub Actions returned ${jobs.length} of ${totalCount} jobs; page ${page} was empty`);
+    }
+  }
+  throw new Error(`GitHub Actions returned ${MAX_JOB_PAGES * 100} or more jobs; pagination cap reached`);
+}
+
+function getRunArtifacts(runId, repo, options = {}) {
+  const artifacts = [];
+  for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
+    const result = runGhApi(`/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100&page=${page}`, repo, options);
+    if (!Array.isArray(result.artifacts)) {
+      throw new Error(`GitHub Actions artifacts response for page ${page} is missing the artifacts array`);
+    }
+    const pageArtifacts = result.artifacts;
+    artifacts.push(...pageArtifacts);
+    const totalCount = Number.isSafeInteger(result.total_count) ? result.total_count : null;
+    if (pageArtifacts.length < 100 && (totalCount === null || artifacts.length >= totalCount)) return artifacts;
+    if (pageArtifacts.length === 0) {
+      throw new Error(`GitHub Actions returned ${artifacts.length} of ${totalCount} artifacts; page ${page} was empty`);
+    }
+  }
+  throw new Error(`GitHub Actions returned ${MAX_JOB_PAGES * 100} or more artifacts; pagination cap reached`);
+}
+
+function relatedPlaywrightArtifact(job, runId, runAttempt, repo, artifacts) {
+  const match = /^e2e\s*\(\s*(linux|windows|macos)\s*,[^,]+,\s*(\d+)/i.exec(job.name);
+  if (!match || !runAttempt) return null;
+  const expectedName = `playwright-report-${match[1].toLowerCase()}-shard-${match[2]}-${runId}-attempt-${runAttempt}`;
+  const artifact = artifacts.find((candidate) => candidate.name === expectedName);
+  if (!artifact) return null;
+  return {
+    id: artifact.id,
+    name: artifact.name,
+    size_in_bytes: artifact.size_in_bytes,
+    expired: artifact.expired,
+    url: `https://github.com/${repo}/actions/runs/${runId}/artifacts/${artifact.id}`,
+  };
+}
+
+function captureJobEvidence(
+  repo,
+  jobId,
+  { run = runCommand, sleep = sleepSync, attempts = 3, baseDelayMs = 1000 } = {}
+) {
+  assertSafeRepo(repo);
+  assertSafeId(String(jobId), /^\d{1,20}$/, '--job-id');
+  const endpoint = `/repos/${repo}/actions/jobs/${jobId}/logs`;
+  let lastFailure = 'unknown log retrieval error';
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      // The job-scoped REST endpoint makes completed job logs available before the whole
+      // workflow run finishes. The job ID came from the exact run-attempt jobs endpoint.
+      const result = run('gh', ['api', '--allow-escape-sequences', endpoint], {
+        timeout: 30_000,
+        maxBuffer: MAX_CAPTURED_JOB_LOG_BYTES,
+        env: { GH_REPO: repo },
+      });
+      if (result.status === 0)
+        return { status: 'captured', attempts: attempt, ...extractFailureEvidence(result.stdout) };
+
+      const detail = result.stderr || result.stdout || `gh exited ${result.status}`;
+      lastFailure = redactEvidence(detail).slice(0, 500);
+      if (GH_AUTH_FAILURE.test(detail) || !GH_TRANSIENT_FAILURE.test(detail)) {
+        return { status: 'unavailable', attempts: attempt, reason: lastFailure };
+      }
+    } catch (error) {
+      lastFailure = redactEvidence(error.message).slice(0, 500);
+      if (/ENOENT/.test(error.message) || !GH_TRANSIENT_FAILURE.test(error.message)) {
+        return { status: 'unavailable', attempts: attempt, reason: lastFailure };
+      }
+    }
+
+    if (attempt < attempts) sleep(baseDelayMs * 2 ** (attempt - 1));
+  }
+  return { status: 'unavailable', attempts, reason: `${lastFailure} (gave up after ${attempts} attempts)` };
+}
+
+export function analyzeRun(
+  runId,
+  repo,
+  { run = runCommand, sleep = sleepSync, runAttempt: eventAttempt, expectedHeadSha } = {}
+) {
+  runId = String(runId);
+  assertSafeId(runId, /^\d{1,20}$/, '--run-id');
+  assertSafeRepo(repo);
+  if (
+    eventAttempt !== undefined &&
+    eventAttempt !== null &&
+    (!Number.isSafeInteger(Number(eventAttempt)) || Number(eventAttempt) < 1)
+  ) {
+    throw new Error('--attempt must be a positive integer');
+  }
+  if (expectedHeadSha !== undefined && expectedHeadSha !== null) {
+    assertSafeId(expectedHeadSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--head-sha');
+  }
+  console.log(`Analyzing run ${runId} in ${repo}...`);
+
+  const runEndpoint = eventAttempt
+    ? `/repos/${repo}/actions/runs/${runId}/attempts/${eventAttempt}`
+    : `/repos/${repo}/actions/runs/${runId}`;
+  const rawRunDetails = runGhApi(runEndpoint, repo, { run });
+  const runAttempt = eventAttempt ?? rawRunDetails.run_attempt;
+  if (!Number.isSafeInteger(Number(runAttempt)) || Number(runAttempt) < 1) {
+    throw new Error(`Workflow run ${runId} has no valid attempt number`);
+  }
+  if (rawRunDetails.run_attempt !== undefined && Number(rawRunDetails.run_attempt) !== Number(runAttempt)) {
+    throw new Error(`Workflow run ${runId} returned an attempt different from the event`);
+  }
+  if (expectedHeadSha && rawRunDetails.head_sha?.toLowerCase() !== expectedHeadSha.toLowerCase()) {
+    throw new Error(`Workflow run ${runId} attempt ${runAttempt} returned a head SHA different from the event`);
+  }
+  const runDetails = {
+    id: String(runId),
+    run_attempt: Number(runAttempt),
+    display_title: String(rawRunDetails.display_title ?? ''),
+    conclusion: String(rawRunDetails.conclusion ?? ''),
+    head_sha: String(rawRunDetails.head_sha ?? ''),
+    event: String(rawRunDetails.event ?? ''),
+    created_at: String(rawRunDetails.created_at ?? ''),
+    html_url: String(rawRunDetails.html_url ?? ''),
+    head_branch: String(rawRunDetails.head_branch ?? ''),
+  };
+  const jobs = getRunJobs(runId, repo, { run, attempt: Number(runAttempt), sleep });
+
+  const nonSuccessJobs = jobs.jobs.filter((job) =>
+    ['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required'].includes(job.conclusion)
+  );
+  const evidenceJobIds = new Set(
+    nonSuccessJobs
+      .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
+      .slice(0, MAX_FAILED_JOB_LOGS)
+      .map((job) => job.id)
+  );
+
+  console.log(`Run: ${runDetails.display_title} (${runDetails.conclusion})`);
+  console.log(`Head SHA: ${runDetails.head_sha}`);
+  console.log(`Event: ${runDetails.event}`);
+  console.log(`Jobs: ${jobs.jobs.length} total, ${nonSuccessJobs.length} non-success`);
+
+  const nonSuccessJobDetails = [];
+  for (const job of nonSuccessJobs) {
+    console.log(`\n--- Non-success Job: ${job.name} (${job.conclusion}) ---`);
+    console.log(`  Started: ${job.started_at}`);
+    console.log(`  Completed: ${job.completed_at}`);
+
+    const steps = job.steps || [];
+    const unsuccessfulSteps = steps.filter((step) => ['failure', 'timed_out'].includes(step.conclusion));
+    for (const step of unsuccessfulSteps) {
+      console.log(`  Unsuccessful Step: ${step.name} (${step.number})`);
+    }
+
+    let evidence;
+    if (evidenceJobIds.has(job.id)) {
+      evidence = captureJobEvidence(repo, job.id, { run, sleep });
+    } else if (['cancelled', 'startup_failure', 'action_required'].includes(job.conclusion)) {
+      evidence = { status: 'not-collected', reason: `Job concluded ${job.conclusion}; no failure log requested` };
+    } else {
+      evidence = {
+        status: 'not-collected',
+        reason: `Log collection capped at ${MAX_FAILED_JOB_LOGS} non-success jobs`,
+      };
+    }
+
+    nonSuccessJobDetails.push({
+      name: job.name,
+      id: job.id,
+      conclusion: job.conclusion,
+      labels: job.labels ?? [],
+      runner_name: job.runner_name ?? null,
+      started_at: job.started_at,
+      completed_at: job.completed_at,
+      steps: unsuccessfulSteps.map((step) => ({ name: step.name, number: step.number, conclusion: step.conclusion })),
+      failureEvidence: evidence,
+    });
+  }
+
+  const tailFallbackE2EJobs = nonSuccessJobDetails.filter(
+    (job) => job.name.startsWith('e2e (') && job.failureEvidence.strategy === 'tail-fallback'
+  );
+  if (tailFallbackE2EJobs.length > 0) {
+    try {
+      const artifacts = getRunArtifacts(runId, repo, { run, sleep });
+      for (const job of tailFallbackE2EJobs) {
+        const artifact = relatedPlaywrightArtifact(job, runId, Number(runAttempt), repo, artifacts);
+        job.failureEvidence.artifactLookup = artifact ? 'matched' : 'no-match';
+        if (artifact) job.failureEvidence.relatedArtifacts = [artifact];
+      }
+    } catch (error) {
+      for (const job of tailFallbackE2EJobs) {
+        job.failureEvidence.artifactLookup = 'unavailable';
+        job.failureEvidence.artifactLookupReason = redactEvidence(error.message).slice(0, 500);
+      }
+    }
+  }
+
+  return {
+    run: runDetails,
+    jobs: jobs.jobs,
+    nonSuccessJobs: nonSuccessJobDetails,
+  };
 }
 
 /**
@@ -164,58 +575,123 @@ function findPushCommits(repo, sha) {
  * that simply had no commits.
  */
 export function getCommitRange(beforeSha, afterSha, { cwd = REPO_ROOT } = {}) {
+  return getCommitRangeMetadata(beforeSha, afterSha, { cwd }).map((commit) => commit.sha);
+}
+
+function parseCommitRecords(text, maxRows) {
+  const lines = String(text ?? '')
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (lines.length > maxRows) throw new Error(`Commit metadata exceeds the ${maxRows}-commit safety cap`);
+  return lines.map((line) => {
+    const [sha, ...parents] = line.trim().split(/\s+/);
+    if (
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) ||
+      parents.some((parent) => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(parent))
+    ) {
+      throw new Error('Git returned malformed commit metadata');
+    }
+    if (parents.length > 64) throw new Error('Git returned a commit with more than 64 parents');
+    return { sha: sha.toLowerCase(), parents: parents.map((parent) => parent.toLowerCase()) };
+  });
+}
+
+/** Read a bounded commit range from the trusted local checkout; never request full commit bodies. */
+export function getCommitRangeMetadata(beforeSha, afterSha, { cwd = REPO_ROOT, run = runCommand } = {}) {
   const range = assertBisectRange(beforeSha, afterSha, { cwd });
-  const result = runCommand('git', ['rev-list', '--reverse', `${range.good}..${range.bad}`], { cwd });
+  const result = run(
+    'git',
+    [
+      'rev-list',
+      '--reverse',
+      '--parents',
+      '--max-count',
+      String(MAX_PUSH_RANGE_COMMITS + 1),
+      `${range.good}..${range.bad}`,
+    ],
+    { cwd, maxBuffer: MAX_COMMIT_GRAPH_BYTES }
+  );
   if (result.status !== 0) {
     throw new Error(`git rev-list ${range.good}..${range.bad} failed (exit ${result.status}): ${result.stderr}`);
   }
-  const commits = result.stdout.split('\n').filter(Boolean);
+  const records = parseCommitRecords(result.stdout, MAX_PUSH_RANGE_COMMITS + 1);
+  if (records.length > MAX_PUSH_RANGE_COMMITS) {
+    throw new Error(`The supplied commit range exceeds the ${MAX_PUSH_RANGE_COMMITS}-commit attribution cap`);
+  }
+  const commits = records.map((record) => record.sha);
   if (commits.length === 0) throw new Error(`No commits between ${range.good} and ${range.bad}`);
-  return commits;
+  return records;
 }
 
-function analyzePush(sha, repo) {
-  console.log(`Analyzing push at ${sha} in ${repo}...`);
-
-  // Get the commit
-  const commitInfo = findPushCommits(repo, sha);
-  const commit = commitInfo.commit;
-
-  console.log(`Commit: ${commit.sha}`);
-  console.log(`Message: ${commit.commit.message.split('\n')[0]}`);
-  console.log(`Author: ${commit.commit.author.name} <${commit.commit.author.email}>`);
-  console.log(`Date: ${commit.commit.author.date}`);
-  console.log(`Parents: ${commit.parents.map((p) => p.sha).join(', ')}`);
-
-  // If this is a merge commit, get all commits in the merge
-  let commitsInPush = [commit.sha];
-  let baseSha = null;
-  let rangeError = null;
-  if (commit.parents.length > 1) {
-    console.log('\nMerge commit detected. Getting all commits in merge...');
-    const firstParent = commit.parents[0].sha;
-    baseSha = firstParent;
-
-    try {
-      const mergeCommits = getCommitRange(firstParent, commit.sha);
-      console.log(`Commits in merge (${mergeCommits.length}):`);
-      for (const c of mergeCommits) {
-        const show = runCommand('git', ['show', '-s', '--format=%h %s', c]);
-        console.log(`  ${show.stdout}`);
-      }
-      commitsInPush = mergeCommits;
-    } catch (error) {
-      rangeError = error.message;
-      console.error(`Could not list the commits in the merge: ${rangeError}`);
-    }
+/** Read only commit IDs and parents from a commit already reachable from the checked-out main. */
+export function getCommitHistory(headSha, { cwd = REPO_ROOT, run = runCommand } = {}) {
+  if (typeof headSha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(headSha)) {
+    throw new Error('The run head SHA is not a full Git object ID');
   }
+  const ancestor = run('git', ['merge-base', '--is-ancestor', headSha, 'HEAD'], { cwd });
+  if (ancestor.status !== 0) {
+    throw new Error(`Run head ${headSha} is not reachable from the trusted checkout (exit ${ancestor.status})`);
+  }
+  const result = run('git', ['rev-list', '--parents', '--max-count', String(MAX_COMMIT_GRAPH_ROWS + 1), headSha], {
+    cwd,
+    maxBuffer: MAX_COMMIT_GRAPH_BYTES,
+  });
+  if (result.status !== 0)
+    throw new Error(`git rev-list for ${headSha} failed (exit ${result.status}): ${result.stderr}`);
+  const rows = String(result.stdout ?? '')
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const truncated = rows.length > MAX_COMMIT_GRAPH_ROWS;
+  const commits = parseCommitRecords(rows.slice(0, MAX_COMMIT_GRAPH_ROWS).join('\n'), MAX_COMMIT_GRAPH_ROWS);
+  if (commits.length === 0 || commits[0].sha !== headSha.toLowerCase()) {
+    throw new Error(`The trusted checkout did not return commit metadata for ${headSha}`);
+  }
+  return { status: truncated ? 'truncated' : 'complete', commits };
+}
 
-  return {
-    headCommit: commit,
-    commitsInPush,
-    baseSha,
-    rangeError,
+export function analyzePush(sha, repo, { beforeSha = null, cwd = REPO_ROOT, run = runCommand } = {}) {
+  console.log(`Reading bounded commit metadata for ${sha} in ${repo}...`);
+  let commitHistory;
+  try {
+    commitHistory = getCommitHistory(sha, { cwd, run });
+  } catch (error) {
+    return {
+      headCommit: { sha: String(sha).toLowerCase(), parents: [] },
+      commitsInPush: [],
+      baseSha: null,
+      afterSha: String(sha).toLowerCase(),
+      rangeStatus: 'unknown',
+      rangeError: 'The source commit is not available in the trusted checkout; no attribution was attempted.',
+      commitHistory: { status: 'unavailable', reason: redactEvidence(error.message).slice(0, 300), commits: [] },
+    };
+  }
+  const headCommit = commitHistory.commits[0];
+  const unknown = {
+    headCommit,
+    commitsInPush: [],
+    baseSha: null,
+    afterSha: headCommit.sha,
+    rangeStatus: 'unknown',
+    rangeError:
+      'The workflow_run event supplies no authenticated push-before SHA; Git parent order is not used as a push boundary.',
+    commitHistory,
   };
+  if (!beforeSha) return unknown;
+
+  try {
+    const rangeCommits = getCommitRangeMetadata(beforeSha, sha, { cwd, run });
+    return {
+      ...unknown,
+      commitsInPush: rangeCommits.map((commit) => commit.sha),
+      baseSha: beforeSha.toLowerCase(),
+      afterSha: headCommit.sha,
+      rangeStatus: 'operator-supplied-boundaries',
+      rangeError: null,
+      rangeCommits,
+    };
+  } catch (error) {
+    return { ...unknown, rangeError: redactEvidence(error.message).slice(0, 500) };
+  }
 }
 
 function isPathWithin(parent, candidate) {
@@ -223,6 +699,66 @@ function isPathWithin(parent, candidate) {
   return (
     relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath))
   );
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'"'"'`)}'`;
+}
+
+/** Git's bisect runner marks an intermediate commit bad only for the selected failure signature. */
+export function buildFailureSignatureBisectScript(testScript, expectedFailure) {
+  if (typeof testScript !== 'string' || testScript.trim() === '' || testScript.length > 4_000) {
+    throw new Error('A non-empty reproduction command of at most 4000 characters is required');
+  }
+  if (typeof expectedFailure !== 'string' || expectedFailure.trim() === '' || expectedFailure.length > 300) {
+    throw new Error('A literal expected failure signature of 1-300 characters is required');
+  }
+  const command = shellQuote(testScript);
+  const signature = shellQuote(expectedFailure);
+  return `#!/bin/bash
+set +e
+output="$(bash -c ${command} 2>&1)"
+status=$?
+printf '%s\\n' "$output"
+if [ "$status" -eq 0 ]; then
+  if printf '%s' "$output" | grep -Fq -- ${signature}; then exit 125; fi
+  exit 0
+fi
+if [ "$status" -eq 125 ] || [ "$status" -ge 128 ]; then exit "$status"; fi
+if printf '%s' "$output" | grep -Fq -- ${signature}; then exit 1; fi
+exit 125
+`;
+}
+
+function runEndpointReproduction(revision, label, testScript, expectedFailure, bisectRoot, run, timeout) {
+  const checkout = run('git', ['checkout', '--detach', revision], { cwd: bisectRoot });
+  if (checkout.status !== 0) {
+    return { status: 'unavailable', reason: `Could not check out the ${label} endpoint (exit ${checkout.status}).` };
+  }
+  const result = run('bash', ['-c', testScript], {
+    cwd: bisectRoot,
+    timeout,
+    maxBuffer: MAX_REPRODUCTION_OUTPUT_BYTES,
+  });
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const containsFailure = output.includes(expectedFailure);
+  const classification = classifyBisectExitCode(result.status);
+  if (classification === 'abort' || classification === 'skip') {
+    return { status: 'unavailable', reason: `The reproduction was inconclusive at the ${label} endpoint.` };
+  }
+  if (label === 'bad' && (classification !== 'bad' || !containsFailure)) {
+    return {
+      status: 'not-reproduced',
+      reason: 'The selected failure signature did not reproduce at the supplied bad endpoint.',
+    };
+  }
+  if (label === 'good' && (classification !== 'good' || containsFailure)) {
+    return {
+      status: 'baseline-not-good',
+      reason: 'The supplied good endpoint did not pass cleanly without the selected failure signature.',
+    };
+  }
+  return { status: 'verified', exitCode: result.status };
 }
 
 /**
@@ -239,24 +775,44 @@ export function runBisectForPush(
   pushInfo,
   repo,
   testScript,
-  { cwd = REPO_ROOT, reportDir = REPORT_DIR, run = runCommand, bisectTimeoutMs = 3600000 } = {}
+  { cwd = REPO_ROOT, reportDir = REPORT_DIR, run = runCommand, bisectTimeoutMs = 3600000, expectedFailure } = {}
 ) {
   console.log(`\n=== Starting bisect for push ===`);
   console.log(`Commits to test: ${pushInfo.commitsInPush.length}`);
 
-  if (pushInfo.commitsInPush.length <= 1) {
-    console.log('Only one commit in push, no bisect needed.');
-    return { firstBadCommit: pushInfo.commitsInPush[0] };
+  if (pushInfo.rangeStatus !== 'operator-supplied-boundaries' || !pushInfo.baseSha || !pushInfo.afterSha) {
+    return {
+      status: 'skipped',
+      reason: pushInfo.rangeError || 'Authentic push boundaries were not supplied; no attribution was attempted.',
+    };
+  }
+  if (!Array.isArray(pushInfo.commitsInPush) || pushInfo.commitsInPush.length === 0) {
+    return { status: 'insufficient-range', error: 'The supplied boundary range contains no verified commits.' };
+  }
+  if (!testScript || !expectedFailure) {
+    return {
+      status: 'skipped',
+      reason: 'Both a failure-specific reproduction command and its literal failure signature are required.',
+    };
   }
 
-  // The known good commit is the first parent of a merge, otherwise the parent of the oldest commit
-  const firstCommit = pushInfo.commitsInPush[0];
-  const knownGood = pushInfo.baseSha || `${firstCommit}^`;
-  const knownBad = pushInfo.commitsInPush[pushInfo.commitsInPush.length - 1];
+  const knownGood = pushInfo.baseSha;
+  const knownBad = pushInfo.afterSha;
   const range = assertBisectRange(knownGood, knownBad, { cwd });
+  const verifiedRange = getCommitRangeMetadata(range.good, range.bad, { cwd }).map((commit) => commit.sha);
+  const reportedRange = pushInfo.commitsInPush.map((sha) => String(sha).toLowerCase());
+  if (
+    verifiedRange.length !== reportedRange.length ||
+    verifiedRange.some((sha, index) => sha !== reportedRange[index])
+  ) {
+    return {
+      status: 'range-mismatch',
+      reason: 'The supplied commit list does not match the locally verified boundary range.',
+    };
+  }
 
-  console.log(`Known good (before push): ${range.good}`);
-  console.log(`Known bad (push HEAD): ${range.bad}`);
+  console.log(`Supplied good endpoint: ${range.good}`);
+  console.log(`Supplied bad endpoint: ${range.bad}`);
 
   ensureReportDir(reportDir);
   const sourceRoot = realpathSync(resolve(cwd));
@@ -269,7 +825,7 @@ export function runBisectForPush(
   const scriptPath = join(sessionRoot, 'bisect-test.sh');
   let bisectStarted = false;
   try {
-    writeFileSync(scriptPath, buildBisectScript(testScript));
+    writeFileSync(scriptPath, buildFailureSignatureBisectScript(testScript, expectedFailure));
     chmodSync(scriptPath, 0o755);
 
     const clone = run('git', ['clone', '--no-checkout', sourceRoot, bisectRoot], { cwd: sourceRoot });
@@ -285,9 +841,30 @@ export function runBisectForPush(
       else symlinkSync(sourceNodeModules, linkPath);
     }
 
-    const checkout = run('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
-    if (checkout.status !== 0) {
-      throw new Error(`git checkout for CI bisect failed (exit ${checkout.status}): ${checkout.stderr}`);
+    const badEndpoint = runEndpointReproduction(
+      range.bad,
+      'bad',
+      testScript,
+      expectedFailure,
+      bisectRoot,
+      run,
+      bisectTimeoutMs
+    );
+    if (badEndpoint.status !== 'verified') return { status: badEndpoint.status, reason: badEndpoint.reason };
+    const goodEndpoint = runEndpointReproduction(
+      range.good,
+      'good',
+      testScript,
+      expectedFailure,
+      bisectRoot,
+      run,
+      bisectTimeoutMs
+    );
+    if (goodEndpoint.status !== 'verified') return { status: goodEndpoint.status, reason: goodEndpoint.reason };
+
+    const checkoutBad = run('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
+    if (checkoutBad.status !== 0) {
+      throw new Error(`git checkout for CI bisect failed (exit ${checkoutBad.status}): ${checkoutBad.stderr}`);
     }
 
     const start = run('git', ['bisect', 'start'], { cwd: bisectRoot });
@@ -307,12 +884,13 @@ export function runBisectForPush(
     }
 
     const result = run('git', ['bisect', 'run', scriptPath], { cwd: bisectRoot, timeout: bisectTimeoutMs });
-    console.log(result.stdout);
+    const bisectOutput = extractFailureEvidence(result.stdout).excerpt;
+    console.log(bisectOutput);
 
     const firstBadCommit = parseFirstBadCommit(result.stdout);
-    if (firstBadCommit) return { firstBadCommit, bisectOutput: result.stdout };
+    if (firstBadCommit) return { status: 'attributed-for-selected-reproduction', firstBadCommit, bisectOutput };
     const why = result.status !== 0 ? ` (git bisect run exited ${result.status})` : '';
-    return { error: `Bisect did not complete successfully${why}`, bisectOutput: result.stdout };
+    return { error: `Bisect did not complete successfully${why}`, bisectOutput };
   } finally {
     if (bisectStarted) {
       try {
@@ -330,97 +908,184 @@ export function runBisectForPush(
   }
 }
 
-/** Bisect a push, turning a failure into an `{ error }` result so the report is still written. */
-function bisectOrError(pushAnalysis, repo, testScript) {
-  if (pushAnalysis.rangeError) return { error: pushAnalysis.rangeError };
-  if (pushAnalysis.commitsInPush.length <= 1) {
-    return { firstBadCommit: pushAnalysis.commitsInPush[0] };
+/** Bisect only an explicitly bounded range with a matching bad signature and clean good endpoint. */
+function bisectOrError(pushAnalysis, repo, testScript, expectedFailure) {
+  if (!testScript || !expectedFailure) {
+    return {
+      status: 'skipped',
+      reason:
+        'No failure-specific reproduction command and literal expected signature were supplied; no attribution was attempted.',
+    };
   }
-  console.log('\nMultiple commits in push. Running bisect...');
+  if (pushAnalysis.rangeStatus !== 'operator-supplied-boundaries') {
+    return { status: 'skipped', reason: pushAnalysis.rangeError };
+  }
+  console.log('\nRunning a bisect only after the supplied endpoints verify the same failure signature...');
   try {
-    return runBisectForPush(pushAnalysis, repo, testScript);
+    return {
+      ...runBisectForPush(pushAnalysis, repo, testScript, { expectedFailure }),
+      reproductionCommand: redactEvidence(testScript),
+    };
   } catch (error) {
     console.error(`Bisect failed: ${error.message}`);
-    return { error: error.message };
+    return { status: 'unavailable', reason: redactEvidence(error.message) };
   }
 }
 
-function generateReport(analysis, outputPath) {
-  const report = {
-    generatedAt: new Date().toISOString(),
-    analysis,
-  };
-  writeFileSync(outputPath, JSON.stringify(report, null, 2));
-  console.log(`\nReport written to: ${outputPath}`);
+function redactReportStrings(value) {
+  if (typeof value === 'string') return redactEvidence(value);
+  if (Array.isArray(value)) return value.map(redactReportStrings);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, redactReportStrings(child)]));
+  }
+  return value;
+}
 
-  // Also generate markdown
-  const mdPath = outputPath.replace('.json', '.md');
-  let md = `# CI Issue Detection Report\n\n`;
-  md += `Generated: ${report.generatedAt}\n\n`;
+function markdownText(value) {
+  return redactEvidence(value ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\\`*_{}\[\]()#+.!|<>]/g, '\\$&');
+}
 
-  if (analysis.run) {
-    md += `## Run Analysis\n`;
-    md += `- **Run ID**: ${analysis.run.id}\n`;
-    md += `- **Title**: ${analysis.run.display_title}\n`;
-    md += `- **Conclusion**: ${analysis.run.conclusion}\n`;
-    md += `- **Head SHA**: ${analysis.run.head_sha}\n`;
-    md += `- **Event**: ${analysis.run.event}\n`;
-    md += `- **Created**: ${analysis.run.created_at}\n\n`;
+function safeRunUrl(value) {
+  return typeof value === 'string' &&
+    /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(value)
+    ? value
+    : null;
+}
+
+function writeReportAtomically(path, content) {
+  if (Buffer.byteLength(content) > MAX_REPORT_BYTES) {
+    throw new Error(`Report output exceeded the ${MAX_REPORT_BYTES}-byte cap`);
+  }
+  atomicWriteText(path, content);
+}
+
+export function generateReport(analysis, outputPath) {
+  const safeAnalysis = redactReportStrings(analysis);
+  if (safeAnalysis.bisect?.bisectOutput) {
+    safeAnalysis.bisect.bisectOutput = extractFailureEvidence(safeAnalysis.bisect.bisectOutput).excerpt;
+  }
+  const report = { generatedAt: new Date().toISOString(), analysis: safeAnalysis };
+  const jsonText = JSON.stringify(report, null, 2);
+  const markdownPath = outputPath.replace(/\.json$/i, '.md');
+  const markdown = [`# CI Failure Analysis Report`, '', `Generated: ${report.generatedAt}`, ''].join('\n');
+  const md = [markdown];
+
+  if (safeAnalysis.run) {
+    const run = safeAnalysis.run;
+    md.push(
+      '## Run Analysis',
+      `- **Run ID**: ${markdownText(run.id)}`,
+      `- **Title**: ${markdownText(run.display_title)}`,
+      `- **Conclusion**: ${markdownText(run.conclusion)}`,
+      `- **Head SHA**: ${markdownText(run.head_sha)}`,
+      `- **Run attempt**: ${markdownText(run.run_attempt ?? 'unknown')}`,
+      `- **Event**: ${markdownText(run.event)}`,
+      `- **Created**: ${markdownText(run.created_at)}`
+    );
+    const runUrl = safeRunUrl(run.html_url);
+    if (runUrl) md.push(`- **Run URL**: [open exact workflow run](${runUrl})`);
+    md.push('');
   }
 
-  if (analysis.push) {
-    md += `## Push Analysis\n`;
-    md += `- **Head Commit**: ${analysis.push.headCommit.sha}\n`;
-    md += `- **Message**: ${analysis.push.headCommit.commit.message.split('\n')[0]}\n`;
-    md += `- **Commits in Push**: ${analysis.push.commitsInPush.length}\n\n`;
-
-    md += `### Commits in Push\n`;
-    for (const sha of analysis.push.commitsInPush) {
-      const show = runCommand('git', ['show', '-s', '--format=%h %s (%an, %ad)', sha]);
-      md += `- ${show.stdout}\n`;
+  if (safeAnalysis.push) {
+    const push = safeAnalysis.push;
+    md.push('## Commit History Context', `- **Source head**: ${markdownText(push.headCommit?.sha ?? 'unknown')}`);
+    md.push(`- **Push boundary status**: ${markdownText(push.rangeStatus ?? 'unknown')}`);
+    if (push.baseSha) md.push(`- **Explicit before SHA**: ${markdownText(push.baseSha)}`);
+    if (push.afterSha) md.push(`- **After SHA**: ${markdownText(push.afterSha)}`);
+    if (push.rangeError) md.push(`- **Attribution reason**: ${markdownText(push.rangeError)}`);
+    md.push(`- **Commit graph**: ${markdownText(push.commitHistory?.status ?? 'unavailable')}`);
+    for (const commit of push.commitHistory?.commits ?? []) {
+      md.push(`  - ${markdownText(commit.sha)} parents: ${markdownText(commit.parents.join(', ') || 'none')}`);
     }
-    md += `\n`;
+    md.push('');
   }
 
-  if (analysis.bisect) {
-    md += `## Bisect Result\n`;
-    if (analysis.bisect.firstBadCommit) {
-      md += `- **First Bad Commit**: ${analysis.bisect.firstBadCommit}\n`;
-      const show = runCommand('git', ['show', '-s', '--format=%h %s (%an, %ad)', analysis.bisect.firstBadCommit]);
-      md += `- **Details**: ${show.stdout}\n`;
-      md += `\n### Commit Diff\n`;
-      const diff = runCommand('git', ['show', '--stat', analysis.bisect.firstBadCommit]);
-      md += `\`\`\`\n${diff.stdout}\n\`\`\`\n`;
-    } else if (analysis.bisect.error) {
-      md += `- **Error**: ${analysis.bisect.error}\n`;
+  if (safeAnalysis.bisect) {
+    const bisect = safeAnalysis.bisect;
+    md.push('## Reproduction / Bisect Result', `- **Status**: ${markdownText(bisect.status ?? 'unknown')}`);
+    if (bisect.firstBadCommit) {
+      md.push(`- **First bad for selected reproduction**: ${markdownText(bisect.firstBadCommit)}`);
+      md.push(
+        '- The supplied good and bad endpoints matched the selected failure predicate. This result is limited to that reproduction and range.'
+      );
     }
+    if (bisect.reason || bisect.error) md.push(`- **Reason**: ${markdownText(bisect.reason ?? bisect.error)}`);
+    md.push('');
   }
 
-  if (analysis.failedJobs) {
-    md += `## Failed Jobs\n`;
-    for (const job of analysis.failedJobs) {
-      md += `### ${job.name}\n`;
-      md += `- **Job ID**: ${job.id}\n`;
-      md += `- **Started**: ${job.started_at}\n`;
-      md += `- **Completed**: ${job.completed_at}\n`;
-      md += `- **Failed Steps**:\n`;
-      for (const step of job.steps) {
-        md += `  - Step ${step.number}: ${step.name} (${step.conclusion})\n`;
+  if (safeAnalysis.nonSuccessJobs) {
+    md.push('## Non-success Jobs and Failure Evidence', '');
+    for (const job of safeAnalysis.nonSuccessJobs) {
+      const evidence = job.failureEvidence ?? {};
+      md.push(
+        `### ${markdownText(job.name)}`,
+        `- **Job ID**: ${markdownText(job.id)}`,
+        `- **Conclusion**: ${markdownText(job.conclusion)}`
+      );
+      if (job.labels?.length) md.push(`- **Runner labels**: ${markdownText(job.labels.join(', '))}`);
+      if (job.runner_name) md.push(`- **Runner**: ${markdownText(job.runner_name)}`);
+      if (job.started_at) md.push(`- **Started**: ${markdownText(job.started_at)}`);
+      if (job.completed_at) md.push(`- **Completed**: ${markdownText(job.completed_at)}`);
+      md.push('- **Unsuccessful steps**:');
+      for (const step of job.steps ?? []) {
+        md.push(`  - ${markdownText(step.name)} (${markdownText(step.conclusion)})`);
       }
-      md += `\n`;
+      md.push(`- **Log evidence status**: ${markdownText(evidence.status ?? 'unknown')}`);
+      if (evidence.attempts) md.push(`- **Log retrieval attempts**: ${markdownText(evidence.attempts)}`);
+      md.push(
+        `- **Evidence selection**: ${markdownText(evidence.strategy ?? 'unknown')}; ${markdownText(evidence.matchedLines ?? 0)} matching lines`
+      );
+      if (evidence.artifactLookup === 'matched') {
+        for (const artifact of evidence.relatedArtifacts ?? []) {
+          const artifactUrl =
+            typeof artifact.url === 'string' &&
+            /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+\/artifacts\/\d+$/.test(
+              artifact.url
+            )
+              ? artifact.url
+              : null;
+          if (artifactUrl) md.push(`- **Related Playwright report**: [${markdownText(artifact.name)}](${artifactUrl})`);
+        }
+      } else if (evidence.artifactLookup === 'no-match') {
+        md.push('- **Related Playwright report**: no matching run artifact found');
+      } else if (evidence.artifactLookup === 'unavailable') {
+        md.push(`- **Related Playwright report lookup**: unavailable (${markdownText(evidence.artifactLookupReason)})`);
+      }
+      if (evidence.excerpt) {
+        const excerpt = evidence.excerpt;
+        const longestFence = Math.max(0, ...[...excerpt.matchAll(/`+/g)].map((match) => match[0].length));
+        const fence = '`'.repeat(Math.max(3, longestFence + 1));
+        md.push('', `${fence}text`, excerpt, fence);
+      } else if (evidence.reason) {
+        md.push(`- **Log evidence detail**: ${markdownText(evidence.reason)}`);
+      }
+      md.push('');
     }
   }
 
-  writeFileSync(mdPath, md);
-  console.log(`Markdown report written to: ${mdPath}`);
-
-  return { jsonPath: outputPath, mdPath };
+  const markdownTextOutput = md.join('\n');
+  ensureReportDir(dirname(outputPath));
+  writeReportAtomically(outputPath, jsonText);
+  writeReportAtomically(markdownPath, markdownTextOutput);
+  console.log(`\nReport written to: ${outputPath}`);
+  console.log(`Markdown report written to: ${markdownPath}`);
+  return { jsonPath: outputPath, mdPath: markdownPath };
 }
 
 /** Identifiers become file names and API paths, so only their expected shape is accepted. */
 export function assertSafeId(value, pattern, flag) {
   if (typeof value !== 'string' || !pattern.test(value))
     throw new Error(`${flag} has an unexpected format: ${String(value)}`);
+}
+
+export function assertSafeRepo(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) {
+    throw new Error('--repo must be an owner/name pair');
+  }
+  return value;
 }
 
 /** Value following a flag; a missing value or another flag in its place is an error, not a silent shift. */
@@ -437,20 +1102,26 @@ function main() {
 CI Issue Detection - Post-Push CI Failure Analysis
 
 Usage:
-  node scripts/ci-issue-detect.mjs analyze --run-id <run-id> --repo <owner/repo> [--test-script "<script>"]
-  node scripts/ci-issue-detect.mjs analyze-push --sha <sha> --repo <owner/repo> [--test-script "<script>"]
+  node scripts/ci-issue-detect.mjs analyze --run-id <run-id> --repo <owner/repo> [--attempt <n>] [--head-sha <sha>]
+  node scripts/ci-issue-detect.mjs analyze-push --sha <sha> --repo <owner/repo> [--before <sha>] [--test-script "<script>"] [--expected-failure <literal>]
+  node scripts/ci-issue-detect.mjs ensure-receipt --run-id <id> --attempt <n> --head-sha <sha> [--checkout-outcome <status>] [--setup-outcome <status>] [--install-outcome <status>] [--analysis-outcome <status>]
   node scripts/ci-issue-detect.mjs report <run-id>
 
 Commands:
   analyze        Analyze a specific GitHub Actions run
-  analyze-push   Analyze a push commit and run bisect
+  analyze-push   Read bounded commit metadata; bisect only with explicit boundaries and verified endpoints
+  ensure-receipt Ensure a bounded, read-back-verified report or fallback receipt exists
   report         Generate report for previously analyzed run
 
 Options:
   --run-id <id>       GitHub Actions run ID
   --sha <sha>         Commit SHA to analyze
   --repo <owner/repo> Repository (e.g., Bohdanus/ph)
-  --test-script <script>  Test command to run for bisect (default: "npm run test:e2e")
+  --attempt <n>       Exact triggering attempt (workflow_run)
+  --head-sha <sha>    Expected event head SHA, checked against the exact attempt
+  --before <sha>      Explicit before boundary for manual analysis; never inferred from Git parents
+  --test-script <script>  Failure-specific command for manual bisect only
+  --expected-failure <literal>  Exact failure text required at the bad endpoint and bisect trials
 
 Examples:
   # Analyze a failed CI run
@@ -475,23 +1146,38 @@ Examples:
       case 'analyze': {
         let runId = null,
           repo = null,
-          testScript = 'npm run test:e2e';
+          testScript = null,
+          expectedFailure = null,
+          beforeSha = null,
+          expectedHeadSha = null,
+          runAttempt = null;
         for (let i = 0; i < cmdArgs.length; i++) {
           if (cmdArgs[i] === '--run-id') runId = flagValue(cmdArgs, i++, '--run-id');
           else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
           else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
+          else if (cmdArgs[i] === '--expected-failure') expectedFailure = flagValue(cmdArgs, i++, '--expected-failure');
+          else if (cmdArgs[i] === '--before') beforeSha = flagValue(cmdArgs, i++, '--before');
+          else if (cmdArgs[i] === '--head-sha') expectedHeadSha = flagValue(cmdArgs, i++, '--head-sha');
+          else if (cmdArgs[i] === '--attempt') runAttempt = Number(flagValue(cmdArgs, i++, '--attempt'));
+          else throw new Error(`Unknown option: ${cmdArgs[i]}`);
         }
         if (!runId || !repo) throw new Error('--run-id and --repo are required');
         assertSafeId(runId, /^\d{1,20}$/, '--run-id');
+        assertSafeRepo(repo);
+        if (runAttempt !== null && (!Number.isSafeInteger(runAttempt) || runAttempt < 1)) {
+          throw new Error('--attempt must be a positive integer');
+        }
+        if (expectedHeadSha) assertSafeId(expectedHeadSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--head-sha');
+        if (beforeSha) assertSafeId(beforeSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--before');
 
-        const runAnalysis = analyzeRun(runId, repo);
-        const pushAnalysis = analyzePush(runAnalysis.run.head_sha, repo);
+        const runAnalysis = analyzeRun(runId, repo, { runAttempt, expectedHeadSha });
+        const pushAnalysis = analyzePush(runAnalysis.run.head_sha, repo, { beforeSha });
 
-        const bisectResult = bisectOrError(pushAnalysis, repo, testScript);
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure);
 
         const analysis = {
           run: runAnalysis.run,
-          failedJobs: runAnalysis.failedJobs,
+          nonSuccessJobs: runAnalysis.nonSuccessJobs,
           push: pushAnalysis,
           bisect: bisectResult,
         };
@@ -504,18 +1190,25 @@ Examples:
       case 'analyze-push': {
         let sha = null,
           repo = null,
-          testScript = 'npm run test:e2e';
+          testScript = null,
+          beforeSha = null,
+          expectedFailure = null;
         for (let i = 0; i < cmdArgs.length; i++) {
           if (cmdArgs[i] === '--sha') sha = flagValue(cmdArgs, i++, '--sha');
           else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
           else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
+          else if (cmdArgs[i] === '--before') beforeSha = flagValue(cmdArgs, i++, '--before');
+          else if (cmdArgs[i] === '--expected-failure') expectedFailure = flagValue(cmdArgs, i++, '--expected-failure');
+          else throw new Error(`Unknown option: ${cmdArgs[i]}`);
         }
         if (!sha || !repo) throw new Error('--sha and --repo are required');
-        assertSafeId(sha, /^[0-9a-f]{7,64}$/i, '--sha');
+        assertSafeId(sha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--sha');
+        assertSafeRepo(repo);
+        if (beforeSha) assertSafeId(beforeSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--before');
 
-        const pushAnalysis = analyzePush(sha, repo);
+        const pushAnalysis = analyzePush(sha, repo, { beforeSha });
 
-        const bisectResult = bisectOrError(pushAnalysis, repo, testScript);
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure);
 
         const analysis = {
           push: pushAnalysis,
@@ -524,6 +1217,30 @@ Examples:
 
         const reportPath = join(REPORT_DIR, `ci-push-analysis-${sha}.json`);
         generateReport(analysis, reportPath);
+        break;
+      }
+
+      case 'ensure-receipt': {
+        const options = {};
+        const flags = new Map([
+          ['--run-id', 'runId'],
+          ['--attempt', 'runAttempt'],
+          ['--head-sha', 'headSha'],
+          ['--checkout-outcome', 'checkoutOutcome'],
+          ['--setup-outcome', 'setupOutcome'],
+          ['--install-outcome', 'installOutcome'],
+          ['--analysis-outcome', 'analysisOutcome'],
+        ]);
+        for (let i = 0; i < cmdArgs.length; i += 1) {
+          const flag = cmdArgs[i];
+          const key = flags.get(flag);
+          if (!key) throw new Error(`Unknown option: ${cmdArgs[i]}`);
+          const value = flagValue(cmdArgs, i, flag);
+          i += 1;
+          options[key] = key === 'runAttempt' ? Number(value) : value;
+        }
+        const receipt = ensureReportReceipt(options);
+        console.log(`Report ready: ${receipt.status}`);
         break;
       }
 
