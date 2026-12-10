@@ -9,7 +9,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const PYTHON_TEST = resolve(REPO_ROOT, '.skills/chat-loose-end-scan/test_scan.py');
 const PYTHON_VERSION_CHECK = 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)';
 
-function runPythonTest({ spawn = spawnSync, platform = process.platform } = {}) {
+function runPythonTest({ spawn, platform = process.platform } = {}) {
   const commands =
     platform === 'win32'
       ? [
@@ -27,7 +27,8 @@ function runPythonTest({ spawn = spawnSync, platform = process.platform } = {}) 
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
   };
   for (const [command, prefixArgs] of commands) {
-    const probe = spawn(command, [...prefixArgs, '-c', PYTHON_VERSION_CHECK], options);
+    const probeArgs = [...prefixArgs, '-c', PYTHON_VERSION_CHECK];
+    const probe = spawn ? spawn(command, probeArgs, options) : spawnSync(command, probeArgs, options);
     if (probe.error?.code === 'ENOENT' || probe.error?.code === 'EACCES') {
       lastFailure = probe;
       continue;
@@ -46,7 +47,8 @@ function runPythonTest({ spawn = spawnSync, platform = process.platform } = {}) 
       };
       continue;
     }
-    const result = spawn(command, [...prefixArgs, PYTHON_TEST], options);
+    const testArgs = [...prefixArgs, PYTHON_TEST];
+    const result = spawn ? spawn(command, testArgs, options) : spawnSync(command, testArgs, options);
     if (result.error?.code === 'ENOENT' || result.error?.code === 'EACCES') {
       lastFailure = result;
       continue;
