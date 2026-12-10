@@ -199,8 +199,10 @@ version.
   content, and becomes the remembered one. A newer upload replaces the version in the worker too,
   so the client never references a version the worker could not have.
 - **Forgetting:** the record is cleared when the worker is replaced and when the grid changes,
-  which is when the worker clears its store. It is capped at 262 144 ids, oldest first; a
-  forgotten id only costs a resend of its content.
+  which is when the worker clears its store. It is capped at 262 144 ids (`maxTrackedTileIds`).
+  Past the cap, the least recently used id is forgotten first. Sending a tile as content or as a
+  reference counts as a use, so a tile that is only ever referenced stays remembered. A forgotten
+  id only costs a resend of its content.
 - **Resend:** on `unknown-tile`, the client forgets the named tiles and posts the composite again,
   once:
   - under a new operation ID;

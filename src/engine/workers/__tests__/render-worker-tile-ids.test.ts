@@ -364,6 +364,60 @@ describe('tile identity through the render worker (loopback)', () => {
     expect(f.pixels).toEqual(translateClone(source, 3, 2).pixels);
     expect(f.stats).toEqual({ tilesWithContent: 0, tilesReferenced: 6, gpu: null });
   });
+
+  it.each([
+    ['in reading order', ['0,0', '1,0']],
+    ['in reverse order', ['1,0', '0,0']],
+  ])(
+    'one tile id at two positions (%s) survives eviction: the resend renders both from its own upload',
+    async (_order, positions) => {
+      const gpu = residentGpu();
+      const lb = createLoopback({ composite: { ...gpu.options, tileStoreBytes: IMAGE_BYTES } });
+      const { client, wire, delivered } = await readyClient(lb);
+      // The same 3 x 3 array, under one id, at two full tiles.
+      const dup = splitIntoTiles(other, TS).get('0,0') as Float32Array;
+      const at = (key: string): UploadTile => {
+        const [tx, ty] = key.split(',').map(Number);
+        return { tx, ty, content: dup, tileId: 'dup', tileVersion: 1 };
+      };
+      const rest = idTiles(source, 1, 's').filter((t) => t.ty > 0 || t.tx > 1);
+      const tiles = [...positions.map(at), ...rest];
+      const expectedTiles = splitIntoTiles(source, TS);
+      expectedTiles.set('0,0', dup);
+      expectedTiles.set('1,0', dup);
+      const expected = assembleTiles(grid, expectedTiles);
+      const dupUses = (w: Wire) =>
+        w.tiles
+          .filter((t) => 'tileId' in t && t.tileId === 'dup')
+          .map((t) => `${t.tx},${t.ty}:${'content' in t ? 'content' : 'reference'}`);
+
+      const first = client.composite(translate(1, tiles, 1, 1));
+      await lb.settle();
+      expect(frameOf(await first.done).pixels).toEqual(translateClone(expected, 1, 1).pixels);
+      // The first use in traversal carries the content; the second is a content-less reference.
+      expect(dupUses(wire[0])).toEqual([`${positions[0]}:content`, `${positions[1]}:reference`]);
+
+      // Another image's uploads evict everything, 'dup' included.
+      client.composite(translate(2, idTiles(other, 1, 'b')));
+      await lb.settle();
+      delivered.length = 0;
+      const run = client.composite(translate(3, tiles, -2, 1));
+      await lb.settle();
+      const f = frameOf(await run.done);
+      expect(f.pixels).toEqual(translateClone(expected, -2, 1).pixels);
+      expect(f.resent).toBe(true);
+      expect(delivered.map((m) => m.type)).toEqual(['refused', 'accepted', 'frame']);
+      const refusal = delivered[0];
+      if (refusal.type !== 'refused') throw new Error('expected a refusal');
+      expect(refusal.unknownTiles.filter((u) => u.tileId === 'dup')).toEqual([
+        { tx: Number(positions[0][0]), ty: 0, tileId: 'dup', tileVersion: 1 },
+      ]);
+      const [tryOne, resend] = wire.slice(2);
+      expect(dupUses(tryOne)).toEqual([`${positions[0]}:reference`, `${positions[1]}:reference`]);
+      // The resend uploads 'dup' once; its second use stays a reference to that same upload.
+      expect(dupUses(resend)).toEqual([`${positions[0]}:content`, `${positions[1]}:reference`]);
+    }
+  );
 });
 
 const SID = { sessionId: 's1', documentId: 'd1', generation: 1 };
@@ -377,16 +431,9 @@ async function bareCore(tileStoreBytes?: number) {
   posted.length = 0;
   let n = 0;
   /** Sends one composite and waits for the worker to finish with it. */
-  const send = async (revision: number, tiles: unknown[], g: CompositeGrid = grid) => {
+  const sendSpec = async (revision: number, spec: unknown, g: CompositeGrid = grid) => {
     posted.length = 0;
-    await core.handle({
-      ...SID,
-      type: 'composite',
-      operationId: `c${++n}`,
-      revision,
-      grid: g,
-      spec: { mode: 'translate', dx: 0, dy: 0, tiles },
-    });
+    await core.handle({ ...SID, type: 'composite', operationId: `c${++n}`, revision, grid: g, spec });
     for (let i = 0; i < 20; i++) {
       await new Promise<void>((r) => {
         setTimeout(r, 0);
@@ -394,7 +441,10 @@ async function bareCore(tileStoreBytes?: number) {
     }
     return [...posted];
   };
-  return { core, gpu, send };
+  /** Sends a translation by (0, 0), whose frame is the source as listed. */
+  const send = (revision: number, tiles: unknown[], g: CompositeGrid = grid) =>
+    sendSpec(revision, { mode: 'translate', dx: 0, dy: 0, tiles }, g);
+  return { core, gpu, send, sendSpec };
 }
 
 const plain = (img: PremulImage) => tilesOf(img).filter((t) => !(t.tx === 0 && t.ty === 0));
@@ -502,6 +552,54 @@ describe('the worker tile store rules (core)', () => {
     const gone = await send(13, [{ tx: 0, ty: 0, tileId: 'img1:0,0', tileVersion: 1 }]);
     expect(gone[0]).toMatchObject({ reason: 'unknown-tile' });
   });
+
+  it('resolves a reference listed before its upload in the same message, in one list and across layers', async () => {
+    const { send, sendSpec } = await bareCore(IMAGE_BYTES);
+    const dup = tile00(other);
+    const rest = tilesOf(source).filter((t) => t.ty > 0 || t.tx > 1);
+    await send(1, [{ tx: 0, ty: 0, content: dup, tileId: 'dup', tileVersion: 1 }, ...plain(source)]);
+    // Evict 'dup'; the store cannot resolve it on its own any more.
+    await send(2, idTiles(other, 1, 'b'));
+    expect(await send(3, [{ tx: 0, ty: 0, tileId: 'dup', tileVersion: 1 }, ...plain(source)])).toEqual([
+      expect.objectContaining({ reason: 'unknown-tile' }),
+    ]);
+
+    // One list: the reference at (1,0) comes first, the upload at (0,0) after it.
+    const oneList = await send(3, [
+      { tx: 1, ty: 0, tileId: 'dup', tileVersion: 1 },
+      { tx: 0, ty: 0, content: dup, tileId: 'dup', tileVersion: 1 },
+      ...rest,
+    ]);
+    expect(oneList.map((m) => m.type)).toEqual(['accepted', 'frame']);
+    const both = splitIntoTiles(source, TS);
+    both.set('0,0', dup);
+    both.set('1,0', dup);
+    expect(pixelsOf(oneList)).toEqual(assembleTiles(grid, both).pixels);
+
+    // Across layers: the bottom layer references a new version that only the top layer uploads.
+    const fresh = tile00(image(5));
+    const emptyRest = tilesOf(source)
+      .filter((t) => !(t.tx === 0 && t.ty === 0))
+      .map((t) => ({ tx: t.tx, ty: t.ty, content: 'empty' }));
+    const layered = await sendSpec(4, {
+      mode: 'normal',
+      layers: [
+        { opacity: 1, tiles: [{ tx: 0, ty: 0, tileId: 'dup', tileVersion: 2 }, ...plain(source)] },
+        { opacity: 0.5, tiles: [{ tx: 0, ty: 0, content: fresh, tileId: 'dup', tileVersion: 2 }, ...emptyRest] },
+      ],
+    });
+    expect(layered.map((m) => m.type)).toEqual(['accepted', 'frame']);
+    const bottom = splitIntoTiles(source, TS);
+    bottom.set('0,0', fresh);
+    const top = splitIntoTiles({ width: W, height: H, pixels: new Float32Array(W * H * 4) }, TS);
+    top.set('0,0', fresh);
+    expect(pixelsOf(layered)).toEqual(
+      compositeNormal(W, H, [
+        { image: assembleTiles(grid, bottom), opacity: 1 },
+        { image: assembleTiles(grid, top), opacity: 0.5 },
+      ]).pixels
+    );
+  });
 });
 
 function scripted() {
@@ -515,9 +613,9 @@ function scripted() {
   return { worker, sent, reply: (data: unknown) => worker.onmessage?.({ data }) };
 }
 
-async function scriptedReady() {
+async function scriptedReady(options: { maxTrackedTileIds?: number } = {}) {
   const s = scripted();
-  const client = new RenderClient({ sessionId: 's1', documentId: 'd1', createWorker: () => s.worker });
+  const client = new RenderClient({ sessionId: 's1', documentId: 'd1', createWorker: () => s.worker, ...options });
   const started = client.start();
   s.reply({ ...SID, type: 'ready', protocolVersion: WORKER_PROTOCOL_VERSION });
   expect(await started).toBe(true);
@@ -650,5 +748,29 @@ describe('render client tile identity choices (scripted worker)', () => {
       })
     ).toThrow(/two versions/);
     expect(sent.length).toBe(count);
+  });
+
+  it('a tile that is only ever referenced stays remembered under pressure; an untouched one is forgotten', async () => {
+    const { client, composites } = await scriptedReady({ maxTrackedTileIds: 3 });
+    const split = splitIntoTiles(source, TS);
+    const tileAt = (tx: number, ty: number, tileId: string): UploadTile => ({
+      tx,
+      ty,
+      content: split.get(`${tx},${ty}`) as Float32Array,
+      tileId,
+      tileVersion: 1,
+    });
+    const hasContent = (index: number, tileId: string) =>
+      composites()[index].spec.tiles.some((t) => 'tileId' in t && t.tileId === tileId && 'content' in t);
+
+    client.composite(translate(1, [tileAt(0, 0, 'hot'), tileAt(0, 1, 'cold')]));
+    // Each render references 'hot' and uploads a new id, pushing the record past its cap.
+    for (let r = 2; r <= 6; r++) client.composite(translate(r, [tileAt(0, 0, 'hot'), tileAt(1, 0, `new${r}`)]));
+    for (let i = 1; i < 6; i++) expect(hasContent(i, 'hot'), `revision ${i + 1}`).toBe(false);
+    expect(client.tileStats().trackedIds).toBe(3);
+
+    client.composite(translate(7, [tileAt(0, 0, 'hot'), tileAt(0, 1, 'cold')]));
+    expect(hasContent(6, 'hot')).toBe(false);
+    expect(hasContent(6, 'cold')).toBe(true);
   });
 });

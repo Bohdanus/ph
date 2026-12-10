@@ -123,7 +123,7 @@ export type CompositeInputSpec =
 export type CompositeInput = { revision: number; grid: CompositeGrid; spec: CompositeInputSpec };
 
 /** Most tile ids the client remembers as sent; forgetting one only costs a resend of its content. */
-const MAX_TRACKED_TILE_IDS = 262_144;
+export const MAX_TRACKED_TILE_IDS = 262_144;
 
 export type ProgressListener = (completedRows: number, totalRows: number) => void;
 
@@ -169,6 +169,8 @@ export type RenderClientOptions = {
   createWorker?: () => WorkerLike;
   /** Milliseconds to wait for `ready` before the start counts as failed. */
   startTimeoutMs?: number;
+  /** Most tile ids remembered as sent, least recently used forgotten first. Defaults to `MAX_TRACKED_TILE_IDS`. */
+  maxTrackedTileIds?: number;
 };
 
 export function defaultCreateWorker(): WorkerLike {
@@ -183,6 +185,7 @@ export class RenderClient {
   readonly documentId: string;
   private readonly createWorker: () => WorkerLike;
   private readonly startTimeoutMs: number;
+  private readonly maxTrackedTileIds: number;
   private worker: WorkerLike | null = null;
   private generation = 0;
   private state: ClientState = 'idle';
@@ -190,7 +193,10 @@ export class RenderClient {
   private readonly probes = new Map<string, (report: CapabilityReport | null) => void>();
   private nextId = 1;
   private dropped = { invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0 };
-  /** Per tile id, the latest version posted with content to the current worker, oldest first. */
+  /**
+   * Per tile id, the latest version posted with content to the current worker, least recently
+   * sent (as content or reference) first.
+   */
   private readonly sentTiles = new Map<TileId, number>();
   private sentGrid: CompositeGrid | null = null;
   /** The highest composite revision posted to the current worker. */
@@ -203,6 +209,7 @@ export class RenderClient {
     this.documentId = options.documentId;
     this.createWorker = options.createWorker ?? defaultCreateWorker;
     this.startTimeoutMs = options.startTimeoutMs ?? 10_000;
+    this.maxTrackedTileIds = options.maxTrackedTileIds ?? MAX_TRACKED_TILE_IDS;
   }
 
   getState(): ClientState {
@@ -367,6 +374,9 @@ export class RenderClient {
         if ('tileId' in t) {
           const { tx, ty, tileId, tileVersion } = t;
           if (this.sentTiles.get(tileId) === tileVersion) {
+            // A use refreshes recency, so a tile that is only ever referenced is not forgotten first.
+            this.sentTiles.delete(tileId);
+            this.sentTiles.set(tileId, tileVersion);
             this.tileTraffic.references++;
             return { tx, ty, tileId, tileVersion };
           }
@@ -388,7 +398,7 @@ export class RenderClient {
     for (const [tileId, tileVersion] of uploaded) {
       this.sentTiles.delete(tileId);
       this.sentTiles.set(tileId, tileVersion);
-      if (this.sentTiles.size > MAX_TRACKED_TILE_IDS) {
+      if (this.sentTiles.size > this.maxTrackedTileIds) {
         this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
       }
     }
