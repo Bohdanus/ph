@@ -158,6 +158,14 @@ How to read this table:
 | Production bundling                                     | A Vite build with `render-client.ts` as entry emits `render-worker-*.js` (7.9 KB) as a separate worker chunk.                                                                                                                                                                                                                           |
 | `npm run tsc`                                           | Clean.                                                                                                                                                                                                                                                                                                                                  |
 
-Not measured yet: cold initialisation time, per-message overhead and cancellation-acknowledgement
-latency as separate numbers. The harness test only shows a 512² gain completing in about a second
-of wall time under load. These measurements are the next step before PH-08 relies on them.
+### Timings (2026-12-10, same machine and browser)
+
+Measured by the last test in `e2e/render-worker-harness.spec.ts`. The machine was under heavy
+parallel load from other sessions, so these are upper bounds, not budgets.
+
+| Measure                                                           | Median       | Samples / notes                                                                              |
+| ----------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------- |
+| Cold start (new `Worker` to `ready`)                              | 6.8 ms       | 46.7, 6.8, 7.4, 5.5, 5.2. The first includes module fetch and compile.                       |
+| Message round trip (1×1 tile, execute to result)                  | below 0.1 ms | Max 0.4 ms over 40. The page is not cross-origin isolated, so `performance.now` is coarse.   |
+| 512×512 gain, end to end (copy, transfer, compute, transfer back) | 168 ms       | 157 to 175. Plain JS loop with a checkpoint every 16 rows: the CPU baseline PH-08 must beat. |
+| Cancel acknowledgement (from `cancel()` to `cancelled`)           | 0.8 ms       | 0.1 to 1.4. Bounded by one band of 16 rows.                                                  |
