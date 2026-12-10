@@ -103,7 +103,7 @@ test.describe('WebGPU caching compositor (PEWORK-88)', () => {
         const third = await compositor.run(grid, request());
         if (third.status !== 'done' || third.uploaded !== 1 || maxDiff(third.pixels, ref()) > tol)
           failures.push(`A: changed tile: uploaded ${third.uploaded}`);
-        compositor.destroy();
+        await compositor.destroy();
       }
 
       // --- B. eviction when two documents do not fit together
@@ -176,7 +176,7 @@ test.describe('WebGPU caching compositor (PEWORK-88)', () => {
           column: { uploaded: column.uploaded, reused: column.reused },
         };
         if (!stats.some((s) => (s.evicted ?? 0) > 0)) failures.push('B: no eviction happened');
-        compositor.destroy();
+        await compositor.destroy();
       }
 
       // --- C. latency at representative sizes (normal, 3 layers, rgba16float banks, 256 tiles)
@@ -231,7 +231,7 @@ test.describe('WebGPU caching compositor (PEWORK-88)', () => {
           warmWithFullReadbackMs: Math.round(readbackMs * 10) / 10,
           status: withReadback.status,
         });
-        compositor.destroy();
+        await compositor.destroy();
       }
       device.destroy();
       const info = (adapter as GPUAdapter & { info?: GPUAdapterInfo }).info;

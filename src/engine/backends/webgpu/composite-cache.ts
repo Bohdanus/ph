@@ -297,14 +297,18 @@ export class GpuCompositor {
     return result as CachedRunResult;
   }
 
-  destroy(): void {
-    if (this.destroyed) return;
+  /** Stops new runs at once and frees GPU resources after the run in progress (if any) ends. */
+  destroy(): Promise<void> {
+    if (this.destroyed) return this.queue;
     this.destroyed = true;
-    for (const t of this.banks) t?.destroy();
-    this.dummyBank?.destroy();
-    this.output?.texture.destroy();
-    this.output?.readback.destroy();
-    this.resident.clear();
+    this.queue = this.queue.then(() => {
+      for (const t of this.banks) t?.destroy();
+      this.dummyBank?.destroy();
+      this.output?.texture.destroy();
+      this.output?.readback.destroy();
+      this.resident.clear();
+    });
+    return this.queue;
   }
 
   private leastRecentlyUsedNotIn(keep: Set<Float32Array>): Float32Array | undefined {
@@ -319,6 +323,9 @@ export class GpuCompositor {
       this.output.readback.destroy();
       for (const r of this.output.reservations) this.allocator.releaseReservation(r);
       this.output = null;
+    }
+    if (width > this.device.limits.maxTextureDimension2D || height > this.device.limits.maxTextureDimension2D) {
+      return 'over-budget';
     }
     const readbackRow = Math.ceil((width * 16) / 256) * 256;
     const scratch = this.allocator.reserve('scratch', width * height * 16);
