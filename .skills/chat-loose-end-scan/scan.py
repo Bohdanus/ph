@@ -71,14 +71,13 @@ def connect(db_path):
 
 
 def window_sessions(con, root, lo, hi):
-    """Top-level sessions touched inside the window. parent_id IS NULL keeps
-    subagent chatter out; the caller is asking about chats a human drove."""
+    """Top-level sessions touched inside the window; exclude subagent chatter."""
     return con.execute(
         """
         SELECT id, title, directory, parent_id, revert, time_created, time_updated,
                datetime(time_updated/1000,'unixepoch') AS updated
         FROM session
-        WHERE parent_id IS NULL
+        WHERE (parent_id IS NULL OR parent_id = '')
           AND (directory = :root OR directory LIKE :rootlike)
           AND time_updated >= :lo AND time_updated < :hi
         ORDER BY time_updated DESC
@@ -116,15 +115,35 @@ def parts_for(con, ids):
     ).fetchall()
 
 
-def forward_refs(con, ids, index):
-    """Pass B edges. A later chat naming an earlier chat by session id, by its
-    exact title, or by a distinctive title prefix continues that thread."""
+def last_part_times(con, ids):
+    """Return the last transcript-part timestamp for each session in the scan."""
+    if not ids:
+        return {}
+    ph = ",".join("?" * len(ids))
+    rows = con.execute(
+        f"""
+        SELECT session_id, MAX(time_created) AS last_part_time
+        FROM part
+        WHERE session_id IN ({ph})
+        GROUP BY session_id
+        """,
+        ids,
+    ).fetchall()
+    return {row["session_id"]: row["last_part_time"] for row in rows}
+
+
+def forward_refs(con, ids, index, last_activity_by_id=None):
+    """Pass B edges from later top-level chats naming a prior session id or title."""
     edges = {sid: [] for sid in ids}
     if not ids:
         return edges
+    last_activity_by_id = last_activity_by_id or {}
     ph = ",".join("?" * len(ids))
     for meta in index.values():
         nid, ntitle = meta["id"], meta["title"]
+        after_ms = last_activity_by_id.get(nid)
+        if after_ms is None:
+            after_ms = meta["time_updated"]
         needles = [(nid, "session-id")]
         if ntitle and len(ntitle) >= 8:
             needles.append((ntitle, "exact-title"))
@@ -138,9 +157,9 @@ def forward_refs(con, ids, index):
                   AND json_extract(p.data,'$.type') = 'text'
                   AND p.session_id <> ?
                   AND instr(json_extract(p.data,'$.text'), ?) > 0
-                LIMIT 8
+                  AND p.time_created > ?
                 """,
-                ids + [nid, needle],
+                ids + [nid, needle, after_ms],
             ).fetchall()
             for r in rows:
                 edges[nid].append({
@@ -152,7 +171,7 @@ def forward_refs(con, ids, index):
     for sid in edges:
         seen, uniq = set(), []
         for e in edges[sid]:
-            k = (e["by"], e["kind"])
+            k = e["by"]
             if k not in seen:
                 seen.add(k)
                 uniq.append(e)
@@ -287,7 +306,7 @@ def main():
     for p in parts:
         by.setdefault(p["session_id"], []).append(p)
     index = {r["id"]: dict(r) for r in rows}
-    edges = forward_refs(con, ids, index)
+    edges = forward_refs(con, ids, index, last_part_times(con, ids))
 
     sessions = []
     for r in rows:

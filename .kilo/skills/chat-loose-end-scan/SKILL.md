@@ -65,8 +65,8 @@ is how long a chat counts as still running.
 `scan.py` gives you the last 3 assistant messages of every top-level chat in the
 window, plus a dead-chat verdict. It does not decide what is a loose end; you do.
 
-Top-level only (`parent_id IS NULL`). Subagent chatter has its own transcripts and
-its findings were already reported upward by whoever spawned it.
+Top-level only (`parent_id IS NULL` or empty string). Child sessions are outside this scan's scope;
+inspect them separately when a concrete finding may exist only in a child transcript.
 
 For each chat, in the tail, pull out every **concrete claim with no closing move**:
 
@@ -95,6 +95,12 @@ continuation is a later chat that names the earlier one:
   do it, and a branch name is how most continuations actually happen here.
 
 `scan.py` computes id and exact-title edges and puts them in `referenced_by`.
+It only counts matching text parts created after the candidate's last transcript
+part (falling back to the session update time when no part exists) in top-level
+chats, matches session IDs and usable titles as literal text, and emits each
+referencing chat once. This timestamp separates later follow-ups from references
+made while the candidate chat was still active; it can miss a follow-up when the
+stored part timestamps are missing or out of order.
 Titles shorter than 8 characters are skipped as too collision-prone to be
 evidence — and a great many are `New session - <timestamp>`, which match each
 other's shape without meaning anything. When a chat has forward references, read
