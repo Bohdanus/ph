@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -937,12 +937,63 @@ describe('runBisectForPush', () => {
     expect(existsSync(checkout)).toBe(false);
   });
 
-  it('refuses to create temporary bisect files inside the source checkout', () => {
+  it('preserves source dependencies when cleaning the linked clone', () => {
+    const sourceNodeModules = join(repo.dir, 'node_modules');
+    mkdirSync(sourceNodeModules);
+    const dependencySentinel = join(sourceNodeModules, 'bisect-cleanup-sentinel.txt');
+    writeFileSync(dependencySentinel, 'source dependencies must survive clone cleanup');
+    const { run: recordedRun } = recording();
+    let cloneRoot;
+    let cloneNodeModules;
+    const run = (cmd, args, opts) => {
+      if (cmd === 'git' && args[0] === 'checkout') {
+        cloneRoot = opts.cwd;
+        cloneNodeModules = realpathSync(join(cloneRoot, 'node_modules'));
+      }
+      return recordedRun(cmd, args, opts);
+    };
+
+    runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
+
+    expect(cloneNodeModules).toBe(realpathSync(sourceNodeModules));
+    expect(existsSync(cloneRoot)).toBe(false);
+    expect(readFileSync(dependencySentinel, 'utf8')).toBe('source dependencies must survive clone cleanup');
+  });
+
+  it('cleans the temporary checkout if linking source dependencies fails', () => {
+    const sourceNodeModules = join(repo.dir, 'node_modules');
+    mkdirSync(sourceNodeModules);
+    const { run: recordedRun } = recording();
+    let sessionRoot;
+    const run = (cmd, args, opts) => {
+      const result = recordedRun(cmd, args, opts);
+      if (cmd === 'git' && args[0] === 'clone' && result.status === 0) {
+        const cloneRoot = args[3];
+        sessionRoot = dirname(cloneRoot);
+        mkdirSync(join(cloneRoot, 'node_modules'));
+      }
+      return result;
+    };
+
+    try {
+      expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }))).toThrow();
+      expect(sessionRoot).toBeDefined();
+      expect(existsSync(sessionRoot)).toBe(false);
+    } finally {
+      if (sessionRoot && existsSync(sessionRoot)) removeDir(sessionRoot);
+    }
+  });
+
+  it('refuses an in-checkout temp path before creating the report directory', () => {
     const originalEntries = readdirSync(repo.dir).sort();
+    const unsafeReportDir = join(repo.dir, '.ci-reports-from-rejected-bisect');
     for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, repo.dir);
 
-    expect(() => bisect()).toThrow(/Temporary CI bisect directory must be outside the source checkout/);
+    expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ reportDir: unsafeReportDir }))).toThrow(
+      /Temporary CI bisect directory must be outside the source checkout/
+    );
     expect(readdirSync(repo.dir).sort()).toEqual(originalEntries);
+    expect(existsSync(unsafeReportDir)).toBe(false);
   });
 
   it('does not bisect when the bad endpoint no longer reproduces the signature', () => {
