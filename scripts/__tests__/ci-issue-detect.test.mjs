@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -231,6 +231,27 @@ describe('runBisectForPush', () => {
     expect(relative(repo.dir, checkout).startsWith('..')).toBe(true);
     expect(bisectCalls.every((call) => call.cwd === checkout)).toBe(true);
     expect(existsSync(checkout)).toBe(false);
+  });
+
+  it('links installed dependencies into the clone and removes only the link during cleanup', () => {
+    const sourceNodeModules = join(repo.dir, 'node_modules');
+    mkdirSync(sourceNodeModules);
+    const { run: recordedRun } = recording();
+    let cloneRoot;
+    let cloneNodeModules;
+    const run = (cmd, args, opts) => {
+      if (cmd === 'git' && args[0] === 'checkout') {
+        cloneRoot = opts.cwd;
+        cloneNodeModules = realpathSync(join(cloneRoot, 'node_modules'));
+      }
+      return recordedRun(cmd, args, opts);
+    };
+
+    runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
+
+    expect(cloneNodeModules).toBe(realpathSync(sourceNodeModules));
+    expect(existsSync(join(cloneRoot, 'node_modules'))).toBe(false);
+    expect(existsSync(sourceNodeModules)).toBe(true);
   });
 
   it('refuses an in-checkout temp path before creating the report directory', () => {
