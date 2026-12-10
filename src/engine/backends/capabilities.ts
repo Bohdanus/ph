@@ -222,9 +222,11 @@ export function parseCapabilityReport(value: unknown): CapabilityReport {
 export type ExecutionPath = { path: 'worker-cpu'; reason: string } | { path: 'refuse'; reason: string };
 
 /**
- * Chooses how the prototype runs an operation on a document stored as `format`.
+ * Chooses how the prototype runs a tile operation (`execute`) on a document stored as `format`.
+ * Composites choose their own path inside the worker (render-worker-core.ts): the GPU when the
+ * worker scope has a device, else the CPU reference.
  *
- * The prototype only executes on the worker CPU. A GPU is recorded, never required, so GPU
+ * Tile operations only execute on the worker CPU. A GPU is recorded, never required, so GPU
  * absence or a missing optional format cannot change the result. The CPU path uses float32,
  * which holds every supported storage format exactly, so no format is narrowed to 8 bits.
  * Without a working worker there is no path: the caller must leave the document untouched
@@ -239,6 +241,6 @@ export function chooseExecutionPath(input: {
   const gpu = input.report?.webgpu.status ?? 'unprobed';
   return {
     path: 'worker-cpu',
-    reason: `float32 CPU path preserves ${input.format}; WebGPU ${gpu} is recorded but not used by the prototype`,
+    reason: `float32 CPU path preserves ${input.format}; WebGPU ${gpu} is recorded but not used by tile operations`,
   };
 }

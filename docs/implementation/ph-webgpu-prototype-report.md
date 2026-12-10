@@ -1,6 +1,7 @@
 # PH-08 WebGPU atlas prototype report
 
-Card: PEWORK-88 (PH-08). This is an isolated prototype. Nothing in the application uses it.
+Card: PEWORK-88 (PH-08). This is an isolated prototype. Nothing in the application uses it; the
+render worker runs it, but nothing in the application starts that worker yet.
 
 ## Slice 1: slot allocator (2026-12-10)
 
@@ -148,6 +149,67 @@ with `performance.now()` in one headless run. They are a first data point, not a
 render still rebuilds its pipeline and textures. Caching both, and keeping tiles resident
 between renders, is the next step before measuring representative documents.
 
+## Slice 4: the compositor in the render worker (2026-12-10)
+
+The render worker (`src/engine/workers/render-worker-core.ts`) now runs `CompositeSession`. The
+client asks with `RenderClient.composite()`; worker protocol version 2 carries the request and
+the `frame`, `stale` and `refused` replies. The rules are in
+[the worker report](ph-worker-capability-report.md#composites-protocol-version-2). In short:
+
+- Composites run one at a time on one session per grid. Banks are rgba32float, so no input is
+  quantized.
+- Revisions must strictly increase. A composite still waiting when a newer one arrives is
+  answered `stale` and never runs.
+- Cancel wins. The GPU run cannot be interrupted, so the worker drops the frame of a cancelled
+  run when it ends. The client also drops a frame that was already on its way.
+- The device comes from `navigator.gpu` in the worker scope, or the CPU reference renders
+  without it. Every frame names its path.
+
+**Tests.**
+
+- 63 parser tests, one per rejection.
+- 24 worker and client tests over the cloning loopback, with a fake device and runner.
+- `e2e/render-worker-composite.spec.ts` runs in a real worker. Each test runs twice: once with
+  WebGPU as the worker finds it, and once with `navigator.gpu` hidden in the worker scope. The
+  expected path comes from the worker's own capability probe, and is asserted, never skipped.
+
+### Measured in the worker (Apple metal-3, Chrome for Testing 156, headless)
+
+The correctness runs use a 203×157 document with 64-texel tiles, so the edge tiles are partial.
+
+| Check                                        | GPU path (probe: available)                   | CPU path (WebGPU hidden)                                            |
+| -------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------- |
+| Translation, 8 offsets                       | bit-exact                                     | bit-exact                                                           |
+| Normal, 3 layers + empty tile + hidden layer | max error 4.8e-7, tolerance 5.7e-6            | exact (0)                                                           |
+| Nonresident tile                             | refused, naming tile 1,1                      | same                                                                |
+| Cancel right after submit                    | client `cancelled`; worker posted `cancelled` | client `cancelled`; worker posted a frame, which the client dropped |
+| Revisions 3–8 sent back to back              | 3 and 8 framed, 4–7 `stale`, in order         | all framed, in order                                                |
+| Revisions 8 and 5 after 8                    | `revision-order`                              | `revision-order`                                                    |
+
+On the CPU path the render finishes inside the composite message, before the cancel is read. So
+there, only the client guarantees that cancel wins.
+
+Latency is measured end to end from the page. It covers copying the tiles, validating them on
+both sides, the transfer, the render, the transfer back and the frame check. These are one
+headless run's numbers, not a budget.
+
+| Case                                                      | GPU     | CPU     |
+| --------------------------------------------------------- | ------- | ------- |
+| First composite in a new worker (203×157, adapter+device) | 21.0 ms | 8.7 ms  |
+| First composite on a new 512×512 grid (new device)        | 12.4 ms | 26.3 ms |
+| 512×512 translation, 128-texel tiles, median of 10        | 7.3 ms  | 21.6 ms |
+| 512×512 normal, 3 layers, median of 10                    | 13.4 ms | 10.7 ms |
+
+How to read them:
+
+- The GPU path is three times faster than the CPU for translation.
+- The GPU path is slower than the CPU for this 3-layer normal composite. Every render still
+  rebuilds its pipeline and textures and uploads 12 MiB of rgba32float tiles.
+- A grid change recreates the device.
+
+Caching pipelines and keeping tiles resident should come before any decision based on these
+numbers.
+
 ## Slice 5: resident tiles and cached pipeline (2026-12-10)
 
 `src/engine/backends/webgpu/composite-cache.ts` adds a `GpuCompositor`, one per device and
@@ -201,12 +263,28 @@ These are single headless runs, medians of 7 warm and 5 one-tile renders. What t
 The session e2e (256×192, translation, with readback) went from 32.6 ms cold and 3.7 ms warm
 before caching to 8.8 ms cold and 2.7 ms warm.
 
+### Worker timings with caching
+
+With slice 5 merged, the worker e2e gives these medians of 10 on 512×512, over two runs:
+
+| Case             | GPU path         | CPU path |
+| ---------------- | ---------------- | -------- |
+| Translation      | 6.8 and 6.9 ms   | 23.5 ms  |
+| Normal, 3 layers | 13.4 and 13.9 ms | 12.1 ms  |
+
+This is no better than before caching. The cause is structural: every worker message delivers
+new tile arrays, so residency keyed by array identity never hits inside the worker, and every
+render uploads every tile again. Validating and copying the samples twice, in the client and
+in the worker, adds to that.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
 
-- the worker integration;
-- presenting frames without a readback, and latency on other GPUs.
+- **Stable tile identity across the worker boundary.** Tiles need ids and content revisions, sent
+  once and then referenced, so the worker's compositor can keep them resident.
+- **Presenting frames without a readback.**
+- **Latency on other GPUs.**
 
 Format choice per map must follow the measured storage matrix in
 [`ph-webgpu-storage-self-test.md`](ph-webgpu-storage-self-test.md). On a baseline device only
