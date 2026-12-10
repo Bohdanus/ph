@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BISECT_ABORT_MIN_EXIT_CODE,
   BISECT_SKIP_EXIT_CODE,
+  classifyBisectExitCode,
   assertBisectRange,
   bisectContinue,
   bisectReset,
@@ -25,6 +26,23 @@ const OLD_LOG_STYLE_PATTERN = /first bad commit:\s*\[?([a-f0-9]{40})\]?/i;
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
+
+describe('classifyBisectExitCode', () => {
+  it.each([
+    [0, 'good'],
+    [1, 'bad'],
+    [124, 'bad'],
+    [BISECT_SKIP_EXIT_CODE, 'skip'],
+    [126, 'bad'],
+    [127, 'bad'],
+    [BISECT_ABORT_MIN_EXIT_CODE, 'abort'],
+    [128, 'abort'],
+    [-1, 'abort'],
+    [null, 'abort'],
+  ])('maps exit code %s to %s', (status, expected) => {
+    expect(classifyBisectExitCode(status)).toBe(expected);
+  });
+});
 
 describe('parseFirstBadCommit', () => {
   it('reads the `git bisect run` form', () => {
@@ -255,6 +273,20 @@ describe('bisect sessions', () => {
     bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${BISECT_ABORT_MIN_EXIT_CODE + 2}` }, ctx);
     expect(() => bisectRun(ctx)).toThrow(/without a result/);
     expect(readConfig().firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
+  it('auto-run aborts on an infrastructure exit without recording the tested commit as bad', () => {
+    expect(() =>
+      bisectStart(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${BISECT_ABORT_MIN_EXIT_CODE}`, autoRun: true },
+        ctx
+      )
+    ).toThrow(/aborted without classifying/);
+
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(readConfig().firstBadCommit).toBeUndefined();
+    expect(readLog().map((entry) => entry.action)).toEqual(['start']);
     bisectReset(ctx);
   });
 });

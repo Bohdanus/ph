@@ -1,53 +1,64 @@
 # CI Issue Detection - Open Problems
 
-Open problems in the CI issue-detection machinery (`scripts/ci-bisect.mjs`, `scripts/ci-issue-detect.mjs`, `scripts/ci-prompts.mjs`, `.github/workflows/ci-failure-analysis.yml`). Fixed items are removed, not struck through. Usage and behavior live in [`CI-ISSUE-DETECTION.md`](CI-ISSUE-DETECTION.md).
+Current behavior is described in [`CI-ISSUE-DETECTION.md`](CI-ISSUE-DETECTION.md). These are the
+remaining verified gaps in detecting, attributing, and resolving post-merge CI failures.
 
-## Bisect semantics
+## Attribution and reproduction
 
-### 1. `--auto-run` treats every failure as a bad commit
+### 1. The workflow has no authenticated push-before boundary
 
-`runTestScript` in `scripts/ci-bisect.mjs` maps any non-zero exit, a thrown error, and the 10-minute timeout to "bad". `run` (through `git bisect run`) honours exit 125 (skip) and 128 or more (abort); `--auto-run` does not, so a flaky or timed-out step condemns the commit it ran on.
+The `workflow_run` payload identifies the failed run, attempt, branch, and head SHA, but this
+analyzer does not receive a verified push-before SHA. It records bounded local commit IDs and
+parents for a head reachable from the trusted checkout, then marks the push range `unknown` and
+does not bisect. Do not infer the boundary from the first parent. A future source for the boundary
+must handle reruns, force pushes, multiple pushes before analysis, shallow or missing history, and
+workflow changes before it can enable automatic attribution.
 
-### 2. Setup failures count as bad commits
+### 2. A passing local baseline is not proof that the failed CI job was green there
 
-The `bisect-test.sh` wrapper passes the test script's exit status through unchanged, which is what git expects. Git marks every code from 1 to 127 except 125 as bad, so a script that dies on "command not found" (127), a failed `npm ci`, or a missing browser blames the commit under test. A test script has to exit 125 itself for setup problems.
+Manual bisect validates that the selected reproduction passes at the supplied good endpoint and
+matches the failure text at the bad endpoint. It does not prove that the same workflow, job, runner,
+and step passed at the good endpoint. A report therefore attributes only the selected local
+predicate and range, not necessarily every failure from the source run.
 
-### 3. `start` does not clear leftover state
+### 3. Failure-to-test selection is manual
 
-An interrupted session (Ctrl+C, crash) leaves `.ci-bisect-state/` and a git bisect in progress. `ci-bisect.mjs start` neither detects nor resets them. (`ci-issue-detect.mjs` resets any bisect before it starts its own.)
+The analyzer captures failed jobs, unsuccessful steps, log excerpts, and matching Playwright
+artifacts, but it does not reliably convert a CI failure into a local reproduction command and
+literal failure signature. A human must select and validate both before any bisect can run.
 
-### 4. Bash is required, Windows is untested
+### 4. Historical test environments are not reconstructed per commit
 
-Both bisect paths write a `#!/bin/bash` wrapper and run test scripts through `bash -c`. There is no Windows support and nothing checks for it.
+The selected command runs in a disposable clone, but the analyzer does not rebuild each commit's
+dependencies, browsers, operating system, environment variables, or generated assets. The clone
+may reuse the current checkout's `node_modules`. A dependency, runner, or setup change in the range
+can make the reproduction incomparable across commits.
 
-### 5. No `--dry-run`
+## Monitoring and evidence retention
 
-There is no way to print the git commands a session would run without running them.
+### 5. Detailed failure evidence has fixed best-effort bounds
 
-## Post-push analysis
+The analyzer captures logs for at most 20 unsuccessful jobs, reads at most 8 MiB per job, and
+stores an excerpt of at most 4,000 characters per job. GitHub API output is capped at 2 MiB. A
+deterministic API response overflow is not retried; transient failures receive bounded retries. The
+workflow preserves a small exact-run receipt when analysis output is missing or invalid, and the
+post-checkout-attempt shell receipt records checkout failure without repository code. Evidence beyond these
+bounds or a workflow that never reaches artifact upload is not retained by this observer.
 
-### 6. The bisect command is not derived from the failure
+### 6. There is no independent check that every failed CI run produced an artifact
 
-The workflow always bisects with `npm run test:e2e:unit`, whatever job failed. A failure in another job (typecheck, build, a Playwright shard) is not reproduced by that command, so the bisect reports nothing useful or blames the wrong commit.
+The observer relies on GitHub's `workflow_run` delivery and its own job finishing. There is no
+separate reconciliation job that compares failed CI runs against completed analysis artifacts and
+alerts when the observer was not triggered, was cancelled, or could not upload its receipt.
 
-### 7. Dependencies are not reinstalled between bisect steps
+### 7. There is no long-term failure and outcome record
 
-The workflow runs `npm ci` once at the push head. A bisected commit that changed `package-lock.json` is tested against the wrong `node_modules`.
+The workflow uploads a 30-day artifact and writes a GitHub job summary. It does not persist run,
+attempt, failure signature, diagnosis, repair, and post-fix verification in a durable tracker. It
+cannot group recurring failures or confirm that a change cleared the issue.
 
-### 8. Only merge commits are expanded into a commit range
+### 8. Detection does not assign or verify a code fix
 
-`analyzePush` reads the commit list from a merge commit's parents. A multi-commit fast-forward or rebase push arrives as a head commit with one parent and is analyzed as a single commit, with no bisect. The first parent of a merge is also assumed to have been green.
-
-### 9. Bisect timeout equals the job timeout
-
-`runBisectForPush` allows `git bisect run` 60 minutes and the job has `timeout-minutes: 60`, so a long bisect is cancelled by the job before the report step has a result to write.
-
-## Validation
-
-### 10. Never run against a real CI failure
-
-The machinery has been exercised with synthetic test scripts and temporary repositories only. No real failed Playwright or vitest run has been analyzed end to end, and the `gh` calls are covered by injected fakes, not a live API.
-
-### 11. Report generation is untested
-
-`generateReport` and the `analyze` / `analyze-push` command handlers have no tests; only range handling, bisect, `gh` retry, and prompt substitution do.
+The workflow reports failures but does not open or assign an owned repair task, implement a fix,
+run a failure-specific regression check, or verify a later pipeline run. Keep diagnosis, reviewed
+code changes, and post-fix verification linked if this machinery is extended into a repair loop.
