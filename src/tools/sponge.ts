@@ -392,19 +392,13 @@ const scalePaintedChromaLinear = (
  * Smudge (`docs/TOOLS-TOO-HARD.md`), and it is why the description files this tool
  * `partial` rather than `implemented`.
  */
-const applySponge = (
-  bitmap: BitmapSource,
-  size: Size,
-  args: SpongeToolArgs,
-  previousCanvas?: BitmapSource
-): ToolResult => {
+const applySponge = (bitmap: BitmapSource, size: Size, args: SpongeToolArgs): ToolResult => {
   const canvas = new OffscreenCanvas(size.width, size.height);
   const ctx = canvas.getContext('2d');
   if (!ctx) return [canvas];
 
-  // Use previousCanvas as the source for incremental rendering, otherwise use the layer bitmap
-  const source = previousCanvas ?? bitmap;
-  ctx.drawImage(source, 0, 0);
+  // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
+  ctx.drawImage(bitmap, 0, 0);
 
   // A reduced canvas environment has no read-back at all (the default test canvas mock
   // documents that the global mock deliberately omits it, and production guards on
@@ -441,6 +435,6 @@ const applySponge = (
  * is a third operation with a third curve.
  */
 export const sponge =
-  ({ bitmap, size, previousCanvas }: ProcessorToolParams) =>
+  ({ bitmap, size }: ProcessorToolParams) =>
   (args: SpongeToolArgs): ToolResult =>
-    applySponge(bitmap, size, args, previousCanvas);
+    applySponge(bitmap, size, args);

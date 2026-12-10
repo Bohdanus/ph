@@ -310,7 +310,12 @@ describe('the Brush eraser live preview (PEWORK-234)', () => {
     // A fully erased "previous preview" must not leak into the output.
     const previousCanvas = sourceRaster(SIZE.width, SIZE.height, 0);
     RecordingOffscreenCanvas.instances = [];
-    eraser({ size: SIZE, bitmap: sourceRaster(SIZE.width, SIZE.height), previousCanvas })(strokeArgs(points.length));
+    // The field no longer exists on ProcessorToolParams (PEWORK-236); a stale caller passing it anyway
+    // must still get the committed raster.
+    const stale = { size: SIZE, bitmap: sourceRaster(SIZE.width, SIZE.height), previousCanvas } as Parameters<
+      typeof eraser
+    >[0];
+    eraser(stale)(strokeArgs(points.length));
     const withPrevious = new Uint8ClampedArray(RecordingOffscreenCanvas.instances[0]!.pixels);
     expect(Array.from(withPrevious)).toEqual(Array.from(erasedPixels(strokeArgs(points.length))));
   });

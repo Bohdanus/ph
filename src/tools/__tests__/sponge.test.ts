@@ -382,7 +382,7 @@ describe('sponge processor integration', () => {
     expect(deviation).toBeLessThan(10); // Small change
   });
 
-  it('uses previousCanvas for incremental rendering', () => {
+  it('stacks a second stroke over the result of the first', () => {
     const colored = new Uint8ClampedArray(document.width * document.height * 4);
     for (let i = 0; i < colored.length; i += 4) {
       colored[i] = 200;
