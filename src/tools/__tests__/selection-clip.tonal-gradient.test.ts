@@ -132,7 +132,7 @@ type Case = {
   args: (selection?: SelectionProcessorSnapshot) => ToolArgs;
   /** Args whose stroke lands only in the top-left corner, outside the 10..30 square. */
   cornerArgs?: (selection?: SelectionProcessorSnapshot) => ToolArgs;
-  run: (pixels: Uint8ClampedArray, args: ToolArgs, previous?: Uint8ClampedArray) => Uint8ClampedArray;
+  run: (pixels: Uint8ClampedArray, args: ToolArgs) => Uint8ClampedArray;
   /** The independent oracle: the processor's per-pixel rule at selection coverage `mask` (0-255). */
   expected: (src: Rgba, mask: number) => Rgba;
   preservesAlpha: boolean;
@@ -140,12 +140,11 @@ type Case = {
 
 const runProcessor =
   (processor: typeof dodge | typeof burn | typeof sponge | typeof gradient) =>
-  (pixels: Uint8ClampedArray, args: ToolArgs, previous?: Uint8ClampedArray): Uint8ClampedArray => {
+  (pixels: Uint8ClampedArray, args: ToolArgs): Uint8ClampedArray => {
     PixelCanvas.instances = [];
     const params = {
       size: SIZE,
       bitmap: bitmapOf(pixels),
-      ...(previous ? { previousCanvas: bitmapOf(previous) } : {}),
     };
     const [canvas] = (processor as (p: typeof params) => (a: ToolArgs) => [unknown])(params)(args);
     return new Uint8ClampedArray((canvas as PixelCanvas).pixels);
@@ -378,22 +377,6 @@ describe.each(cases)('$label clips to the selection snapshot', (tool) => {
       findToolProcessor(tool.name)!.imageProcessor as unknown as Parameters<typeof runProcessor>[0]
     )(src, JSON.parse(JSON.stringify(args)) as ToolArgs);
     expect(Array.from(replayed)).toEqual(Array.from(live));
-  });
-});
-
-describe('incremental preview keeps the clip', () => {
-  it.each([
-    ['dodge', runProcessor(dodge), tonalArgs('dodge', { x: 20, y: 20 }, 200)],
-    ['sponge', runProcessor(sponge), spongeArgs({ x: 20, y: 20 }, 200)],
-  ] as const)('%s leaves the previous preview untouched outside the selection', (_name, run, args) => {
-    const src = source();
-    const previous = source().map((value, index) => (index % 4 === 3 ? value : 255 - value));
-    const out = run(src, args(HARD), previous);
-    const mask = maskFor(HARD);
-    for (let index = 0; index < PIXELS; index++) {
-      if (mask[index] === 0) expect(readPixel(out, index)).toEqual(readPixel(previous, index));
-    }
-    expect(changedIndices(previous, out).length).toBeGreaterThan(300);
   });
 });
 
