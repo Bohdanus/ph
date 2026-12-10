@@ -7,7 +7,7 @@ import { drawLayersToCanvas } from '../layer-renderer.ts';
  * The export surface is what every raster format encodes, so these tests are about the
  * DECOUPLING, not about pixels: `renderExportCanvas` must produce the document from
  * `(layers, size, documentFrame)` alone, so that nothing about the visible canvas can
- * reach an exported file. `CANVAS-RESOLUTION-PLAN.md` records the coupling this closes as
+ * reach an exported file. `docs/archive/CANVAS-RESOLUTION-PLAN.md` records the coupling this closes as
  * D1 — the display canvas and the export surface were one element, so raising display
  * resolution would have raised export resolution with it.
  *

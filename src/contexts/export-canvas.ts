@@ -58,7 +58,7 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
  * stopped a change to the DISPLAY canvas from silently changing what every export
  * produced, and three gates (`e2e/export/visual-regression.spec.ts`,
  * `e2e/export/helpers.ts`, `e2e/helpers/image-comparison.ts`) would all have gone red
- * together. `CANVAS-RESOLUTION-PLAN.md` records this as D1.
+ * together. `docs/archive/CANVAS-RESOLUTION-PLAN.md` records this as D1.
  *
  * The export path is now the same shape as the PSD path, which has always been decoupled:
  * `psd-utils.ts` takes `(layers, size, documentFrame)` and rasterizes through

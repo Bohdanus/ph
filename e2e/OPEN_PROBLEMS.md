@@ -616,7 +616,7 @@ of the shell layout` in
 export and says nothing about presentation. Broader high-DPI coverage remains open: these
 checks do not make the full suite 2x-clean, nor do they exercise mobile/touch input. The
 app side, and the app work that has to land first, is in
-`CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
+`docs/archive/CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
 resolution is done: export renders its own surface from `(layers, size, documentFrame)` in
 `src/contexts/export-canvas.ts` and no longer reads the visible canvas.
 
