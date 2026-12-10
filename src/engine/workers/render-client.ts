@@ -10,16 +10,32 @@
  * Ownership: `execute` copies the caller's pixels and transfers the copy. The caller's array is
  * never detached and stays the authoritative source. The client does not keep tiles for a
  * resend: after a restart or worker failure, pending operations end as `restarted` or `failed`
- * and the caller resubmits from its own canonical store.
+ * and the caller resubmits from its own canonical store. `composite` does the same with every
+ * tile it sends.
+ *
+ * Composites (PEWORK-88 slice 4) end as exactly one of: a frame, `stale` (a newer revision
+ * superseded it), `refused` (never a frame), `cancelled`, an error, `restarted` or `failed`. A
+ * frame is used only if it answers the requested revision at the requested size with finite
+ * samples. Cancel wins: once `cancel()` is called, the composite ends as `cancelled` even if its
+ * frame was already on its way.
  */
 import {
   ALGORITHM_VERSIONS,
+  type CompositeGrid,
+  type CompositeRefusalReason,
+  type CompositeRequest,
+  type CompositeSpec,
+  type CompositeTile,
+  type FrameResponse,
   type MessageIdentity,
+  parseWorkerRequest,
   parseWorkerResponse,
   type TileOperation,
   type TilePayload,
   assertTilePayload,
   WORKER_PROTOCOL_VERSION,
+  type RefusedResponse,
+  type StaleResponse,
   type WorkerErrorCode,
   type WorkerRequest,
   type WorkerResponse,
@@ -34,8 +50,8 @@ export type WorkerLike = {
   terminate(): void;
 };
 
-export type ExecuteOutcome =
-  | { status: 'done'; output: TilePayload }
+/** Endings shared by every operation kind. */
+type CommonOutcome =
   | { status: 'cancelled' }
   | { status: 'error'; code: WorkerErrorCode | 'bad-result'; message: string }
   /** The worker was replaced or disposed before answering; resubmit from the canonical store. */
@@ -43,22 +59,55 @@ export type ExecuteOutcome =
   /** The worker crashed or failed to start; call `restart()` before trying again. */
   | { status: 'failed'; message: string };
 
+export type ExecuteOutcome = { status: 'done'; output: TilePayload } | CommonOutcome;
+
+export type CompositeFrame = {
+  revision: number;
+  path: 'gpu' | 'cpu';
+  /** The GPU device generation that produced it; 0 for CPU frames. */
+  deviceGeneration: number;
+  width: number;
+  height: number;
+  pixels: Float32Array;
+};
+
+export type CompositeOutcome =
+  | { status: 'frame'; frame: CompositeFrame }
+  /** Never published: `newerRevision` superseded it. */
+  | { status: 'stale'; revision: number; newerRevision: number }
+  | { status: 'refused'; reason: CompositeRefusalReason; tile: { tx: number; ty: number } | null }
+  | CommonOutcome;
+
+export type CompositeInput = { revision: number; grid: CompositeGrid; spec: CompositeSpec };
+
 export type ProgressListener = (completedRows: number, totalRows: number) => void;
 
 export type ClientState = 'idle' | 'starting' | 'ready' | 'failed' | 'disposed';
 
-type Pending = {
+type PendingBase = {
   operationId: string;
   generation: number;
-  algorithmVersion: number;
   width: number;
   height: number;
   accepted: boolean;
   cancelRequested: boolean;
+};
+
+type ExecutePending = PendingBase & {
+  kind: 'execute';
+  algorithmVersion: number;
   lastCompletedRows: number;
   onProgress?: ProgressListener;
   resolve: (outcome: ExecuteOutcome) => void;
 };
+
+type CompositePending = PendingBase & {
+  kind: 'composite';
+  revision: number;
+  resolve: (outcome: CompositeOutcome) => void;
+};
+
+type Pending = ExecutePending | CompositePending;
 
 export type RenderClientOptions = {
   sessionId: string;
@@ -162,6 +211,7 @@ export class RenderClient {
     const algorithmVersion = ALGORITHM_VERSIONS[operation.kind];
     const done = new Promise<ExecuteOutcome>((resolve) => {
       this.pending.set(operationId, {
+        kind: 'execute',
         operationId,
         generation: this.generation,
         algorithmVersion,
@@ -185,6 +235,58 @@ export class RenderClient {
       },
       [copy.buffer]
     );
+    return { operationId, done };
+  }
+
+  /**
+   * Composites one document revision in the worker. Revisions must strictly increase per worker.
+   * Every tile array is copied and the copies are transferred; the caller's arrays stay attached.
+   * Throws `WorkerProtocolError` for a malformed request, before anything is sent.
+   */
+  composite(input: CompositeInput): { operationId: string; done: Promise<CompositeOutcome> } {
+    const operationId = `op-${this.generation}-${this.nextId++}`;
+    if (this.state !== 'ready' || !this.worker) {
+      return { operationId, done: Promise.resolve({ status: 'failed', message: `client is ${this.state}` }) };
+    }
+    // Validates the caller's request in place, so a malformed one throws here and sends nothing.
+    const parsed = parseWorkerRequest({
+      ...this.identity(),
+      type: 'composite',
+      operationId,
+      revision: input.revision,
+      grid: input.grid,
+      spec: input.spec,
+    }) as CompositeRequest;
+    const transfer: ArrayBuffer[] = [];
+    const copyTiles = (tiles: readonly CompositeTile[]): CompositeTile[] =>
+      tiles.map(({ tx, ty, content }) => {
+        if (typeof content === 'string') return { tx, ty, content };
+        const copy = new Float32Array(content);
+        transfer.push(copy.buffer);
+        return { tx, ty, content: copy };
+      });
+    const spec: CompositeSpec =
+      parsed.spec.mode === 'translate'
+        ? { ...parsed.spec, tiles: copyTiles(parsed.spec.tiles) }
+        : {
+            mode: 'normal',
+            layers: parsed.spec.layers.map((l) => ({ opacity: l.opacity, tiles: copyTiles(l.tiles) })),
+          };
+    const request: CompositeRequest = { ...parsed, spec };
+    const done = new Promise<CompositeOutcome>((resolve) => {
+      this.pending.set(operationId, {
+        kind: 'composite',
+        operationId,
+        generation: this.generation,
+        revision: request.revision,
+        width: request.grid.width,
+        height: request.grid.height,
+        accepted: false,
+        cancelRequested: false,
+        resolve,
+      });
+    });
+    this.worker.postMessage(request, transfer);
     return { operationId, done };
   }
 
@@ -216,9 +318,12 @@ export class RenderClient {
     this.state = 'disposed';
   }
 
-  private settle(p: Pending, outcome: ExecuteOutcome): void {
+  private settle(p: ExecutePending, outcome: ExecuteOutcome): void;
+  private settle(p: CompositePending, outcome: CompositeOutcome): void;
+  private settle(p: Pending, outcome: CommonOutcome): void;
+  private settle(p: Pending, outcome: ExecuteOutcome | CompositeOutcome): void {
     this.pending.delete(p.operationId);
-    p.resolve(outcome);
+    (p.resolve as (o: ExecuteOutcome | CompositeOutcome) => void)(outcome);
   }
 
   /** Ends the current worker and everything waiting on it. */
@@ -331,7 +436,12 @@ export class RenderClient {
         p.accepted = true;
         return;
       case 'progress':
-        if (!p.accepted || msg.completedRows < p.lastCompletedRows || msg.totalRows !== p.height) {
+        if (
+          p.kind !== 'execute' ||
+          !p.accepted ||
+          msg.completedRows < p.lastCompletedRows ||
+          msg.totalRows !== p.height
+        ) {
           this.dropped.outOfOrder++;
           return;
         }
@@ -339,7 +449,7 @@ export class RenderClient {
         if (!p.cancelRequested) p.onProgress?.(msg.completedRows, msg.totalRows);
         return;
       case 'result': {
-        if (!p.accepted) {
+        if (p.kind !== 'execute' || !p.accepted) {
           this.dropped.outOfOrder++;
           return;
         }
@@ -374,6 +484,50 @@ export class RenderClient {
       case 'error':
         this.settle(p, { status: 'error', code: msg.code, message: msg.message });
         return;
+      case 'frame':
+      case 'stale':
+      case 'refused':
+        if (p.kind !== 'composite' || !p.accepted) {
+          this.dropped.outOfOrder++;
+          return;
+        }
+        this.receiveComposite(p, msg);
+        return;
+    }
+  }
+
+  private receiveComposite(p: CompositePending, msg: FrameResponse | StaleResponse | RefusedResponse): void {
+    if (p.cancelRequested) {
+      this.settle(p, { status: 'cancelled' });
+      return;
+    }
+    if (msg.revision !== p.revision) {
+      this.settle(p, { status: 'error', code: 'bad-result', message: 'reply names another revision' });
+      return;
+    }
+    switch (msg.type) {
+      case 'stale':
+        this.settle(p, { status: 'stale', revision: msg.revision, newerRevision: msg.newerRevision });
+        return;
+      case 'refused':
+        this.settle(p, { status: 'refused', reason: msg.reason, tile: msg.tile });
+        return;
+      case 'frame': {
+        if (msg.width !== p.width || msg.height !== p.height) {
+          this.settle(p, { status: 'error', code: 'bad-result', message: 'frame does not match the requested grid' });
+          return;
+        }
+        const { pixels } = msg;
+        for (let i = 0; i < pixels.length; i++) {
+          if (!Number.isFinite(pixels[i])) {
+            this.settle(p, { status: 'error', code: 'bad-result', message: 'frame has a non-finite sample' });
+            return;
+          }
+        }
+        const { revision, path, deviceGeneration, width, height } = msg;
+        this.settle(p, { status: 'frame', frame: { revision, path, deviceGeneration, width, height, pixels } });
+        return;
+      }
     }
   }
 }
