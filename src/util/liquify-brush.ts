@@ -36,6 +36,23 @@ export const LIQUIFY_MAX_PUSH_STRENGTH = 0.9;
  */
 export const LIQUIFY_MAX_RADIUS = 1024;
 const LIQUIFY_GUARD_ITERATIONS = 14;
+/**
+ * Most substeps one push dab may plan. The stability rule (`LIQUIFY_PUSH_CFL`) fixes the substep
+ * length at `0.38 * radius`, so the count grows with the step and shrinks with the radius. At
+ * radius 1 and the maximum strength this admits about 1730 px of brush travel in one dab, far
+ * beyond a pointer-event step, and any step across the largest document (4096 px a side, a
+ * diagonal under 5800 px) is accepted from radius 3.4 px up. The fixed per-substep cost
+ * (allocations, the guard set-up) is what this bounds for small brushes.
+ */
+export const LIQUIFY_MAX_PUSH_SUBSTEPS = 4096;
+/**
+ * Most window pixels one push dab may plan, summed over its substeps (`2^27`). Every per-substep
+ * buffer (field window, candidate, trial, guard stencil) is sized by the window, so this bounds both
+ * allocation and iteration for large brushes. A step across the largest document's diagonal at
+ * `LIQUIFY_MAX_RADIUS` and the maximum strength plans 14 substeps of at most 4.24 Mpx each (about
+ * 59 Mpx), under half of the budget.
+ */
+export const LIQUIFY_MAX_PUSH_WORK_PIXELS = 134_217_728;
 
 /**
  * `det(I + grad U)` by central differences at interleaved index `center` of a window whose row
@@ -189,6 +206,54 @@ type Kernel =
  * every `xi < 1`), so no extra reach is needed. A test pins this against the constants.
  */
 const LIQUIFY_WINDOW_MARGIN = 4;
+
+/**
+ * Largest window side `runDab` can allocate for a radius, whatever the center's fraction:
+ * `ceil(cx + r) - floor(cx - r) <= ceil(2r) + 1`, plus the margin on both sides and the inclusive
+ * end. Depending only on the radius keeps the planned work independent of where the dab lands.
+ */
+function maxWindowSide(radius: number): number {
+  return Math.ceil(2 * radius) + 2 * LIQUIFY_WINDOW_MARGIN + 2;
+}
+
+export type LiquifyPushPlan = {
+  /** Substeps the push would run; `0` for a zero-length or zero-strength step. */
+  substeps: number;
+  /** Upper bound on window pixels read and written over all substeps. */
+  workPixels: number;
+};
+
+/**
+ * Planned work of a push dab, computed before any field access. The planned work ignores
+ * `options.bounds`: substeps that miss the document skip their window, but the count is still
+ * charged, so an off-canvas drag is bounded by the same rule as an on-canvas one.
+ */
+export function planLiquifyPush(dab: LiquifyDab & { mode: 'push' }): LiquifyPushPlan {
+  const strength = clamp(dab.strength, 0, LIQUIFY_MAX_PUSH_STRENGTH);
+  const length = Math.hypot(dab.center.x - dab.previousCenter.x, dab.center.y - dab.previousCenter.y) * strength;
+  if (length === 0) return { substeps: 0, workPixels: 0 };
+  const substeps = Math.max(1, Math.ceil(length / (LIQUIFY_PUSH_CFL * dab.radius)));
+  const side = maxWindowSide(dab.radius);
+  return { substeps, workPixels: substeps * side * side };
+}
+
+/**
+ * Thrown by `applyLiquifyDab` when a push plans more than `LIQUIFY_MAX_PUSH_SUBSTEPS` substeps or
+ * `LIQUIFY_MAX_PUSH_WORK_PIXELS` window pixels. Nothing is written: the check runs before the
+ * first substep. Callers that accept such steps should split the segment into several dabs.
+ */
+export class LiquifyPushBudgetError extends RangeError {
+  readonly plan: LiquifyPushPlan;
+
+  constructor(plan: LiquifyPushPlan) {
+    super(
+      `Liquify push plans ${plan.substeps} substeps and ${plan.workPixels} window pixels; ` +
+        `the limits are ${LIQUIFY_MAX_PUSH_SUBSTEPS} and ${LIQUIFY_MAX_PUSH_WORK_PIXELS}`
+    );
+    this.name = 'LiquifyPushBudgetError';
+    this.plan = plan;
+  }
+}
 
 function runDab(
   field: SparseDisplacementField,
@@ -441,7 +506,9 @@ function paintFreeze(dab: LiquifyDab & { mode: 'freeze' | 'thaw' }, options: Liq
  * Applies one dab. Push splits into `ceil(|step| * strength / (0.38 * radius))` substeps whose
  * centers walk from the previous center to the current one, so a long flick drags content along
  * with the brush instead of saturating near the rim; for a single substep this is exactly the
- * current center.
+ * current center. A push whose plan (`planLiquifyPush`) exceeds `LIQUIFY_MAX_PUSH_SUBSTEPS` or
+ * `LIQUIFY_MAX_PUSH_WORK_PIXELS` throws `LiquifyPushBudgetError` before touching the field; the
+ * substep length is never enlarged to fit the budget.
  */
 export function applyLiquifyDab(
   field: SparseDisplacementField,
@@ -458,12 +525,16 @@ export function applyLiquifyDab(
     case 'thaw':
       return { pixelsWritten: paintFreeze(dab, options), damping: 1 };
     case 'push': {
+      const plan = planLiquifyPush(dab);
+      if (plan.substeps === 0) return { pixelsWritten: 0, damping: 1 };
+      // `!(x <= max)` also rejects an infinite plan (a step whose length overflows).
+      if (!(plan.substeps <= LIQUIFY_MAX_PUSH_SUBSTEPS) || !(plan.workPixels <= LIQUIFY_MAX_PUSH_WORK_PIXELS)) {
+        throw new LiquifyPushBudgetError(plan);
+      }
       const strength = clamp(dab.strength, 0, LIQUIFY_MAX_PUSH_STRENGTH);
       const stepX = cx - dab.previousCenter.x;
       const stepY = cy - dab.previousCenter.y;
-      const length = Math.hypot(stepX, stepY) * strength;
-      if (length === 0) return { pixelsWritten: 0, damping: 1 };
-      const substeps = Math.max(1, Math.ceil(length / (LIQUIFY_PUSH_CFL * dab.radius)));
+      const { substeps } = plan;
       const total: LiquifyDabResult = { pixelsWritten: 0, damping: 1 };
       for (let j = 0; j < substeps; j++) {
         const t = (j + 1) / substeps;
