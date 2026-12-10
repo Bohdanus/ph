@@ -43,6 +43,7 @@
     "test:e2e:install": "node scripts/install-e2e-browser.mjs",
     "probe:console": "node scripts/probe-console.mjs",
     "free:models": "node scripts/free-model-pool.mjs",
+    "king:context": "node scripts/king-context.mjs",
     "free:quarantine": "node scripts/free-model-quarantine.mjs",
     "free:review-batch": "node scripts/free-review-batch.mjs",
     "free:research": "node scripts/free-research.mjs",
