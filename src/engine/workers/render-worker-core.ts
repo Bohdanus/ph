@@ -31,25 +31,46 @@
  *    `dispose` disposes the session too.
  *  - Frame pixels are transferred. This relies on `CompositeSession.render` keeping no reference
  *    to the pixels of a frame it returns.
+ *
+ * Tile identity (PEWORK-88 slice 6) lets the GPU compositor keep tiles resident across renders:
+ *  - A tile sent with a `tileId` and content is kept in the worker's tile store (tile-store.ts)
+ *    under `tileId@tileVersion`, replacing any other version. A later reference to exactly that
+ *    id and version resolves to the SAME array, so the compositor's identity residency hits.
+ *  - Uploads are stored as soon as the composite is read, whatever happens to it next (refused,
+ *    superseded, cancelled), so what the client recorded as sent is what the worker holds,
+ *    until eviction. A composite's own references are resolved, and marked used, before its
+ *    uploads are stored, so its uploads never evict what it reads.
+ *  - A reference the store cannot resolve exactly (never sent, evicted, cleared, or another
+ *    version) refuses the whole composite `unknown-tile`, naming each such id. Nothing is
+ *    rendered from it. The refusal replaces `accepted` and consumes no revision, so the client
+ *    can resend the same revision with content.
+ *  - A grid change clears the tile store (edge-tile sizes depend on the grid, and the device is
+ *    replaced anyway). The revision order survives it. `dispose` clears the store.
+ *  - Each frame reports how many tile entries carried content and how many were references, and
+ *    the GPU compositor's upload, reuse and eviction counts for its run.
  */
 import {
   ALGORITHM_VERSIONS,
+  type CompositeFrameStats,
   type CompositeGrid,
   type CompositeRequest,
-  type CompositeSpec,
   type CompositeTile,
   type ExecuteRequest,
   type MessageIdentity,
   parseWorkerRequest,
   sameIdentity,
   WORKER_PROTOCOL_VERSION,
+  type TileId,
+  type UnknownTile,
+  type UploadTile,
   type WorkerErrorCode,
   type WorkerResponse,
 } from '../contracts/worker-protocol';
 import { runTileOperation } from '../backends/cpu/tile-ops';
 import { probeCapabilities, type ProbeEnvironment } from '../backends/capabilities';
 import { BYTES_PER_TEXEL } from '../backends/webgpu/atlas-allocator';
-import { type TileContent, type TileStore, tileKey } from '../backends/cpu/composite-reference';
+import { type TileContent, type TileStore, tileExtent, tileKey } from '../backends/cpu/composite-reference';
+import { runGpuCompositeCached } from '../backends/webgpu/composite-cache';
 import { type GpuBankFormat, type GpuCompositeRequest, MAX_BANKS } from '../backends/webgpu/composite-gpu';
 import {
   CompositeSession,
@@ -57,6 +78,7 @@ import {
   type RenderOutcome,
   type SessionOptions,
 } from '../backends/webgpu/composite-session';
+import { WorkerTileStore } from './tile-store';
 
 export type PostResponse = (message: WorkerResponse, transfer: Transferable[]) => void;
 
@@ -72,6 +94,8 @@ export type CompositeWorkerOptions = {
   budgetBytes?: number;
   maxDeviceRecreations?: number;
   lossGraceMs?: number;
+  /** Byte budget of the worker's tile store. Defaults to 256 MiB. */
+  tileStoreBytes?: number;
 };
 
 export type RenderWorkerCoreOptions = {
@@ -91,6 +115,7 @@ const defaultYield = () =>
   });
 
 const DEFAULT_BUDGET_BYTES = 64 * 1024 * 1024;
+const DEFAULT_TILE_STORE_BYTES = 256 * 1024 * 1024;
 /** WebGPU's default `maxTextureArrayLayers`. */
 const DEFAULT_MAX_ARRAY_LAYERS = 256;
 
@@ -108,16 +133,18 @@ export function defaultSlicesPerBank(grid: CompositeGrid, format: GpuBankFormat,
   return Math.max(1, Math.min(DEFAULT_MAX_ARRAY_LAYERS, Math.floor(budgetBytes / MAX_BANKS / sliceBytes)));
 }
 
-/** A tile list as a store. A tile the list does not name is nonresident. */
-function storeOf(tiles: readonly CompositeTile[]): TileStore {
-  const byKey = new Map<string, TileContent>();
-  for (const t of tiles) byKey.set(tileKey(t.tx, t.ty), t.content);
-  return (tx, ty) => byKey.get(tileKey(tx, ty)) ?? 'nonresident';
-}
+/** A composite ready to run: its tiles resolved to arrays, and what its request carried. */
+type CompositeJob = {
+  req: CompositeRequest;
+  gpuRequest: GpuCompositeRequest;
+  counts: Omit<CompositeFrameStats, 'gpu'>;
+};
 
-function toGpuRequest(spec: CompositeSpec): GpuCompositeRequest {
-  if (spec.mode === 'translate') return { mode: 'translate', source: storeOf(spec.tiles), dx: spec.dx, dy: spec.dy };
-  return { mode: 'normal', layers: spec.layers.map((l) => ({ store: storeOf(l.tiles), opacity: l.opacity })) };
+/** The GPU compositor's counts, when the runner's result carries them (the cached runner's does). */
+function gpuCounts(result: unknown): CompositeFrameStats['gpu'] {
+  const r = result as { status?: unknown; uploaded?: unknown; reused?: unknown; evicted?: unknown };
+  if (r.status !== 'done' || typeof r.uploaded !== 'number' || typeof r.reused !== 'number') return null;
+  return { uploaded: r.uploaded, reused: r.reused, evicted: typeof r.evicted === 'number' ? r.evicted : 0 };
 }
 
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
@@ -142,12 +169,23 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   let running: ExecuteRequest | null = null;
   let pumping = false;
 
-  const compositeQueue: CompositeRequest[] = [];
-  let compositeRunning: CompositeRequest | null = null;
+  const compositeQueue: CompositeJob[] = [];
+  let compositeRunning: CompositeJob | null = null;
   let compositePumping = false;
   /** The last composite revision accepted; the next must be greater. */
   let lastRevision = Number.NEGATIVE_INFINITY;
   let session: { grid: CompositeGrid; session: CompositeSession } | null = null;
+  const tileStore = new WorkerTileStore(compositeOptions.tileStoreBytes ?? DEFAULT_TILE_STORE_BYTES);
+  /** The grid of the last composite read; the tile store belongs to it. */
+  let storeGrid: CompositeGrid | null = null;
+  /** The GPU compositor's counts for the latest run of the current render. */
+  let lastGpuCounts: CompositeFrameStats['gpu'] = null;
+  const baseRunner = compositeOptions.runner ?? runGpuCompositeCached;
+  const countingRunner: NonNullable<SessionOptions['runner']> = async (device, grid, request, runOptions) => {
+    const result = await baseRunner(device, grid, request, runOptions);
+    lastGpuCounts = gpuCounts(result);
+    return result;
+  };
 
   function error(id: MessageIdentity, operationId: string | null, code: WorkerErrorCode, message: string) {
     post({ ...id, type: 'error', operationId, code, message }, []);
@@ -213,7 +251,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         slicesPerBank: compositeOptions.slicesPerBank ?? defaultSlicesPerBank(grid, format, budgetBytes),
         maxDeviceRecreations: compositeOptions.maxDeviceRecreations,
         lossGraceMs: compositeOptions.lossGraceMs,
-        runner: compositeOptions.runner,
+        runner: countingRunner,
       },
       () => {} // frames are taken from render()'s outcome, which also carries refusals
     );
@@ -221,7 +259,8 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
     return created;
   }
 
-  function postOutcome(req: CompositeRequest, outcome: RenderOutcome): void {
+  function postOutcome(job: CompositeJob, outcome: RenderOutcome): void {
+    const { req } = job;
     const id = identityOf(req);
     const { operationId, revision } = req;
     switch (outcome.status) {
@@ -239,6 +278,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
             width: req.grid.width,
             height: req.grid.height,
             pixels,
+            stats: { ...job.counts, gpu: frame.path === 'gpu' ? lastGpuCounts : null },
           },
           [pixels.buffer]
         );
@@ -257,6 +297,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
             revision,
             reason: outcome.reason,
             tile: outcome.reason === 'nonresident' ? outcome.tile : null,
+            unknownTiles: [],
           },
           []
         );
@@ -269,11 +310,13 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
     compositePumping = true;
     try {
       while (!disposed && compositeQueue.length > 0) {
-        const req = compositeQueue.shift() as CompositeRequest;
-        compositeRunning = req;
+        const job = compositeQueue.shift() as CompositeJob;
+        const { req } = job;
+        compositeRunning = job;
+        lastGpuCounts = null;
         let outcome: RenderOutcome | { status: 'failed'; message: string };
         try {
-          outcome = await sessionFor(req.grid).render(req.revision, toGpuRequest(req.spec));
+          outcome = await sessionFor(req.grid).render(req.revision, job.gpuRequest);
         } catch (e) {
           outcome = { status: 'failed', message: e instanceof Error ? e.message : String(e) };
         }
@@ -290,7 +333,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
           error(identityOf(req), req.operationId, 'internal', outcome.message);
           continue;
         }
-        postOutcome(req, outcome);
+        postOutcome(job, outcome);
       }
     } finally {
       compositePumping = false;
@@ -306,7 +349,63 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
     return queue.length + (running ? 1 : 0) + (compositeRunning ? 1 : 0);
   }
 
+  /**
+   * Resolves a composite's tiles to arrays and stores its uploads (see the file comment for the
+   * order). Runs for every composite read, before any check that could refuse it.
+   */
+  function resolveComposite(req: CompositeRequest): {
+    job: CompositeJob;
+    unknown: UnknownTile[];
+    misfit: string | null;
+  } {
+    if (storeGrid && !sameGrid(storeGrid, req.grid)) tileStore.clear();
+    storeGrid = req.grid;
+    const lists = req.spec.mode === 'translate' ? [req.spec.tiles] : req.spec.layers.map((l) => l.tiles);
+    const uploads = new Map<TileId, UploadTile>();
+    for (const tiles of lists) {
+      for (const t of tiles) if ('content' in t && 'tileId' in t) uploads.set(t.tileId, t);
+    }
+    const unknown = new Map<TileId, UnknownTile>();
+    let misfit: string | null = null;
+    let tilesWithContent = 0;
+    let tilesReferenced = 0;
+    const stores = lists.map((tiles: readonly CompositeTile[]): TileStore => {
+      const byKey = new Map<string, TileContent>();
+      for (const t of tiles) {
+        if ('content' in t) {
+          tilesWithContent++;
+          byKey.set(tileKey(t.tx, t.ty), t.content);
+          continue;
+        }
+        tilesReferenced++;
+        // The parser guarantees one version per id in a request.
+        const array = uploads.get(t.tileId)?.content ?? tileStore.get(t.tileId, t.tileVersion);
+        if (!array) {
+          if (!unknown.has(t.tileId)) unknown.set(t.tileId, { ...t });
+          continue;
+        }
+        const { w, h } = tileExtent(req.grid, t.tx, t.ty);
+        if (array.length !== w * h * 4) misfit ??= `tile id ${t.tileId} does not fit tile ${t.tx},${t.ty}`;
+        byKey.set(tileKey(t.tx, t.ty), array);
+      }
+      // A tile the list does not name is nonresident.
+      return (tx, ty) => byKey.get(tileKey(tx, ty)) ?? 'nonresident';
+    });
+    for (const u of uploads.values()) tileStore.put(u.tileId, u.tileVersion, u.content);
+    const spec = req.spec;
+    const gpuRequest: GpuCompositeRequest =
+      spec.mode === 'translate'
+        ? { mode: 'translate', source: stores[0], dx: spec.dx, dy: spec.dy }
+        : { mode: 'normal', layers: spec.layers.map((l, i) => ({ store: stores[i], opacity: l.opacity })) };
+    return {
+      job: { req, gpuRequest, counts: { tilesWithContent, tilesReferenced } },
+      unknown: [...unknown.values()],
+      misfit,
+    };
+  }
+
   function acceptComposite(id: MessageIdentity, req: CompositeRequest): void {
+    const { job, unknown, misfit } = resolveComposite(req);
     if (seenOperations.has(req.operationId)) {
       error(id, req.operationId, 'duplicate-operation', 'operation ID already used');
       return;
@@ -315,20 +414,46 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
       error(id, req.operationId, 'revision-order', `revision must be greater than ${lastRevision}`);
       return;
     }
+    if (misfit) {
+      error(id, req.operationId, 'invalid-request', misfit);
+      return;
+    }
+    if (unknown.length > 0) {
+      // Instead of `accepted`: nothing is rendered, and the revision stays available.
+      post(
+        {
+          ...id,
+          type: 'refused',
+          operationId: req.operationId,
+          revision: req.revision,
+          reason: 'unknown-tile',
+          tile: null,
+          unknownTiles: unknown,
+        },
+        []
+      );
+      return;
+    }
     if (inFlight() >= maxQueued) {
       error(id, req.operationId, 'queue-full', `at most ${maxQueued} operations at once`);
       return;
     }
     for (const older of compositeQueue.splice(0)) {
       post(
-        { ...id, type: 'stale', operationId: older.operationId, revision: older.revision, newerRevision: req.revision },
+        {
+          ...id,
+          type: 'stale',
+          operationId: older.req.operationId,
+          revision: older.req.revision,
+          newerRevision: req.revision,
+        },
         []
       );
     }
     seenOperations.add(req.operationId);
     lastRevision = req.revision;
     post({ ...id, type: 'accepted', operationId: req.operationId }, []);
-    compositeQueue.push(req);
+    compositeQueue.push(job);
     void pumpComposites();
   }
 
@@ -400,12 +525,12 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
       case 'release': {
         const reply = req.type === 'cancel';
         const index = queue.findIndex((q) => q.operationId === req.operationId);
-        const compositeIndex = compositeQueue.findIndex((q) => q.operationId === req.operationId);
+        const compositeIndex = compositeQueue.findIndex((q) => q.req.operationId === req.operationId);
         if (index >= 0 || compositeIndex >= 0) {
           if (index >= 0) queue.splice(index, 1);
           else compositeQueue.splice(compositeIndex, 1);
           if (reply) post({ ...id, type: 'cancelled', operationId: req.operationId }, []);
-        } else if (running?.operationId === req.operationId || compositeRunning?.operationId === req.operationId) {
+        } else if (running?.operationId === req.operationId || compositeRunning?.req.operationId === req.operationId) {
           stopped.set(req.operationId, { reply });
         }
         // Unknown or already finished: nothing to stop. The client drops any late reply.
@@ -422,11 +547,15 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         compositeQueue.length = 0;
         session?.session.dispose();
         session = null;
+        tileStore.clear();
         post({ ...id, type: 'disposed' }, []);
         return;
       }
     }
   }
 
-  return { handle };
+  /** For tests and diagnostics: what the tile store holds now. */
+  const tileStoreStats = () => tileStore.stats;
+
+  return { handle, tileStoreStats };
 }

@@ -20,6 +20,8 @@ export type Loopback = WorkerLike & {
   deliverToClient(count?: number): void;
   /** Runs both directions until nothing is left, yielding to timers between rounds. */
   settle(): Promise<void>;
+  /** What the core's tile store holds now. */
+  tileStoreStats(): { entries: number; bytes: number; evictions: number };
 };
 
 export function createLoopback(options: RenderWorkerCoreOptions = {}): Loopback {
@@ -58,6 +60,7 @@ export function createLoopback(options: RenderWorkerCoreOptions = {}): Loopback 
       }
       throw new Error('loopback did not settle');
     },
+    tileStoreStats: () => core.tileStoreStats(),
   };
   const core = createRenderWorkerCore((message: WorkerResponse, transfer: Transferable[]) => {
     if (lb.terminated) return;

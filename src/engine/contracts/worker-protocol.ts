@@ -19,9 +19,14 @@
  *
  * Version 2 (PEWORK-88 slice 4) added `composite` and its replies `frame`, `stale` and
  * `refused`, and the `revision-order` error code.
+ *
+ * Version 3 (PEWORK-88 slice 6) added stable tile identity: a composite tile may carry a
+ * `tileId` and `tileVersion`, either with content (an upload the worker keeps in its tile
+ * store) or without (a reference to an earlier upload). It added the `unknown-tile` refusal for
+ * a reference the worker cannot resolve, and per-frame transfer and GPU reuse counts.
  */
 
-export const WORKER_PROTOCOL_VERSION = 2;
+export const WORKER_PROTOCOL_VERSION = 3;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';
@@ -84,11 +89,32 @@ export type CompositeGrid = Readonly<{ width: number; height: number; tileSize: 
  */
 export type CompositeTileContent = Float32Array | 'empty' | 'nonresident';
 
-export type CompositeTile = { tx: number; ty: number; content: CompositeTileContent };
+/** A stable tile identity: a non-empty string of at most `MAX_TILE_ID_LENGTH`, or a non-negative safe integer. */
+export type TileId = string | number;
+
+/** A tile sent with its content and no identity. The worker keeps nothing of it after the render. */
+export type AnonymousTile = { tx: number; ty: number; content: CompositeTileContent };
+
+/**
+ * A tile sent with its content AND its identity. The worker renders it and keeps the array in
+ * its tile store under `tileId`, replacing any other version of that id. `tileId@tileVersion`
+ * names immutable content: different content must come with a different version.
+ */
+export type UploadTile = { tx: number; ty: number; content: Float32Array; tileId: TileId; tileVersion: number };
+
+/**
+ * A tile sent by identity only. The worker renders the array it stored for exactly this id and
+ * version; if it has none (never sent, evicted, cleared, or another version), the composite is
+ * refused `unknown-tile` and nothing is rendered.
+ */
+export type ReferenceTile = { tx: number; ty: number; tileId: TileId; tileVersion: number };
+
+export type CompositeTile = AnonymousTile | UploadTile | ReferenceTile;
 
 /**
  * What to composite. A tile absent from a list is nonresident: an operation that needs it is
- * refused, naming the tile.
+ * refused, naming the tile. Within one request each tile id has one version, and its content is
+ * given at most once; other uses of it are references.
  */
 export type CompositeSpec =
   | { mode: 'normal'; layers: { opacity: number; tiles: CompositeTile[] }[] }
@@ -172,6 +198,21 @@ export type FrameResponse = MessageIdentity & {
   height: number;
   /** Premultiplied linear RGBA float32, row-major, `width * height * 4` samples. */
   pixels: Float32Array;
+  stats: CompositeFrameStats;
+};
+
+/** What producing one frame moved, for measurement. */
+export type CompositeFrameStats = {
+  /** Tile entries in the request that carried content (with or without an id). */
+  tilesWithContent: number;
+  /** Tile entries in the request that were references, resolved from the worker's tile store. */
+  tilesReferenced: number;
+  /**
+   * The GPU compositor's counts for the run that produced the frame: tiles uploaded to the
+   * atlas, tiles already resident, tiles evicted. Null on the CPU path, or when the runner does
+   * not report them.
+   */
+  gpu: { uploaded: number; reused: number; evicted: number } | null;
 };
 
 /** A composite that will never be published because a newer revision superseded it. */
@@ -182,9 +223,18 @@ export type StaleResponse = MessageIdentity & {
   newerRevision: number;
 };
 
-export type CompositeRefusalReason = 'nonresident' | 'atlas-full' | 'over-budget';
+export type CompositeRefusalReason = 'nonresident' | 'atlas-full' | 'over-budget' | 'unknown-tile';
 
-/** A composite the worker could not run as asked. Never a frame. */
+/** A reference the worker could not resolve: one entry per tile id. */
+export type UnknownTile = { tx: number; ty: number; tileId: TileId; tileVersion: number };
+
+/**
+ * A composite the worker could not run as asked. Never a frame.
+ *
+ * `unknown-tile` is sent INSTEAD of `accepted`: the composite was not accepted and consumed no
+ * revision, so the same revision can be sent again with content for the named tiles. The other
+ * reasons follow `accepted`.
+ */
 export type RefusedResponse = MessageIdentity & {
   type: 'refused';
   operationId: string;
@@ -192,6 +242,8 @@ export type RefusedResponse = MessageIdentity & {
   reason: CompositeRefusalReason;
   /** The tile that is not resident; null for the other reasons. */
   tile: { tx: number; ty: number } | null;
+  /** The references that could not be resolved; empty unless the reason is `unknown-tile`. */
+  unknownTiles: UnknownTile[];
 };
 
 /**
@@ -233,6 +285,8 @@ export const MAX_COMPOSITE_TILE_SIDE = 1024;
 export const MAX_COMPOSITE_TILES = 65_536;
 /** Most layers in one normal composite. */
 export const MAX_COMPOSITE_LAYERS = 64;
+/** Longest string tile id. */
+export const MAX_TILE_ID_LENGTH = 128;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
@@ -317,34 +371,67 @@ function assertPremultipliedSamples(pixels: Float32Array, what: string): void {
   }
 }
 
-function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string): CompositeTile[] {
+/** Validates a tile id: a non-empty bounded string, or a non-negative safe integer. */
+function requireTileId(value: unknown, field: string): TileId {
+  if (typeof value === 'string' && value.length >= 1 && value.length <= MAX_TILE_ID_LENGTH) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  throw new WorkerProtocolError(
+    `${field} tileId must be a string of 1..${MAX_TILE_ID_LENGTH} characters or a non-negative safe integer`
+  );
+}
+
+/** Per request: each tile id's version, and whether its content was already given. */
+type IdUse = Map<TileId, { version: number; content: boolean }>;
+
+function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string, ids: IdUse): CompositeTile[] {
   if (!Array.isArray(value)) throw new WorkerProtocolError(`${field} must be an array`);
   const tilesX = Math.ceil(grid.width / grid.tileSize);
   const tilesY = Math.ceil(grid.height / grid.tileSize);
   const seen = new Set<number>();
-  return value.map((entry: unknown) => {
+  return value.map((entry: unknown): CompositeTile => {
     if (!isRecord(entry)) throw new WorkerProtocolError(`${field} entries must be objects`);
     const tx = requireIntegerIn(entry.tx, `${field} tx`, 0, tilesX - 1);
     const ty = requireIntegerIn(entry.ty, `${field} ty`, 0, tilesY - 1);
     const key = ty * tilesX + tx;
     if (seen.has(key)) throw new WorkerProtocolError(`${field} lists tile ${tx},${ty} twice`);
     seen.add(key);
+    const at = `${field} tile ${tx},${ty}`;
     const content = entry.content;
-    if (content === 'empty' || content === 'nonresident') return { tx, ty, content };
+    const identified = entry.tileId !== undefined || entry.tileVersion !== undefined;
+    let identity: { tileId: TileId; tileVersion: number } | null = null;
+    if (identified) {
+      const tileId = requireTileId(entry.tileId, at);
+      const tileVersion = requireNonNegative(entry.tileVersion, `${at} tileVersion`);
+      const use = ids.get(tileId);
+      if (use && use.version !== tileVersion) {
+        throw new WorkerProtocolError(`${at}: tile id ${tileId} has two versions in one request`);
+      }
+      if (content !== undefined && use?.content) {
+        throw new WorkerProtocolError(`${at}: content for tile id ${tileId} is given twice`);
+      }
+      ids.set(tileId, { version: tileVersion, content: (use?.content ?? false) || content !== undefined });
+      identity = { tileId, tileVersion };
+      // A reference: the worker resolves it from its tile store.
+      if (content === undefined) return { tx, ty, ...identity };
+    }
+    if (content === 'empty' || content === 'nonresident') {
+      if (identity) throw new WorkerProtocolError(`${at}: a '${content}' tile cannot carry a tile id`);
+      return { tx, ty, content };
+    }
     if (!isFloat32Array(content)) {
-      throw new WorkerProtocolError(
-        `${field} tile ${tx},${ty} content must be a Float32Array, 'empty' or 'nonresident'`
-      );
+      throw new WorkerProtocolError(`${at} content must be a Float32Array, 'empty' or 'nonresident'`);
     }
     // The real size: the last row and column of tiles may be partial.
     const w = Math.min(grid.tileSize, grid.width - tx * grid.tileSize);
     const h = Math.min(grid.tileSize, grid.height - ty * grid.tileSize);
     // A detached buffer reads as length 0, so a transferred-away tile fails here too.
     if (content.length !== w * h * 4) {
-      throw new WorkerProtocolError(`${field} tile ${tx},${ty} must hold ${w} x ${h} x 4 samples`);
+      throw new WorkerProtocolError(`${at} must hold ${w} x ${h} x 4 samples`);
     }
-    assertPremultipliedSamples(content, `${field} tile ${tx},${ty}`);
-    return { tx, ty, content: localFloat32(content) };
+    assertPremultipliedSamples(content, at);
+    return identity
+      ? { tx, ty, content: localFloat32(content), ...identity }
+      : { tx, ty, content: localFloat32(content) };
   });
 }
 
@@ -357,12 +444,13 @@ function requireOffset(value: unknown, field: string): number {
 
 function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec {
   if (!isRecord(value)) throw new WorkerProtocolError('spec must be an object');
+  const ids: IdUse = new Map();
   if (value.mode === 'translate') {
     return {
       mode: 'translate',
       dx: requireOffset(value.dx, 'dx'),
       dy: requireOffset(value.dy, 'dy'),
-      tiles: parseCompositeTiles(value.tiles, grid, 'source'),
+      tiles: parseCompositeTiles(value.tiles, grid, 'source', ids),
     };
   }
   if (value.mode === 'normal') {
@@ -378,7 +466,7 @@ function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec 
         if (typeof opacity !== 'number' || !(opacity >= 0 && opacity <= 1)) {
           throw new WorkerProtocolError(`layer ${n} opacity must be a number in [0, 1]`);
         }
-        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`) };
+        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`, ids) };
       }),
     };
   }
@@ -487,7 +575,26 @@ const ERROR_CODES: readonly WorkerErrorCode[] = [
   'internal',
 ];
 
-const REFUSAL_REASONS: readonly CompositeRefusalReason[] = ['nonresident', 'atlas-full', 'over-budget'];
+const REFUSAL_REASONS: readonly CompositeRefusalReason[] = ['nonresident', 'atlas-full', 'over-budget', 'unknown-tile'];
+
+function parseFrameStats(value: unknown, path: 'gpu' | 'cpu'): CompositeFrameStats {
+  if (!isRecord(value)) throw new WorkerProtocolError('frame stats must be an object');
+  let gpu: CompositeFrameStats['gpu'] = null;
+  if (value.gpu !== null) {
+    if (path === 'cpu') throw new WorkerProtocolError('a CPU frame has no GPU counts');
+    if (!isRecord(value.gpu)) throw new WorkerProtocolError('frame GPU counts must be an object or null');
+    gpu = {
+      uploaded: requireNonNegative(value.gpu.uploaded, 'gpu uploaded'),
+      reused: requireNonNegative(value.gpu.reused, 'gpu reused'),
+      evicted: requireNonNegative(value.gpu.evicted, 'gpu evicted'),
+    };
+  }
+  return {
+    tilesWithContent: requireNonNegative(value.tilesWithContent, 'tilesWithContent'),
+    tilesReferenced: requireNonNegative(value.tilesReferenced, 'tilesReferenced'),
+    gpu,
+  };
+}
 
 /** Validates a response as the client receives it. Same rules as `parseWorkerRequest`. */
 export function parseWorkerResponse(value: unknown): WorkerResponse {
@@ -570,6 +677,7 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
         width,
         height,
         pixels: localFloat32(pixels),
+        stats: parseFrameStats(value.stats, path),
       };
     }
     case 'stale': {
@@ -599,6 +707,20 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
       } else if (value.tile !== null) {
         throw new WorkerProtocolError(`a ${String(reason)} refusal names no tile`);
       }
+      const unknown = value.unknownTiles;
+      if (!Array.isArray(unknown)) throw new WorkerProtocolError('unknownTiles must be an array');
+      if ((reason === 'unknown-tile') !== unknown.length > 0) {
+        throw new WorkerProtocolError('unknownTiles must be non-empty exactly for an unknown-tile refusal');
+      }
+      const unknownTiles = unknown.map((u: unknown): UnknownTile => {
+        if (!isRecord(u)) throw new WorkerProtocolError('unknownTiles entries must be objects');
+        return {
+          tx: requireNonNegative(u.tx, 'unknown tile tx'),
+          ty: requireNonNegative(u.ty, 'unknown tile ty'),
+          tileId: requireTileId(u.tileId, 'unknown tile'),
+          tileVersion: requireNonNegative(u.tileVersion, 'unknown tile tileVersion'),
+        };
+      });
       return {
         ...identity,
         type: 'refused',
@@ -606,6 +728,7 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
         revision: requireNonNegative(value.revision, 'revision'),
         reason: reason as CompositeRefusalReason,
         tile,
+        unknownTiles,
       };
     }
     case 'capabilities':

@@ -18,6 +18,25 @@
  * frame is used only if it answers the requested revision at the requested size with finite
  * samples. Cancel wins: once `cancel()` is called, the composite ends as `cancelled` even if its
  * frame was already on its way.
+ *
+ * Tile identity (PEWORK-88 slice 6). A caller tile may carry a `tileId` and `tileVersion`; it
+ * still always carries its content, and `tileId@tileVersion` must name immutable content (new
+ * content, new version). The client decides what goes on the wire:
+ *  - It remembers, per tile id, the latest version it posted with content to the current worker.
+ *    The worker keeps exactly that version (a later upload replaces an earlier one), so a tile
+ *    whose version matches is sent as a reference, and any other version is sent with content.
+ *    The record is cleared when the worker is replaced and when the grid changes, because the
+ *    worker clears its tile store then. It is a record of what was posted, not of what is
+ *    resident: the worker may have evicted a tile since.
+ *  - An eviction surfaces as an `unknown-tile` refusal, sent instead of `accepted`. The client
+ *    forgets the named tiles and resends the composite ONCE, with content for them, under a new
+ *    operation ID and the SAME revision: the refused composite was never accepted, so the
+ *    worker did not consume its revision. If the caller has sent a newer revision since, the
+ *    resend would break revision order, so the composite ends as `stale` instead. A second
+ *    `unknown-tile` ends it as `refused`. `cancel()` with the caller's operation ID reaches the
+ *    resend.
+ *  - To resend, the client keeps references to the caller's tile arrays (never copies) until the
+ *    composite ends.
  */
 import {
   ALGORITHM_VERSIONS,
@@ -30,8 +49,14 @@ import {
   type MessageIdentity,
   parseWorkerRequest,
   parseWorkerResponse,
+  type TileId,
   type TileOperation,
   type TilePayload,
+  type AnonymousTile,
+  type CompositeFrameStats,
+  type UnknownTile,
+  type UploadTile,
+  WorkerProtocolError,
   assertTilePayload,
   WORKER_PROTOCOL_VERSION,
   type RefusedResponse,
@@ -69,16 +94,36 @@ export type CompositeFrame = {
   width: number;
   height: number;
   pixels: Float32Array;
+  /** What the worker reported moving for this frame. */
+  stats: CompositeFrameStats;
+  /** True when the frame answers the client's resend after an `unknown-tile` refusal. */
+  resent: boolean;
 };
 
 export type CompositeOutcome =
   | { status: 'frame'; frame: CompositeFrame }
   /** Never published: `newerRevision` superseded it. */
   | { status: 'stale'; revision: number; newerRevision: number }
-  | { status: 'refused'; reason: CompositeRefusalReason; tile: { tx: number; ty: number } | null }
+  | {
+      status: 'refused';
+      reason: CompositeRefusalReason;
+      tile: { tx: number; ty: number } | null;
+      /** Non-empty only for `unknown-tile` (after the one resend also failed). */
+      unknownTiles: UnknownTile[];
+    }
   | CommonOutcome;
 
-export type CompositeInput = { revision: number; grid: CompositeGrid; spec: CompositeSpec };
+/** A caller tile: always with content. With a `tileId`, the client may send it as a reference. */
+export type CompositeInputTile = AnonymousTile | UploadTile;
+
+export type CompositeInputSpec =
+  | { mode: 'normal'; layers: { opacity: number; tiles: CompositeInputTile[] }[] }
+  | { mode: 'translate'; dx: number; dy: number; tiles: CompositeInputTile[] };
+
+export type CompositeInput = { revision: number; grid: CompositeGrid; spec: CompositeInputSpec };
+
+/** Most tile ids the client remembers as sent; forgetting one only costs a resend of its content. */
+const MAX_TRACKED_TILE_IDS = 262_144;
 
 export type ProgressListener = (completedRows: number, totalRows: number) => void;
 
@@ -104,6 +149,15 @@ type ExecutePending = PendingBase & {
 type CompositePending = PendingBase & {
   kind: 'composite';
   revision: number;
+  /** The operation ID the caller was given; differs from `operationId` after a resend. */
+  callerOperationId: string;
+  grid: CompositeGrid;
+  /**
+   * The validated request with every tile id's content on its first use and references after,
+   * holding the caller's arrays. Kept for a resend.
+   */
+  full: CompositeSpec;
+  resent: boolean;
   resolve: (outcome: CompositeOutcome) => void;
 };
 
@@ -136,6 +190,12 @@ export class RenderClient {
   private readonly probes = new Map<string, (report: CapabilityReport | null) => void>();
   private nextId = 1;
   private dropped = { invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0 };
+  /** Per tile id, the latest version posted with content to the current worker, oldest first. */
+  private readonly sentTiles = new Map<TileId, number>();
+  private sentGrid: CompositeGrid | null = null;
+  /** The highest composite revision posted to the current worker. */
+  private lastSentRevision = Number.NEGATIVE_INFINITY;
+  private tileTraffic = { uploads: 0, references: 0, resends: 0 };
   private startWaiter: { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(options: RenderClientOptions) {
@@ -158,6 +218,11 @@ export class RenderClient {
     return { ...this.dropped, pending: this.pending.size };
   }
 
+  /** Identified tiles posted with content, posted as references, and resends after `unknown-tile`. */
+  tileStats() {
+    return { ...this.tileTraffic, trackedIds: this.sentTiles.size };
+  }
+
   private identity(): MessageIdentity {
     return { sessionId: this.sessionId, documentId: this.documentId, generation: this.generation };
   }
@@ -167,6 +232,10 @@ export class RenderClient {
     if (this.state === 'disposed') return Promise.resolve(false);
     this.teardown('restarted');
     this.generation += 1;
+    // A new worker holds no tiles and has accepted no revision.
+    this.sentTiles.clear();
+    this.sentGrid = null;
+    this.lastSentRevision = Number.NEGATIVE_INFINITY;
     this.state = 'starting';
     let worker: WorkerLike;
     try {
@@ -240,54 +309,127 @@ export class RenderClient {
 
   /**
    * Composites one document revision in the worker. Revisions must strictly increase per worker.
-   * Every tile array is copied and the copies are transferred; the caller's arrays stay attached.
-   * Throws `WorkerProtocolError` for a malformed request, before anything is sent.
+   * Tile content the worker may not hold is copied and the copies are transferred; the caller's
+   * arrays stay attached. Throws `WorkerProtocolError` for a malformed request, before anything
+   * is sent.
    */
   composite(input: CompositeInput): { operationId: string; done: Promise<CompositeOutcome> } {
     const operationId = `op-${this.generation}-${this.nextId++}`;
     if (this.state !== 'ready' || !this.worker) {
       return { operationId, done: Promise.resolve({ status: 'failed', message: `client is ${this.state}` }) };
     }
-    // Validates the caller's request in place, so a malformed one throws here and sends nothing.
+    // Validates the caller's request, so a malformed one throws here and sends nothing.
     const parsed = parseWorkerRequest({
       ...this.identity(),
       type: 'composite',
       operationId,
       revision: input.revision,
       grid: input.grid,
-      spec: input.spec,
+      spec: firstUseContent(input.spec, input.grid),
     }) as CompositeRequest;
+    let resolve!: (outcome: CompositeOutcome) => void;
+    const done = new Promise<CompositeOutcome>((r) => {
+      resolve = r;
+    });
+    const p: CompositePending = {
+      kind: 'composite',
+      operationId,
+      callerOperationId: operationId,
+      generation: this.generation,
+      revision: parsed.revision,
+      grid: parsed.grid,
+      full: parsed.spec,
+      resent: false,
+      width: parsed.grid.width,
+      height: parsed.grid.height,
+      accepted: false,
+      cancelRequested: false,
+      resolve,
+    };
+    this.pending.set(operationId, p);
+    this.postComposite(p);
+    return { operationId, done };
+  }
+
+  /** Posts a pending composite, choosing per identified tile between a reference and its content. */
+  private postComposite(p: CompositePending): void {
+    if (!this.sentGrid || !sameGrid(this.sentGrid, p.grid)) {
+      // The worker clears its tile store when the grid changes.
+      this.sentTiles.clear();
+      this.sentGrid = p.grid;
+    }
     const transfer: ArrayBuffer[] = [];
-    const copyTiles = (tiles: readonly CompositeTile[]): CompositeTile[] =>
-      tiles.map(({ tx, ty, content }) => {
-        if (typeof content === 'string') return { tx, ty, content };
-        const copy = new Float32Array(content);
+    const uploaded = new Map<TileId, number>();
+    const wire = (tiles: readonly CompositeTile[]): CompositeTile[] =>
+      tiles.map((t): CompositeTile => {
+        if (!('content' in t)) return t;
+        if (typeof t.content === 'string') return { tx: t.tx, ty: t.ty, content: t.content };
+        if ('tileId' in t) {
+          const { tx, ty, tileId, tileVersion } = t;
+          if (this.sentTiles.get(tileId) === tileVersion) {
+            this.tileTraffic.references++;
+            return { tx, ty, tileId, tileVersion };
+          }
+          uploaded.set(tileId, tileVersion);
+          this.tileTraffic.uploads++;
+          const copy = new Float32Array(t.content);
+          transfer.push(copy.buffer);
+          return { tx, ty, content: copy, tileId, tileVersion };
+        }
+        const copy = new Float32Array(t.content);
         transfer.push(copy.buffer);
-        return { tx, ty, content: copy };
+        return { tx: t.tx, ty: t.ty, content: copy };
       });
     const spec: CompositeSpec =
-      parsed.spec.mode === 'translate'
-        ? { ...parsed.spec, tiles: copyTiles(parsed.spec.tiles) }
-        : {
-            mode: 'normal',
-            layers: parsed.spec.layers.map((l) => ({ opacity: l.opacity, tiles: copyTiles(l.tiles) })),
-          };
-    const request: CompositeRequest = { ...parsed, spec };
-    const done = new Promise<CompositeOutcome>((resolve) => {
-      this.pending.set(operationId, {
-        kind: 'composite',
-        operationId,
-        generation: this.generation,
-        revision: request.revision,
-        width: request.grid.width,
-        height: request.grid.height,
-        accepted: false,
-        cancelRequested: false,
-        resolve,
-      });
-    });
-    this.worker.postMessage(request, transfer);
-    return { operationId, done };
+      p.full.mode === 'translate'
+        ? { ...p.full, tiles: wire(p.full.tiles) }
+        : { mode: 'normal', layers: p.full.layers.map((l) => ({ opacity: l.opacity, tiles: wire(l.tiles) })) };
+    // Recorded as soon as it is posted: the worker stores uploads from every composite it reads.
+    for (const [tileId, tileVersion] of uploaded) {
+      this.sentTiles.delete(tileId);
+      this.sentTiles.set(tileId, tileVersion);
+      if (this.sentTiles.size > MAX_TRACKED_TILE_IDS) {
+        this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
+      }
+    }
+    this.lastSentRevision = Math.max(this.lastSentRevision, p.revision);
+    this.worker?.postMessage(
+      {
+        ...this.identity(),
+        type: 'composite',
+        operationId: p.operationId,
+        revision: p.revision,
+        grid: p.grid,
+        spec,
+      },
+      transfer
+    );
+  }
+
+  /** Answers an `unknown-tile` refusal: one resend with content for the named tiles, else an ending. */
+  private resendComposite(p: CompositePending, msg: RefusedResponse): void {
+    if (p.cancelRequested) {
+      this.settle(p, { status: 'cancelled' });
+      return;
+    }
+    if (p.resent) {
+      this.settle(p, { status: 'refused', reason: msg.reason, tile: msg.tile, unknownTiles: msg.unknownTiles });
+      return;
+    }
+    if (this.lastSentRevision > p.revision) {
+      // A newer revision was posted after this one; resending this one would break revision order.
+      this.settle(p, { status: 'stale', revision: p.revision, newerRevision: this.lastSentRevision });
+      return;
+    }
+    for (const u of msg.unknownTiles) {
+      if (this.sentTiles.get(u.tileId) === u.tileVersion) this.sentTiles.delete(u.tileId);
+    }
+    this.pending.delete(p.operationId);
+    p.operationId = `op-${this.generation}-${this.nextId++}`;
+    p.resent = true;
+    this.tileTraffic.resends++;
+    this.pending.set(p.operationId, p);
+    this.postComposite(p);
   }
 
   /**
@@ -295,10 +437,12 @@ export class RenderClient {
    * its way: once cancelled, its output is never published.
    */
   cancel(operationId: string): void {
-    const p = this.pending.get(operationId);
+    const p =
+      this.pending.get(operationId) ??
+      [...this.pending.values()].find((q) => q.kind === 'composite' && q.callerOperationId === operationId);
     if (!p || !this.worker) return;
     p.cancelRequested = true;
-    this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId }, []);
+    this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
   }
 
   /** Asks the worker in its own environment what it supports. Null if it cannot answer. */
@@ -484,9 +628,24 @@ export class RenderClient {
       case 'error':
         this.settle(p, { status: 'error', code: msg.code, message: msg.message });
         return;
+      case 'refused':
+        // `unknown-tile` replaces `accepted`; the other refusals follow it.
+        if (msg.reason === 'unknown-tile') {
+          if (p.kind !== 'composite' || p.accepted || msg.revision !== p.revision) {
+            this.dropped.outOfOrder++;
+            return;
+          }
+          this.resendComposite(p, msg);
+          return;
+        }
+        if (p.kind !== 'composite' || !p.accepted) {
+          this.dropped.outOfOrder++;
+          return;
+        }
+        this.receiveComposite(p, msg);
+        return;
       case 'frame':
       case 'stale':
-      case 'refused':
         if (p.kind !== 'composite' || !p.accepted) {
           this.dropped.outOfOrder++;
           return;
@@ -510,7 +669,7 @@ export class RenderClient {
         this.settle(p, { status: 'stale', revision: msg.revision, newerRevision: msg.newerRevision });
         return;
       case 'refused':
-        this.settle(p, { status: 'refused', reason: msg.reason, tile: msg.tile });
+        this.settle(p, { status: 'refused', reason: msg.reason, tile: msg.tile, unknownTiles: msg.unknownTiles });
         return;
       case 'frame': {
         if (msg.width !== p.width || msg.height !== p.height) {
@@ -524,10 +683,66 @@ export class RenderClient {
             return;
           }
         }
-        const { revision, path, deviceGeneration, width, height } = msg;
-        this.settle(p, { status: 'frame', frame: { revision, path, deviceGeneration, width, height, pixels } });
+        const { revision, path, deviceGeneration, width, height, stats } = msg;
+        this.settle(p, {
+          status: 'frame',
+          frame: { revision, path, deviceGeneration, width, height, pixels, stats, resent: p.resent },
+        });
         return;
       }
     }
   }
+}
+
+function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
+  return a.width === b.width && a.height === b.height && a.tileSize === b.tileSize;
+}
+
+/**
+ * The caller's spec in wire form, before deciding what the worker already holds: the first use
+ * of each tile id carries its content, later uses in the request are references. Every use of
+ * one id must give the same version and the same array, at a tile of the same size. Content-less
+ * caller tiles are refused: the client must be able to resend any tile.
+ */
+function firstUseContent(spec: CompositeInputSpec, grid: CompositeGrid): unknown {
+  const firstUse = new Map<TileId, { version: number; content: unknown; samples: number }>();
+  const convert = (tiles: unknown): unknown => {
+    if (!Array.isArray(tiles)) return tiles;
+    return tiles.map((t: unknown) => {
+      if (typeof t !== 'object' || t === null) return t;
+      const tile = t as Partial<UploadTile> & { content?: unknown };
+      if (tile.tileId === undefined && tile.tileVersion === undefined) return t;
+      if (tile.content === undefined) {
+        throw new WorkerProtocolError('composite input tiles carry their content; the client chooses references');
+      }
+      const { tx, ty, tileId, tileVersion, content } = tile;
+      const samples =
+        typeof tx === 'number' && typeof ty === 'number'
+          ? Math.min(grid.tileSize, grid.width - tx * grid.tileSize) *
+            Math.min(grid.tileSize, grid.height - ty * grid.tileSize) *
+            4
+          : Number.NaN;
+      const first = firstUse.get(tileId as TileId);
+      if (!first) {
+        firstUse.set(tileId as TileId, { version: tileVersion as number, content, samples });
+        return t;
+      }
+      // A different version is reported by the parser, which sees both on the wire.
+      if (first.version === tileVersion && (first.content !== content || first.samples !== samples)) {
+        throw new WorkerProtocolError(`tile id ${String(tileId)} is given different content in one request`);
+      }
+      return { tx, ty, tileId, tileVersion };
+    });
+  };
+  if (typeof spec !== 'object' || spec === null) return spec;
+  if (spec.mode === 'translate') return { ...spec, tiles: convert(spec.tiles) };
+  if (spec.mode === 'normal' && Array.isArray(spec.layers)) {
+    return {
+      ...spec,
+      layers: spec.layers.map((l: unknown) =>
+        typeof l === 'object' && l !== null ? { ...l, tiles: convert((l as { tiles?: unknown }).tiles) } : l
+      ),
+    };
+  }
+  return spec;
 }
