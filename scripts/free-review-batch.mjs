@@ -51,12 +51,15 @@ const SHORT_ANSWER = /^(?:none|no findings?|no issues?|no problems?|n\/a)[.!\s]*
 const LOCK_PATTERN = /state lock is held/i;
 const ERROR_LINE_PATTERN = /No free model completed[^\n]*/;
 const TIMEOUT_PATTERN = /exceeded \d+ ms|timed out|timeout/i;
+const FINDINGS_FORMAT_INSTRUCTION =
+  'Output contract: begin with a first line exactly `FINDINGS: N`, where N is the number of actionable findings. Use one space after the colon. Do not put a preamble before that line. If there are no actionable findings, write `FINDINGS: 0` followed by three numbered checks performed, one per line.';
 
 export function usage() {
   return (
     'Usage: node scripts/free-review-batch.mjs --prompts <dir-or-files...> --out-dir <dir>\n' +
     `       [--concurrency N (default ${DEFAULT_CONCURRENCY}, max ${MAX_CONCURRENCY})] [--retries R (default ${DEFAULT_RETRIES}, max ${MAX_RETRIES})]\n` +
     `       [--provider ID (default ${DEFAULT_PROVIDER})] [--model ID (default ${DEFAULT_MODEL})] [--max-tokens N (default ${DEFAULT_MAX_TOKENS})]\n` +
+    '       [--response-format text|findings (default text); findings appends and validates a FINDINGS: N output contract]\n' +
     `A directory contributes its ${PROMPT_EXTENSION} files. Each prompt X runs through scripts/free-model-pool.mjs and writes X.out in --out-dir.\n` +
     'Writes summary.json and, last, done.flag, both carrying a run id. Takes --out-dir exclusively (use a fresh one per run).\n' +
     'Exits non-zero if any job failed. Prompt contents are never printed.\n'
@@ -87,8 +90,17 @@ export function parseArgs(argv) {
     provider: DEFAULT_PROVIDER,
     model: DEFAULT_MODEL,
     maxTokens: DEFAULT_MAX_TOKENS,
+    responseFormat: 'text',
   };
-  const scalarFlags = new Set(['--out-dir', '--concurrency', '--retries', '--provider', '--model', '--max-tokens']);
+  const scalarFlags = new Set([
+    '--out-dir',
+    '--concurrency',
+    '--retries',
+    '--provider',
+    '--model',
+    '--max-tokens',
+    '--response-format',
+  ]);
   const tokens = [];
   for (const arg of argv) {
     const equals = arg.startsWith('--') ? arg.indexOf('=') : -1;
@@ -144,6 +156,11 @@ export function parseArgs(argv) {
         if (!/^[A-Za-z0-9_./:-]+$/.test(value)) errors.push('--model must be a model ID.');
         else options.model = value;
         break;
+      case '--response-format':
+        if (value !== 'text' && value !== 'findings') {
+          errors.push('--response-format must be text or findings.');
+        } else options.responseFormat = value;
+        break;
       default:
         break;
     }
@@ -198,6 +215,10 @@ export function assignJobNames(files) {
   });
 }
 
+export function withFindingsFormat(prompt) {
+  return `${String(prompt ?? '').trimEnd()}\n\n${FINDINGS_FORMAT_INSTRUCTION}\n`;
+}
+
 /** The environment for one job: private copies of both state files that the pool reads. */
 export function buildJobEnv(baseEnv, stateDir, jobName) {
   return {
@@ -238,7 +259,8 @@ export function splitCompletion(stdout) {
 /**
  * Decides whether one attempt produced a usable completion.
  * Returns `{ ok: true, bytes }` or `{ ok: false, reason, detail }` with reason one of
- * `timeout`, `lock`, `error-line`, `error`, `tool-call` or `empty`.
+ * `timeout`, `lock`, `error-line`, `error`, `tool-call`, `empty`, `truncated` or
+ * `incomplete-format`.
  */
 export function classifyOutput({
   code = 0,
@@ -247,6 +269,7 @@ export function classifyOutput({
   stderr = '',
   timedOut = false,
   spawnError = null,
+  responseFormat = 'text',
 } = {}) {
   if (spawnError) return { ok: false, reason: 'error', detail: truncate(`could not start: ${spawnError}`) };
   if (timedOut) return { ok: false, reason: 'timeout', detail: 'killed after the batch hard timeout' };
@@ -255,6 +278,9 @@ export function classifyOutput({
   // still a review. With a completion header that is the header and stderr; without one, all output.
   const transport = header === null ? `${stdout}\n${stderr}` : `${header}\n${stderr}`;
   if (LOCK_PATTERN.test(transport)) return { ok: false, reason: 'lock', detail: 'quarantine or pool state lock held' };
+  if (header !== null && /(?:finish reason|finish_reason)\s*[:=]\s*length\b/i.test(header)) {
+    return { ok: false, reason: 'truncated', detail: 'provider reported a length-limited completion' };
+  }
   const errorLine = ERROR_LINE_PATTERN.exec(transport);
   if (errorLine) {
     return {
@@ -275,6 +301,20 @@ export function classifyOutput({
   // A model that answered with a tool call (it cannot run tools here) produced no review.
   if (/^\s*\{\s*"tool"\s*:/.test(body)) {
     return { ok: false, reason: 'tool-call', detail: 'completion is a tool call, not a review' };
+  }
+  if (responseFormat === 'findings') {
+    const headerLine = body.split('\n', 1)[0] ?? '';
+    const match = /^FINDINGS: (\d+)$/.exec(headerLine);
+    if (!match) return { ok: false, reason: 'incomplete-format', detail: 'expected first line: FINDINGS: N' };
+    if (Number(match[1]) === 0) {
+      const checks = body
+        .split('\n')
+        .slice(1)
+        .filter((line) => /^\s*\d+[.)]\s+\S/.test(line));
+      if (checks.length < 3) {
+        return { ok: false, reason: 'incomplete-format', detail: 'FINDINGS: 0 requires three numbered checks' };
+      }
+    }
   }
   const bytes = Buffer.byteLength(body, 'utf8');
   if (!/\p{L}/u.test(body) || (bytes < MIN_COMPLETION_BODY_BYTES && !SHORT_ANSWER.test(body))) {
@@ -319,7 +359,7 @@ export async function runJob(
 ) {
   const started = now();
   const env = buildJobEnv(baseEnv, stateDir, job.name);
-  const args = buildPoolArgs({ promptFile: job.promptFile, ...options });
+  const args = buildPoolArgs({ promptFile: job.poolPromptFile ?? job.promptFile, ...options });
   const maxAttempts = options.retries + 1;
   let last = { code: null, signal: null, stdout: '', stderr: '', timedOut: false, spawnError: null };
   let verdict;
@@ -331,7 +371,7 @@ export async function runJob(
     } catch (error) {
       last = { ...last, stdout: '', stderr: '', spawnError: error instanceof Error ? error.message : String(error) };
     }
-    verdict = classifyOutput(last);
+    verdict = classifyOutput({ ...last, responseFormat: options.responseFormat ?? 'text' });
     if (verdict.ok) break;
     if (attempts < maxAttempts) await sleep(retryDelayMs);
   }
@@ -346,6 +386,7 @@ export function summarizeResult(result, outFile) {
     name: job.name,
     promptFile: job.promptFile,
     promptSha256: job.promptSha256 ?? null,
+    submittedPromptSha256: job.submittedPromptSha256 ?? job.promptSha256 ?? null,
     outFile,
     outputSha256: sha256(result.output.stdout ?? ''),
     status: verdict.ok ? 'ok' : 'failed',
@@ -421,8 +462,21 @@ export async function runBatch(
     // A flag or summary from an earlier run would otherwise read as this run's completion.
     await fs.rm(join(outDir, 'done.flag'), { force: true });
     await fs.rm(join(outDir, 'summary.json'), { force: true });
-    for (const job of jobs) job.promptSha256 = sha256(await fs.readFile(job.promptFile, 'utf8'));
+    for (const job of jobs) {
+      const prompt = await fs.readFile(job.promptFile, 'utf8');
+      job.promptSha256 = sha256(prompt);
+      job.sourcePrompt = prompt;
+    }
     stateDir = await fs.mkdtemp(join(tempRoot, 'free-review-batch-'));
+    for (const job of jobs) {
+      const submittedPrompt =
+        options.responseFormat === 'findings' ? withFindingsFormat(job.sourcePrompt) : job.sourcePrompt;
+      job.submittedPromptSha256 = sha256(submittedPrompt);
+      if (options.responseFormat === 'findings') {
+        job.poolPromptFile = join(stateDir, `${job.name}.prompt.txt`);
+        await fs.writeFile(job.poolPromptFile, submittedPrompt, 'utf8');
+      }
+    }
     const started = now();
     const results = await runWithConcurrency(jobs, options.concurrency, async (job) => {
       const result = await runJob(job, { options, stateDir, baseEnv, spawnJob, sleep, retryDelayMs, now });
@@ -453,6 +507,7 @@ export async function runBatch(
     );
     for (const entry of entries) {
       if (entry.status !== 'ok') continue;
+      const job = jobs.find((candidate) => candidate.name === entry.name);
       const readBack = async (path) => {
         try {
           return sha256(await fs.readFile(path, 'utf8'));
@@ -465,6 +520,12 @@ export async function runBatch(
           status: 'failed',
           reason: 'prompt-changed',
           detail: 'prompt file changed during the run',
+        });
+      } else if (job.poolPromptFile && (await readBack(job.poolPromptFile)) !== job.submittedPromptSha256) {
+        Object.assign(entry, {
+          status: 'failed',
+          reason: 'submitted-prompt-changed',
+          detail: 'submitted prompt file changed during the run',
         });
       } else if ((await readBack(entry.outFile)) !== entry.outputSha256) {
         Object.assign(entry, {
@@ -481,6 +542,7 @@ export async function runBatch(
       provider: options.provider,
       concurrency: options.concurrency,
       retries: options.retries,
+      responseFormat: options.responseFormat ?? 'text',
       total: entries.length,
       ok: entries.length - failed,
       failed,

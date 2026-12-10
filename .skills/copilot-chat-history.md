@@ -98,7 +98,7 @@ Relevant settings:
 
 1. **Extension Transcripts (readable event stream)**
    `<extension-context.storageUri>/transcripts/*.jsonl`
-   The current writer creates `transcripts/` beneath the extension context's workspace-specific `storageUri`; resolve that URI for the active product/profile and do not assume the files are in `globalStorage`. The URI may be unavailable when no workspace or folder is open. Each JSONL entry has a type and data payload. The current upstream writer uses transcript version 1 and producer `copilot-agent`; its cleanup targets 20 files, oldest first, but skips active sessions, so more than 20 files may remain. Cleanup runs when a session starts.
+   The current writer creates `transcripts/` beneath the extension context's workspace-specific `storageUri`; resolve that URI for the active product/profile and do not assume the files are in `globalStorage`. The URI may be unavailable when no workspace or folder is open. This is one workspace-scoped transcript store, not a complete index for every Copilot session. Each JSONL entry has a type and data payload. The current upstream writer uses transcript version 1 and producer `copilot-agent`; its cleanup targets 20 files, oldest first, but skips active sessions, so more than 20 files may remain. Cleanup runs when a session starts. See the [upstream writer](https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts) and [ExtensionContext API](https://code.visualstudio.com/api/references/vscode-api#ExtensionContext).
    This store is separate from Chronicle's SQLite index; presence or absence in one does not prove presence or absence in the other.
 
 2. **chatSessions Delta Journals (append-only, must replay)**  
@@ -623,6 +623,8 @@ Do not dump entire databases or unrelated sessions. If a session is missing from
 ## References
 
 - VS Code session history and Chronicle: https://code.visualstudio.com/docs/agents/run/sessions/session-history
+- Copilot transcript writer: https://github.com/microsoft/vscode/blob/main/extensions/copilot/src/extension/chat/vscode-node/sessionTranscriptService.ts
+- VS Code `ExtensionContext` storage URIs: https://code.visualstudio.com/api/references/vscode-api#ExtensionContext
 - VS Code Agent Host session-provider addressing: https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/sessions/providers/agentHost/AGENT_HOST_SESSIONS_PROVIDER.md
 - VS Code Agent Host session identity storage: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/agentHostDatabase.ts
 - VS Code Agent Host session identity mapping: https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/sessionStorageIdentity.ts

@@ -148,10 +148,13 @@ def forward_refs(con, ids, index, last_activity_by_id=None):
         if ntitle and len(ntitle) >= 8:
             needles.append((ntitle, "exact-title"))
         for needle, kind in needles:
+            # Stream matching text parts. Reference matching may need the full text
+            # (the target can occur after the old preview limit), but fetchall() here
+            # retained every full transcript body for one target at once.
             rows = con.execute(
                 f"""
                 SELECT DISTINCT p.session_id AS src,
-                       substr(json_extract(p.data,'$.text'),1,220) AS snip
+                       json_extract(p.data,'$.text') AS reftext
                 FROM part p JOIN message m ON m.id = p.message_id
                 WHERE p.session_id IN ({ph}) AND json_valid(p.data)
                   AND json_extract(p.data,'$.type') = 'text'
@@ -160,13 +163,31 @@ def forward_refs(con, ids, index, last_activity_by_id=None):
                   AND p.time_created > ?
                 """,
                 ids + [nid, needle, after_ms],
-            ).fetchall()
+            )
             for r in rows:
+                reftext = r["reftext"] or ""
+                if kind == "session-id":
+                    # Session IDs are opaque tokens. Do not treat a longer ID or
+                    # identifier with this ID as a prefix as a continuation edge.
+                    match = re.search(
+                        rf"(?<![A-Za-z0-9_-]){re.escape(needle)}(?![A-Za-z0-9_-])",
+                        reftext,
+                    )
+                    if not match:
+                        continue
+                else:
+                    # A title is a phrase, not an arbitrary substring of a longer
+                    # word (for example, My task must not match My tasking).
+                    match = re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", reftext)
+                    if not match:
+                        continue
+                start = max(0, match.start() - 80)
+                snippet = reftext[start:match.end() + 140]
                 edges[nid].append({
                     "by": r["src"],
                     "kind": kind,
                     "needle": needle,
-                    "snippet": (r["snip"] or "").replace("\n", " ")[:200],
+                    "snippet": snippet.replace("\n", " ")[:220],
                 })
     for sid in edges:
         seen, uniq = set(), []
@@ -201,6 +222,8 @@ def dead_signals(parts, revert, updated_ms, now_ms, grace_ms):
         strong.append(f"last-part-tool-{last['tstatus']}")
     elif last["ptype"] == "step-start":
         strong.append("last-part-step-start-never-finished")
+    elif last["role"] == "user" and last["ptype"] == "text" and last["text"]:
+        strong.append("last-part-user-unanswered")
 
     asst_text = [p for p in parts if p["role"] == "assistant" and p["ptype"] == "text" and p["text"]]
     facts["assistant_text_parts"] = len(asst_text)
@@ -215,7 +238,20 @@ def dead_signals(parts, revert, updated_ms, now_ms, grace_ms):
         strong.append("dies-on-tool-error")
     facts["last_tool_error"] = (tool_errors[-1]["terr"] or "")[:200] if tool_errors else None
 
-    if any(p["ptype"] == "compaction" for p in parts[-5:]):
+    last_compaction = max(
+        (i for i, p in enumerate(parts) if p["ptype"] == "compaction"),
+        default=None,
+    )
+    last_assistant_text = max(
+        (
+            i for i, p in enumerate(parts)
+            if p["role"] == "assistant" and p["ptype"] == "text" and p["text"]
+        ),
+        default=None,
+    )
+    if last_compaction is not None and (
+        last_assistant_text is None or last_assistant_text < last_compaction
+    ):
         strong.append("compacted-then-stopped")
 
     if revert:
@@ -248,6 +284,11 @@ def last_user(parts):
 
 
 def split_batches(sessions, n):
+    if n <= 0:
+        raise ValueError("batch count must be positive")
+    if not sessions:
+        return []
+    n = min(n, len(sessions))
     buckets = [[] for _ in range(n)]
     sizes = [0] * n
     for s in sorted(sessions, key=lambda x: -len(x["tail"])):
@@ -255,6 +296,10 @@ def split_batches(sessions, n):
         buckets[i].append(s)
         sizes[i] += len(s["tail"]) + 1200
     return buckets
+
+
+def window_hours(lo, hi):
+    return (hi - lo) / 3_600_000
 
 
 MARKDOWN_SKELETON = """# Chat loose ends — {start} to {end}
@@ -292,6 +337,8 @@ def main():
     ap.add_argument("--batch-dir")
     ap.add_argument("--emit-markdown", metavar="PATH", help="'-' for stdout")
     args = ap.parse_args()
+    if args.batches < 0:
+        ap.error("--batches must be non-negative")
 
     now = dt.datetime.now(dt.timezone.utc)
     now_ms = int(now.timestamp() * 1000)
@@ -331,10 +378,11 @@ def main():
         })
 
     bundle = {
+        "schema_version": 2,
         "window": {
             "start_iso": dt.datetime.fromtimestamp(lo / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end_iso": dt.datetime.fromtimestamp(hi / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "hours": args.hours,
+            "hours": window_hours(lo, hi),
         },
         "root": args.root,
         "head": git_head(args.root),
