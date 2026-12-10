@@ -1,13 +1,119 @@
 const SECRET_TEXT = /\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g;
+const SECRET_KEY_VALUE =
+  /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=))+)/gi;
+const JSON_AUTHORIZATION_FIELD =
+  /((["'])authorization\2\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}]+)/gi;
+const AUTHORIZATION_ASSIGNMENT =
+  /(\bauthorization\s*=\s*)(?:(?:Api-?Key|Bearer|Basic|DPoP|Digest|Negotiate|NTLM|OAuth|Token)\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+))/gi;
+const UNKNOWN_AUTHORIZATION_ASSIGNMENT = /(\bauthorization\s*=\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)([^\r\n]+)/gi;
+const AUTHORIZATION_TOKEN_SCHEMES = new Set([
+  'api-key',
+  'apikey',
+  'basic',
+  'bearer',
+  'dpop',
+  'negotiate',
+  'ntlm',
+  'token',
+]);
+const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth', 'scram-sha-1', 'scram-sha-256']);
+const JSON_AUTHORIZATION_OBJECT = /(["']?authorization["']?\s*[:=]\s*)([\[{])/gi;
+const AUTHORIZATION_HEADER =
+  /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
+const BEARER_CREDENTIAL = /(\bBearer\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9._~+\/-]+=*)/gi;
+const isAuthorizationDiagnostic = (scheme, value) => {
+  const normalizedScheme = scheme.toLowerCase();
+  const normalizedValue = value.trimStart();
+  return (
+    (normalizedScheme === 'required' && /^(?:permissions?|scopes?|access)\s*:/i.test(normalizedValue)) ||
+    (['missing', 'insufficient'].includes(normalizedScheme) &&
+      /^(?:required\s+)?(?:permissions?|scopes?|access)\s*:/i.test(normalizedValue)) ||
+    (normalizedScheme === 'permission' && /^denied\b/i.test(normalizedValue)) ||
+    (normalizedScheme === 'access' && /^denied\b/i.test(normalizedValue)) ||
+    (normalizedScheme === 'denied' && /^(?:by|for|due to|because)\b/i.test(normalizedValue))
+  );
+};
+const redactKeyValue = (match, prefix) => {
+  const value = match.slice(prefix.length);
+  const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
+  return `${prefix}${quote}[REDACTED]${quote}`;
+};
+
+function structuredValueEnd(text, start) {
+  const first = text[start];
+  const stack = [first === '{' ? '}' : ']'];
+  let quote = '';
+  let escaped = false;
+
+  for (let index = start + 1; index < text.length; index += 1) {
+    const character = text[index];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) quote = '';
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === '{' || character === '[') {
+      stack.push(character === '{' ? '}' : ']');
+    } else if (character === '}' || character === ']') {
+      if (stack.pop() !== character) return index + 1;
+      if (stack.length === 0) return index + 1;
+    }
+  }
+  return text.length;
+}
+
+function redactStructuredAuthorization(text) {
+  let output = '';
+  let cursor = 0;
+  let match;
+  JSON_AUTHORIZATION_OBJECT.lastIndex = 0;
+
+  while ((match = JSON_AUTHORIZATION_OBJECT.exec(text))) {
+    const valueStart = match.index + match[0].length - 1;
+    const valueEnd = structuredValueEnd(text, valueStart);
+    output += `${text.slice(cursor, match.index)}${match[1]}"[REDACTED]"`;
+    cursor = valueEnd;
+    JSON_AUTHORIZATION_OBJECT.lastIndex = valueEnd;
+  }
+
+  return cursor === 0 ? text : output + text.slice(cursor);
+}
 
 /** Redact common credential forms before CI evidence is displayed or persisted. */
 export function redactEvidence(text) {
-  return String(text)
+  const source = redactStructuredAuthorization(String(text));
+  return source
     .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
-    .replace(/(authorization\s*:\s*(?:bearer|token)\s+)[^\s]+/gi, '$1[REDACTED]')
+    .replace(JSON_AUTHORIZATION_FIELD, redactKeyValue)
+    .replace(AUTHORIZATION_ASSIGNMENT, redactKeyValue)
+    .replace(UNKNOWN_AUTHORIZATION_ASSIGNMENT, (match, prefix, scheme, separator, credentials) => {
+      if (isAuthorizationDiagnostic(scheme, credentials)) return match;
+      return `${prefix}${scheme}${separator}[REDACTED]`;
+    })
+    .replace(BEARER_CREDENTIAL, (match, prefix) => {
+      const value = match.slice(prefix.length);
+      const quote = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
+      return `${prefix}${quote}[REDACTED]${quote}`;
+    })
+    .replace(AUTHORIZATION_HEADER, (match, prefix, scheme, separator, doubleQuoted, singleQuoted, bare, suffix) => {
+      const normalizedScheme = scheme.toLowerCase();
+      const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : '';
+      const credential = doubleQuoted ?? singleQuoted ?? bare;
+      if (AUTHORIZATION_TOKEN_SCHEMES.has(normalizedScheme)) {
+        if (normalizedScheme === 'bearer' && !quote) {
+          const delimiter = suffix.search(/[,;]/);
+          const trailing = delimiter < 0 ? '' : suffix.slice(delimiter);
+          return `${prefix}${scheme}${separator}[REDACTED]${trailing}`;
+        }
+        return `${prefix}${scheme}${separator}${quote}[REDACTED]${quote}${suffix}`;
+      }
+      if (AUTHORIZATION_REST_SCHEMES.has(normalizedScheme)) return `${prefix}${scheme} [REDACTED]`;
+      if (isAuthorizationDiagnostic(scheme, `${credential ?? ''}${suffix}`)) return match;
+      return `${prefix}${scheme}${separator}[REDACTED]`;
+    })
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]')
-    .replace(
-      /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret)["']?\s*[:=]\s*["']?)[^\s"'`,;}]+/gi,
-      '$1[REDACTED]'
-    );
+    .replace(SECRET_KEY_VALUE, redactKeyValue);
 }

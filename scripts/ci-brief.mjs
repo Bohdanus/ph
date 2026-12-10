@@ -190,28 +190,48 @@ export function summarizeJobs(jobs) {
 const jobTail = (bad) => bad.replace(/^\S+ /, '');
 const isCancelledJob = (bad) => bad.startsWith('cancelled ');
 const normalizeJobName = (name) => String(name).replace(/\s+/g, ' ').trim();
+const jobDisplayAt = (bad) => normalizeJobName(jobTail(bad));
 const jobNameAt = (jobs, index, bad) => {
-  const displayed = normalizeJobName(jobTail(bad));
+  const displayed = jobDisplayAt(bad);
   const candidate = jobs.badNames?.length === jobs.bad.length ? jobs.badNames[index] : undefined;
-  if (typeof candidate !== 'string') return displayed;
+  if (typeof candidate !== 'string') return null;
   const fullName = normalizeJobName(candidate);
-  return fullName.slice(0, 70) === displayed ? fullName : displayed;
+  const samePrefixCount = jobs.badNames.filter(
+    (name) => typeof name === 'string' && normalizeJobName(normalizeJobName(name).slice(0, 70)) === displayed
+  ).length;
+  if (samePrefixCount !== 1) return null;
+  return normalizeJobName(fullName.slice(0, 70)) === displayed ? fullName : null;
 };
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
 
 /** Failures seen only in a head job whose same-named baseline job was cancelled are unclassified. */
 function compareRunFailures(head, base) {
   const comparison = compareFailures(head.head.failed, base.head.failed);
-  const cancelledBaseJobs = new Set(
-    base.jobs.bad.flatMap((bad, index) => (isCancelledJob(bad) ? [jobNameAt(base.jobs, index, bad)] : []))
+  const cancelledBaseJobs = base.jobs.bad.flatMap((bad, index) =>
+    isCancelledJob(bad)
+      ? [
+          {
+            fullName: jobNameAt(base.jobs, index, bad),
+            displayed: jobDisplayAt(bad),
+          },
+        ]
+      : []
   );
-  if (!cancelledBaseJobs.size) return { ...comparison, uncompared: [] };
+  if (!cancelledBaseJobs.length) return { ...comparison, uncompared: [] };
   const uncompared = [];
   const added = comparison.added.filter((key) => {
     const sources = head.head.jobNamesByFailure?.[key];
     // Old fixtures / callers without provenance stay conservative: do not suppress a failure
     // unless we can prove that all of its observed head sources match cancelled base jobs.
-    if (!sources?.length || !sources.every((name) => cancelledBaseJobs.has(name))) return true;
+    if (
+      !sources?.length ||
+      !sources.every((source) =>
+        cancelledBaseJobs.some(({ fullName, displayed }) =>
+          fullName ? fullName === source : normalizeJobName(source.slice(0, 70)) === displayed
+        )
+      )
+    )
+      return true;
     uncompared.push(key);
     return false;
   });
@@ -222,20 +242,41 @@ function compareRunFailures(head, base) {
   };
 }
 
-/** Red jobs absent from complete base jobs; matching cancelled base jobs are uncomparable. */
-function newlyFailedJobs(head, base) {
-  const baseBad = new Set();
-  const baseUncompared = new Set();
+/** Red jobs absent from complete base jobs; uncertain truncated-name matches are listed separately. */
+function compareRunJobs(head, base) {
+  const baseJobs = [];
   base.jobs.bad.forEach((bad, index) => {
-    const target = isCancelledJob(bad) ? baseUncompared : baseBad;
-    target.add(jobNameAt(base.jobs, index, bad));
+    baseJobs.push({
+      fullName: jobNameAt(base.jobs, index, bad),
+      displayed: jobDisplayAt(bad),
+      cancelled: isCancelledJob(bad),
+    });
   });
-  return head.jobs.bad
-    .filter((bad, index) => {
-      const name = jobNameAt(head.jobs, index, bad);
-      return !isCancelledJob(bad) && !baseBad.has(name) && !baseUncompared.has(name);
-    })
-    .map(jobTail);
+  const added = [];
+  const uncompared = [];
+
+  head.jobs.bad.forEach((bad, index) => {
+    if (isCancelledJob(bad)) return;
+    const identity = { fullName: jobNameAt(head.jobs, index, bad), displayed: jobDisplayAt(bad) };
+    if (!identity.fullName) {
+      uncompared.push(jobTail(bad));
+      return;
+    }
+
+    const exactMatches = baseJobs.filter(({ fullName }) => fullName === identity.fullName);
+    if (exactMatches.some(({ cancelled }) => cancelled)) {
+      uncompared.push(jobTail(bad));
+    } else if (
+      exactMatches.length === 0 &&
+      baseJobs.some(({ fullName, displayed }) => !fullName && displayed === identity.displayed)
+    ) {
+      uncompared.push(jobTail(bad));
+    } else if (exactMatches.length === 0) {
+      added.push(jobTail(bad));
+    }
+  });
+
+  return { added, uncompared };
 }
 
 /**
@@ -259,8 +300,11 @@ export function assess(head, base) {
       reasons.push(`the base has ${cancelledBaseJobs.length} cancelled job(s); comparison is incomplete`);
     const added = compareRunFailures(head, base).added;
     if (added.length) reasons.push(`${added.length} failure(s) are not on the base`);
-    const newBad = newlyFailedJobs(head, base);
-    if (newBad.length) reasons.push(`${newBad.length} job(s) are red here but not on the base`);
+    const jobComparison = compareRunJobs(head, base);
+    if (jobComparison.uncompared.length)
+      reasons.push(`${jobComparison.uncompared.length} job(s) could not be compared to the base`);
+    if (jobComparison.added.length)
+      reasons.push(`${jobComparison.added.length} job(s) are red here but not on the base`);
   }
   return { acceptable: reasons.length === 0, reasons };
 }
@@ -305,8 +349,15 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
       ...capList('COMMON', cmp.common, COMMON_CAP),
       ...capList('UNCOMPARED', cmp.uncompared, COMMON_CAP)
     );
-    const newBad = newlyFailedJobs(head, base);
-    lines.push(`jobs red here but not on the base: ${newBad.length}${newBad.length ? ` (${newBad.join('; ')})` : ''}`);
+    const jobComparison = compareRunJobs(head, base);
+    lines.push(
+      `jobs red here but not on the base: ${jobComparison.added.length}${jobComparison.added.length ? ` (${jobComparison.added.join('; ')})` : ''}`
+    );
+    if (jobComparison.uncompared.length) {
+      lines.push(
+        `jobs UNCOMPARED with the base: ${jobComparison.uncompared.length} (${jobComparison.uncompared.join('; ')})`
+      );
+    }
   } else {
     lines.push(...capList('FAIL ', head.head.failed, LIST_CAP));
   }

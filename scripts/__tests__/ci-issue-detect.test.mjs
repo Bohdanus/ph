@@ -134,7 +134,8 @@ describe('extractFailureEvidence', () => {
     const raw = [
       'setup output that is not relevant',
       '\u001b[31mFAIL\u001b[39m src/example.test.ts > rejects a broken export',
-      '##[error] AssertionError: expected 1 to be 2; token=secret-value authorization: Bearer abc.def.ghi github_pat_123456789012345678901234567890 ^[[36;1mcoloured^[[0m',
+      '##[error] AssertionError: expected 1 to be 2; token=secret-value; authorization: Bearer abc.def.ghi',
+      'github_pat_123456789012345678901234567890 ^[[36;1mcoloured^[[0m',
     ].join('\n');
 
     const evidence = extractFailureEvidence(raw);
@@ -313,6 +314,41 @@ describe('analyzeRun', () => {
     expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
     expect(calls[2].options.maxBuffer).toBeGreaterThan(1024 * 1024);
     expect(calls[2].options.env).toEqual({ GH_REPO: 'o/r' });
+  });
+
+  it('captures failed jobs from a cancelled workflow attempt and records cancelled siblings without logs', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 3,
+      display_title: 'CI 123',
+      conclusion: 'cancelled',
+      head_sha: 'c'.repeat(40),
+      event: 'push',
+    };
+    const failed = { id: 456, name: 'Windows platform tests', conclusion: 'failure', steps: [] };
+    const cancelled = { id: 789, name: 'e2e shard 2', conclusion: 'cancelled', steps: [] };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [failed, cancelled] }), {
+      status: 0,
+      stdout: '##[error] FAIL src/example.test.mjs > reports the failure before supersession',
+      stderr: '',
+    });
+
+    const result = analyzeRun('123', 'o/r', {
+      run,
+      runAttempt: 3,
+      expectedHeadSha: 'c'.repeat(40),
+    });
+
+    expect(result.run).toMatchObject({ run_attempt: 3, conclusion: 'cancelled', head_sha: 'c'.repeat(40) });
+    expect(result.nonSuccessJobs.map((job) => job.name)).toEqual(['Windows platform tests', 'e2e shard 2']);
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      excerpt: expect.stringContaining('reports the failure before supersession'),
+    });
+    expect(result.nonSuccessJobs[1].failureEvidence).toMatchObject({ status: 'not-collected' });
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/3');
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+    expect(calls).toHaveLength(3);
   });
 
   it('fetches a failed job log before the containing workflow run finishes', () => {
@@ -680,11 +716,13 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     );
   });
 
-  it('admits only failed in-repository main pushes before checkout or install', () => {
+  it('admits failed, cancelled, or timed-out in-repository main pushes before checkout or install', () => {
     const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
     const workflow = readFileSync(workflowPath, 'utf8');
     for (const expression of [
       "github.event.workflow_run.conclusion == 'failure'",
+      "github.event.workflow_run.conclusion == 'cancelled'",
+      "github.event.workflow_run.conclusion == 'timed_out'",
       "github.event.workflow_run.event == 'push'",
       "github.event.workflow_run.head_branch == 'main'",
       'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -694,7 +732,7 @@ describe('CI Failure Analysis workflow artifact contract', () => {
 
     const repository = 'Bohdanus/ph';
     const admits = (run) =>
-      run.conclusion === 'failure' &&
+      ['failure', 'cancelled', 'timed_out'].includes(run.conclusion) &&
       run.event === 'push' &&
       run.head_branch === 'main' &&
       run.head_repository?.full_name === repository;
@@ -706,12 +744,15 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     };
     const cases = [
       ['same-repository main push failure', trusted, true],
+      ['same-repository superseded main push cancellation', { ...trusted, conclusion: 'cancelled' }, true],
+      ['same-repository main push timeout', { ...trusted, conclusion: 'timed_out' }, true],
       ['pull request from a branch named main', { ...trusted, event: 'pull_request' }, false],
       ['dispatch event', { ...trusted, event: 'workflow_dispatch' }, false],
       ['feature branch push', { ...trusted, head_branch: 'feature' }, false],
       ['foreign repository push', { ...trusted, head_repository: { full_name: 'fork/ph' } }, false],
       ['deleted or missing head repository', { ...trusted, head_repository: null }, false],
       ['successful run', { ...trusted, conclusion: 'success' }, false],
+      ['cancelled non-push run', { ...trusted, conclusion: 'cancelled', event: 'workflow_dispatch' }, false],
     ];
     for (const [label, run, expected] of cases) expect(admits(run), label).toBe(expected);
   });

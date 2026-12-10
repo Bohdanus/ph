@@ -349,7 +349,10 @@ describe('assess: one condition at a time', () => {
 
       expect(assess(completeHead, cancelledBase)).toEqual({
         acceptable: false,
-        reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
+        reasons: [
+          'the base has 1 cancelled job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
       });
       expect(formatBrief({ head: completeHead, base: cancelledBase })).toContain(
         'jobs red here but not on the base: 0'
@@ -373,12 +376,16 @@ describe('assess: one condition at a time', () => {
       expect(cancelledBase.jobs.bad[0]).not.toContain(normalizedCancelledName);
       expect(assess(head, cancelledBase)).toEqual({
         acceptable: false,
-        reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
+        reasons: [
+          'the base has 1 cancelled job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
       });
       const brief = formatBrief({ head, base: cancelledBase });
       expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
       expect(brief).toContain('UNCOMPARED t2');
       expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1 (e2e (macos shard 1) matrix configuration');
     });
 
     it('still reports failures from head jobs whose matching base jobs were not cancelled', () => {
@@ -400,7 +407,7 @@ describe('assess: one condition at a time', () => {
     });
 
     it('matches cancelled-job provenance at and beyond the 70-character display limit', () => {
-      const names = ['e'.repeat(70), 'm'.repeat(70) + 'x'];
+      const names = ['e'.repeat(70), 'm'.repeat(70) + 'x', 'w'.repeat(69) + ' tail'];
       const cancelledBase = {
         ...base,
         head: failures(['shared']),
@@ -408,18 +415,70 @@ describe('assess: one condition at a time', () => {
       };
       const head = {
         ...same,
-        head: failures(['shared', 'exact-limit', 'over-limit'], [], [], [], {
+        head: failures(['shared', 'exact-limit', 'over-limit', 'whitespace-boundary'], [], [], [], {
           'exact-limit': [names[0]],
           'over-limit': [names[1]],
+          'whitespace-boundary': [names[2]],
         }),
         jobs: summarizeJobs(names.map((name) => ({ name, conclusion: 'failure', status: 'completed' }))),
       };
 
       expect(cancelledBase.jobs.bad[0]).toBe('cancelled ' + names[0]);
       expect(cancelledBase.jobs.bad[1]).toBe('cancelled ' + names[1].slice(0, 70));
+      expect(cancelledBase.jobs.bad[2]).toBe('cancelled ' + names[2].slice(0, 70));
+      expect(assess(head, cancelledBase).reasons).toContain('3 job(s) could not be compared to the base');
       const brief = formatBrief({ head, base: cancelledBase });
-      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 2');
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 3');
       expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 3');
+    });
+
+    it('does not use a truncated display name as exact identity when full job names are absent', () => {
+      const prefix = 'x'.repeat(70);
+      const cancelledBase = {
+        ...base,
+        head: failures(['common']),
+        jobs: { ok: 0, running: 0, bad: [`cancelled ${prefix}`] },
+      };
+      const head = {
+        ...same,
+        head: failures(['common', 'same-prefix-different-job'], [], [], [], {
+          'same-prefix-different-job': [`${prefix} a different job`],
+        }),
+        jobs: summarizeJobs([{ name: `${prefix} a different job`, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED same-prefix-different-job');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+    });
+
+    it('does not trust same-prefix full names when duplicate display prefixes make alignment ambiguous', () => {
+      const prefix = 'y'.repeat(70);
+      const cancelledBase = {
+        ...base,
+        head: failures(['common']),
+        jobs: {
+          ok: 0,
+          running: 0,
+          bad: [`cancelled ${prefix}`, `failure ${prefix}`],
+          badNames: [`${prefix} right`, `${prefix} left`],
+        },
+      };
+      const head = {
+        ...same,
+        head: failures(['common', 'same-prefix-source'], [], [], [], {
+          'same-prefix-source': [`${prefix} right`],
+        }),
+        jobs: summarizeJobs([{ name: `${prefix} right`, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+      expect(brief).not.toContain('jobs red here but not on the base: 1');
     });
 
     it('does not trust a full job name that disagrees with the displayed summary', () => {
