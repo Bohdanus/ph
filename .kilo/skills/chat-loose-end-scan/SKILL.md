@@ -54,19 +54,51 @@ cd /path/to/repo
 python3 .skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD"
 ```
 
+Requires Python 3.7 or newer (`datetime.fromisoformat`). On Windows, the test
+wrapper prefers `py -3` and then tries `python`. For a manual Windows scan, use
+`py -3 .skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD"` (or
+`python` if it points to Python 3.7 or newer).
+
 Useful flags: `--start 2026-10-05T08:00:00Z` overrides `--hours`; `--batches 6
 --batch-dir /tmp/x` writes char-balanced batch files for subagent fan-out;
 `--emit-markdown .kilo/plans/<ts>-chat-loose-ends.md` writes the doc skeleton;
 `--out /tmp/x/bundle.json` keeps the whole bundle. `--now-grace` (default 180s)
-is how long a chat counts as still running.
+is how long a chat counts as still running. `--start` requires an explicit UTC
+designator (`Z` or a zero UTC offset); local timestamps and nonzero offsets are
+rejected.
+
+The JSON bundle from `--out` uses `schema_version: 2`; session records contain
+`facts`, `dead_signals_strong`, `dead_signals_weak`, `referenced_by`, `last_user`,
+and `tail`. `--batches` writes arrays of those session records. This replaces the
+older `dead_status` / `dead_reason` / `claims` shape; update any local consumer
+that reads a bundle created by the older scanner. `window.hours` is a fractional
+number computed as `(end_ms - start_ms) / 3_600_000`; when `--start` is provided,
+the actual start-to-now interval is reported and `--hours` is ignored. A stale chat
+whose final transcript part is nonempty user text includes
+`last-part-user-unanswered` among its strong signals. Chats inside `--now-grace`
+remain in the output with `facts.live: true` and receive no strong dead-chat
+signals. A future `--start`, a start before the supported date range, and negative,
+non-finite, or out-of-range `--hours` are rejected as invalid windows.
+
+The scanner compares the integer-millisecond `time_updated` column directly with
+integer bounds (`time_updated >= :lo AND time_updated < :hi`). Do not compare it
+to SQLite `strftime('%s', ...)` text; SQLite orders numeric values before text,
+which can silently make the window empty.
+
+`scan.py` pads one- through five-digit fractional seconds in `--start` to six
+digits before calling `datetime.fromisoformat`, then truncates digits beyond six
+to Python's microsecond precision. This supports short fractions on Python
+3.7–3.10 as well as current Python versions. Fractional `--hours` are parsed as
+decimal values and converted to whole milliseconds without binary
+floating-point rounding.
 
 ## Pass A — read the chats, find what was left open
 
 `scan.py` gives you the last 3 assistant messages of every top-level chat in the
 window, plus a dead-chat verdict. It does not decide what is a loose end; you do.
 
-Top-level only (`parent_id IS NULL`). Subagent chatter has its own transcripts and
-its findings were already reported upward by whoever spawned it.
+Top-level only (`parent_id IS NULL` or empty string). Child sessions are outside this scan's scope;
+inspect them separately when a concrete finding may exist only in a child transcript.
 
 For each chat, in the tail, pull out every **concrete claim with no closing move**:
 
@@ -95,6 +127,12 @@ continuation is a later chat that names the earlier one:
   do it, and a branch name is how most continuations actually happen here.
 
 `scan.py` computes id and exact-title edges and puts them in `referenced_by`.
+It only counts matching text parts created after the candidate's last transcript
+part (falling back to that candidate chat's own session update time when no part exists) in top-level
+chats, matches session IDs and usable titles as literal text, and emits each
+referencing chat once. This timestamp separates later follow-ups from references
+made while the candidate chat was still active; it can miss a follow-up when the
+stored part timestamps are missing or out of order.
 Titles shorter than 8 characters are skipped as too collision-prone to be
 evidence — and a great many are `New session - <timestamp>`, which match each
 other's shape without meaning anything. When a chat has forward references, read

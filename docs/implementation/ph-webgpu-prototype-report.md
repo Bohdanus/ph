@@ -101,14 +101,112 @@ about four float32 roundings per layer on the GPU against one on the CPU. With h
 CPU reference runs on the same half-quantized inputs, so quantization is not counted as kernel
 error. A mutant that swaps texel coordinates in the WGSL fails the test.
 
+## Slice 3: frame publication and device loss (2026-12-10)
+
+`src/engine/backends/webgpu/composite-session.ts` wraps the kernels in a `CompositeSession`.
+
+**Revision order.**
+
+- Every render carries a document revision, and revisions submitted to a session must strictly
+  increase.
+- A frame is published only if it is newer than the last published one. An older render that
+  finishes late is reported as `stale` and never overwrites a newer frame.
+
+**Device loss.**
+
+- Each device has a generation number. A result from a generation whose `device.lost` has
+  resolved is discarded and the render is retried. A runner error caused by the loss is also
+  retried; it waits up to `lossGraceMs` (100 ms) for `device.lost`, because the error can arrive
+  first. Any other error is thrown.
+- The session asks its provider for a fresh device, recreating it at most
+  `maxDeviceRecreations` times (default 2). After that, or when there is no adapter, renders run
+  on the CPU reference with the same refusal rules. Each frame records which path produced it.
+- `dispose()` destroys the device and does not count as a loss.
+
+**Refusals** are returned and never published.
+
+**Tests.**
+
+- 10 unit tests use fake devices. A mutant without the lost-generation discard fails them, and so
+  does one without the stale check.
+- `e2e/webgpu-composite-session.spec.ts` runs on Apple metal-3 and destroys the device both
+  between renders and in the middle of a render. All 16 frames matched the CPU reference
+  bit-for-bit and published in revision order: generations 1, 2 and 3, then the CPU after the
+  recreation budget ran out. 3 losses were recorded, and 3 lost-generation results were
+  discarded.
+
+### Latency, first measurement
+
+| Case                                              | 256×192, 64-texel tiles, rgba32float, translation |
+| ------------------------------------------------- | ------------------------------------------------- |
+| Cold: adapter, device, pipeline, upload, readback | 32.6 ms                                           |
+| Warm median over 10 renders                       | 3.7 ms                                            |
+| Warm maximum                                      | 12.7 ms                                           |
+
+These timings are end to end, including tile upload and a full-document readback, measured
+with `performance.now()` in one headless run. They are a first data point, not a budget. Every
+render still rebuilds its pipeline and textures. Caching both, and keeping tiles resident
+between renders, is the next step before measuring representative documents.
+
+## Slice 5: resident tiles and cached pipeline (2026-12-10)
+
+`src/engine/backends/webgpu/composite-cache.ts` adds a `GpuCompositor`, one per device and
+configuration, that keeps the following between renders:
+
+- the compute pipeline;
+- the bank textures, created only when first used;
+- the output texture and readback buffer for the current document size;
+- the resident tiles.
+
+`CompositeSession` now uses it by default, through `runGpuCompositeCached`. A replacement device
+after a loss gets a fresh compositor.
+
+**Residency.**
+
+- Residency is keyed by the identity of a tile's `Float32Array`. A tile array is treated as
+  immutable: new content must arrive as a new array (copy-on-write).
+- A render uploads only the tiles it has not seen.
+- When it needs more slots than are free, it releases the least recently used tiles it does not
+  read itself. A slot pinned by an in-flight submission is reused only after that submission
+  retires.
+- A render that still does not fit is refused `atlas-full` before dispatch, and the slots it had
+  placed but not written are released.
+- Renders on one compositor are serialized. Otherwise one render could evict a slot another had
+  placed but not yet pinned.
+
+**Mutation checks.** Writing the test that should catch a missing rollback exposed a real bug: a
+refused render left unwritten placements resident. Two mutants now fail the e2e:
+
+- one that lets eviction take this render's own placed tiles;
+- one that leaves a refused render's placements resident.
+
+### Latency on Apple metal-3
+
+`e2e/webgpu-composite-cache.spec.ts` runs normal composition of 3 layers with rgba16float banks,
+256-texel tiles and opacities 1, 0.6 and 0.8. Times run from submit to `onSubmittedWorkDone`
+unless a readback is noted.
+
+| Document  | Tiles | Cold (pipeline, banks, half conversion, upload) | Warm, no change | Warm, one tile edited | Warm with full rgba32float readback |
+| --------- | ----- | ----------------------------------------------- | --------------- | --------------------- | ----------------------------------- |
+| 1024×1024 | 48    | 110 ms                                          | 1.1 ms          | 3.1 ms                | 9.3 ms                              |
+| 2048×2048 | 192   | 445 ms                                          | 2.2 ms          | 4.7 ms                | 62.6 ms                             |
+
+These are single headless runs, medians of 7 warm and 5 one-tile renders. What they show:
+
+- Once tiles are resident, composition is far inside an interactive frame.
+- The cold cost is dominated by converting and uploading every tile from JavaScript.
+- A full-document float readback is the expensive step. Presenting to the screen should not
+  read back at all.
+
+The session e2e (256×192, translation, with readback) went from 32.6 ms cold and 3.7 ms warm
+before caching to 8.8 ms cold and 2.7 ms warm.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
 
-- revision-tagged frame publication;
-- the device-loss path;
 - the worker integration;
-- the warm and cold latency report.
+- presenting frames without a readback, and latency on other GPUs.
 
 Format choice per map must follow the measured storage matrix in
 [`ph-webgpu-storage-self-test.md`](ph-webgpu-storage-self-test.md). On a baseline device only
