@@ -59,6 +59,7 @@ const {
   getLayersForAutosaveMock,
   currentToolState,
   setImageFromUploadMock,
+  confirmDiscardMock,
 } = vi.hoisted(() => ({
   storeState: {
     hasImage: true,
@@ -85,6 +86,7 @@ const {
   getLayersForAutosaveMock: vi.fn(),
   currentToolState: { toolArgs: { toolName: 'reposition' } as Record<string, unknown> },
   setImageFromUploadMock: vi.fn(),
+  confirmDiscardMock: vi.fn(),
 }));
 
 vi.mock('../StoreContext.tsx', () => ({
@@ -110,6 +112,10 @@ vi.mock('../StoreContext.tsx', () => ({
 
 vi.mock('../useLayer.ts', () => ({
   useLayers: () => ({ commitDirtyTool: commitDirtyToolMock, getLayersForAutosave: getLayersForAutosaveMock }),
+}));
+
+vi.mock('../UnsavedChangesContext.tsx', () => ({
+  useUnsavedChanges: () => ({ confirmDiscard: confirmDiscardMock, isDocumentDirty: () => false }),
 }));
 
 vi.mock('../useCurrentTool.tsx', () => ({
@@ -196,6 +202,7 @@ function setupCommonMocks() {
   saveAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveMock.mockResolvedValue(undefined);
   setImageFromUploadMock.mockResolvedValue(true);
+  confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
   loadAutosaveMock.mockResolvedValue(null);
 }
@@ -1082,13 +1089,20 @@ describe('AutoSaveProvider: startup check window', () => {
   });
 
   it('PEWORK-66: an explicit Save during the check does not delete the unseen copy', async () => {
+    vi.useFakeTimers();
     const check = deferredCheck();
     const { api, rerender } = mount(() => {
       storeState.hasUnsavedChanges = true;
     });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
     storeState.hasUnsavedChanges = false;
     await act(async () => {
       rerender();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
     });
     check.finish(STORED_A);
     await flush();
@@ -1185,10 +1199,10 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
   });
 
-  it('PEWORK-66: a Recover that opens the held copy lifts the hold', async () => {
+  it('PEWORK-66: a Recover that opens the held copy asks to discard, then lifts the hold', async () => {
     vi.useFakeTimers();
     const check = deferredCheck();
-    const { api } = mount(() => {
+    const { api, rerender } = mount(() => {
       storeState.hasUnsavedChanges = true;
     });
     check.finish(STORED_A);
@@ -1196,17 +1210,47 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(api.autosaveMetadata).toEqual(baseMetadata);
 
     loadAutosaveMock.mockResolvedValue(STORED_A);
+    setImageFromUploadMock.mockImplementation(async () => {
+      storeState.documentId = 'recovered-a';
+      storeState.historyIndex = 7;
+      return true;
+    });
     await act(async () => {
       await api.recoverFromAutosave();
     });
+    expect(confirmDiscardMock).toHaveBeenCalledWith('open-document');
     expect(setImageFromUploadMock).toHaveBeenCalledTimes(1);
     expect(api.autosaveMetadata).toBe(null);
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     await act(async () => {
+      rerender();
       vi.advanceTimersByTime(1000);
     });
     await flush();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata.documentId).toBe('recovered-a');
+  });
+
+  it('PEWORK-66: declining the discard question leaves the current work, the copy and the hold', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    confirmDiscardMock.mockResolvedValue(false);
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
   });
 
   it('PEWORK-66: a declined Recover keeps the hold and the copy', async () => {

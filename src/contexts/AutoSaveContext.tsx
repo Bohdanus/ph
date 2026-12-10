@@ -10,6 +10,7 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { useStore } from './StoreContext.tsx';
+import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
@@ -138,6 +139,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const { setImageFromUpload } = useApp();
   const setImageFromUploadRef = useRef(setImageFromUpload);
+  const { confirmDiscard } = useUnsavedChanges();
+  const confirmDiscardRef = useRef(confirmDiscard);
 
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
   const [isCheckingAutosave, setIsCheckingAutosave] = useState(() => isAutosaveAvailable());
@@ -151,13 +154,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // it. Lifting it re-runs the save effect, so work made during the hold is then saved normally.
   const [recoveryHold, setRecoveryHoldState] = useState(() => isAutosaveAvailable());
   const recoveryHoldRef = useRef(recoveryHold);
+  // Set when the check found a copy: the save effect of the commit that shows the offer decides the
+  // hold from that commit's own `hasUnsavedWork` (a ref read in the promise could be one commit old).
+  const decideHoldRef = useRef(false);
   const setRecoveryHold = useCallback((value: boolean) => {
     recoveryHoldRef.current = value;
     setRecoveryHoldState(value);
   }, []);
-  const hasUnsavedWorkRef = useRef(hasUnsavedWork);
   const [pendingAutosave, setPendingAutosave] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  // The discard question is its own modal; two open focus-trapping dialogs pull focus from each other
+  // without end, so the offer steps aside while it is asked and returns if the answer is no.
+  const [askingDiscard, setAskingDiscard] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -209,6 +217,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     };
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
+    confirmDiscardRef.current = confirmDiscard;
   }, [
     hasImage,
     hasUnsavedChanges,
@@ -225,6 +234,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     layers,
     getLayersForAutosave,
     setImageFromUpload,
+    confirmDiscard,
   ]);
 
   useEffect(() => {
@@ -235,6 +245,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       .then((record) => {
         if (!cancelled && record) {
           found = true;
+          decideHoldRef.current = true;
           setAutosaveMetadata(record.metadata);
         }
       })
@@ -246,7 +257,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       .finally(() => {
         if (cancelled) return;
         setIsCheckingAutosave(false);
-        setRecoveryHold(found && hasUnsavedWorkRef.current);
+        // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
+        if (!found) setRecoveryHold(false);
       });
     return () => {
       cancelled = true;
@@ -262,12 +274,22 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     textDraftKey
   );
   const dirtyKeyRef = useRef(dirtyKey);
+  const hasUnsavedWorkRef = useRef(hasUnsavedWork);
   useLayoutEffect(() => {
     dirtyKeyRef.current = dirtyKey;
     hasUnsavedWorkRef.current = hasUnsavedWork;
   }, [dirtyKey, hasUnsavedWork]);
 
   useEffect(() => {
+    // The offer of a found copy is in this commit: without unsaved work here, the user sees the offer
+    // before any work begins, so the ordinary rule applies (editing on replaces the copy).
+    // Only the ref is lifted: this same run then proceeds unheld, so no re-render is needed, and the
+    // `recoveryHold` state (which exists only to re-run this effect) may stay stale-true harmlessly.
+    if (decideHoldRef.current && autosaveMetadata) {
+      decideHoldRef.current = false;
+      if (!hasUnsavedWork) recoveryHoldRef.current = false;
+    }
+
     if (!hasImage) {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -472,6 +494,16 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const recoverFromAutosave = useCallback(async () => {
     if (!autosaveMetadata || recoveringRef.current) return;
+    // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
+    // it silently would lose it: ask exactly as opening any other document does.
+    setAskingDiscard(true);
+    let discard: boolean;
+    try {
+      discard = await confirmDiscardRef.current('open-document');
+    } finally {
+      setAskingDiscard(false);
+    }
+    if (!discard || recoveringRef.current) return;
 
     // Any document replacement the user starts after this point wins over this recovery.
     const startedAtRevision = documentImportRevision();
@@ -555,7 +587,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   return (
     <AutoSaveContext.Provider value={value}>
       {children}
-      {autosaveMetadata && (
+      {autosaveMetadata && !askingDiscard && (
         <AutoSaveRecoveryBanner
           metadata={autosaveMetadata}
           recovering={recovering}

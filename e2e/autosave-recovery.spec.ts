@@ -10,6 +10,12 @@ import {
   waitForCanvasRedraw,
 } from './helpers/canvas-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
+import {
+  acceptDiscardPrompt,
+  acceptDiscardPromptIfPresent,
+  declineDiscardPrompt,
+  discardPrompt,
+} from './helpers/discard-prompt';
 
 /**
  * PEWORK-66: the autosave recovery copy must outlive Recover. The stored copy is the only durable
@@ -181,6 +187,50 @@ async function instrumentAutosaveDatabase(page: Page) {
 const autosaveWrites = (page: Page) =>
   page.evaluate(() => (window as unknown as { __autosaveWrites: number }).__autosaveWrites);
 
+/**
+ * Seeds the committed two-layer copy A, reloads with the delivery of the startup read held, and opens
+ * a new clean document B through File > New while the app still does not know about A.
+ */
+async function openCleanDocumentWhileCheckIsHeld(page: Page): Promise<StoredCopy> {
+  await instrumentAutosaveDatabase(page);
+  // Seed A as the other tests do, without the production-boot script (the held check keeps the
+  // development baseline document from opening anyway).
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+  const seedBox = await canvas.boundingBox();
+  if (!seedBox) throw new Error('Workspace canvas has no visible coordinates');
+  await clickToolButton(page, 'draw');
+  await drawLine(page, seedBox, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
+  await waitForCanvasRedraw(page, seedBox);
+  await expect.poll(async () => (await readStoredCopy(page))?.historyIndex ?? -1, { timeout: 20_000 }).toBe(1);
+  const seeded = await readStoredCopy(page);
+  if (!seeded) throw new Error('autosave fixture vanished');
+
+  await page.evaluate((flag) => window.sessionStorage.setItem(flag, '1'), HOLD_STARTUP_CHECK_FLAG);
+  await reload(page);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __startupReadCompleted: boolean }).__startupReadCompleted))
+    .toBe(true);
+  await expect(banner(page), 'the copy is not offered while its read is held').toBeHidden();
+
+  // The user opens a new, clean document B while the app still does not know about A.
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-new-button').click();
+  await expect(page.getByTestId('new-image-dialog')).toBeVisible();
+  await page.getByTestId('new-image-dialog-submit-button').click();
+  await expect(page.getByTestId('new-image-dialog')).toBeHidden();
+  await expect(getWorkspaceCanvas(page)).toBeVisible();
+  await expect(page.getByTestId('layer-row'), 'B is a clean one-layer document').toHaveCount(1);
+  return seeded;
+}
+
+const releaseStartupCheck = (page: Page) =>
+  page.evaluate((flag) => {
+    window.sessionStorage.removeItem(flag);
+    (window as unknown as { __releaseStartupCheck: () => void }).__releaseStartupCheck();
+  }, HOLD_STARTUP_CHECK_FLAG);
+
 test.describe('autosave recovery retention', () => {
   test('a recovered document is offered again, byte for byte, after an immediate second reload', async ({ page }) => {
     const seeded = await seedTwoLayerDocument(page);
@@ -224,38 +274,9 @@ test.describe('autosave recovery retention', () => {
   test('a Text Cancel on a document opened while the startup check is pending keeps the crashed copy', async ({
     page,
   }) => {
-    await instrumentAutosaveDatabase(page);
-    // Seed A as the other tests do, without the production-boot script (the held check keeps the
-    // development baseline document from opening anyway).
-    await page.goto('/');
-    const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible();
-    const seedBox = await canvas.boundingBox();
-    if (!seedBox) throw new Error('Workspace canvas has no visible coordinates');
-    await clickToolButton(page, 'draw');
-    await drawLine(page, seedBox, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
-    await waitForCanvasRedraw(page, seedBox);
-    await expect.poll(async () => (await readStoredCopy(page))?.historyIndex ?? -1, { timeout: 20_000 }).toBe(1);
-    const seeded = await readStoredCopy(page);
-    if (!seeded) throw new Error('autosave fixture vanished');
-
-    await page.evaluate((flag) => window.sessionStorage.setItem(flag, '1'), HOLD_STARTUP_CHECK_FLAG);
-    await reload(page);
-    await expect
-      .poll(() =>
-        page.evaluate(() => (window as unknown as { __startupReadCompleted: boolean }).__startupReadCompleted)
-      )
-      .toBe(true);
-    await expect(banner(page), 'the copy is not offered while its read is held').toBeHidden();
-
-    // The user opens a new, clean document B while the app still does not know about A.
-    await page.getByTestId('header-file-menu-button').click();
-    await page.getByTestId('header-file-new-button').click();
-    await expect(page.getByTestId('new-image-dialog')).toBeVisible();
-    await page.getByTestId('new-image-dialog-submit-button').click();
-    await expect(page.getByTestId('new-image-dialog')).toBeHidden();
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
-    await expect(page.getByTestId('layer-row'), 'B is a clean one-layer document').toHaveCount(1);
+    // Seeding waits for a committed autosave and two waits must outlast the autosave debounce.
+    test.setTimeout(90_000);
+    const seeded = await openCleanDocumentWhileCheckIsHeld(page);
 
     // An uncommitted text draft makes B dirty; the explicit Cancel discards it (Escape would commit).
     await clickToolButton(page, 'text');
@@ -277,15 +298,49 @@ test.describe('autosave recovery retention', () => {
     expect(await autosaveWrites(page), 'nothing was written to or deleted from the slot').toBe(0);
     expect(await readStoredCopy(page), 'the slot still holds the exact crashed copy').toEqual(seeded);
 
-    await page.evaluate(() => {
-      window.sessionStorage.removeItem('pework66.holdStartupCheck');
-      (window as unknown as { __releaseStartupCheck: () => void }).__releaseStartupCheck();
-    });
+    await releaseStartupCheck(page);
     await expect(banner(page), 'the crashed copy is offered once its read is delivered').toBeVisible();
     expect(await readStoredCopy(page)).toEqual(seeded);
     expect(await autosaveWrites(page)).toBe(0);
 
     await page.getByTestId('autosave-recovery-recover-button').click();
+    // A document made with File > New counts as discardable, exactly as File > Open would ask.
+    await acceptDiscardPromptIfPresent(page);
+    await expect(banner(page)).toBeHidden();
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+  });
+
+  test('a copy found after work began is kept until answered, and Recover asks before discarding that work', async ({
+    page,
+  }) => {
+    // Seeding waits for a committed autosave and two waits must outlast the autosave debounce.
+    test.setTimeout(90_000);
+    const seeded = await openCleanDocumentWhileCheckIsHeld(page);
+
+    // Real unsaved work on B before the app learns about A.
+    const box = await getWorkspaceCanvas(page).boundingBox();
+    if (!box) throw new Error('Workspace canvas has no visible coordinates');
+    await clickToolButton(page, 'draw');
+    await drawLine(page, box, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
+    await waitForCanvasRedraw(page, box);
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+
+    await releaseStartupCheck(page);
+    await expect(banner(page), 'A is offered although B already has unsaved work').toBeVisible();
+    await page.waitForTimeout(2_500);
+    expect(await autosaveWrites(page), 'B was not autosaved over the offered copy').toBe(0);
+    expect(await readStoredCopy(page)).toEqual(seeded);
+
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(discardPrompt(page), 'Recover asks before replacing unsaved work').toBeVisible();
+    await declineDiscardPrompt(page);
+    await expect(banner(page), 'declining keeps the offer').toBeVisible();
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    expect(await autosaveWrites(page)).toBe(0);
+    expect(await readStoredCopy(page)).toEqual(seeded);
+
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await acceptDiscardPrompt(page);
     await expect(banner(page)).toBeHidden();
     await expect(page.getByTestId('layer-row')).toHaveCount(2);
   });
