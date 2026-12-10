@@ -437,7 +437,9 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   Legacy: baselines that predate the pin file are treated as captured under the first pin, so a
   repository whose pin has never changed and whose baselines are unchanged since the pin file appeared
   stays inactive and needs no backfill. Historical pin values that cannot be parsed are skipped when
-  finding the first pin; only an unreadable pin at the pushed commit reports `unverified`. The push
+  finding the first pin; only an unreadable pin at the pushed commit reports `unverified`. A shallow
+  clone cannot see the first pin, so with no record it reports `unverified`; CI checks out with
+  `fetch-depth: 0`. The push
   base is used only for `oldPin`: when it is available, readable and carries a different pin, `oldPin`
   must equal it; otherwise only its four-part shape is checked. So a force push or an all-zero base is
   judged from the pushed commit like any other push. The record commit is the newest commit whose
