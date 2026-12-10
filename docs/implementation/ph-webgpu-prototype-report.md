@@ -101,14 +101,58 @@ about four float32 roundings per layer on the GPU against one on the CPU. With h
 CPU reference runs on the same half-quantized inputs, so quantization is not counted as kernel
 error. A mutant that swaps texel coordinates in the WGSL fails the test.
 
+## Slice 3: frame publication and device loss (2026-12-10)
+
+`src/engine/backends/webgpu/composite-session.ts` wraps the kernels in a `CompositeSession`.
+
+**Revision order.**
+
+- Every render carries a document revision, and revisions submitted to a session must strictly
+  increase.
+- A frame is published only if it is newer than the last published one. An older render that
+  finishes late is reported as `stale` and never overwrites a newer frame.
+
+**Device loss.**
+
+- Each device has a generation number. A result from a generation whose `device.lost` has
+  resolved is discarded and the render is retried. A runner error caused by the loss is also
+  retried; any other error is thrown.
+- The session asks its provider for a fresh device, recreating it at most
+  `maxDeviceRecreations` times (default 2). After that, or when there is no adapter, renders run
+  on the CPU reference with the same refusal rules. Each frame records which path produced it.
+- `dispose()` destroys the device and does not count as a loss.
+
+**Refusals** are returned and never published.
+
+**Tests.**
+
+- 8 unit tests use fake devices. A mutant without the lost-generation discard fails them, and so
+  does one without the stale check.
+- `e2e/webgpu-composite-session.spec.ts` runs on Apple metal-3 and destroys the device both
+  between renders and in the middle of a render. All 16 frames matched the CPU reference
+  bit-for-bit and published in revision order: generations 1, 2 and 3, then the CPU after the
+  recreation budget ran out. 3 losses were recorded, and 3 lost-generation results were
+  discarded.
+
+### Latency, first measurement
+
+| Case                                              | 256×192, 64-texel tiles, rgba32float, translation |
+| ------------------------------------------------- | ------------------------------------------------- |
+| Cold: adapter, device, pipeline, upload, readback | 32.6 ms                                           |
+| Warm median over 10 renders                       | 3.7 ms                                            |
+| Warm maximum                                      | 12.7 ms                                           |
+
+These timings are end to end, including tile upload and a full-document readback, measured
+with `performance.now()` in one headless run. They are a first data point, not a budget. Every
+render still rebuilds its pipeline and textures. Caching both, and keeping tiles resident
+between renders, is the next step before measuring representative documents.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
 
-- revision-tagged frame publication;
-- the device-loss path;
 - the worker integration;
-- the warm and cold latency report.
+- a latency report on representative document sizes, with pipelines and resident tiles cached.
 
 Format choice per map must follow the measured storage matrix in
 [`ph-webgpu-storage-self-test.md`](ph-webgpu-storage-self-test.md). On a baseline device only
