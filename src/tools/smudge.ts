@@ -6,8 +6,14 @@ import {
   type BrushTipSettings,
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, pixelIndex, readRgba } from '../util/pixels.ts';
-import type { Point, Size } from '../contexts/general-types.ts';
+import type { Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+
+/** Photoshop's Smudge `Mode` list, in the options bar's order. */
+export type SmudgeMode = 'normal' | 'darken' | 'lighten' | 'hue' | 'saturation' | 'color' | 'luminosity';
+
+/** The renderer a recorded stroke was made with. Absent means 1, the stroke-start displaced-source renderer below. */
+export type SmudgeAlgorithm = 1 | 2;
 
 export type SmudgeToolArgs = {
   size: number;
@@ -15,9 +21,34 @@ export type SmudgeToolArgs = {
   strength: number;
   points: Point[];
   toolName: 'smudge';
+  /**
+   * Which renderer replays this stroke. Every stroke recorded before the carried-pickup renderer
+   * has no field and must keep rendering through `smudge` below, byte for byte; the gesture
+   * stamps 2 explicitly, so the version is a property of the RECORD and never of current
+   * toolbar state. See `smudgeTool` in `src/tools/smudgeV2.ts`.
+   */
+  algorithm?: SmudgeAlgorithm;
+  /** Version 2 only. Start the stroke with a drop of the foreground colour (Photoshop's `Finger Painting`). */
+  fingerPainting?: boolean;
+  /** Version 2 only. The foreground colour captured at gesture start, `#rrggbb`. */
+  color?: string;
+  /** Version 2 only. Default `normal`. */
+  mode?: SmudgeMode;
+  /**
+   * Version 2 only. The layer raster's bounds and the document frame (the visible document
+   * rectangle, whose origin is not (0, 0) after some crops), both in document coordinates at
+   * gesture time. With both, carried pixels may land outside the layer but inside the document
+   * and the layer grows to hold them; without them the stroke is clipped to the layer as before.
+   */
+  layerBounds?: Pos;
+  documentBounds?: Pos;
 };
 
-export type SmudgeToolSettings = Omit<SmudgeToolArgs, 'points'>;
+/** Toolbar state. The per-gesture fields (`algorithm`, `color`, `layerBounds`, `documentBounds`) are stamped by `SmudgeToolArea`. */
+export type SmudgeToolSettings = Omit<
+  SmudgeToolArgs,
+  'points' | 'algorithm' | 'color' | 'layerBounds' | 'documentBounds'
+>;
 
 /**
  * `Strength` is a PERCENTAGE of the carried colour blended per dab, as in Photoshop, and 0

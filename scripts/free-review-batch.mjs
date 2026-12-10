@@ -52,7 +52,7 @@ const LOCK_PATTERN = /state lock is held/i;
 const ERROR_LINE_PATTERN = /No free model completed[^\n]*/;
 const TIMEOUT_PATTERN = /exceeded \d+ ms|timed out|timeout/i;
 const FINDINGS_FORMAT_INSTRUCTION =
-  'Output contract: begin with a first line exactly `FINDINGS: N`, where N is the number of actionable findings. Use one space after the colon. Do not put a preamble before that line. If there are no actionable findings, write `FINDINGS: 0` followed by three numbered checks performed, one per line.';
+  'Output contract: begin with a first line exactly `FINDINGS: N`, where N is the number of actionable findings. Use one space after the colon. Then give exactly N unindented numbered findings, one per entry, numbered sequentially from 1 through N; any continuation lines must be indented. Do not include unnumbered top-level prose or a preamble. If there are no actionable findings, write `FINDINGS: 0` followed by exactly three unindented numbered checks performed, numbered 1 through 3, one per line, with no other text.';
 
 export function usage() {
   return (
@@ -249,7 +249,7 @@ const truncate = (value) => (value.length > MAX_DETAIL_CHARS ? `${value.slice(0,
  * line through the first blank line; a header with nothing after it has no body.
  */
 export function splitCompletion(stdout) {
-  const text = String(stdout ?? '').replace(/\r\n/g, '\n');
+  const text = String(stdout ?? '').replace(/\r\n?/g, '\n');
   if (!text.startsWith('[')) return { header: null, body: text.trim() };
   const blank = text.indexOf('\n\n');
   if (blank < 0) return { header: text.trim(), body: '' };
@@ -306,13 +306,52 @@ export function classifyOutput({
     const headerLine = body.split('\n', 1)[0] ?? '';
     const match = /^FINDINGS: (\d+)$/.exec(headerLine);
     if (!match) return { ok: false, reason: 'incomplete-format', detail: 'expected first line: FINDINGS: N' };
-    if (Number(match[1]) === 0) {
-      const checks = body
-        .split('\n')
-        .slice(1)
-        .filter((line) => /^\s*\d+[.)]\s+\S/.test(line));
-      if (checks.length < 3) {
-        return { ok: false, reason: 'incomplete-format', detail: 'FINDINGS: 0 requires three numbered checks' };
+    const declaredCount = Number(match[1]);
+    if (!Number.isSafeInteger(declaredCount) || String(declaredCount) !== match[1]) {
+      return { ok: false, reason: 'incomplete-format', detail: 'N must be a canonical safe integer' };
+    }
+    const lines = body
+      .split('\n')
+      .slice(1)
+      .filter((line) => line.trim() !== '');
+    const numberedEntry = /^(\d+)[.)] \S/;
+    if (declaredCount === 0) {
+      const checks = lines.map((line) => numberedEntry.exec(line));
+      if (checks.length !== 3 || checks.some((check, index) => !check || check[1] !== String(index + 1))) {
+        return {
+          ok: false,
+          reason: 'incomplete-format',
+          detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+        };
+      }
+    } else {
+      const numberedFindings = [];
+      let hasMalformedTopLevelLine = false;
+      for (const line of lines) {
+        const finding = numberedEntry.exec(line);
+        if (finding) numberedFindings.push(finding[1]);
+        else if (!/^[ \t]/.test(line) || numberedFindings.length === 0) hasMalformedTopLevelLine = true;
+      }
+      if (numberedFindings.length !== declaredCount) {
+        return {
+          ok: false,
+          reason: 'incomplete-format',
+          detail: `declared ${match[1]} findings but found ${numberedFindings.length} numbered entries`,
+        };
+      }
+      if (numberedFindings.some((number, index) => number !== String(index + 1))) {
+        return {
+          ok: false,
+          reason: 'incomplete-format',
+          detail: `numbered findings must run sequentially from 1 to ${declaredCount}`,
+        };
+      }
+      if (hasMalformedTopLevelLine) {
+        return {
+          ok: false,
+          reason: 'incomplete-format',
+          detail: 'findings mode permits only numbered top-level entries and indented continuations',
+        };
       }
     }
   }

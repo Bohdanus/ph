@@ -1,15 +1,24 @@
+import decimal
+import io
 import json
 import sqlite3
+import sys
 import unittest
+from contextlib import redirect_stderr
+from unittest.mock import patch
 
 from scan import (
     dead_signals,
+    epoch_ms,
     forward_refs,
+    iso_utc_from_epoch_ms,
     last_part_times,
     last_user,
+    main,
     parts_for,
     slice_tail,
     split_batches,
+    window_bounds,
     window_hours,
     window_sessions,
 )
@@ -172,8 +181,10 @@ class ForwardReferenceTests(unittest.TestCase):
         self.add_session("target_id", "Target title", 100, 250)
         self.add_session("before-update", "Before", 140, 180)
         self.add_session("after-update", "After", 151, 190)
+        self.add_session("same-millisecond", "Same millisecond", 250, 260)
         self.add_text("before-update", "early-ref", "Continues target_id.", 249)
         self.add_text("after-update", "late-ref", "Continues target_id.", 251)
+        self.add_text("same-millisecond", "tied-ref", "Continues target_id.", 250)
 
         rows = window_sessions(self.con, "/repo", 100, 300)
         ids = [row["id"] for row in rows]
@@ -183,6 +194,18 @@ class ForwardReferenceTests(unittest.TestCase):
         self.assertNotIn("target_id", last_times)
         refs = forward_refs(self.con, ids, index, last_times)["target_id"]
         self.assertEqual({ref["by"] for ref in refs}, {"after-update"})
+
+    def test_short_titles_are_not_used_as_ambiguous_reference_needles(self):
+        self.add_session("target_id", "Bug fix", 100, 250)
+        self.add_session("later-chat", "Later", 251, 300)
+        self.add_text("later-chat", "short-title", "We continued the bug fix.", 260)
+
+        rows = window_sessions(self.con, "/repo", 100, 400)
+        ids = [row["id"] for row in rows]
+        index = {row["id"]: dict(row) for row in rows}
+        refs = forward_refs(self.con, ids, index, last_part_times(self.con, ids))["target_id"]
+
+        self.assertEqual(refs, [])
 
     def test_hyphenated_session_id_does_not_match_a_longer_hyphenated_token(self):
         self.add_session("abc-def", "Target", 100, 250)
@@ -222,6 +245,26 @@ class DeadSignalsTests(unittest.TestCase):
         self.assertTrue(facts["live"])
         self.assertEqual(strong, [])
 
+    def test_live_chats_do_not_receive_other_strong_dead_signals(self):
+        now_ms = 1_000_000
+        live_user_request = [{
+            "ptype": "text",
+            "role": "user",
+            "text": "Please check this.",
+            "tstatus": None,
+            "terr": None,
+        }]
+        live_tool_error = [
+            {"ptype": "text", "role": "assistant", "text": "Working", "tstatus": None, "terr": None},
+            {"ptype": "tool", "role": "assistant", "text": "", "tstatus": "error", "terr": "transient"},
+        ]
+        live_compaction = [{"ptype": "compaction", "role": "assistant", "text": "", "tstatus": None, "terr": None}]
+
+        for parts in (live_user_request, live_tool_error, live_compaction):
+            strong, _weak, facts = dead_signals(parts, None, now_ms - 60_000, now_ms, 180_000)
+            self.assertTrue(facts["live"])
+            self.assertEqual(strong, [])
+
     def test_compaction_signal_clears_after_assistant_reply_but_keeps_an_unanswered_user_request(self):
         now_ms = 1_000_000
         compacted_then_replied = [
@@ -237,6 +280,10 @@ class DeadSignalsTests(unittest.TestCase):
             *compacted_then_replied,
             {"ptype": "text", "role": "user", "text": "Please check the follow-up too.", "tstatus": None, "terr": None},
         ]
+        compacted_twice_then_stopped = [
+            *compacted_then_replied,
+            {"ptype": "compaction", "role": "assistant", "text": "", "tstatus": None, "terr": None},
+        ]
 
         replied_signals, _replied_weak, _replied_facts = dead_signals(
             compacted_then_replied, None, 0, now_ms, 100
@@ -248,12 +295,16 @@ class DeadSignalsTests(unittest.TestCase):
         replied_user_signals, _replied_user_weak, _replied_user_facts = dead_signals(
             replied_then_user, None, 0, now_ms, 100
         )
+        compacted_twice_signals, _twice_weak, _twice_facts = dead_signals(
+            compacted_twice_then_stopped, None, 0, now_ms, 100
+        )
 
         self.assertNotIn("compacted-then-stopped", replied_signals)
         self.assertIn("compacted-then-stopped", stopped_signals)
         self.assertIn("compacted-then-stopped", user_signals)
         self.assertNotIn("compacted-then-stopped", replied_user_signals)
         self.assertIn("last-part-user-unanswered", replied_user_signals)
+        self.assertIn("compacted-then-stopped", compacted_twice_signals)
         self.assertEqual(last_user(compacted_then_user), "Please finish the audit.")
 
 
@@ -289,6 +340,59 @@ class PartsForTests(unittest.TestCase):
 class BundleHelpersTests(unittest.TestCase):
     def test_window_hours_uses_the_effective_start_and_end(self):
         self.assertEqual(window_hours(0, 7_200_000), 2)
+
+    def test_utc_epoch_conversion_supports_the_full_python_date_range(self):
+        earliest = "0001-01-01T00:00:00Z"
+        self.assertEqual(epoch_ms(earliest), -62_135_596_800_000)
+        self.assertEqual(iso_utc_from_epoch_ms(epoch_ms(earliest)), earliest)
+        self.assertEqual(epoch_ms("1970-01-01T00:00:00.1Z"), 100)
+        self.assertEqual(epoch_ms("1970-01-01T00:00:00.12Z"), 120)
+        self.assertEqual(epoch_ms("1970-01-01T00:00:00.1234Z"), 123)
+        self.assertEqual(epoch_ms("1970-01-01T00:00:00.12345Z"), 123)
+        self.assertEqual(epoch_ms("1970-01-01T00:00:00.123456789Z"), 123)
+        self.assertEqual(epoch_ms("1969-12-31T23:59:59.999Z"), -1)
+        self.assertEqual(epoch_ms("1969-12-31T23:59:59.999999Z"), 0)
+        self.assertEqual(iso_utc_from_epoch_ms(-1), "1969-12-31T23:59:59Z")
+
+    def test_fractional_hour_conversion_does_not_lose_milliseconds_to_float_rounding(self):
+        self.assertEqual(window_bounds(1_000_000, decimal.Decimal("2.3"), None), (-7_280_000, 1_000_000))
+        self.assertEqual(window_bounds(1_000_000, 1 / 3, None), (-199_999, 1_000_000))
+
+    def test_window_bounds_rejects_future_start_and_negative_hours(self):
+        with self.assertRaisesRegex(ValueError, "--start must not be after now"):
+            window_bounds(1_000, 4, "1970-01-01T00:00:02Z")
+        with self.assertRaisesRegex(ValueError, "--hours must be a finite non-negative number"):
+            window_bounds(1_000, -1, None)
+        with self.assertRaisesRegex(ValueError, "--hours must be a finite non-negative number"):
+            window_bounds(1_000, float("inf"), None)
+        with self.assertRaisesRegex(ValueError, "--hours exceeds the supported date range"):
+            window_bounds(1_000, 1e300, None)
+        with self.assertRaisesRegex(ValueError, "--hours exceeds the supported date range"):
+            window_bounds(1_000, 1e308, None)
+        with self.assertRaisesRegex(ValueError, "--start must specify UTC"):
+            window_bounds(1_000, 0, "0001-01-01T00:00:00+14:00")
+
+    def test_explicit_start_overrides_duration_and_malformed_start_is_rejected(self):
+        self.assertEqual(window_bounds(1_000_000, 48, "1970-01-01T00:00:00Z"), (0, 1_000_000))
+        with self.assertRaises(ValueError):
+            window_bounds(1_000, 4, "not-an-iso-timestamp")
+
+    def test_cli_reports_invalid_start_and_duration_without_tracebacks(self):
+        cases = [
+            (["--start", "not-an-iso-timestamp"], "error:"),
+            (["--start", "2024-01-01T00:00:00"], "--start must specify UTC"),
+            (["--start", "2024-01-01T00:00:00+05:30"], "--start must specify UTC"),
+            (["--hours", "not-a-number"], "--hours must be a finite non-negative number"),
+            (["--hours", "1e300"], "--hours exceeds the supported date range"),
+        ]
+        for args, expected in cases:
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["scan.py", *args]), redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as result:
+                    main()
+            self.assertEqual(result.exception.code, 2)
+            self.assertIn(expected, stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_slice_tail_keeps_last_assistant_parts_and_marks_truncation(self):
         parts = [

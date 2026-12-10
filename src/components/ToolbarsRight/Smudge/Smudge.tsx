@@ -7,7 +7,7 @@ import {
   BRUSH_SIZE_MIN,
   clampBrushTipSettings,
 } from '../../../util/brush-engine.ts';
-import { SMUDGE_STRENGTH_MAX, SMUDGE_STRENGTH_MIN } from '../../../tools/smudge.ts';
+import { SMUDGE_STRENGTH_MAX, SMUDGE_STRENGTH_MIN, type SmudgeMode } from '../../../tools/smudge.ts';
 import type { ToolPatch } from '../../../contexts/tool-types.ts';
 import { TouchSlider } from '../../Common/TouchSlider.tsx';
 
@@ -24,6 +24,22 @@ import { TouchSlider } from '../../Common/TouchSlider.tsx';
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
+const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
+const CHECKBOX_LABEL_CLASS =
+  'flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300';
+
+/** Photoshop's Smudge `Mode` menu, in its order. Each entry is a deposit mode of the carried-pickup renderer. */
+export const SMUDGE_MODES: ReadonlyArray<{ value: SmudgeMode; label: string }> = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'darken', label: 'Darken' },
+  { value: 'lighten', label: 'Lighten' },
+  { value: 'hue', label: 'Hue' },
+  { value: 'saturation', label: 'Saturation' },
+  { value: 'color', label: 'Color' },
+  { value: 'luminosity', label: 'Luminosity' },
+];
+
+const isSmudgeMode = (value: string): value is SmudgeMode => SMUDGE_MODES.some((entry) => entry.value === value);
 
 /**
  * `strength` as the slider percentage it already is, clamped for display.
@@ -40,25 +56,22 @@ const toPercent = (strength: number): number =>
   Number.isFinite(strength) ? Math.round(Math.min(SMUDGE_STRENGTH_MAX, Math.max(SMUDGE_STRENGTH_MIN, strength))) : 0;
 
 /**
- * The Photoshop Smudge options bar: `Size`, `Hardness`, `Strength`.
+ * The Photoshop Smudge options bar, in Photoshop's order: the tip (`Size`, `Hardness`), `Mode`,
+ * `Strength`, `Finger Painting`.
  *
- * Every control writes a field `SmudgeToolArgs` actually carries, and every field it carries
- * has a control except `points`, which is the stroke rather than a setting and belongs to
- * `SmudgeToolArea`.
+ * Every control writes a field `SmudgeToolArgs` carries and the version-2 renderer reads
+ * (`src/tools/smudgeV2.ts`). `points` and the per-gesture fields (`algorithm`, the foreground
+ * `color`, the layer geometry) are stamped by `SmudgeToolArea` at pointer-down, not set here.
  *
- * The two Photoshop controls this bar does NOT show are omitted because the args have nowhere
- * to put them, and a control that renders a value the tool then ignores is worse than a
- * missing one:
+ * - `Mode` is the deposit mode of the carried colour (Normal, Darken, Lighten, Hue, Saturation,
+ *   Color, Luminosity), not the layer's blend mode.
+ * - `Finger Painting` starts each stroke with a drop of the foreground colour; Alt/Option held
+ *   at pointer-down reverses it for that stroke, as in Photoshop.
  *
- * - `Mode` is the Smudge's blend mode. In this editor a layer's blend mode is a LAYER property
- *   the layers panel owns, so a `<select>` here would render a value the processor would never
- *   read.
- * - `Finger Painting` makes each dab sample a CLEAN canvas rather than the running smear, which
- *   is a per-dab source selection and not a setting on the same axis as the other three. It
- *   needs an args field of its own before it can be a control at all.
- *
- * `Brush Preset Picker` is the same story: this editor has one tip shape and no presets, so
- * there is nothing to pick and `Size`/`Hardness` are the preset's two live parameters.
+ * Not shown: `Sample All Layers`, because the processor is handed the active layer's raster
+ * only and a checkbox the renderer cannot honour is worse than a missing one; and the `Brush
+ * Preset Picker`, because this editor has one tip shape and `Size`/`Hardness` are its live
+ * parameters.
  *
  * `aria-label` carries the accessible name on each input, because the visible `<label>` also
  * holds a live numeric readout — without it the computed name would change as the user drags
@@ -136,6 +149,17 @@ const Smudge: React.FC<{}> = () => {
     throttledPatch({ strength: Number(event.target.value) });
   };
 
+  const handleModeChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const value = event.target.value;
+    if (isSmudgeMode(value)) patchToolArgs('smudge', { mode: value });
+  };
+
+  const handleFingerPaintingChange = (event: ChangeEvent<HTMLInputElement>) => {
+    patchToolArgs('smudge', { fingerPainting: event.target.checked });
+  };
+
+  const mode: SmudgeMode = args.mode && isSmudgeMode(args.mode) ? args.mode : 'normal';
+
   return (
     <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
       <label htmlFor="smudge-size" className={FIELD_CLASS}>
@@ -166,6 +190,17 @@ const Smudge: React.FC<{}> = () => {
         />
       </label>
 
+      <label htmlFor="smudge-mode" className={FIELD_CLASS}>
+        Mode
+        <select id="smudge-mode" aria-label="Mode" className={SELECT_CLASS} value={mode} onChange={handleModeChange}>
+          {SMUDGE_MODES.map((entry) => (
+            <option key={entry.value} value={entry.value}>
+              {entry.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
       <label htmlFor="smudge-strength" className={FIELD_CLASS}>
         Strength <span className={VALUE_CLASS}>{strength}%</span>
         <TouchSlider
@@ -178,6 +213,16 @@ const Smudge: React.FC<{}> = () => {
           value={strength}
           onChange={handleStrengthChange}
         />
+      </label>
+
+      <label htmlFor="smudge-finger-painting" className={CHECKBOX_LABEL_CLASS}>
+        <input
+          id="smudge-finger-painting"
+          type="checkbox"
+          checked={args.fingerPainting === true}
+          onChange={handleFingerPaintingChange}
+        />
+        Finger Painting
       </label>
     </div>
   );

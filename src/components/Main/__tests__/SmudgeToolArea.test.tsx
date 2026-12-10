@@ -46,6 +46,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // out a different div on every render would move that listener under each event.
       containerRef: storeState.containerRef,
       totalSize: { width: 200, height: 120 },
+      color: '#112233',
       get layers() {
         return storeState.layers;
       },
@@ -434,26 +435,84 @@ describe('SmudgeToolArea', () => {
     ]);
   });
 
-  it('hands the processor the Smudge settings unchanged', () => {
+  it('hands the processor the Smudge settings plus the gesture fields replay needs', () => {
     toolState.toolArgs = { ...smudgeArgs(), size: 41, hardness: 0.25, strength: 90 };
     const { toolArea } = renderArea();
 
     stroke(toolArea, [20, 20], [100, 60]);
 
-    // The whole args object, not only `points`. `smudge()` reads `size` for the tip diameter,
-    // `hardness` for the falloff and `strength` as a 0-100 percentage it maps onto per-dab
-    // coverage; a spread that dropped one of them, or spread the args BEFORE the rebased points
-    // over them, would smudge with the wrong tip and no test would notice.
+    // The whole args object, not only `points`. The settings ride through unchanged, and the
+    // gesture stamps what replay must never re-derive from current state: the renderer version
+    // (2, so the stroke never falls back to the version-1 renderer recorded strokes use), the
+    // foreground Finger Painting dips into, and the layer/document geometry that lets the stroke
+    // grow a small layer.
     expect(commitCalls()[0].toolArgs).toEqual({
       toolName: 'smudge',
       size: 41,
       hardness: 0.25,
       strength: 90,
+      algorithm: 2,
+      color: '#112233',
+      fingerPainting: false,
+      layerBounds: { x: 0, y: 0, width: 200, height: 120 },
+      documentBounds: { x: 0, y: 0, width: 200, height: 120 },
       points: [
         { x: 20, y: 20 },
         { x: 100, y: 60 },
       ],
     });
+  });
+
+  it('reverses Finger Painting for a stroke started with Alt held, in both directions', () => {
+    for (const [checkbox, alt, expected] of [
+      [false, false, false],
+      [false, true, true],
+      [true, false, true],
+      [true, true, false],
+    ] as const) {
+      toolState.toolArgs = { ...smudgeArgs(), fingerPainting: checkbox };
+      const { toolArea, view } = renderArea();
+      updateLayerByToolMock.mockClear();
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 10, clientY: 10, altKey: alt });
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+
+      expect(commitCalls()[0].toolArgs.fingerPainting, `checkbox ${checkbox}, alt ${alt}`).toBe(expected);
+      view.unmount();
+    }
+  });
+
+  it('records layer bounds that match the rebase of the same call, even if the layer moves mid-gesture', () => {
+    storeState.layers = { base: makeLayer('base', { pos: { x: 10, y: 20, width: 200, height: 120 } }) };
+    const { toolArea, view } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 50, clientY: 50 });
+    // A keyboard nudge lands during the drag.
+    storeState.layers = { base: makeLayer('base', { pos: { x: 15, y: 20, width: 200, height: 120 } }) };
+    view.rerender(<SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />);
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 80, clientY: 50 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 80, clientY: 50 });
+
+    const committed = commitCalls()[0].toolArgs;
+    expect(committed.layerBounds).toEqual({ x: 15, y: 20, width: 200, height: 120 });
+    expect(committed.points.at(-1)).toEqual({ x: 80 - 15, y: 50 - 20 });
+  });
+
+  it('records the preview and the commit with the same gesture fields', () => {
+    toolState.toolArgs = { ...smudgeArgs(), fingerPainting: false };
+    const { toolArea } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 10, clientY: 10, altKey: true });
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+
+    const { points: previewPoints, ...preview } = previewCalls().at(-1)!.toolArgs;
+    const { points: commitPoints, ...commit } = commitCalls()[0].toolArgs;
+    expect(preview).toEqual(commit);
+    expect(commit.fingerPainting).toBe(true);
+    expect(previewPoints.length).toBeGreaterThan(0);
+    expect(commitPoints.length).toBeGreaterThan(0);
   });
 
   it('previews once per pointer move and commits once per gesture', () => {

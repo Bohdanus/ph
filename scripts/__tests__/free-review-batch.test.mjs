@@ -125,7 +125,9 @@ describe('withFindingsFormat', () => {
     expect(withFindingsFormat('Review this diff.\n')).toMatch(
       /^Review this diff\.\n\nOutput contract: begin with a first line exactly `FINDINGS: N`/
     );
-    expect(withFindingsFormat('Review this diff.')).toContain('Do not put a preamble before that line.');
+    expect(withFindingsFormat('Review this diff.')).toContain(
+      'Do not include unnumbered top-level prose or a preamble.'
+    );
   });
 });
 
@@ -193,6 +195,66 @@ describe('classifyOutput', () => {
     const findings = `${HEADER}\n\nFINDINGS: 1\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.`;
     expect(classifyOutput({ ...ok(findings), responseFormat: 'findings' })).toMatchObject({ ok: true });
 
+    const findings2 = `${HEADER}\n\nFINDINGS: 2\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.\n2. Low — CLI: reject a future start time. Add a window test.`;
+    expect(classifyOutput({ ...ok(findings2), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const wrappedFinding = `${findings}\n   Additional evidence is indented as a continuation.`;
+    expect(classifyOutput({ ...ok(wrappedFinding), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const crlfFindings = findings.replace(/\n/g, '\r\n');
+    expect(classifyOutput({ ...ok(crlfFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const loneCrFindings = findings.replace(/\n/g, '\r');
+    expect(classifyOutput({ ...ok(loneCrFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const malformedCarriageReturn = findings.replace('1. Medium', '1.\rMedium');
+    expect(classifyOutput({ ...ok(malformedCarriageReturn), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+    });
+
+    const wrongCount = `${HEADER}\n\nFINDINGS: 2\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.`;
+    expect(classifyOutput({ ...ok(wrongCount), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'declared 2 findings but found 1 numbered entries',
+    });
+
+    const nonCanonicalCount = `${HEADER}\n\nFINDINGS: 01\n\n1. Medium — parser: reject leading zeroes.`;
+    expect(classifyOutput({ ...ok(nonCanonicalCount), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'N must be a canonical safe integer',
+    });
+
+    const nonCanonicalEntry = `${HEADER}\n\nFINDINGS: 1\n\n01. Medium — parser: reject leading zeroes.`;
+    expect(classifyOutput({ ...ok(nonCanonicalEntry), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'numbered findings must run sequentially from 1 to 1',
+    });
+
+    const zeroEntries = `${HEADER}\n\nFINDINGS: 2\n\nNo findings listed.`;
+    expect(classifyOutput({ ...ok(zeroEntries), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'declared 2 findings but found 0 numbered entries',
+    });
+
+    const unnumberedTopLevel = `${findings}\n\n- Low — another actionable issue.`;
+    expect(classifyOutput({ ...ok(unnumberedTopLevel), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'findings mode permits only numbered top-level entries and indented continuations',
+    });
+
+    const wrongSequence = `${HEADER}\n\nFINDINGS: 1\n\n5. Medium — parser: the branch misses the empty input case. Add a regression test.`;
+    expect(classifyOutput({ ...ok(wrongSequence), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'numbered findings must run sequentially from 1 to 1',
+    });
+
     const noChecks = `${HEADER}\n\nFINDINGS: 0\n\nNo problems were found after a careful review of the implementation.`;
     expect(classifyOutput({ ...ok(noChecks), responseFormat: 'findings' })).toMatchObject({
       ok: false,
@@ -207,6 +269,27 @@ describe('classifyOutput', () => {
 
     const checkedNoFindings = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n3. Verified retry behavior.`;
     expect(classifyOutput({ ...ok(checkedNoFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const indentedCheck = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n  3. Indented text is not a top-level check.`;
+    expect(classifyOutput({ ...ok(indentedCheck), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
+
+    const fourChecks = `${HEADER}\n\nFINDINGS: 0\n\n1. Check one.\n2. Check two.\n3. Check three.\n4. Check four.`;
+    expect(classifyOutput({ ...ok(fourChecks), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
+
+    const wrongCheckSequence = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n4. Verified retry behavior.`;
+    expect(classifyOutput({ ...ok(wrongCheckSequence), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
 
     const truncatedHeader = HEADER.replace('Finish reason: stop', 'Finish reason: length');
     const truncated = `${truncatedHeader}\n\nFINDINGS: 1\n\n1. Medium — parser: the branch misses`;
