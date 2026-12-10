@@ -262,6 +262,10 @@ export function classifyOutput({
       : { ok: false, reason: 'error', detail: 'output has no completion header' };
   }
   if (body === '') return { ok: false, reason: 'empty', detail: 'header only, no completion text' };
+  // A model that answered with a tool call (it cannot run tools here) produced no review.
+  if (/^\s*\{\s*"tool"\s*:/.test(body)) {
+    return { ok: false, reason: 'tool-call', detail: 'completion is a tool call, not a review' };
+  }
   const bytes = Buffer.byteLength(body, 'utf8');
   if (bytes < MIN_COMPLETION_BODY_BYTES && !SHORT_ANSWER.test(body)) {
     return { ok: false, reason: 'empty', detail: `completion is ${bytes} bytes` };
