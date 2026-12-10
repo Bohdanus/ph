@@ -83,6 +83,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
+| [`implementation/ph-webgpu-storage-self-test.md`](implementation/ph-webgpu-storage-self-test.md)       | WebGPU storage-format self-test (PEWORK-212 step C) and measured per-adapter matrices                |
 | [`implementation/ph-worker-capability-report.md`](implementation/ph-worker-capability-report.md)       | PH-07 render-worker prototype: protocol, buffer ownership, failure paths, measured capability report |
 | [`CHAT-ID.md`](CHAT-ID.md)                                                                             | Resolving the host-native chat ID used in commit trailers                                            |
 | [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                             | Retired Notion connector guidance retained for historical reference                                  |
