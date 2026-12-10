@@ -23,4 +23,10 @@ describe('tracked Kilo skill copies', () => {
   it('keeps the Codex-only history skill out of Kilo', () => {
     expect(existsSync(resolve(REPO_ROOT, '.kilo/skills/codex-chat-history'))).toBe(false);
   });
+
+  it('keeps the Kilo loose-end scanner aligned with its canonical implementation', () => {
+    expect(readFileSync(resolve(REPO_ROOT, '.kilo/skills/chat-loose-end-scan/scan.py'))).toEqual(
+      readFileSync(resolve(REPO_ROOT, '.skills/chat-loose-end-scan/scan.py'))
+    );
+  });
 });
