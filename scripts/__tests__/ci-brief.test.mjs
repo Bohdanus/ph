@@ -215,7 +215,13 @@ describe('extractFailures: vitest and the rest', () => {
   });
 
   it('is empty for an empty log', () => {
-    expect(extractFailures('')).toEqual({ failed: [], flaky: [], causes: [], jobsWithTests: [] });
+    expect(extractFailures('')).toEqual({
+      failed: [],
+      flaky: [],
+      causes: [],
+      jobsWithTests: [],
+      jobNamesByFailure: {},
+    });
   });
 });
 
@@ -254,11 +260,12 @@ const run = (databaseId, headSha, conclusion = 'failure', status = 'completed') 
   status,
   conclusion,
 });
-const failures = (failed = [], flaky = [], jobsWithTests = [], causes = []) => ({
+const failures = (failed = [], flaky = [], jobsWithTests = [], causes = [], jobNamesByFailure = {}) => ({
   failed,
   flaky,
   causes,
   jobsWithTests,
+  jobNamesByFailure,
 });
 const jobs = (...names) => ({ ok: 5, running: 0, bad: names.map((name) => `failure ${name}`), badNames: names });
 /** @param {object} [over] */
@@ -313,6 +320,93 @@ describe('assess: one condition at a time', () => {
       const verdict = assess({ ...same, jobs: jobs('job one', 'job two') }, base);
       expect(verdict.acceptable).toBe(false);
       expect(verdict.reasons).toEqual(['1 job(s) are red here but not on the base']);
+    });
+
+    it('does not call a cancelled job a new red job and marks the run incomplete', () => {
+      const head = {
+        ...same,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) were cancelled; evidence is incomplete'],
+      });
+      expect(formatBrief({ head, base })).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('refuses to compare against a base with a cancelled job', () => {
+      const cancelledBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const completeHead = {
+        ...same,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['failure e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(completeHead, cancelledBase)).toEqual({
+        acceptable: false,
+        reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
+      });
+      expect(formatBrief({ head: completeHead, base: cancelledBase })).toContain(
+        'jobs red here but not on the base: 0'
+      );
+    });
+
+    it('does not call test failures from a cancelled base job new', () => {
+      const cancelledName = 'e2e (macos shard 1)';
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: [cancelledName] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase)).toEqual({
+        acceptable: false,
+        reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
+      });
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 0, COMMON 1, FIXED 0');
+    });
+
+    it('still reports failures from head jobs whose matching base jobs were not cancelled', () => {
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: ['unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toEqual([
+        'the base has 1 cancelled job(s); comparison is incomplete',
+        '1 failure(s) are not on the base',
+      ]);
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0');
+    });
+
+    it('keeps a test new when it fails in both cancelled and comparable head jobs', () => {
+      const cancelledName = 'e2e (macos shard 1)';
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: [cancelledName, 'unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0');
     });
 
     it('refuses when the base log was not fully read, because the comparison cannot be trusted', () => {
@@ -372,6 +466,27 @@ describe('formatBrief', () => {
     expect(text).toContain('  FAIL  t1');
     expect(text).toContain('  flaky fl');
     expect(text).toContain('common errors: 3x boom');
+  });
+
+  it('redacts secret-like values extracted from CI error lines', () => {
+    const secret = 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM';
+    const secretHead = reading({
+      head: extractFailures(`job\tstep\tError: token=${secret}`),
+      jobs: jobs('job'),
+      logStatus: 'ok',
+    });
+
+    const text = formatBrief({ head: secretHead });
+
+    expect(text).toContain('token=[REDACTED]');
+    expect(text).not.toContain(secret);
+
+    const truncated = formatBrief({
+      head: { ...secretHead, run: { ...secretHead.run, workflowName: `CI token=${secret}` } },
+      maxLines: 5,
+    });
+    expect(truncated.split('\n')).toHaveLength(5);
+    expect(truncated).not.toContain(secret);
   });
 
   it('classes failures against a base, lists NEW before COMMON, and counts but does not list FIXED', () => {
@@ -581,6 +696,7 @@ describe('readRun: log status', () => {
 
     expect(result.head.jobsWithTests).toEqual(['Windows platform tests']);
     expect(result.head.failed).toHaveLength(1);
+    expect(result.head.jobNamesByFailure[result.head.failed[0]]).toEqual(['Windows platform tests']);
   });
 
   it('passes a bounded timeout to each job-log command', () => {

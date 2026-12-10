@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { redactEvidence } from './lib/evidence-redaction.mjs';
 import { assertBisectRange, classifyBisectExitCode, parseFirstBadCommit, runCommand } from './ci-bisect.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -61,19 +62,6 @@ const PRIMARY_FAILURE_EVIDENCE_LINE =
 const GENERIC_FAILURE_COMPLETION_LINE = /##\[error\]\s*Process completed with exit code \d+/i;
 const FAILURE_EVIDENCE_LINE =
   /##\[error\]|::error\b|\bFAIL(?:ED)?\b|AssertionError|(?:Type|Range|Reference|Syntax)Error:|TimeoutError|Error:\s|Test Files?\s+.*\bfailed\b|\bTests?\s+.*\bfailed\b|INCOMPLETE COVERAGE|Missing E2E shard report|Process completed with exit code/i;
-const SECRET_TEXT = /\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g;
-
-function redactEvidence(text) {
-  return String(text)
-    .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
-    .replace(/(authorization\s*:\s*(?:bearer|token)\s+)[^\s]+/gi, '$1[REDACTED]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]')
-    .replace(
-      /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret)["']?\s*[:=]\s*["']?)[^\s"'`,;}]+/gi,
-      '$1[REDACTED]'
-    );
-}
-
 /** Extract a small, redacted diagnostic excerpt from a failed job's raw Actions log. */
 export function extractFailureEvidence(logText, { maxChars = MAX_FAILURE_EVIDENCE_CHARS } = {}) {
   const lines = String(logText ?? '')
