@@ -1,5 +1,7 @@
 # Notion workflow
 
+> **Retired for active coordination.** Supabase is the current project coordination source of truth. Follow [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md); this document is retained only as historical Notion connector guidance and does not authorize or direct current task pickup, assignment, or writes.
+
 Notion is a project-context and coordination source. It can hold planning, approved
 decisions, and working notes; it does not replace the repository's requirements,
 code, test results, Git history, or landing controls. Follow
