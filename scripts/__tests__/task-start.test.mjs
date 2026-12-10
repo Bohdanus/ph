@@ -190,6 +190,64 @@ describe('task worktree provisioning', () => {
     expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
   });
 
+  it('re-reads the designated main after acquiring the landing lock', async () => {
+    const repo = createRepo();
+    const replacementPath = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-replacement-')));
+    let replacementGitDir = null;
+    cleanupCallbacks.push(() => {
+      if (replacementGitDir) {
+        try {
+          thawCheckout({ cwd: replacementPath, gitDir: replacementGitDir });
+        } catch {}
+      }
+      rmSync(replacementPath, { recursive: true, force: true });
+    });
+    execFileSync('git', ['worktree', 'add', '--force', '-q', replacementPath, 'main'], {
+      cwd: repo.root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    replacementGitDir = execFileSync('git', ['-C', replacementPath, 'rev-parse', '--absolute-git-dir'], {
+      encoding: 'utf8',
+    }).trim();
+    expect(registerMainWorktree(repo.root, { required: true })).toBe(true);
+    const oldReadme = 'preserve the old designated checkout\n';
+    writeFileSync(join(repo.root, 'README.md'), oldReadme);
+    const oldIndex = readFileSync(join(repo.commonDir, 'index'));
+    const oldHead = repo.git('rev-parse', 'HEAD');
+    const oldWorktreeRoots = repo.git('worktree', 'list', '--porcelain');
+
+    const release = vi.fn(async () => {});
+    const result = await provisionTask({
+      cwd: repo.root,
+      slug: 'after-designation-switch',
+      host: 'codex',
+      nativeChatId: null,
+      acquireLock: async () => {
+        // Model recovery winning the same serialized lane while task:start waits.
+        expect(registerMainWorktree(replacementPath, { required: true })).toBe(true);
+        return { protected: true, release };
+      },
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(result.worktreePath).toBe(
+      realpathSync(join(replacementPath, '.kilo', 'worktrees', 'after-designation-switch'))
+    );
+    expect(result.baseSha).toBe(repo.git('rev-parse', 'refs/heads/main'));
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toContain('README.md');
+    expect(readFileSync(join(repo.root, 'README.md'), 'utf8')).toBe(oldReadme);
+    expect(readFileSync(join(repo.commonDir, 'index'))).toEqual(oldIndex);
+    expect(repo.git('rev-parse', 'HEAD')).toBe(oldHead);
+    const updatedWorktrees = repo.git('worktree', 'list', '--porcelain');
+    for (const oldRecord of oldWorktreeRoots.split(/\n\n/).filter(Boolean)) {
+      expect(updatedWorktrees.split(/\n\n/)).toContain(oldRecord);
+    }
+    expect(updatedWorktrees).not.toContain(join(repo.root, '.kilo', 'worktrees', 'after-designation-switch'));
+    expect(release).toHaveBeenCalledOnce();
+    expect(freezeStatus({ cwd: replacementPath, gitDir: replacementGitDir })).toBe('frozen');
+  });
+
   it('probes the designated main state without rewriting its index', async () => {
     // The main-state probe is a read: `git status` without `--no-optional-locks`, and
     // `git diff` in any form, rewrite the index under `index.lock` when an entry is
