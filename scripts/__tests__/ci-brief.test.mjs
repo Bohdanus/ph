@@ -399,6 +399,29 @@ describe('assess: one condition at a time', () => {
       expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
     });
 
+    it('matches cancelled-job provenance at and beyond the 70-character display limit', () => {
+      const names = ['e'.repeat(70), 'm'.repeat(70) + 'x'];
+      const cancelledBase = {
+        ...base,
+        head: failures(['shared']),
+        jobs: summarizeJobs(names.map((name) => ({ name, conclusion: 'cancelled', status: 'completed' }))),
+      };
+      const head = {
+        ...same,
+        head: failures(['shared', 'exact-limit', 'over-limit'], [], [], [], {
+          'exact-limit': [names[0]],
+          'over-limit': [names[1]],
+        }),
+        jobs: summarizeJobs(names.map((name) => ({ name, conclusion: 'failure', status: 'completed' }))),
+      };
+
+      expect(cancelledBase.jobs.bad[0]).toBe('cancelled ' + names[0]);
+      expect(cancelledBase.jobs.bad[1]).toBe('cancelled ' + names[1].slice(0, 70));
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 2');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+    });
+
     it('does not trust a full job name that disagrees with the displayed summary', () => {
       const cancelledBase = {
         ...base,
