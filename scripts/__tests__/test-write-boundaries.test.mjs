@@ -48,8 +48,8 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Uses the shared temporary-repository fixture and creates a node_modules directory inside that source fixture; the spawned children are git in that repository and an import-quietness check of the script.',
-    patterns: `filesystem-write:mkdirSync=1 subprocess:spawnSync=2`,
+      'Uses the shared temporary-repository fixture and creates a node_modules directory plus sentinel file inside that source fixture; the spawned children are git in that repository and an import-quietness check of the script.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=2`,
   },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',

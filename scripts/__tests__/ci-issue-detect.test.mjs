@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -236,6 +236,8 @@ describe('runBisectForPush', () => {
   it('links installed dependencies into the clone and removes only the link during cleanup', () => {
     const sourceNodeModules = join(repo.dir, 'node_modules');
     mkdirSync(sourceNodeModules);
+    const dependencySentinel = join(sourceNodeModules, 'bisect-cleanup-sentinel.txt');
+    writeFileSync(dependencySentinel, 'source dependencies must survive clone cleanup');
     const { run: recordedRun } = recording();
     let cloneRoot;
     let cloneNodeModules;
@@ -251,7 +253,7 @@ describe('runBisectForPush', () => {
 
     expect(cloneNodeModules).toBe(realpathSync(sourceNodeModules));
     expect(existsSync(join(cloneRoot, 'node_modules'))).toBe(false);
-    expect(existsSync(sourceNodeModules)).toBe(true);
+    expect(readFileSync(dependencySentinel, 'utf8')).toBe('source dependencies must survive clone cleanup');
   });
 
   it('refuses an in-checkout temp path before creating the report directory', () => {
