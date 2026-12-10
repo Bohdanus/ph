@@ -186,6 +186,9 @@ export function compositeNormalTiled(
       const { w, h } = tileExtent(grid, tx, ty);
       const out = new Float32Array(w * h * 4);
       for (const [n, layer] of layers.entries()) {
+        // Opacity 0 leaves `out` unchanged (src * 0 + out * 1), so the layer's tiles are not
+        // needed and a nonresident one must not refuse the composite.
+        if (layer.opacity === 0) continue;
         const content = layer.store(tx, ty);
         if (content === 'nonresident') return { status: 'refused', reason: 'nonresident', tile: { tx, ty } };
         if (content === 'empty') {

@@ -176,6 +176,20 @@ describe('tiled composition equals the monolithic reference', () => {
     expectSamePixels(assembleTiles(grid, result.tiles).pixels, expected.pixels);
   });
 
+  it('a nonresident tile on a layer at opacity 0 is not needed and does not refuse', () => {
+    const grid = { width: 4, height: 4, tileSize: 2 };
+    const base = image(4, 4, 31);
+    const result = compositeNormalTiled(grid, [
+      { store: storeOf(splitIntoTiles(base, 2)), opacity: 1 },
+      { store: () => 'nonresident', opacity: 0 },
+    ]);
+    if (result.status !== 'done') throw new Error('refused');
+    expectSamePixels(
+      assembleTiles(grid, result.tiles).pixels,
+      compositeNormal(4, 4, [{ image: base, opacity: 1 }]).pixels
+    );
+  });
+
   it('a nonresident tile refuses the operation and names it', () => {
     const tiles = splitIntoTiles(image(6, 6, 30), 3);
     const result = compositeNormalTiled({ width: 6, height: 6, tileSize: 3 }, [
