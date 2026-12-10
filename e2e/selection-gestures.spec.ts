@@ -480,6 +480,8 @@ const selectPolygonalLasso = async (page: Page) => {
 };
 
 test.describe('Selection tools', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     // Before the navigation, so the app lays out once at the pinned size and every measurement
     // below is taken against that layout rather than against a resize mid-test.

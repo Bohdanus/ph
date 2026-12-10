@@ -21,6 +21,8 @@ const MODULES = {
 };
 
 test.describe('WebGPU composition kernels (PEWORK-88)', () => {
+  test.describe.configure({ timeout: WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
@@ -28,7 +30,6 @@ test.describe('WebGPU composition kernels (PEWORK-88)', () => {
   test('normal composition and translation match the CPU references across banks and seams', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS);
     const run = await page.evaluate(async (urls) => {
       const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
       const adapter = await gpu?.requestAdapter();

@@ -3,11 +3,15 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import {
+  AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS,
   DEFAULT_TEST_TIMEOUT_MS,
   HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS,
   PAINT_TOOLS_TEST_TIMEOUT_MS,
   RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS,
   SEARCH_TEST_TIMEOUT_MS,
+  WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS,
+  WEBGPU_COMPOSITE_SESSION_TEST_TIMEOUT_MS,
+  WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS,
 } from '../timeouts';
 
 const E2E_DIR = fileURLToPath(new URL('../../', import.meta.url));
@@ -72,9 +76,9 @@ const INLINE_CONFIGURE_TIMEOUT = String.raw`test\.describe\.configure\(\s*\{${CO
 
 const INLINE_TIMEOUT = new RegExp(`${INLINE_SET_TIMEOUT}|${INLINE_CONFIGURE_TIMEOUT}`);
 
-/** Whether a file declares ANY per-test budget by name, or only literals. */
-const HAS_NAMED_BUDGET = new RegExp(
-  String.raw`test\.setTimeout\s*\(\s*[A-Z_]|test\.describe\.configure\s*\(\s*\{${CONFIGURE_BODY}\btimeout\s*:\s*[A-Z_]`
+/** A before-hook navigation needs the budget at its describe scope, before the test body runs. */
+const HAS_NAMED_SUITE_BUDGET = new RegExp(
+  String.raw`test\.describe\.configure\s*\(\s*\{${CONFIGURE_BODY}\btimeout\s*:\s*[A-Z_]`
 );
 
 /** Whether a file navigates the page from a before hook rather than from a test body. */
@@ -161,7 +165,11 @@ describe('per-test timeouts are named, not inlined', () => {
     expect(PAINT_TOOLS_TEST_TIMEOUT_MS).toBe(120_000);
     expect(SEARCH_TEST_TIMEOUT_MS).toBe(180_000);
     expect(HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS).toBe(90_000);
+    expect(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS).toBe(90_000);
     expect(RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS).toBe(120_000);
+    expect(WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS).toBe(120_000);
+    expect(WEBGPU_COMPOSITE_SESSION_TEST_TIMEOUT_MS).toBe(120_000);
+    expect(WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS).toBe(90_000);
   });
 });
 
@@ -221,13 +229,14 @@ describe('the inline-literal pattern', () => {
 });
 
 /**
- * The second arm: a spec that navigates the page from a `beforeEach` and names no per-test
- * budget at all. See `UNBUDGETED_NAVIGATORS` for why this is a list and not a single name.
+ * A spec that navigates from a `beforeEach` needs a suite-level timeout: `test.setTimeout`
+ * inside the test body is too late to cover the hook. See `UNBUDGETED_NAVIGATORS` for why
+ * the remaining no-budget files are recorded instead of all being fixed here.
  */
 describe('a before-hook navigation runs on some budget', () => {
   const unbudgeted = specNames().filter((name) => {
     const source = specSources.get(name) ?? '';
-    return navigatesFromABeforeHook(source) && !HAS_NAMED_BUDGET.test(source);
+    return navigatesFromABeforeHook(source) && !HAS_NAMED_SUITE_BUDGET.test(source);
   });
 
   it('no spec navigates in a before hook without being a recorded case', () => {
@@ -254,5 +263,14 @@ describe('a before-hook navigation runs on some budget', () => {
 
   it('lists no spec twice', () => {
     expect(UNBUDGETED_NAVIGATORS.length).toBe(new Set(UNBUDGETED_NAVIGATORS).size);
+  });
+
+  it('does not count a test-body timeout for navigation in an earlier hook', () => {
+    const source = `
+      test.beforeEach(async ({ page }) => { await page.goto('/'); });
+      test('has a named but late budget', async () => { test.setTimeout(TIMEOUT_MS); });
+    `;
+
+    expect(navigatesFromABeforeHook(source) && !HAS_NAMED_SUITE_BUDGET.test(source)).toBe(true);
   });
 });

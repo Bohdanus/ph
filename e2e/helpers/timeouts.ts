@@ -76,6 +76,9 @@ export const AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS = 90_000;
 /** WebGPU composition tests compare tiled GPU kernels with CPU references across several atlas banks. */
 export const WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS = 120_000;
 
+/** Composite session startup, device-loss recovery, CPU fallback, and ordered frame checks. */
+export const WEBGPU_COMPOSITE_SESSION_TEST_TIMEOUT_MS = 120_000;
+
 /** WebGPU storage self-tests request adapters and read back several texture formats, including fallback. */
 export const WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS = 90_000;
 

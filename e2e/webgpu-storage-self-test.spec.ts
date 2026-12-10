@@ -37,6 +37,8 @@ function summary(matrix: Matrix): Record<string, string> {
 }
 
 test.describe('WebGPU storage-format self-test (PEWORK-212)', () => {
+  test.describe.configure({ timeout: WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
@@ -45,7 +47,6 @@ test.describe('WebGPU storage-format self-test (PEWORK-212)', () => {
     test(`${fallback ? 'fallback (software)' : 'default'} adapter: exact or refused, never wrong`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS);
       const run = await page.evaluate(
         async ({ url, forceFallbackAdapter }) => {
           const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;

@@ -144,6 +144,7 @@ describe('extractFailureEvidence', () => {
     expect(evidence.excerpt).toContain('token=[REDACTED]');
     expect(evidence.excerpt).toContain('Bearer [REDACTED]');
     expect(evidence.excerpt).toContain('[REDACTED_TOKEN]');
+    expect(evidence.excerpt).not.toContain('github_pat_');
     expect(evidence.excerpt).toContain('coloured');
     expect(evidence.excerpt).not.toContain('^[');
     expect(evidence.excerpt).not.toContain('\u001b');
@@ -327,11 +328,26 @@ describe('analyzeRun', () => {
     };
     const failed = { id: 456, name: 'Windows platform tests', conclusion: 'failure', steps: [] };
     const cancelled = { id: 789, name: 'e2e shard 2', conclusion: 'cancelled', steps: [] };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [failed, cancelled] }), {
-      status: 0,
-      stdout: '##[error] FAIL src/example.test.mjs > reports the failure before supersession',
-      stderr: '',
-    });
+    const cancelledAfterFailure = {
+      id: 987,
+      name: 'e2e shard 3',
+      conclusion: 'cancelled',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+    };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [failed, cancelled, cancelledAfterFailure] }),
+      {
+        status: 0,
+        stdout: '##[error] FAIL src/example.test.mjs > reports the failure before supersession',
+        stderr: '',
+      },
+      {
+        status: 0,
+        stdout: '##[error] FAIL e2e/example.spec.ts > failed before the shard was cancelled',
+        stderr: '',
+      }
+    );
 
     const result = analyzeRun('123', 'o/r', {
       run,
@@ -340,13 +356,64 @@ describe('analyzeRun', () => {
     });
 
     expect(result.run).toMatchObject({ run_attempt: 3, conclusion: 'cancelled', head_sha: 'c'.repeat(40) });
-    expect(result.nonSuccessJobs.map((job) => job.name)).toEqual(['Windows platform tests', 'e2e shard 2']);
+    expect(result.nonSuccessJobs.map((job) => job.name)).toEqual([
+      'Windows platform tests',
+      'e2e shard 2',
+      'e2e shard 3',
+    ]);
     expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
       status: 'captured',
       excerpt: expect.stringContaining('reports the failure before supersession'),
     });
     expect(result.nonSuccessJobs[1].failureEvidence).toMatchObject({ status: 'not-collected' });
+    expect(result.nonSuccessJobs[2]).toMatchObject({
+      conclusion: 'cancelled',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+      failureEvidence: {
+        status: 'captured',
+        excerpt: expect.stringContaining('failed before the shard was cancelled'),
+      },
+    });
     expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/3');
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+    expect(calls[3].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/987/logs']);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('captures logs from a timed-out workflow and exact timed-out attempt', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 4,
+      display_title: 'CI 123',
+      conclusion: 'timed_out',
+      head_sha: 'd'.repeat(40),
+      event: 'push',
+    };
+    const timedOut = {
+      id: 456,
+      name: 'e2e shard 1',
+      conclusion: 'timed_out',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'timed_out' }],
+    };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [timedOut] }), {
+      status: 0,
+      stdout: '##[error] Test timeout while running e2e/spec.ts',
+      stderr: '',
+    });
+
+    const result = analyzeRun('123', 'o/r', {
+      run,
+      runAttempt: 4,
+      expectedHeadSha: 'd'.repeat(40),
+    });
+
+    expect(result.run).toMatchObject({ run_attempt: 4, conclusion: 'timed_out', head_sha: 'd'.repeat(40) });
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      excerpt: expect.stringContaining('Test timeout'),
+    });
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/4');
+    expect(calls[1].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/4/jobs?per_page=100&page=1');
     expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
     expect(calls).toHaveLength(3);
   });
@@ -419,6 +486,81 @@ describe('analyzeRun', () => {
 
     expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({ status: 'not-collected' });
     expect(calls).toHaveLength(2);
+  });
+
+  it('caps log retrieval at twenty eligible jobs and marks excess failures', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'b'.repeat(40),
+    };
+    const failures = Array.from({ length: 21 }, (_, index) => ({
+      id: 1000 + index,
+      name: `failed job ${index + 1}`,
+      conclusion: 'failure',
+      steps: [],
+    }));
+    const logs = Array.from({ length: 20 }, (_, index) => ({
+      status: 0,
+      stdout: `##[error] failure evidence ${index + 1}`,
+      stderr: '',
+    }));
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: failures }), ...logs);
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs.filter((job) => job.failureEvidence.status === 'captured')).toHaveLength(20);
+    expect(result.nonSuccessJobs.at(-1)).toMatchObject({
+      name: 'failed job 21',
+      failureEvidence: {
+        status: 'not-collected',
+        reason: 'Log collection capped at 20 non-success jobs',
+      },
+    });
+    expect(calls).toHaveLength(22);
+  });
+
+  it('gives cancelled jobs with failed steps a separate bounded log budget', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'cancelled',
+      head_sha: 'c'.repeat(40),
+    };
+    const failures = Array.from({ length: 20 }, (_, index) => ({
+      id: 2000 + index,
+      name: `failed job ${index + 1}`,
+      conclusion: 'failure',
+      steps: [],
+    }));
+    const cancelled = Array.from({ length: 6 }, (_, index) => ({
+      id: 3000 + index,
+      name: `cancelled shard ${index + 1} with failed step`,
+      conclusion: 'cancelled',
+      steps: [{ name: 'Run E2E', number: 12, conclusion: 'failure' }],
+    }));
+    const logs = Array.from({ length: 25 }, (_, index) => ({
+      status: 0,
+      stdout: `##[error] failure evidence ${index + 1}`,
+      stderr: '',
+    }));
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [...failures, ...cancelled] }), ...logs);
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs.slice(0, 20).every((job) => job.failureEvidence.status === 'captured')).toBe(true);
+    expect(result.nonSuccessJobs.slice(20, 25).every((job) => job.failureEvidence.status === 'captured')).toBe(true);
+    expect(result.nonSuccessJobs.at(-1)).toMatchObject({
+      name: 'cancelled shard 6 with failed step',
+      failureEvidence: {
+        status: 'not-collected',
+        reason: 'Log collection capped at 5 cancelled jobs with unsuccessful steps',
+      },
+    });
+    expect(calls).toHaveLength(27);
   });
 
   it('paginates job results so failures after the first 100 jobs are still reported', () => {

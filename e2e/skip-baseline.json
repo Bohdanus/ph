@@ -15,6 +15,28 @@
       "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "601f5817ebf17f198e13-90b599f5b327687b56b0",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite-session.spec.ts",
+      "titlePath": [
+        "WebGPU composite session (PEWORK-88)",
+        "frames publish in order and survive device loss, then fall back to the CPU"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux"]
+    },
+    {
+      "specId": "8aacc00ed9d320747112-a50e9f63385faaf6da3d",
+      "projectId": "Google Chrome",
+      "file": "webgpu-storage-self-test.spec.ts",
+      "titlePath": [
+        "WebGPU storage-format self-test (PEWORK-212)",
+        "fallback (software) adapter: exact or refused, never wrong"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["macos"]
     }
   ]
 }

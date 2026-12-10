@@ -48,6 +48,7 @@ const MAX_CAPTURED_JOB_LOG_BYTES = 8 * 1024 * 1024;
 const MAX_GITHUB_API_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FAILURE_EVIDENCE_CHARS = 4_000;
 const MAX_FAILED_JOB_LOGS = 20;
+const MAX_CANCELLED_STEP_FAILURE_LOGS = 5;
 const MAX_JOB_PAGES = 100;
 const MAX_COMMIT_GRAPH_ROWS = 64;
 const MAX_PUSH_RANGE_COMMITS = 128;
@@ -479,12 +480,21 @@ export function analyzeRun(
   const nonSuccessJobs = jobs.jobs.filter((job) =>
     ['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required'].includes(job.conclusion)
   );
-  const evidenceJobIds = new Set(
-    nonSuccessJobs
-      .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
-      .slice(0, MAX_FAILED_JOB_LOGS)
-      .map((job) => job.id)
-  );
+  const failureEvidenceJobIds = nonSuccessJobs
+    .filter((job) => ['failure', 'timed_out'].includes(job.conclusion))
+    .slice(0, MAX_FAILED_JOB_LOGS)
+    .map((job) => job.id);
+  // A cancelled shard can contain a failed step from before another job superseded it.
+  // Give those logs a small independent budget so a large failure fan-out cannot hide them.
+  const cancelledFailureEvidenceJobIds = nonSuccessJobs
+    .filter(
+      (job) =>
+        job.conclusion === 'cancelled' &&
+        (job.steps || []).some((step) => ['failure', 'timed_out'].includes(step.conclusion))
+    )
+    .slice(0, MAX_CANCELLED_STEP_FAILURE_LOGS)
+    .map((job) => job.id);
+  const evidenceJobIds = new Set([...failureEvidenceJobIds, ...cancelledFailureEvidenceJobIds]);
 
   console.log(`Run: ${runDetails.display_title} (${runDetails.conclusion})`);
   console.log(`Head SHA: ${runDetails.head_sha}`);
@@ -506,7 +516,15 @@ export function analyzeRun(
     let evidence;
     if (evidenceJobIds.has(job.id)) {
       evidence = captureJobEvidence(repo, job.id, { run, sleep });
-    } else if (['cancelled', 'startup_failure', 'action_required'].includes(job.conclusion)) {
+    } else if (job.conclusion === 'cancelled') {
+      const hasUnsuccessfulStep = unsuccessfulSteps.length > 0;
+      evidence = {
+        status: 'not-collected',
+        reason: hasUnsuccessfulStep
+          ? `Log collection capped at ${MAX_CANCELLED_STEP_FAILURE_LOGS} cancelled jobs with unsuccessful steps`
+          : `Job concluded ${job.conclusion}; no failure log requested`,
+      };
+    } else if (['startup_failure', 'action_required'].includes(job.conclusion)) {
       evidence = { status: 'not-collected', reason: `Job concluded ${job.conclusion}; no failure log requested` };
     } else {
       evidence = {

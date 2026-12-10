@@ -69,6 +69,8 @@ const enableButton = (row: Locator): Locator => row.getByTitle('Enable history i
 const selectionRows = (page: Page): Locator => historyRows(page).filter({ hasText: /selection/ });
 
 test.describe('History panel', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

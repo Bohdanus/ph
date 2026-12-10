@@ -1,6 +1,9 @@
 const SECRET_TEXT = /\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g;
+const JWE_TEXT =
+  /\beyJ[A-Za-z0-9_-]+={0,2}\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})(?![A-Za-z0-9_.-])/g;
+const JWT_TEXT = /\beyJ[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}(?![A-Za-z0-9_.-])/g;
 const SECRET_KEY_VALUE =
-  /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|token|password|secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=))+)/gi;
+  /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|x-github-token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=)|;(?!\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)))+)/gi;
 const JSON_AUTHORIZATION_FIELD =
   /((["'])authorization\2\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}]+)/gi;
 const AUTHORIZATION_ASSIGNMENT =
@@ -58,7 +61,13 @@ function structuredValueEnd(text, start) {
     } else if (character === '{' || character === '[') {
       stack.push(character === '{' ? '}' : ']');
     } else if (character === '}' || character === ']') {
-      if (stack.pop() !== character) return index + 1;
+      if (stack.pop() !== character) {
+        // The structure is malformed, so hide the rest of this log line. Stopping at the
+        // mismatched closer can expose later fields from the same credential-bearing line;
+        // consuming the whole excerpt would erase unrelated failure context after it.
+        const lineEnd = text.indexOf('\n', index);
+        return lineEnd < 0 ? text.length : lineEnd;
+      }
       if (stack.length === 0) return index + 1;
     }
   }
@@ -87,6 +96,7 @@ export function redactEvidence(text) {
   const source = redactStructuredAuthorization(String(text));
   return source
     .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
+    .replace(JWE_TEXT, '[REDACTED_JWE]')
     .replace(JSON_AUTHORIZATION_FIELD, redactKeyValue)
     .replace(AUTHORIZATION_ASSIGNMENT, redactKeyValue)
     .replace(UNKNOWN_AUTHORIZATION_ASSIGNMENT, (match, prefix, scheme, separator, credentials) => {
@@ -114,6 +124,6 @@ export function redactEvidence(text) {
       if (isAuthorizationDiagnostic(scheme, `${credential ?? ''}${suffix}`)) return match;
       return `${prefix}${scheme}${separator}[REDACTED]`;
     })
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]')
+    .replace(JWT_TEXT, '[REDACTED_JWT]')
     .replace(SECRET_KEY_VALUE, redactKeyValue);
 }
