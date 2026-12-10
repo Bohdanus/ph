@@ -17,7 +17,7 @@ import {
 } from '../../backends/cpu/composite-reference';
 import type { GpuCompositeRequest, GpuRunResult } from '../../backends/webgpu/composite-gpu';
 import {
-  type CompositeTile,
+  type AnonymousTile,
   type WorkerResponse,
   WORKER_PROTOCOL_VERSION,
   WorkerProtocolError,
@@ -42,8 +42,8 @@ function image(seed: number): PremulImage {
   return { width: W, height: H, pixels: premultiply(straight) };
 }
 
-function tilesOf(img: PremulImage, omit: string[] = [], tileSize = TS): CompositeTile[] {
-  const out: CompositeTile[] = [];
+function tilesOf(img: PremulImage, omit: string[] = [], tileSize = TS): AnonymousTile[] {
+  const out: AnonymousTile[] = [];
   for (const [key, content] of splitIntoTiles(img, tileSize)) {
     if (omit.includes(key)) continue;
     const [tx, ty] = key.split(',').map(Number);
@@ -207,13 +207,23 @@ describe('composite in the render worker (loopback)', () => {
     const { client, delivered } = await readyClient(lb);
     const absent = client.composite(translateInput(1, 0, 0, ['1,1']));
     await lb.settle();
-    expect(await absent.done).toEqual({ status: 'refused', reason: 'nonresident', tile: { tx: 1, ty: 1 } });
+    expect(await absent.done).toEqual({
+      status: 'refused',
+      reason: 'nonresident',
+      tile: { tx: 1, ty: 1 },
+      unknownTiles: [],
+    });
     const tiles = tilesOf(source).map((t) =>
       tileKey(t.tx, t.ty) === '2,0' ? { ...t, content: 'nonresident' as const } : t
     );
     const listed = client.composite({ revision: 2, grid, spec: { mode: 'translate', dx: 0, dy: 0, tiles } });
     await lb.settle();
-    expect(await listed.done).toEqual({ status: 'refused', reason: 'nonresident', tile: { tx: 2, ty: 0 } });
+    expect(await listed.done).toEqual({
+      status: 'refused',
+      reason: 'nonresident',
+      tile: { tx: 2, ty: 0 },
+      unknownTiles: [],
+    });
     // A translation that reads only resident tiles is not refused by an unread nonresident one.
     const shifted = client.composite(translateInput(3, -3, 0, ['0,0', '0,1']));
     await lb.settle();
@@ -228,7 +238,7 @@ describe('composite in the render worker (loopback)', () => {
       const { client, delivered } = await readyClient(lb);
       const run = client.composite(translateInput(1));
       await lb.settle();
-      expect(await run.done).toEqual({ status: 'refused', reason, tile: null });
+      expect(await run.done).toEqual({ status: 'refused', reason, tile: null, unknownTiles: [] });
       expect(delivered.map((m) => m.type)).toEqual(['accepted', 'refused']);
     }
   });
@@ -503,6 +513,7 @@ const frameReply = (operationId: string, extra: Record<string, unknown> = {}) =>
   width: W,
   height: H,
   pixels: new Float32Array(W * H * 4).fill(0.5),
+  stats: { tilesWithContent: 6, tilesReferenced: 0, gpu: null },
   ...extra,
 });
 
@@ -515,7 +526,7 @@ describe('render client composite checks', () => {
     const input = translateInput(1);
     client.composite(input);
     const { message, transfer } = sent.at(-1) as {
-      message: { spec: { tiles: CompositeTile[] } };
+      message: { spec: { tiles: AnonymousTile[] } };
       transfer: ArrayBuffer[];
     };
     const callerBuffers = input.spec.tiles.map((t) => (t.content as Float32Array).buffer);
@@ -572,7 +583,7 @@ describe('render client composite checks', () => {
     const { client, reply } = await scriptedReady();
     for (const extra of [
       { type: 'stale', newerRevision: 2 },
-      { type: 'refused', reason: 'atlas-full', tile: null },
+      { type: 'refused', reason: 'atlas-full', tile: null, unknownTiles: [] },
     ]) {
       const { operationId, done } = client.composite(translateInput(1));
       reply({ ...SID, type: 'accepted', operationId });
@@ -582,7 +593,7 @@ describe('render client composite checks', () => {
     }
   });
 
-  it('a ready from protocol version 1 fails the start', async () => {
+  it('a ready from an older protocol version fails the start', async () => {
     const s = scripted();
     const client = new RenderClient({
       sessionId: 's1',
@@ -591,7 +602,7 @@ describe('render client composite checks', () => {
       startTimeoutMs: 600_000,
     });
     const started = client.start();
-    s.reply({ ...SID, type: 'ready', protocolVersion: 1 });
+    s.reply({ ...SID, type: 'ready', protocolVersion: WORKER_PROTOCOL_VERSION - 1 });
     expect(await started).toBe(false);
     expect(client.getState()).toBe('failed');
   });

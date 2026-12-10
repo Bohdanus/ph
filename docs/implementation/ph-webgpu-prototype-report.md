@@ -275,14 +275,73 @@ With slice 5 merged, the worker e2e gives these medians of 10 on 512×512, over 
 This is no better than before caching. The cause is structural: every worker message delivers
 new tile arrays, so residency keyed by array identity never hits inside the worker, and every
 render uploads every tile again. Validating and copying the samples twice, in the client and
-in the worker, adds to that.
+in the worker, adds to that. Slice 6 removes that cause.
+
+## Slice 6: stable tile identity across the worker boundary (2026-12-10)
+
+Protocol version 3 lets a composite tile carry a `tileId` and a `tileVersion`. Such a tile is
+sent with its content once (an upload), and then by identity only (a reference). The rules are in
+[the worker capability report](ph-worker-capability-report.md#tile-identity-pework-88-slice-6).
+In short:
+
+- **Worker tile store** (`src/engine/workers/tile-store.ts`): maps each id to one version and its
+  array, within a byte budget (256 MiB by default), evicting least recently used first.
+  - A reference resolves to the same array object every time, so `GpuCompositor` residency hits
+    inside the worker.
+  - A reference the store cannot resolve exactly refuses the composite `unknown-tile`, naming
+    the tiles. It is sent instead of `accepted` and consumes no revision. Another version is
+    never served.
+  - A grid change and `dispose` clear the store.
+- **Client:** remembers the latest version it posted per id. It sends a reference only for that
+  version, and resends the composite once with content after `unknown-tile`, at the same
+  revision. If a newer revision was posted meanwhile, it ends the composite as `stale` instead.
+- **Measurement:** every frame reports how many entries carried content and how many were
+  references, and the compositor's upload, reuse and eviction counts for its run.
+  `CompositeSession` and the compositor are unchanged; the worker wraps the session's runner to
+  read the counts.
+
+**Through the real worker** (`e2e/render-worker-composite.spec.ts`, 512×512, 128-texel tiles,
+rgba32float, warm median of 10 after one cold render, submit to frame, two runs):
+
+| Case             | GPU, plain tiles | GPU, tile ids  | CPU path, plain tiles | CPU path, tile ids |
+| ---------------- | ---------------- | -------------- | --------------------- | ------------------ |
+| Translation      | 6.8 and 6.4 ms   | 3.1 and 3.4 ms | 31.9 and 21.7 ms      | 25.0 and 20.5 ms   |
+| Normal, 3 layers | 13.2 and 14.0 ms | 4.3 and 4.9 ms | 16.0 and 10.9 ms      | 15.3 and 8.9 ms    |
+
+The plain-tile columns come from the same runs. Warm renders with ids sent only references, and
+the compositor uploaded nothing and reused all 16 or 48 tiles. The GPU path now beats the CPU
+path for 3-layer normal composition in the worker, which it did not before.
+
+The remaining warm cost has not been broken down. The likely bulk is the 4 MiB float readback
+and its transfer, since slice 5 measured a full readback as the expensive step, plus the
+client's finiteness scan. Presenting without a readback is the next lever.
+
+**Mutation checks.** Each mutant below made at least one test fail, and each file was restored
+byte-identical:
+
+| Mutant                                                              | Caught by                                              |
+| ------------------------------------------------------------------- | ------------------------------------------------------ |
+| The store serves another version of an id                           | Store unit tests; core "never serves another version"  |
+| The client references a version it did not post                     | Loopback version-bump test                             |
+| An unresolvable reference is not refused (eviction without refusal) | Seven core and loopback tests                          |
+| The store does not evict                                            | Budget tests in the store and the core                 |
+| The client keeps its record across a restart                        | Scripted restart test                                  |
+| A resend ignores a newer posted revision                            | Loopback "overtaken resend ends as stale"              |
+| An `unknown-tile` refusal consumes the revision                     | Five core and loopback tests                           |
+| A reference resolves to a copy (residency lost)                     | Loopback reuse tests; the real-worker e2e              |
+| The client never sends references                                   | Eight loopback and scripted tests; the real-worker e2e |
 
 ## Not done yet
 
 The remaining PH-08 steps are open:
 
-- **Stable tile identity across the worker boundary.** Tiles need ids and content revisions, sent
-  once and then referenced, so the worker's compositor can keep them resident.
+- **Tile identity from the document.** Slice 6 built the mechanism; nothing in the application
+  assigns ids yet. This waits for PH-06 (immutable tile content and read-set leases), whose
+  content revisions are the natural `tileId@tileVersion`.
+- **Sizing the worker tile store.** It is a fixed 256 MiB. If one frame's working set exceeds
+  it, LRU thrashes, and every warm render becomes a refusal plus a resend: correct, but slow.
+- **Eviction in a real worker.** The default store never fills in the e2e, so eviction and the
+  automatic resend are proven only over the loopback and against the core.
 - **Presenting frames without a readback.**
 - **Latency on other GPUs.**
 
