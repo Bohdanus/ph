@@ -17,7 +17,8 @@
  * Legacy: baselines that predate the pin file are treated as captured under the first pin, so a
  * repository whose pin never changed and whose baselines are unchanged since the pin file appeared stays
  * inactive and needs no backfill. Historical pin values that cannot be parsed are skipped when finding
- * the first pin; only an unreadable pin at the tested commit is `unverified`.
+ * the first pin. With no record, an unreadable pin at the tested commit, or a shallow clone (which cannot
+ * see the first pin), is `unverified`.
  *
  * The push base is used only to check `oldPin`: when it is available, readable and carries a different
  * pin, `oldPin` must equal it; otherwise only its four-part shape is checked. An unavailable base
@@ -132,7 +133,7 @@ export function evaluateExportBaselineProvenance(facts) {
     if (firstPin === null) {
       return verdictFor([
         unverifiable(
-          `could not find the first Chrome for Testing pin in the history of ${PIN_FILE} (a shallow clone has no full history)`
+          `could not find the first Chrome for Testing pin in the history of ${PIN_FILE} (for example, a shallow clone has no full history)`
         ),
       ]);
     }
