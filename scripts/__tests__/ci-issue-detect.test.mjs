@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -153,6 +153,7 @@ describe('runBisectForPush', () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     removeDir(repo.dir);
     removeDir(reportDir);
   });
@@ -164,7 +165,12 @@ describe('runBisectForPush', () => {
   function recording({ throwOn } = {}) {
     const calls = [];
     const run = (cmd, args, opts) => {
-      if (cmd === 'git' && args[0] === 'bisect') calls.push(args.slice(0, 2).join(' '));
+      if (cmd === 'git' && args[0] === 'clone') {
+        calls.push({ command: 'clone', args: [...args], cwd: opts?.cwd });
+      }
+      if (cmd === 'git' && args[0] === 'bisect') {
+        calls.push({ command: args.slice(0, 2).join(' '), args: [...args], cwd: opts?.cwd });
+      }
       if (throwOn && cmd === 'git' && args.join(' ').startsWith(throwOn)) throw new Error('simulated timeout');
       return runCommand(cmd, args, opts);
     };
@@ -186,17 +192,55 @@ describe('runBisectForPush', () => {
   it('resets the bisect even when `bisect run` throws', () => {
     const { run, calls } = recording({ throwOn: 'bisect run' });
     expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }))).toThrow(/simulated timeout/);
-    expect(calls.at(-1)).toBe('bisect reset');
+    expect(calls.at(-1).command).toBe('bisect reset');
+    expect(calls.at(-1).cwd).not.toBe(repo.dir);
     expect(isBisecting(repo.dir)).toBe(false);
     expect(git(repo.dir, ['symbolic-ref', '--short', 'HEAD']).stdout).toBe('main');
   });
 
-  it('resets any bisect already in progress before starting', () => {
+  it('keeps an existing manual bisect in the calling checkout intact', () => {
+    git(repo.dir, ['bisect', 'start', repo.shas[4], repo.shas[0]]);
+    const originalLog = git(repo.dir, ['bisect', 'log']).stdout;
+    const originalHead = git(repo.dir, ['rev-parse', 'HEAD']).stdout;
+
+    const result = runBisectForPush(push(), 'o/r', 'test ! -f broken', options());
+
+    expect(result.firstBadCommit).toBe(repo.shas[2]);
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(git(repo.dir, ['bisect', 'log']).stdout).toBe(originalLog);
+    expect(git(repo.dir, ['rev-parse', 'HEAD']).stdout).toBe(originalHead);
+  });
+
+  it('runs every bisect command in a disposable clone', () => {
     const { run, calls } = recording();
     runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
-    expect(calls[0]).toBe('bisect reset');
-    expect(calls.indexOf('bisect start')).toBeGreaterThan(0);
-    expect(calls.at(-1)).toBe('bisect reset');
+    const bisectCalls = calls.filter((call) => call.command.startsWith('bisect'));
+    expect(bisectCalls.map((call) => call.command)).toEqual([
+      'bisect start',
+      'bisect bad',
+      'bisect good',
+      'bisect run',
+      'bisect reset',
+    ]);
+    const clone = calls.find((call) => call.command === 'clone');
+    const checkout = bisectCalls[0].cwd;
+    expect(clone.args.slice(0, 3)).toEqual(['clone', '--no-checkout', realpathSync(repo.dir)]);
+    expect(clone.args).not.toContain('--shared');
+    expect(clone.args[3]).toBe(checkout);
+    expect(checkout).not.toBe(repo.dir);
+    expect(relative(repo.dir, checkout).startsWith('..')).toBe(true);
+    expect(bisectCalls.every((call) => call.cwd === checkout)).toBe(true);
+    expect(existsSync(checkout)).toBe(false);
+  });
+
+  it('refuses to create temporary bisect files inside the source checkout', () => {
+    const originalEntries = readdirSync(repo.dir).sort();
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, repo.dir);
+
+    expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options())).toThrow(
+      /Temporary CI bisect directory must be outside the source checkout/
+    );
+    expect(readdirSync(repo.dir).sort()).toEqual(originalEntries);
   });
 
   it('reports a run that git aborted as an error, and still resets', () => {
@@ -206,10 +250,19 @@ describe('runBisectForPush', () => {
     expect(isBisecting(repo.dir)).toBe(false);
   });
 
-  it('writes the test wrapper into the report directory', () => {
-    runBisectForPush(push(), 'o/r', 'test ! -f broken', options());
-    const script = join(reportDir, 'bisect-test.sh');
-    expect(readFileSync(script, 'utf8')).toContain('set -e\ntest ! -f broken');
+  it('passes a per-run test wrapper to Git and removes it with the temporary clone', () => {
+    let wrapperContents = '';
+    const run = (cmd, args, opts) => {
+      if (cmd === 'git' && args[0] === 'bisect' && args[1] === 'run') {
+        wrapperContents = readFileSync(args[2], 'utf8');
+      }
+      return runCommand(cmd, args, opts);
+    };
+
+    runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ run }));
+
+    expect(wrapperContents).toContain('set -e\ntest ! -f broken');
+    expect(existsSync(join(reportDir, 'bisect-test.sh'))).toBe(false);
   });
 
   it('throws before touching git when the range is not bisectable', () => {
