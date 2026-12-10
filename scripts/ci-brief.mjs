@@ -174,12 +174,11 @@ export function summarizeJobs(jobs) {
   const finished = (job) => job.status === 'completed';
   const bad = jobs.filter((job) => finished(job) && job.conclusion !== 'success' && job.conclusion !== 'skipped');
   const running = jobs.filter((job) => !finished(job)).length;
-  const tidy = (name) => name.replace(/\s+/g, ' ');
   return {
     ok: jobs.length - bad.length - running,
     running,
-    bad: bad.map((job) => `${job.conclusion || job.status} ${tidy(job.name).slice(0, 70)}`),
-    badNames: bad.map((job) => tidy(job.name)),
+    bad: bad.map((job) => `${job.conclusion || job.status} ${normalizeJobName(job.name).slice(0, 70)}`),
+    badNames: bad.map((job) => normalizeJobName(job.name)),
   };
 }
 
@@ -190,12 +189,22 @@ export function summarizeJobs(jobs) {
 
 const jobTail = (bad) => bad.replace(/^\S+ /, '');
 const isCancelledJob = (bad) => bad.startsWith('cancelled ');
+const normalizeJobName = (name) => String(name).replace(/\s+/g, ' ').trim();
+const jobNameAt = (jobs, index, bad) => {
+  const displayed = normalizeJobName(jobTail(bad));
+  const candidate = jobs.badNames?.length === jobs.bad.length ? jobs.badNames[index] : undefined;
+  if (typeof candidate !== 'string') return displayed;
+  const fullName = normalizeJobName(candidate);
+  return fullName.slice(0, 70) === displayed ? fullName : displayed;
+};
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
 
 /** Failures seen only in a head job whose same-named baseline job was cancelled are unclassified. */
 function compareRunFailures(head, base) {
   const comparison = compareFailures(head.head.failed, base.head.failed);
-  const cancelledBaseJobs = new Set(base.jobs.bad.filter(isCancelledJob).map(jobTail));
+  const cancelledBaseJobs = new Set(
+    base.jobs.bad.flatMap((bad, index) => (isCancelledJob(bad) ? [jobNameAt(base.jobs, index, bad)] : []))
+  );
   if (!cancelledBaseJobs.size) return { ...comparison, uncompared: [] };
   const uncompared = [];
   const added = comparison.added.filter((key) => {
@@ -215,11 +224,17 @@ function compareRunFailures(head, base) {
 
 /** Red jobs absent from complete base jobs; matching cancelled base jobs are uncomparable. */
 function newlyFailedJobs(head, base) {
-  const cancelledBaseJobs = base.jobs.bad.filter(isCancelledJob);
-  const baseBad = new Set(base.jobs.bad.filter((bad) => !isCancelledJob(bad)).map(jobTail));
-  const baseUncompared = new Set(cancelledBaseJobs.map(jobTail));
+  const baseBad = new Set();
+  const baseUncompared = new Set();
+  base.jobs.bad.forEach((bad, index) => {
+    const target = isCancelledJob(bad) ? baseUncompared : baseBad;
+    target.add(jobNameAt(base.jobs, index, bad));
+  });
   return head.jobs.bad
-    .filter((bad) => !isCancelledJob(bad) && !baseBad.has(jobTail(bad)) && !baseUncompared.has(jobTail(bad)))
+    .filter((bad, index) => {
+      const name = jobNameAt(head.jobs, index, bad);
+      return !isCancelledJob(bad) && !baseBad.has(name) && !baseUncompared.has(name);
+    })
     .map(jobTail);
 }
 
@@ -440,9 +455,7 @@ export function readRun(target, repo, runGh = defaultRunGh) {
       }
       if (!hasLogText) continue;
       captured += 1;
-      const jobName = String(job.name ?? 'unknown job')
-        .replace(/[\r\n\t]+/g, ' ')
-        .trim();
+      const jobName = normalizeJobName(job.name ?? 'unknown job');
       const prefixedLog = logged.stdout
         .split(/\r?\n/)
         .map((line) => `${jobName}\t\t${line}`)

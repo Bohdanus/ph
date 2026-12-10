@@ -357,17 +357,20 @@ describe('assess: one condition at a time', () => {
     });
 
     it('does not call test failures from a cancelled base job new', () => {
-      const cancelledName = 'e2e (macos shard 1)';
+      const cancelledName = `e2e   (macos shard 1) ${'matrix   configuration '.repeat(5)}`;
+      const normalizedCancelledName = cancelledName.replace(/\s+/g, ' ').trim();
       const cancelledBase = {
         ...base,
-        jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+        jobs: summarizeJobs([{ name: cancelledName, conclusion: 'cancelled', status: 'completed' }]),
       };
       const head = {
         ...same,
-        head: failures(['t1', 't2'], [], [], [], { t2: [cancelledName] }),
-        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+        head: failures(['t1', 't2'], [], [], [], { t2: [normalizedCancelledName] }),
+        jobs: summarizeJobs([{ name: cancelledName, conclusion: 'failure', status: 'completed' }]),
       };
 
+      expect(cancelledBase.jobs.badNames).toEqual([normalizedCancelledName]);
+      expect(cancelledBase.jobs.bad[0]).not.toContain(normalizedCancelledName);
       expect(assess(head, cancelledBase)).toEqual({
         acceptable: false,
         reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
@@ -375,6 +378,7 @@ describe('assess: one condition at a time', () => {
       const brief = formatBrief({ head, base: cancelledBase });
       expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
       expect(brief).toContain('UNCOMPARED t2');
+      expect(brief).toContain('jobs red here but not on the base: 0');
     });
 
     it('still reports failures from head jobs whose matching base jobs were not cancelled', () => {
@@ -393,6 +397,33 @@ describe('assess: one condition at a time', () => {
         '1 failure(s) are not on the base',
       ]);
       expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+    });
+
+    it('does not trust a full job name that disagrees with the displayed summary', () => {
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['unit tests'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: ['unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+
+      const wrongLengthBase = {
+        ...base,
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: ['cancelled e2e (macos shard 1)'],
+          badNames: ['unit tests', 'extra job name'],
+        },
+      };
+      expect(assess(head, wrongLengthBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: wrongLengthBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
     });
 
     it('keeps a test new when it fails in both cancelled and comparable head jobs', () => {
@@ -702,7 +733,8 @@ describe('readRun: log status', () => {
   });
 
   it('merges same-test provenance across jobs so one comparable source stays new', () => {
-    const cancelledName = 'e2e (macos shard 1)';
+    const cancelledName = `e2e   (macos shard 1) ${'matrix   configuration '.repeat(5)}`;
+    const normalizedCancelledName = cancelledName.replace(/\s+/g, ' ').trim();
     const sharedFailureLog = '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails';
     const multiJobView = viewOf(run(9, 'f'), [
       { databaseId: 456, name: cancelledName, conclusion: 'failure', status: 'completed' },
@@ -716,11 +748,11 @@ describe('readRun: log status', () => {
     const head = readRun('123456789', 'o/r', runGh);
     const base = reading({
       head: failures(),
-      jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+      jobs: summarizeJobs([{ name: cancelledName, conclusion: 'cancelled', status: 'completed' }]),
       logStatus: 'none-needed',
     });
 
-    expect(head.head.jobNamesByFailure[head.head.failed[0]]).toEqual([cancelledName, 'unit tests']);
+    expect(head.head.jobNamesByFailure[head.head.failed[0]]).toEqual([normalizedCancelledName, 'unit tests']);
     expect(assess(head, base).reasons).toContain('1 failure(s) are not on the base');
   });
 
