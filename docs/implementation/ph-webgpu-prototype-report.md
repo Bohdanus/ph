@@ -210,10 +210,81 @@ How to read them:
 Caching pipelines and keeping tiles resident should come before any decision based on these
 numbers.
 
+## Slice 5: resident tiles and cached pipeline (2026-12-10)
+
+`src/engine/backends/webgpu/composite-cache.ts` adds a `GpuCompositor`, one per device and
+configuration, that keeps the following between renders:
+
+- the compute pipeline;
+- the bank textures, created only when first used;
+- the output texture and readback buffer for the current document size;
+- the resident tiles.
+
+`CompositeSession` now uses it by default, through `runGpuCompositeCached`. A replacement device
+after a loss gets a fresh compositor.
+
+**Residency.**
+
+- Residency is keyed by the identity of a tile's `Float32Array`. A tile array is treated as
+  immutable: new content must arrive as a new array (copy-on-write).
+- A render uploads only the tiles it has not seen.
+- When it needs more slots than are free, it releases the least recently used tiles it does not
+  read itself. A slot pinned by an in-flight submission is reused only after that submission
+  retires.
+- A render that still does not fit is refused `atlas-full` before dispatch, and the slots it had
+  placed but not written are released.
+- Renders on one compositor are serialized. Otherwise one render could evict a slot another had
+  placed but not yet pinned.
+
+**Mutation checks.** Writing the test that should catch a missing rollback exposed a real bug: a
+refused render left unwritten placements resident. Two mutants now fail the e2e:
+
+- one that lets eviction take this render's own placed tiles;
+- one that leaves a refused render's placements resident.
+
+### Latency on Apple metal-3
+
+`e2e/webgpu-composite-cache.spec.ts` runs normal composition of 3 layers with rgba16float banks,
+256-texel tiles and opacities 1, 0.6 and 0.8. Times run from submit to `onSubmittedWorkDone`
+unless a readback is noted.
+
+| Document  | Tiles | Cold (pipeline, banks, half conversion, upload) | Warm, no change | Warm, one tile edited | Warm with full rgba32float readback |
+| --------- | ----- | ----------------------------------------------- | --------------- | --------------------- | ----------------------------------- |
+| 1024×1024 | 48    | 110 ms                                          | 1.1 ms          | 3.1 ms                | 9.3 ms                              |
+| 2048×2048 | 192   | 445 ms                                          | 2.2 ms          | 4.7 ms                | 62.6 ms                             |
+
+These are single headless runs, medians of 7 warm and 5 one-tile renders. What they show:
+
+- Once tiles are resident, composition is far inside an interactive frame.
+- The cold cost is dominated by converting and uploading every tile from JavaScript.
+- A full-document float readback is the expensive step. Presenting to the screen should not
+  read back at all.
+
+The session e2e (256×192, translation, with readback) went from 32.6 ms cold and 3.7 ms warm
+before caching to 8.8 ms cold and 2.7 ms warm.
+
+### Worker timings with caching
+
+With slice 5 merged, the worker e2e gives these medians of 10 on 512×512, over two runs:
+
+| Case             | GPU path         | CPU path |
+| ---------------- | ---------------- | -------- |
+| Translation      | 6.8 and 6.9 ms   | 23.5 ms  |
+| Normal, 3 layers | 13.4 and 13.9 ms | 12.1 ms  |
+
+This is no better than before caching. The cause is structural: every worker message delivers
+new tile arrays, so residency keyed by array identity never hits inside the worker, and every
+render uploads every tile again. Validating and copying the samples twice, in the client and
+in the worker, adds to that.
+
 ## Not done yet
 
-The remaining PH-08 step is open: a latency report on representative document sizes, with
-pipelines and resident tiles cached.
+The remaining PH-08 steps are open:
+
+- **Stable tile identity across the worker boundary.** Tiles need ids and content revisions, sent
+  once and then referenced, so the worker's compositor can keep them resident.
+- **Presenting frames without a readback.**
+- **Latency on other GPUs.**
 
 Format choice per map must follow the measured storage matrix in
 [`ph-webgpu-storage-self-test.md`](ph-webgpu-storage-self-test.md). On a baseline device only

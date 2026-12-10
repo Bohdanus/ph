@@ -17,7 +17,8 @@
  *    the mapped readback completed, so its bytes are the kernel's output.
  */
 import { assembleTiles, compositeNormalTiled, type TileGrid, translateCloneTiled } from '../cpu/composite-reference';
-import { type GpuCompositeRequest, type GpuRunOptions, type GpuRunResult, runGpuComposite } from './composite-gpu';
+import { runGpuCompositeCached } from './composite-cache';
+import type { GpuCompositeRequest, GpuRunOptions, GpuRunResult, runGpuComposite } from './composite-gpu';
 
 export type Frame = {
   revision: number;
@@ -38,7 +39,7 @@ export type SessionOptions = GpuRunOptions & {
   maxDeviceRecreations?: number;
   /** How long a runner error waits for `device.lost` before it is treated as a real failure. */
   lossGraceMs?: number;
-  /** Injection point for tests; defaults to the real kernel runner. */
+  /** Injection point for tests; defaults to the caching runner (one compositor per device). */
   runner?: typeof runGpuComposite;
 };
 
@@ -114,7 +115,7 @@ export class CompositeSession {
       }
       let result: GpuRunResult;
       try {
-        result = await (this.options.runner ?? runGpuComposite)(live.device, this.grid, request, this.options);
+        result = await (this.options.runner ?? runGpuCompositeCached)(live.device, this.grid, request, this.options);
       } catch (error) {
         // The runner can fail on a lost device before `device.lost` has resolved, so give the
         // loss a bounded grace period to arrive before treating the error as a real failure.
