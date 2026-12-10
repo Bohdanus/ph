@@ -7,13 +7,14 @@ The two Kilo plans below are treated as untrusted, dated leads, not as a current
 - `.kilo/plans/1796454635000-chat-loose-ends-yesterday.md`
 - `.kilo/plans/strategic-analysis-20261203.md`
 
-Their session totals, branch counts, status labels, and “P0” rankings were not carried forward without rechecking. This audit distinguishes source-verified fixes, current evidence, and decisions that still need an owner. The first live source comparison was against designated local `main` `3a7e47908e42fe1cecedcccd49436396b6786251`; the candidate worktree was still at `cbc89d8d56fcfa371b260a200de086b5b0059423` and must be synchronized before the final candidate review and landing.
+Their session totals, branch counts, status labels, and “P0” rankings were not carried forward without rechecking. This audit distinguishes source-verified fixes, current evidence, and decisions that still need an owner. Live source comparison is against designated local `main` `3a7e47908e42fe1cecedcccd49436396b6786251`. The candidate is now synchronized with that main in merge commit `bd92f7df5`; its sole merge conflict was the retired Kilo Notion skill, resolved by retaining the concise read-only archive notice and matching it byte-for-byte to the canonical skill.
 
 ## Changes prepared for review
 
 - The chat loose-end scanner now includes root sessions whose `parent_id` is `NULL` or an empty string. Forward references use literal ID/title matching, are limited to transcript parts later than the referenced chat's last part, return every matching chat, exclude the chat itself, and emit each referring chat once. The canonical and Kilo runtime copies are byte-identical. Regression coverage is in `.skills/chat-loose-end-scan/test_scan.py` and `scripts/__tests__/chat-loose-end-scan.test.mjs`.
+- The Node test wrapper suppresses Python bytecode writes with `PYTHONDONTWRITEBYTECODE=1`, and the repository's script-test boundary inventory classifies its single Python subprocess explicitly. The first combined run exposed this missing classification; the final focused run passes.
 - The Copilot history guide corrects the extension-transcript location to the active extension context's `storageUri` and narrows claims about VS Code issues to what those reports establish. Issue status was checked against the official GitHub pages on 2026-12-10: [#295813](https://github.com/microsoft/vscode/issues/295813) is closed as not planned with `info-needed`; [#298602](https://github.com/microsoft/vscode/issues/298602) is closed as a duplicate; [#305818](https://github.com/microsoft/vscode/issues/305818) remains open in Backlog; [#345833](https://github.com/microsoft/vscode/issues/345833) is closed with milestone 1.147; and [#343406](https://github.com/microsoft/vscode/issues/343406) remains open with stale/triage-needed labels.
-- Both tracked copies of the old Notion pool guide are reduced to a retired, read-only archive notice that points to `docs/SUPABASE-WORKFLOW.md`. The previous canonical `.skills/notion-pool-work.md` still contained active Notion procedures, despite a retirement banner.
+- Both tracked copies of the old Notion pool guide are reduced to a retired, read-only archive notice that names `docs/SUPABASE-WORKFLOW.md`. The previous canonical `.skills/notion-pool-work.md` still contained active Notion procedures, despite a retirement banner. The current merge also carries the latest main change to the test-write-boundary inventory.
 
 ## Rechecked findings and current disposition
 
@@ -47,7 +48,7 @@ No product priority or ownership was assigned by this audit.
 
 - User correction accepted: the bisect blocker is gone. The two previously identified checkouts have no `BISECT_LOG` marker now. They remain dirty: `landing-main-recovered-20261112` is on current `main` with 603 status entries; `landing-main-fresh-20261124` is detached at `da837f3bb1bf` with 9 status entries. Another active chat titled “Review and merge worktree changes” is reviewing these same worktrees. Preserve both until that owner completes the review and classifies their contents.
 - The shared root checkout `/Users/bkalynovskyi/ph` is on `task/mirror-sync-hardening-20261122`, has 8 status entries, and has `MERGE_HEAD` `7c4323578183a3b2fc69e9f230b32697ef108c1f`. The scoped landing gate classifies this as unrelated and non-blocking. Do not repair, abort, commit, or clean it from this task.
-- The repository inventory reported 495 registered worktrees and the scoped `repo:state -- --for-landing task/loose-ends-merge-20261210-20261210` result cleared this candidate while reporting 42 unrelated findings. Those findings were preserved and not treated as candidate blockers.
+- The repository inventory reported 495 registered worktrees. The latest scoped `repo:state -- --for-landing task/loose-ends-merge-20261210-20261210` result cleared this candidate while reporting 43 unrelated findings. It includes the shared root's in-progress merge and a separate `task/bisect-root-cause-20261210-20261210` worktree merging current main; both are unrelated operations, not `git bisect` markers, and were left untouched.
 - At the first current-ref check, local `main` was `3a7e47908e42fe1cecedcccd49436396b6786251`, while local `origin/main` and `mirror/main` were both `faff58395ce33ad1307a6162e7da9772abe7c246`; local main was 19 commits ahead of origin. The “Merge origin main into local main” chat is active and owns publication reconciliation. This task will land locally only and will not push or advance the mirror.
 
 ## Coordination record boundary
@@ -56,4 +57,4 @@ Notion is read-only historical archive. The current Supabase workflow requires a
 
 ## Final candidate review and landing
 
-Pending final synchronization with current `main`, focused tests, independent free Nemotron review, and pinned local landing. Update this section with the exact reviewed tree, review outcomes, tests, and landing commit before considering the audit complete.
+Pending focused tests, independent free Nemotron review, and pinned local landing. Update this section with the exact reviewed tree, review outcomes, tests, and landing commit before considering the audit complete.

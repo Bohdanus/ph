@@ -20,7 +20,11 @@ function runPythonTest() {
         ];
   let result;
   for (const [command, args] of commands) {
-    result = spawnSync(command, args, { encoding: 'utf8', timeout: 30_000 });
+    result = spawnSync(command, args, {
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
     if (result.error?.code === 'ENOENT') continue;
     return result;
   }
