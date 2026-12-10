@@ -8,8 +8,8 @@ const TEST_DIRECTORY = join(import.meta.dirname, '.');
 const REVIEWED = {
   'check-export-baseline-provenance.test.mjs': {
     scope:
-      'Disposable git repositories under unique OS temporary directories, removed after each test; the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
-    patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
+      'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
+    patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
   },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',

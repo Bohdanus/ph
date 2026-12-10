@@ -131,7 +131,9 @@ export function evaluateExportBaselineProvenance(facts) {
   if (provenance === undefined) {
     if (firstPin === null) {
       return verdictFor([
-        unverifiable(`could not find the first Chrome for Testing pin in the history of ${PIN_FILE}`),
+        unverifiable(
+          `could not find the first Chrome for Testing pin in the history of ${PIN_FILE} (a shallow clone has no full history)`
+        ),
       ]);
     }
     if (firstPin !== headPin) {
@@ -255,7 +257,10 @@ export function evaluateExportBaselineProvenance(facts) {
  * Environment for child Git: every inherited GIT_* variable is removed (a hook or caller could use any of
  * them to redirect the repository, objects, config or refs), replace objects are disabled so a
  * `refs/replace/*` entry cannot substitute the bytes being judged, and system and global config are
- * ignored so a user's log or diff settings cannot change the output.
+ * ignored so a user's log or diff settings cannot change the output. Ignoring global config also drops
+ * any `safe.directory` entry: a job whose checkout is owned by another user (for example a container
+ * job) must make the directory trusted some other way, or every read fails and the check reports
+ * `unverified`.
  */
 export function gitEnv(source = process.env) {
   const env = {};
@@ -379,9 +384,18 @@ function findRecordCommit(headSha, recordAt, root) {
   return null;
 }
 
-/** The oldest commit in the pin file's history with a readable pin, and that pin. Null when not found. */
+/**
+ * The oldest commit in the pin file's history with a readable pin, and that pin. Null when not found,
+ * and always null in a shallow clone: the graft boundary would otherwise look like the first pin and
+ * compare the tested commit with itself, a false pass. `--topo-order` keeps an old-dated side branch
+ * merged later from being taken as the first pin.
+ */
 function findFirstPin(headSha, pinAtRev, root) {
-  const history = tryGit(['log', '--no-follow', '--reverse', '--format=%H', headSha, '--', PIN_FILE], root);
+  if (tryGit(['rev-parse', '--is-shallow-repository'], root)?.trim() !== 'false') return null;
+  const history = tryGit(
+    ['log', '--no-follow', '--topo-order', '--reverse', '--format=%H', headSha, '--', PIN_FILE],
+    root
+  );
   if (history === null) return null;
   for (const commit of history.split('\n')) {
     if (!GIT_OBJECT_ID.test(commit)) continue;
