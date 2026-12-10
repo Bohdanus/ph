@@ -258,12 +258,12 @@ export function runBisectForPush(
   console.log(`Known good (before push): ${range.good}`);
   console.log(`Known bad (push HEAD): ${range.bad}`);
 
-  ensureReportDir(reportDir);
   const sourceRoot = realpathSync(resolve(cwd));
   const tempParent = realpathSync(tmpdir());
   if (isPathWithin(sourceRoot, tempParent)) {
     throw new Error('Temporary CI bisect directory must be outside the source checkout; set TMPDIR elsewhere.');
   }
+  ensureReportDir(reportDir);
   const sessionRoot = mkdtempSync(join(tempParent, 'ph-ci-bisect-'));
   const bisectRoot = join(sessionRoot, 'repo');
   const scriptPath = join(sessionRoot, 'bisect-test.sh');

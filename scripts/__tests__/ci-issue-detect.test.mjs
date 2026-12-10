@@ -233,14 +233,16 @@ describe('runBisectForPush', () => {
     expect(existsSync(checkout)).toBe(false);
   });
 
-  it('refuses to create temporary bisect files inside the source checkout', () => {
+  it('refuses an in-checkout temp path before creating the report directory', () => {
     const originalEntries = readdirSync(repo.dir).sort();
+    const unsafeReportDir = join(repo.dir, '.ci-reports-from-rejected-bisect');
     for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, repo.dir);
 
-    expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options())).toThrow(
+    expect(() => runBisectForPush(push(), 'o/r', 'test ! -f broken', options({ reportDir: unsafeReportDir }))).toThrow(
       /Temporary CI bisect directory must be outside the source checkout/
     );
     expect(readdirSync(repo.dir).sort()).toEqual(originalEntries);
+    expect(existsSync(unsafeReportDir)).toBe(false);
   });
 
   it('reports a run that git aborted as an error, and still resets', () => {
