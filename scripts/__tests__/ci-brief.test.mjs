@@ -372,7 +372,9 @@ describe('assess: one condition at a time', () => {
         acceptable: false,
         reasons: ['the base has 1 cancelled job(s); comparison is incomplete'],
       });
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 0, COMMON 1, FIXED 0');
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED t2');
     });
 
     it('still reports failures from head jobs whose matching base jobs were not cancelled', () => {
@@ -390,7 +392,7 @@ describe('assess: one condition at a time', () => {
         'the base has 1 cancelled job(s); comparison is incomplete',
         '1 failure(s) are not on the base',
       ]);
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
     });
 
     it('keeps a test new when it fails in both cancelled and comparable head jobs', () => {
@@ -406,7 +408,7 @@ describe('assess: one condition at a time', () => {
       };
 
       expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
     });
 
     it('refuses when the base log was not fully read, because the comparison cannot be trusted', () => {
@@ -491,7 +493,7 @@ describe('formatBrief', () => {
 
   it('classes failures against a base, lists NEW before COMMON, and counts but does not list FIXED', () => {
     const text = formatBrief({ head, base });
-    expect(text).toContain('NEW 1, COMMON 1, FIXED 1 (fixed not listed)');
+    expect(text).toContain('NEW 1, COMMON 1, FIXED 1, UNCOMPARED 0 (fixed not listed)');
     expect(text.indexOf('NEW    t2')).toBeLessThan(text.indexOf('COMMON t1'));
     expect(text).not.toContain('t3');
     expect(text).toContain('jobs red here but not on the base: 1 (job two)');
@@ -697,6 +699,29 @@ describe('readRun: log status', () => {
     expect(result.head.jobsWithTests).toEqual(['Windows platform tests']);
     expect(result.head.failed).toHaveLength(1);
     expect(result.head.jobNamesByFailure[result.head.failed[0]]).toEqual(['Windows platform tests']);
+  });
+
+  it('merges same-test provenance across jobs so one comparable source stays new', () => {
+    const cancelledName = 'e2e (macos shard 1)';
+    const sharedFailureLog = '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails';
+    const multiJobView = viewOf(run(9, 'f'), [
+      { databaseId: 456, name: cancelledName, conclusion: 'failure', status: 'completed' },
+      { databaseId: 457, name: 'unit tests', conclusion: 'failure', status: 'completed' },
+    ]);
+    const { runGh } = fakeGh([
+      [isLog, sharedFailureLog],
+      [isView, multiJobView],
+    ]);
+
+    const head = readRun('123456789', 'o/r', runGh);
+    const base = reading({
+      head: failures(),
+      jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+      logStatus: 'none-needed',
+    });
+
+    expect(head.head.jobNamesByFailure[head.head.failed[0]]).toEqual([cancelledName, 'unit tests']);
+    expect(assess(head, base).reasons).toContain('1 failure(s) are not on the base');
   });
 
   it('passes a bounded timeout to each job-log command', () => {

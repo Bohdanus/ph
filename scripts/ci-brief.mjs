@@ -196,15 +196,20 @@ const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logSta
 function compareRunFailures(head, base) {
   const comparison = compareFailures(head.head.failed, base.head.failed);
   const cancelledBaseJobs = new Set(base.jobs.bad.filter(isCancelledJob).map(jobTail));
-  if (!cancelledBaseJobs.size) return comparison;
+  if (!cancelledBaseJobs.size) return { ...comparison, uncompared: [] };
+  const uncompared = [];
+  const added = comparison.added.filter((key) => {
+    const sources = head.head.jobNamesByFailure?.[key];
+    // Old fixtures / callers without provenance stay conservative: do not suppress a failure
+    // unless we can prove that all of its observed head sources match cancelled base jobs.
+    if (!sources?.length || !sources.every((name) => cancelledBaseJobs.has(name))) return true;
+    uncompared.push(key);
+    return false;
+  });
   return {
     ...comparison,
-    added: comparison.added.filter((key) => {
-      const sources = head.head.jobNamesByFailure?.[key];
-      // Old fixtures / callers without provenance stay conservative: do not suppress a failure
-      // unless we can prove that all of its observed head sources match cancelled base jobs.
-      return !sources?.length || !sources.every((name) => cancelledBaseJobs.has(name));
-    }),
+    added,
+    uncompared,
   };
 }
 
@@ -278,9 +283,13 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
   if (base) {
     const cmp = compareRunFailures(head, base);
     lines.push(
-      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length} (fixed not listed)`
+      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length}, UNCOMPARED ${cmp.uncompared.length} (fixed not listed)`
     );
-    lines.push(...capList('NEW   ', cmp.added, LIST_CAP), ...capList('COMMON', cmp.common, COMMON_CAP));
+    lines.push(
+      ...capList('NEW   ', cmp.added, LIST_CAP),
+      ...capList('COMMON', cmp.common, COMMON_CAP),
+      ...capList('UNCOMPARED', cmp.uncompared, COMMON_CAP)
+    );
     const newBad = newlyFailedJobs(head, base);
     lines.push(`jobs red here but not on the base: ${newBad.length}${newBad.length ? ` (${newBad.join('; ')})` : ''}`);
   } else {
