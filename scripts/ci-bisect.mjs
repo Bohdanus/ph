@@ -44,6 +44,20 @@ export function makeContext(root = REPO_ROOT) {
 
 const DEFAULT_CONTEXT = makeContext();
 
+function assertNoBisectInProgress(ctx) {
+  const marker = runCommand('git', ['rev-parse', '--git-path', 'BISECT_LOG'], { cwd: ctx.root });
+  if (marker.status !== 0 || !marker.stdout) {
+    throw new Error(`Could not check Git bisect state (exit ${marker.status}): ${marker.stderr || marker.stdout}`);
+  }
+
+  const markerPath = resolve(ctx.root, marker.stdout);
+  if (existsSync(markerPath)) {
+    throw new Error(
+      `A Git bisect is already in progress (${markerPath}). This command will leave it untouched; inspect its log and finish or reset it only if you intend to abandon it.`
+    );
+  }
+}
+
 export function runCommand(cmd, args, options = {}) {
   const result = spawnSync(cmd, args, {
     cwd: options.cwd || REPO_ROOT,
@@ -202,6 +216,7 @@ function recordCompletion(config, firstBadCommit, ctx, action) {
 export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFAULT_CONTEXT) {
   if (!good || !bad) throw new Error('--good and --bad commits are required');
   if (!testScript) throw new Error('--test-script is required');
+  assertNoBisectInProgress(ctx);
   assertBisectRange(good, bad, { cwd: ctx.root });
 
   console.log(`Starting CI bisect:`);
@@ -212,9 +227,13 @@ export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFA
   const originalCommit = getCurrentCommit(ctx);
   const originalBranch = getCurrentBranch(ctx);
 
+  let bisectStarted = false;
   try {
+    const start = runCommand('git', ['bisect', 'start'], { cwd: ctx.root });
+    if (start.status !== 0) throw new Error(`git bisect start failed (exit ${start.status}): ${start.stderr}`);
+    bisectStarted = true;
+
     for (const args of [
-      ['bisect', 'start'],
       ['bisect', 'bad', bad],
       ['bisect', 'good', good],
     ]) {
@@ -222,7 +241,14 @@ export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFA
       if (step.status !== 0) throw new Error(`git ${args.join(' ')} failed (exit ${step.status}): ${step.stderr}`);
     }
   } catch (error) {
-    runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+    if (bisectStarted) {
+      try {
+        const reset = runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+        if (reset.status !== 0) console.error(`Warning: partial CI bisect reset failed: ${reset.stderr}`);
+      } catch (resetError) {
+        console.error(`Warning: partial CI bisect reset failed: ${resetError.message}`);
+      }
+    }
     throw error;
   }
 

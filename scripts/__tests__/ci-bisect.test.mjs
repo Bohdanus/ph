@@ -211,6 +211,21 @@ describe('bisect sessions', () => {
     expect(existsSync(ctx.configPath)).toBe(false);
   });
 
+  it('does not reset a Git bisect it did not start', () => {
+    git(repo.dir, ['bisect', 'start', repo.shas[4], repo.shas[0]]);
+    const originalLog = git(repo.dir, ['bisect', 'log']).stdout;
+    const originalHead = git(repo.dir, ['rev-parse', 'HEAD']).stdout;
+
+    expect(() => bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx)).toThrow(
+      /already in progress/
+    );
+
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(git(repo.dir, ['bisect', 'log']).stdout).toBe(originalLog);
+    expect(git(repo.dir, ['rev-parse', 'HEAD']).stdout).toBe(originalHead);
+    expect(existsSync(ctx.configPath)).toBe(false);
+  });
+
   it('records the first bad commit when `run` finishes (the result was never recorded before)', () => {
     bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, ctx);
     bisectRun(ctx);

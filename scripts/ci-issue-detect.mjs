@@ -13,8 +13,19 @@
  *   node scripts/ci-issue-detect.mjs report <run-id>
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  chmodSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { join, resolve, dirname, relative, sep, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -207,13 +218,22 @@ function analyzePush(sha, repo) {
   };
 }
 
+function isPathWithin(parent, candidate) {
+  const relativePath = relative(parent, candidate);
+  return (
+    relativePath === '' || (relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath))
+  );
+}
+
 /**
- * Bisect the commits of one push and return `{ firstBadCommit }` or `{ error }`.
+ * Bisect one push. A completed run returns `{ firstBadCommit }` or a no-result `{ error }`;
+ * range, setup, and runner failures throw so the caller can report their details.
  *
- * The checkout is always left out of bisect mode: any bisect already in progress is reset
- * first, and `git bisect reset` runs in a `finally`, so a thrown error or a timeout cannot
- * strand the working tree on a detached mid-bisect commit. Range problems (unknown commit,
- * good not an ancestor of bad, empty range) throw before git is touched.
+ * Run the automated bisect in a disposable clone. The caller's checkout may contain a
+ * developer's active bisect or other work, so it is never reset or detached here. A killed
+ * process can leave only an isolated temporary directory behind, not operation state in the
+ * source worktree. Range problems (unknown commit, good not an ancestor of bad, empty range)
+ * throw before a clone is created.
  */
 export function runBisectForPush(
   pushInfo,
@@ -239,17 +259,54 @@ export function runBisectForPush(
   console.log(`Known bad (push HEAD): ${range.bad}`);
 
   ensureReportDir(reportDir);
-  const scriptPath = join(reportDir, 'bisect-test.sh');
-  writeFileSync(scriptPath, buildBisectScript(testScript));
-  chmodSync(scriptPath, 0o755);
-
-  // A bisect left over from an earlier failed run would be silently restarted by `start`.
-  run('git', ['bisect', 'reset'], { cwd });
+  const sourceRoot = realpathSync(resolve(cwd));
+  const tempParent = realpathSync(tmpdir());
+  if (isPathWithin(sourceRoot, tempParent)) {
+    throw new Error('Temporary CI bisect directory must be outside the source checkout; set TMPDIR elsewhere.');
+  }
+  const sessionRoot = mkdtempSync(join(tempParent, 'ph-ci-bisect-'));
+  const bisectRoot = join(sessionRoot, 'repo');
+  const scriptPath = join(sessionRoot, 'bisect-test.sh');
+  let bisectStarted = false;
   try {
-    run('git', ['bisect', 'start'], { cwd });
-    run('git', ['bisect', 'bad', range.bad], { cwd });
-    run('git', ['bisect', 'good', range.good], { cwd });
-    const result = run('git', ['bisect', 'run', scriptPath], { cwd, timeout: bisectTimeoutMs });
+    writeFileSync(scriptPath, buildBisectScript(testScript));
+    chmodSync(scriptPath, 0o755);
+
+    const clone = run('git', ['clone', '--no-checkout', sourceRoot, bisectRoot], { cwd: sourceRoot });
+    if (clone.status !== 0) {
+      throw new Error(`git clone for CI bisect failed (exit ${clone.status}): ${clone.stderr}`);
+    }
+
+    // Reuse already-installed tooling while keeping every Git operation in the clone.
+    const sourceNodeModules = join(sourceRoot, 'node_modules');
+    if (existsSync(sourceNodeModules)) {
+      const linkPath = join(bisectRoot, 'node_modules');
+      if (process.platform === 'win32') symlinkSync(sourceNodeModules, linkPath, 'junction');
+      else symlinkSync(sourceNodeModules, linkPath);
+    }
+
+    const checkout = run('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
+    if (checkout.status !== 0) {
+      throw new Error(`git checkout for CI bisect failed (exit ${checkout.status}): ${checkout.stderr}`);
+    }
+
+    const start = run('git', ['bisect', 'start'], { cwd: bisectRoot });
+    if (start.status !== 0) {
+      throw new Error(`git bisect start failed (exit ${start.status}): ${start.stderr}`);
+    }
+    bisectStarted = true;
+
+    for (const args of [
+      ['bisect', 'bad', range.bad],
+      ['bisect', 'good', range.good],
+    ]) {
+      const step = run('git', args, { cwd: bisectRoot });
+      if (step.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed (exit ${step.status}): ${step.stderr}`);
+      }
+    }
+
+    const result = run('git', ['bisect', 'run', scriptPath], { cwd: bisectRoot, timeout: bisectTimeoutMs });
     console.log(result.stdout);
 
     const firstBadCommit = parseFirstBadCommit(result.stdout);
@@ -257,10 +314,18 @@ export function runBisectForPush(
     const why = result.status !== 0 ? ` (git bisect run exited ${result.status})` : '';
     return { error: `Bisect did not complete successfully${why}`, bisectOutput: result.stdout };
   } finally {
+    if (bisectStarted) {
+      try {
+        const reset = run('git', ['bisect', 'reset'], { cwd: bisectRoot });
+        if (reset.status !== 0) console.error(`Warning: temporary git bisect reset failed: ${reset.stderr}`);
+      } catch (error) {
+        console.error(`Warning: temporary git bisect reset failed: ${error.message}`);
+      }
+    }
     try {
-      run('git', ['bisect', 'reset'], { cwd });
+      rmSync(sessionRoot, { recursive: true, force: true });
     } catch (error) {
-      console.error(`Warning: git bisect reset failed: ${error.message}`);
+      console.error(`Warning: could not remove temporary CI bisect checkout ${sessionRoot}: ${error.message}`);
     }
   }
 }
