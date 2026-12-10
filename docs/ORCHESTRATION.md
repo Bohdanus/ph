@@ -38,6 +38,19 @@ refs/heads/main` and `git ls-remote mirror refs/heads/main`). Never infer
    evidence about the exact tested mirror SHA, not a substitute for source
    repository CI or an origin landing.
 
+For publication after the reviewed local landing, use
+`node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>`. The command
+reads both live remote tips, fetches and verifies those exact tips, and refuses if
+origin is not an ancestor of the reviewed commit or mirror contains history
+that is not already in origin. It pushes the supplied commit SHA to
+`origin/main` first, verifies the live ref, then pushes that same SHA to
+`mirror/main` and verifies both receipts. Each push uses an explicit
+`<sha>:refs/heads/main` refspec with no force option. A concurrent update is
+rejected by Git's fast-forward rule. If origin succeeds but mirror changes before
+its push, the command reports the partial result and
+leaves the mirror untouched. Audit the new mirror tip and rerun with the
+accepted origin SHA; never force-push to resolve the divergence.
+
 If the remotes diverge, compare their live tips, merge base, unique commits,
 and tree changes before acting. Preserve both histories in an origin-based
 candidate when the unique work is accepted. Do not reset local `main`, overwrite
