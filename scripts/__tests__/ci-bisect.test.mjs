@@ -41,6 +41,21 @@ describe('parseFirstBadCommit', () => {
     expect(parseFirstBadCommit(`# first bad commit: [${sha256}] subject`)).toBe(sha256);
   });
 
+  it('reads the single-quoted term that Git 2.56 and later print, in both forms and with CRLF', () => {
+    expect(parseFirstBadCommit(`${SHA_A} is the first 'bad' commit\n`)).toBe(SHA_A);
+    expect(parseFirstBadCommit(`${SHA_A} is the first 'bad' commit\r\ncommit ${SHA_A}\r\n`)).toBe(SHA_A);
+    expect(parseFirstBadCommit(`git bisect good ${SHA_B}\n# first 'bad' commit: [${SHA_A}] commit 3\n`)).toBe(SHA_A);
+    expect(parseFirstBadCommit(`# first 'bad' commit: [${SHA_A}] commit 3\r\n`)).toBe(SHA_A);
+  });
+
+  it('does not treat a half-quoted term, another term or a possible-first list as a result', () => {
+    expect(parseFirstBadCommit(`${SHA_A} is the first 'bad commit`)).toBeNull();
+    expect(parseFirstBadCommit(`${SHA_A} is the first bad' commit`)).toBeNull();
+    expect(parseFirstBadCommit(`${SHA_A} is the first 'new' commit`)).toBeNull();
+    expect(parseFirstBadCommit(`# possible first 'bad' commit: [${SHA_A}] commit 3\n`)).toBeNull();
+    expect(parseFirstBadCommit(`${SHA_A.slice(0, 39)} is the first 'bad' commit`)).toBeNull();
+  });
+
   it('returns null when no result is announced', () => {
     expect(parseFirstBadCommit('')).toBeNull();
     expect(parseFirstBadCommit(null)).toBeNull();
