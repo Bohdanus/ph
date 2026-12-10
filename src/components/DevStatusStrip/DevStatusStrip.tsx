@@ -90,7 +90,11 @@ const DevStatusStripContents = () => {
       data-render-visible-layers={renderTelemetry?.visibleLayerCount ?? ''}
       data-render-skipped-layers={renderTelemetry?.skippedLayerCount ?? ''}
       data-render-failed-layer={renderTelemetry?.failedLayerId ?? ''}
-      className="text-xs text-amber-800 dark:text-amber-300"
+      // One line, always: this text changes with every render, and if it wrapped the footer would
+      // grow and the workspace above it shrink, so the letterboxed document would jump under the
+      // pointer whenever a render added a few characters (PEWORK-204: a committed polygonal lasso
+      // landed 10px above its clicks on macOS). The full text stays in the DOM and data attributes.
+      className="min-w-0 truncate text-xs text-amber-800 dark:text-amber-300"
     >
       <span data-testid="dev-status-strip-status">Durable: {durableStatus}</span>
       {renderTelemetry && renderSummary && (
