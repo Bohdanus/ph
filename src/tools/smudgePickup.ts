@@ -82,7 +82,7 @@ const clampNumber = (value: number | undefined, min: number, max: number, fallba
   typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
 /** Pixels beyond the outermost dab centre that a dab can read: tip radius, bicubic taps, phase, slack. */
-const SAMPLING_MARGIN_PAD = 6;
+export const SAMPLING_MARGIN_PAD = 6;
 
 /**
  * Decide what a stroke touches, WITHOUT looking at pixels.

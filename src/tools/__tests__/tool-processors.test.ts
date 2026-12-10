@@ -33,7 +33,7 @@ import { reposition } from '../reposition.ts';
 import { selection } from '../selection.ts';
 import { shape } from '../shape.ts';
 import { sharpen } from '../sharpen.ts';
-import { smudge } from '../smudge.ts';
+import { smudgeTool } from '../smudgeV2.ts';
 import { sponge } from '../sponge.ts';
 import { clearTextRasterCache, text } from '../text.ts';
 import { transform } from '../transform.ts';
@@ -751,7 +751,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   ],
   ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-type']],
   ['sharpen', ['sharpen-amount', 'sharpen-radius']],
-  ['smudge', ['smudge-hardness', 'smudge-size', 'smudge-strength']],
+  ['smudge', ['smudge-finger-painting', 'smudge-hardness', 'smudge-mode', 'smudge-size', 'smudge-strength']],
   ['dodge', ['dodge-exposure', 'dodge-hardness', 'dodge-protect-tones', 'dodge-range', 'dodge-size']],
   ['burn', ['burn-exposure', 'burn-hardness', 'burn-protect-tones', 'burn-range', 'burn-size']],
   [
@@ -949,7 +949,7 @@ const directProcessorSources: readonly [ToolName, unknown][] = [
   ['quick-selection', quickSelection],
   ['gradient', gradient],
   ['sharpen', sharpen],
-  ['smudge', smudge],
+  ['smudge', smudgeTool],
   ['dodge', dodge],
   ['burn', burn],
   ['sponge', sponge],
@@ -1578,7 +1578,7 @@ describe('processor input sanitisation and error paths', () => {
       ['blur', blur as unknown as ProcessorFn, 'blur'],
       ['levels', levels as unknown as ProcessorFn, 'levels'],
       ['colors', colors as unknown as ProcessorFn, 'color'],
-      ['smudge', smudge as unknown as ProcessorFn, 'smudge'],
+      ['smudge', smudgeTool as unknown as ProcessorFn, 'smudge'],
       ['gradient', gradient as unknown as ProcessorFn, 'gradient'],
       ['cloneStamp', cloneStamp as unknown as ProcessorFn, 'clone-stamp'],
     ];

@@ -146,7 +146,7 @@ describe('toolDescriptions', () => {
     expect(smudge.modifiers.map((modifier) => `${modifier.keys}: ${modifier.action}`)).toEqual(
       expect.arrayContaining([expect.stringMatching(/Alt:.*temporarily reverses the Finger Painting setting/i)])
     );
-    expect(smudge.appNotes).toMatch(/This app does not bind Alt\/Option to Finger Painting/i);
+    expect(smudge.appNotes).toMatch(/Alt\/Option held at pointer-down reverses the checkbox for that stroke/i);
     expect(smudge.sources).toContain(
       'https://helpx.adobe.com/photoshop/desktop/apply-painting-techniques/fill-objects-selections-layers/smudge-image-areas.html'
     );
