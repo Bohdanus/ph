@@ -17,6 +17,7 @@ import {
   runBatch,
   runJob,
   runWithConcurrency,
+  sha256,
   spawnPoolProcess,
 } from '../free-review-batch.mjs';
 import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
@@ -148,6 +149,34 @@ describe('classifyOutput', () => {
     expect(classifyOutput(ok(call))).toMatchObject({ ok: false, reason: 'tool-call' });
   });
 
+  it('accepts a review that quotes the pool error text, and a short real review', () => {
+    const quoting = `${HEADER}\n\n1. Medium - runJob: when the pool prints "No free model completed the request" the batch retries.\n`;
+    expect(classifyOutput(ok(quoting))).toMatchObject({ ok: true });
+    const review = '1. Low - parseArgs: --retries 0 is accepted but the usage text says min 1. Fix the text.';
+    expect(Buffer.byteLength(review)).toBeLessThan(100);
+    const short = `${HEADER}\n\n${review}\n`;
+    expect(classifyOutput(ok(short))).toMatchObject({ ok: true });
+  });
+
+  it('still fails on a genuine transport error, malformed output and a body without words', () => {
+    expect(
+      classifyOutput({
+        ...ok(''),
+        code: 1,
+        stderr: 'Error: No free model completed the request. Requests attempted: {}',
+      })
+    ).toMatchObject({ ok: false, reason: 'error-line' });
+    expect(classifyOutput(ok('No free model completed the request.\n'))).toMatchObject({
+      ok: false,
+      reason: 'error-line',
+    });
+    expect(classifyOutput(ok('garbage without a header but long enough to look like text\n'))).toMatchObject({
+      ok: false,
+      reason: 'error',
+    });
+    expect(classifyOutput(ok(`${HEADER}\n\n${'-'.repeat(200)}\n`))).toMatchObject({ ok: false, reason: 'empty' });
+  });
+
   it('treats a header-only output as empty', () => {
     expect(classifyOutput(ok(`${HEADER}\n`))).toMatchObject({ ok: false, reason: 'empty' });
     expect(classifyOutput(ok(''))).toMatchObject({ ok: false, reason: 'empty' });
@@ -261,7 +290,13 @@ describe('runBatch and main with an injected spawner and filesystem', () => {
       readdir: async (path) => tree[path],
       mkdir: async () => {},
       mkdtemp: async (prefix) => `${prefix}XYZ`,
-      writeFile: async (path, data) => {
+      readFile: async (path) => {
+        if (files.has(path)) return files.get(path);
+        if (path.endsWith('.txt')) return `prompt ${path}`;
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      writeFile: async (path, data, opts) => {
+        if (opts?.flag === 'wx' && files.has(path)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
         files.set(path, data);
         order.push(path);
       },
@@ -286,7 +321,14 @@ describe('runBatch and main with an injected spawner and filesystem', () => {
         : ok();
     };
     const { options } = parseArgs(['--prompts', prompts, '--out-dir', '/out', '--retries', '0']);
-    const { summary } = await runBatch(options, { spawnJob, fs, baseEnv: {}, tempRoot: '/tmp', retryDelayMs: 0 });
+    const { summary } = await runBatch(options, {
+      spawnJob,
+      fs,
+      baseEnv: {},
+      tempRoot: '/tmp',
+      retryDelayMs: 0,
+      runId: 'run-1',
+    });
 
     expect(summary).toMatchObject({ total: 3, ok: 2, failed: 1 });
     expect(summary.jobs.map((job) => job.status)).toEqual(['ok', 'failed', 'ok']);
@@ -294,12 +336,52 @@ describe('runBatch and main with an injected spawner and filesystem', () => {
     expect(fs.files.get(resolve('/out/a.out'))).toBe(goodStdout);
     expect(fs.files.get(resolve('/out/b.err'))).toContain('No free model completed');
     expect(order.at(-1)).toBe(resolve('/out/done.flag'));
-    expect(fs.files.get(resolve('/out/done.flag'))).toBe('done failed=1\n');
+    expect(fs.files.get(resolve('/out/done.flag'))).toBe('done failed=1 run=run-1\n');
+    expect(summary.runId).toBe('run-1');
+    expect(summary.jobs[0].promptSha256).toBe(sha256(`prompt ${join(prompts, 'a.txt')}`));
+    expect(summary.jobs[0].outputSha256).toBe(sha256(goodStdout));
+    expect(fs.files.has(resolve('/out/.batch.lock'))).toBe(false);
     expect(new Set(envs.map((env) => env.FREE_MODEL_QUARANTINE_FILE)).size).toBe(3);
     expect(new Set(envs.map((env) => env.FREE_MODEL_POOL_STATE_FILE)).size).toBe(3);
     expect(fs.removed).toContain(join('/tmp', 'free-review-batch-XYZ'));
     // Stale flags from an earlier run are removed before any job starts.
     expect(fs.removed.slice(0, 2)).toEqual([resolve('/out/done.flag'), resolve('/out/summary.json')]);
+  });
+
+  it("refuses an output directory another run holds, and leaves that run's files alone", async () => {
+    order = [];
+    const fs = memoryFs(tree());
+    fs.files.set(resolve('/out/.batch.lock'), '{"runId":"other"}\n');
+    fs.files.set(resolve('/out/a.out'), 'the other run');
+    let spawned = 0;
+    const { options } = parseArgs(['--prompts', prompts, '--out-dir', '/out']);
+    await expect(
+      runBatch(options, { spawnJob: async () => (spawned++, ok()), fs, tempRoot: '/tmp', retryDelayMs: 0 })
+    ).rejects.toThrow(/in use by another batch run/);
+    expect(spawned).toBe(0);
+    expect(fs.files.get(resolve('/out/a.out'))).toBe('the other run');
+    expect(fs.files.get(resolve('/out/.batch.lock'))).toBe('{"runId":"other"}\n');
+  });
+
+  it('fails a job whose output or prompt changed before the summary (competing writer controls)', async () => {
+    order = [];
+    const fs = memoryFs(tree());
+    const spawnJob = async ({ args }) => {
+      // A competing writer replaces a.out after it is written, and c.txt is edited mid-run.
+      if (args.includes(join(prompts, 'c.txt'))) {
+        fs.files.set(resolve('/out/a.out'), `${goodStdout}\nappended by another run`);
+        fs.files.set(join(prompts, 'c.txt'), 'edited prompt');
+      }
+      return ok();
+    };
+    const { options } = parseArgs(['--prompts', prompts, '--out-dir', '/out', '--concurrency', '1']);
+    const { summary } = await runBatch(options, { spawnJob, fs, tempRoot: '/tmp', retryDelayMs: 0, runId: 'r' });
+    expect(summary.jobs.map((job) => [job.name, job.status, job.reason])).toEqual([
+      ['a', 'failed', 'output-changed'],
+      ['b', 'ok', null],
+      ['c', 'failed', 'prompt-changed'],
+    ]);
+    expect(fs.files.get(resolve('/out/done.flag'))).toBe('done failed=2 run=r\n');
   });
 
   it('main prints a table without prompt text and exits non-zero on failure', async () => {
