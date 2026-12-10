@@ -32,25 +32,39 @@ const measure = async (page: Page) => ({
 });
 
 test.describe('Footer layout', () => {
-  test('a long dev status line neither wraps the footer nor resizes the workspace', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
-    const strip = page.getByTestId('dev-status-strip');
-    await expect(strip, 'the dev server renders the status strip').toBeVisible();
-    await settle(page);
+  // 768 is the narrowest width that shows the footer (it is hidden below md); 1280 is the
+  // desktop size the selection specs pin.
+  for (const width of [768, 1280]) {
+    test(`at ${width}px a long dev status line neither wraps the footer nor resizes the workspace`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.goto('/');
+      await expect(getWorkspaceCanvas(page)).toBeVisible();
+      const strip = page.getByTestId('dev-status-strip');
+      await expect(strip, 'the dev server renders the status strip').toBeVisible();
+      await settle(page);
 
-    const before = await measure(page);
-    expect(before.footer, 'the footer has a box').not.toBeNull();
-    expect(before.workspace, 'the workspace has a box').not.toBeNull();
+      const before = await measure(page);
+      expect(before.footer, 'the footer has a box').not.toBeNull();
+      expect(before.workspace, 'the workspace has a box').not.toBeNull();
 
-    await strip.evaluate((element) => {
-      element.append(` · ${'a long diagnostic entry '.repeat(40)}`);
+      const marker = 'a long diagnostic entry ';
+      await strip.evaluate((element, text) => {
+        element.append(` · ${text.repeat(40)}`);
+      }, marker);
+      await settle(page);
+      // Proves the long text is still there when measured: a re-render that dropped it would
+      // otherwise let this pass without testing anything.
+      await expect(strip).toContainText(marker.repeat(40).trim());
+
+      const after = await measure(page);
+      expect(after.footer?.height, 'the footer stays one line tall').toBe(before.footer?.height);
+      expect(after.workspace, 'the workspace keeps its box, so the document does not move').toEqual(before.workspace);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(overflow, 'the page does not scroll sideways').toBe(0);
     });
-    await settle(page);
-
-    const after = await measure(page);
-    expect(after.footer?.height, 'the footer stays one line tall').toBe(before.footer?.height);
-    expect(after.workspace, 'the workspace keeps its box, so the document does not move').toEqual(before.workspace);
-  });
+  }
 });
