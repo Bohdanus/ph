@@ -51,6 +51,11 @@ export class ColorContractError extends Error {
 /**
  * Throws unless `value` is a well-formed descriptor. Unknown versions are rejected rather than
  * read as version 1, so a later field cannot be silently ignored.
+ *
+ * Ownership: this validates in place and takes no copy. The narrowing applies to the caller's
+ * own object, which stays mutable through any other reference despite the `Readonly` type, so
+ * it is only a statement about the object at the moment of the call. Use
+ * `parseColorDescriptor` when the descriptor must not change after validation.
  */
 export function assertColorDescriptor(value: unknown): asserts value is ColorDescriptor {
   const d = value as Partial<ColorDescriptor> | null;
@@ -66,6 +71,28 @@ export function assertColorDescriptor(value: unknown): asserts value is ColorDes
   if (d.zeroAlpha !== 'preserve-rgb' && d.zeroAlpha !== 'clear-rgb') {
     throw new ColorContractError(`unknown zero-alpha policy: ${String(d.zeroAlpha)}`);
   }
+}
+
+/**
+ * Validates `value` and returns a frozen copy of its known fields that the caller's object can
+ * no longer change. Each field is read once into the copy and the copy is what gets validated,
+ * so a getter cannot pass validation with one value and be stored with another. Unknown fields
+ * are dropped. The result is never identical (`===`) to the input.
+ */
+export function parseColorDescriptor(value: unknown): ColorDescriptor {
+  let copy: unknown = value;
+  if (value !== null && typeof value === 'object') {
+    const d = value as Record<string, unknown>;
+    copy = {
+      version: d.version,
+      primaries: d.primaries,
+      transfer: d.transfer,
+      premultiplied: d.premultiplied,
+      zeroAlpha: d.zeroAlpha,
+    };
+  }
+  assertColorDescriptor(copy);
+  return Object.freeze(copy);
 }
 
 /** True when two descriptors describe identical numeric meaning. */
