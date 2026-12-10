@@ -200,6 +200,22 @@ export function parseCapabilityReport(value: unknown): CapabilityReport {
   if (status !== 'absent' && status !== 'no-adapter' && status !== 'device-failed' && status !== 'available') {
     throw new Error('capability report has an unknown webgpu status');
   }
+  if (status === 'available') {
+    const w = r.webgpu as Partial<Extract<WebGpuReport, { status: 'available' }>>;
+    const isObject = (v: unknown) => v !== null && typeof v === 'object';
+    if (!isObject(w.adapter) || !isObject(w.limits) || !isObject(w.layoutValidates)) {
+      throw new Error('available webgpu report is missing adapter, limits or layoutValidates');
+    }
+    if (!Array.isArray(w.adapterFeatures) || !Array.isArray(w.enabledFeatures)) {
+      throw new Error('available webgpu report is missing its feature lists');
+    }
+    for (const format of PROBED_STORAGE_FORMATS) {
+      const entry = (w.layoutValidates as Record<string, unknown>)[format] as Partial<StorageAccessResult> | undefined;
+      if (typeof entry?.writeOnly !== 'boolean' || typeof entry?.readWrite !== 'boolean') {
+        throw new Error(`available webgpu report has no layout result for ${format}`);
+      }
+    }
+  }
   return r as CapabilityReport;
 }
 

@@ -199,6 +199,14 @@ describe('capability probe', () => {
     expect(fake.destroyed()).toBe(1);
   });
 
+  it('a real probe result passes parseCapabilityReport, and one missing a format does not', async () => {
+    const report = await probeCapabilities(env(fakeGpu().gpu));
+    expect(parseCapabilityReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
+    const broken = JSON.parse(JSON.stringify(report));
+    delete broken.webgpu.layoutValidates.r16float;
+    expect(() => parseCapabilityReport(broken)).toThrow(/r16float/);
+  });
+
   it('leaves isFallbackAdapter null when the browser does not say', async () => {
     const report = await probeCapabilities(env(fakeGpu().gpu));
     expect(report.webgpu.status === 'available' && report.webgpu.isFallbackAdapter).toBeNull();
@@ -208,6 +216,9 @@ describe('capability probe', () => {
     expect(() => parseCapabilityReport(null)).toThrow();
     expect(() => parseCapabilityReport({ version: 1, environment: 'gpu', webgpu: { status: 'absent' } })).toThrow();
     expect(() => parseCapabilityReport({ version: 1, environment: 'worker', webgpu: { status: 'maybe' } })).toThrow();
+    expect(() => parseCapabilityReport({ version: 1, environment: 'worker', webgpu: { status: 'available' } })).toThrow(
+      /missing adapter/
+    );
   });
 });
 

@@ -289,6 +289,20 @@ describe('render client identity and ordering', () => {
     expect(client.stats().invalid).toBe(3);
   });
 
+  it('a ready that names another protocol version fails the start at once', async () => {
+    const s = scripted();
+    const client = new RenderClient({
+      sessionId: 's1',
+      documentId: 'd1',
+      createWorker: () => s.worker,
+      startTimeoutMs: 600_000,
+    });
+    const started = client.start();
+    s.reply({ ...ID, type: 'ready', protocolVersion: WORKER_PROTOCOL_VERSION + 1 });
+    expect(await started).toBe(false);
+    expect(client.getState()).toBe('failed');
+  });
+
   it('a protocol-mismatch error during start fails the start', async () => {
     const s = scripted();
     const client = new RenderClient({ sessionId: 's1', documentId: 'd1', createWorker: () => s.worker });

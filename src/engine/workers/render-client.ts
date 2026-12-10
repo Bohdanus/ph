@@ -273,8 +273,13 @@ export class RenderClient {
 
     switch (msg.type) {
       case 'ready': {
-        if (this.state !== 'starting' || !this.startWaiter || msg.protocolVersion !== WORKER_PROTOCOL_VERSION) {
+        if (this.state !== 'starting' || !this.startWaiter) {
           this.dropped.outOfOrder++;
+          return;
+        }
+        if (msg.protocolVersion !== WORKER_PROTOCOL_VERSION) {
+          // A worker built from other code: fail now rather than wait for the start timeout.
+          this.fail(generation, `worker speaks protocol ${msg.protocolVersion}`);
           return;
         }
         clearTimeout(this.startWaiter.timer);
