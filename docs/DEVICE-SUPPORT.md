@@ -23,7 +23,7 @@ the desktop tool and panel contract; it must not become a separate phone product
 
 **Requirement:** All canvas backing stores, pointer coordinates, previews, and exported pixels must be correct at device pixel ratios above 1.
 
-**Current Implementation (as of CANVAS-RESOLUTION-PLAN.md):**
+**Current Implementation (the superseded investigation is archived in `archive/CANVAS-RESOLUTION-PLAN.md`):**
 
 | Area                                                                                        | Status                     | Notes                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
