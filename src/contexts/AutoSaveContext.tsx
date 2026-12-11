@@ -25,6 +25,10 @@ import type { TextToolArgs } from '../tools/text.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
+// Backoff for retrying a failed startup read of the stored slot (PEWORK-66): doubles from the base up
+// to the cap, for as long as the provider is mounted.
+const STARTUP_READ_RETRY_BASE_MS = 500;
+const STARTUP_READ_RETRY_MAX_MS = 30_000;
 
 /** Whether two records describe the same stored copy, not merely the same document. */
 function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
@@ -148,9 +152,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // PEWORK-66: the stored slot may hold a copy from an earlier session that the user has not been able
   // to act on yet. While this hold is set, nothing in this session may overwrite or delete that slot:
   // no autosave write and no clear on Save, Text Cancel or a document switch. It is set from mount
-  // until the startup check ends, and stays set if the check found a copy while the current document
-  // already had unsaved work (the offer arrived after the work began, so editing on was not a choice
-  // made with the offer in view). It is lifted when the check finds nothing or fails, when the offer
+  // until a startup read succeeds (a failed read is retried and keeps it), and stays set if the check
+  // found a copy while the current document already had unsaved work (the offer arrived after the work
+  // began, so editing on was not a choice made with the offer in view). It is lifted when a read
+  // confirms the slot is empty, when the offer
   // appears before any unsaved work, on a Recover that opens the copy, and on a Dismiss that deleted
   // it. Lifting it re-runs the save effect, so work made during the hold is then saved normally.
   const [recoveryHold, setRecoveryHoldState] = useState(() => isAutosaveAvailable());
@@ -241,28 +246,40 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   useEffect(() => {
     if (!isAutosaveAvailable()) return;
     let cancelled = false;
-    let found = false;
-    loadAutosave()
-      .then((record) => {
-        if (!cancelled && record) {
-          found = true;
-          decideHoldRef.current = true;
-          setAutosaveMetadata(record.metadata);
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
+    // A failed read says nothing about the slot: a copy may be there that the user has not been
+    // offered. So a failure ends only the visible check (the editor must not wait on storage) and keeps
+    // the hold: no write and no clear until a read succeeds. The read is retried with a capped backoff;
+    // a retry that finds the copy offers it exactly as a first read would, and one that confirms the
+    // slot is empty lifts the hold.
+    const check = () => {
+      loadAutosave().then(
+        (record) => {
+          if (cancelled) return;
+          setIsCheckingAutosave(false);
+          if (record) {
+            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
+            decideHoldRef.current = true;
+            setAutosaveMetadata(record.metadata);
+          } else {
+            setRecoveryHold(false);
+          }
+        },
+        (error) => {
+          if (cancelled) return;
+          if (failures === 0) console.error('AutoSave: Failed to check for existing autosave', error);
+          setIsCheckingAutosave(false);
+          const delay = Math.min(STARTUP_READ_RETRY_BASE_MS * 2 ** failures, STARTUP_READ_RETRY_MAX_MS);
+          failures += 1;
+          retryTimer = setTimeout(check, delay);
         }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          console.error('AutoSave: Failed to check for existing autosave', error);
-        }
-      })
-      .finally(() => {
-        if (cancelled) return;
-        setIsCheckingAutosave(false);
-        // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
-        if (!found) setRecoveryHold(false);
-      });
+      );
+    };
+    check();
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [setRecoveryHold]);
 
