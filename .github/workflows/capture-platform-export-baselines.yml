@@ -154,18 +154,18 @@ jobs:
         shell: bash
         env:
           SNAPSHOT_PLATFORM: ${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}
-          PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PLAYWRIGHT_CHROME_VERSION: ${{ steps.setup-chrome.outputs.chrome-version }}
         run: |
           node --input-type=module <<'NODE'
-          import { execFileSync } from 'node:child_process';
           import { writeFileSync } from 'node:fs';
 
-          import { CHROME_FOR_TESTING_VERSION, getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
+          import { CHROME_FOR_TESTING_VERSION } from './scripts/chrome-for-testing.ts';
 
-          const executablePath = process.env.PLAYWRIGHT_CHROME_PATH ?? getChromeForTestingExecutablePath();
-          const actualVersion = execFileSync(executablePath, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/).at(-1);
+          const actualVersion = process.env.PLAYWRIGHT_CHROME_VERSION?.trim() ?? '';
           if (actualVersion !== CHROME_FOR_TESTING_VERSION) {
-            throw new Error(`Expected Chrome for Testing ${CHROME_FOR_TESTING_VERSION}, found ${actualVersion ?? 'an unknown version'}`);
+            throw new Error(
+              `Expected Chrome for Testing ${CHROME_FOR_TESTING_VERSION}, found ${actualVersion || 'an unknown version'}`
+            );
           }
           const directory = `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/${process.env.SNAPSHOT_PLATFORM}`;
           writeFileSync(`${directory}/browser-version.txt`, `${actualVersion}\n`);
