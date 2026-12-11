@@ -289,7 +289,7 @@ const DesktopHeader = () => {
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
   const { confirmDiscard } = useUnsavedChanges();
-const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
+  const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
 
   const { theme, toggleTheme } = useTheme();
   const fitScale = useWorkspaceFitScale();
