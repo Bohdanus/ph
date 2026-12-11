@@ -255,7 +255,7 @@ const counter: Counter = { calls: [], installed: false, lastInputAt: 0 };
 const classify = (stack: string): ProcessorCall['caller'] => {
   // The first application frame below this wrapper names the caller.
   for (const line of stack.split('\n').slice(1)) {
-    if (line.includes('/e2e/bench/')) continue;
+    if (line.replaceAll('\\', '/').includes('/scripts/e2e-bench/')) continue;
     if (line.includes('/src/contexts/materialization')) return 'durable materialization';
     if (line.includes('/src/contexts/useHistory') || line.includes('/src/contexts/history-replay'))
       return 'legacy replay (useHistory)';

@@ -165,7 +165,7 @@ jobs:
         run: npm run lint:check
 
       - name: Type-check
-        # `tsc -b` builds tsconfig.app.json, tsconfig.node.json and tsconfig.e2e.json,
+        # `tsc -b` builds tsconfig.app.json, tsconfig.node.json, tsconfig.e2e.json and tsconfig.e2e-bench.json,
         # so this also type-checks the Playwright specs and their helper unit tests.
         run: npm run tsc
 
@@ -274,7 +274,7 @@ jobs:
         # ship the moment the coverage run broke for an unrelated reason.
         #
         # No type-check step: the `ci` job's `npm run tsc` is `tsc -b`, which builds
-        # tsconfig.e2e.json along with the app and node projects, so a second scoped run
+        # tsconfig.e2e.json and tsconfig.e2e-bench.json along with the app and node projects, so a second scoped run
         # here could only repeat it.
         #
         # Per-file floors use the reviewed Istanbul baseline: statements 50%, branches

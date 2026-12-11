@@ -4,7 +4,7 @@
 - Date: 2026-12-11
 - Card: PEWORK-242 (FLT-04), a spike. No production code changed.
 - Baseline measured: `main` at `8178ce40c`
-- Harness: `e2e/bench/` (see [How to rerun](#how-to-rerun))
+- Harness: `scripts/e2e-bench/` (see [How to rerun](#how-to-rerun))
 
 ## Decision
 
@@ -94,7 +94,7 @@ WebGL2 Gaussian split, median ms (upload / compute to a 1-pixel fence / full rea
 
 Compute alone, what a GPU-resident preview that never reads back would pay, is 7 to 216 ms.
 
-**Byte identity.** The prototype (`e2e/bench/webgl2-gaussian-prototype.ts`) ports the reference's
+**Byte identity.** The prototype (`scripts/e2e-bench/webgl2-gaussian-prototype.ts`) ports the reference's
 integer passes: RGBA8UI in, an RGBA16UI intermediate holding the reference's 16-bit pass-1 values,
 weights from `gaussianWeights()` in an R32I texture, integer division for un-premultiplying. Every
 WebGL2 Gaussian output, with either readback, matched `gaussianBlurRgba8` with 0 differing bytes;
@@ -304,12 +304,12 @@ extrapolated by 4 %. Undo at 24 MP was not measured, because the commands refuse
 
 ## How to rerun
 
-The benchmark is never collected by the default e2e run: it is `e2e/bench/filter-cost.bench.ts`,
+The benchmark is never collected by the default e2e run: it is `scripts/e2e-bench/filter-cost.bench.ts`,
 not a `.spec.ts`, it has its own config, and it skips unless `PH_BENCH=1`. It starts its own Vite
 dev server on port 5199 and launches system Chrome.
 
 ```sh
-PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
+PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts
 ```
 
 Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24), `PH_BENCH_RUNS=3`,
@@ -318,10 +318,10 @@ the machine above, 15 of them the CPU Gaussian at r = 64. Every sample is writte
 `test-results/bench/filter-cost-<timestamp>.json` (not committed) and medians are printed as
 `[bench]` lines. Test photos are generated in the page and cached in `test-results/bench-fixtures/`.
 
-| File                                     | Role                                                                |
-| ---------------------------------------- | ------------------------------------------------------------------- |
-| `e2e/bench/filter-cost.bench.ts`         | Runner: launches Chrome, drives the UI, samples RSS, writes results |
-| `e2e/bench/filter-cost-page.ts`          | In-page kernels, processor counter, round trips, paint waiters      |
-| `e2e/bench/webgl2-gaussian-prototype.ts` | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
-| `e2e/bench/process-memory.ts`            | `ps` sampler for the browser's process tree                         |
-| `e2e/bench/playwright.bench.config.ts`   | Separate config: dev server and the "Google Chrome" project         |
+| File                                             | Role                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------- |
+| `scripts/e2e-bench/filter-cost.bench.ts`         | Runner: launches Chrome, drives the UI, samples RSS, writes results |
+| `scripts/e2e-bench/filter-cost-page.ts`          | In-page kernels, processor counter, round trips, paint waiters      |
+| `scripts/e2e-bench/webgl2-gaussian-prototype.ts` | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
+| `scripts/e2e-bench/process-memory.ts`            | `ps` sampler for the browser's process tree                         |
+| `scripts/e2e-bench/playwright.bench.config.ts`   | Separate config: dev server and the "Google Chrome" project         |

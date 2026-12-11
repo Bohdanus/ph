@@ -50,6 +50,28 @@
       "platforms": ["linux", "windows"]
     },
     {
+      "specId": "1c0c93b81fcd353e3185-0a3e2313b3ec25cd5525",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "fallback (software) adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "specId": "1c0c93b81fcd353e3185-3c1cea26169def04714c",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "default adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
       "specId": "8aacc00ed9d320747112-a50e9f63385faaf6da3d",
       "projectId": "Google Chrome",
       "file": "webgpu-storage-self-test.spec.ts",
