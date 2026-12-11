@@ -4,7 +4,10 @@ import type { FilterToolArgs } from '../tools/filter.ts';
 import { saveLastSettings } from '../util/settings.ts';
 
 /**
- * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240).
+ * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240), and
+ * so is a filter command's dialog session, `Filter ▸ Blur ▸ Gaussian Blur…` (PEWORK-245,
+ * `useFilterDialog`). Both register here as draft owners, so the tool switch, the layer commands,
+ * export and autosave treat a dialog's preview exactly as they treat the gallery's.
  *
  * Every other preview in the app is committed when the user moves on: `goToTool` runs an unscoped
  * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history
@@ -26,16 +29,21 @@ import { saveLastSettings } from '../util/settings.ts';
 /** The document a draft belongs to. */
 export type DraftDocument = Readonly<{ documentId: string; documentRevision: number }>;
 
-export type FilterGalleryDraft = DraftDocument &
+/** What any filter draft holds to own its preview: its document, its layer and the record it installed. */
+export type FilterPreviewDraft = DraftDocument &
   Readonly<{
     layerId: LayerId;
-    /** The stack last previewed (or refused) for this layer; Apply commits only this stack. */
-    stack: FilterStack;
     /**
      * The preview record this draft installed in the layer's slot, or `null` while it shows none
-     * (the stack was refused, or Apply has already removed the preview).
+     * (the stack was refused, the preview is switched off, or Apply has already removed it).
      */
     entry: LayerPreviewRecord | null;
+  }>;
+
+export type FilterGalleryDraft = FilterPreviewDraft &
+  Readonly<{
+    /** The stack last previewed (or refused) for this layer; Apply commits only this stack. */
+    stack: FilterStack;
   }>;
 
 type PreviewSlots = Readonly<Record<LayerId, LayerPreviewRecord | undefined>>;
@@ -52,7 +60,7 @@ export const sameDraftDocument = (draft: DraftDocument, current: DraftDocument):
  * Whether the draft's preview is still exactly the record it installed, in the same document. A
  * draft that installed nothing owns nothing.
  */
-export function ownsPreviewSlot(draft: FilterGalleryDraft, current: DraftDocument, previews: PreviewSlots): boolean {
+export function ownsPreviewSlot(draft: FilterPreviewDraft, current: DraftDocument, previews: PreviewSlots): boolean {
   return draft.entry !== null && sameDraftDocument(draft, current) && previews[draft.layerId] === draft.entry;
 }
 
@@ -61,7 +69,7 @@ export function ownsPreviewSlot(draft: FilterGalleryDraft, current: DraftDocumen
  * nothing. Returns whether a preview was removed.
  */
 export function releaseDraftPreview(
-  draft: FilterGalleryDraft,
+  draft: FilterPreviewDraft,
   current: DraftDocument,
   previews: PreviewSlots,
   cancelLayerPreview: (layerId: LayerId) => void
@@ -71,11 +79,12 @@ export function releaseDraftPreview(
   return true;
 }
 
-/** A mounted gallery, as the commands that must not commit its draft see it. */
+/** A mounted gallery or an open filter dialog, as the commands that must not commit its draft see it. */
 export type FilterGalleryDraftOwner = Readonly<{
   /**
    * Ends the draft, removing only the preview record it installed. `emptyPanel` asks the gallery
-   * to empty the stack its panel shows, for a discard the panel stays open through.
+   * to empty the stack its panel shows, for a discard the panel stays open through. A filter dialog
+   * closes, as Cancel would, either way.
    */
   discard: (emptyPanel: boolean) => void;
   /**
@@ -85,10 +94,10 @@ export type FilterGalleryDraftOwner = Readonly<{
   preview: () => LayerPreviewRecord | null;
 }>;
 
-/** The open galleries, for the commands that must not commit a draft. */
+/** The open galleries and filter dialogs, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
 
-/** Registers a mounted gallery; returns the unregister function. */
+/** Registers a mounted gallery or an open filter dialog; returns the unregister function. */
 export function registerFilterGalleryDraftOwner(owner: FilterGalleryDraftOwner): () => void {
   draftOwners.add(owner);
   return () => {

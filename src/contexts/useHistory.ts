@@ -18,7 +18,7 @@ import { updateHistoryTimeline } from './history-timeline.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
-import { durableEntryTitle } from './history-provenance.ts';
+import { durableEntryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -63,7 +63,8 @@ export function getHistoryItemTitle(item: HistoryItem) {
   }
 
   if (actionName === TOOL_ACTION) {
-    return (args as ToolArgs).toolName;
+    // A filter command's state is named for its filter ("Gaussian Blur"); see `toolArgsHistoryTitle`.
+    return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
 
   if (actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
@@ -150,7 +151,7 @@ export function selectHistoryPanelProjection(input: HistoryPanelProjectionInput)
       return { source: 'legacy', rows: legacyRows };
     }
     const legacyTitle = getHistoryItemTitle(item);
-    const durableTitle = durableEntryTitle(entry.provenance);
+    const durableTitle = durableEntryTitle(entry.provenance, entry.operation);
     if (legacyTitle !== durableTitle || Boolean(item.disabled) !== !entry.enabled) {
       return { source: 'legacy', rows: legacyRows };
     }
