@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "oldPin": "158.0.8127.36",
+  "newPin": "156.0.8078.80",
+  "captures": {
+    "linux": {
+      "browserVersion": "156.0.8078.80",
+      "sourceSha": "2959ddb4c46b26a139684b68a244ce831f3f77cd",
+      "workflowSha": "4380325d008e30737a2366f15157b287258c931e",
+      "runId": 48862163034,
+      "runAttempt": 1,
+      "files": {
+        "drawing.avif.png": "d8d1211a2c1f94dde239c708dd8ac5e0a11611e2fbdc1add9645eca053a8465b",
+        "drawing.bmp.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.gif.png": "888ba615e952353c0350be00c6d8733b72881cf081acde01436c0cd4cd2d7182",
+        "drawing.jpeg.png": "997683373df9345b3fd42eb02ff9409d52c0ccba1b1e12185af13e38ac97b78c",
+        "drawing.png.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.svg.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.webp.png": "a692e76ff5e2e4b424a98fa3dc02ea58751780ad5858940438d10469d8cf3d0c"
+      }
+    },
+    "darwin": {
+      "browserVersion": "156.0.8078.80",
+      "sourceSha": "2959ddb4c46b26a139684b68a244ce831f3f77cd",
+      "workflowSha": "4380325d008e30737a2366f15157b287258c931e",
+      "runId": 48862163034,
+      "runAttempt": 1,
+      "files": {
+        "drawing.avif.png": "c3e90aae864394e7531c91df0ec6af9ce63ec47c68c8f8beca3189b9776255ce",
+        "drawing.bmp.png": "f40c0c77ef0f0e53ec8b66841fdc2145c020be7681daeea03acf4d5ab8cdf424",
+        "drawing.gif.png": "f40c0c77ef0f0e53ec8b66841fdc2145c020be7681daeea03acf4d5ab8cdf424",
+        "drawing.jpeg.png": "f4df9acf66d4ccb5a3372a9a4aa54eaa246f55f805f5663492bc1d6ef0f0756a",
+        "drawing.png.png": "f40c0c77ef0f0e53ec8b66841fdc2145c020be7681daeea03acf4d5ab8cdf424",
+        "drawing.svg.png": "f40c0c77ef0f0e53ec8b66841fdc2145c020be7681daeea03acf4d5ab8cdf424",
+        "drawing.webp.png": "6c5e984ff6906eb8fb7d2270884d6fc80f7e8434a9aa57c6776269bb2709d1df"
+      }
+    },
+    "win32": {
+      "browserVersion": "156.0.8078.80",
+      "sourceSha": "2959ddb4c46b26a139684b68a244ce831f3f77cd",
+      "workflowSha": "4380325d008e30737a2366f15157b287258c931e",
+      "runId": 48862163034,
+      "runAttempt": 1,
+      "files": {
+        "drawing.avif.png": "d8d1211a2c1f94dde239c708dd8ac5e0a11611e2fbdc1add9645eca053a8465b",
+        "drawing.bmp.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.gif.png": "888ba615e952353c0350be00c6d8733b72881cf081acde01436c0cd4cd2d7182",
+        "drawing.jpeg.png": "997683373df9345b3fd42eb02ff9409d52c0ccba1b1e12185af13e38ac97b78c",
+        "drawing.png.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.svg.png": "9aa67a40c29c3a12f062da5b6d21a6d39512999ae651705da1cc3315232d4234",
+        "drawing.webp.png": "a692e76ff5e2e4b424a98fa3dc02ea58751780ad5858940438d10469d8cf3d0c"
+      }
+    }
+  }
+}
