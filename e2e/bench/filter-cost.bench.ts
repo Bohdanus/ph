@@ -7,7 +7,8 @@
  *
  *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
  *
- * Optional: `PH_BENCH_SIZES=4,12` (megapixel labels), `PH_BENCH_RUNS=3`, `PH_BENCH_PARTS=env,kernels,roundtrip,app`.
+ * Optional: `PH_BENCH_SIZES=4,12` (megapixel labels), `PH_BENCH_RUNS=3`, `PH_BENCH_PARTS=env,kernels,roundtrip,app`,
+ * `PH_BENCH_KERNELS=WebGL2` (run only kernels whose name contains one of these comma-separated strings).
  *
  * It writes every sample to `test-results/bench/filter-cost-<timestamp>.json` and prints medians.
  * The browser is launched as a server so its process tree can be sampled with `ps` for peak RSS.
@@ -27,6 +28,7 @@ type PageModule = typeof import('./filter-cost-page');
 const ENABLED = process.env.PH_BENCH === '1';
 const PAGE_MODULE = '/e2e/bench/filter-cost-page.ts';
 const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 3));
+const KERNEL_FILTER = process.env.PH_BENCH_KERNELS ? process.env.PH_BENCH_KERNELS.split(',') : null;
 const PARTS = new Set((process.env.PH_BENCH_PARTS ?? 'env,kernels,roundtrip,app').split(','));
 const ALL_SIZES = [
   { label: '4MP', width: 2304, height: 1728 },
@@ -195,6 +197,7 @@ test.describe('filter cost benchmark (PEWORK-242)', () => {
     > = {};
     results.kernels = kernels;
     const run = async (sizeLabel: string, name: string, op: KernelOp) => {
+      if (KERNEL_FILTER && !KERNEL_FILTER.some((part) => name.includes(part))) return;
       kernels[sizeLabel] ??= {};
       const entry = (kernels[sizeLabel][name] ??= { samples: [] });
       for (let i = 0; i < RUNS; i++) {
@@ -213,11 +216,15 @@ test.describe('filter cost benchmark (PEWORK-242)', () => {
       await run(size.label, 'invert app processor (canvas + getImageData + putImageData)', {
         kind: 'invert-processor',
       });
-      await run(size.label, 'invert WebGL2 runner (src/filters, Uint32 readback)', { kind: 'invert-webgl2-runner' });
+      await run(size.label, 'invert WebGL2 runner (src/filters)', { kind: 'invert-webgl2-runner' });
       for (const radius of [2, 10, 64]) {
         await run(size.label, `gaussian CPU r=${radius}`, { kind: 'gaussian-cpu', radius, keepReference: true });
         if (radius === 10)
           await run(size.label, `gaussian CPU Uint16 pass-1 r=${radius}`, { kind: 'gaussian-cpu-uint16', radius });
+        await run(size.label, `gaussian WebGL2 runner r=${radius} (src/filters)`, {
+          kind: 'gaussian-webgl2-runner',
+          radius,
+        });
         await run(size.label, `gaussian WebGL2 prototype r=${radius} (UNORM readback)`, {
           kind: 'gaussian-webgl2',
           radius,

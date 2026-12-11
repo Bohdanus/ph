@@ -36,6 +36,7 @@ type RunnerModule = {
       stack: { version: 1; filters: { id: string; type: string; enabled: boolean }[] },
       mask: Uint8Array | null
     ): Uint8ClampedArray;
+    gaussianBlur(pixels: Uint8ClampedArray, width: number, height: number, radius: number): Uint8ClampedArray;
   } | null;
 };
 type ProcessorsModule = { toolProcessors: Record<string, { imageProcessor: ImageProcessor }> };
@@ -65,7 +66,8 @@ export type KernelOp =
   | { kind: 'invert-webgl2-runner' }
   | { kind: 'gaussian-cpu'; radius: number; keepReference: boolean }
   | { kind: 'gaussian-cpu-uint16'; radius: number }
-  | { kind: 'gaussian-webgl2'; radius: number; readback: 'unorm' | 'uint' };
+  | { kind: 'gaussian-webgl2'; radius: number; readback: 'unorm' | 'uint' }
+  | { kind: 'gaussian-webgl2-runner'; radius: number };
 
 export type KernelResult = {
   ms: number;
@@ -207,6 +209,15 @@ export async function runKernel(op: KernelOp): Promise<KernelResult> {
     case 'gaussian-cpu-uint16': {
       const started = performance.now();
       const output = gaussianBlurRgba8Uint16(source, width, height, op.radius);
+      const ms = performance.now() - started;
+      const reference = state.reference?.radius === op.radius ? state.reference.pixels : null;
+      return { ms, ...(reference ? compare(output, reference) : {}) };
+    }
+    case 'gaussian-webgl2-runner': {
+      const runner = modules().runner.getWebGL2FilterRunner();
+      if (!runner) throw new Error('no WebGL2 runner');
+      const started = performance.now();
+      const output = runner.gaussianBlur(source, width, height, op.radius);
       const ms = performance.now() - started;
       const reference = state.reference?.radius === op.radius ? state.reference.pixels : null;
       return { ms, ...(reference ? compare(output, reference) : {}) };
