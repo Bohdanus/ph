@@ -405,7 +405,7 @@ function parseCompositeGrid(value: unknown): CompositeGrid {
  * Checks the colour policy (contracts/color.ts, PH-04) on premultiplied samples: RGB finite
  * (it may be negative or exceed alpha), alpha finite in [0, 1].
  */
-function assertPremultipliedSamples(pixels: Float32Array, what: string): void {
+export function assertPremultipliedSamples(pixels: Float32Array, what: string): void {
   for (let i = 0; i < pixels.length; i += 4) {
     const a = pixels[i + 3];
     if (!Number.isFinite(pixels[i]) || !Number.isFinite(pixels[i + 1]) || !Number.isFinite(pixels[i + 2])) {
@@ -427,7 +427,24 @@ function requireTileId(value: unknown, field: string): TileId {
 /** Per request: each tile id's version, and whether its content was already given. */
 type IdUse = Map<TileId, { version: number; content: boolean }>;
 
-function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string, ids: IdUse): CompositeTile[] {
+/** How the sender checks a request before posting it. See `parseWorkerRequest`. */
+export type ParseRequestOptions = {
+  /**
+   * True for identified tile content the sender will NOT post, because it sends a reference to
+   * an earlier upload instead. Such content is still checked for shape (a Float32Array of the
+   * tile's size), but its samples are not scanned: they do not cross the boundary, and the
+   * worker renders the upload it validated. The worker never passes this option.
+   */
+  notSent?: (tileId: TileId, tileVersion: number) => boolean;
+};
+
+function parseCompositeTiles(
+  value: unknown,
+  grid: CompositeGrid,
+  field: string,
+  ids: IdUse,
+  options: ParseRequestOptions
+): CompositeTile[] {
   if (!Array.isArray(value)) throw new WorkerProtocolError(`${field} must be an array`);
   const tilesX = Math.ceil(grid.width / grid.tileSize);
   const tilesY = Math.ceil(grid.height / grid.tileSize);
@@ -472,7 +489,9 @@ function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string,
     if (content.length !== w * h * 4) {
       throw new WorkerProtocolError(`${at} must hold ${w} x ${h} x 4 samples`);
     }
-    assertPremultipliedSamples(content, at);
+    if (!identity || !options.notSent?.(identity.tileId, identity.tileVersion)) {
+      assertPremultipliedSamples(content, at);
+    }
     return identity
       ? { tx, ty, content: localFloat32(content), ...identity }
       : { tx, ty, content: localFloat32(content) };
@@ -486,7 +505,7 @@ function requireOffset(value: unknown, field: string): number {
   return value;
 }
 
-function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec {
+function parseCompositeSpec(value: unknown, grid: CompositeGrid, options: ParseRequestOptions): CompositeSpec {
   if (!isRecord(value)) throw new WorkerProtocolError('spec must be an object');
   const ids: IdUse = new Map();
   if (value.mode === 'translate') {
@@ -494,7 +513,7 @@ function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec 
       mode: 'translate',
       dx: requireOffset(value.dx, 'dx'),
       dy: requireOffset(value.dy, 'dy'),
-      tiles: parseCompositeTiles(value.tiles, grid, 'source', ids),
+      tiles: parseCompositeTiles(value.tiles, grid, 'source', ids, options),
     };
   }
   if (value.mode === 'normal') {
@@ -510,7 +529,7 @@ function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec 
         if (typeof opacity !== 'number' || !(opacity >= 0 && opacity <= 1)) {
           throw new WorkerProtocolError(`layer ${n} opacity must be a number in [0, 1]`);
         }
-        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`, ids) };
+        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`, ids, options) };
       }),
     };
   }
@@ -552,8 +571,12 @@ function parseOperation(value: unknown): TileOperation {
 /**
  * Validates a request as the worker receives it and returns a new object holding only the
  * known fields. The tile pixels are the received (already transferred) array, not a copy.
+ *
+ * Every sample that is posted is checked, on both sides. A sender checking a request before
+ * posting it may name, with `options.notSent`, identified content it will replace by a
+ * reference; that content's shape is checked but not its samples (PEWORK-88 slice 8).
  */
-export function parseWorkerRequest(value: unknown): WorkerRequest {
+export function parseWorkerRequest(value: unknown, options: ParseRequestOptions = {}): WorkerRequest {
   if (!isRecord(value)) throw new WorkerProtocolError('request must be an object');
   const identity = requireIdentity(value);
   switch (value.type) {
@@ -590,7 +613,7 @@ export function parseWorkerRequest(value: unknown): WorkerRequest {
         operationId,
         revision,
         grid,
-        spec: parseCompositeSpec(value.spec, grid),
+        spec: parseCompositeSpec(value.spec, grid, options),
         output: parseCompositeOutput(value.output),
       };
     }

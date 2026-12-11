@@ -477,3 +477,34 @@ describe('presenting (protocol version 4)', () => {
     expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
   });
 });
+
+describe('the sender skips samples it does not send (slice 8)', () => {
+  const bad = () => {
+    const t = tile(0, 0);
+    t[1] = Number.NaN;
+    return t;
+  };
+  const withIds = (a: Float32Array, b: Float32Array) =>
+    withTiles([
+      { tx: 0, ty: 0, content: a, tileId: 'a', tileVersion: 1 },
+      { tx: 1, ty: 0, content: b, tileId: 'b', tileVersion: 1 },
+    ]);
+
+  it('without the option, every sample is scanned: the worker always parses this way', () => {
+    expect(() => parseWorkerRequest(withIds(bad(), tile(1, 0)))).toThrow(/tile 0,0: non-finite RGB/);
+  });
+
+  it('skips the scan only for the identified content it names, at that version', () => {
+    const onlyA = { notSent: (id: string | number) => id === 'a' };
+    expect(() => parseWorkerRequest(withIds(bad(), tile(1, 0)), onlyA)).not.toThrow();
+    expect(() => parseWorkerRequest(withIds(tile(0, 0), bad()), onlyA)).toThrow(/tile 1,0: non-finite RGB/);
+    const otherVersion = { notSent: (id: string | number, version: number) => id === 'a' && version === 2 };
+    expect(() => parseWorkerRequest(withIds(bad(), tile(1, 0)), otherVersion)).toThrow(/tile 0,0/);
+  });
+
+  it('still checks the shape of skipped content, and always scans anonymous tiles', () => {
+    const all = { notSent: () => true };
+    expect(() => parseWorkerRequest(withIds(new Float32Array(4), tile(1, 0)), all)).toThrow(/2 x 2 x 4 samples/);
+    expect(() => parseWorkerRequest(withTiles([{ tx: 0, ty: 0, content: bad() }]), all)).toThrow(/non-finite RGB/);
+  });
+});

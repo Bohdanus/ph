@@ -3,14 +3,21 @@
  * readback on the present path. The page transfers a placeholder canvas's OffscreenCanvas to the
  * worker; the worker draws frames into it (WebGPU when it renders on the GPU, 2D on the CPU).
  *
- * The canvas is read back IN THE TEST ONLY: after the worker reports a present, the page waits
- * two animation frames and draws the placeholder into a 2D canvas, then `getImageData`. That
- * returns straight-alpha 8-bit sRGB. Expected values are the CPU reference (the same as every
- * earlier slice) converted with the display policy (display-encode.ts). Comparison is in
- * premultiplied 8-bit units, where the canvas stores the frame:
+ * The canvas is read back IN THE TEST ONLY: the page draws the placeholder into a 2D canvas and
+ * calls `getImageData`, which returns straight-alpha 8-bit sRGB. The worker's reply means the GPU
+ * finished the present, not that the placeholder shows it: after two presents a few milliseconds
+ * apart the placeholder was seen one animation frame behind, and waiting a fixed two frames was
+ * not always enough. So after each reply the page reads the placeholder once per animation frame
+ * until it shows the expected frame, a bounded number of times, and a few times more to see that
+ * it stays (`watch`). Every read is labelled with the frame it matches, so a failure names what
+ * the canvas showed.
+ *
+ * Expected values are the CPU reference (the same as every earlier slice) converted with the
+ * display policy (display-encode.ts). Comparison is in premultiplied 8-bit units, where the
+ * canvas stores the frame:
  *  - alpha: |A - a * 255| <= 1 (one quantization to 8 bits);
  *  - colour: |S * A / 255 - e * a * 255| <= 2, where S is the probed straight byte and e the
- *    encoded straight value. Budget: the canvas's 8-bit rounding (0.5), the probe's
+ *    encoded straight value. Budget: the canvas's 8-bit rounding (0.5), the read's
  *    unpremultiply rounding (0.5), and on the 2D path the encoder's table (one straight step,
  *    at most one premultiplied step) or the 2D canvas's own premultiply rounding (0.5).
  * The test images have HDR (above 1) and negative straight RGB, and alpha 0, 1 and between, so
@@ -32,6 +39,8 @@ type Tile = { tx: number; ty: number; content: Float32Array; tileId?: string; ti
 type TestData = { makeImage(): Img; tilesOf(img: Img): Tile[] };
 type WorkerMode = 'as-found' | 'hide-gpu' | { loseAtPresents: number[] };
 type Deviation = { colour: number; alpha: number; clippedHigh: number; clippedLow: number; transparent: number };
+type WatchLimits = { frames: number; hold: number; colour: number; alpha: number };
+type Watched = { seen: string[]; deviation: Deviation };
 /** The parts of a composite outcome the page reads. */
 type Outcome = {
   status: string;
@@ -49,7 +58,7 @@ type Outcome = {
     };
   };
 };
-type Check = Deviation & {
+type Check = {
   kind: string;
   status: string;
   path?: string;
@@ -57,6 +66,9 @@ type Check = Deviation & {
   pixels: string;
   canvas: Record<string, unknown> | null | undefined;
   size: number[];
+  /** What the canvas showed before (`blank` for the first check). */
+  before: string;
+  watched: Watched;
 };
 /** Installed on the page by `beforeEach`. */
 type Helpers = {
@@ -69,8 +81,18 @@ type Helpers = {
    */
   createWorker(mode: WorkerMode): unknown;
   nextFrame(): Promise<void>;
-  /** TEST ONLY: the placeholder's pixels after two animation frames, straight-alpha 8-bit. */
-  probe(canvas: HTMLCanvasElement): Promise<Uint8ClampedArray>;
+  /**
+   * TEST ONLY: reads the placeholder once per animation frame until it shows `want`, for at most
+   * `limits.frames` reads, then `limits.hold` more reads to see that it stays. Each read is
+   * labelled with the first candidate it matches within the tolerances, `blank` (all zero) or
+   * `other`. `deviation` is the last read's against `want`.
+   */
+  watch(
+    canvas: HTMLCanvasElement,
+    candidates: [string, Float32Array][],
+    want: string,
+    limits: WatchLimits
+  ): Promise<Watched>;
   /** The largest deviation of probed bytes from the display policy applied to `pixels`. */
   compare(bytes: Uint8ClampedArray, pixels: Float32Array): Deviation;
 };
@@ -82,6 +104,32 @@ const SCOPES = [
 
 const COLOUR_TOLERANCE = 2;
 const ALPHA_TOLERANCE = 1;
+/**
+ * Reads of the placeholder after a reply: at most 10, one per animation frame, until it shows the
+ * expected frame, then 3 more. Measured on Apple metal-3: after two presents a few milliseconds
+ * apart (the burst, and a present retried on a new device) the first read, one frame after the
+ * reply, often showed the previous frame; the expected one always showed by the second read and
+ * stayed.
+ */
+const WATCH: WatchLimits = { frames: 10, hold: 3, colour: COLOUR_TOLERANCE, alpha: ALPHA_TOLERANCE };
+
+/**
+ * The canvas showed `want` within the watch and kept showing it, within the tolerances; before
+ * it, only what is listed in `before` (frames presented earlier, or `blank`). Never anything else:
+ * not a superseded or cancelled frame, not a mix.
+ */
+function expectShown(watched: Watched, want: string, before: string[], what: string): void {
+  const reads = `${what}: canvas reads, one per animation frame: ${watched.seen.join(', ')}`;
+  const first = watched.seen.indexOf(want);
+  expect(first, reads).toBeGreaterThanOrEqual(0);
+  expect(
+    watched.seen.slice(0, first).filter((label) => !before.includes(label)),
+    reads
+  ).toEqual([]);
+  expect(watched.seen.slice(first), reads).toEqual(Array(WATCH.hold + 1).fill(want));
+  expect(watched.deviation.colour, reads).toBeLessThanOrEqual(COLOUR_TOLERANCE);
+  expect(watched.deviation.alpha, reads).toBeLessThanOrEqual(ALPHA_TOLERANCE);
+}
 
 test.describe('presenting from the render worker (PEWORK-88 slice 7)', () => {
   test.beforeEach(async ({ page }) => {
@@ -96,6 +144,14 @@ test.describe('presenting from the render worker (PEWORK-88 slice 7)', () => {
           seed = (seed * 1664525 + 1013904223) >>> 0;
           return seed / 2 ** 32;
         };
+      };
+      const read = (canvas: HTMLCanvasElement) => {
+        const copy = document.createElement('canvas');
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const ctx = copy.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
+        ctx.drawImage(canvas, 0, 0);
+        return ctx.getImageData(0, 0, copy.width, copy.height).data;
       };
       const helpers: Helpers = {
         createWorker(mode) {
@@ -165,15 +221,27 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
             requestAnimationFrame(() => resolve());
           });
         },
-        async probe(canvas) {
-          await helpers.nextFrame();
-          await helpers.nextFrame();
-          const copy = document.createElement('canvas');
-          copy.width = canvas.width;
-          copy.height = canvas.height;
-          const ctx = copy.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
-          ctx.drawImage(canvas, 0, 0);
-          return ctx.getImageData(0, 0, copy.width, copy.height).data;
+        async watch(canvas, candidates, want, limits) {
+          const target = candidates.find(([label]) => label === want)?.[1];
+          if (!target) throw new Error(`no candidate ${want}`);
+          const label = (bytes: Uint8ClampedArray) => {
+            if (bytes.every((b) => b === 0)) return 'blank';
+            for (const [name, pixels] of candidates) {
+              const d = helpers.compare(bytes, pixels);
+              if (d.colour <= limits.colour && d.alpha <= limits.alpha) return name;
+            }
+            return 'other';
+          };
+          const seen: string[] = [];
+          let bytes: Uint8ClampedArray;
+          for (;;) {
+            await helpers.nextFrame();
+            bytes = read(canvas);
+            seen.push(label(bytes));
+            const first = seen.indexOf(want);
+            if (first >= 0 ? seen.length - 1 - first >= limits.hold : seen.length >= limits.frames) break;
+          }
+          return { seen, deviation: helpers.compare(bytes, target) };
         },
         compare(bytes, pixels) {
           const exact = E.displayPremultiplied(pixels) as Float32Array;
@@ -203,7 +271,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
     }, testInfo) => {
       test.setTimeout(120_000);
       const run = await page.evaluate(
-        async ({ urls, hideGpu }) => {
+        async ({ urls, hideGpu, watchLimits }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
           const R = await import(/* @vite-ignore */ urls.ref);
           const h = (globalThis as unknown as { __pework88present: Helpers }).__pework88present;
@@ -224,8 +292,11 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
           const attached = await client.attachCanvas(placeholder.transferControlToOffscreen());
 
           const checks: Check[] = [];
+          const shown: [string, Float32Array][] = [];
           const record = async (kind: string, outcome: Outcome, expected: Float32Array) => {
-            const bytes = await h.probe(placeholder);
+            const before = shown.at(-1)?.[0] ?? 'blank';
+            shown.push([kind, expected]);
+            const watched = await h.watch(placeholder, shown, kind, watchLimits);
             checks.push({
               kind,
               status: outcome.status,
@@ -234,7 +305,8 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
               pixels: outcome.frame ? (outcome.frame.pixels === null ? 'none' : 'sent') : 'n/a',
               canvas: outcome.frame?.stats.canvas,
               size: [placeholder.width, placeholder.height],
-              ...h.compare(bytes, expected),
+              before,
+              watched,
             });
           };
 
@@ -270,7 +342,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
           client.dispose();
           return { ready, attached, expectedPath, checks, stats };
         },
-        { urls: MODULES, hideGpu: scope.hideGpu }
+        { urls: MODULES, hideGpu: scope.hideGpu, watchLimits: WATCH }
       );
       console.log(`PEWORK-88 present colour (${scope.name}): ${JSON.stringify(run)}`);
       await testInfo.attach('present-colour.json', {
@@ -285,12 +357,11 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       run.checks.forEach((c, i) => {
         expect(c, c.kind).toMatchObject({ status: 'frame', path: run.expectedPath, presented: true, size: [203, 157] });
         expect(c.canvas, c.kind).toMatchObject({ context, presents: i + 1 });
-        expect(c.alpha, c.kind).toBeLessThanOrEqual(ALPHA_TOLERANCE);
-        expect(c.colour, c.kind).toBeLessThanOrEqual(COLOUR_TOLERANCE);
+        expectShown(c.watched, c.kind, [c.before], c.kind);
         // The policy's clipping and transparency rules were exercised.
-        expect(c.clippedHigh, c.kind).toBeGreaterThan(0);
-        expect(c.clippedLow, c.kind).toBeGreaterThan(0);
-        expect(c.transparent, c.kind).toBeGreaterThan(0);
+        expect(c.watched.deviation.clippedHigh, c.kind).toBeGreaterThan(0);
+        expect(c.watched.deviation.clippedLow, c.kind).toBeGreaterThan(0);
+        expect(c.watched.deviation.transparent, c.kind).toBeGreaterThan(0);
       });
       expect(run.checks.map((c) => c.pixels)).toEqual(['none', 'none', 'sent']);
       expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
@@ -301,7 +372,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
     }, testInfo) => {
       test.setTimeout(120_000);
       const run = await page.evaluate(
-        async ({ urls, hideGpu }) => {
+        async ({ urls, hideGpu, watchLimits }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
           const R = await import(/* @vite-ignore */ urls.ref);
           const h = (globalThis as unknown as { __pework88present: Helpers }).__pework88present;
@@ -330,7 +401,14 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
 
           // --- eight presents sent back to back: frames arrive in revision order, superseded ones
           // never present, every frame that presents adds exactly one present, and the canvas
-          // ends on the newest revision.
+          // ends on the newest revision. The reply does not mean the placeholder shows it yet (it
+          // was seen a frame behind after this burst), so the canvas is read every animation
+          // frame until it shows revision 8, and a few more times. What each revision looks like
+          // is computed first, so the reads start right after the reply.
+          const revisions: [string, Float32Array][] = Array.from({ length: 8 }, (_, i) => [
+            `revision ${i + 1}`,
+            R.translateClone(source, (i + 1) * 3, -(i + 1)).pixels,
+          ]);
           const arrivals: { revision: number; status: string; presents?: number; newer?: number }[] = [];
           await Promise.all(
             Array.from({ length: 8 }, (_, i) =>
@@ -344,19 +422,21 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
               })
             )
           );
-          const burst = h.compare(await h.probe(placeholder), R.translateClone(source, 24, -8).pixels);
+          const burst = await h.watch(placeholder, revisions, 'revision 8', watchLimits);
 
           // --- a cancel sent right after a composite that has to upload new content
-          const before = (await translate(9).done) as Outcome;
           const fresh = makeImage();
+          const afterBurst: [string, Float32Array][] = [
+            revisions[7],
+            ['revision 9', R.translateClone(source, 27, -9).pixels],
+            ['revision 10', R.translateClone(fresh, 30, -10).pixels],
+          ];
+          const before = (await translate(9).done) as Outcome;
           const cancelled = translate(10, fresh);
           client.cancel(cancelled.operationId);
           const cancelOutcome = (await cancelled.done) as Outcome;
-          const shown =
-            cancelOutcome.status === 'cancelled'
-              ? R.translateClone(source, 27, -9).pixels
-              : R.translateClone(fresh, 30, -10).pixels;
-          const afterCancel = h.compare(await h.probe(placeholder), shown);
+          const shownAfterCancel = cancelOutcome.status === 'cancelled' ? 'revision 9' : 'revision 10';
+          const afterCancel = await h.watch(placeholder, afterBurst, shownAfterCancel, watchLimits);
           const next = (await translate(11).done) as Outcome;
           const stats = client.stats();
           client.dispose();
@@ -373,12 +453,13 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
               pixels: cancelOutcome.frame ? cancelOutcome.frame.pixels : 'n/a',
             },
             afterCancel,
+            shownAfterCancel,
             presentsNext: next.frame?.stats.canvas?.presents,
             stats,
             hideGpu,
           };
         },
-        { urls: MODULES, hideGpu: scope.hideGpu }
+        { urls: MODULES, hideGpu: scope.hideGpu, watchLimits: WATCH }
       );
       console.log(`PEWORK-88 present order (${scope.name}): ${JSON.stringify(run)}`);
       await testInfo.attach('present-order.json', {
@@ -397,8 +478,10 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       expect(frames.map((f) => f.revision)).toEqual([...frames.map((f) => f.revision)].sort((x, y) => x - y));
       expect(frames.map((f) => f.presents)).toEqual(frames.map((_, i) => i + 1));
       expect(frames.at(-1)?.revision).toBe(8);
-      expect(run.burst.colour).toBeLessThanOrEqual(COLOUR_TOLERANCE);
-      expect(run.burst.alpha).toBeLessThanOrEqual(ALPHA_TOLERANCE);
+      // The canvas reaches revision 8 and stays there. Before it, it shows only revisions that
+      // presented (or nothing yet): never a superseded one.
+      const presentedEarlier = frames.slice(0, -1).map((f) => `revision ${f.revision}`);
+      expectShown(run.burst, 'revision 8', ['blank', ...presentedEarlier], 'after the burst');
 
       // Cancel: on the GPU the run awaits the GPU, so the cancel is read before the present point
       // and wins. On the CPU the whole composite runs inside the task that received it, so the
@@ -408,9 +491,11 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       } else {
         expect(run.cancel.status).toBe('cancelled');
       }
-      // Either way the canvas shows what the outcome says, and only real presents are counted.
-      expect(run.afterCancel.colour).toBeLessThanOrEqual(COLOUR_TOLERANCE);
-      expect(run.afterCancel.alpha).toBeLessThanOrEqual(ALPHA_TOLERANCE);
+      // Either way the canvas shows what the outcome says (a cancelled revision 10 never shows),
+      // and only real presents are counted.
+      expect(run.shownAfterCancel).toBe(run.cancel.status === 'cancelled' ? 'revision 9' : 'revision 10');
+      const earlier = run.shownAfterCancel === 'revision 9' ? ['revision 8'] : ['revision 8', 'revision 9'];
+      expectShown(run.afterCancel, run.shownAfterCancel, earlier, 'after the cancel');
       expect(run.presentsNext).toBe(run.presentsBefore! + (run.cancel.status === 'cancelled' ? 1 : 2));
       expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
     });
@@ -421,7 +506,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
   }, testInfo) => {
     test.setTimeout(120_000);
     const run = await page.evaluate(
-      async ({ urls }) => {
+      async ({ urls, watchLimits }) => {
         const { RenderClient } = await import(/* @vite-ignore */ urls.client);
         const R = await import(/* @vite-ignore */ urls.ref);
         const h = (globalThis as unknown as { __pework88present: Helpers }).__pework88present;
@@ -444,6 +529,10 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
         const attached = await client.attachCanvas(placeholder.transferControlToOffscreen());
         const source = makeImage();
         const steps: Record<string, unknown>[] = [];
+        const revisions: [string, Float32Array][] = [1, 2, 3, 4].map((r) => [
+          `revision ${r}`,
+          R.translateClone(source, r * 5, r).pixels,
+        ]);
         for (let revision = 1; revision <= 4; revision++) {
           const out = (await client.composite({
             revision,
@@ -451,7 +540,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
             spec: { mode: 'translate', dx: revision * 5, dy: revision, tiles: tilesOf(source) },
             output: { pixels: revision % 2 === 1, present: true },
           }).done) as Outcome;
-          const want = R.translateClone(source, revision * 5, revision).pixels;
+          const want = revisions[revision - 1][1];
           let mismatches = 0;
           if (out.frame?.pixels)
             for (let i = 0; i < want.length; i++) if (out.frame.pixels[i] !== want[i]) mismatches++;
@@ -464,14 +553,14 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
             canvas: out.frame?.stats.canvas,
             pixels: out.frame?.pixels ? 'sent' : 'none',
             mismatches,
-            ...h.compare(await h.probe(placeholder), want),
+            watched: await h.watch(placeholder, revisions, `revision ${revision}`, watchLimits),
           });
         }
         const stats = client.stats();
         client.dispose();
         return { ready, attached, webgpu: report?.webgpu.status, steps, stats };
       },
-      { urls: MODULES }
+      { urls: MODULES, watchLimits: WATCH }
     );
     console.log(`PEWORK-88 present device loss: ${JSON.stringify(run)}`);
     await testInfo.attach('present-device-loss.json', {
@@ -487,14 +576,12 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       deviceGeneration: number;
       pixels: string;
       canvas: { configurations: number; presents: number };
-      colour: number;
-      alpha: number;
     }[];
-    for (const s of run.steps) {
+    run.steps.forEach((s, i) => {
       expect(s).toMatchObject({ status: 'frame', path: 'gpu', presented: true, mismatches: 0 });
-      expect(s.colour as number).toBeLessThanOrEqual(COLOUR_TOLERANCE);
-      expect(s.alpha as number).toBeLessThanOrEqual(ALPHA_TOLERANCE);
-    }
+      const before = i === 0 ? 'blank' : `revision ${i}`;
+      expectShown(s.watched as Watched, `revision ${i + 1}`, [before], `revision ${i + 1}`);
+    });
     expect(run.steps.map((s) => s.pixels)).toEqual(['sent', 'none', 'sent', 'none']);
     expect(first.deviceGeneration).toBe(1);
     expect(first.canvas).toMatchObject({ configurations: 1, presents: 1 });
