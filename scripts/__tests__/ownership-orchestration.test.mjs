@@ -48,6 +48,48 @@ afterEach(() => {
 });
 
 describe('worktree ownership and archives', () => {
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+    'does not report its own process scan when called from inside the scanned worktree',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'ph-owner-scan-'));
+      roots.push(root);
+      const moduleUrl = pathToFileURL(resolve(import.meta.dirname, '../lib/ownership/index.mjs')).href;
+      const script = [
+        `const { findProcessesInWorktree } = await import(${JSON.stringify(moduleUrl)});`,
+        'const result = findProcessesInWorktree(process.cwd(), { allowPids: new Set([process.pid]) });',
+        'process.stdout.write(JSON.stringify(result));',
+      ].join('\n');
+      const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      expect(JSON.parse(output)).toEqual({ status: 'clear', pids: [] });
+    }
+  );
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+    'treats the shell that launched the scan from inside the worktree as its own ancestor',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'ph-owner-parent-'));
+      roots.push(root);
+      const moduleUrl = pathToFileURL(resolve(import.meta.dirname, '../lib/ownership/index.mjs')).href;
+      const script = [
+        `const { currentAncestorPids, findProcessesInWorktree } = await import(${JSON.stringify(moduleUrl)});`,
+        'const result = findProcessesInWorktree(process.cwd(), { allowPids: currentAncestorPids() });',
+        'process.stdout.write(JSON.stringify(result));',
+      ].join('\n');
+      // The trailing `:` stops the shell from exec-ing node, so the shell stays alive
+      // as a parent whose cwd is inside the scanned directory, as `npm run` does.
+      const output = execFileSync('/bin/sh', ['-c', '"$0" --input-type=module -e "$1"; :', process.execPath, script], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      expect(JSON.parse(output)).toEqual({ status: 'clear', pids: [] });
+    }
+  );
+
   it('accepts the Copilot SDK host session URI in owner records', () => {
     const repo = createRepo();
     const taskPath = join(repo.root, '.kilo', 'worktrees', 'copilot-owned');
