@@ -150,7 +150,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   // The tool switch discards the draft before it commits (`goToTool`), and an unmount for any other
   // reason must not leave this draft's preview behind for a later commit to record.
   useLayoutEffect(() => {
-    const unregister = registerFilterGalleryDraftOwner(() => discardDraft(false));
+    const unregister = registerFilterGalleryDraftOwner((emptyPanel) => discardDraft(emptyPanel));
     return () => {
       unregister();
       discardDraft(false);

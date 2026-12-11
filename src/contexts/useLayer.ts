@@ -25,6 +25,7 @@ import {
 import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
@@ -468,6 +469,8 @@ export const useLayers = () => {
       }
 
       if (renderSnapshotIsCurrent(current)) {
+        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+        discardFilterGalleryDraftsBeforeLayerCommand();
         const committed = commitDirtyTool(false, undefined, { baseLayers: current.layers });
         if (committed === null) return;
         currentLayers = committed;
@@ -536,8 +539,11 @@ export const useLayers = () => {
       // commit would be a no-op. Skip that stale closure and let the append below
       // use the live layer record after raster materialization. A staged preview
       // still requires a current render because its writer publishes a full map.
-      if (renderIsCurrent && commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null)
-        return false;
+      if (renderIsCurrent) {
+        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+        discardFilterGalleryDraftsBeforeLayerCommand();
+        if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
+      }
     }
 
     const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
@@ -2264,6 +2270,8 @@ export const useLayers = () => {
       return null;
     }
 
+    // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+    discardFilterGalleryDraftsBeforeLayerCommand();
     const currentLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
     if (currentLayers === null) return null;
 
@@ -2414,7 +2422,9 @@ export const useLayers = () => {
     let sourcePosition: Layer['pos'] | null = null;
     try {
       // Flush a completed preview before capturing the source pixels. An open
-      // gesture was refused above because its draft still belongs to its owner.
+      // gesture was refused above because its draft still belongs to its owner, and a
+      // Filter Gallery draft is discarded, not flushed: only its Apply commits it (PEWORK-261).
+      discardFilterGalleryDraftsBeforeLayerCommand();
       const committedLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
       if (committedLayers === null) return null;
 
