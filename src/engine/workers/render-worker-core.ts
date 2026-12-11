@@ -46,8 +46,13 @@
  *    can resend the same revision with content.
  *  - A grid change clears the tile store (edge-tile sizes depend on the grid, and the device is
  *    replaced anyway). The revision order survives it. `dispose` clears the store.
- *  - Each frame reports how many tile entries carried content and how many were references, and
- *    the GPU compositor's upload, reuse and eviction counts for its run.
+ *  - Each frame reports how many tile entries carried content and how many were references, the
+ *    GPU compositor's upload, reuse and eviction counts for its run, and the tile store's budget
+ *    and occupancy when it was posted.
+ *  - The store's byte budget is `initialize.tileStoreBytes` when given (protocol version 5), else
+ *    `CompositeWorkerOptions.tileStoreBytes`, else 256 MiB. Each `initialize` that names a budget
+ *    starts an empty store with it; references to what the old store held then refuse
+ *    `unknown-tile` and are resent.
  *
  * Presenting (PEWORK-88 slice 7). `attach-canvas` hands the worker an OffscreenCanvas
  * (canvas-presenter.ts). A composite whose `output.present` is set draws its frame there:
@@ -114,7 +119,10 @@ export type CompositeWorkerOptions = {
   budgetBytes?: number;
   maxDeviceRecreations?: number;
   lossGraceMs?: number;
-  /** Byte budget of the worker's tile store. Defaults to 256 MiB. */
+  /**
+   * Byte budget of the worker's tile store. Defaults to 256 MiB. A budget in `initialize`
+   * (protocol version 5) replaces it.
+   */
   tileStoreBytes?: number;
   /** Canvas format for WebGPU presents. Defaults to `navigator.gpu.getPreferredCanvasFormat()`. */
   canvasFormat?: GPUTextureFormat;
@@ -160,7 +168,7 @@ export function defaultSlicesPerBank(grid: CompositeGrid, format: GpuBankFormat,
 type CompositeJob = {
   req: CompositeRequest;
   gpuRequest: GpuCompositeRequest;
-  counts: Omit<CompositeFrameStats, 'gpu' | 'canvas'>;
+  counts: Pick<CompositeFrameStats, 'tilesWithContent' | 'tilesReferenced'>;
 };
 
 /** The GPU compositor's counts, when the runner's result carries them (the cached runner's does). */
@@ -198,7 +206,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   /** The last composite revision accepted; the next must be greater. */
   let lastRevision = Number.NEGATIVE_INFINITY;
   let session: { grid: CompositeGrid; session: CompositeSession } | null = null;
-  const tileStore = new WorkerTileStore(compositeOptions.tileStoreBytes ?? DEFAULT_TILE_STORE_BYTES);
+  let tileStore = new WorkerTileStore(compositeOptions.tileStoreBytes ?? DEFAULT_TILE_STORE_BYTES);
   /** The grid of the last composite read; the tile store belongs to it. */
   let storeGrid: CompositeGrid | null = null;
   /** The GPU compositor's counts for the latest run of the current render. */
@@ -309,6 +317,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
               ...job.counts,
               gpu: frame.path === 'gpu' ? lastGpuCounts : null,
               canvas: presenter?.stats ?? null,
+              tileStore: { budgetBytes: tileStore.budgetBytes, ...tileStore.stats },
             },
           },
           pixels ? [pixels.buffer] : []
@@ -590,6 +599,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         return;
       }
       identity = id;
+      if (req.tileStoreBytes !== undefined) tileStore = new WorkerTileStore(req.tileStoreBytes);
       post({ ...id, type: 'ready', protocolVersion: WORKER_PROTOCOL_VERSION }, []);
       return;
     }

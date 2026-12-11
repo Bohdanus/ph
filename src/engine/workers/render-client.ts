@@ -82,6 +82,7 @@ import {
   WorkerProtocolError,
   assertPremultipliedSamples,
   assertTilePayload,
+  requireTileStoreBytes,
   WORKER_PROTOCOL_VERSION,
   type RefusedResponse,
   type StaleResponse,
@@ -209,6 +210,12 @@ export type RenderClientOptions = {
   startTimeoutMs?: number;
   /** Most tile ids remembered as sent, least recently used forgotten first. Defaults to `MAX_TRACKED_TILE_IDS`. */
   maxTrackedTileIds?: number;
+  /**
+   * Byte budget of each worker's tile store, sent with `initialize`; from `MIN_TILE_STORE_BYTES`
+   * to `MAX_TILE_STORE_BYTES`. Defaults to the worker's (256 MiB). The constructor throws
+   * `WorkerProtocolError` for a value out of range.
+   */
+  tileStoreBytes?: number;
 };
 
 export function defaultCreateWorker(): WorkerLike {
@@ -224,6 +231,7 @@ export class RenderClient {
   private readonly createWorker: () => WorkerLike;
   private readonly startTimeoutMs: number;
   private readonly maxTrackedTileIds: number;
+  private readonly tileStoreBytes: number | undefined;
   private worker: WorkerLike | null = null;
   private generation = 0;
   private state: ClientState = 'idle';
@@ -251,6 +259,8 @@ export class RenderClient {
     this.createWorker = options.createWorker ?? defaultCreateWorker;
     this.startTimeoutMs = options.startTimeoutMs ?? 10_000;
     this.maxTrackedTileIds = options.maxTrackedTileIds ?? MAX_TRACKED_TILE_IDS;
+    this.tileStoreBytes =
+      options.tileStoreBytes === undefined ? undefined : requireTileStoreBytes(options.tileStoreBytes);
   }
 
   getState(): ClientState {
@@ -302,7 +312,11 @@ export class RenderClient {
         this.startTimeoutMs
       );
       this.startWaiter = { resolve, timer };
-      worker.postMessage({ ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION }, []);
+      const budget = this.tileStoreBytes === undefined ? {} : { tileStoreBytes: this.tileStoreBytes };
+      worker.postMessage(
+        { ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION, ...budget },
+        []
+      );
     });
   }
 

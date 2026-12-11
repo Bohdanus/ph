@@ -517,7 +517,13 @@ const frameReply = (operationId: string, extra: Record<string, unknown> = {}) =>
   height: H,
   pixels: new Float32Array(W * H * 4).fill(0.5),
   presented: false,
-  stats: { tilesWithContent: 6, tilesReferenced: 0, gpu: null, canvas: null },
+  stats: {
+    tilesWithContent: 6,
+    tilesReferenced: 0,
+    gpu: null,
+    canvas: null,
+    tileStore: { budgetBytes: 1 << 20, bytes: 0, entries: 0, evictions: 0 },
+  },
   ...extra,
 });
 

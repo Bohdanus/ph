@@ -39,6 +39,9 @@ const SCOPES = [
   { name: 'WebGPU hidden from the worker', hideGpu: true },
 ] as const;
 
+/** The eviction test's tile store budget: 2 MiB, more than one 1.5 MiB document, less than two. */
+const STORE_BUDGET = 2 * 1024 * 1024;
+
 test.describe('GPU compositor in the render worker (PEWORK-88)', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -514,6 +517,156 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
       expect(run.warmStats.translate).toMatchObject({ tilesWithContent: 0, tilesReferenced: 16 });
       expect(run.warmStats.normal).toMatchObject({ tilesWithContent: 0, tilesReferenced: 48 });
       expect(run.tileStats.resends).toBe(0);
+      expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
+    });
+
+    test(`a tile store smaller than two documents: eviction and the automatic resend in the real worker (${scope.name})`, async ({
+      page,
+    }, testInfo) => {
+      test.setTimeout(180_000);
+      const run = await page.evaluate(
+        async ({ urls, hideGpu, budget }) => {
+          const { RenderClient } = await import(/* @vite-ignore */ urls.client);
+          const R = await import(/* @vite-ignore */ urls.ref);
+          type Store = { budgetBytes: number; bytes: number; entries: number; evictions: number };
+          type Stats = { tilesWithContent: number; tilesReferenced: number; tileStore: Store };
+          type Outcome = {
+            status: string;
+            frame?: { revision: number; path: string; pixels: Float32Array; stats: Stats; resent: boolean };
+          };
+          // 6 x 4 tiles of 64 x 64 rgba32float, 64 KiB each: 1.5 MiB per document, 3 MiB for both.
+          const W = 384;
+          const H = 256;
+          const TS = 64;
+          const grid = { width: W, height: H, tileSize: TS };
+          const helpers = (globalThis as unknown as { __pework88: Helpers }).__pework88;
+          const { makeImage, tilesOf } = helpers.data(W, H, TS, 21);
+          const docs = { a: makeImage(), b: makeImage() };
+          const withIds = (img: Img, prefix: string) =>
+            tilesOf(img).map((t) => ({ ...t, tileId: `${prefix}:${t.tx},${t.ty}`, tileVersion: 1 }));
+          const tiles = { a: withIds(docs.a, 'doc-a'), b: withIds(docs.b, 'doc-b') };
+
+          const client = new RenderClient({
+            sessionId: 'e2e',
+            documentId: 'composite-eviction',
+            createWorker: () => helpers.createWorker(hideGpu),
+            tileStoreBytes: budget,
+          });
+          const ready = await client.start();
+          const report = await client.probeCapabilities();
+          const expectedPath = report?.webgpu.status === 'available' ? 'gpu' : 'cpu';
+          const summary = (out: Outcome, requested: number) => ({
+            status: out.status,
+            requested,
+            revision: out.frame?.revision,
+            path: out.frame?.path,
+            resent: out.frame?.resent,
+            tilesWithContent: out.frame?.stats.tilesWithContent,
+            tilesReferenced: out.frame?.stats.tilesReferenced,
+            tileStore: out.frame?.stats.tileStore,
+          });
+
+          // --- the two documents in turn, each translated by its own offset
+          let revision = 0;
+          const alternating = [];
+          for (const [i, doc] of (['a', 'b', 'a', 'b', 'a', 'b'] as const).entries()) {
+            const dx = 11 * i - 20;
+            const dy = 7 - 3 * i;
+            const out: Outcome = await client.composite({
+              revision: ++revision,
+              grid,
+              spec: { mode: 'translate', dx, dy, tiles: tiles[doc] },
+            }).done;
+            const want = R.translateClone(docs[doc], dx, dy).pixels;
+            let mismatches = -1;
+            if (out.status === 'frame' && out.frame) {
+              mismatches = 0;
+              for (let k = 0; k < want.length; k++) if (out.frame.pixels[k] !== want[k]) mismatches++;
+            }
+            alternating.push({ doc, ...summary(out, revision), mismatches });
+          }
+
+          // --- one frame whose working set alone (both documents) exceeds the budget
+          const out: Outcome = await client.composite({
+            revision: ++revision,
+            grid,
+            spec: {
+              mode: 'normal',
+              layers: [
+                { opacity: 1, tiles: tiles.a },
+                { opacity: 0.6, tiles: tiles.b },
+              ],
+            },
+          }).done;
+          const expected = R.compositeNormal(W, H, [
+            { image: docs.a, opacity: 1 },
+            { image: docs.b, opacity: 0.6 },
+          ]).pixels;
+          let maxAbs = 0;
+          for (const img of [docs.a, docs.b]) for (const v of img.pixels) maxAbs = Math.max(maxAbs, Math.abs(v));
+          let maxErr = -1;
+          if (out.status === 'frame' && out.frame) {
+            maxErr = 0;
+            for (let k = 0; k < expected.length; k++) {
+              maxErr = Math.max(maxErr, Math.abs(out.frame.pixels[k] - expected[k]));
+            }
+          }
+          const overBudget = { ...summary(out, revision), maxErr, tol: 2 * 8 * 2 ** -24 * (1 + maxAbs) };
+
+          const tileStats = client.tileStats();
+          const stats = client.stats();
+          client.dispose();
+          return { ready, expectedPath, alternating, overBudget, tileStats, stats };
+        },
+        { urls: MODULES, hideGpu: scope.hideGpu, budget: STORE_BUDGET }
+      );
+
+      console.log(`PEWORK-88 worker eviction (${scope.name}): ${JSON.stringify(run)}`);
+      await testInfo.attach('worker-eviction.json', {
+        body: JSON.stringify(run, null, 2),
+        contentType: 'application/json',
+      });
+
+      expect(run.ready).toBe(true);
+      if (scope.hideGpu) expect(run.expectedPath).toBe('cpu');
+      const frames = [...run.alternating, run.overBudget];
+      for (const f of frames) {
+        // Every composite ends in a frame, on the predicted path, at the revision it was sent as.
+        expect(f, JSON.stringify(f)).toMatchObject({ status: 'frame', path: run.expectedPath });
+        expect(f.revision).toBe(f.requested);
+        // Memory stays bounded: the store holds at most the budget the client asked for.
+        expect(f.tileStore!.budgetBytes).toBe(STORE_BUDGET);
+        expect(f.tileStore!.bytes).toBeLessThanOrEqual(STORE_BUDGET);
+      }
+      // Frames equal the CPU reference: translation exactly, the normal frame within the bound.
+      for (const f of run.alternating) expect(f.mismatches, JSON.stringify(f)).toBe(0);
+      expect(run.overBudget.maxErr).toBeGreaterThanOrEqual(0);
+      expect(run.overBudget.maxErr).toBeLessThanOrEqual(run.overBudget.tol);
+      if (run.expectedPath === 'cpu') expect(run.overBudget.maxErr).toBe(0);
+
+      // Each document fits, both do not. The first two frames upload everything; from then on
+      // each frame finds 16 of its document's 24 tiles evicted by the other's: the worker refuses
+      // it unknown-tile, and the client resends it once with those 16 and references the other 8.
+      expect(run.alternating.map((f) => f.resent)).toEqual([false, false, true, true, true, true]);
+      expect(run.alternating.map((f) => [f.tilesWithContent, f.tilesReferenced])).toEqual([
+        [24, 0],
+        [24, 0],
+        [16, 8],
+        [16, 8],
+        [16, 8],
+        [16, 8],
+      ]);
+      // The store evicts as it goes and is full after every frame from the second on.
+      const evictions = frames.map((f) => f.tileStore!.evictions);
+      expect(evictions).toEqual([...evictions].sort((x, y) => x - y));
+      expect(evictions[1]).toBeGreaterThan(0);
+      for (const f of frames.slice(1)) expect(f.tileStore!.bytes).toBe(STORE_BUDGET);
+
+      // The frame that needs both documents (3 MiB against 2 MiB) still renders, after one resend:
+      // the resend's references resolve before its uploads are stored, so it cannot refuse itself.
+      expect(run.overBudget.resent).toBe(true);
+      expect([run.overBudget.tilesWithContent, run.overBudget.tilesReferenced]).toEqual([16, 32]);
+      expect(run.tileStats.resends).toBe(5);
       expect(run.stats).toEqual({ invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0, pending: 0 });
     });
 
