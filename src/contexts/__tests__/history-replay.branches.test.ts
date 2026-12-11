@@ -812,7 +812,11 @@ describe('replayHistory tool action branches', () => {
 
     const result = replayHistory(history, 1, initialSize, dependencies);
 
-    expect(dependencies.applyRasterTool).toHaveBeenCalledWith(expect.objectContaining({ id: 'layer-1' }), args);
+    expect(dependencies.applyRasterTool).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'layer-1' }),
+      args,
+      expect.objectContaining({ layers: expect.any(Object), documentFrame: expect.any(Object) })
+    );
     expect(result.layers['layer-1'].operations).toEqual([]);
   });
 
@@ -1124,9 +1128,11 @@ describe('replayHistory tool action branches', () => {
 
       const result = replayHistory(history, 1, initialSize, dependencies);
 
-      expect(dependencies.applyRasterTool).toHaveBeenCalledWith(expect.objectContaining({ id: 'layer-1' }), {
-        toolName,
-      });
+      expect(dependencies.applyRasterTool).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'layer-1' }),
+        { toolName },
+        expect.objectContaining({ layers: expect.any(Object), documentFrame: expect.any(Object) })
+      );
       expect(result.layers['layer-1'].name).toBe('rasterized');
     }
   );
@@ -1145,9 +1151,11 @@ describe('replayHistory tool action branches', () => {
 
       const result = replayHistory(history, 1, initialSize, dependencies);
 
-      expect(dependencies.applyRasterTool).toHaveBeenCalledWith(expect.objectContaining({ id: 'layer-1' }), {
-        toolName,
-      });
+      expect(dependencies.applyRasterTool).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'layer-1' }),
+        { toolName },
+        expect.objectContaining({ layers: expect.any(Object), documentFrame: expect.any(Object) })
+      );
       expect(result.layers['layer-1'].name).toBe('rasterized');
     }
   );
