@@ -1098,6 +1098,13 @@ export function operationForTool(
     });
   }
   if (processor.commit === 'raster') {
+    if (processor.validateStoredArgs) {
+      try {
+        processor.validateStoredArgs(args);
+      } catch (error) {
+        throw new UnsupportedHistoryFeatureError(error instanceof Error ? error.message : String(error), item.id);
+      }
+    }
     return Object.freeze({
       kind: 'apply-raster-processor',
       layerId: item.layerId,
