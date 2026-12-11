@@ -547,7 +547,7 @@ describe('analyzeRun', () => {
     expect(calls).toHaveLength(22);
   });
 
-  it('caps started cancelled-job logs at five and prioritizes failed-step evidence', () => {
+  it('caps started cancelled-job logs at eight and prioritizes failed-step evidence', () => {
     const workflowRun = {
       id: 123,
       run_attempt: 1,

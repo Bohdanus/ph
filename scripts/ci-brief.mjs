@@ -194,6 +194,10 @@ const isIncompleteJob = (bad) => isCancelledJob(bad) || isTimedOutJob(bad);
 const isIncompleteRun = (run) => ['cancelled', 'timed_out'].includes(run.conclusion);
 const isRunOnlyIncomplete = (reading) => isIncompleteRun(reading.run) && !reading.jobs.bad.some(isIncompleteJob);
 const normalizeJobName = (name) => String(name).replace(/\s+/g, ' ').trim();
+const normalizeJobFamilyName = (name) => {
+  const normalized = normalizeJobName(name).replace(/\bshard\s+\d+(?:\s+of\s+\d+)?\b/gi, 'shard');
+  return normalized.replace(/^(e2e\s*\([^,]+,\s*[^,]+),\s*\d+,\s*\d+(?=,)/i, '$1, <shard>, <shards>');
+};
 const jobDisplayAt = (bad) => normalizeJobName(jobTail(bad));
 const jobNameAt = (jobs, index, bad) => {
   const displayed = jobDisplayAt(bad);
@@ -209,7 +213,9 @@ const jobNameAt = (jobs, index, bad) => {
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
 
 const sourceMatchesIncompleteJob = (source, { fullName, displayed }) =>
-  fullName ? fullName === source : normalizeJobName(source.slice(0, 70)) === displayed;
+  fullName
+    ? normalizeJobFamilyName(fullName) === normalizeJobFamilyName(source)
+    : normalizeJobName(source.slice(0, 70)) === displayed;
 const failureSourcesMatchOnlyIncompleteJobs = (failures, key, incompleteJobs) => {
   const sources = failures.jobNamesByFailure?.[key];
   return Boolean(

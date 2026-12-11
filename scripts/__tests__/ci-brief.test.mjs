@@ -434,6 +434,37 @@ describe('assess: one condition at a time', () => {
       expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
     });
 
+    it('compares incomplete E2E shards as one job family when a failure moves shards', () => {
+      const baseShard = 'e2e (macos, macos-latest, 1, 2, 40, npm run test:e2e:install)';
+      const headShard = 'e2e (macos, macos-latest, 2, 2, 40, npm run test:e2e:install)';
+      const failedBase = {
+        ...base,
+        head: failures(['t2'], [], [], [], { t2: [baseShard] }),
+        jobs: { ok: 4, running: 0, bad: [`failure ${baseShard}`], badNames: [baseShard] },
+      };
+      const timedOutHead = {
+        ...same,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: [`timed_out ${headShard}`], badNames: [headShard] },
+      };
+
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+
+      const cancelledBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: [`cancelled ${baseShard}`], badNames: [baseShard] },
+      };
+      const failingHead = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: [headShard] }),
+      };
+
+      expect(formatBrief({ head: failingHead, base: cancelledBase })).toContain(
+        'NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1'
+      );
+    });
+
     it('refuses to compare against a base with a cancelled job', () => {
       const cancelledBase = {
         ...base,
