@@ -236,4 +236,26 @@ describe('redactEvidence', () => {
     expect(redacted).not.toContain('secondary-secret');
     expect(redacted).toBe('{"Authorization":"[REDACTED]"');
   });
+
+  it.each(['password', 'proxy-authorization', 'x-amz-security-token'])(
+    'redacts multiline structured values assigned to %s',
+    (key) => {
+      const input = `${key}={\n  "credential": "nested-parent-secret"\n}`;
+
+      const redacted = redactEvidence(input);
+
+      expect(redacted).not.toContain('nested-parent-secret');
+      expect(redacted).toBe(`${key}=[REDACTED]`);
+      expect(redactEvidence(redacted)).toBe(redacted);
+    }
+  );
+
+  it('preserves the next log entry after an unterminated structured secret value', () => {
+    const input = 'password={\n  "credential": "nested-parent-secret"\nFAIL: later assertion details';
+
+    const redacted = redactEvidence(input);
+
+    expect(redacted).not.toContain('nested-parent-secret');
+    expect(redacted).toBe('password=[REDACTED]\nFAIL: later assertion details');
+  });
 });

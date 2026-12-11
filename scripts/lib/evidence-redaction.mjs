@@ -20,7 +20,8 @@ const AUTHORIZATION_TOKEN_SCHEMES = new Set([
   'token',
 ]);
 const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth', 'scram-sha-1', 'scram-sha-256']);
-const JSON_AUTHORIZATION_VALUE = /(["']?authorization["']?\s*[:=]\s*)([\[{"'])/gi;
+const STRUCTURED_SECRET_VALUE =
+  /(?<![A-Za-z0-9_-])(["']?(?:authorization|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|x[_-]?github[_-]?token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)([\[{"'])/gi;
 const AUTHORIZATION_HEADER =
   /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
 const AUTHORIZATION_LOG_BOUNDARY =
@@ -106,21 +107,29 @@ function quotedValueEnd(text, start) {
   return text.length;
 }
 
-function redactStructuredAuthorization(text) {
+function redactStructuredSecrets(text) {
   let output = '';
   let cursor = 0;
   let match;
-  JSON_AUTHORIZATION_VALUE.lastIndex = 0;
+  STRUCTURED_SECRET_VALUE.lastIndex = 0;
 
-  while ((match = JSON_AUTHORIZATION_VALUE.exec(text))) {
+  while ((match = STRUCTURED_SECRET_VALUE.exec(text))) {
     const valueStart = match.index + match[0].length - 1;
     const valueEnd =
       text[valueStart] === '{' || text[valueStart] === '['
         ? structuredValueEnd(text, valueStart)
         : quotedValueEnd(text, valueStart);
-    output += `${text.slice(cursor, match.index)}${match[1]}"[REDACTED]"`;
+    const opening = text[valueStart];
+    const keyQuote = /["']/.exec(match[1])?.[0] ?? (/^\s*authorization\s*[:=]\s*$/i.test(match[1]) ? '"' : '');
+    const replacement =
+      opening === '{' || opening === '['
+        ? keyQuote
+          ? `${keyQuote}[REDACTED]${keyQuote}`
+          : '[REDACTED]'
+        : `${opening}[REDACTED]${opening}`;
+    output += `${text.slice(cursor, match.index)}${match[1]}${replacement}`;
     cursor = valueEnd;
-    JSON_AUTHORIZATION_VALUE.lastIndex = valueEnd;
+    STRUCTURED_SECRET_VALUE.lastIndex = valueEnd;
   }
 
   return cursor === 0 ? text : output + text.slice(cursor);
@@ -168,7 +177,7 @@ function redactAuthorizationSuffix(suffix) {
 
 /** Redact common credential forms before CI evidence is displayed or persisted. */
 export function redactEvidence(text) {
-  const source = redactStructuredAuthorization(String(text));
+  const source = redactStructuredSecrets(String(text));
   return source
     .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
     .replace(JWE_TEXT, '[REDACTED_JWE]')
