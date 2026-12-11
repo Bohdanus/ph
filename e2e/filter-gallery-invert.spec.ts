@@ -205,7 +205,8 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
 
-    // Filters refuse the bedrock layer, as Invert does, so the white backing is copied to a layer.
+    // The white backing is copied to an ordinary layer, so this flow covers a non-Background layer;
+    // `raster-command-refusals.spec.ts` covers filtering the Background in place.
     await page.keyboard.press('m');
     await page.keyboard.press(`${MOD}+a`);
     await waitForCommittedAnts(page, 'Ctrl+A selects the whole 800x600 document');

@@ -29,7 +29,7 @@ const labelOf = (type: string): string => FILTER_CATALOG.find((entry) => entry.t
  * Add from adding twice (review finding F04).
  *
  * Nothing is refused silently. The hook's `status` is shown beside Apply: the reason known in
- * advance (the background image, a locked layer, the pixel limit), which also disables Apply, or the
+ * advance (a locked layer, the pixel limit), which also disables Apply, or the
  * reason the last preview or Apply was refused for, with Apply enabled again.
  */
 const FilterGallery: React.FC<{}> = () => {

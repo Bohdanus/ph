@@ -112,10 +112,21 @@ describe('useApplyCurves', () => {
     });
   });
 
-  it('refuses the bedrock layer', async () => {
+  it('applies the curves to the bedrock (Background) layer in place, as one tool action', async () => {
     storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, isBedrock: true, visible: true } };
 
-    expect(codeOf(await run(lift))).toBe('background');
+    expect(await run(lift)).toEqual({ ok: true });
+
+    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+      id: 'layer-1',
+      toolArgs: { toolName: 'curves', curves: lift },
+    });
+  });
+
+  it('refuses a locked layer', async () => {
+    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, locked: true } };
+
+    expect(codeOf(await run(lift))).toBe('locked');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });

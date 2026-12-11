@@ -74,8 +74,13 @@ type Subject = Readonly<{
   /** Runs the command once and returns what it returned, plus the reason the user can now read. */
   run: () => Promise<{ result: RasterCommandResult; shown: RasterCommandRefusal | null; known: unknown }>;
   writes: () => number;
+  /** The layer id the single write went to. */
+  target: () => unknown;
   failedCode: RasterCommandRefusalCode;
 }>;
+
+const updateTarget = () => (updateLayerByTool.mock.calls[0] as unknown as [{ id: string }] | undefined)?.[0]?.id;
+const previewTarget = () => (tempUpdateLayer.mock.calls[0] as unknown as [{ id: string }] | undefined)?.[0]?.id;
 
 const renderAndRun = async <T,>(
   useSubject: () => T,
@@ -113,6 +118,7 @@ const SUBJECTS: readonly Subject[] = [
         (hook) => hook.refusal
       ),
     writes: () => updateLayerByTool.mock.calls.length,
+    target: updateTarget,
     failedCode: 'commit-refused',
   },
   {
@@ -125,6 +131,7 @@ const SUBJECTS: readonly Subject[] = [
         (hook) => hook.refusal
       ),
     writes: () => updateLayerByTool.mock.calls.length,
+    target: updateTarget,
     failedCode: 'commit-refused',
   },
   {
@@ -137,6 +144,7 @@ const SUBJECTS: readonly Subject[] = [
         (hook) => hook.refusal
       ),
     writes: () => updateLayerByTool.mock.calls.length,
+    target: updateTarget,
     failedCode: 'commit-refused',
   },
   {
@@ -149,6 +157,7 @@ const SUBJECTS: readonly Subject[] = [
         (hook) => hook.refusal
       ),
     writes: () => tempUpdateLayer.mock.calls.length,
+    target: previewTarget,
     failedCode: 'preview-failed',
   },
 ];
@@ -160,14 +169,21 @@ const PRECHECKED: readonly [RasterCommandRefusalCode, () => void][] = [
     'over-pixel-limit',
     () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4100, height: 4100 } }) }),
   ],
-  ['background', () => (storeState.layers = { a: layer('a', { isBedrock: true }) })],
-  [
-    'background-in-stack',
-    () => (storeState.layers = { a: layer('a', { isBedrock: true }), b: layer('b', { order: 1 }) }),
-  ],
-  ['background-hidden', () => (storeState.layers = { a: layer('a', { isBedrock: true, visible: false }) })],
   ['locked', () => (storeState.layers = { a: layer('a', { locked: true }) })],
   ['pending-preview', () => (storeState.previewLayers.current = { a: { toolArgs: { toolName: 'levels' } } })],
+];
+
+/**
+ * The background (bedrock) layer in every state the Layers panel can leave it in. Invert, Curves and
+ * the Filter Gallery edit it in place (operator decision of 2026-12-11), so none of these refuses.
+ */
+const BEDROCK: readonly [string, () => void][] = [
+  ['as the only layer', () => (storeState.layers = { a: layer('a', { isBedrock: true }) })],
+  [
+    'under another layer',
+    () => (storeState.layers = { a: layer('a', { isBedrock: true }), b: layer('b', { order: 1 }) }),
+  ],
+  ['while hidden', () => (storeState.layers = { a: layer('a', { isBedrock: true, visible: false }) })],
 ];
 
 beforeEach(() => {
@@ -195,6 +211,27 @@ describe.each(SUBJECTS)('$name', (subject) => {
     expect(shown).toBeNull();
     expect(known).toBeNull();
     expect(subject.writes()).toBe(1);
+  });
+
+  it.each(BEDROCK)(
+    'edits the background (bedrock) layer in place %s, with one write and no reason',
+    async (_label, arrange) => {
+      arrange();
+      const { result, shown, known } = await subject.run();
+      expect(result).toEqual({ ok: true });
+      expect(shown).toBeNull();
+      expect(known).toBeNull();
+      expect(subject.writes()).toBe(1);
+      expect(subject.target()).toBe('a');
+    }
+  );
+
+  it('refuses a locked background like any locked layer', async () => {
+    storeState.layers = { a: layer('a', { isBedrock: true, locked: true }) };
+    const { result, shown } = await subject.run();
+    expect(result.ok ? null : result.refusal.code).toBe('locked');
+    expect(shown?.code).toBe('locked');
+    expect(subject.writes()).toBe(0);
   });
 
   it.each(PRECHECKED)(

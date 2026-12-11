@@ -270,17 +270,22 @@ protections. Locked layers have no Move Tool transform box, and a hit on one is 
 a prohibited cursor. Photoshop's separate Fill opacity and preset drop-down remain absent. See
 [`LAYERS-PANEL.md`](LAYERS-PANEL.md#92-layer-editability-and-rasterization-gates).
 
-**Raster command refusals:** Invert, Curves and the Filter Gallery change only an unlocked,
-non-bedrock layer that has pixels, holds no other tool's pending preview, and is no larger than
-16,777,216 pixels, the staging limit `toolProcessors.ts` registers for all three
-(`MAX_RASTER_SELECTION_PIXELS`). None of them refuses silently: the Curves and Filter Gallery
+**Background edits:** as in Photoshop, Invert, Curves and the Filter Gallery edit the Background
+(the bedrock layer an opened image or a New Image starts with) in place. It stays the Background,
+nothing converts it, and each apply is one History state that undo and redo restore exactly
+(operator decision of 2026-12-11, `HISTORY-MIGRATION.md` "Operator rulings"). Its other
+protections hold after such an edit: it stays at the bottom and cannot be moved, reordered, locked,
+or given another opacity, fill opacity or blend mode. The paint tools still refuse it. Photoshop's
+colour-mode and bit-depth limits on filters do not apply: every document here is 8-bit RGBA.
+
+**Raster command refusals:** Invert, Curves and the Filter Gallery change only an unlocked layer
+that has pixels, holds no other tool's pending preview, and is no larger than 16,777,216 pixels,
+the staging limit `toolProcessors.ts` registers for all three (`MAX_RASTER_SELECTION_PIXELS`); the
+Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
 options bars show the reason beside Apply, which is disabled when the reason is known in advance
 and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
-underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). For the
-backing image the reason points at `Layer from Background` when the panel offers it, and says it is
-unavailable while the document has other layers; nothing converts the layer automatically. The
-pixel limit is shown with the layer's own pixel count. Raising it needs the FLT-04 measurement
-first.
+underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). The pixel
+limit is shown with the layer's own pixel count. Raising it needs the FLT-04 measurement first.
 
 ## History
 
@@ -419,7 +424,7 @@ Space (except while editing text or a document gesture is open); `Ctrl+Z`, `Shif
 `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Ctrl+J`, `Cmd/Ctrl+T`, `Ctrl+S`; `Ctrl/Cmd+0` (Fit on Screen),
 `Ctrl/Cmd+1` (100%), `Ctrl/Cmd++` / `=` (Zoom In) and `Ctrl/Cmd+-` / `_` (Zoom Out); `Ctrl+A` (Select All, replacing any
 selection), `Ctrl+D` (Deselect) and `Ctrl+I` (`Image > Adjustments > Invert` on the active
-non-bedrock layer, clipped by the active selection); `Tab` to hide or show the Tools panel,
+layer, the Background included, clipped by the active selection); `Tab` to hide or show the Tools panel,
 options bar and panels; `F` / `Shift+F` to cycle Standard, Full Screen With Menu Bar and Full
 Screen; `Esc` to leave Full Screen; `[` and `]` for brush size; `0` and `1`
 for opacity; and `Shift+Alt+D` / `Shift+Alt+S` for the Sponge's Desaturate and
@@ -433,9 +438,7 @@ only save is Save As, which is what `File > Save` opens
 `Cmd+S`/`Cmd+Shift+S` pair has one destination here rather than two.
 
 **Gap:** `A` is unbound — Automatic Select. `Ctrl+Shift+I` (Select > Inverse) is unbound; the
-app has no inverse-selection operation. `Ctrl+I` refuses the bedrock layer, as every raster tool
-does, where Photoshop inverts a Background layer; the footer says why, and points at `Layer from
-Background` when the Layers panel offers it. `Shift+Tab` (panels only) is unbound, and `Tab`
+app has no inverse-selection operation. `Shift+Tab` (panels only) is unbound, and `Tab`
 does nothing in Full Screen, where Photoshop shows the panels over the image.
 
 ## Colour management
