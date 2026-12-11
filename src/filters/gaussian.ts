@@ -1,0 +1,228 @@
+/**
+ * Gaussian blur, deterministic integer CPU reference (PEWORK-243, FLT-05a).
+ *
+ * The arithmetic is fixed by the card so a later GPU pass (FLT-05b) can be byte-identical to it:
+ * 14-bit integer weights from a local exp (no `Math.exp`, whose last bits differ between engines),
+ * a horizontal pass on premultiplied colour stored at 16 bits, a vertical pass, and one
+ * un-premultiply with floor division. sigma = radius; how Photoshop maps its radius is unconfirmed.
+ * Edges clamp to the nearest pixel. A pixel whose blurred alpha rounds to zero keeps its source
+ * colour. Every intermediate sum stays below 2^31, so `>>` is exact. Not wired to any UI yet.
+ */
+
+export const GAUSSIAN_MAX_RADIUS = 64;
+
+const LN2 = 0.6931471805599453;
+const WEIGHT_SCALE = 16384;
+const WEIGHT_HALF = 8192;
+const ALPHA_HALF_PASS1 = 32;
+const ALPHA_HALF_PASS2 = 128;
+const ALPHA_BIAS_PASS2 = 2097152; // 2^21
+const MAX_CHANNEL = 255;
+
+/**
+ * Computes e^x for x <= 0 using range reduction and Taylor series.
+ * Range reduction: x = k*ln2 + f with |f| <= ln2/2.
+ * Then e^x = 2^k * e^f, where e^f is approximated by 11-term Taylor series.
+ * For x < -50 returns 0 (underflow).
+ */
+function expApprox(x: number): number {
+  if (x >= 0) return 1; // Not used per spec (inputs <= 0), but safe fallback
+  if (x < -50) return 0;
+
+  const k = Math.round(x / LN2);
+  const f = x - k * LN2;
+
+  // Taylor series for e^f: sum_{n=0}^{10} f^n/n!
+  // Horner's method for stability: 1 + f*(1 + f/2*(1 + f/3*(...)))
+  let ef = 1;
+  for (let n = 10; n >= 1; n--) {
+    ef = 1 + (f * ef) / n;
+  }
+
+  // Apply 2^k by repeated multiply/divide
+  if (k > 0) {
+    for (let i = 0; i < k; i++) ef *= 2;
+  } else if (k < 0) {
+    for (let i = 0; i < -k; i++) ef *= 0.5;
+  }
+  return ef;
+}
+
+/**
+ * Validates that radius is finite and in [0, 64]. The UI steps by 0.1, but any value in range is
+ * accepted: the arithmetic is defined for every real radius.
+ * @throws RangeError if invalid
+ */
+function validateRadius(radius: number, context: string): void {
+  if (!Number.isFinite(radius) || radius < 0 || radius > GAUSSIAN_MAX_RADIUS) {
+    throw new RangeError(`${context}: radius must be a finite number in [0, ${GAUSSIAN_MAX_RADIUS}], got ${radius}`);
+  }
+}
+
+/**
+ * Validates image dimensions and source buffer length.
+ * @throws RangeError if invalid
+ */
+function validateImageParams(width: number, height: number, src: Uint8ClampedArray, context: string): void {
+  if (!Number.isInteger(width) || width <= 0) {
+    throw new RangeError(`${context}: width must be a positive integer`);
+  }
+  if (!Number.isInteger(height) || height <= 0) {
+    throw new RangeError(`${context}: height must be a positive integer`);
+  }
+  const expected = width * height * 4;
+  if (src.length !== expected) {
+    throw new RangeError(`${context}: src.length (${src.length}) must equal width*height*4 (${expected})`);
+  }
+}
+
+/**
+ * Computes 1D Gaussian weights for given radius.
+ * Weights are scaled by 16384 and sum to exactly 16384.
+ * @param radius Blur radius in [0, 64]
+ * @returns Int32Array of length 2*ceil(3r)+1
+ */
+export function gaussianWeights(radius: number): Int32Array {
+  validateRadius(radius, 'gaussianWeights');
+
+  if (radius === 0) return new Int32Array([WEIGHT_SCALE]);
+
+  const h = Math.ceil(3 * radius);
+  const len = 2 * h + 1;
+  const g = new Float64Array(len);
+  const twoRR = 2 * radius * radius;
+
+  // Compute unnormalized Gaussian values g_i = exp(-i^2 / (2r^2))
+  let sumG = 0;
+  for (let i = -h; i <= h; i++) {
+    const idx = i + h;
+    const val = expApprox(-(i * i) / twoRR);
+    g[idx] = val;
+    sumG += val;
+  }
+
+  // Quantize weights: w_i = floor(16384 * g_i / sumG + 0.5)
+  const weights = new Int32Array(len);
+  let sumW = 0;
+  for (let i = 0; i < len; i++) {
+    const w = Math.floor((WEIGHT_SCALE * g[i]) / sumG + 0.5);
+    weights[i] = w;
+    sumW += w;
+  }
+
+  // Adjust center weight to make sum exactly 16384
+  weights[h] += WEIGHT_SCALE - sumW;
+
+  return weights;
+}
+
+/**
+ * Applies separable Gaussian blur to straight-alpha RGBA8 image.
+ * Two passes: horizontal then vertical, with clamped edges.
+ * @param src Input Uint8ClampedArray (length = width*height*4)
+ * @param width Image width (positive integer)
+ * @param height Image height (positive integer)
+ * @param radius Blur radius in [0, 64]
+ * @returns New Uint8ClampedArray with blurred result
+ */
+export function gaussianBlurRgba8(
+  src: Uint8ClampedArray,
+  width: number,
+  height: number,
+  radius: number
+): Uint8ClampedArray {
+  validateRadius(radius, 'gaussianBlurRgba8');
+  validateImageParams(width, height, src, 'gaussianBlurRgba8');
+
+  if (radius === 0) {
+    return new Uint8ClampedArray(src);
+  }
+
+  const weights = gaussianWeights(radius);
+  const h = (weights.length - 1) >> 1;
+  const w = width;
+  const ht = height;
+  const hw = h; // half-width of kernel
+
+  // Pass 1 buffers: horizontal
+  // tcBuffer stores Tc = (C_c + 8192) >> 14 for R,G,B (3 channels)
+  // taBuffer stores Ta = (A + 32) >> 6 for alpha
+  const pixelCount = w * ht;
+  const tcBuffer = new Uint32Array(pixelCount * 3);
+  const taBuffer = new Uint32Array(pixelCount);
+
+  // Pass 1: horizontal convolution
+  for (let y = 0; y < ht; y++) {
+    const rowBase = y * w;
+    for (let x = 0; x < w; x++) {
+      let sumR = 0,
+        sumG = 0,
+        sumB = 0,
+        sumA = 0;
+
+      for (let i = -hw; i <= hw; i++) {
+        const wx = x + i;
+        const clampedX = wx < 0 ? 0 : wx >= w ? w - 1 : wx;
+        const srcIdx = (rowBase + clampedX) * 4;
+        const weight = weights[i + hw];
+
+        const a = src[srcIdx + 3];
+        sumR += weight * src[srcIdx] * a;
+        sumG += weight * src[srcIdx + 1] * a;
+        sumB += weight * src[srcIdx + 2] * a;
+        sumA += weight * a;
+      }
+
+      const baseIdx = (rowBase + x) * 3;
+      tcBuffer[baseIdx] = (sumR + WEIGHT_HALF) >> 14;
+      tcBuffer[baseIdx + 1] = (sumG + WEIGHT_HALF) >> 14;
+      tcBuffer[baseIdx + 2] = (sumB + WEIGHT_HALF) >> 14;
+      taBuffer[rowBase + x] = (sumA + ALPHA_HALF_PASS1) >> 6;
+    }
+  }
+
+  // Pass 2: vertical convolution, write directly to output
+  const out = new Uint8ClampedArray(pixelCount * 4);
+
+  // Row-major so the output and the buffers are walked in memory order.
+  for (let y = 0; y < ht; y++) {
+    for (let x = 0; x < w; x++) {
+      let sumR2 = 0,
+        sumG2 = 0,
+        sumB2 = 0,
+        sumA2 = 0;
+
+      for (let i = -hw; i <= hw; i++) {
+        const wy = y + i;
+        const clampedY = wy < 0 ? 0 : wy >= ht ? ht - 1 : wy;
+        const bufIdx = clampedY * w + x;
+        const weight = weights[i + hw];
+
+        const tcBase = bufIdx * 3;
+        sumR2 += weight * tcBuffer[tcBase];
+        sumG2 += weight * tcBuffer[tcBase + 1];
+        sumB2 += weight * tcBuffer[tcBase + 2];
+        sumA2 += weight * taBuffer[bufIdx];
+      }
+
+      const D = (sumA2 + ALPHA_HALF_PASS2) >> 8;
+      const outIdx = (y * w + x) * 4;
+      const srcIdx = outIdx; // same position in source
+
+      if (D > 0) {
+        const halfD = D >> 1;
+        out[outIdx] = Math.min(MAX_CHANNEL, Math.floor((sumR2 + halfD) / D));
+        out[outIdx + 1] = Math.min(MAX_CHANNEL, Math.floor((sumG2 + halfD) / D));
+        out[outIdx + 2] = Math.min(MAX_CHANNEL, Math.floor((sumB2 + halfD) / D));
+      } else {
+        // Fully transparent: use source color directly
+        out[outIdx] = src[srcIdx];
+        out[outIdx + 1] = src[srcIdx + 1];
+        out[outIdx + 2] = src[srcIdx + 2];
+      }
+      out[outIdx + 3] = (sumA2 + ALPHA_BIAS_PASS2) >> 22;
+    }
+  }
+
+  return out;
+}
