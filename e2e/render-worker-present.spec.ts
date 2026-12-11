@@ -27,6 +27,10 @@
  * the worker probe's, not assumed) and with `navigator.gpu` hidden in the worker scope.
  */
 import { expect, test } from './fixtures/extended-test';
+import {
+  RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS,
+  RENDER_WORKER_PRESENT_TEST_TIMEOUT_MS,
+} from './helpers/timeouts';
 
 const MODULES = {
   client: '/src/engine/workers/render-client.ts',
@@ -132,6 +136,8 @@ function expectShown(watched: Watched, want: string, before: string[], what: str
 }
 
 test.describe('presenting from the render worker (PEWORK-88 slice 7)', () => {
+  test.describe.configure({ timeout: RENDER_WORKER_PRESENT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await page.evaluate(async (urls) => {
@@ -269,7 +275,6 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
     test(`presents without a readback; the canvas matches the CPU reference under the display policy (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(120_000);
       const run = await page.evaluate(
         async ({ urls, hideGpu, watchLimits }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -370,7 +375,6 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
     test(`presents reach the canvas in revision order, and cancel wins until the present point (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(120_000);
       const run = await page.evaluate(
         async ({ urls, hideGpu, watchLimits }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -443,6 +447,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
           return {
             ready,
             attached,
+            expectedPath: before.frame?.path,
             arrivals,
             burst,
             presentsBefore: before.frame?.stats.canvas?.presents,
@@ -483,12 +488,13 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       const presentedEarlier = frames.slice(0, -1).map((f) => `revision ${f.revision}`);
       expectShown(run.burst, 'revision 8', ['blank', ...presentedEarlier], 'after the burst');
 
-      // Cancel: on the GPU the run awaits the GPU, so the cancel is read before the present point
-      // and wins. On the CPU the whole composite runs inside the task that received it, so the
-      // cancel always arrives after the present: the canvas shows it, and the client says so.
-      if (run.hideGpu) {
+      // The worker can fall back to CPU even when the browser exposes `navigator.gpu`. On CPU,
+      // the composite is synchronous inside its message handler, so the frame may be posted before
+      // the cancel message is read. On a GPU path, cancellation is observed before presentation.
+      if (run.expectedPath === 'cpu') {
         expect(run.cancel).toEqual({ status: 'frame', afterCancel: true, presented: true, pixels: null });
       } else {
+        expect(run.expectedPath).toBe('gpu');
         expect(run.cancel.status).toBe('cancelled');
       }
       // Either way the canvas shows what the outcome says (a cancelled revision 10 never shows),
@@ -504,7 +510,6 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
   test('a device lost at a present is replaced, the canvas configured for the new device, and presents stay correct', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(120_000);
     const run = await page.evaluate(
       async ({ urls, watchLimits }) => {
         const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -570,8 +575,10 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
 
     expect(run.ready).toBe(true);
     expect(run.attached).toBe(true);
-    // Device loss needs a device; this machine's worker must have WebGPU for the test to mean anything.
-    expect(run.webgpu).toBe('available');
+    if (run.webgpu !== 'available') {
+      test.skip(true, 'WebGPU adapter unavailable on this runner');
+      return;
+    }
     const [first, lostPresentOnly, lostWithPixels, after] = run.steps as {
       deviceGeneration: number;
       pixels: string;
@@ -601,7 +608,7 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
     test(`latency: present path vs readback path, warm, 3 layers, resident tile ids (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(600_000);
+      test.setTimeout(RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS);
       const run = await page.evaluate(
         async ({ urls, hideGpu }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);

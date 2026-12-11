@@ -49,6 +49,70 @@ jobs:
           fi
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
 
+  # Best-effort provenance receipt for a main push. It stays outside the blocking
+  # CI gates, so an artifact-service failure cannot turn a product pass red.
+  # ci-push-boundary-rollout:v1
+  capture-push-boundary:
+    name: Capture main push boundary
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions: {}
+    steps:
+      - name: Write push event receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+          const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+          if (
+            process.env.GITHUB_EVENT_NAME !== 'push' ||
+            process.env.GITHUB_REF !== 'refs/heads/main' ||
+            event.ref !== 'refs/heads/main' ||
+            event.repository?.full_name !== process.env.GITHUB_REPOSITORY ||
+            !shaPattern.test(event.before ?? '') ||
+            !shaPattern.test(event.after ?? '') ||
+            event.after.toLowerCase() !== process.env.GITHUB_SHA?.toLowerCase() ||
+            !/^\d{1,20}$/.test(process.env.GITHUB_RUN_ID ?? '') ||
+            !Number.isSafeInteger(attempt) ||
+            attempt < 1
+          ) {
+            throw new Error('GitHub push event did not contain a valid main-push boundary.');
+          }
+
+          const directory = join(process.env.RUNNER_TEMP, 'ci-push-boundary');
+          mkdirSync(directory, { recursive: true });
+          const receipt = {
+            schemaVersion: 1,
+            source: 'github-push-event',
+            repository: event.repository.full_name,
+            event: process.env.GITHUB_EVENT_NAME,
+            ref: event.ref,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: attempt,
+            before: event.before.toLowerCase(),
+            after: event.after.toLowerCase(),
+          };
+          writeFileSync(join(directory, 'ci-push-boundary.json'), `${JSON.stringify(receipt)}\n`, {
+            encoding: 'utf8',
+            mode: 0o600,
+          });
+          NODE
+      - name: Upload source push boundary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-push-boundary-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-push-boundary/ci-push-boundary.json
+          if-no-files-found: error
+          retention-days: 30
+
   ci-checks:
     name: CI checks
     needs: validate-dispatch

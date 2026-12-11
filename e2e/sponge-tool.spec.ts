@@ -871,7 +871,7 @@ test.describe('Sponge tool', () => {
   });
 
   /**
-   * 8. THE BAR CARRIES PHOTOSHOP'S FIVE CONTROLS AND NOTHING ELSE.
+   * 8. THE BAR CARRIES PHOTOSHOP'S FIVE CONTROLS AND THE DOCUMENTED APP EXTENSION.
    *
    * `Sponge.tsx:46-55` documents its omissions (no Airbrush, no Brush Preset Picker, no
    * Pressure controls) as deliberate and names the four controls besides `Mode` that it does
@@ -889,11 +889,15 @@ test.describe('Sponge tool', () => {
 
     await expect(page.getByRole('slider'), 'three sliders: Flow, Size, Hardness').toHaveCount(3);
     await expect(modeSelect(page), 'one tool-bar dropdown: Mode').toHaveCount(1);
-    await expect(page.getByRole('checkbox'), 'one checkbox: Vibrance').toHaveCount(1);
+    await expect(
+      page.getByRole('checkbox'),
+      'Vibrance plus the documented app-specific Scene-linear checkbox'
+    ).toHaveCount(2);
     for (const name of ['Flow', 'Size', 'Hardness']) {
       await expect(page.getByRole('slider', { name }), `${name} is this bar's control`).toBeVisible();
     }
     await expect(page.getByRole('checkbox', { name: 'Vibrance' })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: 'Scene-linear' })).toBeVisible();
     // `Range` and `Exposure` are the Tonal bar's controls, and the Sponge has neither.
     //
     // An absence is only a statement if the thing could have been there, so each locator is

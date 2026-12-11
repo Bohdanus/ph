@@ -6,32 +6,65 @@ choose a fix, or attribute a commit without a verified reproduction.
 
 ## Current workflow
 
-`.github/workflows/ci-failure-analysis.yml` observes failed `CI` runs only when the event is a
-same-repository `push` to `main`. A job-level gate rejects pull requests, dispatches, foreign or
-missing head repositories, and other branches before checkout, cache setup, or dependency install.
+`.github/workflows/ci-failure-analysis.yml` observes completed `CI` runs that conclude `failure`,
+`cancelled`, or `timed_out` only when the event is a same-repository `push` to `main`. A job-level
+gate rejects pull requests, dispatches, foreign or missing head repositories, and other branches
+before checkout, cache setup, or dependency install.
 
-1. The workflow checks out trusted default-branch code, with full Git history, and never checks out
+1. The source `CI` run has a small, non-blocking job that records the push event's `before` and
+   `after` SHAs, repository, ref, run ID, and attempt in a 30-day artifact. The observer downloads
+   only the artifact for that source run and attempt. It accepts the boundary only when the receipt
+   matches the Actions API run's repository, push event, `main` branch, attempt, and head SHA.
+   Missing or mismatched receipts leave the push range `unknown`.
+2. The workflow checks out trusted default-branch code, with full Git history, and never checks out
    the failed revision. The analyzer requests the exact workflow attempt, verifies its head SHA
    against the event, and lists jobs and logs for that same attempt.
-2. After the checkout attempt, a short shell bootstrap writes a bounded receipt without depending on
+3. After the checkout attempt, a short shell bootstrap writes a bounded receipt without depending on
    repository code. It records `checkout` when checkout failed and `unknown` when the stage is not
    known. Since this runs after checkout, checkout cleanup cannot remove the fallback files.
-3. API responses are capped at 2 MiB. A deterministic output-buffer overflow is not retried;
+4. API responses are capped at 2 MiB. A deterministic output-buffer overflow is not retried;
    transient network, timeout, HTTP 5xx, and rate-limit failures receive up to three attempts.
-   Failed-job logs are capped at 8 MiB each, at most 20 jobs, with a redacted excerpt of at most
-   4,000 characters per job. Matching Playwright artifacts are scoped by run ID and attempt.
-4. After checkout succeeds, an `always()` step verifies the JSON and Markdown pair against the event run,
+   Logs are capped at 8 MiB each for at most 20 failed or timed-out jobs and eight started cancelled
+   jobs. Cancelled jobs with failed or timed-out steps are collected first. Unstarted or over-cap
+   cancelled jobs are explicitly marked `not-collected`. Each job has a redacted excerpt of at most
+   4,000 characters. Matching Playwright artifacts are scoped by run ID and attempt.
+5. After checkout succeeds, an `always()` step verifies the JSON and Markdown pair against the event run,
    attempt, and SHA. It replaces missing, oversized, malformed, or mismatched output with an
    atomically written and read-back-verified receipt naming the failed or unknown stage.
-5. The workflow uploads the exact hidden report paths under an attempt-specific artifact name and
+6. The workflow uploads the exact hidden report paths under an attempt-specific artifact name and
    includes the Markdown report in the job summary. If checkout failed, it uploads the shell-created
    receipt instead.
 
-`workflow_run` does not provide an authenticated push-before SHA. The analyzer reads only bounded
-commit IDs and parent IDs from the trusted local Git checkout. If the failed head is unavailable,
-or no explicit before boundary is supplied, the report records the range as `unknown`, emits no
-push commit list, and does not bisect or attribute the failure. It never treats a commit's first
-parent as proof of the push boundary.
+## Independent evidence reconciliation
+
+The same workflow runs a read-only reconciliation every 30 minutes and supports a manual run on
+`main`. It inspects the last 28 days of same-repository push runs to `main`, including failed,
+cancelled, and timed-out attempts hidden by a later rerun. It uses the first-parent commit that
+introduced the versioned push-boundary marker as the rollout boundary; older runs are reported as
+pre-rollout and are not treated as missing evidence.
+
+After a 60-minute delivery grace period, it checks that each eligible attempt has a non-expired,
+non-empty source-boundary artifact with the exact source run, attempt-specific name, `main` branch,
+and head SHA. It also requires a completed or active run of the trusted analysis workflow whose run
+title, workflow ID, event, repository, branch, and source SHA identify that source attempt, plus its
+exact non-expired report artifact. Matching queued or running observers are deferred for up to three
+hours. The check is read-only and never checks out source commits, creates issues, reruns workflows,
+or writes coordination records.
+
+The scan caps source and observer histories at 1,000 runs, prior-attempt lookups at 100, and failed
+attempts per invocation at 20. When more failures are eligible, it rotates an oldest-first batch on
+each half-hour slot so later attempts are not permanently starved. Hitting a cap, an API error, a
+missing or expired artifact, a missing observer, or an observer that stalls produces a visible
+failing workflow run and a bounded JSON and Markdown artifact. The next scheduled pass retries
+unresolved recent evidence; caps are reported as incomplete rather than green.
+
+The source boundary artifact is best-effort and does not gate the product CI result. If it is
+missing, oversized, malformed, outside the runner temporary directory, from another attempt, or
+does not match the exact same-repository main push and head SHA, the report records the range as
+`unknown` and emits no push commit list. With a matching receipt, the analyzer records only bounded
+commit IDs and parents from the trusted checkout. It still does not bisect or attribute a root cause
+without a failure-specific reproduction whose good and bad endpoints verify the same literal
+failure signature. Git parent order is never used as a substitute for the event's `before` SHA.
 
 ## Commands
 
@@ -99,6 +132,8 @@ against the captured job evidence and repository state.
 - Artifacts are retained for 30 days. Long-term grouping, repair ownership, code changes, and
   post-fix verification remain manual; see
   [`CI-ISSUE-DETECTION-PROBLEMS.md`](CI-ISSUE-DETECTION-PROBLEMS.md).
+- The independent reconciliation has bounded history and retry budgets. Its report is an alert and
+  audit artifact; it does not persist a durable failure/outcome record or assign repairs.
 
 The helper prompt templates remain available through `npm run ci:prompts`. Treat model output as
 a proposal and validate each claim against the captured job evidence and repository state.

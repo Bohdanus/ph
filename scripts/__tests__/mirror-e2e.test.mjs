@@ -308,6 +308,9 @@ describe('cross-platform baseline artifact workflow', () => {
     const verifyResolvedBrowser = captureJob.indexOf(
       'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify'
     );
+    const record = captureJob.indexOf('- name: Record export baselines');
+    const verifyStep = captureJob.indexOf('- name: Verify recorded baselines');
+    const browserVersion = captureJob.indexOf('- name: Record browser version');
     const restoreBrowserConfig = captureJob.indexOf(
       'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore'
     );
@@ -316,6 +319,9 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(applyBrowserOverride).toBeGreaterThan(captureJob.indexOf('- name: Verify pinned Chrome version'));
     expect(verifyResolvedBrowser).toBeGreaterThan(applyBrowserOverride);
     expect(verifyResolvedBrowser).toBeLessThan(capture);
+    const windowsPlatformOverride = "PH_ALLOW_WIN32: ${{ matrix.platform == 'windows' && '1' || '0' }}";
+    expect(captureJob.slice(record, verify)).toContain(windowsPlatformOverride);
+    expect(captureJob.slice(verifyStep, browserVersion)).toContain(windowsPlatformOverride);
     expect(restoreBrowserConfig).toBeGreaterThan(verify);
     expect(capture).toBeGreaterThan(-1);
     expect(applyBrowserOverride).toBeLessThan(capture);
