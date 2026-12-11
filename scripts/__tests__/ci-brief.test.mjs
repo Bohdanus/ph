@@ -609,6 +609,27 @@ describe('assess: one condition at a time', () => {
       expect(brief).toContain('jobs UNCOMPARED with the base: 1');
     });
 
+    it('does not call different full job names NEW when their displayed prefixes collide', () => {
+      const prefix = 'z'.repeat(70);
+      const baseName = `${prefix} base suffix`;
+      const headName = `${prefix} head suffix`;
+      const failedBase = {
+        ...base,
+        head: failures(),
+        jobs: summarizeJobs([{ name: baseName, conclusion: 'failure', status: 'completed' }]),
+      };
+      const failedHead = {
+        ...same,
+        head: failures(),
+        jobs: summarizeJobs([{ name: headName, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      expect(assess(failedHead, failedBase).reasons).toContain('1 job(s) could not be compared to the base');
+      const brief = formatBrief({ head: failedHead, base: failedBase });
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+    });
+
     it('does not trust same-prefix full names when duplicate display prefixes make alignment ambiguous', () => {
       const prefix = 'y'.repeat(70);
       const cancelledBase = {

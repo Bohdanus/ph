@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,8 +25,10 @@ import {
   getCommitRange,
   getCommitRangeMetadata,
   getCommitHistory,
+  readPushBoundaryReceipt,
   runBisectForPush,
   runGhApi,
+  verifyPushBoundaryReceipt,
 } from '../ci-issue-detect.mjs';
 import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/ci-temp-repo.mjs';
 
@@ -883,9 +894,32 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     expect(workflow).toContain('name: Ensure initial failure receipt after checkout attempt');
     expect(workflow).toContain('if: ${{ always() }}');
     expect(workflow).toContain("if: ${{ always() && steps.checkout.outcome == 'success' }}");
+    expect(workflow).toContain('name: Download exact source push boundary');
+    expect(workflow).toContain('continue-on-error: true');
+    expect(workflow).toContain('--name "ci-push-boundary-${RUN_ID}-attempt-${RUN_ATTEMPT}"');
+    expect(workflow).toContain('--boundary-receipt "$BOUNDARY_RECEIPT"');
     expect(workflow.indexOf('name: Checkout')).toBeLessThan(
       workflow.indexOf('name: Ensure initial failure receipt after checkout attempt')
     );
+  });
+
+  it('records a best-effort boundary from the exact push event in the source CI run', () => {
+    const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci.yml');
+    const workflow = readFileSync(workflowPath, 'utf8');
+    for (const expression of [
+      'capture-push-boundary:',
+      "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      'continue-on-error: true',
+      'permissions: {}',
+      'GITHUB_EVENT_PATH',
+      'event.before',
+      'event.after',
+      'event.repository?.full_name',
+      'ci-push-boundary-${{ github.run_id }}-attempt-${{ github.run_attempt }}',
+      'retention-days: 30',
+    ]) {
+      expect(workflow).toContain(expression);
+    }
   });
 
   it('admits failed, cancelled, or timed-out in-repository main pushes before checkout or install', () => {
@@ -1015,6 +1049,95 @@ describe('analyzePush', () => {
       rangeError: null,
     });
     expect(result.rangeCommits[0].parents).toEqual([repo.shas[0]]);
+  });
+
+  it('labels an authenticated push-event boundary separately from an operator-supplied boundary', () => {
+    const result = analyzePush(repo.shas[4], 'o/r', {
+      cwd: repo.dir,
+      beforeSha: repo.shas[0],
+      boundarySource: 'github-push-event-receipt',
+    });
+
+    expect(result).toMatchObject({
+      baseSha: repo.shas[0],
+      afterSha: repo.shas[4],
+      rangeStatus: 'verified-push-boundary',
+      boundarySource: 'github-push-event-receipt',
+    });
+  });
+});
+
+describe('push boundary receipts', () => {
+  const after = 'a'.repeat(40);
+  const before = 'b'.repeat(40);
+  const sourceRun = {
+    id: '123456',
+    run_attempt: 2,
+    head_sha: after,
+    event: 'push',
+    head_branch: 'main',
+    repository_full_name: 'owner/repo',
+    head_repository_full_name: 'owner/repo',
+  };
+  const receipt = {
+    schemaVersion: 1,
+    source: 'github-push-event',
+    repository: 'owner/repo',
+    event: 'push',
+    ref: 'refs/heads/main',
+    runId: '123456',
+    runAttempt: 2,
+    before,
+    after,
+  };
+
+  it('accepts a receipt matching the exact same-repository push attempt and head', () => {
+    expect(verifyPushBoundaryReceipt(receipt, { repo: 'owner/repo', run: sourceRun })).toEqual({
+      status: 'verified',
+      source: 'github-push-event-receipt',
+      beforeSha: before,
+      reason: null,
+    });
+  });
+
+  it.each([
+    ['repository', { repository: 'fork/repo' }, sourceRun],
+    ['event', { event: 'pull_request' }, sourceRun],
+    ['ref', { ref: 'refs/heads/feature' }, sourceRun],
+    ['run ID', { runId: '654321' }, sourceRun],
+    ['run attempt', { runAttempt: 1 }, sourceRun],
+    ['after SHA', { after: 'c'.repeat(40) }, sourceRun],
+    ['zero before SHA', { before: '0'.repeat(40) }, sourceRun],
+    ['same before and after SHA', { before: after }, sourceRun],
+    ['source event', {}, { ...sourceRun, event: 'workflow_dispatch' }],
+    ['source branch', {}, { ...sourceRun, head_branch: 'feature' }],
+    ['source repository', {}, { ...sourceRun, repository_full_name: 'fork/repo' }],
+    ['source head repository', {}, { ...sourceRun, head_repository_full_name: '' }],
+  ])('rejects a mismatched %s without returning a boundary', (_label, receiptChange, run) => {
+    const result = verifyPushBoundaryReceipt({ ...receipt, ...receiptChange }, { repo: 'owner/repo', run });
+    expect(result.status).toBe('unavailable');
+    expect(result.beforeSha).toBeNull();
+  });
+
+  it('loads only a bounded regular receipt file under the runner temporary directory', () => {
+    const runnerTemp = makeTempDir('ph-boundary-');
+    const receiptPath = join(runnerTemp, 'ci-push-boundary.json');
+    try {
+      writeFileSync(receiptPath, JSON.stringify(receipt));
+      expect(readPushBoundaryReceipt(receiptPath, { runnerTemp })).toMatchObject({ status: 'loaded', receipt });
+
+      const outsidePath = join(runnerTemp, '..', 'outside.json');
+      expect(readPushBoundaryReceipt(outsidePath, { runnerTemp }).status).toBe('unavailable');
+
+      const linkPath = join(runnerTemp, 'linked.json');
+      symlinkSync(receiptPath, linkPath);
+      expect(readPushBoundaryReceipt(linkPath, { runnerTemp }).status).toBe('unavailable');
+
+      writeFileSync(receiptPath, 'x'.repeat(16 * 1024 + 1));
+      expect(readPushBoundaryReceipt(receiptPath, { runnerTemp }).status).toBe('unavailable');
+    } finally {
+      removeDir(runnerTemp);
+    }
   });
 });
 

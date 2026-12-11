@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   chmodSync,
+  lstatSync,
   mkdtempSync,
   realpathSync,
   renameSync,
@@ -52,6 +53,7 @@ const MAX_CANCELLED_JOB_LOGS = 8;
 const MAX_JOB_PAGES = 100;
 const MAX_COMMIT_GRAPH_ROWS = 64;
 const MAX_PUSH_RANGE_COMMITS = 128;
+const MAX_PUSH_BOUNDARY_RECEIPT_BYTES = 16 * 1024;
 const MAX_COMMIT_GRAPH_BYTES = 512 * 1024;
 const MAX_REPRODUCTION_OUTPUT_BYTES = 1024 * 1024;
 const MAX_REPORT_BYTES = 1024 * 1024;
@@ -474,6 +476,8 @@ export function analyzeRun(
     created_at: String(rawRunDetails.created_at ?? ''),
     html_url: String(rawRunDetails.html_url ?? ''),
     head_branch: String(rawRunDetails.head_branch ?? ''),
+    repository_full_name: String(rawRunDetails.repository?.full_name ?? ''),
+    head_repository_full_name: String(rawRunDetails.head_repository?.full_name ?? ''),
   };
   const jobs = getRunJobs(runId, repo, { run, attempt: Number(runAttempt), sleep });
 
@@ -655,7 +659,107 @@ export function getCommitHistory(headSha, { cwd = REPO_ROOT, run = runCommand } 
   return { status: truncated ? 'truncated' : 'complete', commits };
 }
 
-export function analyzePush(sha, repo, { beforeSha = null, cwd = REPO_ROOT, run = runCommand } = {}) {
+export function readPushBoundaryReceipt(filePath, { runnerTemp = process.env.RUNNER_TEMP } = {}) {
+  const unavailable = (reason) => ({ status: 'unavailable', receipt: null, reason });
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    return unavailable('No source-run push boundary receipt path was provided.');
+  }
+  if (typeof runnerTemp !== 'string' || runnerTemp.length === 0) {
+    return unavailable('The runner temporary directory was unavailable for receipt validation.');
+  }
+
+  const resolvedRunnerTemp = resolve(runnerTemp);
+  const resolvedFile = resolve(filePath);
+  if (!isPathWithin(resolvedRunnerTemp, resolvedFile)) {
+    return unavailable('The boundary receipt path is outside the runner temporary directory.');
+  }
+  let realRunnerTemp;
+  try {
+    realRunnerTemp = realpathSync(runnerTemp);
+  } catch {
+    return unavailable('The runner temporary directory could not be verified.');
+  }
+
+  try {
+    const realParent = realpathSync(dirname(resolvedFile));
+    if (!isPathWithin(realRunnerTemp, realParent)) {
+      return unavailable('The boundary receipt parent is outside the runner temporary directory.');
+    }
+    const info = lstatSync(resolvedFile);
+    if (!info.isFile() || info.isSymbolicLink()) {
+      return unavailable('The boundary receipt is not a regular file.');
+    }
+    if (info.size > MAX_PUSH_BOUNDARY_RECEIPT_BYTES) {
+      return unavailable('The boundary receipt exceeded its size limit.');
+    }
+    const receipt = JSON.parse(readFileSync(resolvedFile, 'utf8'));
+    return { status: 'loaded', receipt, reason: null };
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return unavailable('No boundary receipt was downloaded from the exact source run attempt.');
+    }
+    return unavailable('The source-run boundary receipt could not be read as valid JSON.');
+  }
+}
+
+export function verifyPushBoundaryReceipt(receipt, { repo, run: sourceRun } = {}) {
+  const unavailable = (reason) => ({ status: 'unavailable', beforeSha: null, reason });
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
+    return unavailable('The source-run boundary receipt was missing or malformed.');
+  }
+  if (!sourceRun || typeof repo !== 'string') {
+    return unavailable('The exact source run identity was unavailable for receipt validation.');
+  }
+  if (
+    sourceRun.event !== 'push' ||
+    sourceRun.head_branch !== 'main' ||
+    sourceRun.repository_full_name !== repo ||
+    sourceRun.head_repository_full_name !== repo
+  ) {
+    return unavailable('The exact source run was not an in-repository push to main.');
+  }
+
+  const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+  const beforeSha = typeof receipt.before === 'string' ? receipt.before.toLowerCase() : '';
+  const afterSha = typeof receipt.after === 'string' ? receipt.after.toLowerCase() : '';
+  const sourceHeadSha = typeof sourceRun.head_sha === 'string' ? sourceRun.head_sha.toLowerCase() : '';
+  const sourceRunAttempt = Number(sourceRun.run_attempt);
+  if (
+    receipt.schemaVersion !== 1 ||
+    receipt.source !== 'github-push-event' ||
+    receipt.repository !== repo ||
+    receipt.event !== 'push' ||
+    receipt.ref !== 'refs/heads/main' ||
+    typeof receipt.runId !== 'string' ||
+    receipt.runId !== String(sourceRun.id ?? '') ||
+    !Number.isSafeInteger(receipt.runAttempt) ||
+    receipt.runAttempt !== sourceRunAttempt ||
+    !Number.isSafeInteger(sourceRunAttempt) ||
+    sourceRunAttempt < 1 ||
+    !shaPattern.test(beforeSha) ||
+    !shaPattern.test(afterSha) ||
+    !shaPattern.test(sourceHeadSha) ||
+    beforeSha.length !== afterSha.length ||
+    /^0+$/.test(beforeSha) ||
+    beforeSha === afterSha ||
+    afterSha !== sourceHeadSha
+  ) {
+    return unavailable('The boundary receipt did not match the repository, exact run attempt, or source SHA.');
+  }
+
+  return {
+    status: 'verified',
+    source: 'github-push-event-receipt',
+    beforeSha,
+    reason: null,
+  };
+}
+
+export function analyzePush(
+  sha,
+  repo,
+  { beforeSha = null, boundarySource = null, boundaryError = null, cwd = REPO_ROOT, run = runCommand } = {}
+) {
   console.log(`Reading bounded commit metadata for ${sha} in ${repo}...`);
   let commitHistory;
   try {
@@ -679,7 +783,9 @@ export function analyzePush(sha, repo, { beforeSha = null, cwd = REPO_ROOT, run 
     afterSha: headCommit.sha,
     rangeStatus: 'unknown',
     rangeError:
-      'The workflow_run event supplies no authenticated push-before SHA; Git parent order is not used as a push boundary.',
+      boundaryError ??
+      'No authenticated push-before SHA was available; Git parent order is not used as a push boundary.',
+    boundarySource: null,
     commitHistory,
   };
   if (!beforeSha) return unknown;
@@ -691,8 +797,10 @@ export function analyzePush(sha, repo, { beforeSha = null, cwd = REPO_ROOT, run 
       commitsInPush: rangeCommits.map((commit) => commit.sha),
       baseSha: beforeSha.toLowerCase(),
       afterSha: headCommit.sha,
-      rangeStatus: 'operator-supplied-boundaries',
+      rangeStatus:
+        boundarySource === 'github-push-event-receipt' ? 'verified-push-boundary' : 'operator-supplied-boundaries',
       rangeError: null,
+      boundarySource: boundarySource ?? 'operator-supplied',
       rangeCommits,
     };
   } catch (error) {
@@ -923,7 +1031,7 @@ function bisectOrError(pushAnalysis, repo, testScript, expectedFailure) {
         'No failure-specific reproduction command and literal expected signature were supplied; no attribution was attempted.',
     };
   }
-  if (pushAnalysis.rangeStatus !== 'operator-supplied-boundaries') {
+  if (!['operator-supplied-boundaries', 'verified-push-boundary'].includes(pushAnalysis.rangeStatus)) {
     return { status: 'skipped', reason: pushAnalysis.rangeError };
   }
   console.log('\nRunning a bisect only after the supplied endpoints verify the same failure signature...');
@@ -999,7 +1107,8 @@ export function generateReport(analysis, outputPath) {
     const push = safeAnalysis.push;
     md.push('## Commit History Context', `- **Source head**: ${markdownText(push.headCommit?.sha ?? 'unknown')}`);
     md.push(`- **Push boundary status**: ${markdownText(push.rangeStatus ?? 'unknown')}`);
-    if (push.baseSha) md.push(`- **Explicit before SHA**: ${markdownText(push.baseSha)}`);
+    if (push.boundarySource) md.push(`- **Push boundary source**: ${markdownText(push.boundarySource)}`);
+    if (push.baseSha) md.push(`- **Before SHA**: ${markdownText(push.baseSha)}`);
     if (push.afterSha) md.push(`- **After SHA**: ${markdownText(push.afterSha)}`);
     if (push.rangeError) md.push(`- **Attribution reason**: ${markdownText(push.rangeError)}`);
     md.push(`- **Commit graph**: ${markdownText(push.commitHistory?.status ?? 'unavailable')}`);
@@ -1125,6 +1234,7 @@ Options:
   --repo <owner/repo> Repository (e.g., Bohdanus/ph)
   --attempt <n>       Exact triggering attempt (workflow_run)
   --head-sha <sha>    Expected event head SHA, checked against the exact attempt
+  --boundary-receipt <file> Read a push receipt and accept it only when it matches the exact source run
   --before <sha>      Explicit before boundary for manual analysis; never inferred from Git parents
   --test-script <script>  Failure-specific command for manual bisect only
   --expected-failure <literal>  Exact failure text required at the bad endpoint and bisect trials
@@ -1155,6 +1265,7 @@ Examples:
           testScript = null,
           expectedFailure = null,
           beforeSha = null,
+          boundaryReceiptPath = null,
           expectedHeadSha = null,
           runAttempt = null;
         for (let i = 0; i < cmdArgs.length; i++) {
@@ -1163,7 +1274,9 @@ Examples:
           else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
           else if (cmdArgs[i] === '--expected-failure') expectedFailure = flagValue(cmdArgs, i++, '--expected-failure');
           else if (cmdArgs[i] === '--before') beforeSha = flagValue(cmdArgs, i++, '--before');
-          else if (cmdArgs[i] === '--head-sha') expectedHeadSha = flagValue(cmdArgs, i++, '--head-sha');
+          else if (cmdArgs[i] === '--boundary-receipt') {
+            boundaryReceiptPath = flagValue(cmdArgs, i++, '--boundary-receipt');
+          } else if (cmdArgs[i] === '--head-sha') expectedHeadSha = flagValue(cmdArgs, i++, '--head-sha');
           else if (cmdArgs[i] === '--attempt') runAttempt = Number(flagValue(cmdArgs, i++, '--attempt'));
           else throw new Error(`Unknown option: ${cmdArgs[i]}`);
         }
@@ -1175,9 +1288,27 @@ Examples:
         }
         if (expectedHeadSha) assertSafeId(expectedHeadSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--head-sha');
         if (beforeSha) assertSafeId(beforeSha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--before');
+        if (beforeSha && boundaryReceiptPath) {
+          throw new Error('Use either --before or --boundary-receipt, not both');
+        }
 
         const runAnalysis = analyzeRun(runId, repo, { runAttempt, expectedHeadSha });
-        const pushAnalysis = analyzePush(runAnalysis.run.head_sha, repo, { beforeSha });
+        let verifiedBoundary = null;
+        let boundaryError = null;
+        if (boundaryReceiptPath) {
+          const loadedBoundary = readPushBoundaryReceipt(boundaryReceiptPath);
+          const verification =
+            loadedBoundary.status === 'loaded'
+              ? verifyPushBoundaryReceipt(loadedBoundary.receipt, { repo, run: runAnalysis.run })
+              : { status: 'unavailable', reason: loadedBoundary.reason };
+          if (verification.status === 'verified') verifiedBoundary = verification;
+          else boundaryError = verification.reason;
+        }
+        const pushAnalysis = analyzePush(runAnalysis.run.head_sha, repo, {
+          beforeSha: verifiedBoundary?.beforeSha ?? beforeSha,
+          boundarySource: verifiedBoundary?.source ?? null,
+          boundaryError,
+        });
 
         const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure);
 

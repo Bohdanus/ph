@@ -306,10 +306,7 @@ function compareRunJobs(head, base) {
       uncompared.push(jobTail(bad));
     } else if (isRunOnlyIncomplete(base)) {
       uncompared.push(jobTail(bad));
-    } else if (
-      exactMatches.length === 0 &&
-      baseJobs.some(({ fullName, displayed }) => !fullName && displayed === identity.displayed)
-    ) {
+    } else if (exactMatches.length === 0 && baseJobs.some(({ displayed }) => displayed === identity.displayed)) {
       uncompared.push(jobTail(bad));
     } else if (exactMatches.length === 0) {
       added.push(jobTail(bad));

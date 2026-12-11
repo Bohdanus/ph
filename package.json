@@ -51,6 +51,7 @@
     "free:sweep": "node scripts/cron/free-model-sweep.mjs --report-only",
     "ci:bisect": "node scripts/ci-bisect.mjs",
     "ci:detect": "node scripts/ci-issue-detect.mjs",
+    "ci:reconcile": "node scripts/ci-reconcile.mjs",
     "ci:prompts": "node scripts/ci-prompts.mjs",
     "prepare": "node scripts/install-git-hooks.js && node scripts/install-tsc-guard.mjs",
     "install:no-hooks": "node scripts/install-no-hooks.mjs",
