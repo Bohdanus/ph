@@ -104,6 +104,25 @@ const renderAndRun = async <T,>(
   };
 };
 
+const renderFilterGalleryAndApply = async () => {
+  const { result } = renderHook(() => useFilterGallery());
+  // Preview and Apply are separate user events. Flush the preview's draft-version render before
+  // asking Apply to use the current callback; combining both calls in one act exercises a stale
+  // render rather than the panel's real interaction.
+  act(() => {
+    result.current.previewStack(invertStack);
+  });
+  let returned!: RasterCommandResult;
+  await act(async () => {
+    returned = await result.current.applyStack(invertStack);
+  });
+  return {
+    result: returned,
+    shown: result.current.status,
+    known: result.current.refusal,
+  };
+};
+
 const footerReason = (footer: ReturnType<typeof useCommandStatus>) => {
   if (!footer) return null;
   // The footer shows a reason only in the scope it was reported for, which is the current one here.
@@ -140,18 +159,7 @@ const SUBJECTS: readonly Subject[] = [
   },
   {
     name: 'Filter Gallery Apply',
-    run: () =>
-      renderAndRun(
-        useFilterGallery,
-        // Apply commits the stack previewed on the active layer (PEWORK-240), so it previews first,
-        // as the panel always has.
-        (hook) => {
-          hook.previewStack(invertStack);
-          return hook.applyStack(invertStack);
-        },
-        (hook) => hook.status,
-        (hook) => hook.refusal
-      ),
+    run: renderFilterGalleryAndApply,
     writes: () => updateLayerByTool.mock.calls.length,
     target: updateTarget,
     failedCode: 'commit-refused',
@@ -347,9 +355,13 @@ describe('Filter Gallery specifics', () => {
     const { result } = renderHook(() => useFilterGallery());
     expect(result.current.refusal).toBeNull();
     let applied!: RasterCommandResult;
-    await act(async () => {
+    act(() => {
       expect(result.current.previewStack(invertStack)).toEqual({ ok: true });
+    });
+    act(() => {
       expect(result.current.previewStack(invertStack), 'its own preview is not a refusal').toEqual({ ok: true });
+    });
+    await act(async () => {
       applied = await result.current.applyStack(invertStack);
     });
     expect(applied).toEqual({ ok: true });
