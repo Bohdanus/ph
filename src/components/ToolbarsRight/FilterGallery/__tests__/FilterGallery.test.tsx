@@ -16,19 +16,24 @@ const hooks = vi.hoisted(() => ({
   cancelPreview: vi.fn(),
   refusal: null as RasterCommandRefusal | null,
   status: null as RasterCommandRefusal | null,
+  options: undefined as { onDraftDiscarded?: () => void } | undefined,
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: hooks.toolArgs, setToolArgs: hooks.setToolArgs }),
 }));
 vi.mock('../../../../hooks/useFilterGallery.ts', () => ({
-  useFilterGallery: () => ({
-    previewStack: hooks.previewStack,
-    applyStack: hooks.applyStack,
-    cancelPreview: hooks.cancelPreview,
-    refusal: hooks.refusal,
-    status: hooks.status,
-  }),
+  useFilterGallery: (options?: { onDraftDiscarded?: () => void }) => {
+    // Kept so a test can play the hook discarding its draft.
+    hooks.options = options;
+    return {
+      previewStack: hooks.previewStack,
+      applyStack: hooks.applyStack,
+      cancelPreview: hooks.cancelPreview,
+      refusal: hooks.refusal,
+      status: hooks.status,
+    };
+  },
 }));
 
 const stackOf = (...ids: string[]): FilterStack => ({
@@ -42,6 +47,22 @@ describe('FilterGallery', () => {
     hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1') };
     hooks.refusal = null;
     hooks.status = null;
+  });
+
+  it('empties its stack when the hook discards the draft, so Apply is disabled until a filter is added', () => {
+    const { rerender } = render(<FilterGallery />);
+    expect(screen.getByTestId('filter-gallery-apply')).not.toBeDisabled();
+
+    act(() => hooks.options?.onDraftDiscarded?.());
+
+    expect(hooks.setToolArgs).toHaveBeenCalledExactlyOnceWith({
+      toolName: 'filter',
+      stack: { version: 1, filters: [] },
+    });
+    hooks.toolArgs = hooks.setToolArgs.mock.calls[0]![0];
+    rerender(<FilterGallery />);
+    expect(screen.queryAllByTestId('filter-gallery-entry')).toHaveLength(0);
+    expect(screen.getByTestId('filter-gallery-apply')).toBeDisabled();
   });
 
   it('puts Up before Down and disables each at its end of the list', () => {

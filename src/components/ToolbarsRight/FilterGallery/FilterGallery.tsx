@@ -31,10 +31,15 @@ const labelOf = (type: string): string => FILTER_CATALOG.find((entry) => entry.t
  * Nothing is refused silently. The hook's `status` is shown beside Apply: the reason known in
  * advance (a locked layer, the pixel limit), which also disables Apply, or the
  * reason the last preview or Apply was refused for, with Apply enabled again.
+ *
+ * The stack is a draft on the layer it was first previewed on. When the hook discards that draft
+ * (another layer selected, the layer deleted, the document replaced), the stack is emptied here too,
+ * so Apply is disabled until a filter is added for the layer now active.
  */
 const FilterGallery: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
-  const { previewStack, applyStack, cancelPreview, refusal, status } = useFilterGallery();
+  const reset = () => setToolArgs({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
+  const { previewStack, applyStack, cancelPreview, refusal, status } = useFilterGallery({ onDraftDiscarded: reset });
   const statusId = useId();
 
   const stack = normalizeFilterStack((toolArgs as FilterToolArgs).stack);
@@ -52,8 +57,6 @@ const FilterGallery: React.FC<{}> = () => {
     while (taken.has(`f${n}`)) n += 1;
     update(addFilter(stack, type, `f${n}`));
   };
-
-  const reset = () => setToolArgs({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
 
   // Apply is async; a second click before it settles would commit the same stack twice.
   const applyingRef = useRef(false);
