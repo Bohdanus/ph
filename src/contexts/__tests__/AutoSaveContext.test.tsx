@@ -204,12 +204,15 @@ function setupCommonMocks() {
   setImageFromUploadMock.mockResolvedValue(true);
   confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
+  // Drop queued once-values a failed test left behind, so it cannot feed the next test's startup read.
+  loadAutosaveMock.mockReset();
   loadAutosaveMock.mockResolvedValue(null);
 }
 
 interface MountResult {
   api: Api;
   rerender: () => void;
+  unmount: () => void;
 }
 
 function mount(setup?: () => void): MountResult {
@@ -220,8 +223,8 @@ function mount(setup?: () => void): MountResult {
     Object.assign(api, value);
   };
   const element = () => createElement(AutoSaveProvider, null, createElement(Probe, { onReady }));
-  const { rerender: rawRerender } = render(element());
-  return { api, rerender: () => rawRerender(element()) };
+  const { rerender: rawRerender, unmount } = render(element());
+  return { api, rerender: () => rawRerender(element()), unmount };
 }
 
 /**
@@ -1191,20 +1194,125 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(clearAutosaveMock).not.toHaveBeenCalled();
   });
 
-  it('PEWORK-66 liveness: a failed check does not strand the current work', async () => {
+  it('PEWORK-66: a failed first read keeps the hold; edits, Save and Text Cancel neither write nor delete until a retry offers the copy', async () => {
     vi.useFakeTimers();
-    const check = deferredCheck();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Copy A is in the slot; only the first readonly transaction fails, later ones succeed.
+    const first = deferredCheck();
+    const retry = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.toolName = 'text';
+      currentToolState.toolArgs = { ...draftArgs };
+    });
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    // The editor is not left waiting on storage, but nothing may touch the slot yet.
+    expect(api.isCheckingAutosave).toBe(false);
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+
+    // Text Cancel (dirty -> clean), new work, then a Save (dirty -> clean) while the read is failing.
+    currentToolState.toolArgs = { toolName: 'text', text: '', rect: null };
+    await act(async () => {
+      rerender();
+    });
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 1;
+    await act(async () => {
+      rerender();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(90);
+    });
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+    });
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 2;
+    await act(async () => {
+      rerender();
+    });
+    // The retry is due 500 ms after the failure; it is still pending.
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    // The retry succeeds and offers A; work began before the offer, so the hold stays.
+    retry.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mock-banner')).toBeInTheDocument();
+    errorSpy.mockRestore();
+  });
+
+  it('PEWORK-66 liveness: after a failed read, a retry that confirms the slot empty lets the work be saved', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const second = deferredCheck();
     mount(() => {
       storeState.hasUnsavedChanges = true;
     });
-    check.fail(new Error('IndexedDB unavailable'));
+    first.fail(new Error('transaction aborted'));
     await flush();
+    // Backoff doubles: the second failure waits 1000 ms before the third read.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    second.fail(new Error('transaction aborted'));
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    // The third read uses the default mock: the slot is confirmed empty (B's case), so the hold lifts.
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    await flush();
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(3);
     await act(async () => {
       vi.advanceTimersByTime(1000);
     });
     await flush();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    // One error report per failing streak, not one per retry.
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it('PEWORK-66: an unmount stops the startup read retries', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const { unmount } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
   });
 
@@ -1347,6 +1455,33 @@ describe('AutoSaveProvider: startup check window', () => {
     });
     await flush();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('control: a copy a retry offers before any work is still replaced once the user starts editing', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const retry = deferredCheck();
+    const { api, rerender } = mount();
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    retry.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    storeState.hasUnsavedChanges = true;
+    await act(async () => {
+      rerender();
+    });
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
   });
 
   it('still retires the copy when a clean document replaces another after the check', async () => {
