@@ -19,9 +19,8 @@ import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from './
  * cannot drift.
  *
  * One call is one `TOOL_ACTION` through `updateLayerByTool`, which already refuses a locked
- * layer before any history append. The bedrock refusal is this command's, for the reason every
- * raster tool area gives: the bedrock is the document's backing image and no raster edit
- * targets it.
+ * layer before any history append. The bedrock (Background) layer is inverted in place, as in
+ * Photoshop: it stays the bedrock (operator decision of 2026-12-11).
  *
  * A layer holding another tool's uncommitted preview (Levels, Color, Free Transform) is refused
  * too: the inversion would be computed from the stored pixels and overwrite that preview, so the

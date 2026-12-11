@@ -65,35 +65,22 @@ describe('rasterCommandRefusal', () => {
     );
   });
 
-  it('points at Layer from Background when the panel offers it', () => {
+  it.each(COMMANDS)('lets %s edit the background (bedrock) layer in place, as the only layer', (command) => {
     const layer = makeLayer('bg', { isBedrock: true });
-    const refusal = rasterCommandRefusal('filter', { layer, layers: only(layer), foreignPreview: false });
-    expect(refusal).toEqual({
-      code: 'background',
-      message:
-        'Filter Gallery cannot change the background image. Use Layer from Background in the Layers panel first.',
-    });
+    expect(rasterCommandRefusal(command, { layer, layers: only(layer), foreignPreview: false })).toBeNull();
   });
 
-  it('says plainly that Layer from Background is unavailable with another layer in the document', () => {
+  it.each(COMMANDS)('lets %s edit the background with another layer in the document', (command) => {
     const background = makeLayer('bg', { isBedrock: true });
     const other = makeLayer('other', { order: 1 });
-    const refusal = rasterCommandRefusal('curves', {
-      layer: background,
-      layers: { bg: background, other },
-      foreignPreview: false,
-    });
-    expect(refusal?.code).toBe('background-in-stack');
-    expect(refusal?.message).toBe(
-      'Curves cannot change the background image, and Layer from Background is only available while it is the only layer.'
-    );
+    expect(
+      rasterCommandRefusal(command, { layer: background, layers: { bg: background, other }, foreignPreview: false })
+    ).toBeNull();
   });
 
-  it('asks to show a hidden background before Layer from Background', () => {
+  it.each(COMMANDS)('lets %s edit a hidden background', (command) => {
     const layer = makeLayer('bg', { isBedrock: true, visible: false });
-    expect(rasterCommandRefusal('invert', { layer, layers: only(layer), foreignPreview: false })?.code).toBe(
-      'background-hidden'
-    );
+    expect(rasterCommandRefusal(command, { layer, layers: only(layer), foreignPreview: false })).toBeNull();
   });
 
   it('refuses a locked layer', () => {
@@ -133,18 +120,22 @@ describe('rasterCommandRefusal', () => {
     expect(rasterCommandPixelCount(makeLayer('a', { pos: { x: 0.5, y: 0, width: 10.2, height: 3.1 } }))).toBe(44);
   });
 
-  it('reports the pixel limit before the background rule, because converting would only reach the limit', () => {
+  it('applies the pixel limit to the background as to any layer', () => {
     const layer = makeLayer('bg', { isBedrock: true, pos: { x: 0, y: 0, width: 6000, height: 4000 } });
     expect(rasterCommandRefusal('invert', { layer, layers: only(layer), foreignPreview: false })?.code).toBe(
       'over-pixel-limit'
     );
   });
 
-  it('reports the background rule before the lock and the pending preview', () => {
-    const layer = makeLayer('bg', { isBedrock: true, locked: true });
-    expect(rasterCommandRefusal('invert', { layer, layers: only(layer), foreignPreview: true })?.code).toBe(
-      'background'
+  it('applies the lock and the pending preview to the background as to any layer', () => {
+    const locked = makeLayer('bg', { isBedrock: true, locked: true });
+    expect(rasterCommandRefusal('invert', { layer: locked, layers: only(locked), foreignPreview: true })?.code).toBe(
+      'locked'
     );
+    const unlocked = makeLayer('bg', { isBedrock: true });
+    expect(
+      rasterCommandRefusal('invert', { layer: unlocked, layers: only(unlocked), foreignPreview: true })?.code
+    ).toBe('pending-preview');
   });
 });
 
