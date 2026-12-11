@@ -1,0 +1,327 @@
+# ADR 0005: Filter execution model
+
+- Status: **Proposed.** The owner decides; the budgets below are the card's proposal and may change.
+- Date: 2026-12-11
+- Card: PEWORK-242 (FLT-04), a spike. No production code changed.
+- Baseline measured: `main` at `8178ce40c`
+- Harness: `e2e/bench/` (see [How to rerun](#how-to-rerun))
+
+## Decision
+
+Choose **option (a)**: synchronous WebGL2 integer passes for filter preview, apply and replay,
+plus an in-memory raster checkpoint cache with a byte budget for undo and redo.
+
+Option (b), a worker (the PH-07 render client) with asynchronous preview and commit (PEWORK-84),
+is not rejected. It is deferred to the CPU fallback path, where it is the only way to keep the UI
+responsive, and it waits on PEWORK-84 and PEWORK-89, which are both still Proposed.
+
+Separately, and needed by either option:
+
+1. **Undo must stop re-running every earlier filter.** Undo cost today is linear in the number of
+   earlier raster steps (measured below). A checkpoint cache fixes this for both options.
+2. **The WebGL2 runner should read back bytes, not `Uint32`.** It is 3 to 5 times slower and holds
+   16 bytes per pixel during readback (PEWORK-244 owns the runner's byte identity).
+3. **Raise the filter pixel cap to 25,000,000** for Invert, Curves and the Filter Gallery, apart
+   from the selection-mask bound (see [Pixel cap](#pixel-cap)).
+
+## Why
+
+- **The budgets are met by the GPU, not by a thread.** The integer Gaussian on the CPU takes
+  0.57 / 3.3 / 16.4 s at 4 MP for r = 2 / 10 / 64. A worker keeps the UI alive while that runs, but
+  the preview is still seconds late. The WebGL2 prototype does the same integer passes in
+  21 / 31 / 70 ms at 4 MP, upload and readback included, and 386 ms at 24 MP for r = 64. That meets
+  the preview budget (≤ 100 ms at 4 MP) and the apply budget (≤ 1 s at 16 MP) synchronously, inside
+  the existing synchronous processor contract that preview, commit, legacy replay and durable
+  materialization all depend on. The third budget, undo ≤ 500 ms independent of the number of
+  earlier filters, is not met by either option alone: it needs the checkpoint cache (below).
+- **Its bytes match the CPU reference.** 0 mismatched bytes in every WebGL2 run (48 runs, 4 to
+  24 MP, r = 2, 10, 64), including the transparent and partly transparent band in the source. So
+  history stays reproducible on a device that replays on the CPU.
+- **Option (b) needs unbuilt history work.** Asynchronous commit means asynchronous pointer
+  ownership (PEWORK-84, Proposed, no owner) and versioned processor replay (PEWORK-89, Proposed).
+  The render client also works in `Float32Array` tiles and copies its input, so a 16 MP layer
+  costs 256 MB per copy before any work (computed from the format, not measured).
+- **Undo needs checkpoints either way.** The measured cost is the number of earlier steps times
+  one processor call. A faster kernel shrinks the slope; only a checkpoint removes it.
+
+## Measurements
+
+### Environment
+
+| Item    | Value                                                                                                          |
+| ------- | -------------------------------------------------------------------------------------------------------------- |
+| Machine | Apple M3 Pro, 11 cores, 18 GiB, macOS 27.2.1                                                                   |
+| Browser | Google Chrome 158.0.8127.108 (system Chrome, `channel: 'chrome'`), headless                                    |
+| WebGL2  | **Hardware**: `ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)`; MAX_TEXTURE_SIZE 16384 |
+| App     | Vite dev server (development build), device pixel ratio 1, 1600 × 1000 viewport                                |
+| Sizes   | 4 MP = 2304 × 1728, 12 MP = 4000 × 3000, 16 MP = 4608 × 3456, 24 MP = 6000 × 4000                              |
+
+Values are the median of 3 runs with the range in brackets, unless n is given. The machine was
+shared with other agents; heavy commands ran inside the shared `ph-heavy` slot. Only one machine
+was measured.
+
+### Kernels (in Chrome, on the same source)
+
+Times include everything the call does: the WebGL2 rows include texture upload and readback. The
+source is a photo-like gradient with noise, opaque except one band in eight whose alpha sweeps
+0 to 255.
+
+| Kernel                                                                | 4 MP                   | 12 MP                  | 16 MP                  | 24 MP                  |
+| --------------------------------------------------------------------- | ---------------------- | ---------------------- | ---------------------- | ---------------------- |
+| Invert, CPU kernel `invertPixels`                                     | 16.8 [16.7–17.2]       | 41.8 [41.8–42.3]       | 53.5 [53.5–54.2]       | 84.6 [84.4–84.7]       |
+| Invert, app processor (drawImage, getImageData, kernel, putImageData) | 25.5 [24.6–74.4]       | 77.5 [66.9–130]        | 91.6 [86.1–191]        | 129 [129–182]          |
+| Invert, `webgl2-filter-runner.ts` (Uint32 readback)                   | 35.0 [34.0–44.1]       | 97.4 [93.0–118]        | 118 [114–153]          | 190 [188–236]          |
+| Gaussian CPU r = 2                                                    | 569 [550–904]          | 1 502 [1 495–1 505]    | 1 954 [1 949–1 959]    | 3 054 [3 051–3 064]    |
+| Gaussian CPU r = 10                                                   | 3 289 [2 237–3 289]    | 6 900 [6 877–6 996]    | 9 129 [9 103–9 764]    | 13 894 [13 645–13 941] |
+| Gaussian CPU r = 64                                                   | 16 440 [16 415–16 457] | 46 031 [45 803–46 394] | 65 216 [65 140–66 696] | 94 184 [94 112–94 204] |
+| Gaussian CPU r = 10, pass-1 buffers `Uint16`                          | 2 082 [2 043–3 303]    | 6 452 [6 122–9 472]    | 8 138 [8 105–8 160]    | 12 595 [12 588–12 620] |
+| Gaussian WebGL2 r = 2 (UNORM readback)                                | 21.0 [17.9–70.2]       | 68.2 [67.5–117]        | 83.0 [81.6–126]        | 142 [113–161]          |
+| Gaussian WebGL2 r = 10 (UNORM readback)                               | 31.3 [29.1–36.8]       | 67.2 [65.6–77.1]       | 116 [97.2–117]         | 138 [137–226]          |
+| Gaussian WebGL2 r = 10 (Uint32 readback, as the runner does)          | 56.9 [54.5–66.6]       | 164 [146–172]          | 200 [192–201]          | 310 [291–326]          |
+| Gaussian WebGL2 r = 64 (UNORM readback)                               | 69.5 [58.7–74.2]       | 180 [174–188]          | 194 [192–235]          | 386 [325–400]          |
+
+All times in ms. The CPU Gaussian is `src/filters/gaussian.ts` itself; the card's Node figures
+(1 MP) are of the same order.
+
+WebGL2 Gaussian split, median ms (upload / compute to a 1-pixel fence / full readback):
+
+| Radius             | 4 MP        | 12 MP         | 16 MP         | 24 MP          |
+| ------------------ | ----------- | ------------- | ------------- | -------------- |
+| r = 2              | 7 / 7 / 8   | 36 / 12 / 21  | 43 / 23 / 27  | 66 / 30 / 42   |
+| r = 10             | 6 / 16 / 7  | 17 / 29 / 23  | 53 / 31 / 26  | 51 / 49 / 41   |
+| r = 10, Uint32 out | 6 / 18 / 31 | 17 / 30 / 117 | 23 / 32 / 142 | 38 / 46 / 207  |
+| r = 64             | 19 / 44 / 8 | 51 / 109 / 21 | 23 / 144 / 28 | 124 / 216 / 46 |
+
+Compute alone, what a GPU-resident preview that never reads back would pay, is 7 to 216 ms.
+
+**Byte identity.** The prototype (`e2e/bench/webgl2-gaussian-prototype.ts`) ports the reference's
+integer passes: RGBA8UI in, an RGBA16UI intermediate holding the reference's 16-bit pass-1 values,
+weights from `gaussianWeights()` in an R32I texture, integer division for un-premultiplying. Every
+WebGL2 Gaussian output, with either readback, matched `gaussianBlurRgba8` with 0 differing bytes;
+the `Uint16` CPU variant also matched with 0. The existing runner's Invert matched `invertPixels`
+with 0. This is evidence for PEWORK-244, not its test: one GPU, one driver.
+
+### The application, through the real UI
+
+The photo is opened with File ▸ Open, so it is the Background, which Invert and the Filter Gallery
+edit in place (PEWORK-239). The `invert` and `filter` processors are counted and timed by wrapping
+their registry entries at run time in the benchmark's page; each call is attributed to its caller
+by stack frame. "Input to paint" runs from the pointerdown or keydown to the second animation
+frame after the result is on screen. "Undo timer" is the app's own `getUndoRedoTimings()`
+(development builds), recorded in `resetHistoryTo`'s `finally`, after the durable presentation
+settles. Two complete runs of this flow agreed within their ranges; the table is the second.
+
+| Step                                                    | 4 MP          | 12 MP         | 16 MP         |
+| ------------------------------------------------------- | ------------- | ------------- | ------------- |
+| Gallery preview, input to paint (Invert, WebGL2), n = 3 | 53 [47–54]    | 129 [109–136] | 157 [138–159] |
+| of which the processor                                  | 44 [38–45]    | 117 [99–123]  | 144 [128–148] |
+| Gallery preview, first (shader compile included), n = 1 | 61            | 180           | 180           |
+| Gallery Apply, input to paint, n = 1                    | 83            | 152           | 184           |
+| of which the processor, run again on Apply              | 38            | 109           | 137           |
+| Ctrl+I Invert, input to paint, n = 9                    | 54 [45–63]    | 90 [78–137]   | 107 [99–169]  |
+| of which the processor (one call per apply)             | 20 [18–22]    | 51 [50–96]    | 70 [67–127]   |
+| **Undo after 1 filter step**, undo timer                | 8 [8–10]      | 8 [8–8]       | 8 [8–9]       |
+| **Undo after 5 filter steps**, undo timer               | 104 [102–119] | 284 [274–352] | 383 [356–406] |
+| **Undo after 10 filter steps**, undo timer              | 198 [193–199] | 579 [562–592] | 769 [757–788] |
+| Undo after 10 filter steps, input to paint              | 207 [199–208] | 585 [572–599] | 780 [767–795] |
+| of which processor calls                                | 186 [182–187] | 568 [552–581] | 759 [747–776] |
+| Redo to 10 filter steps, undo timer                     | 209 [205–225] | 606 [592–623] | 836 [800–837] |
+
+Processor calls per undo, every run:
+
+| Filter steps on the timeline | Calls per undo | Calls per redo | Caller                          |
+| ---------------------------- | -------------- | -------------- | ------------------------------- |
+| 1                            | 0, 0, 0        | 1, 1, 1        | legacy replay (`useHistory.ts`) |
+| 5                            | 4, 4, 4        | 5, 5, 5        | legacy replay                   |
+| 10                           | 9, 9, 9        | 10, 10, 10     | legacy replay                   |
+
+What this shows:
+
+- **Undo is linear in the earlier steps.** `replayHistory` replays from index 0 and re-runs every
+  raster processor before the target, so undoing step N costs N − 1 processor calls: about 21 ms
+  each at 4 MP, 63 ms at 12 MP and 84 ms at 16 MP for Invert, which is 96 to 99 % of the undo.
+  Undo after 10 steps at 16 MP is 769 ms against a 500 ms budget. A Gaussian step replays at its own cost, so with the WebGL2
+  prototype one r = 64 step at 16 MP adds about 194 ms to every later undo, and with the CPU
+  reference 65 s.
+- **"Paid twice" was not observed.** The durable materialization path made 0 processor calls in
+  all 108 measured undos and redos (two runs), and the app's undo timer, which includes the durable
+  publication, is within 10 ms of the replay's processor time. The harness cannot tell whether the
+  durable path hit its cache or the navigation took the legacy fallback; on a cold durable cache
+  `materialization.ts` does call processors, so the risk stands but was not reproduced.
+- **Apply computes again.** The gallery's Apply runs the processor once more (38 to 137 ms here)
+  instead of committing the preview it already shows. Ctrl+I has no separate preview and runs once.
+- **Undo memory grows with the replay.** Peak RSS of the browser rose by 198 / 639 / 733 MiB
+  (4 / 12 / 16 MP, median) during one undo after 10 steps, because each replayed step allocates
+  its own canvases before collection.
+
+### Peak memory
+
+`ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits
+apply, so analytic figures are given alongside:
+
+- On Apple silicon, Metal allocations in the GPU process do not show as RSS: the GPU process
+  delta was 0 for every WebGL2 Gaussian run.
+- For the CPU kernels, freed memory is reused by the allocator between runs, so the delta under-
+  reads (for example +65 MiB for a 24 MP Gaussian that allocates 458 MiB).
+
+Where the measurement can be checked it agrees with the arithmetic: the runner's `Uint32`
+readback raised renderer RSS by 59 / 183 / 243 / 366 MiB at 4 / 12 / 16 / 24 MP, which is
+16 bytes per pixel.
+
+| Allocation at 24 MP (24.0 M pixels)                                     | MiB, analytic | Measured                 |
+| ----------------------------------------------------------------------- | ------------- | ------------------------ |
+| One RGBA8 raster                                                        | 92            |                          |
+| Open the 24 MP photo (whole browser, peak RSS rise)                     |               | +412 and +586 (two runs) |
+| Invert app processor: canvas, ImageData and its staging                 | ~275          | +183 renderer            |
+| Runner Invert: `Uint32` readback (16 B/px) and `Uint8ClampedArray.from` | 366 + 92      | +366 renderer, +91 GPU   |
+| CPU Gaussian working set: pass-1 `Uint32` (366) and output (92)         | 458           | under-read (see above)   |
+| Same with `Uint16` pass-1 buffers                                       | 275 (−183)    | under-read               |
+| WebGL2 Gaussian GPU textures: source, RGBA16UI pass 1, result           | 366           | not visible in RSS       |
+| WebGL2 Gaussian readback (UNORM)                                        | 92            |                          |
+
+The `Uint16` pass-1 buffers save 183 MiB at 24 MP (8 bytes per pixel) and were 6 to 37 % faster
+for r = 10, with identical bytes. Worth taking in `gaussian.ts` when its owner next touches it.
+
+Whole-flow peak RSS of the browser, Ctrl+I steps and undo included: 1.2 to 1.3 GiB at 4 MP,
+2.3 to 2.6 GiB at 12 MP, 2.8 to 2.9 GiB at 16 MP (two runs).
+
+### Semi-transparent round trips
+
+Every (value, alpha) pair once, 65 536 pixels, 65 280 of them partly transparent:
+
+| Path                                                                                  | Partly transparent pixels whose RGB changed | Max RGB change | Alpha changed | Second trip changes more |
+| ------------------------------------------------------------------------------------- | ------------------------------------------- | -------------- | ------------- | ------------------------ |
+| OffscreenCanvas 2D `putImageData` → `getImageData`                                    | 43 528                                      | 127            | 0             | no                       |
+| Same, `willReadFrequently: true`                                                      | 43 575                                      | 127            | 0             | no                       |
+| Layer canvas → `createImageBitmap` → `drawImage` → `getImageData` (the app's staging) | 43 528                                      | 127            | 0             | no                       |
+| Invert processor applied twice (should be the identity)                               | 43 528                                      | 127            | 0             | no                       |
+
+Opaque pixels never change. Fully transparent pixels lose their RGB (256 of 256).
+
+So the round trip is **not lossless** for partly transparent pixels: Chrome stores canvases
+premultiplied, and the loss reaches 127 levels at alpha 1. It is **stable**: a second trip of the
+result changes nothing, so replay reproduces the committed pixels and a checkpoint stored as a
+canvas or bitmap adds no further drift. But Invert twice is not the identity on such pixels, and
+the WebGL2 and CPU paths are byte-identical only on the `ImageData` they receive, after the loss.
+Keeping straight-alpha pixels lossless would need layer storage that is not a 2D canvas; that is
+outside both options here.
+
+## The two options
+
+|                          | (a) Synchronous WebGL2 + checkpoints                                                                                                                                                   | (b) Worker, async preview/commit + checkpoints                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Preview, 4 MP            | Gaussian 21–70 ms measured, Invert 56 ms input to paint: within 100 ms                                                                                                                 | Same GPU work plus a transfer each way; the CPU in a worker is 0.6–16 s, so a downscaled preview would be needed |
+| Apply, 16 MP             | Gaussian r = 64: 194 ms measured                                                                                                                                                       | Same kernel cost; UI stays responsive, progress and Cancel possible                                              |
+| Undo                     | Checkpoints make it independent of earlier steps                                                                                                                                       | Same                                                                                                             |
+| CPU fallback (no WebGL2) | Runs on the main thread: Gaussian 2.0 / 9.1 / 65 s at 16 MP (r = 2 / 10 / 64), UI frozen. Mitigate by a downscaled preview and refusing large radii, or hand the fallback to (b) later | Same CPU cost, off the main thread, with progress and Cancel                                                     |
+| Memory, 24 MP            | GPU 366 MiB per Gaussian (textures) plus 92 MiB readback                                                                                                                               | Plus at least one `Float32Array` copy: 366 MiB at 24 MP, before work                                             |
+| Blocked by               | Nothing for the kernels; the checkpoint cache needs the history owner's handoff (PH-01)                                                                                                | PEWORK-84 (Proposed, no owner), PEWORK-89 (Proposed), PEWORK-86 in Review                                        |
+
+### Files and lane owners each option touches
+
+Board state read from Supabase `work_items` on 2026-12-11.
+
+| Area                            | Files                                                                                             | Lane / owner                                               | (a)                        | (b)                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------- | ------------------------ |
+| WebGL2 passes, readback         | `src/filters/webgl2-filter-runner.ts`, new Gaussian pass                                          | filters / core menu; PEWORK-244 (Proposed, no owner)       | yes                        | yes                      |
+| Filter registry and stack       | `src/filters/filter-stack.ts`, `src/tools/filter.ts`                                              | filters / core menu (being edited in another worktree now) | yes                        | yes                      |
+| Gaussian CPU reference          | `src/filters/gaussian.ts`                                                                         | filters / core menu; PEWORK-243 (Review)                   | optional `Uint16`          | optional                 |
+| Preview and commit              | `src/contexts/useLayer.ts` (`tempUpdateLayer`, `commitDirtyTool`)                                 | shared history files, PH-01 handoff rule (PEWORK-92, Done) | reuse the preview on Apply | async preview and commit |
+| Checkpoint cache                | `src/contexts/useHistory.ts`, `src/contexts/history-replay.ts`, `src/contexts/materialization.ts` | PH program / integration/history; PEWORK-92 contract       | yes                        | yes                      |
+| Pointer ownership, async commit | `StoreContext.tsx`, `history-adapter.ts`, `history-append.ts`, `history-model.ts`                 | PEWORK-84 (Proposed, no owner); PEWORK-89 (Proposed)       | no                         | yes                      |
+| Worker                          | `src/engine/workers/render-client.ts`, `render-worker*.ts`                                        | PH program / raster/compute; PEWORK-86 (Review)            | no                         | yes                      |
+| Pixel cap                       | `src/tools/toolProcessors.ts` (`maxStagingPixelCount`), `src/util/selection-mask.ts`              | filters / core menu (FLT-01 PEWORK-239 in Review)          | yes                        | yes                      |
+
+PH-01 (`docs/implementation/ph-history-admission.md`) says integration into the shared history
+files needs the current owner's handoff of an exact write set and base first. The checkpoint
+cache is that kind of change under both options.
+
+### The checkpoint cache, as measured
+
+Undo after N steps costs N − 1 replays. A cache that keeps the raster a raster-processor step
+produced, keyed by history entry id and layer, lets replay start from the newest cached entry at
+or before the target. With every step cached, undo after 10 steps falls to the 8 ms the 1-step
+undo costs now. The budget per checkpoint is one RGBA8 raster (15 MiB at 4 MP, 61 MiB at 16 MP,
+92 MiB at 24 MP); a byte budget of 512 MiB holds 8 checkpoints at 16 MP, so with one every few
+steps no undo replays more than a few steps. Eviction by least recent use; the cost of a miss is
+today's replay. Checkpoints must be closed with the history entries they belong to, under the same
+retirement rules `StoreContext.tsx` applies to presentation bitmaps.
+
+## Pixel cap
+
+`MAX_RASTER_SELECTION_PIXELS` (16 777 216) is a selection-mask bound, and Invert, Curves and the
+Filter Gallery reuse it as `maxStagingPixelCount`. Measured, the 24 MP photo opens (+412 and +586 MiB peak in two runs)
+and both commands refuse it with "works on layers up to 16,777,216 pixels. This layer has
+24,000,000 pixels." No processor is called.
+
+At 24 MP the kernels themselves run: Invert's processor in 129 ms, the runner in 190 ms, the
+WebGL2 Gaussian in 142 to 386 ms, inside the 16 384 texture-size limit. Peak RSS stayed under
+2.2 GiB in every 24 MP kernel run.
+
+Recommendation: give the three commands their own `MAX_RASTER_FILTER_PIXELS = 25_000_000`, which
+covers 24 MP cameras (6000 × 4000, 6016 × 4016 = 24.2 M), and keep 16 777 216 only where a
+selection mask is built. That is, a filtered selection above 16.8 M pixels still refuses, until the
+mask bound itself is revisited. Above 25 M the work needs tiling (MAX_TEXTURE_SIZE is 16 384 per
+side, and memory scales as in the table above). Measured to 24.0 M; the step to 25 M is
+extrapolated by 4 %. Undo at 24 MP was not measured, because the commands refuse.
+
+## What was not measured
+
+- **Gaussian in the app.** It is not wired to any UI, so its preview, apply and undo are kernel
+  measurements, not input-to-paint.
+- **The 24 MP app flow.** Refused by the cap, so only its open was measured.
+- **GPU memory.** Metal allocations are not in RSS; the GPU figures are analytic.
+- **CPU kernel peak memory.** RSS deltas under-read because the allocator reuses freed memory;
+  analytic figures are given.
+- **A note for the next harness.** A dynamic `import(url)` inside a module Vite serves is
+  rewritten to `import(url + '?import')`, which loads a second instance of the module. A first
+  version of this harness read an empty undo timer that way. The harness now imports the app's
+  modules inside `page.evaluate`, which Vite does not transform; the processor counter never used
+  the second instance.
+- **Option (b).** No worker prototype was run for filters; its transfer cost is computed from the
+  render client's `Float32Array` format, not measured.
+- **Other hardware.** One Apple M3 Pro. No integrated or low-end GPU, no Windows or Linux, no
+  software WebGL2, and no lost-context or fallback path.
+- **Durable materialization double cost.** Not reproduced (0 calls); whether that was a cache hit
+  or a legacy fallback is not known.
+
+## Consequences
+
+- PEWORK-244 can build on the prototype's passes: it already matches the reference, and it should
+  read back bytes (RGBA8 UNORM, `value / 255`) rather than `Uint32`.
+- The Filter Gallery's Apply should commit the preview it shows rather than run the processor
+  again; that saves the 38 to 137 ms re-run per Apply measured here (4 to 16 MP), and a whole Gaussian on the CPU path.
+- A checkpoint cache card is needed in the integration/history lane, through the PH-01 handoff.
+- The CPU fallback stays a main-thread cost until (b) is built. Until then the fallback should
+  preview downscaled and refuse radii it cannot apply within the budget.
+
+## Reconsider this decision when
+
+- A target device without hardware WebGL2 is in scope: the fallback is then the main path, and (b)
+  is needed.
+- A filter cannot be expressed as bounded integer passes, or needs more than one GPU frame.
+- PEWORK-84 and PEWORK-89 land, which removes most of (b)'s cost.
+
+## How to rerun
+
+The benchmark is never collected by the default e2e run: it is `e2e/bench/filter-cost.bench.ts`,
+not a `.spec.ts`, it has its own config, and it skips unless `PH_BENCH=1`. It starts its own Vite
+dev server on port 5199 and launches system Chrome.
+
+```sh
+PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
+```
+
+Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24), `PH_BENCH_RUNS=3`,
+`PH_BENCH_PARTS=env,kernels,roundtrip,app`, `PH_BENCH_PORT`. The full run takes about 20 minutes on
+the machine above, 15 of them the CPU Gaussian at r = 64. Every sample is written to
+`test-results/bench/filter-cost-<timestamp>.json` (not committed) and medians are printed as
+`[bench]` lines. Test photos are generated in the page and cached in `test-results/bench-fixtures/`.
+
+| File                                     | Role                                                                |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `e2e/bench/filter-cost.bench.ts`         | Runner: launches Chrome, drives the UI, samples RSS, writes results |
+| `e2e/bench/filter-cost-page.ts`          | In-page kernels, processor counter, round trips, paint waiters      |
+| `e2e/bench/webgl2-gaussian-prototype.ts` | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
+| `e2e/bench/process-memory.ts`            | `ps` sampler for the browser's process tree                         |
+| `e2e/bench/playwright.bench.config.ts`   | Separate config: dev server and the "Google Chrome" project         |

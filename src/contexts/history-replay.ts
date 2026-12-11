@@ -83,6 +83,25 @@ export type ReplayDiagnostic = Readonly<{
   error: unknown;
 }>;
 
+/**
+ * A raster processor threw while replaying one history entry. Replay is not skipped past it: a tool
+ * that cannot reproduce its stored pixels (a filter stack this build does not know, for one) fails
+ * the whole navigation, which leaves the document as it was. This names the entry that failed,
+ * which need not be the navigation's target, so the failure can be reported against it. The
+ * message is the processor's own; `cause` is its error.
+ */
+export class HistoryReplayEntryError extends Error {
+  readonly historyId: string;
+  readonly actionName: ActionType;
+
+  constructor(historyId: string, actionName: ActionType, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'HistoryReplayEntryError';
+    this.historyId = historyId;
+    this.actionName = actionName;
+  }
+}
+
 export type HistoryReplayResult = {
   layers: LayersRecord;
   totalSize: Size;
@@ -482,7 +501,13 @@ export function replayHistory(
       continue;
     }
     if (processor.commit === 'document-operation') continue;
-    layers = { ...layers, [layerId]: dependencies.applyRasterTool(layer, toolArgs) };
+    let replayed: Layer;
+    try {
+      replayed = dependencies.applyRasterTool(layer, toolArgs);
+    } catch (error) {
+      throw new HistoryReplayEntryError(item.id, actionName, error);
+    }
+    layers = { ...layers, [layerId]: replayed };
   }
 
   const activeSelection = activeSelectionId && selections.some((selection) => selection.id === activeSelectionId);

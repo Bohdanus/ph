@@ -322,6 +322,67 @@ describe('raster tool conversion', () => {
     expect(document.history).toEqual([]);
   });
 
+  it('converts version 1 and version 2 filter stacks the strict reader accepts (PEWORK-241)', () => {
+    const registry = new AssetRegistry();
+    const v1 = {
+      toolName: 'filter',
+      stack: { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] },
+    };
+    const v2 = {
+      toolName: 'filter',
+      stack: {
+        version: 2,
+        edge: 'clamp',
+        filters: [{ id: 'b', type: 'blur.box', algo: 1, enabled: true, params: { radius: 2 } }],
+      },
+    };
+
+    const { document, diagnostics } = convert(
+      registry,
+      { id: 'invert-v1', actionName: TOOL_ACTION, layerId, args: v1 as unknown as ToolArgs },
+      { id: 'blur-v2', actionName: TOOL_ACTION, layerId, args: v2 as unknown as ToolArgs }
+    );
+
+    expect(diagnostics).toEqual([]);
+    expect(document.history.map((entry) => entry.operation)).toStrictEqual([
+      { kind: 'apply-raster-processor', layerId, processorId: 'filter', version: 1, args: v1 },
+      { kind: 'apply-raster-processor', layerId, processorId: 'filter', version: 1, args: v2 },
+    ]);
+  });
+
+  it('refuses a filter stack the strict reader refuses, naming its own history entry (PEWORK-241)', () => {
+    const registry = new AssetRegistry();
+    const v1 = {
+      toolName: 'filter',
+      stack: { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] },
+    };
+    const unknownAlgo = {
+      toolName: 'filter',
+      stack: {
+        version: 2,
+        edge: 'clamp',
+        filters: [{ id: 'b', type: 'blur.box', algo: 9, enabled: true, params: { radius: 2 } }],
+      },
+    };
+
+    const { document, diagnostics } = convert(
+      registry,
+      { id: 'invert-v1', actionName: TOOL_ACTION, layerId, args: v1 as unknown as ToolArgs },
+      { id: 'blur-unknown-algo', actionName: TOOL_ACTION, layerId, args: unknownAlgo as unknown as ToolArgs }
+    );
+
+    expect(diagnostics).toStrictEqual([
+      {
+        historyId: 'blur-unknown-algo',
+        actionName: TOOL_ACTION,
+        severity: 'error',
+        code: 'unsupported-history-feature',
+        message: 'Filter entry 0 ("b"): "blur.box" has no algo 9 (known: 1).',
+      },
+    ]);
+    expect(document.history.map((entry) => entry.id)).toEqual(['invert-v1']);
+  });
+
   it('keeps legacy-tool source conversion distinct from append publication', () => {
     const registry = new AssetRegistry();
     const item: HistoryItem = {

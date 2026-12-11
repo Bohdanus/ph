@@ -6,7 +6,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { drawLayersToCanvas } from './layer-renderer.ts';
-import { replayHistory } from './history-replay.ts';
+import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
@@ -529,11 +529,15 @@ export const useHistory = () => {
         // reporting the failed target as unavailable.
         dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
       }
-      const item = replayEntries[targetIndex];
+      // The entry that failed, when replay names one: it can lie before the navigation's target.
+      const failed =
+        error instanceof HistoryReplayEntryError
+          ? { id: error.historyId, actionName: error.actionName }
+          : replayEntries[targetIndex];
       const reason = error instanceof Error ? error.message : String(error);
       const diagnostic: MigrationDiagnostic = {
-        historyId: item?.id,
-        actionName: item?.actionName,
+        historyId: failed?.id,
+        actionName: failed?.actionName,
         severity: 'error',
         code: 'conversion-failed',
         message: reason,

@@ -1,5 +1,6 @@
 import { createSelectionAlphaMask } from '../util/selection.ts';
-import { activeFilters, applyFilterStackCpu, normalizeFilterStack, type FilterStack } from '../filters/filter-stack.ts';
+import { applyFilterStackCpu } from '../filters/filter-stack.ts';
+import { applyFilterStackV2Cpu, readStoredFilterStack, type StoredFilterStack } from '../filters/filter-contract.ts';
 import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { PositionedRasterSelectionMask, SelectionPointPaths } from '../contexts/general-types.ts';
@@ -12,7 +13,12 @@ import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolP
  */
 export type FilterToolArgs = {
   toolName: 'filter';
-  stack: FilterStack;
+  /**
+   * Version 1 (Invert, which the Filter Gallery still writes) or version 2 (`filter-contract.ts`).
+   * Read strictly on every run: a stack this build cannot reproduce throws, so preview, Apply and
+   * replay never show the unfiltered layer as if it had been filtered.
+   */
+  stack: StoredFilterStack;
   /**
    * The active selection, rebased into the staged raster's local coordinates exactly as
    * `InvertToolArgs.selection` is, so replay builds the same mask from the stored args alone.
@@ -32,13 +38,27 @@ let lastBackend: FilterBackend | null = null;
 export const getLastFilterBackend = (): FilterBackend | null => lastBackend;
 
 /**
+ * The strict check of stored filter args, without running them: the durable history converter calls
+ * it so a stack this build cannot reproduce is reported against its own history entry.
+ */
+export const validateFilterToolArgs = (args: ToolArgs): void => {
+  readStoredFilterStack((args as unknown as FilterToolArgs).stack);
+};
+
+/**
  * Synchronous, as every tool processor must be: preview (`tempUpdateLayer`), commit and history
  * replay all destructure the returned tuple immediately.
  *
- * The GPU path runs where WebGL2 exists; the CPU reference runs otherwise. The two are byte-identical
- * by construction and by test, so the committed pixels do not depend on which device replays them.
- * A GPU failure (lost context, a driver that refuses the program) falls back to the CPU rather than
- * returning the unfiltered input as if it had succeeded.
+ * The stack is read strictly (`readStoredFilterStack`): an unknown version, type or algo, or a bad
+ * parameter, throws a `FilterContractError` naming the entry, and no pixels are returned.
+ *
+ * Version 1 keeps its own path, byte for byte: the GPU runs where WebGL2 exists and the CPU reference
+ * otherwise, the two byte-identical by construction and by test, so the committed pixels do not
+ * depend on which device replays them. A GPU failure (lost context, a driver that refuses the
+ * program) falls back to the CPU rather than returning the unfiltered input as if it had succeeded.
+ *
+ * Version 2 runs on the CPU reference (no GPU pass is registered for it yet): the whole raster is
+ * filtered and the selection is applied once, as premultiplied masked replacement.
  */
 export const filter =
   (params: ProcessorToolParams | CreatorToolParams) =>
@@ -49,14 +69,21 @@ export const filter =
 
     if (!('bitmap' in params)) return [canvas];
 
-    ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
-
     const { selection, stack: stored } = args as unknown as FilterToolArgs;
-    const stack = normalizeFilterStack(stored);
-    if (activeFilters(stack).length === 0) return [canvas];
+    const stack = readStoredFilterStack(stored);
+
+    ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+    if (!stack.filters.some((entry) => entry.enabled)) return [canvas];
 
     const imageData = ctx.getImageData(0, 0, size.width, size.height);
     const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
+
+    if (stack.version === 2) {
+      imageData.data.set(applyFilterStackV2Cpu(imageData.data, size.width, size.height, stack, selectionMask));
+      lastBackend = 'cpu';
+      ctx.putImageData(imageData, 0, 0);
+      return [canvas];
+    }
 
     let result: Uint8ClampedArray | null = null;
     const runner = getWebGL2FilterRunner();

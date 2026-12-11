@@ -17,7 +17,7 @@ import { featherMagneticLasso } from './featherMagneticLasso.ts';
 import { gradient } from './gradient.ts';
 import { invert } from './invert.ts';
 import { curves } from './curves.ts';
-import { filter } from './filter.ts';
+import { filter, validateFilterToolArgs } from './filter.ts';
 import { levels } from './levels.ts';
 import { magicEraser, paintBucket } from './fill.ts';
 import { magicWand } from './magicWand.ts';
@@ -84,6 +84,12 @@ export type ToolProcessorDefinition = {
    */
   requiresCanvasFilter?: boolean;
   commit: ToolCommitKind;
+  /**
+   * Strict check of stored args, without producing pixels. The durable history converter runs it,
+   * so args the processor would refuse are reported against their own history entry when a
+   * timeline is converted, rather than only when replay reaches them.
+   */
+  validateStoredArgs?: (args: ToolArgs) => void;
   replay: Readonly<{
     kind: ToolReplayKind;
     deterministic: boolean;
@@ -322,6 +328,7 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   filter: {
     maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
     commit: 'raster',
+    validateStoredArgs: validateFilterToolArgs,
     replay: replay('raster-processor', true),
     imageProcessor: filter,
   },
