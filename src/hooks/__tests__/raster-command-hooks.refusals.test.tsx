@@ -132,7 +132,12 @@ const SUBJECTS: readonly Subject[] = [
     run: () =>
       renderAndRun(
         useFilterGallery,
-        (hook) => hook.applyStack(invertStack),
+        // Apply commits the stack previewed on the active layer (PEWORK-240), so it previews first,
+        // as the panel always has.
+        (hook) => {
+          hook.previewStack(invertStack);
+          return hook.applyStack(invertStack);
+        },
         (hook) => hook.status,
         (hook) => hook.refusal
       ),
@@ -286,6 +291,7 @@ describe('Filter Gallery specifics', () => {
     expect(result.current.refusal).toBeNull();
     let applied!: RasterCommandResult;
     await act(async () => {
+      expect(result.current.previewStack(invertStack)).toEqual({ ok: true });
       applied = await result.current.applyStack(invertStack);
     });
     expect(applied).toEqual({ ok: true });
