@@ -1,0 +1,336 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useInvertLayer } from '../useInvertLayer.ts';
+import { useApplyCurves } from '../useApplyCurves.ts';
+import { useFilterGallery } from '../useFilterGallery.ts';
+import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../command-status-store.ts';
+import type { RasterCommandRefusal, RasterCommandRefusalCode, RasterCommandResult } from '../raster-command-refusal.ts';
+import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
+import type { FilterStack } from '../../filters/filter-stack.ts';
+
+/**
+ * Every way Invert, Curves and the Filter Gallery (preview and Apply) can decline to change the
+ * active layer, asserted as a reason code: none of them may return without one, and none of them
+ * may write anything when it refuses. Each command's reason is also asserted where the user reads
+ * it — the footer for Invert, which has no panel, and the hook's `status` for the two panels.
+ */
+
+const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
+const tempUpdateLayer = vi.hoisted(() => vi.fn((): boolean => true));
+const cancelLayerPreview = vi.hoisted(() => vi.fn());
+const stageProcessorInput = vi.hoisted(() => vi.fn());
+const storeState = vi.hoisted(() => ({
+  layers: {} as Record<string, unknown>,
+  activeLayerId: null as string | null,
+  selections: [] as unknown[],
+  activeSelectionId: null as string | null,
+  previewLayers: { current: {} as Record<string, unknown> },
+  documentId: 'doc-1',
+  documentRevision: 1,
+  branchRevision: 0,
+  historyIndex: 3,
+}));
+
+vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
+vi.mock('../../contexts/useLayer.ts', () => ({
+  useLayers: () => ({ updateLayerByTool, tempUpdateLayer, cancelLayerPreview }),
+}));
+vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
+  stageProcessorInput,
+}));
+
+const bitmap = { width: 10, height: 10 };
+const pos = { x: 0, y: 0, width: 10, height: 10 };
+const layer = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  bitmap,
+  tmpCanvas: null,
+  isBedrock: false,
+  visible: true,
+  locked: false,
+  opacity: 1,
+  blendMode: 'source-over',
+  order: 0,
+  pos,
+  presentationBounds: null,
+  operations: [],
+  ...overrides,
+});
+const selection = { id: 'sel-1', isActive: true, points: [[{ x: 0, y: 0 }]] };
+const lift: CurvesAdjustment = {
+  ...IDENTITY_CURVES,
+  rgb: [
+    [0, 0],
+    [0.5, 0.7],
+    [1, 1],
+  ],
+};
+const invertStack: FilterStack = { version: 1, filters: [{ id: 'f1', type: 'adjustment.invert', enabled: true }] };
+
+type Subject = Readonly<{
+  name: string;
+  /** Runs the command once and returns what it returned, plus the reason the user can now read. */
+  run: () => Promise<{ result: RasterCommandResult; shown: RasterCommandRefusal | null; known: unknown }>;
+  writes: () => number;
+  failedCode: RasterCommandRefusalCode;
+}>;
+
+const renderAndRun = async <T,>(
+  useSubject: () => T,
+  call: (subject: T) => Promise<RasterCommandResult> | RasterCommandResult,
+  shownOf: (subject: T, footer: ReturnType<typeof useCommandStatus>) => RasterCommandRefusal | null,
+  knownOf: (subject: T) => unknown
+) => {
+  const { result } = renderHook(() => ({ subject: useSubject(), footer: useCommandStatus() }));
+  let returned!: RasterCommandResult;
+  await act(async () => {
+    returned = await call(result.current.subject);
+  });
+  return {
+    result: returned,
+    shown: shownOf(result.current.subject, result.current.footer),
+    known: knownOf(result.current.subject),
+  };
+};
+
+const footerReason = (footer: ReturnType<typeof useCommandStatus>) => {
+  if (!footer) return null;
+  // The footer shows a reason only in the scope it was reported for, which is the current one here.
+  expect(footer.scope).toBe(commandStatusScope(storeState));
+  return footer.refusal;
+};
+
+const SUBJECTS: readonly Subject[] = [
+  {
+    name: 'Invert',
+    run: () =>
+      renderAndRun(
+        useInvertLayer,
+        (hook) => hook.invertActiveLayer(),
+        (_hook, footer) => footerReason(footer),
+        (hook) => hook.refusal
+      ),
+    writes: () => updateLayerByTool.mock.calls.length,
+    failedCode: 'commit-refused',
+  },
+  {
+    name: 'Curves Apply',
+    run: () =>
+      renderAndRun(
+        useApplyCurves,
+        (hook) => hook.applyCurves(lift),
+        (hook) => hook.status,
+        (hook) => hook.refusal
+      ),
+    writes: () => updateLayerByTool.mock.calls.length,
+    failedCode: 'commit-refused',
+  },
+  {
+    name: 'Filter Gallery Apply',
+    run: () =>
+      renderAndRun(
+        useFilterGallery,
+        (hook) => hook.applyStack(invertStack),
+        (hook) => hook.status,
+        (hook) => hook.refusal
+      ),
+    writes: () => updateLayerByTool.mock.calls.length,
+    failedCode: 'commit-refused',
+  },
+  {
+    name: 'Filter Gallery preview',
+    run: () =>
+      renderAndRun(
+        useFilterGallery,
+        (hook) => hook.previewStack(invertStack),
+        (hook) => hook.status,
+        (hook) => hook.refusal
+      ),
+    writes: () => tempUpdateLayer.mock.calls.length,
+    failedCode: 'preview-failed',
+  },
+];
+
+const PRECHECKED: readonly [RasterCommandRefusalCode, () => void][] = [
+  ['no-layer', () => (storeState.activeLayerId = null)],
+  ['no-pixels', () => (storeState.layers = { a: layer('a', { bitmap: null }) })],
+  [
+    'over-pixel-limit',
+    () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4100, height: 4100 } }) }),
+  ],
+  ['background', () => (storeState.layers = { a: layer('a', { isBedrock: true }) })],
+  [
+    'background-in-stack',
+    () => (storeState.layers = { a: layer('a', { isBedrock: true }), b: layer('b', { order: 1 }) }),
+  ],
+  ['background-hidden', () => (storeState.layers = { a: layer('a', { isBedrock: true, visible: false }) })],
+  ['locked', () => (storeState.layers = { a: layer('a', { locked: true }) })],
+  ['pending-preview', () => (storeState.previewLayers.current = { a: { toolArgs: { toolName: 'levels' } } })],
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearCommandStatus();
+  updateLayerByTool.mockResolvedValue(true);
+  tempUpdateLayer.mockReturnValue(true);
+  stageProcessorInput.mockImplementation((staged: { pos: typeof pos }) => ({ bounds: { ...staged.pos } }));
+  storeState.layers = { a: layer('a') };
+  storeState.activeLayerId = 'a';
+  storeState.selections = [];
+  storeState.activeSelectionId = null;
+  storeState.previewLayers.current = {};
+  storeState.historyIndex = 3;
+});
+
+afterEach(() => {
+  clearCommandStatus();
+});
+
+describe.each(SUBJECTS)('$name', (subject) => {
+  it('runs on an ordinary layer and shows no reason', async () => {
+    const { result, shown, known } = await subject.run();
+    expect(result).toEqual({ ok: true });
+    expect(shown).toBeNull();
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
+
+  it.each(PRECHECKED)(
+    'refuses with %s, writes nothing, and shows the reason it knew in advance',
+    async (code, arrange) => {
+      arrange();
+      const { result, shown, known } = await subject.run();
+      expect(result.ok).toBe(false);
+      expect(result.ok ? null : result.refusal.code).toBe(code);
+      expect(shown?.code).toBe(code);
+      expect((known as RasterCommandRefusal | null)?.code).toBe(code);
+      expect(subject.writes()).toBe(0);
+    }
+  );
+
+  it('refuses with stage-failed when the layer cannot be staged for the selection', async () => {
+    storeState.selections = [selection];
+    storeState.activeSelectionId = 'sel-1';
+    stageProcessorInput.mockImplementation(() => {
+      throw new RangeError('staging budget');
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { result, shown, known } = await subject.run();
+      expect(result.ok ? null : result.refusal.code).toBe('stage-failed');
+      expect(shown?.code).toBe('stage-failed');
+      // Not knowable in advance, so the control stays enabled and the reason follows the attempt.
+      expect(known).toBeNull();
+      expect(subject.writes()).toBe(0);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('shows a reason when the write itself is refused', async () => {
+    updateLayerByTool.mockResolvedValue(false);
+    tempUpdateLayer.mockReturnValue(false);
+    const { result, shown, known } = await subject.run();
+    expect(result.ok ? null : result.refusal.code).toBe(subject.failedCode);
+    expect(shown?.code).toBe(subject.failedCode);
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
+});
+
+describe('reason lifetime', () => {
+  it('drops a panel reason once the document moves on, and on the next success', async () => {
+    updateLayerByTool.mockResolvedValue(false);
+    const { result, rerender } = renderHook(() => useApplyCurves());
+    await act(async () => {
+      await result.current.applyCurves(lift);
+    });
+    expect(result.current.status?.code).toBe('commit-refused');
+
+    storeState.historyIndex = 4;
+    rerender();
+    expect(result.current.status).toBeNull();
+
+    storeState.historyIndex = 3;
+    rerender();
+    expect(result.current.status?.code).toBe('commit-refused');
+    updateLayerByTool.mockResolvedValue(true);
+    await act(async () => {
+      await result.current.applyCurves(lift);
+    });
+    expect(result.current.status).toBeNull();
+  });
+
+  it('clears the footer reason when Invert next succeeds', async () => {
+    updateLayerByTool.mockResolvedValue(false);
+    const { result } = renderHook(() => ({ invert: useInvertLayer(), footer: useCommandStatus() }));
+    await act(async () => {
+      await result.current.invert.invertActiveLayer();
+    });
+    expect(result.current.footer?.refusal.code).toBe('commit-refused');
+
+    updateLayerByTool.mockResolvedValue(true);
+    await act(async () => {
+      await result.current.invert.invertActiveLayer();
+    });
+    expect(result.current.footer).toBeNull();
+  });
+});
+
+describe('Filter Gallery specifics', () => {
+  it("replaces its own preview rather than refusing it, and discards it before Apply's commit", async () => {
+    storeState.previewLayers.current = { a: { toolArgs: { toolName: 'filter' } } };
+    const { result } = renderHook(() => useFilterGallery());
+    expect(result.current.refusal).toBeNull();
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyStack(invertStack);
+    });
+    expect(applied).toEqual({ ok: true });
+    expect(cancelLayerPreview).toHaveBeenCalledWith('a');
+  });
+
+  it('previews an empty stack as nothing, without a reason, and Apply says there is nothing to apply', async () => {
+    const empty: FilterStack = { version: 1, filters: [] };
+    const { result } = renderHook(() => useFilterGallery());
+    let previewed!: RasterCommandResult;
+    act(() => {
+      previewed = result.current.previewStack(empty);
+    });
+    expect(previewed).toEqual({ ok: true });
+    expect(result.current.status).toBeNull();
+    expect(tempUpdateLayer).not.toHaveBeenCalled();
+
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyStack(empty);
+    });
+    expect(applied.ok ? null : applied.refusal.code).toBe('nothing-to-apply');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+
+  it('clears its own preview when a preview is refused, so the canvas never shows a refused stack', () => {
+    storeState.layers = { a: layer('a', { locked: true }) };
+    storeState.previewLayers.current = { a: { toolArgs: { toolName: 'filter' } } };
+    const { result } = renderHook(() => useFilterGallery());
+    act(() => {
+      result.current.previewStack(invertStack);
+    });
+    expect(cancelLayerPreview).toHaveBeenCalledWith('a');
+    expect(result.current.status?.code).toBe('locked');
+  });
+});
+
+describe('Curves specifics', () => {
+  it('records nothing for an unchanged curve set and says there is nothing to apply', async () => {
+    const { result } = renderHook(() => useApplyCurves());
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyCurves(IDENTITY_CURVES);
+    });
+    expect(applied.ok ? null : applied.refusal.code).toBe('nothing-to-apply');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+});

@@ -8,6 +8,7 @@ import { isLayerBlendMode, LAYER_BLEND_MODES, type Layer, type LayerId } from '.
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
+import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
@@ -621,10 +622,9 @@ export default function LayersTab() {
   const layerFrame = documentFrame ?? documentFrameFromSize(totalSize);
   const canCreateLayer = hasImage && layerFrame.width > 0 && layerFrame.height > 0;
   // Keep the affordance in step with `convertBedrockLayer()` so hidden or
-  // non-exclusive backing layers never show an action that would be refused.
-  const canConvertBackground = Boolean(
-    activeLayer?.isBedrock && activeLayer.visible && Object.keys(layers).length === 1
-  );
+  // non-exclusive backing layers never show an action that would be refused. The predicate is
+  // shared with the raster commands' refusal text, which points at this control only when it shows.
+  const canConvertBackground = canConvertBackgroundLayer(activeLayer, layers);
 
   function handleConvertBackground(layerId: LayerId) {
     // `createImageBitmap` is the only step that can reject, and it rejects out of

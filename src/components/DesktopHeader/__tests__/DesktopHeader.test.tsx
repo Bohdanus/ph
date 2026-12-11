@@ -63,6 +63,7 @@ const layers = vi.hoisted(() => ({
 }));
 
 const invertActiveLayer = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const invert = vi.hoisted(() => ({ refusal: null as { code: string; message: string } | null }));
 
 const patchToolArgsMock = vi.hoisted(() => vi.fn());
 const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
@@ -105,7 +106,9 @@ vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => file }));
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => history }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => layers }));
 vi.mock('../../../contexts/useSelectionHistory.ts', () => ({ useSelectionHistory: () => selectionHistory }));
-vi.mock('../../../hooks/useInvertLayer.ts', () => ({ useInvertLayer: () => ({ invertActiveLayer }) }));
+vi.mock('../../../hooks/useInvertLayer.ts', () => ({
+  useInvertLayer: () => ({ invertActiveLayer, refusal: invert.refusal }),
+}));
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 0.25 }));
 vi.mock('../../../contexts/ThemeContext.tsx', () => ({
@@ -231,6 +234,7 @@ async function declineDiscard() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invert.refusal = null;
   storeState.canvasRef = { current: null };
   storeState.currentArgs = { current: { toolName: 'draw' } as ToolArgs };
   storeState.previewLayers = { current: {} };
@@ -378,6 +382,33 @@ describe('DesktopHeader', () => {
     expect(invertActiveLayer).toHaveBeenCalledTimes(1);
     expect(app.goToTool).not.toHaveBeenCalled();
     expect(screen.queryByTestId('image-menu-adjustments')).toBeNull();
+  });
+
+  it('disables Invert and names the reason when the active layer is refused', () => {
+    const message = 'Invert cannot change the background image. Use Layer from Background in the Layers panel first.';
+    invert.refusal = { code: 'background', message };
+    renderHeader();
+
+    openAdjustments();
+    const item = screen.getByTestId('image-menu-adjustments-invert-button');
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute('title', message);
+    const reason = screen.getByTestId('image-menu-adjustments-invert-reason');
+    expect(reason).toHaveTextContent(message);
+    expect(item).toHaveAttribute('aria-describedby', reason.id);
+
+    fireEvent.click(item);
+    expect(invertActiveLayer).not.toHaveBeenCalled();
+  });
+
+  it('offers Invert with no reason when the active layer can be inverted', () => {
+    renderHeader();
+
+    openAdjustments();
+    const item = screen.getByTestId('image-menu-adjustments-invert-button');
+    expect(item).not.toBeDisabled();
+    expect(item).not.toHaveAttribute('title');
+    expect(screen.queryByTestId('image-menu-adjustments-invert-reason')).toBeNull();
   });
 
   it('toggles the Adjustments submenu open and closed on its own button', () => {
