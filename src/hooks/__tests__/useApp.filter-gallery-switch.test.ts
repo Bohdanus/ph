@@ -73,6 +73,8 @@ describe('goToTool and the Filter Gallery draft', () => {
     expect(useApp().goToTool('reposition')).toBe(true);
 
     expect(galleryDiscard).toHaveBeenCalledOnce();
+    // The panel is about to unmount: it is not asked to empty itself during the switch.
+    expect(galleryDiscard).toHaveBeenCalledWith(false);
     expect(harness.layerMocks.cancelLayerPreview).not.toHaveBeenCalled();
     expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
     expect(galleryDiscard.mock.invocationCallOrder[0]).toBeLessThan(
