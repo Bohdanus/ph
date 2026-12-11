@@ -67,7 +67,7 @@ All figures come from the repository's own documents or from commands run agains
 
 - Landing runs in the designated main worktree: `land` in `scripts/main-landing.mjs` prepares the merge there, then `scripts/commit-reviewed-landing.mjs` commits from a private index snapshot. Hooks: `pre-merge-commit` refuses every direct merge; `post-merge` runs the claim release (`scripts/merge-release.mjs`).
 - A lease directory (`LOCK_DIR` under the git common dir, `owner.json`, `owner-control.lock`, `alert-failures.log` + its own lock) tracks the owner. A detached watcher (`startWatcher`, `watch`) retries after 30 continuous minutes of the exact orphan-`AUTO_MERGE` marker by creating a replacement main worktree (`createReplacementMainWorktree`). Other cases need a human or the paid Luna agent (`takeover`, `release-stale`, `release-incomplete`, `clear-control-lock`).
-- The docs record the gaps: fast-forward runs no blocking hook; `merge --squash -X ours` fires no event; `--no-verify` bypasses every gate; "the board is not a main-ref lock"; the watcher is unsupervised after readiness; `--confirm-owner-stopped` is an assertion that is never checked.
+- The docs record the gaps: fast-forward runs no blocking hook; `merge --squash -X ours` fires no event; a hook can be skipped by the committer; "the board is not a main-ref lock"; the watcher is unsupervised after readiness; `--confirm-owner-stopped` is an assertion that is never checked.
 - Unrelated `AUTO_MERGE` worktrees accumulated: five on 2026-11-11, six on 2026-11-15 (doc).
 
 ### 3.2 e2e overlap (verified in `scripts/e2e-run/lock.mjs` and `index.mjs`)

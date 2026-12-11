@@ -149,10 +149,7 @@ file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fix
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
 The pre-push hook runs the full suite by default. On Windows this will hang.
-Options:
-
-1. Skip locally with `HUSKY=0 git push` and rely on CI
-2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+Run focused tests before pushing instead: `npm run test:staged` or `npx vitest related`.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
@@ -257,9 +254,8 @@ E2E issues are in [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md); run the 
 for its current status. If a dead Vite server causes a wall of
 `ERR_CONNECTION_REFUSED`, rerun on a fresh `PLAYWRIGHT_PORT` before treating the
 output as test failures.
-Hooks use a shared common-git entry rather than a per-worktree husky directory;
-`HUSKY=0` disables the hooks and bypasses these gates; do not use it to get around
-a failing check.
+Hooks use a shared common-git entry rather than a per-worktree husky directory.
+The gates are mandatory: fix a failing check, do not work around it.
 
 To keep one clone out of the commit and push gates, install with `npm run nohooks` (alias of
 `npm run install:no-hooks`, `scripts/install-no-hooks.mjs`). It runs a normal `npm install`, then
@@ -270,7 +266,7 @@ branch protection are unaffected. It refuses linked worktrees (`hooks-gate` is s
 them), a custom `core.hooksPath`, native hooks, and any launcher `install-git-hooks.js` did not
 generate. The opt-out lasts for one install: a later plain `npm install` or `npm run prepare`
 restores both entry points, so use `npm run nohooks` for every install that should stay opted
-out. To restore the gates now, run `npm run prepare` with `HUSKY` unset.
+out. To restore the gates now, run `npm run prepare`.
 
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
   `node scripts/stale-branch-files.mjs` and then `npm run gate:push`. Keep the gate line last in
