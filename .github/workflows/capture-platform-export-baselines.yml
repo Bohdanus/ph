@@ -137,12 +137,15 @@ jobs:
 
       - name: Record export baselines
         env:
+          # This job's native Windows runner is the deliberate CI bypass for the local WSL guard.
+          PH_ALLOW_WIN32: ${{ matrix.platform == 'windows' && '1' || '0' }}
           PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e:update-baselines -- --workers=1
 
       - name: Verify recorded baselines
         env:
+          PH_ALLOW_WIN32: ${{ matrix.platform == 'windows' && '1' || '0' }}
           PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PLAYWRIGHT_CHANNEL: chrome
         run: npm run test:e2e -- e2e/export/visual-regression.spec.ts --workers=1
