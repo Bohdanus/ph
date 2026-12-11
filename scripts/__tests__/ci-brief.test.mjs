@@ -215,7 +215,13 @@ describe('extractFailures: vitest and the rest', () => {
   });
 
   it('is empty for an empty log', () => {
-    expect(extractFailures('')).toEqual({ failed: [], flaky: [], causes: [], jobsWithTests: [] });
+    expect(extractFailures('')).toEqual({
+      failed: [],
+      flaky: [],
+      causes: [],
+      jobsWithTests: [],
+      jobNamesByFailure: {},
+    });
   });
 });
 
@@ -254,11 +260,12 @@ const run = (databaseId, headSha, conclusion = 'failure', status = 'completed') 
   status,
   conclusion,
 });
-const failures = (failed = [], flaky = [], jobsWithTests = [], causes = []) => ({
+const failures = (failed = [], flaky = [], jobsWithTests = [], causes = [], jobNamesByFailure = {}) => ({
   failed,
   flaky,
   causes,
   jobsWithTests,
+  jobNamesByFailure,
 });
 const jobs = (...names) => ({ ok: 5, running: 0, bad: names.map((name) => `failure ${name}`), badNames: names });
 /** @param {object} [over] */
@@ -313,6 +320,383 @@ describe('assess: one condition at a time', () => {
       const verdict = assess({ ...same, jobs: jobs('job one', 'job two') }, base);
       expect(verdict.acceptable).toBe(false);
       expect(verdict.reasons).toEqual(['1 job(s) are red here but not on the base']);
+    });
+
+    it('does not call a cancelled job a new red job and marks the run incomplete', () => {
+      const head = {
+        ...same,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) were cancelled; evidence is incomplete'],
+      });
+      expect(formatBrief({ head, base })).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('does not call a timed-out head job new and marks its evidence incomplete', () => {
+      const head = {
+        ...same,
+        run: run(2, 'b'.repeat(40), 'timed_out'),
+        jobs: { ok: 4, running: 0, bad: ['timed_out e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) timed out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head, base })).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('marks a timed-out workflow incomplete even when the jobs API has no timed-out job', () => {
+      const head = { ...same, run: run(2, 'b'.repeat(40), 'timed_out') };
+
+      expect(assess(head, base)).toEqual({
+        acceptable: false,
+        reasons: ['the run concluded timed_out; evidence is incomplete'],
+      });
+    });
+
+    it('does not call head-only failures new when the base run timed out without an interrupted job row', () => {
+      const timedOutBase = {
+        ...base,
+        run: run(1, 'a', 'timed_out'),
+        head: failures(),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: ['job two'] }),
+        jobs: summarizeJobs([{ name: 'job two', conclusion: 'failure', status: 'completed' }]),
+      };
+
+      expect(assess(head, timedOutBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base run concluded timed_out; comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      const brief = formatBrief({ head, base: timedOutBase });
+      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED t2');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('does not call a prior failure fixed when the head run timed out without an interrupted job row', () => {
+      const timedOutHead = {
+        ...same,
+        run: run(2, 'b'.repeat(40), 'timed_out'),
+        head: failures(),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+      const failedBase = {
+        ...base,
+        head: failures(['t1']),
+        jobs: { ok: 5, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(timedOutHead, failedBase)).toEqual({
+        acceptable: false,
+        reasons: ['the run concluded timed_out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+    });
+
+    it('does not call a prior failure fixed when its matching head job timed out', () => {
+      const interruptedJob = 'e2e (macos shard 1)';
+      const timedOutHead = {
+        ...same,
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: [`timed_out ${interruptedJob}`],
+          badNames: [interruptedJob],
+        },
+        head: failures(),
+      };
+      const failedBase = {
+        ...base,
+        head: failures(['t1'], [], [], [], { t1: [interruptedJob] }),
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: [`failure ${interruptedJob}`],
+          badNames: [interruptedJob],
+        },
+      };
+
+      expect(assess(timedOutHead, failedBase)).toEqual({
+        acceptable: false,
+        reasons: ['1 job(s) timed out; evidence is incomplete'],
+      });
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+    });
+
+    it('compares incomplete E2E shards as one job family when a failure moves shards', () => {
+      const baseShard = 'e2e (macos, macos-latest, 1, 2, 40, npm run test:e2e:install)';
+      const headShard = 'e2e (macos, macos-latest, 2, 2, 40, npm run test:e2e:install)';
+      const failedBase = {
+        ...base,
+        head: failures(['t2'], [], [], [], { t2: [baseShard] }),
+        jobs: { ok: 4, running: 0, bad: [`failure ${baseShard}`], badNames: [baseShard] },
+      };
+      const timedOutHead = {
+        ...same,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: [`timed_out ${headShard}`], badNames: [headShard] },
+      };
+
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+
+      const cancelledBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: [`cancelled ${baseShard}`], badNames: [baseShard] },
+      };
+      const failingHead = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: [headShard] }),
+      };
+
+      expect(formatBrief({ head: failingHead, base: cancelledBase })).toContain(
+        'NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1'
+      );
+    });
+
+    it('refuses to compare against a base with a cancelled job', () => {
+      const cancelledBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const completeHead = {
+        ...same,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['failure e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(completeHead, cancelledBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base has 1 cancelled job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      expect(formatBrief({ head: completeHead, base: cancelledBase })).toContain(
+        'jobs red here but not on the base: 0'
+      );
+    });
+
+    it('does not call a failure from the matching timed-out base job new', () => {
+      const timedOutBase = {
+        ...base,
+        head: failures(),
+        jobs: { ok: 4, running: 0, bad: ['timed_out e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t2'], [], [], [], { t2: ['e2e (macos shard 1)'] }),
+        jobs: { ok: 4, running: 0, bad: ['failure e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+
+      expect(assess(head, timedOutBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base has 1 timed-out job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      const brief = formatBrief({ head, base: timedOutBase });
+      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+    });
+
+    it('does not call test failures from a cancelled base job new', () => {
+      const cancelledName = `e2e   (macos shard 1) ${'matrix   configuration '.repeat(5)}`;
+      const normalizedCancelledName = cancelledName.replace(/\s+/g, ' ').trim();
+      const cancelledBase = {
+        ...base,
+        jobs: summarizeJobs([{ name: cancelledName, conclusion: 'cancelled', status: 'completed' }]),
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: [normalizedCancelledName] }),
+        jobs: summarizeJobs([{ name: cancelledName, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      expect(cancelledBase.jobs.badNames).toEqual([normalizedCancelledName]);
+      expect(cancelledBase.jobs.bad[0]).not.toContain(normalizedCancelledName);
+      expect(assess(head, cancelledBase)).toEqual({
+        acceptable: false,
+        reasons: [
+          'the base has 1 cancelled job(s); comparison is incomplete',
+          '1 job(s) could not be compared to the base',
+        ],
+      });
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED t2');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1 (e2e (macos shard 1) matrix configuration');
+    });
+
+    it('still reports failures from head jobs whose matching base jobs were not cancelled', () => {
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['e2e (macos shard 1)'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: ['unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toEqual([
+        'the base has 1 cancelled job(s); comparison is incomplete',
+        '1 failure(s) are not on the base',
+      ]);
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+    });
+
+    it('matches cancelled-job provenance at and beyond the 70-character display limit', () => {
+      const names = ['e'.repeat(70), 'm'.repeat(70) + 'x', 'w'.repeat(69) + ' tail'];
+      const cancelledBase = {
+        ...base,
+        head: failures(['shared']),
+        jobs: summarizeJobs(names.map((name) => ({ name, conclusion: 'cancelled', status: 'completed' }))),
+      };
+      const head = {
+        ...same,
+        head: failures(['shared', 'exact-limit', 'over-limit', 'whitespace-boundary'], [], [], [], {
+          'exact-limit': [names[0]],
+          'over-limit': [names[1]],
+          'whitespace-boundary': [names[2]],
+        }),
+        jobs: summarizeJobs(names.map((name) => ({ name, conclusion: 'failure', status: 'completed' }))),
+      };
+
+      expect(cancelledBase.jobs.bad[0]).toBe('cancelled ' + names[0]);
+      expect(cancelledBase.jobs.bad[1]).toBe('cancelled ' + names[1].slice(0, 70));
+      expect(cancelledBase.jobs.bad[2]).toBe('cancelled ' + names[2].slice(0, 70));
+      expect(assess(head, cancelledBase).reasons).toContain('3 job(s) could not be compared to the base');
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 3');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 3');
+    });
+
+    it('does not use a truncated display name as exact identity when full job names are absent', () => {
+      const prefix = 'x'.repeat(70);
+      const cancelledBase = {
+        ...base,
+        head: failures(['common']),
+        jobs: { ok: 0, running: 0, bad: [`cancelled ${prefix}`] },
+      };
+      const head = {
+        ...same,
+        head: failures(['common', 'same-prefix-different-job'], [], [], [], {
+          'same-prefix-different-job': [`${prefix} a different job`],
+        }),
+        jobs: summarizeJobs([{ name: `${prefix} a different job`, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('UNCOMPARED same-prefix-different-job');
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+    });
+
+    it('does not call different full job names NEW when their displayed prefixes collide', () => {
+      const prefix = 'z'.repeat(70);
+      const baseName = `${prefix} base suffix`;
+      const headName = `${prefix} head suffix`;
+      const failedBase = {
+        ...base,
+        head: failures(),
+        jobs: summarizeJobs([{ name: baseName, conclusion: 'failure', status: 'completed' }]),
+      };
+      const failedHead = {
+        ...same,
+        head: failures(),
+        jobs: summarizeJobs([{ name: headName, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      expect(assess(failedHead, failedBase).reasons).toContain('1 job(s) could not be compared to the base');
+      const brief = formatBrief({ head: failedHead, base: failedBase });
+      expect(brief).toContain('jobs red here but not on the base: 0');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+    });
+
+    it('does not trust same-prefix full names when duplicate display prefixes make alignment ambiguous', () => {
+      const prefix = 'y'.repeat(70);
+      const cancelledBase = {
+        ...base,
+        head: failures(['common']),
+        jobs: {
+          ok: 0,
+          running: 0,
+          bad: [`cancelled ${prefix}`, `failure ${prefix}`],
+          badNames: [`${prefix} right`, `${prefix} left`],
+        },
+      };
+      const head = {
+        ...same,
+        head: failures(['common', 'same-prefix-source'], [], [], [], {
+          'same-prefix-source': [`${prefix} right`],
+        }),
+        jobs: summarizeJobs([{ name: `${prefix} right`, conclusion: 'failure', status: 'completed' }]),
+      };
+
+      const brief = formatBrief({ head, base: cancelledBase });
+      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('jobs UNCOMPARED with the base: 1');
+      expect(brief).not.toContain('jobs red here but not on the base: 1');
+    });
+
+    it('does not trust a full job name that disagrees with the displayed summary', () => {
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: ['cancelled e2e (macos shard 1)'], badNames: ['unit tests'] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: ['unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+
+      const wrongLengthBase = {
+        ...base,
+        jobs: {
+          ok: 4,
+          running: 0,
+          bad: ['cancelled e2e (macos shard 1)'],
+          badNames: ['unit tests', 'extra job name'],
+        },
+      };
+      expect(assess(head, wrongLengthBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: wrongLengthBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+    });
+
+    it('keeps a test new when it fails in both cancelled and comparable head jobs', () => {
+      const cancelledName = 'e2e (macos shard 1)';
+      const cancelledBase = {
+        ...base,
+        jobs: { ok: 4, running: 0, bad: [`cancelled ${cancelledName}`], badNames: [cancelledName] },
+      };
+      const head = {
+        ...same,
+        head: failures(['t1', 't2'], [], [], [], { t2: [cancelledName, 'unit tests'] }),
+        jobs: { ok: 4, running: 0, bad: [], badNames: [] },
+      };
+
+      expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
     });
 
     it('refuses when the base log was not fully read, because the comparison cannot be trusted', () => {
@@ -374,9 +758,30 @@ describe('formatBrief', () => {
     expect(text).toContain('common errors: 3x boom');
   });
 
+  it('redacts secret-like values extracted from CI error lines', () => {
+    const secret = 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM';
+    const secretHead = reading({
+      head: extractFailures(`job\tstep\tError: token=${secret}`),
+      jobs: jobs('job'),
+      logStatus: 'ok',
+    });
+
+    const text = formatBrief({ head: secretHead });
+
+    expect(text).toContain('token=[REDACTED]');
+    expect(text).not.toContain(secret);
+
+    const truncated = formatBrief({
+      head: { ...secretHead, run: { ...secretHead.run, workflowName: `CI token=${secret}` } },
+      maxLines: 5,
+    });
+    expect(truncated.split('\n')).toHaveLength(5);
+    expect(truncated).not.toContain(secret);
+  });
+
   it('classes failures against a base, lists NEW before COMMON, and counts but does not list FIXED', () => {
     const text = formatBrief({ head, base });
-    expect(text).toContain('NEW 1, COMMON 1, FIXED 1 (fixed not listed)');
+    expect(text).toContain('NEW 1, COMMON 1, FIXED 1, UNCOMPARED 0 (fixed not listed)');
     expect(text.indexOf('NEW    t2')).toBeLessThan(text.indexOf('COMMON t1'));
     expect(text).not.toContain('t3');
     expect(text).toContain('jobs red here but not on the base: 1 (job two)');
@@ -581,6 +986,31 @@ describe('readRun: log status', () => {
 
     expect(result.head.jobsWithTests).toEqual(['Windows platform tests']);
     expect(result.head.failed).toHaveLength(1);
+    expect(result.head.jobNamesByFailure[result.head.failed[0]]).toEqual(['Windows platform tests']);
+  });
+
+  it('merges same-test provenance across jobs so one comparable source stays new', () => {
+    const cancelledName = `e2e   (macos shard 1) ${'matrix   configuration '.repeat(5)}`;
+    const normalizedCancelledName = cancelledName.replace(/\s+/g, ' ').trim();
+    const sharedFailureLog = '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails';
+    const multiJobView = viewOf(run(9, 'f'), [
+      { databaseId: 456, name: cancelledName, conclusion: 'failure', status: 'completed' },
+      { databaseId: 457, name: 'unit tests', conclusion: 'failure', status: 'completed' },
+    ]);
+    const { runGh } = fakeGh([
+      [isLog, sharedFailureLog],
+      [isView, multiJobView],
+    ]);
+
+    const head = readRun('123456789', 'o/r', runGh);
+    const base = reading({
+      head: failures(),
+      jobs: summarizeJobs([{ name: cancelledName, conclusion: 'cancelled', status: 'completed' }]),
+      logStatus: 'none-needed',
+    });
+
+    expect(head.head.jobNamesByFailure[head.head.failed[0]]).toEqual([normalizedCancelledName, 'unit tests']);
+    expect(assess(head, base).reasons).toContain('1 failure(s) are not on the base');
   });
 
   it('passes a bounded timeout to each job-log command', () => {

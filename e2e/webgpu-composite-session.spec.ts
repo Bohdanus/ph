@@ -6,6 +6,7 @@
  * Also records cold (device + pipeline) and warm render times for the latency report.
  */
 import { expect, test } from './fixtures/extended-test';
+import { WEBGPU_COMPOSITE_SESSION_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const MODULES = {
   session: '/src/engine/backends/webgpu/composite-session.ts',
@@ -13,12 +14,13 @@ const MODULES = {
 };
 
 test.describe('WebGPU composite session (PEWORK-88)', () => {
+  test.describe.configure({ timeout: WEBGPU_COMPOSITE_SESSION_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
 
   test('frames publish in order and survive device loss, then fall back to the CPU', async ({ page }, testInfo) => {
-    test.setTimeout(120_000);
     const run = await page.evaluate(async (urls) => {
       const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
       if (!(await gpu?.requestAdapter())) return { skipped: 'no WebGPU adapter' };

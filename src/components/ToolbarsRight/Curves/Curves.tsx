@@ -23,7 +23,7 @@ const CHANNEL_STROKES: Record<CurvesChannel, string> = {
  * single history entry. There is no live canvas preview yet: Photoshop has one, this panel does not.
  *
  * Nothing is refused silently. The hook's `status` is shown beside Apply: the reason known in
- * advance (the background image, a locked layer, the pixel limit), which also disables Apply, or the
+ * advance (a locked layer, the pixel limit), which also disables Apply, or the
  * reason the last Apply was refused for, with Apply enabled again.
  */
 const Curves: React.FC<{}> = () => {

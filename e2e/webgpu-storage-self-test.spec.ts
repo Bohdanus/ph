@@ -8,6 +8,7 @@
  * Without WebGPU in this browser the test is skipped with the reason recorded.
  */
 import { expect, test } from './fixtures/extended-test';
+import { WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const SELF_TEST_MODULE = '/src/engine/backends/webgpu/storage-self-test.ts';
 
@@ -36,6 +37,8 @@ function summary(matrix: Matrix): Record<string, string> {
 }
 
 test.describe('WebGPU storage-format self-test (PEWORK-212)', () => {
+  test.describe.configure({ timeout: WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
@@ -44,7 +47,6 @@ test.describe('WebGPU storage-format self-test (PEWORK-212)', () => {
     test(`${fallback ? 'fallback (software)' : 'default'} adapter: exact or refused, never wrong`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(90_000);
       const run = await page.evaluate(
         async ({ url, forceFallbackAdapter }) => {
           const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;

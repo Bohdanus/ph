@@ -326,6 +326,8 @@ async function topEdgeBand(page: Page, geometry: DocumentGeometry): Promise<Band
 }
 
 test.describe('Selection Marching Ants', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     const canvas = getWorkspaceCanvas(page);

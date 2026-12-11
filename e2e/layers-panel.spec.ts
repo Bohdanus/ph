@@ -220,6 +220,8 @@ async function activateRow(row: Locator, other: Locator): Promise<void> {
 }
 
 test.describe('Layers panel', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     const canvas = getWorkspaceCanvas(page);

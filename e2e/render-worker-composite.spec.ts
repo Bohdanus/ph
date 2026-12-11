@@ -15,6 +15,11 @@
  * Banks are rgba32float (the worker's default), so no input is quantized.
  */
 import { expect, test } from './fixtures/extended-test';
+import {
+  RENDER_WORKER_COMPOSITE_TEST_TIMEOUT_MS,
+  RENDER_WORKER_TILE_EVICTION_TEST_TIMEOUT_MS,
+  RENDER_WORKER_TILE_ID_TEST_TIMEOUT_MS,
+} from './helpers/timeouts';
 
 const MODULES = {
   client: '/src/engine/workers/render-client.ts',
@@ -43,6 +48,8 @@ const SCOPES = [
 const STORE_BUDGET = 2 * 1024 * 1024;
 
 test.describe('GPU compositor in the render worker (PEWORK-88)', () => {
+  test.describe.configure({ timeout: RENDER_WORKER_COMPOSITE_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await page.evaluate(async (urls) => {
@@ -94,7 +101,6 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
     test(`composites on the path the worker probe predicts: exact translation, bounded normal error, refusals (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(120_000);
       const run = await page.evaluate(
         async ({ urls, hideGpu }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -274,7 +280,7 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
     test(`stable tile ids: frames equal the CPU reference, warm renders send references and the compositor reuses them (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(180_000);
+      test.setTimeout(RENDER_WORKER_TILE_ID_TEST_TIMEOUT_MS);
       const run = await page.evaluate(
         async ({ urls, hideGpu }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -523,7 +529,7 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
     test(`a tile store smaller than two documents: eviction and the automatic resend in the real worker (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(180_000);
+      test.setTimeout(RENDER_WORKER_TILE_EVICTION_TEST_TIMEOUT_MS);
       const run = await page.evaluate(
         async ({ urls, hideGpu, budget }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -673,7 +679,6 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
     test(`cancel wins and revisions publish in order through the real worker (${scope.name})`, async ({
       page,
     }, testInfo) => {
-      test.setTimeout(120_000);
       const run = await page.evaluate(
         async ({ urls, hideGpu }) => {
           const { RenderClient } = await import(/* @vite-ignore */ urls.client);
@@ -724,7 +729,7 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
             spec: { mode: 'translate', dx, dy: 1, tiles: tilesOf(source) },
           });
 
-          // --- cancel right after submitting: the client ends it as cancelled whatever the worker sent
+          // --- cancel right after submitting: the client ends it as cancelled whichever race wins
           const cancelled = client.composite(translateTo(1, 3));
           client.cancel(cancelled.operationId);
           const cancelOutcome = await cancelled.done;
@@ -781,14 +786,10 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
       // Cancel wins at the client on either path.
       expect(run.cancelOutcome).toEqual({ status: 'cancelled' });
       expect(run.workerRepliesForCancelled[0]).toBe('accepted');
-      if (run.expectedPath === 'gpu') {
-        // The GPU run was still in flight when the cancel arrived: the worker itself posted no frame.
-        expect(run.workerRepliesForCancelled).toEqual(['accepted', 'cancelled']);
-      } else {
-        // The CPU render finishes inside the composite message, before the cancel is read; the
-        // worker's frame is then dropped by the client.
-        expect(run.workerRepliesForCancelled).toEqual(['accepted', 'frame']);
-      }
+      // Device detection and fallback can resolve before or after the worker reads cancel. Either
+      // worker terminal reply is valid; the client must still report cancellation and drop a frame.
+      expect(run.workerRepliesForCancelled).toHaveLength(2);
+      expect(['cancelled', 'frame']).toContain(run.workerRepliesForCancelled[1]);
       expect(run.afterCancel).toEqual({ status: 'frame', path: run.expectedPath });
 
       // Frames reach the client in strictly increasing revision order, and match their revision.

@@ -53,8 +53,13 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Report and repository writes plus source dependency and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
-    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=2 subprocess:spawnSync=4`,
+      'Report, source-dependency, and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=4 filesystem-write:symlinkSync=1 subprocess:spawnSync=4`,
+  },
+  'ci-reconcile.test.mjs': {
+    scope:
+      'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
+    patterns: ``,
   },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
@@ -196,6 +201,11 @@ const REVIEWED = {
   'ci-brief.test.mjs': {
     scope:
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'evidence-redaction.test.mjs': {
+    scope:
+      'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
     patterns: '',
   },
   'mirror-ff.test.mjs': {

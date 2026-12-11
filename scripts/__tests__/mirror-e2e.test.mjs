@@ -293,7 +293,9 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain("'browser-version.txt'");
     expect(captureJob).toContain('CHROME_FOR_TESTING_VERSION');
     expect(captureJob).toContain('PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}');
-    expect(captureJob).toContain("const actualVersion = execFileSync(executablePath, ['--version']");
+    expect(captureJob).toContain('PLAYWRIGHT_CHROME_VERSION: ${{ steps.setup-chrome.outputs.chrome-version }}');
+    expect(captureJob).toContain("const actualVersion = process.env.PLAYWRIGHT_CHROME_VERSION?.trim() ?? ''");
+    expect(captureJob).not.toContain('execFileSync(executablePath, [');
     expect(captureJob).toContain('if (!lstatSync(browserVersionFile).isFile())');
     const snapshotPlatformExpression =
       "${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}";
@@ -308,6 +310,9 @@ describe('cross-platform baseline artifact workflow', () => {
     const verifyResolvedBrowser = captureJob.indexOf(
       'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify'
     );
+    const record = captureJob.indexOf('- name: Record export baselines');
+    const verifyStep = captureJob.indexOf('- name: Verify recorded baselines');
+    const browserVersion = captureJob.indexOf('- name: Record browser version');
     const restoreBrowserConfig = captureJob.indexOf(
       'run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore'
     );
@@ -316,6 +321,9 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(applyBrowserOverride).toBeGreaterThan(captureJob.indexOf('- name: Verify pinned Chrome version'));
     expect(verifyResolvedBrowser).toBeGreaterThan(applyBrowserOverride);
     expect(verifyResolvedBrowser).toBeLessThan(capture);
+    const windowsPlatformOverride = "PH_ALLOW_WIN32: ${{ matrix.platform == 'windows' && '1' || '0' }}";
+    expect(captureJob.slice(record, verify)).toContain(windowsPlatformOverride);
+    expect(captureJob.slice(verifyStep, browserVersion)).toContain(windowsPlatformOverride);
     expect(restoreBrowserConfig).toBeGreaterThan(verify);
     expect(capture).toBeGreaterThan(-1);
     expect(applyBrowserOverride).toBeLessThan(capture);

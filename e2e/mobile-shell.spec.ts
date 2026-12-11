@@ -1,7 +1,7 @@
 import { expect, type Page, test } from './fixtures/extended-test';
 import { drawLineFromDocument, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { SEARCH_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { DEFAULT_TEST_TIMEOUT_MS, SEARCH_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
  * Below 768 CSS pixels the mobile chrome is shown and the desktop chrome is hidden —
@@ -17,6 +17,8 @@ const mobileHeader = (page: Page) => page.getByTestId('mobile-header');
 const bottomBar = (page: Page) => page.getByTestId('mobile-bottom-bar');
 
 test.describe('Mobile shell', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

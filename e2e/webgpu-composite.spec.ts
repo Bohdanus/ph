@@ -12,6 +12,7 @@
  * quantization is not counted as kernel error.
  */
 import { expect, test } from './fixtures/extended-test';
+import { WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const MODULES = {
   gpu: '/src/engine/backends/webgpu/composite-gpu.ts',
@@ -20,6 +21,8 @@ const MODULES = {
 };
 
 test.describe('WebGPU composition kernels (PEWORK-88)', () => {
+  test.describe.configure({ timeout: WEBGPU_COMPOSITE_KERNEL_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
@@ -27,7 +30,6 @@ test.describe('WebGPU composition kernels (PEWORK-88)', () => {
   test('normal composition and translation match the CPU references across banks and seams', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(120_000);
     const run = await page.evaluate(async (urls) => {
       const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
       const adapter = await gpu?.requestAdapter();

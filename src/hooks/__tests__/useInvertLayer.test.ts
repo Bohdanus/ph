@@ -83,10 +83,17 @@ describe('useInvertLayer', () => {
     });
   });
 
-  it('refuses the bedrock layer, as every raster tool does', async () => {
+  it('inverts the bedrock (Background) layer in place, as one tool action', async () => {
     storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, isBedrock: true, visible: true } };
 
-    expect(codeOf(await run())).toBe('background');
+    expect(await run()).toEqual({ ok: true });
+    expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({ id: 'layer-1', toolArgs: { toolName: 'invert' } });
+  });
+
+  it('refuses a locked layer', async () => {
+    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, locked: true } };
+
+    expect(codeOf(await run())).toBe('locked');
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 

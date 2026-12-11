@@ -116,9 +116,8 @@ describe('FilterGallery', () => {
 
   it('disables Apply with the reason when the layer is refused in advance', () => {
     hooks.refusal = {
-      code: 'background',
-      message:
-        'Filter Gallery cannot change the background image. Use Layer from Background in the Layers panel first.',
+      code: 'locked',
+      message: 'Filter Gallery cannot change a locked layer. Unlock it in the Layers panel first.',
     };
     hooks.status = hooks.refusal;
     render(<FilterGallery />);
@@ -127,8 +126,8 @@ describe('FilterGallery', () => {
     expect(apply).toBeDisabled();
     expect(apply).toHaveAttribute('title', hooks.refusal.message);
     const notice = screen.getByRole('status');
-    expect(notice).toHaveTextContent('Use Layer from Background in the Layers panel first.');
-    expect(notice).toHaveAttribute('data-code', 'background');
+    expect(notice).toHaveTextContent('Unlock it in the Layers panel first.');
+    expect(notice).toHaveAttribute('data-code', 'locked');
     expect(apply).toHaveAttribute('aria-describedby', notice.id);
   });
 

@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,8 +25,10 @@ import {
   getCommitRange,
   getCommitRangeMetadata,
   getCommitHistory,
+  readPushBoundaryReceipt,
   runBisectForPush,
   runGhApi,
+  verifyPushBoundaryReceipt,
 } from '../ci-issue-detect.mjs';
 import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/ci-temp-repo.mjs';
 
@@ -134,7 +145,8 @@ describe('extractFailureEvidence', () => {
     const raw = [
       'setup output that is not relevant',
       '\u001b[31mFAIL\u001b[39m src/example.test.ts > rejects a broken export',
-      '##[error] AssertionError: expected 1 to be 2; token=secret-value authorization: Bearer abc.def.ghi github_pat_123456789012345678901234567890 ^[[36;1mcoloured^[[0m',
+      '##[error] AssertionError: expected 1 to be 2; token=secret-value; authorization: Bearer abc.def.ghi',
+      'github_pat_123456789012345678901234567890 ^[[36;1mcoloured^[[0m',
     ].join('\n');
 
     const evidence = extractFailureEvidence(raw);
@@ -143,6 +155,7 @@ describe('extractFailureEvidence', () => {
     expect(evidence.excerpt).toContain('token=[REDACTED]');
     expect(evidence.excerpt).toContain('Bearer [REDACTED]');
     expect(evidence.excerpt).toContain('[REDACTED_TOKEN]');
+    expect(evidence.excerpt).not.toContain('github_pat_');
     expect(evidence.excerpt).toContain('coloured');
     expect(evidence.excerpt).not.toContain('^[');
     expect(evidence.excerpt).not.toContain('\u001b');
@@ -315,6 +328,129 @@ describe('analyzeRun', () => {
     expect(calls[2].options.env).toEqual({ GH_REPO: 'o/r' });
   });
 
+  it('captures bounded logs from started jobs in a cancelled workflow attempt', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 3,
+      display_title: 'CI 123',
+      conclusion: 'cancelled',
+      head_sha: 'c'.repeat(40),
+      event: 'push',
+    };
+    const failed = { id: 456, name: 'Windows platform tests', conclusion: 'failure', steps: [] };
+    const cancelled = {
+      id: 789,
+      name: 'e2e shard 2',
+      conclusion: 'cancelled',
+      started_at: '2026-12-10T22:04:15Z',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'cancelled' }],
+    };
+    const cancelledAfterFailure = {
+      id: 987,
+      name: 'e2e shard 3',
+      conclusion: 'cancelled',
+      started_at: '2026-12-10T22:04:16Z',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+    };
+    const cancelledBeforeStart = { id: 654, name: 'e2e shard 4', conclusion: 'cancelled', started_at: null, steps: [] };
+    const { run, calls } = scripted(
+      ok(workflowRun),
+      ok({ jobs: [failed, cancelled, cancelledAfterFailure, cancelledBeforeStart] }),
+      {
+        status: 0,
+        stdout: '##[error] FAIL src/example.test.mjs > reports the failure before supersession',
+        stderr: '',
+      },
+      {
+        status: 0,
+        stdout: 'partial output from a started shard cancelled by a newer run',
+        stderr: '',
+      },
+      {
+        status: 0,
+        stdout: '##[error] FAIL e2e/example.spec.ts > failed before the shard was cancelled',
+        stderr: '',
+      }
+    );
+
+    const result = analyzeRun('123', 'o/r', {
+      run,
+      runAttempt: 3,
+      expectedHeadSha: 'c'.repeat(40),
+    });
+
+    expect(result.run).toMatchObject({ run_attempt: 3, conclusion: 'cancelled', head_sha: 'c'.repeat(40) });
+    expect(result.nonSuccessJobs.map((job) => job.name)).toEqual([
+      'Windows platform tests',
+      'e2e shard 2',
+      'e2e shard 3',
+      'e2e shard 4',
+    ]);
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      excerpt: expect.stringContaining('reports the failure before supersession'),
+    });
+    expect(result.nonSuccessJobs[1].failureEvidence).toMatchObject({
+      status: 'captured',
+      excerpt: expect.stringContaining('partial output from a started shard'),
+    });
+    expect(result.nonSuccessJobs[2]).toMatchObject({
+      conclusion: 'cancelled',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
+      failureEvidence: {
+        status: 'captured',
+        excerpt: expect.stringContaining('failed before the shard was cancelled'),
+      },
+    });
+    expect(result.nonSuccessJobs[3].failureEvidence).toMatchObject({
+      status: 'not-collected',
+      reason: 'Cancelled job has no recorded start time; no failure log requested',
+    });
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/3');
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+    expect(calls[3].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/789/logs']);
+    expect(calls[4].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/987/logs']);
+    expect(calls).toHaveLength(5);
+  });
+
+  it('captures logs from a timed-out workflow and exact timed-out attempt', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 4,
+      display_title: 'CI 123',
+      conclusion: 'timed_out',
+      head_sha: 'd'.repeat(40),
+      event: 'push',
+    };
+    const timedOut = {
+      id: 456,
+      name: 'e2e shard 1',
+      conclusion: 'timed_out',
+      steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'timed_out' }],
+    };
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [timedOut] }), {
+      status: 0,
+      stdout: '##[error] Test timeout while running e2e/spec.ts',
+      stderr: '',
+    });
+
+    const result = analyzeRun('123', 'o/r', {
+      run,
+      runAttempt: 4,
+      expectedHeadSha: 'd'.repeat(40),
+    });
+
+    expect(result.run).toMatchObject({ run_attempt: 4, conclusion: 'timed_out', head_sha: 'd'.repeat(40) });
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'captured',
+      excerpt: expect.stringContaining('Test timeout'),
+    });
+    expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/4');
+    expect(calls[1].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/4/jobs?per_page=100&page=1');
+    expect(calls[2].args).toEqual(['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/456/logs']);
+    expect(calls).toHaveLength(3);
+  });
+
   it('fetches a failed job log before the containing workflow run finishes', () => {
     const workflowRun = {
       id: 123,
@@ -368,7 +504,7 @@ describe('analyzeRun', () => {
     expect(calls[0].args[1]).toBe('/repos/o/r/actions/runs/123/attempts/2');
   });
 
-  it('does not fetch logs for cancelled jobs and reports jobs beyond the cap', () => {
+  it('does not fetch logs for cancelled jobs with no recorded start time', () => {
     const workflowRun = {
       id: 123,
       run_attempt: 1,
@@ -376,13 +512,96 @@ describe('analyzeRun', () => {
       conclusion: 'failure',
       head_sha: 'b'.repeat(40),
     };
-    const cancelled = { id: 789, name: 'cancelled shard', conclusion: 'cancelled', steps: [] };
+    const cancelled = { id: 789, name: 'queued cancelled shard', conclusion: 'cancelled', started_at: null, steps: [] };
     const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [cancelled] }));
 
     const result = analyzeRun('123', 'o/r', { run });
 
-    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({ status: 'not-collected' });
+    expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
+      status: 'not-collected',
+      reason: 'Cancelled job has no recorded start time; no failure log requested',
+    });
     expect(calls).toHaveLength(2);
+  });
+
+  it('caps log retrieval at twenty eligible jobs and marks excess failures', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'failure',
+      head_sha: 'b'.repeat(40),
+    };
+    const failures = Array.from({ length: 21 }, (_, index) => ({
+      id: 1000 + index,
+      name: `failed job ${index + 1}`,
+      conclusion: 'failure',
+      steps: [],
+    }));
+    const logs = Array.from({ length: 20 }, (_, index) => ({
+      status: 0,
+      stdout: `##[error] failure evidence ${index + 1}`,
+      stderr: '',
+    }));
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: failures }), ...logs);
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs.filter((job) => job.failureEvidence.status === 'captured')).toHaveLength(20);
+    expect(result.nonSuccessJobs.at(-1)).toMatchObject({
+      name: 'failed job 21',
+      failureEvidence: {
+        status: 'not-collected',
+        reason: 'Log collection capped at 20 non-success jobs',
+      },
+    });
+    expect(calls).toHaveLength(22);
+  });
+
+  it('caps started cancelled-job logs at eight and prioritizes failed-step evidence', () => {
+    const workflowRun = {
+      id: 123,
+      run_attempt: 1,
+      display_title: 'CI',
+      conclusion: 'cancelled',
+      head_sha: 'c'.repeat(40),
+    };
+    const failures = Array.from({ length: 20 }, (_, index) => ({
+      id: 2000 + index,
+      name: `failed job ${index + 1}`,
+      conclusion: 'failure',
+      steps: [],
+    }));
+    const cancelled = Array.from({ length: 9 }, (_, index) => ({
+      id: 3000 + index,
+      name: `cancelled shard ${index + 1}`,
+      conclusion: 'cancelled',
+      started_at: `2026-12-10T22:04:${String(10 + index).padStart(2, '0')}Z`,
+      steps: [{ name: 'Run E2E', number: 12, conclusion: index === 8 ? 'failure' : 'cancelled' }],
+    }));
+    const logs = Array.from({ length: 28 }, (_, index) => ({
+      status: 0,
+      stdout: `##[error] failure evidence ${index + 1}`,
+      stderr: '',
+    }));
+    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [...failures, ...cancelled] }), ...logs);
+
+    const result = analyzeRun('123', 'o/r', { run });
+
+    expect(result.nonSuccessJobs.slice(0, 20).every((job) => job.failureEvidence.status === 'captured')).toBe(true);
+    expect(result.nonSuccessJobs.slice(20, 27).every((job) => job.failureEvidence.status === 'captured')).toBe(true);
+    expect(result.nonSuccessJobs[27]).toMatchObject({
+      name: 'cancelled shard 8',
+      failureEvidence: {
+        status: 'not-collected',
+        reason: 'Log collection capped at 8 started cancelled jobs',
+      },
+    });
+    expect(result.nonSuccessJobs[28]).toMatchObject({
+      name: 'cancelled shard 9',
+      failureEvidence: { status: 'captured' },
+    });
+    expect(calls).toHaveLength(30);
   });
 
   it('paginates job results so failures after the first 100 jobs are still reported', () => {
@@ -675,16 +894,41 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     expect(workflow).toContain('name: Ensure initial failure receipt after checkout attempt');
     expect(workflow).toContain('if: ${{ always() }}');
     expect(workflow).toContain("if: ${{ always() && steps.checkout.outcome == 'success' }}");
+    expect(workflow).toContain('name: Download exact source push boundary');
+    expect(workflow).toContain('continue-on-error: true');
+    expect(workflow).toContain('--name "ci-push-boundary-${RUN_ID}-attempt-${RUN_ATTEMPT}"');
+    expect(workflow).toContain('--boundary-receipt "$BOUNDARY_RECEIPT"');
     expect(workflow.indexOf('name: Checkout')).toBeLessThan(
       workflow.indexOf('name: Ensure initial failure receipt after checkout attempt')
     );
   });
 
-  it('admits only failed in-repository main pushes before checkout or install', () => {
+  it('records a best-effort boundary from the exact push event in the source CI run', () => {
+    const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci.yml');
+    const workflow = readFileSync(workflowPath, 'utf8');
+    for (const expression of [
+      'capture-push-boundary:',
+      "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      'continue-on-error: true',
+      'permissions: {}',
+      'GITHUB_EVENT_PATH',
+      'event.before',
+      'event.after',
+      'event.repository?.full_name',
+      'ci-push-boundary-${{ github.run_id }}-attempt-${{ github.run_attempt }}',
+      'retention-days: 30',
+    ]) {
+      expect(workflow).toContain(expression);
+    }
+  });
+
+  it('admits failed, cancelled, or timed-out in-repository main pushes before checkout or install', () => {
     const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
     const workflow = readFileSync(workflowPath, 'utf8');
     for (const expression of [
       "github.event.workflow_run.conclusion == 'failure'",
+      "github.event.workflow_run.conclusion == 'cancelled'",
+      "github.event.workflow_run.conclusion == 'timed_out'",
       "github.event.workflow_run.event == 'push'",
       "github.event.workflow_run.head_branch == 'main'",
       'github.event.workflow_run.head_repository.full_name == github.repository',
@@ -694,7 +938,7 @@ describe('CI Failure Analysis workflow artifact contract', () => {
 
     const repository = 'Bohdanus/ph';
     const admits = (run) =>
-      run.conclusion === 'failure' &&
+      ['failure', 'cancelled', 'timed_out'].includes(run.conclusion) &&
       run.event === 'push' &&
       run.head_branch === 'main' &&
       run.head_repository?.full_name === repository;
@@ -706,12 +950,15 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     };
     const cases = [
       ['same-repository main push failure', trusted, true],
+      ['same-repository superseded main push cancellation', { ...trusted, conclusion: 'cancelled' }, true],
+      ['same-repository main push timeout', { ...trusted, conclusion: 'timed_out' }, true],
       ['pull request from a branch named main', { ...trusted, event: 'pull_request' }, false],
       ['dispatch event', { ...trusted, event: 'workflow_dispatch' }, false],
       ['feature branch push', { ...trusted, head_branch: 'feature' }, false],
       ['foreign repository push', { ...trusted, head_repository: { full_name: 'fork/ph' } }, false],
       ['deleted or missing head repository', { ...trusted, head_repository: null }, false],
       ['successful run', { ...trusted, conclusion: 'success' }, false],
+      ['cancelled non-push run', { ...trusted, conclusion: 'cancelled', event: 'workflow_dispatch' }, false],
     ];
     for (const [label, run, expected] of cases) expect(admits(run), label).toBe(expected);
   });
@@ -802,6 +1049,95 @@ describe('analyzePush', () => {
       rangeError: null,
     });
     expect(result.rangeCommits[0].parents).toEqual([repo.shas[0]]);
+  });
+
+  it('labels an authenticated push-event boundary separately from an operator-supplied boundary', () => {
+    const result = analyzePush(repo.shas[4], 'o/r', {
+      cwd: repo.dir,
+      beforeSha: repo.shas[0],
+      boundarySource: 'github-push-event-receipt',
+    });
+
+    expect(result).toMatchObject({
+      baseSha: repo.shas[0],
+      afterSha: repo.shas[4],
+      rangeStatus: 'verified-push-boundary',
+      boundarySource: 'github-push-event-receipt',
+    });
+  });
+});
+
+describe('push boundary receipts', () => {
+  const after = 'a'.repeat(40);
+  const before = 'b'.repeat(40);
+  const sourceRun = {
+    id: '123456',
+    run_attempt: 2,
+    head_sha: after,
+    event: 'push',
+    head_branch: 'main',
+    repository_full_name: 'owner/repo',
+    head_repository_full_name: 'owner/repo',
+  };
+  const receipt = {
+    schemaVersion: 1,
+    source: 'github-push-event',
+    repository: 'owner/repo',
+    event: 'push',
+    ref: 'refs/heads/main',
+    runId: '123456',
+    runAttempt: 2,
+    before,
+    after,
+  };
+
+  it('accepts a receipt matching the exact same-repository push attempt and head', () => {
+    expect(verifyPushBoundaryReceipt(receipt, { repo: 'owner/repo', run: sourceRun })).toEqual({
+      status: 'verified',
+      source: 'github-push-event-receipt',
+      beforeSha: before,
+      reason: null,
+    });
+  });
+
+  it.each([
+    ['repository', { repository: 'fork/repo' }, sourceRun],
+    ['event', { event: 'pull_request' }, sourceRun],
+    ['ref', { ref: 'refs/heads/feature' }, sourceRun],
+    ['run ID', { runId: '654321' }, sourceRun],
+    ['run attempt', { runAttempt: 1 }, sourceRun],
+    ['after SHA', { after: 'c'.repeat(40) }, sourceRun],
+    ['zero before SHA', { before: '0'.repeat(40) }, sourceRun],
+    ['same before and after SHA', { before: after }, sourceRun],
+    ['source event', {}, { ...sourceRun, event: 'workflow_dispatch' }],
+    ['source branch', {}, { ...sourceRun, head_branch: 'feature' }],
+    ['source repository', {}, { ...sourceRun, repository_full_name: 'fork/repo' }],
+    ['source head repository', {}, { ...sourceRun, head_repository_full_name: '' }],
+  ])('rejects a mismatched %s without returning a boundary', (_label, receiptChange, run) => {
+    const result = verifyPushBoundaryReceipt({ ...receipt, ...receiptChange }, { repo: 'owner/repo', run });
+    expect(result.status).toBe('unavailable');
+    expect(result.beforeSha).toBeNull();
+  });
+
+  it('loads only a bounded regular receipt file under the runner temporary directory', () => {
+    const runnerTemp = makeTempDir('ph-boundary-');
+    const receiptPath = join(runnerTemp, 'ci-push-boundary.json');
+    try {
+      writeFileSync(receiptPath, JSON.stringify(receipt));
+      expect(readPushBoundaryReceipt(receiptPath, { runnerTemp })).toMatchObject({ status: 'loaded', receipt });
+
+      const outsidePath = join(runnerTemp, '..', 'outside.json');
+      expect(readPushBoundaryReceipt(outsidePath, { runnerTemp }).status).toBe('unavailable');
+
+      const linkPath = join(runnerTemp, 'linked.json');
+      symlinkSync(receiptPath, linkPath);
+      expect(readPushBoundaryReceipt(linkPath, { runnerTemp }).status).toBe('unavailable');
+
+      writeFileSync(receiptPath, 'x'.repeat(16 * 1024 + 1));
+      expect(readPushBoundaryReceipt(receiptPath, { runnerTemp }).status).toBe('unavailable');
+    } finally {
+      removeDir(runnerTemp);
+    }
   });
 });
 
