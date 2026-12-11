@@ -1,0 +1,113 @@
+import type { LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import { EMPTY_FILTER_STACK, type FilterStack } from '../filters/filter-stack.ts';
+import type { FilterToolArgs } from '../tools/filter.ts';
+import { saveLastSettings } from '../util/settings.ts';
+
+/**
+ * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240).
+ *
+ * Every other preview in the app is committed when the user moves on: `goToTool` runs an unscoped
+ * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history
+ * state. The gallery is different, as Photoshop's modal gallery is: leaving it, or moving to
+ * another layer or document, discards the draft and records nothing. `useFilterGallery` owns the
+ * draft while the panel is open; this module holds what the tool switch and the layer commands
+ * need as well, because both commit before the panel can react: the switch before the panel
+ * unmounts, and New Layer, Layer via Copy, Merge or Layer from Background while it stays open.
+ *
+ * **Race control.** A cleanup may remove only the preview it installed. The draft records the
+ * document, the layer and the exact preview record `tempUpdateLayer` put in that layer's slot
+ * (`useLayer.ts` writes a new record object on every preview), and a cleanup deletes the slot only
+ * while it is the same document and that very record is still there. A newer preview in the slot,
+ * of Curves, Levels or another Filter Gallery stack, is never removed by an older draft's cleanup.
+ */
+
+/** The document a draft belongs to. */
+export type DraftDocument = Readonly<{ documentId: string; documentRevision: number }>;
+
+export type FilterGalleryDraft = DraftDocument &
+  Readonly<{
+    layerId: LayerId;
+    /** The stack last previewed (or refused) for this layer; Apply commits only this stack. */
+    stack: FilterStack;
+    /**
+     * The preview record this draft installed in the layer's slot, or `null` while it shows none
+     * (the stack was refused, or Apply has already removed the preview).
+     */
+    entry: LayerPreviewRecord | null;
+  }>;
+
+type PreviewSlots = Readonly<Record<LayerId, LayerPreviewRecord | undefined>>;
+
+/** Whether `preview` is a Filter Gallery preview rather than another tool's. */
+export function isFilterGalleryPreview(preview: { toolArgs?: { toolName?: string } } | undefined): boolean {
+  return preview?.toolArgs?.toolName === 'filter';
+}
+
+export const sameDraftDocument = (draft: DraftDocument, current: DraftDocument): boolean =>
+  draft.documentId === current.documentId && draft.documentRevision === current.documentRevision;
+
+/**
+ * Whether the draft's preview is still exactly the record it installed, in the same document. A
+ * draft that installed nothing owns nothing.
+ */
+export function ownsPreviewSlot(draft: FilterGalleryDraft, current: DraftDocument, previews: PreviewSlots): boolean {
+  return draft.entry !== null && sameDraftDocument(draft, current) && previews[draft.layerId] === draft.entry;
+}
+
+/**
+ * Removes the draft's preview, and only it: nothing happens unless `ownsPreviewSlot`. Records
+ * nothing. Returns whether a preview was removed.
+ */
+export function releaseDraftPreview(
+  draft: FilterGalleryDraft,
+  current: DraftDocument,
+  previews: PreviewSlots,
+  cancelLayerPreview: (layerId: LayerId) => void
+): boolean {
+  if (!ownsPreviewSlot(draft, current, previews)) return false;
+  cancelLayerPreview(draft.layerId);
+  return true;
+}
+
+/**
+ * A mounted gallery's discard function. `emptyPanel` asks it to empty the stack its panel shows,
+ * for a discard the panel stays open through.
+ */
+export type FilterGalleryDraftOwner = (emptyPanel: boolean) => void;
+
+/** The open galleries' discard functions, for the commands that must not commit a draft. */
+const draftOwners = new Set<FilterGalleryDraftOwner>();
+
+/** Registers a mounted gallery's discard function; returns the unregister function. */
+export function registerFilterGalleryDraftOwner(discard: FilterGalleryDraftOwner): () => void {
+  draftOwners.add(discard);
+  return () => {
+    draftOwners.delete(discard);
+  };
+}
+
+/**
+ * The tool switch's cleanup: every open gallery discards its own draft (each removes only the
+ * preview it installed), and the gallery's remembered stack is emptied, so returning to the
+ * gallery shows an empty stack rather than filters that no longer preview anywhere. Records
+ * nothing. The panel is not asked to empty itself: it is about to unmount, and setting its tool
+ * args now would race the switch to the next tool.
+ */
+export function discardFilterGalleryDrafts(): void {
+  for (const discard of [...draftOwners]) discard(false);
+  saveLastSettings({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
+}
+
+/**
+ * The cleanup of the layer commands that flush every pending preview with an unscoped
+ * `commitDirtyTool()` before they act (PEWORK-261): New Layer, Layer via Copy and paste as a new
+ * layer (`createBlankLayer`, `createLayerFromBitmap`), Merge (`mergeLayers`) and Layer from
+ * Background (`convertBedrockLayer`), all in `useLayer.ts`. That flush is how Brightness/Contrast,
+ * Levels or Free Transform reach history, but a gallery stack is a draft only Apply commits. So,
+ * just before the flush, every open gallery discards its own draft (removing only the preview
+ * record it installed) and empties its panel's stack; the gallery stays the current tool, and the
+ * flush then finds nothing of the draft to record. Records nothing itself.
+ */
+export function discardFilterGalleryDraftsBeforeLayerCommand(): void {
+  for (const discard of [...draftOwners]) discard(true);
+}

@@ -232,9 +232,9 @@ function outlineDistance(rect: Rect, x: number, y: number): number {
 type Command = 'Filter Gallery' | 'Curves' | 'Ctrl+I';
 
 /**
- * Undo and redo by keyboard. Right after Curves Apply, with its options bar still open, a click on
- * the header's Undo button does not undo (on a converted layer too, so not because of the
- * Background), while `Ctrl+Z` does; the keys keep that existing defect out of these tests.
+ * Undo and redo by keyboard. The header's buttons are covered right after an Apply by
+ * `header-undo-after-apply.spec.ts` (PEWORK-260: the Curves panel used to spill over the menu bar
+ * and take their clicks), so the keys here keep the two specs' failures apart.
  */
 const undo = (page: Page) => page.keyboard.press(`${MOD}+z`);
 const redo = (page: Page) => page.keyboard.press(`${MOD}+Shift+z`);

@@ -14,6 +14,7 @@ import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { isDocumentGestureOpen } from './document-gesture.ts';
+import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
 
 export interface UseAppType {
   setBlankImage: (data: NewDocumentBlankParams, options?: { hasUnsavedChanges?: boolean }) => void;
@@ -225,6 +226,16 @@ export const useApp = (): UseAppType => {
   }
 
   function goToTool(nextToolName: ToolName) {
+    // The Filter Gallery's stack is a draft on one layer, not an edit to commit on the way out
+    // (`filter-gallery-draft.ts`). Opening the gallery it already shows changes nothing, and the
+    // unscoped commit below would publish that draft as a history state. Leaving the gallery
+    // discards the draft first (each open gallery removes only the preview it installed), so the
+    // commit below finds nothing of it to record.
+    if (getCurrentState().toolName === 'filter') {
+      if (nextToolName === 'filter') return true;
+      discardFilterGalleryDrafts();
+    }
+
     const hasOpenDocumentGesture = isDocumentGestureOpen();
     // A live document gesture can have only a transient preview: its owner owns
     // whether that preview commits or rolls back. Committing here runs before

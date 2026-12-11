@@ -192,6 +192,7 @@ export function activityTimestamp(gitDir, { stat = statSync } = {}) {
 
 export function currentAncestorPids() {
   const pids = new Set([process.pid]);
+  if (process.platform === 'darwin') return darwinAncestorPids(pids);
   if (process.platform !== 'linux') return pids;
   let pid = process.pid;
   for (let count = 0; count < 64 && pid > 1; count += 1) {
@@ -210,6 +211,34 @@ export function currentAncestorPids() {
       if (error?.code === 'ENOENT') break;
       return { error: 'cannot inspect the current process ancestry: ' + error.message };
     }
+  }
+  return pids;
+}
+
+// macOS has no /proc: read every pid/ppid pair once with ps (run from `/` so it never
+// sits in a worktree being scanned) and walk up from this process. Without this, the
+// npm and shell parents of `npm run dispose -- --self` would count as other users.
+function darwinAncestorPids(pids) {
+  const result = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], {
+    cwd: '/',
+    encoding: 'utf8',
+    timeout: 10_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error || result.status !== 0) {
+    return { error: 'cannot inspect the current process ancestry: ps failed' };
+  }
+  const parents = new Map();
+  for (const line of String(result.stdout ?? '').split(/\r?\n/)) {
+    const [pid, parent] = line.trim().split(/\s+/).map(Number);
+    if (Number.isInteger(pid) && Number.isInteger(parent)) parents.set(pid, parent);
+  }
+  let pid = process.pid;
+  for (let count = 0; count < 64 && pid > 1; count += 1) {
+    const parent = parents.get(pid);
+    if (!Number.isInteger(parent) || parent <= 0 || parent === pid) break;
+    pids.add(parent);
+    pid = parent;
   }
   return pids;
 }
@@ -251,7 +280,10 @@ export function findProcessesInWorktree(worktreePath, { allowPids = new Set(), p
   }
 
   if (platform === 'darwin') {
+    // lsof and the helper process it forks inherit the caller's cwd. Started inside the
+    // scanned worktree (as `dispose --self` always is), they would report themselves.
     const result = spawnSync('lsof', ['-a', '-d', 'cwd', '+D', root], {
+      cwd: '/',
       encoding: 'utf8',
       timeout: 10_000,
       windowsHide: true,
