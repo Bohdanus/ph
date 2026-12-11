@@ -13,6 +13,8 @@ import { saveLastSettings } from '../util/settings.ts';
  * draft while the panel is open; this module holds what the tool switch and the layer commands
  * need as well, because both commit before the panel can react: the switch before the panel
  * unmounts, and New Layer, Layer via Copy, Merge or Layer from Background while it stays open.
+ * Every other unscoped flush (export, autosave) leaves the draft out and keeps it previewing
+ * (`filterGalleryDraftPreviews`).
  *
  * **Race control.** A cleanup may remove only the preview it installed. The draft records the
  * document, the layer and the exact preview record `tempUpdateLayer` put in that layer's slot
@@ -69,21 +71,48 @@ export function releaseDraftPreview(
   return true;
 }
 
-/**
- * A mounted gallery's discard function. `emptyPanel` asks it to empty the stack its panel shows,
- * for a discard the panel stays open through.
- */
-export type FilterGalleryDraftOwner = (emptyPanel: boolean) => void;
+/** A mounted gallery, as the commands that must not commit its draft see it. */
+export type FilterGalleryDraftOwner = Readonly<{
+  /**
+   * Ends the draft, removing only the preview record it installed. `emptyPanel` asks the gallery
+   * to empty the stack its panel shows, for a discard the panel stays open through.
+   */
+  discard: (emptyPanel: boolean) => void;
+  /**
+   * The preview record the draft installed, while it is still that very record in its layer's
+   * slot in the same document (`ownsPreviewSlot`); otherwise `null`.
+   */
+  preview: () => LayerPreviewRecord | null;
+}>;
 
-/** The open galleries' discard functions, for the commands that must not commit a draft. */
+/** The open galleries, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
 
-/** Registers a mounted gallery's discard function; returns the unregister function. */
-export function registerFilterGalleryDraftOwner(discard: FilterGalleryDraftOwner): () => void {
-  draftOwners.add(discard);
+/** Registers a mounted gallery; returns the unregister function. */
+export function registerFilterGalleryDraftOwner(owner: FilterGalleryDraftOwner): () => void {
+  draftOwners.add(owner);
   return () => {
-    draftOwners.delete(discard);
+    draftOwners.delete(owner);
   };
+}
+
+/**
+ * The preview records the open galleries' drafts installed and still own (PEWORK-262).
+ *
+ * An unscoped `commitDirtyTool()` that is not preceded by a discard (export from any of its four
+ * entry points, and the autosave snapshot) skips exactly these records: it neither returns their
+ * pixels nor records them, and it leaves them in their slots, so the draft keeps previewing and
+ * its Apply or Cancel still works. Photoshop's gallery is modal and blocks export; exporting the
+ * document without the draft and keeping it is the closest equivalent. The records are compared
+ * by identity, so a newer record in the slot (Curves, Levels, another stack) is flushed as before.
+ */
+export function filterGalleryDraftPreviews(): ReadonlySet<LayerPreviewRecord> {
+  const records = new Set<LayerPreviewRecord>();
+  for (const owner of draftOwners) {
+    const record = owner.preview();
+    if (record) records.add(record);
+  }
+  return records;
 }
 
 /**
@@ -94,7 +123,7 @@ export function registerFilterGalleryDraftOwner(discard: FilterGalleryDraftOwner
  * args now would race the switch to the next tool.
  */
 export function discardFilterGalleryDrafts(): void {
-  for (const discard of [...draftOwners]) discard(false);
+  for (const owner of [...draftOwners]) owner.discard(false);
   saveLastSettings({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
 }
 
@@ -109,5 +138,5 @@ export function discardFilterGalleryDrafts(): void {
  * flush then finds nothing of the draft to record. Records nothing itself.
  */
 export function discardFilterGalleryDraftsBeforeLayerCommand(): void {
-  for (const discard of [...draftOwners]) discard(true);
+  for (const owner of [...draftOwners]) owner.discard(true);
 }
