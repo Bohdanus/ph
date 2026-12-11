@@ -455,6 +455,7 @@ describe('SmudgeToolArea', () => {
       color: '#112233',
       fingerPainting: false,
       sampleAllLayers: false,
+      clipToDocument: true,
       layerBounds: { x: 0, y: 0, width: 200, height: 120 },
       documentBounds: { x: 0, y: 0, width: 200, height: 120 },
       points: [

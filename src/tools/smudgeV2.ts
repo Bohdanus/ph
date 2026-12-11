@@ -82,15 +82,26 @@ const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, 
 type IntRect = { left: number; top: number; right: number; bottom: number };
 
 /**
- * The layer-local pixel window the stroke may write: the layer itself, widened to the document
- * frame when the args carry usable geometry. Raster pixel `i` covers document `[x + i, x + i + 1)`,
- * and it may be written when that span INTERSECTS the frame `[fx, fx + fw)`: a pixel the frame edge
- * cuts is still partly visible, so a fractional origin must not make the visible edge unpaintable.
- * For integer geometry this is the same set as "fully inside".
+ * The layer-local pixel window the stroke may write. Raster pixel `i` covers document
+ * `[x + i, x + i + 1)`, and it is inside the frame `[fx, fx + fw)` when that span INTERSECTS it: a
+ * pixel the frame edge cuts is still partly visible, so a fractional origin must not make the
+ * visible edge unpaintable. For integer geometry this is the same set as "fully inside".
+ *
+ * - A stroke recorded with `clipToDocument` (every new stroke) may write the document frame and
+ *   nothing else: layer pixels outside the canvas stay exactly as they were. A crop keeps those
+ *   pixels as hidden layer data (`docs/CROP-UX.md`), and a stroke the user cannot see landing must
+ *   not change what Reveal All or a later frame expansion would show. No Adobe page states the
+ *   painting rule outright; it follows from Adobe documenting the outside area as retained, and a
+ *   painting tool's effect being limited to the canvas the user paints on.
+ * - A version-2 stroke recorded before that field keeps its original window, the layer AND the
+ *   document frame, so it replays byte for byte.
+ * - Without usable geometry the stroke is clipped to the layer, as version 1 always was.
  *
  * Growth needs the recorded bounds to describe THIS raster: an integer origin offset is not
- * required, but the bounds' size must equal the raster's, or the document mapping is not the
- * identity scale and the stroke is clipped to the layer instead.
+ * required, but the bounds' size must equal the raster's. When it does not (fractional bounds
+ * staged onto a whole-pixel raster), an unclipped record is clipped to the layer as before, and a
+ * clipped one to the layer AND the canvas, mapped through the actual scale. The clipped window
+ * can be empty (a layer wholly off the canvas): `right < left` or `bottom < top`.
  */
 export const smudgeWriteWindow = (args: SmudgeToolArgs, width: number, height: number): IntRect => {
   const layer: IntRect = { left: 0, top: 0, right: width - 1, bottom: height - 1 };
@@ -99,14 +110,72 @@ export const smudgeWriteWindow = (args: SmudgeToolArgs, width: number, height: n
   if (!bounds || !frame) return layer;
   const values = [bounds.x, bounds.y, bounds.width, bounds.height, frame.x, frame.y, frame.width, frame.height];
   if (!values.every(Number.isFinite)) return layer;
-  if (Math.abs(bounds.width - width) > 1e-6 || Math.abs(bounds.height - height) > 1e-6) return layer;
+  const identityScale = Math.abs(bounds.width - width) <= 1e-6 && Math.abs(bounds.height - height) <= 1e-6;
+  if (!identityScale) {
+    if (args.clipToDocument !== true || !(bounds.width > 0) || !(bounds.height > 0)) return layer;
+    // Fractional bounds whose raster is a pixel larger or smaller: no growth (the mapping is not
+    // the identity), but the canvas still clips. Pixel `i` covers `x + i * scale` onward.
+    const scaleX = bounds.width / width;
+    const scaleY = bounds.height / height;
+    return {
+      left: Math.max(layer.left, Math.floor((frame.x - bounds.x) / scaleX)),
+      top: Math.max(layer.top, Math.floor((frame.y - bounds.y) / scaleY)),
+      right: Math.min(layer.right, Math.ceil((frame.x + frame.width - bounds.x) / scaleX) - 1),
+      bottom: Math.min(layer.bottom, Math.ceil((frame.y + frame.height - bounds.y) / scaleY) - 1),
+    };
+  }
 
-  return {
-    left: Math.min(0, Math.floor(frame.x - bounds.x)),
-    top: Math.min(0, Math.floor(frame.y - bounds.y)),
-    right: Math.max(width - 1, Math.ceil(frame.x + frame.width - bounds.x) - 1),
-    bottom: Math.max(height - 1, Math.ceil(frame.y + frame.height - bounds.y) - 1),
+  const document: IntRect = {
+    left: Math.floor(frame.x - bounds.x),
+    top: Math.floor(frame.y - bounds.y),
+    right: Math.ceil(frame.x + frame.width - bounds.x) - 1,
+    bottom: Math.ceil(frame.y + frame.height - bounds.y) - 1,
   };
+  if (args.clipToDocument === true) return document;
+  return {
+    left: Math.min(layer.left, document.left),
+    top: Math.min(layer.top, document.top),
+    right: Math.max(layer.right, document.right),
+    bottom: Math.max(layer.bottom, document.bottom),
+  };
+};
+
+/**
+ * The over-budget fallback for a stroke recorded with `clipToDocument`. The version-1 renderer
+ * writes anywhere on the layer, so it is run on a crop of the layer to the part inside the canvas
+ * and the result is put back over an exact copy of the layer: pixels outside the canvas keep
+ * their bytes, as they do on the version-2 path. The version-1 renderer never grows a layer, so
+ * the crop is the layer clipped to the window.
+ */
+export const smudgeLegacyClipped = (
+  { bitmap, size }: ProcessorToolParams,
+  args: SmudgeToolArgs,
+  window: IntRect
+): ToolResult => {
+  const width = extent(size.width);
+  const height = extent(size.height);
+  const left = Math.max(0, window.left);
+  const top = Math.max(0, window.top);
+  const right = Math.min(width - 1, window.right);
+  const bottom = Math.min(height - 1, window.bottom);
+  const output = canvasWith(width, height, bitmap as CanvasImageSource, 0, 0);
+  if (!output) throw new Error('smudge: no 2D context for the clipped fallback');
+  if (right < left || bottom < top) return [output.canvas];
+
+  const cropWidth = right - left + 1;
+  const cropHeight = bottom - top + 1;
+  const crop = canvasWith(cropWidth, cropHeight, bitmap as CanvasImageSource, -left, -top);
+  if (!crop) throw new Error('smudge: no 2D context for the clipped fallback');
+  const points = args.points.map((point) => ({ ...point, x: point.x - left, y: point.y - top }));
+  const [smudged] = smudge({ bitmap: crop.canvas, size: { width: cropWidth, height: cropHeight } })({
+    ...args,
+    points,
+  });
+  // Replace, not composite: a smudged pixel that became more transparent must not show the
+  // original through it.
+  output.ctx.clearRect(left, top, cropWidth, cropHeight);
+  output.ctx.drawImage(smudged as CanvasImageSource, left, top);
+  return [output.canvas];
 };
 
 /** Plan a version-2 stroke in layer-local pixels, or `null` for the identity. */
@@ -235,7 +304,9 @@ export const smudgeV2 =
     // That renderer reads the active layer only, so such a stroke ignores Sample All Layers (a
     // region over 24M pixels; recorded as a known gap in `focus.notes.md`).
     if (plan && plan.region.width * plan.region.height > SMUDGE_PICKUP_MAX_REGION_PIXELS) {
-      return smudge({ bitmap, size })(args);
+      return args.clipToDocument === true
+        ? smudgeLegacyClipped({ bitmap, size }, args, smudgeWriteWindow(args, width, height))
+        : smudge({ bitmap, size })(args);
     }
 
     const source = bitmap as CanvasImageSource;
