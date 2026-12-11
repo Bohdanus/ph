@@ -160,7 +160,7 @@ const DesktopHeader = () => {
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
   const { confirmDiscard } = useUnsavedChanges();
-  const { invertActiveLayer } = useInvertLayer();
+  const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
 
   const { theme, toggleTheme } = useTheme();
   const fitScale = useWorkspaceFitScale();
@@ -252,6 +252,12 @@ const DesktopHeader = () => {
 
   const adjustmentCommands: Record<AdjustmentCommand, () => void> = {
     invert: () => void invertActiveLayer(),
+  };
+  // The reason a command cannot run on the active layer, known before the click. The item is
+  // disabled and names the reason underneath, as well as in its tooltip, so the menu never offers a
+  // click that silently does nothing. A refusal only known by trying goes to the footer instead.
+  const adjustmentCommandRefusals: Record<AdjustmentCommand, string | null> = {
+    invert: hasImage ? (invertRefusal?.message ?? null) : null,
   };
 
   const handleAdjustmentCommand = (command: AdjustmentCommand) => {
@@ -483,12 +489,16 @@ const DesktopHeader = () => {
                       // the handler carries no narrowing of its own.
                       const toolName = item.toolName;
                       const command = item.command;
+                      const refusal = command !== undefined ? adjustmentCommandRefusals[command] : null;
+                      const reasonId = `image-menu-adjustments-${slug}-reason`;
                       return (
                         <li key={slug}>
                           <button
                             className={MENU_ITEM_BUTTON}
                             type="button"
-                            disabled={toolName === undefined && command === undefined}
+                            disabled={(toolName === undefined && command === undefined) || refusal !== null}
+                            title={refusal ?? undefined}
+                            aria-describedby={refusal !== null ? reasonId : undefined}
                             onClick={() => {
                               if (command !== undefined) handleAdjustmentCommand(command);
                               else if (toolName !== undefined) handleToolSelection(toolName);
@@ -497,6 +507,15 @@ const DesktopHeader = () => {
                           >
                             {item.label}
                           </button>
+                          {refusal !== null && (
+                            <p
+                              id={reasonId}
+                              className="m-0 max-w-[260px] px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                              data-testid={`image-menu-adjustments-${slug}-reason`}
+                            >
+                              {refusal}
+                            </p>
+                          )}
                         </li>
                       );
                     })}
