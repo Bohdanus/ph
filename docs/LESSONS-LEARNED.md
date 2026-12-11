@@ -68,11 +68,11 @@ path. Keep entries short and verified; delete an entry when the underlying cause
   each run costs 17–53 minutes while `main` keeps moving. Triage: read the failure text; if it is
   `Test timed out in 5000ms`, re-run that file alone before treating it as a regression. Fix at
   the source by giving heavy tests an explicit timeout; do not bypass the gate.
-- **A full `/tmp` fails the push gate with hundreds of unrelated failures.** On WSL `/tmp` is a
-  RAM-backed tmpfs (about 3.9 GB) that other agents' tool caches fill; at 100% the gate reported 206
-  failures, 199 of them in `free-model-kilo.test.mjs`, and the same file passed 223/223 once space
-  was freed. Check `df -h /tmp` before a gate, and run gates and focused tests with `TMPDIR` on a
-  disk path (for example a directory under your home).
+- **Never move `TMPDIR` under your home for the push gate.** With `TMPDIR` on a directory under
+  `$HOME`, 199 tests in `free-model-kilo.test.mjs` and 2 in `kilo-project-boundary.test.mjs` fail
+  (202 failures) because the Kilo path boundary rejects a temporary directory inside the home;
+  the same files pass 227/227 with the default `/tmp`. If `/tmp` (a RAM-backed tmpfs of about
+  3.9 GB on WSL) is full, free space there instead: check `df -h /tmp` before a gate.
 - **`[ph-heavy] … heavy slot lost (max-hold); stopping guarded command`** ends a gate that waited
   too long behind another heavy job. A commit gate queued behind a running push gate waited about
   an hour, then both lost the slot and nothing landed. Run one heavy job at a time: do not start a
