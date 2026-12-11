@@ -19,17 +19,21 @@ const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => t
 const tempUpdateLayer = vi.hoisted(() => vi.fn((): boolean => true));
 const cancelLayerPreview = vi.hoisted(() => vi.fn());
 const stageProcessorInput = vi.hoisted(() => vi.fn());
-const storeState = vi.hoisted(() => ({
-  layers: {} as Record<string, unknown>,
-  activeLayerId: null as string | null,
-  selections: [] as unknown[],
-  activeSelectionId: null as string | null,
-  previewLayers: { current: {} as Record<string, unknown> },
-  documentId: 'doc-1',
-  documentRevision: 1,
-  branchRevision: 0,
-  historyIndex: 3,
-}));
+const storeState = vi.hoisted(() => {
+  const state = {
+    layers: {} as Record<string, unknown>,
+    activeLayerId: null as string | null,
+    selections: [] as unknown[],
+    activeSelectionId: null as string | null,
+    previewLayers: { current: {} as Record<string, unknown> },
+    documentId: 'doc-1',
+    documentRevision: 1,
+    branchRevision: 0,
+    historyIndex: 3,
+  };
+  // The hook reads the live store through `getCurrentState`; here that is the same object.
+  return Object.assign(state, { getCurrentState: () => state });
+});
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({
@@ -322,17 +326,47 @@ describe('reason lifetime', () => {
 });
 
 describe('Filter Gallery specifics', () => {
+  /** `tempUpdateLayer` and `cancelLayerPreview` write and clear the slot, as `useLayer.ts` does. */
+  const installPreviewRecords = () => {
+    tempUpdateLayer.mockImplementation((({ id, toolArgs }: { id: string; toolArgs: unknown }) => {
+      storeState.previewLayers.current[id] = { toolArgs };
+      return true;
+    }) as () => boolean);
+    cancelLayerPreview.mockImplementation((id: string) => {
+      delete storeState.previewLayers.current[id];
+    });
+  };
+  // `mockReset` puts back the implementations the mocks were created with.
+  afterEach(() => {
+    tempUpdateLayer.mockReset();
+    cancelLayerPreview.mockReset();
+  });
+
   it("replaces its own preview rather than refusing it, and discards it before Apply's commit", async () => {
-    storeState.previewLayers.current = { a: { toolArgs: { toolName: 'filter' } } };
+    installPreviewRecords();
     const { result } = renderHook(() => useFilterGallery());
     expect(result.current.refusal).toBeNull();
     let applied!: RasterCommandResult;
     await act(async () => {
       expect(result.current.previewStack(invertStack)).toEqual({ ok: true });
+      expect(result.current.previewStack(invertStack), 'its own preview is not a refusal').toEqual({ ok: true });
       applied = await result.current.applyStack(invertStack);
     });
     expect(applied).toEqual({ ok: true });
-    expect(cancelLayerPreview).toHaveBeenCalledWith('a');
+    expect(cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('a');
+    expect(cancelLayerPreview.mock.invocationCallOrder[0]).toBeLessThan(updateLayerByTool.mock.invocationCallOrder[0]!);
+  });
+
+  it('treats a Filter Gallery preview it did not install as another preview', () => {
+    storeState.previewLayers.current = { a: { toolArgs: { toolName: 'filter' } } };
+    const { result } = renderHook(() => useFilterGallery());
+    let previewed!: RasterCommandResult;
+    act(() => {
+      previewed = result.current.previewStack(invertStack);
+    });
+    expect(previewed.ok ? null : previewed.refusal.code).toBe('pending-preview');
+    expect(tempUpdateLayer).not.toHaveBeenCalled();
+    expect(cancelLayerPreview).not.toHaveBeenCalled();
   });
 
   it('previews an empty stack as nothing, without a reason, and Apply says there is nothing to apply', async () => {
@@ -355,13 +389,17 @@ describe('Filter Gallery specifics', () => {
   });
 
   it('clears its own preview when a preview is refused, so the canvas never shows a refused stack', () => {
-    storeState.layers = { a: layer('a', { locked: true }) };
-    storeState.previewLayers.current = { a: { toolArgs: { toolName: 'filter' } } };
-    const { result } = renderHook(() => useFilterGallery());
+    installPreviewRecords();
+    const { result, rerender } = renderHook(() => useFilterGallery());
     act(() => {
       result.current.previewStack(invertStack);
     });
-    expect(cancelLayerPreview).toHaveBeenCalledWith('a');
+    storeState.layers = { a: layer('a', { locked: true }) };
+    rerender();
+    act(() => {
+      result.current.previewStack(invertStack);
+    });
+    expect(cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('a');
     expect(result.current.status?.code).toBe('locked');
   });
 });

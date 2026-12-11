@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFilterGallery } from '../useFilterGallery.ts';
+import { discardFilterGalleryDrafts } from '../filter-gallery-draft.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 
@@ -13,17 +14,21 @@ import type { FilterStack } from '../../filters/filter-stack.ts';
  */
 
 type Preview = { toolArgs: { toolName: string } };
-const storeState = vi.hoisted(() => ({
-  layers: {} as Record<string, unknown>,
-  activeLayerId: null as string | null,
-  selections: [] as unknown[],
-  activeSelectionId: null as string | null,
-  previewLayers: { current: {} as Record<string, Preview> },
-  documentId: 'doc-1',
-  documentRevision: 1,
-  branchRevision: 0,
-  historyIndex: 3,
-}));
+const storeState = vi.hoisted(() => {
+  const state = {
+    layers: {} as Record<string, unknown>,
+    activeLayerId: null as string | null,
+    selections: [] as unknown[],
+    activeSelectionId: null as string | null,
+    previewLayers: { current: {} as Record<string, Preview> },
+    documentId: 'doc-1',
+    documentRevision: 1,
+    branchRevision: 0,
+    historyIndex: 3,
+  };
+  // The hook reads the live store through `getCurrentState`; here that is the same object.
+  return Object.assign(state, { getCurrentState: () => state });
+});
 const tempUpdateLayer = vi.hoisted(() =>
   vi.fn(({ id, toolArgs }: { id: string; toolArgs: { toolName: string } }) => {
     storeState.previewLayers.current[id] = { toolArgs };
@@ -195,16 +200,31 @@ describe('the Filter Gallery draft belongs to the layer it was previewed on', ()
       const hook = render();
       preview(hook);
 
+      // `REPLACE_DOCUMENT` empties every preview slot as it replaces the document.
       Object.assign(storeState, change);
       storeState.layers = { a: layer('a') };
+      storeState.previewLayers.current = {};
       hook.rerender();
 
-      expect(storeState.previewLayers.current).toEqual({});
       expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
+      expect(cancelLayerPreview, 'the old draft removes nothing in the new document').not.toHaveBeenCalled();
       expect(codeOf(await apply(hook))).toBe('nothing-to-apply');
       expect(updateLayerByTool).not.toHaveBeenCalled();
     }
   );
+
+  it('never removes a preview record in another document, even the very record it installed', () => {
+    const hook = render();
+    preview(hook);
+    const installed = storeState.previewLayers.current.a;
+
+    storeState.documentRevision = 2;
+    hook.rerender();
+
+    expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreview).not.toHaveBeenCalled();
+    expect(storeState.previewLayers.current.a).toBe(installed);
+  });
 
   it('keeps the draft through changes that leave its layer active, such as a new history state', async () => {
     const hook = render();
@@ -248,5 +268,133 @@ describe('the Filter Gallery draft belongs to the layer it was previewed on', ()
     storeState.activeLayerId = 'b';
     hook.rerender();
     expect(onDraftDiscarded).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Race control: a cleanup removes only the exact preview record its draft installed, and a stale
+ * Apply does nothing. Each case installs the draft on A, then lets a NEWER preview take A's slot
+ * (an identifiable record, as `tempUpdateLayer` writes one for any tool), then delivers the old
+ * draft's cleanup and Apply. The paired control runs the same cleanup while the draft still owns the
+ * slot, and that cleanup does remove it.
+ */
+describe('race control: a cleanup removes only the preview its draft installed', () => {
+  const otherStack: FilterStack = {
+    version: 1,
+    filters: [
+      { id: 'f1', type: 'adjustment.invert', enabled: true },
+      { id: 'f2', type: 'adjustment.invert', enabled: true },
+    ],
+  };
+  const NEWER = [
+    ['Curves', { toolArgs: { toolName: 'curves' } }],
+    ['Filter Gallery (another stack)', { toolArgs: { toolName: 'filter', stack: otherStack } }],
+  ] as const;
+
+  /** Installs the draft on A and returns the hook as that render left it, and A's record. */
+  function draftOnA() {
+    const hook = render();
+    preview(hook);
+    const installed = storeState.previewLayers.current.a;
+    expect(installed).toBeDefined();
+    return { hook, stale: hook.result.current, installed };
+  }
+
+  const CLEANUPS = [
+    ['Cancel from the old render', ({ stale }: ReturnType<typeof draftOnA>) => act(() => stale.cancelPreview())],
+    ['the tool switch', () => act(() => discardFilterGalleryDrafts())],
+    ['the unmount', ({ hook }: ReturnType<typeof draftOnA>) => hook.unmount()],
+  ] as const;
+
+  describe.each(NEWER)('a newer %s preview in A’s slot', (_label, newer) => {
+    it.each(CLEANUPS)('survives %s, and nothing is recorded', (_cleanup, cleanup) => {
+      const setup = draftOnA();
+      const record = { ...newer };
+      storeState.previewLayers.current.a = record as Preview;
+
+      cleanup(setup);
+
+      expect(storeState.previewLayers.current.a).toBe(record);
+      expect(cancelLayerPreview).not.toHaveBeenCalled();
+      expect(updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    it('survives the old Apply, which does nothing, and then the old Cancel', async () => {
+      const { stale } = draftOnA();
+      const record = { ...newer };
+      storeState.previewLayers.current.a = record as Preview;
+
+      let applied!: RasterCommandResult;
+      await act(async () => {
+        applied = await stale.applyStack(invertStack);
+      });
+      act(() => stale.cancelPreview());
+
+      expect(applied.ok).toBe(false);
+      expect(updateLayerByTool).not.toHaveBeenCalled();
+      expect(cancelLayerPreview).not.toHaveBeenCalled();
+      expect(tempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(storeState.previewLayers.current.a).toBe(record);
+    });
+  });
+
+  describe('paired control: while the draft still owns A’s slot', () => {
+    it.each(CLEANUPS)('%s removes the draft’s preview', (_cleanup, cleanup) => {
+      const setup = draftOnA();
+
+      cleanup(setup);
+
+      expect(cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('a');
+      expect(storeState.previewLayers.current).toEqual({});
+      expect(updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    it('the Apply from the old render commits the draft once, on A', async () => {
+      const { stale } = draftOnA();
+
+      let applied!: RasterCommandResult;
+      await act(async () => {
+        applied = await stale.applyStack(invertStack);
+      });
+
+      expect(applied).toEqual({ ok: true });
+      expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+        id: 'a',
+        toolArgs: { toolName: 'filter', stack: invertStack },
+      });
+      expect(storeState.previewLayers.current).toEqual({});
+    });
+  });
+
+  it('an old Apply never commits its stack to the draft that replaced it on B', async () => {
+    const { hook, stale } = draftOnA();
+    storeState.activeLayerId = 'b';
+    hook.rerender();
+    act(() => {
+      hook.result.current.previewStack(otherStack);
+    });
+    const bRecord = storeState.previewLayers.current.b;
+
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await stale.applyStack(invertStack);
+    });
+
+    expect(applied.ok ? null : applied.refusal.code).toBe('nothing-to-apply');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(storeState.previewLayers.current.b).toBe(bRecord);
+  });
+
+  it('a draft whose preview an undo cleared is discarded, and Apply does nothing', async () => {
+    const { hook } = draftOnA();
+
+    // Undo and redo clear every preview slot (`useHistory.ts`) as they move the history index.
+    storeState.previewLayers.current = {};
+    storeState.historyIndex = 2;
+    hook.rerender();
+
+    expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
+    expect(codeOf(await apply(hook))).toBe('nothing-to-apply');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 });

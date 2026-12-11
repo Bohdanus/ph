@@ -73,11 +73,10 @@ export const useApp = (): UseAppType => {
       rectOverlayRef,
       clearPreviewLayers,
       adoptLayerBitmaps,
-      previewLayers,
     },
     dispatch,
   ] = useStore();
-  const { createBlankLayer, createLayerFromBitmap, commitDirtyTool, cancelLayerPreview } = useLayers();
+  const { createBlankLayer, createLayerFromBitmap, commitDirtyTool } = useLayers();
 
   function handleImageCreate(size: Size) {
     if (canvasRef.current) {
@@ -230,10 +229,11 @@ export const useApp = (): UseAppType => {
     // The Filter Gallery's stack is a draft on one layer, not an edit to commit on the way out
     // (`filter-gallery-draft.ts`). Opening the gallery it already shows changes nothing, and the
     // unscoped commit below would publish that draft as a history state. Leaving the gallery
-    // discards the draft first, so the commit below finds nothing of it to record.
+    // discards the draft first (each open gallery removes only the preview it installed), so the
+    // commit below finds nothing of it to record.
     if (getCurrentState().toolName === 'filter') {
       if (nextToolName === 'filter') return true;
-      discardFilterGalleryDrafts(previewLayers?.current ?? {}, cancelLayerPreview);
+      discardFilterGalleryDrafts();
     }
 
     const hasOpenDocumentGesture = isDocumentGestureOpen();

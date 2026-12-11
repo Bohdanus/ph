@@ -1,17 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApp } from '../useApp.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
 import { lastSavedSettings } from '../../tools/settings.ts';
 import { EMPTY_FILTER_STACK, type FilterStack } from '../../filters/filter-stack.ts';
 import { resetDocumentGestures } from '../document-gesture.ts';
+import { registerFilterGalleryDraftOwner } from '../filter-gallery-draft.ts';
 
 /**
  * PEWORK-240: leaving the Filter Gallery discards its draft instead of committing it.
  *
  * `goToTool` commits every preview with an unscoped `commitDirtyTool()` before it switches, which
  * is right for Brightness/Contrast or Levels and wrong for the gallery: its stack is a draft on one
- * layer, and switching tools must leave that layer's own pixels and record nothing. So the draft is
- * cancelled first, the remembered stack is emptied, and the commit finds nothing of it.
+ * layer, and switching tools must leave that layer's own pixels and record nothing. So each open
+ * gallery discards its own draft first (removing only the preview record it installed, which
+ * `useFilterGallery.draft.test.tsx` pins), the remembered stack is emptied, and the commit finds
+ * nothing of the draft. `goToTool` itself removes no preview.
  */
 const harness = vi.hoisted(() => ({
   state: {} as Record<string, unknown>,
@@ -47,8 +50,15 @@ function createStoreState(toolName: ToolName): Record<string, unknown> {
   };
 }
 
+/** An open gallery's discard function, as `useFilterGallery` registers it. */
+const galleryDiscard = vi.fn();
+let unregister: () => void = () => undefined;
+
+afterEach(() => unregister());
+
 beforeEach(() => {
   vi.clearAllMocks();
+  unregister = registerFilterGalleryDraftOwner(galleryDiscard);
   resetDocumentGestures();
   harness.previews.current = {
     a: { toolArgs: { toolName: 'filter' } },
@@ -59,12 +69,13 @@ beforeEach(() => {
 });
 
 describe('goToTool and the Filter Gallery draft', () => {
-  it('cancels the gallery draft before the commit, and leaves other previews to the commit', () => {
+  it('has the open gallery discard its draft before the commit, and removes no preview itself', () => {
     expect(useApp().goToTool('reposition')).toBe(true);
 
-    expect(harness.layerMocks.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('a');
+    expect(galleryDiscard).toHaveBeenCalledOnce();
+    expect(harness.layerMocks.cancelLayerPreview).not.toHaveBeenCalled();
     expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
-    expect(harness.layerMocks.cancelLayerPreview.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(galleryDiscard.mock.invocationCallOrder[0]).toBeLessThan(
       harness.layerMocks.commitDirtyTool.mock.invocationCallOrder[0]!
     );
     expect(harness.dispatch).toHaveBeenLastCalledWith({ type: 'SET_TOOL_NAME', payload: 'reposition' });
@@ -87,6 +98,7 @@ describe('goToTool and the Filter Gallery draft', () => {
   it('re-opening the gallery it already shows changes nothing and commits nothing', () => {
     expect(useApp().goToTool('filter')).toBe(true);
 
+    expect(galleryDiscard).not.toHaveBeenCalled();
     expect(harness.layerMocks.cancelLayerPreview).not.toHaveBeenCalled();
     expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(harness.dispatch).not.toHaveBeenCalled();
@@ -97,6 +109,7 @@ describe('goToTool and the Filter Gallery draft', () => {
     harness.state = createStoreState('levels');
     useApp().goToTool('reposition');
 
+    expect(galleryDiscard).not.toHaveBeenCalled();
     expect(harness.layerMocks.cancelLayerPreview).not.toHaveBeenCalled();
     expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
     expect(lastSavedSettings.filter).toEqual({ toolName: 'filter', stack });
