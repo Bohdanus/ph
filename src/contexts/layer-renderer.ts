@@ -8,6 +8,7 @@ import {
 } from './layer-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
+import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import {
@@ -475,6 +476,33 @@ export function drawLayer(
   } finally {
     ctx.restore();
   }
+}
+
+/**
+ * Sample All Layers: the visible `layers` (bottom to top) composited at 1x onto a fresh canvas
+ * covering `documentFrame`, through the same `drawLayer` the presentation uses, so a stroke picks
+ * up what the screen shows. The live preview and legacy history replay both call this, each with
+ * the document as it was at stroke start; the durable path uses its own compositor over the
+ * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context.
+ */
+export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
+  const size = documentFrameSize(documentFrame);
+  const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
+  const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
+  if (!context) return null;
+  context.imageSmoothingEnabled = false;
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    try {
+      // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
+      // contributes nothing here either.
+      drawLayer(context, layer, documentFrame, false, 1);
+    } catch (error) {
+      if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
+      throw error;
+    }
+  }
+  return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
 }
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;

@@ -71,6 +71,13 @@ export type SmudgeEngineParams = {
    * the trail then depends on the dab spacing.
    */
   pickupSource?: 'snapshot' | 'live';
+  /**
+   * A frozen raster to pick up from instead of `raster`, with its size and layout
+   * (`width * height * 4` linear-light premultiplied floats). Overrides `pickupSource`. Sample All
+   * Layers passes the visible document composite at stroke start here, so the colour is read from
+   * every layer and deposited on this one.
+   */
+  pickupRaster?: Float32Array;
   /** Optional per-pixel coverage 0-1, `width * height`: a mask on the finished stroke. 0 means untouchable. */
   selection?: Float32Array;
   /** Optional out-mask, `width * height`: set to 1 for every pixel a dab wrote. */
@@ -242,9 +249,14 @@ export const smudgeDabs = (raster: FloatRaster, dabs: readonly Dab[], params: Sm
   const foreground = params.foreground ?? [0, 0, 0, 0];
 
   const { width, height, data } = raster;
-  const pickupData = params.pickupSource === 'live' ? data : data.slice();
-  // The pre-stroke pixels, needed once to feather a fractional selection back out at the end.
-  const original = params.selection ? (pickupData !== data ? pickupData : data.slice()) : null;
+  if (params.pickupRaster && params.pickupRaster.length !== data.length) {
+    throw new RangeError(`smudgeDabs: pickupRaster holds ${params.pickupRaster.length} floats, raster ${data.length}`);
+  }
+  const pickupData = params.pickupRaster ?? (params.pickupSource === 'live' ? data : data.slice());
+  // The pre-stroke pixels, needed once to feather a fractional selection back out at the end. An
+  // external pickup raster is not this raster's pre-stroke state, so it is never reused for this.
+  const ownSnapshot = pickupData !== data && pickupData !== params.pickupRaster;
+  const original = params.selection ? (ownSnapshot ? pickupData : data.slice()) : null;
   const touchedMask = params.touched ?? (params.selection ? new Uint8Array(width * height) : null);
   const size = Math.ceil(diameter) + 4;
   const center = (size - 1) / 2;

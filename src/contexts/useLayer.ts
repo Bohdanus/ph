@@ -23,7 +23,8 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
-import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import {
@@ -93,6 +94,7 @@ import {
   documentFrameFromSize,
   documentFrameSize,
   isValidDocumentFrame,
+  type DocumentFrame,
 } from './document-frame.ts';
 import {
   documentAffineToLayerLocal,
@@ -303,6 +305,23 @@ export const useLayers = () => {
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
+  // One slot: the Sample All Layers composite of the committed layers record a stroke is
+  // previewing against. Every pointer move of a stroke reuses it; the next commit replaces the
+  // record and the next stroke rebuilds it.
+  const documentSampleRef = useRef<{
+    layers: LayersRecord;
+    frame: DocumentFrame;
+    sample: DocumentSample | null;
+  } | null>(null);
+  const documentSampleFor = (layersRecord: LayersRecord, frame: DocumentFrame): DocumentSample | undefined => {
+    const cached = documentSampleRef.current;
+    if (cached && cached.layers === layersRecord && documentFrameEquals(cached.frame, frame)) {
+      return cached.sample ?? undefined;
+    }
+    const sample = composeDocumentSample(getSortedLayersArray(layersRecord), frame);
+    documentSampleRef.current = { layers: layersRecord, frame, sample };
+    return sample ?? undefined;
+  };
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -1800,8 +1819,21 @@ export const useLayers = () => {
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
       input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
+      // Sample All Layers reads the COMMITTED document (previews live outside state), so every
+      // preview of a stroke and its commit see the same stroke-start composite.
+      const documentSample =
+        input && requiresDocumentSample(toolArgs as unknown as Record<string, unknown>)
+          ? documentSampleFor(
+              currentState.layers,
+              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
+            )
+          : undefined;
       const processorParams: ProcessorToolParams | CreatorToolParams = input
-        ? ({ bitmap: input.bitmap, size: input.rasterSize } as ProcessorToolParams)
+        ? ({
+            bitmap: input.bitmap,
+            size: input.rasterSize,
+            ...(documentSample ? { documentSample } : {}),
+          } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
     } catch (error) {

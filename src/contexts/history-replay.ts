@@ -119,8 +119,14 @@ export type HistoryReplayDependencies = {
     source: LayerSource;
     insertAfterLayerId?: LayerId;
   }) => Layer;
-  applyRasterTool: (layer: Layer, args: ToolArgs) => Layer;
+  /**
+   * `context` is the document replayed up to (not including) this entry: the layers and frame a
+   * Sample All Layers stroke composites to pick its colour up from (`src/tools/documentSample.ts`).
+   */
+  applyRasterTool: (layer: Layer, args: ToolArgs, context: RasterReplayContext) => Layer;
 };
+
+export type RasterReplayContext = Readonly<{ layers: LayersRecord; documentFrame: DocumentFrame }>;
 
 function hasUsableBitmap(bitmap: Layer['bitmap']): boolean {
   return Boolean(
@@ -444,7 +450,7 @@ export function replayHistory(
         } catch {
           continue;
         }
-        layers = { ...layers, [layerId]: dependencies.applyRasterTool(layer, toolArgs) };
+        layers = { ...layers, [layerId]: dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame }) };
         continue;
       }
       try {
@@ -503,7 +509,7 @@ export function replayHistory(
     if (processor.commit === 'document-operation') continue;
     let replayed: Layer;
     try {
-      replayed = dependencies.applyRasterTool(layer, toolArgs);
+      replayed = dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame });
     } catch (error) {
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
