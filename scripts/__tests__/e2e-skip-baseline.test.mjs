@@ -12,6 +12,8 @@ import {
   assertE2ESkipBaselineAcrossShards,
   classifyE2EReport,
   collectSkippedTests,
+  E2E_SHARD_PLAN,
+  HISTORICAL_TWO_SHARD_PLAN,
 } from '../e2e-skip-baseline.mjs';
 
 const photopea = {
@@ -108,11 +110,28 @@ const baseline = (skippedTests = [photopea, viewportDrawing]) => ({ schemaVersio
 const execFileAsync = promisify(execFile);
 const scriptPath = join(process.cwd(), 'scripts', 'e2e-skip-baseline.mjs');
 
+function assertHistoricalReports(reports, expectedBaseline) {
+  return assertE2ESkipBaselineAcrossShards(reports, expectedBaseline, {
+    shardPlan: HISTORICAL_TWO_SHARD_PLAN,
+  });
+}
+
 function reportsAcrossShards() {
   return ['linux', 'windows', 'macos'].flatMap((platform) => [
     { platform, shard: 1, report: reportWith({ skipped: [photopea] }) },
     { platform, shard: 2, report: reportWith({ skipped: [viewportDrawing] }) },
   ]);
+}
+
+function currentEmptyReports() {
+  return Object.entries(E2E_SHARD_PLAN).flatMap(([platform, shards]) =>
+    shards.map((shard) => ({
+      platform,
+      shard,
+      report: { stats: { skipped: 0 }, suites: [] },
+      ...(shard === 1 ? { testInventory: [] } : {}),
+    }))
+  );
 }
 
 function appendSkippedSpec(report, identity) {
@@ -170,6 +189,64 @@ function appendExpectedFailureSpec(report, identity) {
 }
 
 describe('E2E skipped-test baseline', () => {
+  it('requires all ten current matrix reports and one full inventory per platform', () => {
+    const reports = currentEmptyReports();
+    expect(assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toEqual([]);
+
+    for (const [platform, shards] of Object.entries(E2E_SHARD_PLAN)) {
+      for (const shard of shards) {
+        const missing = reports.filter((report) => !(report.platform === platform && report.shard === shard));
+        expect(() => assertE2ESkipBaselineAcrossShards(missing, baseline([]), { requireInventory: true })).toThrow(
+          new RegExp(`Missing E2E shard report\\(s\\): .*${platform} shard ${shard}`)
+        );
+      }
+    }
+  });
+
+  it('rejects duplicate current test identities across shard reports', () => {
+    const identity = {
+      specId: 'inventory-spec',
+      projectId: 'chromium',
+      file: 'inventory.spec.ts',
+      titlePath: ['inventory case'],
+      projectName: 'Chromium',
+    };
+    const report = {
+      stats: { skipped: 0 },
+      suites: [
+        {
+          title: 'inventory.spec.ts',
+          file: identity.file,
+          specs: [
+            {
+              id: identity.specId,
+              title: identity.titlePath[0],
+              file: identity.file,
+              tests: [
+                {
+                  projectId: identity.projectId,
+                  projectName: identity.projectName,
+                  expectedStatus: 'passed',
+                  status: 'expected',
+                  results: [{ retry: 0, status: 'passed' }],
+                },
+              ],
+            },
+          ],
+          suites: [],
+        },
+      ],
+    };
+    const reports = currentEmptyReports();
+    reports.find((entry) => entry.platform === 'linux' && entry.shard === 1).testInventory = [identity];
+    reports.find((entry) => entry.platform === 'linux' && entry.shard === 1).report = report;
+    reports.find((entry) => entry.platform === 'linux' && entry.shard === 2).report = structuredClone(report);
+
+    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toThrow(
+      /test appears in more than one linux shard report/
+    );
+  });
+
   it('collects nested skipped cases by file, full title path and project, and ignores flaky retries', () => {
     const report = reportWith();
 
@@ -285,12 +362,12 @@ describe('E2E skipped-test baseline', () => {
     const invalidEntry = { ...macKeyboard, platforms: ['linux', 'linux'] };
 
     expect(() =>
-      assertE2ESkipBaselineAcrossShards(reportsAcrossShards(), baseline([photopea, viewportDrawing, invalidEntry]))
+      assertHistoricalReports(reportsAcrossShards(), baseline([photopea, viewportDrawing, invalidEntry]))
     ).toThrow(/platforms contains duplicate platform "linux"/);
   });
 
   it('matches the complete baseline after recombining all platform and shard reports', () => {
-    expect(assertE2ESkipBaselineAcrossShards(reportsAcrossShards(), baseline())).toEqual([photopea, viewportDrawing]);
+    expect(assertHistoricalReports(reportsAcrossShards(), baseline())).toEqual([photopea, viewportDrawing]);
   });
 
   it('allows reviewed skips only on their declared platforms', () => {
@@ -299,15 +376,11 @@ describe('E2E skipped-test baseline', () => {
     appendSkippedSpec(reports[1].report, macKeyboard);
     appendSkippedSpec(reports[3].report, macKeyboard);
 
-    expect(assertE2ESkipBaselineAcrossShards(reports, scopedBaseline)).toEqual([
-      macKeyboard,
-      photopea,
-      viewportDrawing,
-    ]);
+    expect(assertHistoricalReports(reports, scopedBaseline)).toEqual([macKeyboard, photopea, viewportDrawing]);
 
     const missingLinuxSkip = reportsAcrossShards();
     appendSkippedSpec(missingLinuxSkip[3].report, macKeyboard);
-    expect(() => assertE2ESkipBaselineAcrossShards(missingLinuxSkip, scopedBaseline)).toThrow(
+    expect(() => assertHistoricalReports(missingLinuxSkip, scopedBaseline)).toThrow(
       /baseline entry no longer skipped on linux:.*Meta key variants work on macOS/
     );
   });
@@ -317,26 +390,24 @@ describe('E2E skipped-test baseline', () => {
     reports[0].report = reportWith({ skipped: [viewportDrawing] });
     reports[1].report = reportWith({ skipped: [photopea] });
 
-    expect(assertE2ESkipBaselineAcrossShards(reports, baseline())).toEqual([photopea, viewportDrawing]);
+    expect(assertHistoricalReports(reports, baseline())).toEqual([photopea, viewportDrawing]);
   });
 
   it('requires every platform and shard report', () => {
-    expect(() => assertE2ESkipBaselineAcrossShards(reportsAcrossShards().slice(1), baseline())).toThrow(
+    expect(() => assertHistoricalReports(reportsAcrossShards().slice(1), baseline())).toThrow(
       /Missing E2E shard report\(s\): linux shard 1/
     );
   });
 
   it('fails closed when no shard reports exist, even with an empty baseline', () => {
-    expect(() => assertE2ESkipBaselineAcrossShards([], baseline([]))).toThrow(
-      /Missing E2E shard report\(s\): linux shard 1/
-    );
+    expect(() => assertHistoricalReports([], baseline([]))).toThrow(/Missing E2E shard report\(s\): linux shard 1/);
   });
 
   it('rejects a duplicate platform and shard report', () => {
     const reports = reportsAcrossShards();
     reports.push(reports[0]);
 
-    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline())).toThrow(/Duplicate E2E report/);
+    expect(() => assertHistoricalReports(reports, baseline())).toThrow(/Duplicate E2E report/);
   });
 
   it('rejects a new skip on any platform', () => {
@@ -350,7 +421,7 @@ describe('E2E skipped-test baseline', () => {
     };
     appendSkippedSpec(reports[0].report, newSkip);
 
-    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline())).toThrow(
+    expect(() => assertHistoricalReports(reports, baseline())).toThrow(
       /Unexpected skip in linux shard 1: sidebar-flyout\.spec\.ts/
     );
   });
@@ -365,7 +436,7 @@ describe('E2E skipped-test baseline', () => {
       projectName: 'Google Chrome',
     });
 
-    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline())).toThrow(
+    expect(() => assertHistoricalReports(reports, baseline())).toThrow(
       /test expected to fail: expected-failure\.spec\.ts :: known failure hidden by test\.fail/
     );
   });
@@ -388,7 +459,7 @@ describe('E2E skipped-test baseline', () => {
     const reports = reportsAcrossShards();
     reports[3].report = reportWith({ skipped: [] });
 
-    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline())).toThrow(
+    expect(() => assertHistoricalReports(reports, baseline())).toThrow(
       /baseline entry no longer skipped on windows:.*viewport-drawing\.spec\.ts/
     );
   });
@@ -397,7 +468,7 @@ describe('E2E skipped-test baseline', () => {
     const reports = reportsAcrossShards();
     reports[1].report = reportWith({ skipped: [photopea, viewportDrawing] });
 
-    expect(() => assertE2ESkipBaselineAcrossShards(reports, baseline())).toThrow(
+    expect(() => assertHistoricalReports(reports, baseline())).toThrow(
       /skipped in more than one linux shard:.*photopea\.spec\.ts/
     );
   });
@@ -429,10 +500,84 @@ describe('E2E skipped-test baseline', () => {
         scriptPath,
         '--artifacts-dir',
         artifactsDirectory,
+        '--plan',
+        'historical-2-2-2',
         baselinePath,
       ]);
 
       expect(result.stdout).toContain('E2E skip baseline matches (2 skipped identities across 6 reports).');
+    } finally {
+      await rm(tempDirectory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('accepts ten current reports only with exact provenance and all three inventories', async () => {
+    const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-current-'));
+    const artifactsDirectory = join(tempDirectory, 'artifacts');
+    const baselinePath = join(tempDirectory, 'skip-baseline.json');
+    const expected = {
+      E2E_EXPECTED_SOURCE_SHA: 'a'.repeat(40),
+      E2E_EXPECTED_WORKFLOW_SHA: 'b'.repeat(40),
+      E2E_EXPECTED_RUN_ID: '123456789',
+      E2E_EXPECTED_RUN_ATTEMPT: '2',
+    };
+
+    try {
+      await mkdir(artifactsDirectory);
+      await writeFile(baselinePath, JSON.stringify(baseline([])));
+      for (const [platform, shards] of Object.entries(E2E_SHARD_PLAN)) {
+        for (const shard of shards) {
+          const artifactDirectory = join(
+            artifactsDirectory,
+            `playwright-report-${platform}-shard-${shard}-123456789-attempt-2`
+          );
+          const reportDirectory = join(artifactDirectory, 'test-results');
+          await mkdir(reportDirectory, { recursive: true });
+          await writeFile(join(reportDirectory, 'results.json'), JSON.stringify({ stats: { skipped: 0 }, suites: [] }));
+          await writeFile(
+            join(artifactDirectory, 'e2e-provenance.json'),
+            JSON.stringify({
+              schemaVersion: 1,
+              sourceSha: expected.E2E_EXPECTED_SOURCE_SHA,
+              workflowSha: expected.E2E_EXPECTED_WORKFLOW_SHA,
+              runId: expected.E2E_EXPECTED_RUN_ID,
+              runAttempt: 2,
+              platform,
+              shard,
+              totalShards: shards.length,
+            })
+          );
+          if (shard === 1) {
+            const inventoryDirectory = join(artifactDirectory, 'test-inventory');
+            await mkdir(inventoryDirectory);
+            await writeFile(join(inventoryDirectory, 'results.json'), JSON.stringify({ suites: [] }));
+          }
+        }
+      }
+
+      const result = await execFileAsync(
+        process.execPath,
+        [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath],
+        { env: { ...process.env, ...expected } }
+      );
+      expect(result.stdout).toContain('E2E skip baseline matches (0 skipped identities across 10 reports).');
+
+      await expect(
+        execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath], {
+          env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('E2E_EXPECTED_'))),
+        })
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining('Current E2E validation requires all provenance values'),
+      });
+
+      const wrongWorkflow = { ...expected, E2E_EXPECTED_WORKFLOW_SHA: 'c'.repeat(40) };
+      await expect(
+        execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath], {
+          env: { ...process.env, ...wrongWorkflow },
+        })
+      ).rejects.toMatchObject({
+        stderr: expect.stringContaining('does not match the exact expected source/workflow/run/attempt'),
+      });
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
@@ -477,11 +622,16 @@ describe('E2E skipped-test baseline', () => {
       await mkdir(join(artifactsDirectory, 'playwright-report-linux-shard-3-123456789-attempt-1'));
 
       await expect(
-        execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath])
+        execFileAsync(process.execPath, [
+          scriptPath,
+          '--artifacts-dir',
+          artifactsDirectory,
+          '--plan',
+          'historical-2-2-2',
+          baselinePath,
+        ])
       ).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          'Unexpected E2E report artifact name: playwright-report-linux-shard-3-123456789-attempt-1'
-        ),
+        stderr: expect.stringContaining('Shard report 0.shard is not in the e2e matrix: 3'),
       });
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
@@ -525,7 +675,7 @@ function ciShards(keys) {
 
 function ciFailure(shards, skipBaseline = ciFixture.baseline) {
   try {
-    assertE2ESkipBaselineAcrossShards(shards, skipBaseline);
+    assertHistoricalReports(shards, skipBaseline);
   } catch (error) {
     return error.message;
   }
@@ -559,7 +709,14 @@ async function runSkipBaselineCli(artifacts) {
       await mkdir(reportDirectory, { recursive: true });
       await writeFile(join(reportDirectory, 'results.json'), contents);
     }
-    return await execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath]);
+    return await execFileAsync(process.execPath, [
+      scriptPath,
+      '--artifacts-dir',
+      artifactsDirectory,
+      '--plan',
+      'historical-2-2-2',
+      baselinePath,
+    ]);
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
   }
@@ -567,7 +724,7 @@ async function runSkipBaselineCli(artifacts) {
 
 describe('E2E skip baseline with interrupted CI shards (#208, #211, #214)', () => {
   it('passes six complete CI reports whose only skips are reviewed', () => {
-    expect(assertE2ESkipBaselineAcrossShards(ciShards(COMPLETE_CI_REPORTS), ciFixture.baseline)).toHaveLength(2);
+    expect(assertHistoricalReports(ciShards(COMPLETE_CI_REPORTS), ciFixture.baseline)).toHaveLength(2);
   });
 
   it("separates a timed-out shard's unrun tests from its reviewed skip", () => {
