@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { filter, getLastFilterBackend, type FilterToolArgs } from '../filter.ts';
+import { filter, getLastFilterBackend, validateFilterToolArgs, type FilterToolArgs } from '../filter.ts';
 import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
+import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
 
@@ -34,7 +35,21 @@ class PixelOffscreenCanvas {
   }
 }
 
+/** The selection's coverage, one byte per pixel, as `createSelectionAlphaMask` would build it. */
+const selectionMask = vi.hoisted(() => ({ value: null as Uint8Array | null }));
+vi.mock('../../util/selection.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../util/selection.ts')>()),
+  createSelectionAlphaMask: () => selectionMask.value,
+}));
+
 const invertStack: FilterStack = { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] };
+const invertV2: FilterStackV2 = {
+  version: 2,
+  edge: 'clamp',
+  filters: [{ id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} }],
+};
+/** Any selection: the mask above is what the processor reads from it. */
+const someSelection = { points: [], featherRadius: 0, antiAlias: false } as unknown as FilterToolArgs['selection'];
 
 describe('filter processor', () => {
   const size = { width: 2, height: 1 };
@@ -79,12 +94,80 @@ describe('filter processor', () => {
     expect(bufferOf(hidden)).toEqual([10, 100, 200, 255, 0, 255, 128, 0]);
   });
 
-  it('ignores an unavailable filter smuggled into stored args', () => {
-    const [result] = filter({ size, bitmap })({
+  it('refuses, rather than ignores, an unavailable filter smuggled into version 1 args (PEWORK-241)', () => {
+    // Version 1 used to drop it and return the layer unfiltered, as if the filter had run.
+    const run = () =>
+      filter({ size, bitmap })({
+        toolName: 'filter',
+        stack: { version: 1, filters: [{ id: 'b', type: 'blur.gaussian', enabled: true }] },
+      } as never);
+    expect(run).toThrow(FilterContractError);
+    expect(run).toThrow('Filter entry 0 ("b"): Version 1 has no filter "blur.gaussian".');
+  });
+
+  it('runs version 2 Invert on the CPU with version 1’s bytes when nothing is selected', () => {
+    const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs);
+    expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
+    expect(getLastFilterBackend()).toBe('cpu');
+  });
+
+  it('applies version 2 through the selection at coverage 0, 128 and 255', () => {
+    PixelOffscreenCanvas.seed = new Uint8ClampedArray([0, 255, 0, 0, 10, 100, 200, 255, 0, 255, 0, 0]);
+    selectionMask.value = new Uint8Array([0, 128, 255]);
+    const [result] = filter({ size: { width: 3, height: 1 }, bitmap })({
       toolName: 'filter',
-      stack: { version: 1, filters: [{ id: 'b', type: 'blur.gaussian', enabled: true }] },
-    } as never);
-    expect(bufferOf(result)).toEqual([10, 100, 200, 255, 0, 255, 128, 0]);
+      stack: invertV2,
+      selection: someSelection,
+    } satisfies FilterToolArgs);
+    // 0: the original bytes, hidden green included; 128: premultiplied replacement, rounded to
+    // nearest; 255: the filtered bytes, the inverted hidden colour included.
+    expect(bufferOf(result)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 255, 0, 255, 0]);
+    selectionMask.value = null;
+  });
+
+  it('keeps version 1’s own selection arithmetic, byte for byte', () => {
+    const run = (stack: FilterToolArgs['stack']) => {
+      PixelOffscreenCanvas.seed = new Uint8ClampedArray([0, 255, 0, 0, 10, 100, 200, 255, 0, 255, 0, 0]);
+      PixelOffscreenCanvas.instances = [];
+      selectionMask.value = new Uint8Array([0, 128, 128]);
+      const [result] = filter({ size: { width: 3, height: 1 }, bitmap })({
+        toolName: 'filter',
+        stack,
+        selection: someSelection,
+      } satisfies FilterToolArgs);
+      selectionMask.value = null;
+      return bufferOf(result);
+    };
+    // Version 1 moves straight colour by coverage/255 per channel, hidden colour included:
+    // 10 + 235 * 128/255 = 127.96 -> 128, and the transparent green half-way to magenta.
+    expect(run(invertStack)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 128, 127, 128, 0]);
+    // Version 2 leaves a transparent pixel's colour alone when nothing visible covers it.
+    expect(run(invertV2)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 0, 255, 0, 0]);
+  });
+
+  it.each([
+    ['an unknown version', { version: 3, filters: [] }, 'unknown-version'],
+    ['an unknown type', { ...invertV2, filters: [{ ...invertV2.filters[0], type: 'blur.motion' }] }, 'unknown-type'],
+    ['an unknown algo', { ...invertV2, filters: [{ ...invertV2.filters[0], algo: 2 }] }, 'unknown-algo'],
+    [
+      'a bad parameter',
+      { ...invertV2, filters: [{ id: 'b', type: 'blur.box', algo: 1, enabled: true, params: { radius: 0 } }] },
+      'bad-param',
+    ],
+  ])('refuses %s on the replay path, writing no pixels', (_label, stack, code) => {
+    const args = { toolName: 'filter', stack } as never;
+    let thrown: unknown;
+    try {
+      filter({ size, bitmap })(args);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(FilterContractError);
+    expect((thrown as FilterContractError).code).toBe(code);
+    expect(PixelOffscreenCanvas.instances[0]?.ctx.drawImage).not.toHaveBeenCalled();
+    expect(PixelOffscreenCanvas.instances[0]?.ctx.putImageData).not.toHaveBeenCalled();
+    // The durable converter's check refuses the same args without running them.
+    expect(() => validateFilterToolArgs(args)).toThrow(FilterContractError);
   });
 
   it('falls back to the CPU reference, not the unfiltered input, when the GPU program fails', () => {
