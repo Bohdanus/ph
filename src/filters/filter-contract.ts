@@ -100,8 +100,47 @@ const own = (record: Record<string, unknown>, key: string): unknown =>
 const isEntryId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 64;
 
-const isOnGrid = (value: number, schema: FilterParamSchema) =>
-  Number.isSafeInteger(value) && value >= schema.min && value <= schema.max && (value - schema.min) % schema.step === 0;
+const decimalScale = (schema: FilterParamSchema): number | undefined => {
+  if (schema.type === 'integer') return 1;
+  if (!Number.isSafeInteger(schema.precision) || schema.precision < 1 || schema.precision > 6) return undefined;
+  return 10 ** schema.precision;
+};
+
+const scaledUnit = (value: number, scale: number): number | undefined => {
+  const units = Math.round(value * scale);
+  // Strict stored values use the canonical decimal representation (for example 0.3, not
+  // 0.30000000000000004), so replay cannot preserve a near-grid value that normalizes differently.
+  if (!Number.isSafeInteger(units) || units / scale !== value) return undefined;
+  return units;
+};
+
+const isOnGrid = (value: number, schema: FilterParamSchema): boolean => {
+  if (!Number.isFinite(value)) return false;
+  if (schema.type === 'integer') {
+    return (
+      Number.isSafeInteger(value) &&
+      value >= schema.min &&
+      value <= schema.max &&
+      (value - schema.min) % schema.step === 0
+    );
+  }
+  const scale = decimalScale(schema);
+  if (scale === undefined || schema.step <= 0) return false;
+  const valueUnits = scaledUnit(value, scale);
+  const minUnits = scaledUnit(schema.min, scale);
+  const maxUnits = scaledUnit(schema.max, scale);
+  const stepUnits = scaledUnit(schema.step, scale);
+  return (
+    valueUnits !== undefined &&
+    minUnits !== undefined &&
+    maxUnits !== undefined &&
+    stepUnits !== undefined &&
+    valueUnits >= minUnits &&
+    valueUnits <= maxUnits &&
+    stepUnits > 0 &&
+    (valueUnits - minUnits) % stepUnits === 0
+  );
+};
 
 function readFilters(raw: Record<string, unknown>): unknown[] {
   const filters = own(raw, 'filters');
@@ -163,9 +202,13 @@ function readStoredParams(
   for (const schema of schemas) {
     const value = own(raw, schema.key);
     if (typeof value !== 'number' || !isOnGrid(value, schema)) {
+      const rule =
+        schema.type === 'integer'
+          ? `an integer from ${schema.min} to ${schema.max} in steps of ${schema.step}`
+          : `a canonical number from ${schema.min} to ${schema.max} in steps of ${schema.step}`;
       throw new FilterContractError(
         'bad-param',
-        `"${schema.key}" is ${JSON.stringify(value) ?? 'missing'}; it must be an integer from ${schema.min} to ${schema.max} in steps of ${schema.step}.`,
+        `"${schema.key}" is ${JSON.stringify(value) ?? 'missing'}; it must be ${rule}.`,
         where
       );
     }
@@ -223,9 +266,22 @@ export function readStoredFilterStack(input: unknown): StoredFilterStack {
 /** `value` as a valid setting of `schema`: missing or non-numeric is the default, the rest snaps and clamps. */
 export function clampFilterParam(value: unknown, schema: FilterParamSchema): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return schema.default;
-  const clamped = Math.min(schema.max, Math.max(schema.min, value));
-  const snapped = schema.min + Math.round((clamped - schema.min) / schema.step) * schema.step;
-  return snapped > schema.max ? snapped - schema.step : snapped;
+  if (schema.type === 'integer') {
+    const clamped = Math.min(schema.max, Math.max(schema.min, value));
+    const snapped = schema.min + Math.round((clamped - schema.min) / schema.step) * schema.step;
+    return snapped > schema.max ? snapped - schema.step : snapped;
+  }
+  const scale = decimalScale(schema);
+  if (scale === undefined || schema.step <= 0) return schema.default;
+  const minUnits = scaledUnit(schema.min, scale);
+  const maxUnits = scaledUnit(schema.max, scale);
+  const stepUnits = scaledUnit(schema.step, scale);
+  if (minUnits === undefined || maxUnits === undefined || stepUnits === undefined || stepUnits <= 0) {
+    return schema.default;
+  }
+  const clamped = Math.min(maxUnits, Math.max(minUnits, value * scale));
+  const snapped = minUnits + Math.round((clamped - minUnits) / stepUnits) * stepUnits;
+  return Math.min(maxUnits, snapped) / scale;
 }
 
 const defaultParams = (type: RegisteredFilterType): FilterParams =>

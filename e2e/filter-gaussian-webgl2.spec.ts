@@ -15,6 +15,7 @@ import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const RUNNER_URL = '/src/filters/webgl2-filter-runner.ts';
 const GAUSSIAN_URL = '/src/filters/gaussian.ts';
+const REGISTRY_URL = '/src/filters/filter-registry.ts';
 const STACK_URL = '/src/filters/filter-stack.ts';
 
 async function recordRenderer(page: Page) {
@@ -39,13 +40,13 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
   test('the GPU passes equal the CPU reference byte for byte', async ({ page }) => {
     await recordRenderer(page);
     const result = await page.evaluate(
-      async ({ runnerUrl, gaussianUrl, stackUrl }) => {
+      async ({ runnerUrl, registryUrl, stackUrl }) => {
         const runnerModule = (await import(
           /* @vite-ignore */ runnerUrl
         )) as typeof import('../src/filters/webgl2-filter-runner.ts');
-        const { gaussianBlurRgba8 } = (await import(
-          /* @vite-ignore */ gaussianUrl
-        )) as typeof import('../src/filters/gaussian.ts');
+        const { getFilterDefinition } = (await import(
+          /* @vite-ignore */ registryUrl
+        )) as typeof import('../src/filters/filter-registry.ts');
         const { applyFilterStackCpu } = (await import(
           /* @vite-ignore */ stackUrl
         )) as typeof import('../src/filters/filter-stack.ts');
@@ -139,14 +140,25 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
           }
         }
 
+        const gaussianDefinition = getFilterDefinition('blur.gaussian');
+        const gpuPlan = gaussianDefinition.algorithms[1].gpu;
+        if (!gpuPlan || !('kind' in gpuPlan) || gpuPlan.kind !== 'multi-pass') {
+          throw new Error('Gaussian registry has no multi-pass GPU plan');
+        }
         const outcomes = cases.map(({ name, width, height, radius, src }) => {
           const before = Array.from(src);
           const gpu = runner.gaussianBlur(src, width, height, radius);
-          const cpu = gaussianBlurRgba8(src, width, height, radius);
+          const cpu = gaussianDefinition.algorithms[1].cpu({ width, height, data: src }, { radius }, 'clamp');
           let mismatches = 0;
           for (let i = 0; i < cpu.length; i++) if (gpu[i] !== cpu[i]) mismatches++;
           const unchanged = before.every((value, i) => src[i] === value);
-          return { name, mismatches, unchanged, gpu: name.startsWith('zero') ? Array.from(gpu) : null };
+          return {
+            name,
+            mismatches,
+            unchanged,
+            backend: gpuPlan.backend,
+            gpu: name.startsWith('zero') ? Array.from(gpu) : null,
+          };
         });
 
         // The byte readback keeps Invert identical too: a two-filter stack (pooled targets) with a mask.
@@ -183,7 +195,7 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
           fallbackReason: accelerated.fallbackReason,
         };
       },
-      { runnerUrl: RUNNER_URL, gaussianUrl: GAUSSIAN_URL, stackUrl: STACK_URL }
+      { runnerUrl: RUNNER_URL, registryUrl: REGISTRY_URL, stackUrl: STACK_URL }
     );
 
     expect(result.available, 'this Chrome exposes WebGL2 to OffscreenCanvas').toBe(true);
@@ -192,6 +204,7 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
     for (const outcome of result.outcomes) {
       expect(outcome.mismatches, `${outcome.name}: GPU bytes equal the CPU reference`).toBe(0);
       expect(outcome.unchanged, `${outcome.name}: the input is not mutated`).toBe(true);
+      expect(outcome.backend, `${outcome.name}: GPU backend is named`).toBe('webgl2');
     }
     expect(result.outcomes.find((o) => o.name === 'zero alpha, D > 0')?.gpu).toEqual([255, 0, 0, 0, 255, 0, 0, 1]);
     expect(result.outcomes.find((o) => o.name === 'zero alpha, D = 0 control')?.gpu).toEqual([9, 8, 7, 0, 9, 8, 7, 0]);

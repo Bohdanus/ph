@@ -1,5 +1,7 @@
 import { invertPixels } from '../tools/invert.ts';
 import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
+import { GAUSSIAN_MAX_RADIUS, gaussianBlurRgba8 } from './gaussian.ts';
+import { GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER, GAUSSIAN_VERTICAL_FRAGMENT_SHADER } from './webgl2-filter-runner.ts';
 
 /**
  * The filter registry of filter contract v2 (PEWORK-241, FLT-03): one entry per filter, and the
@@ -16,14 +18,15 @@ import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
  * - **Neighbourhood filters average premultiplied colour** (colour weighted by alpha); averaging
  *   straight colour lets the colour of transparent pixels bleed in, which is a defect.
  * - **The CPU function is the definition.** It reads straight-alpha RGBA8, returns new straight-alpha
- *   RGBA8 of the same size, and never mutates its input. An optional GPU pass must match it byte for
- *   byte; none is registered for v2 yet, so v2 runs on the CPU reference.
+ *   RGBA8 of the same size, and never mutates its input. A GPU descriptor records an optional
+ *   byte-identical implementation; v2 replay still runs the CPU authority. Gaussian's descriptor
+ *   maps the two WebGL2 passes without deciding the UI's missing/lost-GPU policy.
  * - **Selection coverage is not the filter's business.** The CPU function filters the whole raster;
  *   `filter-contract.ts` applies the selection once, after the whole stack, as masked replacement.
  *   So the optional `mask` argument of the PEWORK-247 utils (a straight-RGBA blend) is never passed.
  *
- * Registered: Invert (point, with v1 semantics) and Box Blur (neighbourhood). The other PEWORK-247
- * and FLT-05 utils are not registered yet; see the PEWORK-241 report for why each waits.
+ * Registered: Invert (point, with v1 semantics), Box Blur, and Gaussian Blur. The remaining
+ * PEWORK-247 and FLT-05 utils are not registered yet; see the PEWORK-241 report for why each waits.
  */
 
 export type FilterKind = 'point' | 'neighbourhood' | 'geometric' | 'generator';
@@ -42,11 +45,11 @@ export type FilterEdgeMode = 'clamp';
 export const FILTER_EDGE_MODES: readonly FilterEdgeMode[] = ['clamp'];
 
 export type FilterParamUnit = 'px' | 'percent' | 'none';
+export type FilterDecimalPrecision = 1 | 2 | 3 | 4 | 5 | 6;
 
-/** One parameter. Every parameter is an integer on the grid `min + n * step`, `min <= v <= max`. */
-export type FilterParamSchema = Readonly<{
+/** One parameter on an integer or explicitly fixed-decimal grid, `min + n * step`, `min <= v <= max`. */
+type FilterParamSchemaBase = Readonly<{
   key: string;
-  type: 'integer';
   min: number;
   max: number;
   step: number;
@@ -54,15 +57,52 @@ export type FilterParamSchema = Readonly<{
   unit: FilterParamUnit;
 }>;
 
+/** Values are stored on a fixed grid. Decimal parameters name their precision explicitly. */
+export type FilterParamSchema =
+  | (FilterParamSchemaBase & Readonly<{ type: 'integer' }>)
+  | (FilterParamSchemaBase & Readonly<{ type: 'decimal'; precision: FilterDecimalPrecision }>);
+
 export type FilterParams = Readonly<Record<string, number>>;
 
 export type FilterRaster = Readonly<{ width: number; height: number; data: Uint8ClampedArray }>;
 
+export type FilterGpuFormat = 'rgba8ui' | 'rgba16ui' | 'r32ui';
+
+export type FilterGpuPassDescriptor = Readonly<{
+  /** Stable runner program id. */
+  program: string;
+  /** The exact shader source used by the runner. */
+  fragmentShader: string;
+  inputs: readonly Readonly<{
+    uniform: string;
+    role: 'source' | 'intermediate' | 'weights';
+    format: FilterGpuFormat;
+  }>[];
+  targetFormat: 'rgba8ui' | 'rgba16ui';
+}>;
+
+export type FilterGpuDescriptor =
+  /** Backward-compatible shape for a filter implemented with one shader pass. */
+  | Readonly<{ fragmentShader: string }>
+  | Readonly<{
+      kind: 'multi-pass';
+      backend: 'webgl2';
+      passes: readonly [FilterGpuPassDescriptor, FilterGpuPassDescriptor];
+      intermediateFormat: 'rgba16ui';
+      outputFormat: 'rgba8ui';
+      weights: Readonly<{
+        source: 'gaussianWeights';
+        parameter: 'radius';
+        format: 'r32ui';
+        upload: 'texture';
+      }>;
+    }>;
+
 export type FilterAlgorithm = Readonly<{
   /** Straight-alpha RGBA8 in, new straight-alpha RGBA8 of the same size out. Never mutates `raster`. */
   cpu: (raster: FilterRaster, params: FilterParams, edge: FilterEdgeMode) => Uint8ClampedArray;
-  /** An optional GPU pass, byte-identical to `cpu`. None is registered yet. */
-  gpu?: Readonly<{ fragmentShader: string }>;
+  /** Optional GPU plan, byte-identical to `cpu`; multi-pass filters describe their full pipeline. */
+  gpu?: FilterGpuDescriptor;
 }>;
 
 export type FilterDefinition = Readonly<{
@@ -120,9 +160,67 @@ const boxBlurDefinition = {
   },
 } as const satisfies FilterDefinition;
 
+const gaussianDefinition = {
+  type: 'blur.gaussian',
+  label: 'Gaussian Blur',
+  menuPath: ['Filter', 'Blur', 'Gaussian Blur…'],
+  kind: 'neighbourhood',
+  // Adobe documents the adjustable Radius control but does not publish its initial dialog value.
+  // Use 1.0 px as this registry's baseline until Photoshop UI research can verify a default.
+  params: [
+    {
+      key: 'radius',
+      type: 'decimal',
+      precision: 1,
+      min: 0.1,
+      max: GAUSSIAN_MAX_RADIUS,
+      step: 0.1,
+      default: 1,
+      unit: 'px',
+    },
+  ],
+  halo: (params) => Math.ceil(3 * params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    1: {
+      cpu: (raster, params) => gaussianBlurRgba8(raster.data, raster.width, raster.height, params.radius),
+      gpu: {
+        kind: 'multi-pass',
+        backend: 'webgl2',
+        passes: [
+          {
+            program: 'gaussian.horizontal',
+            fragmentShader: GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER,
+            inputs: [
+              { uniform: 'u_source', role: 'source', format: 'rgba8ui' },
+              { uniform: 'u_weights', role: 'weights', format: 'r32ui' },
+            ],
+            targetFormat: 'rgba16ui',
+          },
+          {
+            program: 'gaussian.vertical',
+            fragmentShader: GAUSSIAN_VERTICAL_FRAGMENT_SHADER,
+            inputs: [
+              { uniform: 'u_pass1', role: 'intermediate', format: 'rgba16ui' },
+              { uniform: 'u_source', role: 'source', format: 'rgba8ui' },
+              { uniform: 'u_weights', role: 'weights', format: 'r32ui' },
+            ],
+            targetFormat: 'rgba8ui',
+          },
+        ],
+        intermediateFormat: 'rgba16ui',
+        outputFormat: 'rgba8ui',
+        weights: { source: 'gaussianWeights', parameter: 'radius', format: 'r32ui', upload: 'texture' },
+      },
+    },
+  },
+} as const satisfies FilterDefinition;
+
 export const FILTER_REGISTRY = {
   [invertDefinition.type]: invertDefinition,
   [boxBlurDefinition.type]: boxBlurDefinition,
+  [gaussianDefinition.type]: gaussianDefinition,
 } as const satisfies Readonly<Record<string, FilterDefinition>>;
 
 export type RegisteredFilterType = keyof typeof FILTER_REGISTRY;

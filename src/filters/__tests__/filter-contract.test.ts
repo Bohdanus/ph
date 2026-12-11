@@ -22,6 +22,8 @@ const stackV2 = (filters: FilterStackV2['filters']): FilterStackV2 => ({ version
 const invert = (id = 'a') => ({ id, type: 'adjustment.invert', algo: 1, enabled: true, params: {} }) as const;
 const box = (radius: number, id = 'b') =>
   ({ id, type: 'blur.box', algo: 1, enabled: true, params: { radius } }) as const;
+const gaussian = (radius: number, id = 'g') =>
+  ({ id, type: 'blur.gaussian', algo: 1, enabled: true, params: { radius } }) as const;
 
 const refusal = (input: unknown): FilterContractError => {
   try {
@@ -43,7 +45,7 @@ describe('readStoredFilterStack (strict: history and replay)', () => {
   });
 
   it('reads a version 2 stack exactly as stored', () => {
-    const stored = stackV2([invert(), box(3), { ...box(100, 'c'), enabled: false }]);
+    const stored = stackV2([invert(), box(3), gaussian(0.1), { ...box(100, 'c'), enabled: false }]);
     expect(readStoredFilterStack(stored)).toEqual(stored);
   });
 
@@ -93,6 +95,11 @@ describe('readStoredFilterStack (strict: history and replay)', () => {
     ['a parameter below its range', stackV2([box(0)]), 'bad-param', 0],
     ['a parameter above its range', stackV2([box(101)]), 'bad-param', 0],
     ['a parameter off its integer step', stackV2([box(2.5)]), 'bad-param', 0],
+    ['a Gaussian radius below its range', stackV2([gaussian(0)]), 'bad-param', 0],
+    ['a Gaussian radius above its range', stackV2([gaussian(64.1)]), 'bad-param', 0],
+    ['a Gaussian radius off its decimal step', stackV2([gaussian(1.05)]), 'bad-param', 0],
+    ['a Gaussian radius with a non-canonical decimal', stackV2([gaussian(0.30000000000000004)]), 'bad-param', 0],
+    ['an unknown Gaussian algorithm', stackV2([{ ...gaussian(1), algo: 2 }]), 'unknown-algo', 0],
     ['a missing parameter', stackV2([{ ...box(2), params: {} }]), 'bad-param', 0],
     ['a parameter given as a string', stackV2([{ ...box(2), params: { radius: '2' } } as never]), 'bad-param', 0],
     ['an unknown parameter', stackV2([{ ...invert(), params: { amount: 1 } } as never]), 'bad-param', 0],
@@ -115,7 +122,10 @@ describe('readStoredFilterStack (strict: history and replay)', () => {
   });
 
   it('round-trips version 2 args through structuredClone and JSON unchanged', () => {
-    const args = { toolName: 'filter', stack: stackV2([invert(), box(7), { ...box(1, 'c'), enabled: false }]) };
+    const args = {
+      toolName: 'filter',
+      stack: stackV2([invert(), box(7), gaussian(12.3), { ...box(1, 'c'), enabled: false }]),
+    };
     const cloned = structuredClone(args);
     const parsed = JSON.parse(JSON.stringify(args)) as typeof args;
     expect(cloned).toEqual(args);
@@ -158,6 +168,23 @@ describe('normalizeFilterStackV2 (lenient: what a panel holds)', () => {
     expect(clampFilterParam(5, schema)).toBe(4);
     expect(clampFilterParam(-1, schema)).toBe(0);
     expect(clampFilterParam(Number.NaN, schema)).toBe(4);
+  });
+
+  it('clamps a decimal parameter on its canonical fixed-precision grid', () => {
+    const schema = {
+      key: 'radius',
+      type: 'decimal',
+      precision: 1,
+      min: 0.1,
+      max: 64,
+      step: 0.1,
+      default: 1,
+      unit: 'px',
+    } as const;
+    expect(clampFilterParam(0, schema)).toBe(0.1);
+    expect(clampFilterParam(1.05, schema)).toBe(1.1);
+    expect(clampFilterParam(64.5, schema)).toBe(64);
+    expect(clampFilterParam(Number.NaN, schema)).toBe(1);
   });
 });
 
@@ -260,6 +287,17 @@ describe('applyFilterStackV2Cpu', () => {
     expect([...result.slice(4, 8)]).not.toEqual([0, 0, 255, 255]);
     expect([...result.slice(0, 4)]).toEqual([255, 0, 0, 255]);
     expect([...result.slice(8, 12)]).toEqual([0, 255, 0, 255]);
+  });
+
+  it('applies Gaussian selection coverage once at 0, 128 and 255', () => {
+    const original = new Uint8ClampedArray([0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 128]);
+    const filtered = applyFilterStackV2Cpu(original, 3, 1, stackV2([gaussian(1)]), null);
+    const coverage = new Uint8Array([0, 128, 255]);
+    const expected = replaceByCoverage(original, filtered, coverage);
+    const result = applyFilterStackV2Cpu(original, 3, 1, stackV2([gaussian(1)]), coverage);
+    expect([...result]).toEqual([...expected]);
+    expect([...result.slice(0, 4)]).toEqual([...original.slice(0, 4)]);
+    expect([...result.slice(8, 12)]).toEqual([...filtered.slice(8, 12)]);
   });
 
   it('averages premultiplied colour: a transparent neighbour’s colour does not bleed in', () => {
