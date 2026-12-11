@@ -293,7 +293,9 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(captureJob).toContain("'browser-version.txt'");
     expect(captureJob).toContain('CHROME_FOR_TESTING_VERSION');
     expect(captureJob).toContain('PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}');
-    expect(captureJob).toContain("const actualVersion = execFileSync(executablePath, ['--version']");
+    expect(captureJob).toContain('PLAYWRIGHT_CHROME_VERSION: ${{ steps.setup-chrome.outputs.chrome-version }}');
+    expect(captureJob).toContain("const actualVersion = process.env.PLAYWRIGHT_CHROME_VERSION?.trim() ?? ''");
+    expect(captureJob).not.toContain('execFileSync(executablePath, [');
     expect(captureJob).toContain('if (!lstatSync(browserVersionFile).isFile())');
     const snapshotPlatformExpression =
       "${{ matrix.platform == 'windows' && 'win32' || matrix.platform == 'macos' && 'darwin' || 'linux' }}";
