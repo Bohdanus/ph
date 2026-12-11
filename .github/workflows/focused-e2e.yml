@@ -37,7 +37,7 @@ jobs:
           [[ "$PLATFORM" == "linux" || "$PLATFORM" == "windows" || "$PLATFORM" == "macos" ]] || { echo "Unsupported E2E platform" >&2; exit 1; }
 
       - name: Checkout exact source commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.client_payload.source_sha }}
           persist-credentials: false
