@@ -15,6 +15,7 @@ import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
+import { psdBackgroundMarker } from './psd-background.ts';
 import { loadAutosave, saveAutosave, clearAutosave, isAutosaveAvailable } from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
 import { textLayerEditTarget } from './text-layer-edit.ts';
@@ -423,6 +424,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       setPendingAutosave(false);
       return;
     }
+    // The PSD cannot say which layer is the Background, so the record says it beside the PSD.
+    const background = psdBackgroundMarker(autosaveLayers);
 
     void Promise.resolve()
       .then(() => savePsd(autosaveLayers, currentStore.totalSize, currentStore.documentFrame))
@@ -446,6 +449,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           totalSize: currentStore.totalSize,
           documentFrame: currentStore.documentFrame,
           savedAt: Date.now(),
+          ...(background ? { background } : {}),
         };
         await enqueueStorageOperation(async () => {
           if (
@@ -514,7 +518,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       const record = await loadAutosave();
       if (!record) return;
 
-      const { size, layers: psdLayers, warnings } = await loadPsd(record.buffer);
+      const {
+        size,
+        layers: psdLayers,
+        warnings,
+      } = await loadPsd(record.buffer, {
+        background: record.metadata.background,
+      });
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
