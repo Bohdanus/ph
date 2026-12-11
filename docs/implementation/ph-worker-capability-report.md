@@ -1,8 +1,9 @@
 # PH-07 render-worker prototype: protocol, ownership and capability report
 
 Card: PEWORK-86 (PH-07). Status: isolated prototype. Nothing in the application imports it; it is
-reachable only from its unit tests, `e2e/render-worker-harness.spec.ts` and
-`e2e/render-worker-composite.spec.ts`. No tool, history or persistence path uses it.
+reachable only from its unit tests, `e2e/render-worker-harness.spec.ts`,
+`e2e/render-worker-composite.spec.ts` and `e2e/render-worker-present.spec.ts`. No tool, history or
+persistence path uses it.
 
 ## Scope delivered and scope deferred
 
@@ -23,26 +24,30 @@ Delivered:
 | Worker entry                            | `src/engine/workers/render-worker.ts`      |
 | Main-thread client                      | `src/engine/workers/render-client.ts`      |
 | Worker tile store (PEWORK-88 slice 6)   | `src/engine/workers/tile-store.ts`         |
+| Worker canvas (PEWORK-88 slice 7)       | `src/engine/workers/canvas-presenter.ts`   |
 | Unit tests                              | `src/engine/{workers,backends}/__tests__/` |
 | Real-browser tests                      | `e2e/render-worker-harness.spec.ts`        |
 
 Deferred to later cards:
 
 - **WebGPU execution:** PH-08 (PEWORK-88). Its slice 4 runs the GPU compositor in this
-  worker, and its slice 6 gives tiles a stable identity across the worker boundary; see
-  [Composites (protocol version 3)](#composites-protocol-version-3).
+  worker, its slice 6 gives tiles a stable identity across the worker boundary, and its slice 7
+  presents frames to a canvas the worker owns; see
+  [Composites (protocol version 3)](#composites-protocol-version-3) and
+  [Presenting (protocol version 4)](#presenting-protocol-version-4-pework-88-slice-7).
 - **The proof that a storage format works in a real pipeline with readback:** PH-37-S02 (PEWORK-212).
 - **Read-set leases:** PH-06 (PEWORK-85).
 - **The production bridge:** PH-11/12.
 
 ## Messages
 
-`WORKER_PROTOCOL_VERSION` is 3. A worker and a client of different versions refuse each other at
-`initialize`. Version 2 added composites; version 3 added tile identity and frame stats.
+`WORKER_PROTOCOL_VERSION` is 4. A worker and a client of different versions refuse each other at
+`initialize`. Version 2 added composites; version 3 added tile identity and frame stats; version
+4 added presenting to a canvas.
 
-The client sends `initialize`, `execute`, `composite`, `cancel`, `release`, `probe-capabilities` and `dispose`.
+The client sends `initialize`, `execute`, `composite`, `cancel`, `release`, `probe-capabilities`, `attach-canvas` and `dispose`.
 
-The worker replies with `ready`, `accepted`, `progress`, `result`, `frame`, `stale`, `refused`, `cancelled`, `error`, `capabilities` and `disposed`.
+The worker replies with `ready`, `accepted`, `progress`, `result`, `frame`, `stale`, `refused`, `cancelled`, `error`, `capabilities`, `canvas-attached` and `disposed`.
 
 Every message carries `sessionId`, `documentId` and `generation`. Operation messages also carry `operationId`, and `execute` and `result` carry `algorithmVersion`.
 
@@ -241,6 +246,83 @@ saves the copy, transfer and validation of the tiles, but it still composites ev
 working set. The default store is 256 MiB, so they are proven only over the loopback and against
 the core.
 
+## Presenting (protocol version 4, PEWORK-88 slice 7)
+
+A composite can now be drawn to a canvas the worker owns, with no readback and no pixels sent
+back. The GPU side and the colour policy are in
+[the WebGPU prototype report](ph-webgpu-prototype-report.md#slice-7-presenting-without-a-readback-2026-12-11).
+
+**Wire shapes.**
+
+| Message                              | Fields                                                    | Meaning                                                                                                                                         |
+| ------------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attach-canvas`                      | `requestId`, `canvas` (an `OffscreenCanvas`, transferred) | The canvas this worker presents to. The parser accepts only an object whose tag is `OffscreenCanvas`, from any realm.                           |
+| `canvas-attached`                    | `requestId`                                               | The worker holds it. A refusal is an `error` whose `operationId` is the `requestId`.                                                            |
+| `composite.output`                   | `{ pixels: boolean; present: boolean }`, required         | Pixels back, a present, or both. Both false is rejected. The client's `output` is optional and defaults to pixels only.                         |
+| `frame.pixels`                       | `Float32Array` or `null`                                  | `null` exactly when pixels were not asked for.                                                                                                  |
+| `frame.presented`                    | `boolean`                                                 | The frame was drawn to the canvas. A frame carries pixels, was presented, or both.                                                              |
+| `frame.stats.canvas`                 | `{ context, presents, configurations }` or `null`         | After this frame: the canvas's context type (`webgpu`, `2d` or none yet), canvas textures and 2D puts in total, WebGPU configurations in total. |
+| `refused` with `present-unavailable` | as before                                                 | After `accepted`: the frame came from the path the canvas cannot take. Never a frame.                                                           |
+
+**Worker rules.**
+
+- **One canvas:** one per worker. A second `attach-canvas` is refused `invalid-request`. A
+  composite asking to present with no canvas attached is refused `invalid-request` (the client
+  throws before sending it).
+- **Context type:** a canvas keeps the context type it first gets. The first present decides: a
+  GPU frame makes it a WebGPU canvas, a CPU frame a 2D canvas. A frame from the other path is
+  refused `present-unavailable`. So a GPU worker whose device recreations run out (its frames
+  then come from the CPU) refuses presents from then on, and a canvas that first got a CPU frame
+  never takes a GPU one. A canvas that offers no WebGPU context refuses GPU frames the same way.
+- **GPU frames** are drawn by the compositor on the device that rendered them, in
+  `navigator.gpu.getPreferredCanvasFormat()` with `alphaMode: 'premultiplied'`. The worker
+  configures the context for that device, and configures it again when the device changes (a
+  replacement after a loss, or a new session after a grid change) or the canvas is resized.
+  `output.pixels: false` skips the readback entirely.
+- **CPU frames** are encoded with the same display policy on the CPU and put with
+  `putImageData`.
+- **Size:** the canvas is resized to the composite's grid before a present.
+- **The present point** is after the composite has finished and right before the present is
+  submitted (GPU) or put (CPU), with nothing awaited between the check and the submit. A frame
+  may be presented there only if the worker is not disposed, the composite was not cancelled or
+  released, and its revision is not older than the newest one presented. The last check is a
+  guard: composites run one at a time in revision order, and superseded ones never run.
+- **Cancel:** a cancel read before the present point wins. Nothing reaches the canvas and the
+  worker posts `cancelled`. A cancel read after it cannot take the present back. The worker posts
+  the frame, which says `presented`. On the GPU path a run awaits the GPU, so a cancel sent right
+  after the composite is read in time (the e2e sees `cancelled`). On the CPU path the whole
+  composite, present included, runs inside the task that received it. So a cancel of a composite
+  the worker already received always arrives after the present there.
+- **Device loss during a present:** the compositor waits for the present's GPU work, and a lost
+  device fails that wait. The session then retries on a new device, asking for the canvas again,
+  and the worker configures the canvas for the new device first. The present of the same
+  revision is allowed again.
+- **Dispose** unconfigures the canvas and drops it.
+- **Budget:** the worker's default GPU budget is now 512 MiB (was 64 MiB). A 2048×2048 rgba32float
+  output is 64 MiB, its readback buffer another 64 MiB, and 3 layers of tiles 192 MiB, so the old
+  budget refused 2048² outright. It is a ceiling, not an allocation: banks are created as tiles
+  need them, and the readback buffer only for composites that ask for pixels.
+
+**Client rules.**
+
+- `attachCanvas(canvas)` transfers the canvas (from `transferControlToOffscreen()`) to the
+  current worker. It resolves true once the worker holds it, and false if the client is not
+  ready (the canvas stays with the caller) or the worker refused it. A second call for the same
+  worker throws.
+- **Restart loses the canvas.** It lived in the old worker. After `restart()` a present
+  composite throws until a new canvas is attached.
+- **Cancel:** for a composite that was presented before its cancel arrived, the client reports
+  what reached the canvas: a frame with `presented: true` and `afterCancel: true`. Its pixels are
+  withheld (null), so cancel still wins for pixels. Otherwise the composite ends `cancelled`, as
+  before, and nothing reached the canvas.
+- **Matching:** a frame must carry pixels exactly when they were asked for, and `presented` must
+  equal what was asked; anything else is `bad-result`.
+
+**Tests.** Parser: 18 new tests. Loopback and core: 13 tests with a fake GPU whose runner calls
+the present target at the present point, and a fake canvas (`__tests__/fake-canvas.ts`). Canvas
+presenter: 6 tests. Real worker: `e2e/render-worker-present.spec.ts`, 7 tests; results are in the
+WebGPU report.
+
 ## Buffer ownership
 
 | Transfer                   | Sender keeps                                    | Receiver owns                               | Release rule                                                                                                                                                                             |
@@ -249,7 +331,8 @@ the core.
 | `result.output.pixels`     | Nothing. The worker drops its reference.        | The client, then the caller of `execute`.   | The worker has nothing to publish after it sends. If the client discards the result (cancel, stale), it is just dropped.                                                                 |
 | `composite` tile contents  | The caller's original arrays.                   | A private copy of each, transferred.        | Same rule as `execute`: validated first, then copied, so a malformed request sends nothing. Since version 3, only plain tiles and uploads carry content; a reference carries none.       |
 | Uploaded tiles (version 3) | The caller's original arrays.                   | The worker's tile store, by id.             | Kept until replaced by another version, evicted (LRU, byte budget), cleared by a grid change, or disposed. The worker never holds the only copy: the caller's array stays authoritative. |
-| `frame.pixels`             | Nothing. The session keeps no frame reference.  | The client, then the caller of `composite`. | Transferred. A frame view that does not own its whole buffer is copied first, so nothing else is transferred with it.                                                                    |
+| `frame.pixels`             | Nothing. The session keeps no frame reference.  | The client, then the caller of `composite`. | Transferred. A frame view that does not own its whole buffer is copied first, so nothing else is transferred with it. Null when only a present was asked for.                            |
+| `attach-canvas.canvas`     | The placeholder `<canvas>` only.                | The worker, for good.                       | Transferred once. The worker keeps it until `dispose` or until it ends; a restart loses it, and the caller attaches a new one.                                                           |
 | `accepted` acknowledgement | n/a                                             | n/a                                         | Marks that the worker holds the input. It is required before progress or a result is believed.                                                                                           |
 
 The render worker never holds the only copy of anything. After a restart or a worker failure, the

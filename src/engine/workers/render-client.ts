@@ -37,6 +37,19 @@
  *    resend.
  *  - To resend, the client keeps references to the caller's tile arrays (never copies) until the
  *    composite ends.
+ *
+ * Presenting (PEWORK-88 slice 7). `attachCanvas()` transfers an OffscreenCanvas (from
+ * `transferControlToOffscreen()`) to the current worker; the page keeps the placeholder canvas.
+ * A composite whose `output.present` is set is drawn to it by the worker, with no readback;
+ * `output.pixels: false` also skips sending pixels back. Rules:
+ *  - A present composite needs a canvas attached to the current worker, or `composite()` throws
+ *    before sending. A restart loses the canvas (it lives in the old worker): attach a new one.
+ *  - Cancel wins until the worker's present point. If the worker had already presented the
+ *    frame when the cancel arrived, the canvas shows it, so the composite ends as a frame with
+ *    `presented: true` and `afterCancel: true`, and its pixels withheld (null): cancel still
+ *    wins for pixels. Otherwise it ends `cancelled` and nothing reached the canvas.
+ *  - A frame's `presented` must match what was asked, and its pixels must be present exactly
+ *    when asked for; anything else is `bad-result`.
  */
 import {
   ALGORITHM_VERSIONS,
@@ -54,6 +67,7 @@ import {
   type TilePayload,
   type AnonymousTile,
   type CompositeFrameStats,
+  type CompositeOutput,
   type UnknownTile,
   type UploadTile,
   WorkerProtocolError,
@@ -93,7 +107,12 @@ export type CompositeFrame = {
   deviceGeneration: number;
   width: number;
   height: number;
-  pixels: Float32Array;
+  /** Null when only a present was asked for, or when `afterCancel`. */
+  pixels: Float32Array | null;
+  /** True when the worker presented the frame to its canvas. */
+  presented: boolean;
+  /** True when `cancel()` was called after the worker had presented the frame (see the file comment). */
+  afterCancel: boolean;
   /** What the worker reported moving for this frame. */
   stats: CompositeFrameStats;
   /** True when the frame answers the client's resend after an `unknown-tile` refusal. */
@@ -120,7 +139,13 @@ export type CompositeInputSpec =
   | { mode: 'normal'; layers: { opacity: number; tiles: CompositeInputTile[] }[] }
   | { mode: 'translate'; dx: number; dy: number; tiles: CompositeInputTile[] };
 
-export type CompositeInput = { revision: number; grid: CompositeGrid; spec: CompositeInputSpec };
+export type CompositeInput = {
+  revision: number;
+  grid: CompositeGrid;
+  spec: CompositeInputSpec;
+  /** Defaults to pixels only: `{ pixels: true, present: false }`. */
+  output?: CompositeOutput;
+};
 
 /** Most tile ids the client remembers as sent; forgetting one only costs a resend of its content. */
 export const MAX_TRACKED_TILE_IDS = 262_144;
@@ -157,6 +182,7 @@ type CompositePending = PendingBase & {
    * holding the caller's arrays. Kept for a resend.
    */
   full: CompositeSpec;
+  output: CompositeOutput;
   resent: boolean;
   resolve: (outcome: CompositeOutcome) => void;
 };
@@ -191,6 +217,9 @@ export class RenderClient {
   private state: ClientState = 'idle';
   private readonly pending = new Map<string, Pending>();
   private readonly probes = new Map<string, (report: CapabilityReport | null) => void>();
+  private readonly attaches = new Map<string, (attached: boolean) => void>();
+  /** True once a canvas was posted to the current worker. */
+  private canvasPosted = false;
   private nextId = 1;
   private dropped = { invalid: 0, staleIdentity: 0, unknownOperation: 0, outOfOrder: 0 };
   /**
@@ -333,7 +362,11 @@ export class RenderClient {
       revision: input.revision,
       grid: input.grid,
       spec: firstUseContent(input.spec, input.grid),
+      output: input.output ?? { pixels: true, present: false },
     }) as CompositeRequest;
+    if (parsed.output.present && !this.canvasPosted) {
+      throw new WorkerProtocolError('present asked for, but no canvas is attached to this worker');
+    }
     let resolve!: (outcome: CompositeOutcome) => void;
     const done = new Promise<CompositeOutcome>((r) => {
       resolve = r;
@@ -346,6 +379,7 @@ export class RenderClient {
       revision: parsed.revision,
       grid: parsed.grid,
       full: parsed.spec,
+      output: parsed.output,
       resent: false,
       width: parsed.grid.width,
       height: parsed.grid.height,
@@ -411,6 +445,7 @@ export class RenderClient {
         revision: p.revision,
         grid: p.grid,
         spec,
+        output: p.output,
       },
       transfer
     );
@@ -453,6 +488,22 @@ export class RenderClient {
     if (!p || !this.worker) return;
     p.cancelRequested = true;
     this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
+  }
+
+  /**
+   * Transfers `canvas` to the current worker for presents. Resolves true once the worker holds
+   * it, false if the client is not ready (the canvas stays with the caller) or the worker refused
+   * it. Throws if a canvas was already posted to this worker.
+   */
+  attachCanvas(canvas: OffscreenCanvas): Promise<boolean> {
+    if (this.state !== 'ready' || !this.worker) return Promise.resolve(false);
+    if (this.canvasPosted) throw new WorkerProtocolError('a canvas is already attached to this worker');
+    const requestId = `canvas-${this.generation}-${this.nextId++}`;
+    this.canvasPosted = true;
+    return new Promise((resolve) => {
+      this.attaches.set(requestId, resolve);
+      this.worker?.postMessage({ ...this.identity(), type: 'attach-canvas', requestId, canvas }, [canvas]);
+    });
   }
 
   /** Asks the worker in its own environment what it supports. Null if it cannot answer. */
@@ -499,6 +550,10 @@ export class RenderClient {
     }
     for (const resolve of this.probes.values()) resolve(null);
     this.probes.clear();
+    for (const resolve of this.attaches.values()) resolve(false);
+    this.attaches.clear();
+    // The canvas lived in the worker that just ended.
+    this.canvasPosted = false;
   }
 
   private fail(generation: number, message: string): void {
@@ -563,14 +618,32 @@ export class RenderClient {
         }
         return;
       }
+      case 'canvas-attached': {
+        const resolve = this.attaches.get(msg.requestId);
+        if (!resolve) {
+          this.dropped.unknownOperation++;
+          return;
+        }
+        this.attaches.delete(msg.requestId);
+        resolve(true);
+        return;
+      }
       case 'disposed':
         return;
-      case 'error':
+      case 'error': {
         if (msg.operationId === null) {
           if (this.state === 'starting') this.fail(generation, `${msg.code}: ${msg.message}`);
           return;
         }
+        const attach = this.attaches.get(msg.operationId);
+        if (attach) {
+          // The worker refused the canvas; it is gone either way (transferred).
+          this.attaches.delete(msg.operationId);
+          attach(false);
+          return;
+        }
         break;
+      }
       default:
         break;
     }
@@ -666,7 +739,9 @@ export class RenderClient {
   }
 
   private receiveComposite(p: CompositePending, msg: FrameResponse | StaleResponse | RefusedResponse): void {
-    if (p.cancelRequested) {
+    // A presented frame is on the canvas whatever the caller asked since; anything else, cancel wins.
+    const presentedFrame = msg.type === 'frame' && msg.presented;
+    if (p.cancelRequested && !presentedFrame) {
       this.settle(p, { status: 'cancelled' });
       return;
     }
@@ -686,17 +761,35 @@ export class RenderClient {
           this.settle(p, { status: 'error', code: 'bad-result', message: 'frame does not match the requested grid' });
           return;
         }
+        if ((msg.pixels !== null) !== p.output.pixels || msg.presented !== p.output.present) {
+          this.settle(p, { status: 'error', code: 'bad-result', message: 'frame does not match the requested output' });
+          return;
+        }
         const { pixels } = msg;
-        for (let i = 0; i < pixels.length; i++) {
-          if (!Number.isFinite(pixels[i])) {
-            this.settle(p, { status: 'error', code: 'bad-result', message: 'frame has a non-finite sample' });
-            return;
+        if (pixels) {
+          for (let i = 0; i < pixels.length; i++) {
+            if (!Number.isFinite(pixels[i])) {
+              this.settle(p, { status: 'error', code: 'bad-result', message: 'frame has a non-finite sample' });
+              return;
+            }
           }
         }
-        const { revision, path, deviceGeneration, width, height, stats } = msg;
+        const { revision, path, deviceGeneration, width, height, stats, presented } = msg;
+        const afterCancel = p.cancelRequested;
         this.settle(p, {
           status: 'frame',
-          frame: { revision, path, deviceGeneration, width, height, pixels, stats, resent: p.resent },
+          frame: {
+            revision,
+            path,
+            deviceGeneration,
+            width,
+            height,
+            pixels: afterCancel ? null : pixels,
+            presented,
+            afterCancel,
+            stats,
+            resent: p.resent,
+          },
         });
         return;
       }

@@ -48,6 +48,25 @@
  *    replaced anyway). The revision order survives it. `dispose` clears the store.
  *  - Each frame reports how many tile entries carried content and how many were references, and
  *    the GPU compositor's upload, reuse and eviction counts for its run.
+ *
+ * Presenting (PEWORK-88 slice 7). `attach-canvas` hands the worker an OffscreenCanvas
+ * (canvas-presenter.ts). A composite whose `output.present` is set draws its frame there:
+ *  - GPU frames are presented by the compositor on the device that rendered them, with no
+ *    readback (`output.pixels` false skips the readback entirely). CPU frames are encoded with
+ *    the same display policy and put on a 2D context. A canvas keeps the context type of its
+ *    first present; a frame from the other path is refused `present-unavailable`.
+ *  - The present point is after the composite has finished and right before the present is
+ *    submitted, with no await between the decision and the submit. A frame may be presented
+ *    there only if the worker is not disposed, the composite was not cancelled or released, and
+ *    its revision is not older than the newest one presented. So a cancel read before the
+ *    present point wins: nothing reaches the canvas and `cancelled` is posted. A cancel read
+ *    after it cannot take the present back: the frame is posted, saying `presented`.
+ *  - Superseded composites never run, so they never present; presents reach the canvas in
+ *    revision order.
+ *  - After a device loss the session retries on a new device and asks for the canvas again; the
+ *    presenter configures the context for the new device. A grid change resizes the canvas and
+ *    configures it again.
+ *  - A composite that asks to present when no canvas is attached gets `invalid-request`.
  */
 import {
   ALGORITHM_VERSIONS,
@@ -70,7 +89,7 @@ import { runTileOperation } from '../backends/cpu/tile-ops';
 import { probeCapabilities, type ProbeEnvironment } from '../backends/capabilities';
 import { BYTES_PER_TEXEL } from '../backends/webgpu/atlas-allocator';
 import { type TileContent, type TileStore, tileExtent, tileKey } from '../backends/cpu/composite-reference';
-import { runGpuCompositeCached } from '../backends/webgpu/composite-cache';
+import { type PresentTarget, runGpuCompositeCached } from '../backends/webgpu/composite-cache';
 import { type GpuBankFormat, type GpuCompositeRequest, MAX_BANKS } from '../backends/webgpu/composite-gpu';
 import {
   CompositeSession,
@@ -79,6 +98,7 @@ import {
   type SessionOptions,
 } from '../backends/webgpu/composite-session';
 import { WorkerTileStore } from './tile-store';
+import { CanvasPresenter } from './canvas-presenter';
 
 export type PostResponse = (message: WorkerResponse, transfer: Transferable[]) => void;
 
@@ -96,6 +116,8 @@ export type CompositeWorkerOptions = {
   lossGraceMs?: number;
   /** Byte budget of the worker's tile store. Defaults to 256 MiB. */
   tileStoreBytes?: number;
+  /** Canvas format for WebGPU presents. Defaults to `navigator.gpu.getPreferredCanvasFormat()`. */
+  canvasFormat?: GPUTextureFormat;
 };
 
 export type RenderWorkerCoreOptions = {
@@ -114,7 +136,8 @@ const defaultYield = () =>
     setTimeout(resolve, 0);
   });
 
-const DEFAULT_BUDGET_BYTES = 64 * 1024 * 1024;
+/** A ceiling, allocated as used: banks as tiles need them, the output and readback per size. */
+const DEFAULT_BUDGET_BYTES = 512 * 1024 * 1024;
 const DEFAULT_TILE_STORE_BYTES = 256 * 1024 * 1024;
 /** WebGPU's default `maxTextureArrayLayers`. */
 const DEFAULT_MAX_ARRAY_LAYERS = 256;
@@ -137,7 +160,7 @@ export function defaultSlicesPerBank(grid: CompositeGrid, format: GpuBankFormat,
 type CompositeJob = {
   req: CompositeRequest;
   gpuRequest: GpuCompositeRequest;
-  counts: Omit<CompositeFrameStats, 'gpu'>;
+  counts: Omit<CompositeFrameStats, 'gpu' | 'canvas'>;
 };
 
 /** The GPU compositor's counts, when the runner's result carries them (the cached runner's does). */
@@ -180,6 +203,9 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   let storeGrid: CompositeGrid | null = null;
   /** The GPU compositor's counts for the latest run of the current render. */
   let lastGpuCounts: CompositeFrameStats['gpu'] = null;
+  let presenter: CanvasPresenter | null = null;
+  /** The newest revision presented; an older one never reaches the canvas after it. */
+  let lastPresented = Number.NEGATIVE_INFINITY;
   const baseRunner = compositeOptions.runner ?? runGpuCompositeCached;
   const countingRunner: NonNullable<SessionOptions['runner']> = async (device, grid, request, runOptions) => {
     const result = await baseRunner(device, grid, request, runOptions);
@@ -259,14 +285,14 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
     return created;
   }
 
-  function postOutcome(job: CompositeJob, outcome: RenderOutcome): void {
+  function postOutcome(job: CompositeJob, outcome: RenderOutcome, presented: boolean): void {
     const { req } = job;
     const id = identityOf(req);
     const { operationId, revision } = req;
     switch (outcome.status) {
       case 'published': {
         const { frame } = outcome;
-        const pixels = ownedBuffer(frame.pixels);
+        const pixels = req.output.pixels ? ownedBuffer(frame.pixels) : null;
         post(
           {
             ...id,
@@ -278,9 +304,14 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
             width: req.grid.width,
             height: req.grid.height,
             pixels,
-            stats: { ...job.counts, gpu: frame.path === 'gpu' ? lastGpuCounts : null },
+            presented,
+            stats: {
+              ...job.counts,
+              gpu: frame.path === 'gpu' ? lastGpuCounts : null,
+              canvas: presenter?.stats ?? null,
+            },
           },
-          [pixels.buffer]
+          pixels ? [pixels.buffer] : []
         );
         return;
       }
@@ -314,30 +345,106 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         const { req } = job;
         compositeRunning = job;
         lastGpuCounts = null;
+        let unavailable = false;
+        const present = req.output.present ? presentTargetFor(req, () => (unavailable = true)) : undefined;
         let outcome: RenderOutcome | { status: 'failed'; message: string };
         try {
-          outcome = await sessionFor(req.grid).render(req.revision, job.gpuRequest);
+          outcome = await sessionFor(req.grid).render(req.revision, job.gpuRequest, {
+            readback: req.output.pixels,
+            present,
+          });
         } catch (e) {
           outcome = { status: 'failed', message: e instanceof Error ? e.message : String(e) };
+        }
+        let presented = outcome.status === 'published' && outcome.frame.presented;
+        if (outcome.status === 'published' && outcome.frame.path === 'cpu' && req.output.present) {
+          // A CPU frame's present point: synchronous from the decision to the put.
+          if (presenter && mayPresent(req)) {
+            if (presenter.present2d(outcome.frame.pixels, req.grid.width, req.grid.height)) {
+              presented = true;
+              lastPresented = req.revision;
+            } else {
+              unavailable = true;
+            }
+          }
         }
         compositeRunning = null;
         if (disposed) return;
         const stop = stopped.get(req.operationId);
         if (stop) {
-          // Cancel wins: whatever the render produced is dropped.
           stopped.delete(req.operationId);
-          if (stop.reply) post({ ...identityOf(req), type: 'cancelled', operationId: req.operationId }, []);
-          continue;
+          if (!presented) {
+            // Cancel wins: whatever the render produced is dropped, and nothing reached the canvas.
+            if (stop.reply) post({ ...identityOf(req), type: 'cancelled', operationId: req.operationId }, []);
+            continue;
+          }
+          // The cancel came after the present point: the canvas shows the frame, so say so.
+          if (!stop.reply) continue;
         }
         if (outcome.status === 'failed') {
           error(identityOf(req), req.operationId, 'internal', outcome.message);
           continue;
         }
-        postOutcome(job, outcome);
+        if (outcome.status === 'published' && req.output.present && !presented) {
+          if (req.revision < lastPresented) {
+            // Guard only: composites run one at a time in revision order, so this does not happen.
+            post(
+              {
+                ...identityOf(req),
+                type: 'stale',
+                operationId: req.operationId,
+                revision: req.revision,
+                newerRevision: lastPresented,
+              },
+              []
+            );
+          } else if (unavailable) {
+            post(
+              {
+                ...identityOf(req),
+                type: 'refused',
+                operationId: req.operationId,
+                revision: req.revision,
+                reason: 'present-unavailable',
+                tile: null,
+                unknownTiles: [],
+              },
+              []
+            );
+          } else {
+            error(identityOf(req), req.operationId, 'internal', 'the frame was rendered but not presented');
+          }
+          continue;
+        }
+        postOutcome(job, outcome, presented);
       }
     } finally {
       compositePumping = false;
     }
+  }
+
+  /** Whether `req` may still reach the canvas. Checked at the present point. */
+  function mayPresent(req: CompositeRequest): boolean {
+    return !disposed && !stopped.has(req.operationId) && req.revision >= lastPresented;
+  }
+
+  /** The compositor's present target for one composite (see `PresentTarget`). */
+  function presentTargetFor(req: CompositeRequest, onUnavailable: () => void): PresentTarget | undefined {
+    const canvas = presenter;
+    if (!canvas) return undefined;
+    return {
+      format: canvas.format,
+      acquire(device, width, height) {
+        if (!mayPresent(req)) return null;
+        const texture = canvas.gpuTexture(device, width, height);
+        if (!texture) {
+          onUnavailable();
+          return null;
+        }
+        lastPresented = req.revision;
+        return texture;
+      },
+    };
   }
 
   function identityOf(m: MessageIdentity): MessageIdentity {
@@ -416,6 +523,10 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
     }
     if (misfit) {
       error(id, req.operationId, 'invalid-request', misfit);
+      return;
+    }
+    if (req.output.present && !presenter) {
+      error(id, req.operationId, 'invalid-request', 'present asked for, but no canvas is attached');
       return;
     }
     if (unknown.length > 0) {
@@ -536,6 +647,19 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         // Unknown or already finished: nothing to stop. The client drops any late reply.
         return;
       }
+      case 'attach-canvas': {
+        if (presenter) {
+          error(id, req.requestId, 'invalid-request', 'a canvas is already attached');
+          return;
+        }
+        const gpu = (globalThis as { navigator?: { gpu?: GPU } }).navigator?.gpu;
+        presenter = new CanvasPresenter(
+          req.canvas,
+          compositeOptions.canvasFormat ?? gpu?.getPreferredCanvasFormat() ?? 'rgba8unorm'
+        );
+        post({ ...id, type: 'canvas-attached', requestId: req.requestId }, []);
+        return;
+      }
       case 'probe-capabilities': {
         const report = await probeCapabilities(options.probeEnvironment?.());
         if (!disposed) post({ ...id, type: 'capabilities', requestId: req.requestId, report }, []);
@@ -548,6 +672,8 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
         session?.session.dispose();
         session = null;
         tileStore.clear();
+        presenter?.dispose();
+        presenter = null;
         post({ ...id, type: 'disposed' }, []);
         return;
       }

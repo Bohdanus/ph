@@ -14,6 +14,17 @@
  * allocator enforces this), so an eviction can never overwrite a tile a running pass reads.
  * If the render still does not fit, it is refused `atlas-full` before any dispatch; tiles it
  * placed but never wrote are released, and tiles it evicted stay evicted.
+ *
+ * Presenting (slice 7). A run may be given a `present` target. Once the composite has finished
+ * on the GPU, the run calls `acquire` synchronously (the present point). The target decides
+ * there whether the frame may still reach the canvas, and returns the canvas texture or null.
+ * The run then draws the output into it with the present pass (present-pass.ts) and submits,
+ * with no readback of the frame. The same submission clears a 4-byte probe buffer, and the run
+ * maps it: that waits until the present's GPU work is done, and fails if the device was lost,
+ * so the session retries on a new device rather than calling a lost present a success. (A lost
+ * device reports no errors. The session also discards a run whose device it saw lost; the probe
+ * makes the outcome not depend on when `device.lost` resolves.) The readback buffer is created
+ * only for runs that read back (`readback`, default true).
  */
 import { tileExtent, tilesAcross, type TileGrid } from '../cpu/composite-reference';
 import { AtlasAllocator, isRefusal, type ReservationRef, type SlotRef } from './atlas-allocator';
@@ -27,6 +38,7 @@ import {
   planTiles,
 } from './composite-gpu';
 import { floatToHalfBits } from './half';
+import { encodePresent, presentPipeline } from './present-pass';
 
 const TEX_COPY_SRC = 0x01;
 const TEX_COPY_DST = 0x02;
@@ -46,16 +58,36 @@ export type CompositorConfig = {
 
 export type CachedRunStats = { uploaded: number; reused: number; evicted: number };
 
+/** Where a run may present its output. See the file comment for when `acquire` is called. */
+export type PresentTarget = {
+  /** The canvas texture format the present pass writes. */
+  format: GPUTextureFormat;
+  /**
+   * The canvas texture for this device at this size, configured for it, or null to skip the
+   * present. Called once per run attempt, without awaiting, right before the present submission.
+   */
+  acquire(device: GPUDevice, width: number, height: number): GPUTexture | null;
+};
+
+export type RenderOptions = {
+  /** Copy the output back to `pixels`. Defaults to true; false leaves `pixels` empty. */
+  readback?: boolean;
+  present?: PresentTarget;
+};
+
+export type CachedRunOptions = GpuRunOptions & RenderOptions;
+
 export type CachedRunResult =
-  (Extract<GpuRunResult, { status: 'done' }> & CachedRunStats) | Extract<GpuRunResult, { status: 'refused' }>;
+  | (Extract<GpuRunResult, { status: 'done' }> & CachedRunStats & { presented: boolean })
+  | Extract<GpuRunResult, { status: 'refused' }>;
 
 type Output = {
   width: number;
   height: number;
   texture: GPUTexture;
-  readback: GPUBuffer;
-  readbackRow: number;
-  reservations: ReservationRef[];
+  /** Created by the first run that reads back. */
+  readback: { buffer: GPUBuffer; row: number; reservation: ReservationRef } | null;
+  reservation: ReservationRef;
 };
 
 export class GpuCompositor {
@@ -68,6 +100,8 @@ export class GpuCompositor {
   /** Insertion order is recency order: the first entry is the least recently used. */
   private readonly resident = new Map<Float32Array, SlotRef>();
   private output: Output | null = null;
+  /** Mapped after each present to wait for it and to learn of a device loss. Not budgeted (4 bytes). */
+  private presentProbe: GPUBuffer | null = null;
   private destroyed = false;
   private queue: Promise<void> = Promise.resolve();
 
@@ -95,7 +129,7 @@ export class GpuCompositor {
    * awaits the pipeline, and a concurrent run could otherwise evict and overwrite a slot the
    * first one has placed but not yet pinned.
    */
-  run(grid: TileGrid, request: GpuCompositeRequest, options: { readback?: boolean } = {}): Promise<CachedRunResult> {
+  run(grid: TileGrid, request: GpuCompositeRequest, options: RenderOptions = {}): Promise<CachedRunResult> {
     const next = this.queue.then(() => this.runNow(grid, request, options));
     this.queue = next.then(
       () => undefined,
@@ -104,11 +138,7 @@ export class GpuCompositor {
     return next;
   }
 
-  private async runNow(
-    grid: TileGrid,
-    request: GpuCompositeRequest,
-    options: { readback?: boolean }
-  ): Promise<CachedRunResult> {
+  private async runNow(grid: TileGrid, request: GpuCompositeRequest, options: RenderOptions): Promise<CachedRunResult> {
     if (this.destroyed) throw new Error('compositor destroyed');
     if (grid.tileSize !== this.config.tileSize)
       throw new Error('grid tile size differs from the compositor configuration');
@@ -117,7 +147,8 @@ export class GpuCompositor {
 
     const across = tilesAcross(grid);
     const tileCount = across.x * across.y;
-    const outputFits = this.ensureOutput(grid.width, grid.height);
+    const readback = options.readback !== false;
+    const outputFits = this.ensureOutput(grid.width, grid.height, readback);
     if (outputFits !== true) return { status: 'refused', reason: outputFits };
 
     // Which arrays this render reads, and where each is placed.
@@ -241,11 +272,11 @@ export class GpuCompositor {
       pass.setBindGroup(0, bindGroup);
       pass.dispatchWorkgroups(Math.ceil(grid.width / 8), Math.ceil(grid.height / 8));
       pass.end();
-      const readback = options.readback !== false;
-      if (readback) {
+      const back = readback ? output.readback : null;
+      if (back) {
         encoder.copyTextureToBuffer(
           { texture: output.texture },
-          { buffer: output.readback, bytesPerRow: output.readbackRow, rowsPerImage: grid.height },
+          { buffer: back.buffer, bytesPerRow: back.row, rowsPerImage: grid.height },
           [grid.width, grid.height]
         );
       }
@@ -256,13 +287,32 @@ export class GpuCompositor {
       this.allocator.retire(epoch);
       epoch = undefined;
 
+      let presented = false;
+      if (options.present) {
+        const presentWith = await presentPipeline(device, options.present.format);
+        // The present point: from here to the submit nothing awaits.
+        const target = options.present.acquire(device, grid.width, grid.height);
+        if (target) {
+          this.presentProbe ??= device.createBuffer({ size: 4, usage: BUF_MAP_READ | BUF_COPY_DST });
+          const probe = this.presentProbe;
+          const presentEncoder = device.createCommandEncoder();
+          encodePresent(device, presentEncoder, presentWith, output.texture, target);
+          presentEncoder.clearBuffer(probe, 0, 4);
+          device.queue.submit([presentEncoder.finish()]);
+          presented = true;
+          // Rejects on a lost device; the session then decides between a retry and a failure.
+          await probe.mapAsync(BUF_MAP_READ);
+          probe.unmap();
+        }
+      }
+
       let pixels = new Float32Array(0);
-      if (readback) {
-        await output.readback.mapAsync(BUF_MAP_READ);
-        const raw = new Float32Array(output.readback.getMappedRange(0, output.readbackRow * grid.height).slice(0));
-        output.readback.unmap();
+      if (back) {
+        await back.buffer.mapAsync(BUF_MAP_READ);
+        const raw = new Float32Array(back.buffer.getMappedRange(0, back.row * grid.height).slice(0));
+        back.buffer.unmap();
         pixels = new Float32Array(grid.width * grid.height * 4);
-        const rowFloats = output.readbackRow / 4;
+        const rowFloats = back.row / 4;
         for (let y = 0; y < grid.height; y++) {
           pixels.set(raw.subarray(y * rowFloats, y * rowFloats + grid.width * 4), y * grid.width * 4);
         }
@@ -276,6 +326,7 @@ export class GpuCompositor {
         uploaded: uploads.length,
         reused,
         evicted,
+        presented,
       };
     } catch (error) {
       thrown = error;
@@ -305,7 +356,8 @@ export class GpuCompositor {
       for (const t of this.banks) t?.destroy();
       this.dummyBank?.destroy();
       this.output?.texture.destroy();
-      this.output?.readback.destroy();
+      this.output?.readback?.buffer.destroy();
+      this.presentProbe?.destroy();
       this.resident.clear();
     });
     return this.queue;
@@ -316,32 +368,37 @@ export class GpuCompositor {
     return undefined;
   }
 
-  private ensureOutput(width: number, height: number): true | 'atlas-full' | 'over-budget' {
-    if (this.output && this.output.width === width && this.output.height === height) return true;
-    if (this.output) {
-      this.output.texture.destroy();
-      this.output.readback.destroy();
-      for (const r of this.output.reservations) this.allocator.releaseReservation(r);
-      this.output = null;
+  private ensureOutput(width: number, height: number, readback: boolean): true | 'atlas-full' | 'over-budget' {
+    if (!this.output || this.output.width !== width || this.output.height !== height) {
+      if (this.output) {
+        this.output.texture.destroy();
+        this.allocator.releaseReservation(this.output.reservation);
+        if (this.output.readback) {
+          this.output.readback.buffer.destroy();
+          this.allocator.releaseReservation(this.output.readback.reservation);
+        }
+        this.output = null;
+      }
+      if (width > this.device.limits.maxTextureDimension2D || height > this.device.limits.maxTextureDimension2D) {
+        return 'over-budget';
+      }
+      const scratch = this.allocator.reserve('scratch', width * height * 16);
+      if (isRefusal(scratch)) return scratch.refused;
+      const texture = this.device.createTexture({
+        size: [width, height],
+        format: 'rgba32float',
+        // Bound as a texture by the present pass.
+        usage: TEX_STORAGE | TEX_COPY_SRC | TEX_BINDING,
+      });
+      this.output = { width, height, texture, readback: null, reservation: scratch };
     }
-    if (width > this.device.limits.maxTextureDimension2D || height > this.device.limits.maxTextureDimension2D) {
-      return 'over-budget';
+    if (readback && !this.output.readback) {
+      const row = Math.ceil((width * 16) / 256) * 256;
+      const reservation = this.allocator.reserve('readback', row * height);
+      if (isRefusal(reservation)) return reservation.refused;
+      const buffer = this.device.createBuffer({ size: row * height, usage: BUF_MAP_READ | BUF_COPY_DST });
+      this.output.readback = { buffer, row, reservation };
     }
-    const readbackRow = Math.ceil((width * 16) / 256) * 256;
-    const scratch = this.allocator.reserve('scratch', width * height * 16);
-    if (isRefusal(scratch)) return scratch.refused;
-    const readbackBytes = this.allocator.reserve('readback', readbackRow * height);
-    if (isRefusal(readbackBytes)) {
-      this.allocator.releaseReservation(scratch);
-      return readbackBytes.refused;
-    }
-    const texture = this.device.createTexture({
-      size: [width, height],
-      format: 'rgba32float',
-      usage: TEX_STORAGE | TEX_COPY_SRC,
-    });
-    const readback = this.device.createBuffer({ size: readbackRow * height, usage: BUF_MAP_READ | BUF_COPY_DST });
-    this.output = { width, height, texture, readback, readbackRow, reservations: [scratch, readbackBytes] };
     return true;
   }
 
@@ -395,8 +452,8 @@ export async function runGpuCompositeCached(
   device: GPUDevice,
   grid: TileGrid,
   request: GpuCompositeRequest,
-  options: GpuRunOptions
-): Promise<GpuRunResult> {
+  options: CachedRunOptions
+): Promise<CachedRunResult> {
   const config: CompositorConfig = {
     format: options.format,
     tileSize: grid.tileSize,
@@ -414,5 +471,5 @@ export async function runGpuCompositeCached(
     compositor = new GpuCompositor(device, config);
     perDevice.set(key, compositor);
   }
-  return compositor.run(grid, request);
+  return compositor.run(grid, request, { readback: options.readback, present: options.present });
 }

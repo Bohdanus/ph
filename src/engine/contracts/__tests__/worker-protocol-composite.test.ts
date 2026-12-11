@@ -29,6 +29,7 @@ const translate = {
   operationId: 'c1',
   revision: 3,
   grid,
+  output: { pixels: true, present: false },
   spec: {
     mode: 'translate',
     dx: -1,
@@ -48,6 +49,7 @@ const normal = {
   operationId: 'c2',
   revision: 0,
   grid,
+  output: { pixels: true, present: false },
   spec: {
     mode: 'normal',
     layers: [
@@ -66,8 +68,8 @@ function withLayer(layer: unknown) {
 }
 
 describe('composite request parsing', () => {
-  it('speaks protocol version 3', () => {
-    expect(WORKER_PROTOCOL_VERSION).toBe(3);
+  it('speaks protocol version 4', () => {
+    expect(WORKER_PROTOCOL_VERSION).toBe(4);
   });
 
   it('accepts translate and normal requests and keeps only known fields', () => {
@@ -176,9 +178,10 @@ const frame = {
   width: 2,
   height: 1,
   pixels: new Float32Array(8),
-  stats: { tilesWithContent: 1, tilesReferenced: 2, gpu: { uploaded: 1, reused: 2, evicted: 0 } },
+  presented: false,
+  stats: { tilesWithContent: 1, tilesReferenced: 2, gpu: { uploaded: 1, reused: 2, evicted: 0 }, canvas: null },
 };
-const cpuStats = { tilesWithContent: 1, tilesReferenced: 2, gpu: null };
+const cpuStats = { tilesWithContent: 1, tilesReferenced: 2, gpu: null, canvas: null };
 
 describe('composite response parsing', () => {
   it('accepts frames, stale and refused replies', () => {
@@ -392,6 +395,84 @@ describe('composite tile identity (protocol version 3)', () => {
     ],
     ['a frame with GPU counts that are not an object', { ...frame, stats: { ...frame.stats, gpu: 3 } }],
     ['a frame with a fractional reference count', { ...frame, stats: { ...frame.stats, tilesReferenced: 0.5 } }],
+  ])('rejects %s', (_name, value) => {
+    expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
+  });
+});
+
+describe('presenting (protocol version 4)', () => {
+  const canvas = { [Symbol.toStringTag]: 'OffscreenCanvas', width: 1, height: 1 };
+
+  it('accepts a composite asking for pixels, a present, or both', () => {
+    for (const output of [
+      { pixels: true, present: false },
+      { pixels: false, present: true },
+      { pixels: true, present: true },
+    ]) {
+      expect(parseWorkerRequest({ ...translate, output })).toMatchObject({ output });
+    }
+  });
+
+  it.each([
+    ['no output', { ...translate, output: undefined }],
+    ['an output asking for nothing', { ...translate, output: { pixels: false, present: false } }],
+    ['an output with a non-boolean', { ...translate, output: { pixels: 1, present: false } }],
+    ['an output without present', { ...translate, output: { pixels: true } }],
+    ['an attach without a canvas', { ...ID, type: 'attach-canvas', requestId: 'a', canvas: undefined }],
+    ['an attach with a plain object', { ...ID, type: 'attach-canvas', requestId: 'a', canvas: { width: 1 } }],
+    ['an attach without a request ID', { ...ID, type: 'attach-canvas', requestId: '', canvas }],
+  ])('rejects a request with %s', (_name, value) => {
+    expect(() => parseWorkerRequest(value)).toThrow(WorkerProtocolError);
+  });
+
+  it('accepts an attach with an OffscreenCanvas, keeping the same object', () => {
+    const parsed = parseWorkerRequest({ ...ID, type: 'attach-canvas', requestId: 'a', canvas, extra: 1 });
+    expect(parsed).toEqual({ ...ID, type: 'attach-canvas', requestId: 'a', canvas });
+    expect(parsed.type === 'attach-canvas' && parsed.canvas).toBe(canvas);
+  });
+
+  const canvasStats = { context: 'webgpu', presents: 3, configurations: 1 };
+  const presented = { ...frame, pixels: null, presented: true, stats: { ...frame.stats, canvas: canvasStats } };
+
+  it('accepts presented frames with or without pixels, the canvas-attached reply and the new refusal', () => {
+    expect(parseWorkerResponse(presented)).toEqual(presented);
+    expect(parseWorkerResponse({ ...presented, pixels: new Float32Array(8) })).toMatchObject({ presented: true });
+    const cpu = {
+      ...presented,
+      path: 'cpu',
+      deviceGeneration: 0,
+      stats: { ...cpuStats, canvas: { ...canvasStats, context: '2d' } },
+    };
+    expect(parseWorkerResponse(cpu)).toMatchObject({ stats: { canvas: { context: '2d' } } });
+    // A canvas that has not taken a context yet, reported on a pixels-only frame.
+    const unused = { ...frame, stats: { ...frame.stats, canvas: { context: null, presents: 0, configurations: 0 } } };
+    expect(parseWorkerResponse(unused)).toMatchObject({ presented: false });
+    const attached = { ...ID, type: 'canvas-attached', requestId: 'a' };
+    expect(parseWorkerResponse(attached)).toEqual(attached);
+    const refused = {
+      ...ID,
+      type: 'refused',
+      operationId: 'c',
+      revision: 1,
+      reason: 'present-unavailable',
+      tile: null,
+      unknownTiles: [],
+    };
+    expect(parseWorkerResponse(refused)).toEqual(refused);
+  });
+
+  it.each([
+    ['a frame with neither pixels nor a present', { ...frame, pixels: null }],
+    ['a frame without presented', { ...frame, presented: undefined }],
+    ['a frame with a non-boolean presented', { ...presented, presented: 1 }],
+    ['a presented frame that reports no canvas', { ...presented, stats: { ...frame.stats, canvas: null } }],
+    ['a frame without canvas stats', { ...frame, stats: { ...frame.stats, canvas: undefined } }],
+    [
+      'an unknown canvas context',
+      { ...presented, stats: { ...frame.stats, canvas: { ...canvasStats, context: 'gl' } } },
+    ],
+    ['a negative present count', { ...presented, stats: { ...frame.stats, canvas: { ...canvasStats, presents: -1 } } }],
+    ['a canvas-attached reply without a request ID', { ...ID, type: 'canvas-attached', requestId: '' }],
   ])('rejects %s', (_name, value) => {
     expect(() => parseWorkerResponse(value)).toThrow(WorkerProtocolError);
   });

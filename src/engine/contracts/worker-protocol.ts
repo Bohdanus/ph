@@ -16,6 +16,8 @@
  *    publish after it sends.
  *  - `composite` tile contents are TRANSFERRED to the worker as private copies, like `execute`.
  *    `frame.pixels` is TRANSFERRED back; the worker keeps no reference to a frame it sent.
+ *  - `attach-canvas.canvas` (an OffscreenCanvas) is TRANSFERRED to the worker for good. The page
+ *    keeps only the placeholder canvas it came from.
  *
  * Version 2 (PEWORK-88 slice 4) added `composite` and its replies `frame`, `stale` and
  * `refused`, and the `revision-order` error code.
@@ -24,9 +26,14 @@
  * `tileId` and `tileVersion`, either with content (an upload the worker keeps in its tile
  * store) or without (a reference to an earlier upload). It added the `unknown-tile` refusal for
  * a reference the worker cannot resolve, and per-frame transfer and GPU reuse counts.
+ *
+ * Version 4 (PEWORK-88 slice 7) added presenting: `attach-canvas` and its reply
+ * `canvas-attached`, a composite's `output` (pixels, a present to the canvas, or both), frames
+ * whose `pixels` is null when only presented, with `presented` and canvas counts, and the
+ * `present-unavailable` refusal.
  */
 
-export const WORKER_PROTOCOL_VERSION = 3;
+export const WORKER_PROTOCOL_VERSION = 4;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';
@@ -121,6 +128,12 @@ export type CompositeSpec =
   | { mode: 'translate'; dx: number; dy: number; tiles: CompositeTile[] };
 
 /**
+ * What a composite produces: its pixels (transferred back), a present to the worker's canvas
+ * (no readback), or both. At least one.
+ */
+export type CompositeOutput = { pixels: boolean; present: boolean };
+
+/**
  * Renders one document revision (PEWORK-88 slice 4). Revisions sent to one worker must strictly
  * increase; a non-increasing one is refused with `revision-order`.
  */
@@ -130,6 +143,14 @@ export type CompositeRequest = MessageIdentity & {
   revision: number;
   grid: CompositeGrid;
   spec: CompositeSpec;
+  output: CompositeOutput;
+};
+
+/** Gives the worker the canvas it presents to (slice 7). One per worker. */
+export type AttachCanvasRequest = MessageIdentity & {
+  type: 'attach-canvas';
+  requestId: string;
+  canvas: OffscreenCanvas;
 };
 
 export type WorkerRequest =
@@ -139,7 +160,8 @@ export type WorkerRequest =
   | CancelRequest
   | ReleaseRequest
   | DisposeRequest
-  | ProbeRequest;
+  | ProbeRequest
+  | AttachCanvasRequest;
 
 export type WorkerErrorCode =
   | 'protocol-mismatch'
@@ -186,7 +208,10 @@ export type ErrorResponse = MessageIdentity & {
 
 export type DisposedResponse = MessageIdentity & { type: 'disposed' };
 
-/** A composited document revision. Only ever sent for a composite that was not cancelled. */
+/**
+ * A composited document revision. Sent for a composite that was not cancelled, or one that had
+ * already been presented when its cancel arrived (a present cannot be taken back).
+ */
 export type FrameResponse = MessageIdentity & {
   type: 'frame';
   operationId: string;
@@ -196,8 +221,13 @@ export type FrameResponse = MessageIdentity & {
   deviceGeneration: number;
   width: number;
   height: number;
-  /** Premultiplied linear RGBA float32, row-major, `width * height * 4` samples. */
-  pixels: Float32Array;
+  /**
+   * Premultiplied linear RGBA float32, row-major, `width * height * 4` samples, when the
+   * composite asked for pixels; null when it asked only to present.
+   */
+  pixels: Float32Array | null;
+  /** True when the frame was presented to the worker's canvas. */
+  presented: boolean;
   stats: CompositeFrameStats;
 };
 
@@ -213,6 +243,11 @@ export type CompositeFrameStats = {
    * not report them.
    */
   gpu: { uploaded: number; reused: number; evicted: number } | null;
+  /**
+   * The worker's canvas after this frame: its context type, frames handed to it in total, and
+   * WebGPU configurations in total. Null when no canvas is attached.
+   */
+  canvas: { context: 'webgpu' | '2d' | null; presents: number; configurations: number } | null;
 };
 
 /** A composite that will never be published because a newer revision superseded it. */
@@ -223,7 +258,12 @@ export type StaleResponse = MessageIdentity & {
   newerRevision: number;
 };
 
-export type CompositeRefusalReason = 'nonresident' | 'atlas-full' | 'over-budget' | 'unknown-tile';
+/**
+ * `present-unavailable`: the frame came from the path the canvas cannot take, because a canvas
+ * keeps the context type of its first present (a CPU frame for a WebGPU canvas, or the reverse).
+ */
+export type CompositeRefusalReason =
+  'nonresident' | 'atlas-full' | 'over-budget' | 'unknown-tile' | 'present-unavailable';
 
 /** A reference the worker could not resolve: one entry per tile id. */
 export type UnknownTile = { tx: number; ty: number; tileId: TileId; tileVersion: number };
@@ -252,6 +292,9 @@ export type RefusedResponse = MessageIdentity & {
  */
 export type CapabilitiesResponse = MessageIdentity & { type: 'capabilities'; requestId: string; report: unknown };
 
+/** The worker holds the canvas from `attach-canvas`. */
+export type CanvasAttachedResponse = MessageIdentity & { type: 'canvas-attached'; requestId: string };
+
 export type WorkerResponse =
   | ReadyResponse
   | AcceptedResponse
@@ -263,7 +306,8 @@ export type WorkerResponse =
   | CapabilitiesResponse
   | FrameResponse
   | StaleResponse
-  | RefusedResponse;
+  | RefusedResponse
+  | CanvasAttachedResponse;
 
 export class WorkerProtocolError extends Error {
   constructor(message: string) {
@@ -547,6 +591,16 @@ export function parseWorkerRequest(value: unknown): WorkerRequest {
         revision,
         grid,
         spec: parseCompositeSpec(value.spec, grid),
+        output: parseCompositeOutput(value.output),
+      };
+    }
+    case 'attach-canvas': {
+      if (!isOffscreenCanvas(value.canvas)) throw new WorkerProtocolError('canvas must be an OffscreenCanvas');
+      return {
+        ...identity,
+        type: 'attach-canvas',
+        requestId: requireString(value.requestId, 'requestId'),
+        canvas: value.canvas,
       };
     }
     case 'cancel':
@@ -575,7 +629,42 @@ const ERROR_CODES: readonly WorkerErrorCode[] = [
   'internal',
 ];
 
-const REFUSAL_REASONS: readonly CompositeRefusalReason[] = ['nonresident', 'atlas-full', 'over-budget', 'unknown-tile'];
+const REFUSAL_REASONS: readonly CompositeRefusalReason[] = [
+  'nonresident',
+  'atlas-full',
+  'over-budget',
+  'unknown-tile',
+  'present-unavailable',
+];
+
+/** Realm-safe: an OffscreenCanvas from any realm (and only that) reports this tag. */
+function isOffscreenCanvas(value: unknown): value is OffscreenCanvas {
+  return Object.prototype.toString.call(value) === '[object OffscreenCanvas]';
+}
+
+function parseCompositeOutput(value: unknown): CompositeOutput {
+  if (!isRecord(value)) throw new WorkerProtocolError('output must be an object');
+  const { pixels, present } = value;
+  if (typeof pixels !== 'boolean' || typeof present !== 'boolean') {
+    throw new WorkerProtocolError('output pixels and present must be booleans');
+  }
+  if (!pixels && !present) throw new WorkerProtocolError('output must ask for pixels, a present, or both');
+  return { pixels, present };
+}
+
+function parseCanvasStats(value: unknown): CompositeFrameStats['canvas'] {
+  if (value === null) return null;
+  if (!isRecord(value)) throw new WorkerProtocolError('frame canvas stats must be an object or null');
+  const context = value.context;
+  if (context !== 'webgpu' && context !== '2d' && context !== null) {
+    throw new WorkerProtocolError(`unknown canvas context: ${String(context)}`);
+  }
+  return {
+    context,
+    presents: requireNonNegative(value.presents, 'canvas presents'),
+    configurations: requireNonNegative(value.configurations, 'canvas configurations'),
+  };
+}
 
 function parseFrameStats(value: unknown, path: 'gpu' | 'cpu'): CompositeFrameStats {
   if (!isRecord(value)) throw new WorkerProtocolError('frame stats must be an object');
@@ -593,6 +682,7 @@ function parseFrameStats(value: unknown, path: 'gpu' | 'cpu'): CompositeFrameSta
     tilesWithContent: requireNonNegative(value.tilesWithContent, 'tilesWithContent'),
     tilesReferenced: requireNonNegative(value.tilesReferenced, 'tilesReferenced'),
     gpu,
+    canvas: parseCanvasStats(value.canvas),
   };
 }
 
@@ -663,10 +753,18 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
         throw new WorkerProtocolError(`frame area must be at most ${MAX_COMPOSITE_PIXELS} pixels`);
       }
       const pixels = value.pixels;
-      if (!isFloat32Array(pixels)) throw new WorkerProtocolError('frame pixels must be a Float32Array');
-      if (pixels.length !== width * height * 4) {
-        throw new WorkerProtocolError('frame pixels length must be width x height x 4');
+      if (pixels !== null) {
+        if (!isFloat32Array(pixels)) throw new WorkerProtocolError('frame pixels must be a Float32Array or null');
+        if (pixels.length !== width * height * 4) {
+          throw new WorkerProtocolError('frame pixels length must be width x height x 4');
+        }
       }
+      const presented = value.presented;
+      if (typeof presented !== 'boolean') throw new WorkerProtocolError('frame presented must be a boolean');
+      if (pixels === null && !presented)
+        throw new WorkerProtocolError('a frame carries pixels, was presented, or both');
+      const stats = parseFrameStats(value.stats, path);
+      if (presented && stats.canvas === null) throw new WorkerProtocolError('a presented frame reports its canvas');
       return {
         ...identity,
         type: 'frame',
@@ -676,8 +774,9 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
         deviceGeneration,
         width,
         height,
-        pixels: localFloat32(pixels),
-        stats: parseFrameStats(value.stats, path),
+        pixels: pixels === null ? null : localFloat32(pixels),
+        presented,
+        stats,
       };
     }
     case 'stale': {
@@ -738,6 +837,8 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
         requestId: requireString(value.requestId, 'requestId'),
         report: value.report,
       };
+    case 'canvas-attached':
+      return { ...identity, type: 'canvas-attached', requestId: requireString(value.requestId, 'requestId') };
     default:
       throw new WorkerProtocolError(`unknown response type: ${String(value.type)}`);
   }
