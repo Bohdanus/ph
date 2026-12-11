@@ -2,13 +2,20 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FilterGallery from '../FilterGallery.tsx';
 import type { FilterStack } from '../../../../filters/filter-stack.ts';
+import {
+  rasterCommandFailure,
+  type RasterCommandRefusal,
+  type RasterCommandResult,
+} from '../../../../hooks/raster-command-refusal.ts';
 
 const hooks = vi.hoisted(() => ({
   toolArgs: { toolName: 'filter', stack: { version: 1, filters: [] } } as unknown,
   setToolArgs: vi.fn(),
-  previewStack: vi.fn(() => true),
+  previewStack: vi.fn((): RasterCommandResult => ({ ok: true })),
   applyStack: vi.fn(),
   cancelPreview: vi.fn(),
+  refusal: null as RasterCommandRefusal | null,
+  status: null as RasterCommandRefusal | null,
 }));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
@@ -19,6 +26,8 @@ vi.mock('../../../../hooks/useFilterGallery.ts', () => ({
     previewStack: hooks.previewStack,
     applyStack: hooks.applyStack,
     cancelPreview: hooks.cancelPreview,
+    refusal: hooks.refusal,
+    status: hooks.status,
   }),
 }));
 
@@ -31,6 +40,8 @@ describe('FilterGallery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1') };
+    hooks.refusal = null;
+    hooks.status = null;
   });
 
   it('puts Up before Down and disables each at its end of the list', () => {
@@ -42,10 +53,10 @@ describe('FilterGallery', () => {
   });
 
   it('commits once when Apply is clicked twice before the first apply settles', async () => {
-    let finish: (ok: boolean) => void = () => {};
+    let finish: (result: RasterCommandResult) => void = () => {};
     hooks.applyStack.mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<RasterCommandResult>((resolve) => {
           finish = resolve;
         })
     );
@@ -57,15 +68,53 @@ describe('FilterGallery', () => {
     expect(hooks.applyStack).toHaveBeenCalledTimes(1);
     expect(apply).toBeDisabled();
 
-    await act(async () => finish(true));
+    await act(async () => finish({ ok: true }));
     expect(apply).not.toBeDisabled();
   });
 
-  it('re-enables Apply when the commit is refused', async () => {
-    hooks.applyStack.mockResolvedValue(false);
+  it('re-enables Apply when the commit is refused, and says why', async () => {
+    const refused = rasterCommandFailure('filter', 'commit-refused');
+    hooks.applyStack.mockImplementation(async () => {
+      // The hook reports the refusal through `status` on the render after Apply settles.
+      hooks.status = refused;
+      return { ok: false, refusal: refused };
+    });
     render(<FilterGallery />);
+    expect(screen.queryByTestId('raster-command-notice')).toBeNull();
+
     await act(async () => fireEvent.click(screen.getByTestId('filter-gallery-apply')));
-    expect(screen.getByTestId('filter-gallery-apply')).not.toBeDisabled();
+
+    const apply = screen.getByTestId('filter-gallery-apply');
+    expect(apply).not.toBeDisabled();
     expect(hooks.setToolArgs).not.toHaveBeenCalled();
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent(refused.message);
+    expect(notice).toHaveAttribute('data-code', 'commit-refused');
+    expect(apply).toHaveAttribute('aria-describedby', notice.id);
+  });
+
+  it('disables Apply with the reason when the layer is refused in advance', () => {
+    hooks.refusal = {
+      code: 'background',
+      message:
+        'Filter Gallery cannot change the background image. Use Layer from Background in the Layers panel first.',
+    };
+    hooks.status = hooks.refusal;
+    render(<FilterGallery />);
+
+    const apply = screen.getByTestId('filter-gallery-apply');
+    expect(apply).toBeDisabled();
+    expect(apply).toHaveAttribute('title', hooks.refusal.message);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent('Use Layer from Background in the Layers panel first.');
+    expect(notice).toHaveAttribute('data-code', 'background');
+    expect(apply).toHaveAttribute('aria-describedby', notice.id);
+  });
+
+  it('shows no reason and leaves Apply to the stack when nothing is refused', () => {
+    render(<FilterGallery />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByTestId('filter-gallery-apply')).not.toBeDisabled();
+    expect(screen.getByTestId('filter-gallery-apply')).not.toHaveAttribute('aria-describedby');
   });
 });

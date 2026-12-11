@@ -5,6 +5,14 @@ import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import type { InvertToolArgs } from '../tools/invert.ts';
+import {
+  RASTER_COMMAND_OK,
+  rasterCommandFailure,
+  rasterCommandRefusal,
+  type RasterCommandRefusal,
+  type RasterCommandResult,
+} from './raster-command-refusal.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
 
 /**
  * `Image ▸ Adjustments ▸ Invert`, shared by the `mod+I` shortcut and the menu item so the two
@@ -19,29 +27,58 @@ import type { InvertToolArgs } from '../tools/invert.ts';
  * too: the inversion would be computed from the stored pixels and overwrite that preview, so the
  * adjustment would vanish from the canvas and never reach history. Switching tools commits it.
  *
+ * No refusal is silent. `refusal` is the reason known before a call, which the menu item shows
+ * while it is disabled. Every refusal of a call, including the commit's own `false`, is returned
+ * and published to the footer (`command-status-store.ts`), the one place the shortcut's reason can
+ * appear. The reasons themselves are `raster-command-refusal.ts`'s.
+ *
  * The active selection is snapshotted into the staged raster's local space, as `FillToolArea`
  * does, so the stored args replay without reading live store state.
  */
 export const useInvertLayer = () => {
-  const [{ layers, activeLayerId, selections, activeSelectionId, previewLayers }] = useStore();
+  const [
+    {
+      layers,
+      activeLayerId,
+      selections,
+      activeSelectionId,
+      previewLayers,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+    },
+  ] = useStore();
   const { updateLayerByTool } = useLayers();
 
-  const invertActiveLayer = useCallback(async (): Promise<void> => {
-    const layer = activeLayerId ? layers[activeLayerId] : undefined;
-    if (!layer || layer.isBedrock || previewLayers.current[layer.id]) return;
+  const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  const refusal: RasterCommandRefusal | null = rasterCommandRefusal('invert', {
+    layer: activeLayer,
+    layers,
+    foreignPreview: Boolean(activeLayer && previewLayers.current[activeLayer.id]),
+  });
 
-    const bitmap = layer.tmpCanvas ?? layer.bitmap;
-    if (!bitmap) return;
+  const run = useCallback(async (): Promise<RasterCommandResult> => {
+    const layer = activeLayerId ? layers[activeLayerId] : undefined;
+    const refused = rasterCommandRefusal('invert', {
+      layer,
+      layers,
+      foreignPreview: Boolean(layer && previewLayers.current[layer.id]),
+    });
+    if (refused) return { ok: false, refusal: refused };
+    // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
+    const target = layer!;
+    const bitmap = (target.tmpCanvas ?? target.bitmap)!;
 
     const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
     let selection: InvertToolArgs['selection'];
     if (activeSelection) {
       let staged: ReturnType<typeof stageProcessorInput>;
       try {
-        staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+        staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
       } catch (error) {
-        console.error(`Invert cannot stage the active layer ${layer.id}`, error);
-        return;
+        console.error(`Invert cannot stage the active layer ${target.id}`, error);
+        return { ok: false, refusal: rasterCommandFailure('invert', 'stage-failed') };
       }
       selection = {
         ...getSelectionProcessorSnapshot(activeSelection, staged.bounds),
@@ -49,8 +86,19 @@ export const useInvertLayer = () => {
     }
 
     const toolArgs: InvertToolArgs = { toolName: 'invert', ...(selection ? { selection } : {}) };
-    await updateLayerByTool({ id: layer.id, toolArgs });
+    const committed = await updateLayerByTool({ id: target.id, toolArgs });
+    return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('invert', 'commit-refused') };
   }, [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]);
 
-  return { invertActiveLayer };
+  const invertActiveLayer = useCallback(async (): Promise<RasterCommandResult> => {
+    // The reason is scoped to the state the call ran against, so the footer drops it as soon as
+    // the document, its history position or the active layer moves on.
+    const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+    const result = await run();
+    if (result.ok) clearCommandStatus();
+    else reportCommandRefusal(result.refusal, scope);
+    return result;
+  }, [activeLayerId, branchRevision, documentId, documentRevision, historyIndex, run]);
+
+  return { invertActiveLayer, refusal };
 };

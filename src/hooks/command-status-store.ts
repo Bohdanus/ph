@@ -1,0 +1,80 @@
+import { useCallback, useState, useSyncExternalStore } from 'react';
+
+import type { RasterCommandRefusal, RasterCommandResult } from './raster-command-refusal.ts';
+
+/**
+ * The last refusal of a command that has no panel of its own, shown in the footer.
+ *
+ * `Image ▸ Adjustments ▸ Invert` applies on click and on `mod+I`; there is no dialog to carry its
+ * reason. The menu item names the reason when it is known before the click, but the shortcut has
+ * nothing to point at, and before this store the app had no surface for a transient message at all.
+ * The footer is the one app-level strip already on screen, so the reason is published here and
+ * rendered there.
+ *
+ * It is a module store rather than app-store state, for the reason `ruler-measurement-store.ts`
+ * gives: a refusal is not part of the document. It records the `scope` it was reported in and the
+ * footer shows it only while the document, its history position and the active layer are unchanged,
+ * so a reason about one layer never lingers next to another, and any edit that might have resolved
+ * it (unlocking, Layer from Background, a tool switch that commits a preview) retires it.
+ */
+export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string }>;
+
+export type CommandStatusScopeInput = Readonly<{
+  documentId: string;
+  documentRevision: number;
+  branchRevision?: number;
+  historyIndex: number;
+  activeLayerId: string | null;
+}>;
+
+/** The identity a reason is valid for: the document, its history position and the active layer. */
+export const commandStatusScope = ({
+  documentId,
+  documentRevision,
+  branchRevision,
+  historyIndex,
+  activeLayerId,
+}: CommandStatusScopeInput): string =>
+  JSON.stringify([documentId, documentRevision, branchRevision ?? 0, historyIndex, activeLayerId]);
+
+let current: CommandStatus | null = null;
+let listeners: readonly (() => void)[] = [];
+
+const emit = () => {
+  for (const listener of listeners) listener();
+};
+
+export const reportCommandRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
+  current = Object.freeze({ refusal, scope });
+  emit();
+};
+
+export const clearCommandStatus = (): void => {
+  if (current === null) return;
+  current = null;
+  emit();
+};
+
+const subscribe = (listener: () => void) => {
+  listeners = [...listeners, listener];
+  return () => {
+    listeners = listeners.filter((entry) => entry !== listener);
+  };
+};
+
+const getSnapshot = () => current;
+
+export const useCommandStatus = (): CommandStatus | null => useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+/**
+ * The same rule for a command that does have a panel (Curves, Filter Gallery): the panel's own last
+ * refusal, kept by the hook that ran it and shown only while `scope` is the one it was reported in.
+ * Local state rather than this module's store, because the panel is where its reason belongs.
+ */
+export const useScopedCommandFailure = (scope: string) => {
+  const [failure, setFailure] = useState<CommandStatus | null>(null);
+  const record = useCallback((result: RasterCommandResult, atScope: string) => {
+    setFailure(result.ok ? null : Object.freeze({ refusal: result.refusal, scope: atScope }));
+  }, []);
+  return { failure: failure && failure.scope === scope ? failure.refusal : null, record };
+};

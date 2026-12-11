@@ -270,6 +270,18 @@ protections. Locked layers have no Move Tool transform box, and a hit on one is 
 a prohibited cursor. Photoshop's separate Fill opacity and preset drop-down remain absent. See
 [`LAYERS-PANEL.md`](LAYERS-PANEL.md#92-layer-editability-and-rasterization-gates).
 
+**Raster command refusals:** Invert, Curves and the Filter Gallery change only an unlocked,
+non-bedrock layer that has pixels, holds no other tool's pending preview, and is no larger than
+16,777,216 pixels, the staging limit `toolProcessors.ts` registers for all three
+(`MAX_RASTER_SELECTION_PIXELS`). None of them refuses silently: the Curves and Filter Gallery
+options bars show the reason beside Apply, which is disabled when the reason is known in advance
+and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
+underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). For the
+backing image the reason points at `Layer from Background` when the panel offers it, and says it is
+unavailable while the document has other layers; nothing converts the layer automatically. The
+pixel limit is shown with the layer's own pixel count. Raising it needs the FLT-04 measurement
+first.
+
 ## History
 
 **Photoshop:** a History panel with named states, configurable History States (default 50,
@@ -330,7 +342,8 @@ Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, hol
 Adobe's item list with **three enabled** — `Brightness/Contrast`, `Desaturate` and
 `Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
-the app does not have rather than faking it. Edit holds one item, `Free Transform`,
+the app does not have rather than faking it. `Invert` is also disabled while the active layer
+cannot be inverted, and then names the reason under the item and in its tooltip. Edit holds one item, `Free Transform`,
 which is where Adobe puts it (`DesktopHeader.tsx` — `handleFreeTransform`). Window
 has Reset Workspace. View has `Zoom In`, `Zoom Out`, `Fit on Screen` and `100%`;
 the latter uses the active workspace fit and device-pixel ratio.
@@ -421,7 +434,8 @@ only save is Save As, which is what `File > Save` opens
 
 **Gap:** `A` is unbound — Automatic Select. `Ctrl+Shift+I` (Select > Inverse) is unbound; the
 app has no inverse-selection operation. `Ctrl+I` refuses the bedrock layer, as every raster tool
-does, where Photoshop inverts a Background layer. `Shift+Tab` (panels only) is unbound, and `Tab`
+does, where Photoshop inverts a Background layer; the footer says why, and points at `Layer from
+Background` when the Layers panel offers it. `Shift+Tab` (panels only) is unbound, and `Tab`
 does nothing in Full Screen, where Photoshop shows the panels over the image.
 
 ## Colour management
