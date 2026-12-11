@@ -444,7 +444,8 @@ What this shows:
   reference names content that was validated when it was uploaded, so skipping that scan for
   references would bring a warm 2048² present to roughly 7 ms (an estimate from the measured
   ack minus post, not measured). Not done here: it changes slice 6's
-  rule that the whole request is validated before anything is sent.
+  rule that the whole request is validated before anything is sent. Done in slice 8 (below):
+  6.8 and 6.9 ms measured.
 - **On the CPU path presenting saves little.** The composite dominates, and the worker's encode
   and put cost about what the transfer, main-thread encode and put cost. What it buys is a main
   thread free of the 40 ms encode at 2048².
@@ -481,6 +482,66 @@ here tells the two apart.
 - **The revision guard at the present point** cannot be reached by any message order, so no test
   makes it fire.
 
+## Slice 8: scanning only what is sent (2026-12-11)
+
+The client no longer scans the samples of tiles it sends as references. It scans exactly what
+crosses the boundary: every sample of every upload and plain tile, as the worker does on
+receipt. References are still checked for geometry, id and version rules, and the shape of the
+caller's array. The rules, the resend case and the copy-on-write consequence are in
+[the worker report](ph-worker-capability-report.md#what-is-scanned-pework-88-slice-8).
+
+**Latency again,** same test, method and machine as slice 7 (two runs; frame interval 16.6 to
+16.8 ms). Every warm frame still sent 48 or 192 references, and on the GPU uploaded nothing:
+
+| Path | Size  | post        | present, ack | present, next frame | readback, frame | readback, put | readback, next frame |
+| ---- | ----- | ----------- | ------------ | ------------------- | --------------- | ------------- | -------------------- |
+| GPU  | 1024² | 0.1, 0.1 ms | 4.0, 4.2 ms  | 16.6, 16.6 ms       | 12.1, 11.2 ms   | 24.7, 24.2 ms | 24.8, 24.4 ms        |
+| GPU  | 2048² | 0.2, 0.2    | 6.8, 6.9     | 16.7, 16.6          | 39.8, 32.0      | 81.0, 72.8    | 81.1, 73.0           |
+| CPU  | 1024² | 0.1, 0.1    | 39.1, 37.9   | 50.0, 50.1          | 29.7, 29.8      | 39.9, 40.0    | 50.0, 50.0           |
+| CPU  | 2048² | 0.2, 0.2    | 150.2, 149.0 | 150.4, 149.1        | 121.3, 116.6    | 163.3, 157.0  | 163.4, 157.1         |
+
+Against slice 7:
+
+- **post** fell to 0.1 ms at 1024² (was 6.5 to 6.6 ms) and to 0.2 ms at 2048² (was 25.2 to
+  26.7 ms), on both paths. It is now O(tiles).
+- **GPU present, ack** fell from 9.7 and 10.0 to 4.0 and 4.2 ms at 1024², and from 31.7 and
+  31.5 to 6.8 and 6.9 ms at 2048², as slice 7 estimated. A warm 2048² present now fits in one
+  animation frame: the next frame callback comes at 16.7 ms, not 31.7.
+- **GPU readback, frame** fell from 16.2 and 15.5 to 12.1 and 11.2 ms at 1024², and from 59.5
+  and 54.1 to 39.8 and 32.0 ms at 2048². What remains is the readback, its two copies in the
+  worker, the transfer and the client's finiteness scan of the pixels it receives.
+- **On the CPU path** ack fell by about the same as post (about 5 ms at 1024², 26 ms at 2048²).
+  The composite still dominates.
+
+**Other per-pixel passes on the warm path,** checked and kept:
+
+- The client scans a frame's pixels for finiteness only when the frame carries pixels; a
+  present-only reply skips it. The pixels it scans have crossed.
+- The GPU readback copies the mapped range, then copies it row by row to drop the row padding.
+  These are copies of what crosses, not checks.
+- On the CPU path the reference compositor checks each input sample inside its compositing loop,
+  not in a separate pass, and scans the result, which is new data. It is the shared CPU oracle,
+  so it is not changed here.
+
+Only the client's scan of referenced content was removed: it checked samples that never cross.
+
+**Found, not fixed: the slice 7 order test is flaky on the GPU.** In "presents reach the canvas
+in revision order", the canvas probe after the 8-present burst sometimes sees another image
+(deviation 255): 3 of 12 runs with slice 7's code, 1 of 6 with slice 8's. The tiles there are
+anonymous, so slice 8 does not change that path. In the failing runs the frames, their order
+and the present counts were right (revisions 1 and 8 presented, 2 to 7 `stale`), so the suspect
+is the probe's two animation frames being too few for the placeholder to show the last present.
+
+**Mutation checks** (each applied, the named tests run, the file restored byte-identical):
+
+| Mutant                                                                  | Caught by                                                                                                                  |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| The parser skips the samples of every identified tile (no upload scan)  | 14 tests: client and worker refuse uploads with NaN, infinity or bad alpha (10), the resend test, and the parser tests (3) |
+| The parser never scans samples                                          | 23 tests: plain tiles and uploads, on the client and in the worker, and the parser's colour tests                          |
+| The client does not scan content a resend uploads                       | "scans content when a resend has to upload it"                                                                             |
+| The client takes every identified tile for a reference at `composite()` | 5 upload tests: the error no longer names where the tile is used (the scan before posting still refuses it)                |
+| The client scans references again, as in slice 7                        | "does not scan content it sends as a reference", and the resend test                                                       |
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
@@ -494,8 +555,6 @@ The remaining PH-08 steps are open:
   automatic resend are proven only over the loopback and against the core.
 - **Presenting from the application.** Slice 7 built the present path; nothing in the
   application attaches a canvas yet.
-- **The client's validation of referenced tiles.** It costs 25 ms of a 32 ms warm present at
-  2048² (slice 7).
 - **HDR display.** Presents clip to standard-range sRGB.
 - **Latency on other GPUs.**
 
