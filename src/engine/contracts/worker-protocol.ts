@@ -31,9 +31,13 @@
  * `canvas-attached`, a composite's `output` (pixels, a present to the canvas, or both), frames
  * whose `pixels` is null when only presented, with `presented` and canvas counts, and the
  * `present-unavailable` refusal.
+ *
+ * Version 5 (PEWORK-88, eviction in a real worker) added `initialize.tileStoreBytes`, the tile
+ * store's byte budget (optional, within `MIN_TILE_STORE_BYTES` and `MAX_TILE_STORE_BYTES`), and
+ * the tile store's occupancy in every frame's stats.
  */
 
-export const WORKER_PROTOCOL_VERSION = 4;
+export const WORKER_PROTOCOL_VERSION = 5;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';
@@ -67,6 +71,11 @@ export type TileOperation = Readonly<{ kind: 'invert-rgb' }> | Readonly<{ kind: 
 export type InitializeRequest = MessageIdentity & {
   type: 'initialize';
   protocolVersion: number;
+  /**
+   * Byte budget of the worker's tile store, within `MIN_TILE_STORE_BYTES` and
+   * `MAX_TILE_STORE_BYTES`. Absent: the worker's default (256 MiB). The store starts empty.
+   */
+  tileStoreBytes?: number;
 };
 
 export type ExecuteRequest = MessageIdentity & {
@@ -248,6 +257,11 @@ export type CompositeFrameStats = {
    * WebGPU configurations in total. Null when no canvas is attached.
    */
   canvas: { context: 'webgpu' | '2d' | null; presents: number; configurations: number } | null;
+  /**
+   * The worker's tile store when the frame was posted: its byte budget, the bytes and entries it
+   * held, and its evictions since the store was created (at worker start or by `initialize`).
+   */
+  tileStore: { budgetBytes: number; bytes: number; entries: number; evictions: number };
 };
 
 /** A composite that will never be published because a newer revision superseded it. */
@@ -331,6 +345,25 @@ export const MAX_COMPOSITE_TILES = 65_536;
 export const MAX_COMPOSITE_LAYERS = 64;
 /** Longest string tile id. */
 export const MAX_TILE_ID_LENGTH = 128;
+/** Smallest tile store budget `initialize` accepts: 1 MiB, four 256-texel rgba32float tiles. */
+export const MIN_TILE_STORE_BYTES = 1024 * 1024;
+/** Largest tile store budget `initialize` accepts: 2 GiB. */
+export const MAX_TILE_STORE_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** Checks a tile store budget for `initialize`. Returns it, or throws `WorkerProtocolError`. */
+export function requireTileStoreBytes(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < MIN_TILE_STORE_BYTES ||
+    value > MAX_TILE_STORE_BYTES
+  ) {
+    throw new WorkerProtocolError(
+      `tileStoreBytes must be an integer from ${MIN_TILE_STORE_BYTES} to ${MAX_TILE_STORE_BYTES}`
+    );
+  }
+  return value;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
@@ -583,7 +616,13 @@ export function parseWorkerRequest(value: unknown, options: ParseRequestOptions 
     case 'initialize': {
       const protocolVersion = value.protocolVersion;
       if (typeof protocolVersion !== 'number') throw new WorkerProtocolError('protocolVersion must be a number');
-      return { ...identity, type: 'initialize', protocolVersion };
+      if (value.tileStoreBytes === undefined) return { ...identity, type: 'initialize', protocolVersion };
+      return {
+        ...identity,
+        type: 'initialize',
+        protocolVersion,
+        tileStoreBytes: requireTileStoreBytes(value.tileStoreBytes),
+      };
     }
     case 'execute': {
       const operationId = requireString(value.operationId, 'operationId');
@@ -706,6 +745,17 @@ function parseFrameStats(value: unknown, path: 'gpu' | 'cpu'): CompositeFrameSta
     tilesReferenced: requireNonNegative(value.tilesReferenced, 'tilesReferenced'),
     gpu,
     canvas: parseCanvasStats(value.canvas),
+    tileStore: parseTileStoreStats(value.tileStore),
+  };
+}
+
+function parseTileStoreStats(value: unknown): CompositeFrameStats['tileStore'] {
+  if (!isRecord(value)) throw new WorkerProtocolError('frame tile store stats must be an object');
+  return {
+    budgetBytes: requireNonNegative(value.budgetBytes, 'tile store budgetBytes'),
+    bytes: requireNonNegative(value.bytes, 'tile store bytes'),
+    entries: requireNonNegative(value.entries, 'tile store entries'),
+    evictions: requireNonNegative(value.evictions, 'tile store evictions'),
   };
 }
 

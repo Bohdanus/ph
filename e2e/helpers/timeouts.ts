@@ -84,3 +84,21 @@ export const WEBGPU_STORAGE_SELF_TEST_TIMEOUT_MS = 90_000;
 
 /** Worker tests launch repeated workers and measure startup, transfer, compute, and cancellation latency. */
 export const RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS = 120_000;
+
+/** Worker-side composite cancellation and frame ordering across CPU and WebGPU paths. */
+export const RENDER_WORKER_COMPOSITE_TEST_TIMEOUT_MS = 120_000;
+
+/** Stable tile identity reuse and resends across repeated worker composites. */
+export const RENDER_WORKER_TILE_ID_TEST_TIMEOUT_MS = 180_000;
+
+/** Worker cache eviction, resends, and output verification under a constrained tile budget. */
+export const RENDER_WORKER_TILE_EVICTION_TEST_TIMEOUT_MS = 180_000;
+
+/** Worker canvas presentation, frame ordering, cancellation, and device recovery. */
+export const RENDER_WORKER_PRESENT_TEST_TIMEOUT_MS = 120_000;
+
+/** Multi-resolution worker presentation and readback benchmark. */
+export const RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS = 600_000;
+
+/** WebGPU cache residency, eviction, and CPU-reference comparisons. */
+export const WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS = 240_000;

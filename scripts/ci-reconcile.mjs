@@ -165,7 +165,7 @@ function failureAttemptFromRun(run) {
     attempt: Number(run.run_attempt),
     conclusion: run.conclusion,
     headSha: run.head_sha.toLowerCase(),
-    completedAt: run.updated_at,
+    completedAt: run.completed_at ?? run.updated_at,
   };
 }
 
@@ -500,6 +500,8 @@ export function reconcileCiEvidence({
       let reportPresent = false;
       let observerActive = false;
       let observerTooOld = false;
+      let observerIncomplete = false;
+      let observerWithoutReport = false;
       for (const observer of observers) {
         if (ACTIVE_STATUSES.has(observer.status)) {
           const observerAge = ageMinutes(observer.updated_at ?? observer.created_at, nowMs);
@@ -514,10 +516,12 @@ export function reconcileCiEvidence({
           maxObserverAttempts: limits.observerAttempts,
         });
         if (artifact.incomplete) {
+          observerIncomplete = true;
           report.incomplete = true;
           appendIssue(report, artifact.reason, attempt, `Observer run ${observer.id} exceeded the retry scan limit.`);
         }
         if (artifact.present) reportPresent = true;
+        else if (!artifact.incomplete) observerWithoutReport = true;
       }
       if (reportPresent) continue;
       if (observerActive) {
@@ -533,6 +537,7 @@ export function reconcileCiEvidence({
         );
         continue;
       }
+      if (observerIncomplete && !observerWithoutReport) continue;
       appendIssue(
         report,
         'analysis-artifact-missing',

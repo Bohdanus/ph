@@ -580,6 +580,26 @@ the placeholder two animation frames after the reply.
 | The client takes every identified tile for a reference at `composite()` | 5 upload tests: the error no longer names where the tile is used (the scan before posting still refuses it)                |
 | The client scans references again, as in slice 7                        | "does not scan content it sends as a reference", and the resend test                                                       |
 
+## Eviction in a real worker (2026-12-11)
+
+Until now eviction and the automatic resend were proven only over the loopback and against the
+core, because the default 256 MiB store never filled. Protocol version 5 lets `initialize` set
+the store's budget (1 MiB to 2 GiB), and every frame reports the store's budget, bytes, entries
+and evictions. The rules are in
+[the worker report](ph-worker-capability-report.md#eviction-in-a-real-worker-protocol-version-5).
+
+In `e2e/render-worker-composite.spec.ts` the budget is 2 MiB. Two 1.5 MiB documents with tile ids
+are composited in turn, on the GPU and with WebGPU hidden:
+
+- **Resends:** from the third frame on, each frame found 16 of its 24 tiles evicted by the other
+  document. The worker refused it `unknown-tile`, and the client resent those 16 once.
+- **Frames:** every frame equalled the CPU reference, revisions stayed in order, and the store
+  never reported more than 2 MiB.
+- **A frame needing both documents** (3 MiB) rendered after one resend.
+
+Both paths gave the same counts. Removing the store's budget, the client's resend, or the worker's
+use of the `initialize` budget each fails the e2e.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
@@ -587,10 +607,11 @@ The remaining PH-08 steps are open:
 - **Tile identity from the document.** Slice 6 built the mechanism; nothing in the application
   assigns ids yet. This waits for PH-06 (immutable tile content and read-set leases), whose
   content revisions are the natural `tileId@tileVersion`.
-- **Sizing the worker tile store.** It is a fixed 256 MiB. If one frame's working set exceeds
-  it, LRU thrashes, and every warm render becomes a refusal plus a resend: correct, but slow.
-- **Eviction in a real worker.** The default store never fills in the e2e, so eviction and the
-  automatic resend are proven only over the loopback and against the core.
+- **Sizing the worker tile store.** It is 256 MiB unless `initialize` names a budget (1 MiB to
+  2 GiB). Nothing sizes it from the document's working set yet. When one frame's working set
+  exceeds it, every warm render costs a refusal and a resend. A first try whose own uploads
+  evict its references ends `refused` (see
+  [Eviction in a real worker](#eviction-in-a-real-worker-2026-12-11)).
 - **Presenting from the application.** Slice 7 built the present path; nothing in the
   application attaches a canvas yet.
 - **HDR display.** Presents clip to standard-range sRGB.

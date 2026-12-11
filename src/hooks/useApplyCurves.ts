@@ -6,6 +6,14 @@ import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import { isIdentityCurves, normalizeCurvesAdjustment, type CurvesAdjustment } from '../util/curves-adjust.ts';
 import type { CurvesToolArgs } from '../tools/curves.ts';
+import {
+  RASTER_COMMAND_OK,
+  rasterCommandFailure,
+  rasterCommandRefusal,
+  type RasterCommandRefusal,
+  type RasterCommandResult,
+} from './raster-command-refusal.ts';
+import { commandStatusScope, useScopedCommandFailure } from './command-status-store.ts';
 
 /**
  * `Image ▸ Adjustments ▸ Curves ▸ Apply`. One call is one `TOOL_ACTION` through `updateLayerByTool`,
@@ -15,42 +23,83 @@ import type { CurvesToolArgs } from '../tools/curves.ts';
  * the pixels computed here would overwrite that preview; and the active selection is snapshotted
  * into the staged raster's local space so the stored args replay without live store state.
  *
+ * No refusal is silent: `refusal` is the reason known before Apply, which disables it, and
+ * `status` adds the reason the last Apply was refused for, so the panel can show it next to an
+ * Apply that is enabled again.
+ *
  * The curves are normalised before they are stored, so history never holds out-of-range or
  * oversized knot data, and an unchanged (identity) curve set records nothing at all.
  */
 export const useApplyCurves = () => {
-  const [{ layers, activeLayerId, selections, activeSelectionId, previewLayers }] = useStore();
+  const [
+    {
+      layers,
+      activeLayerId,
+      selections,
+      activeSelectionId,
+      previewLayers,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+    },
+  ] = useStore();
   const { updateLayerByTool } = useLayers();
+  const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+  const { failure, record } = useScopedCommandFailure(scope);
 
-  const applyCurves = useCallback(
-    async (curves: CurvesAdjustment): Promise<void> => {
+  const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  const refusal: RasterCommandRefusal | null = rasterCommandRefusal('curves', {
+    layer: activeLayer,
+    layers,
+    foreignPreview: Boolean(activeLayer && previewLayers.current[activeLayer.id]),
+  });
+
+  const run = useCallback(
+    async (curves: CurvesAdjustment): Promise<RasterCommandResult> => {
       const layer = activeLayerId ? layers[activeLayerId] : undefined;
-      if (!layer || layer.isBedrock || previewLayers.current[layer.id]) return;
+      const refused = rasterCommandRefusal('curves', {
+        layer,
+        layers,
+        foreignPreview: Boolean(layer && previewLayers.current[layer.id]),
+      });
+      if (refused) return { ok: false, refusal: refused };
+      // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
+      const target = layer!;
+      const bitmap = (target.tmpCanvas ?? target.bitmap)!;
 
       const normalized = normalizeCurvesAdjustment(curves);
-      if (isIdentityCurves(normalized)) return;
-
-      const bitmap = layer.tmpCanvas ?? layer.bitmap;
-      if (!bitmap) return;
+      if (isIdentityCurves(normalized))
+        return { ok: false, refusal: rasterCommandFailure('curves', 'nothing-to-apply') };
 
       const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
       let selection: CurvesToolArgs['selection'];
       if (activeSelection) {
         let staged: ReturnType<typeof stageProcessorInput>;
         try {
-          staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+          staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
         } catch (error) {
-          console.error(`Curves cannot stage the active layer ${layer.id}`, error);
-          return;
+          console.error(`Curves cannot stage the active layer ${target.id}`, error);
+          return { ok: false, refusal: rasterCommandFailure('curves', 'stage-failed') };
         }
         selection = { ...getSelectionProcessorSnapshot(activeSelection, staged.bounds) };
       }
 
       const toolArgs: CurvesToolArgs = { toolName: 'curves', curves: normalized, ...(selection ? { selection } : {}) };
-      await updateLayerByTool({ id: layer.id, toolArgs });
+      const committed = await updateLayerByTool({ id: target.id, toolArgs });
+      return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
     },
     [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]
   );
 
-  return { applyCurves };
+  const applyCurves = useCallback(
+    async (curves: CurvesAdjustment): Promise<RasterCommandResult> => {
+      const result = await run(curves);
+      record(result, scope);
+      return result;
+    },
+    [record, run, scope]
+  );
+
+  return { applyCurves, refusal, status: refusal ?? failure };
 };

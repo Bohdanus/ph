@@ -218,6 +218,21 @@ describe('redactEvidence', () => {
     expect(redactEvidence(redacted)).toBe(redacted);
   });
 
+  it('redacts AWS access-key credentials in assignments, structured values, and multiline logs', () => {
+    const accessKeyId = 'AKIAIOSFODNN7EXAMPLE';
+    const secretAccessKey = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+    const assignments = redactEvidence(`AWS_ACCESS_KEY_ID=${accessKeyId}\nAWS_SECRET_ACCESS_KEY=${secretAccessKey}`);
+    const structured = redactEvidence(`{"aws_secret_access_key":"${secretAccessKey}"}`);
+    const multiline = redactEvidence(
+      `AWS_SECRET_ACCESS_KEY=first-secret-line\ncontinued-secret\nFAIL: later error details`
+    );
+
+    expect(assignments).toBe('AWS_ACCESS_KEY_ID=[REDACTED]\nAWS_SECRET_ACCESS_KEY=[REDACTED]');
+    expect(structured).toBe('{"aws_secret_access_key":"[REDACTED]"}');
+    expect(multiline).toBe('AWS_SECRET_ACCESS_KEY=[REDACTED]\nFAIL: later error details');
+    expect(redactEvidence(assignments)).toBe(assignments);
+  });
+
   it.each([
     '{"Authorization":{"credential":"nested-secret"\nFAIL: later assertion details',
     '{"Authorization":{\n  "credential":"nested-secret"\nFAIL: later assertion details',

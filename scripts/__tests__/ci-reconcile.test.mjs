@@ -5,6 +5,7 @@ import {
   listWorkflowRuns,
   reconcileCiEvidence,
   renderReconciliationMarkdown,
+  RECONCILE_LIMITS,
   selectFailureAttemptWindow,
 } from '../ci-reconcile.mjs';
 
@@ -134,6 +135,15 @@ describe('ci evidence reconciliation', () => {
     expect(fx.calls.some((endpoint) => endpoint.includes('/artifacts?'))).toBe(false);
   });
 
+  it('uses the completed time instead of a later metadata update for the source grace period', () => {
+    const { fx, report } = run({
+      source: sourceRun({ completed_at: '2026-12-11T01:00:00.000Z', updated_at: '2026-12-11T02:45:00.000Z' }),
+    });
+
+    expect(report.deferred).toEqual([]);
+    expect(fx.calls.some((endpoint) => endpoint.includes('/actions/runs/10/artifacts?'))).toBe(true);
+  });
+
   it('does not inspect runs before the trusted boundary rollout', () => {
     const fx = fixture({ sourceArtifacts: [] });
     const report = reconcileCiEvidence({
@@ -236,6 +246,22 @@ describe('ci evidence reconciliation', () => {
 
     expect(report.status).toBe('incomplete');
     expect(report.issues.map(({ kind }) => kind)).toContain('source-run-scan-truncated');
+  });
+
+  it('does not label an observer artifact missing when its retry history exceeded the scan cap', () => {
+    const fx = fixture({ observers: [observerRun({ run_attempt: RECONCILE_LIMITS.observerAttempts + 1 })] });
+    const report = reconcileCiEvidence({
+      repo: REPO,
+      now: NOW,
+      rolloutSha: ROLLOUT,
+      getJson: fx.getJson,
+      ancestorCheck: () => true,
+    });
+    const kinds = report.issues.map(({ kind }) => kind);
+
+    expect(report.status).toBe('incomplete');
+    expect(kinds).toContain('observer-attempt-cap');
+    expect(kinds).not.toContain('analysis-artifact-missing');
   });
 
   it('fails closed and records a bounded redacted error when an API call is unavailable', () => {

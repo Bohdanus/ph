@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApplyCurves } from '../useApplyCurves.ts';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 
-const updateLayerByTool = vi.hoisted(() => vi.fn(async () => undefined));
+const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
 const stageProcessorInput = vi.hoisted(() => vi.fn());
 const getSelectionProcessorSnapshot = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
@@ -16,13 +16,20 @@ const storeState = vi.hoisted(() => ({
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({ useLayers: () => ({ updateLayerByTool }) }));
-vi.mock('../../contexts/presentation-evaluator.ts', () => ({ stageProcessorInput }));
+// Only staging is stubbed: the pixel-limit precheck reads the real presentation bounds.
+vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
+  stageProcessorInput,
+}));
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
   getSelectionProcessorSnapshot,
 }));
 
 const bitmap = { width: 10, height: 10 };
+const pos = { x: 0, y: 0, width: 10, height: 10 };
+// The fields the pixel-limit precheck reads to size the raster the command would stage.
+const geometry = { pos, operations: [] };
 const selection = {
   id: 'sel-1',
   isActive: true,
@@ -40,12 +47,13 @@ const lift: CurvesAdjustment = {
 
 const run = async (curves: CurvesAdjustment) => {
   const { result } = renderHook(() => useApplyCurves());
-  await result.current.applyCurves(curves);
+  return result.current.applyCurves(curves);
 };
+const codeOf = (result: Awaited<ReturnType<typeof run>>) => (result.ok ? null : result.refusal.code);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  storeState.layers = { 'layer-1': { id: 'layer-1', bitmap } };
+  storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry } };
   storeState.activeLayerId = 'layer-1';
   storeState.selections = [];
   storeState.activeSelectionId = null;
@@ -54,7 +62,7 @@ beforeEach(() => {
 
 describe('useApplyCurves', () => {
   it('applies the curves to the active layer as one tool action when nothing is selected', async () => {
-    await run(lift);
+    expect(await run(lift)).toEqual({ ok: true });
 
     expect(stageProcessorInput).not.toHaveBeenCalled();
     expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
@@ -63,8 +71,8 @@ describe('useApplyCurves', () => {
     });
   });
 
-  it('records nothing for an unchanged curve set', async () => {
-    await run(IDENTITY_CURVES);
+  it('records nothing for an unchanged curve set, and says so', async () => {
+    expect(codeOf(await run(IDENTITY_CURVES))).toBe('nothing-to-apply');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
@@ -105,9 +113,9 @@ describe('useApplyCurves', () => {
   });
 
   it('refuses the bedrock layer', async () => {
-    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, isBedrock: true } };
+    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, isBedrock: true, visible: true } };
 
-    await run(lift);
+    expect(codeOf(await run(lift))).toBe('background');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
@@ -115,22 +123,22 @@ describe('useApplyCurves', () => {
   it('refuses a layer that holds another tool’s uncommitted preview', async () => {
     storeState.previewLayers.current = { 'layer-1': {} };
 
-    await run(lift);
+    expect(codeOf(await run(lift))).toBe('pending-preview');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 
-  it('does nothing with no active layer or no bitmap', async () => {
+  it('refuses with a reason when there is no active layer or no bitmap', async () => {
     storeState.activeLayerId = null;
-    await run(lift);
+    expect(codeOf(await run(lift))).toBe('no-layer');
     storeState.activeLayerId = 'layer-1';
-    storeState.layers = { 'layer-1': { id: 'layer-1' } };
-    await run(lift);
+    storeState.layers = { 'layer-1': { id: 'layer-1', ...geometry } };
+    expect(codeOf(await run(lift))).toBe('no-pixels');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 
-  it('logs and does nothing when the active layer cannot be staged for a selection', async () => {
+  it('logs and refuses with a reason when the active layer cannot be staged for a selection', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
     stageProcessorInput.mockImplementation(() => {
@@ -138,7 +146,7 @@ describe('useApplyCurves', () => {
     });
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    await run(lift);
+    expect(codeOf(await run(lift))).toBe('stage-failed');
 
     expect(updateLayerByTool).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalled();

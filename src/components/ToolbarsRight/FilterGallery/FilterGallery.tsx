@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useFilterGallery } from '../../../hooks/useFilterGallery.ts';
 import {
@@ -16,6 +16,7 @@ import {
 } from '../../../filters/filter-stack.ts';
 import type { FilterToolArgs } from '../../../tools/filter.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import { RasterCommandNotice } from '../RasterCommandNotice.tsx';
 
 const labelOf = (type: string): string => FILTER_CATALOG.find((entry) => entry.type === type)?.label ?? type;
 
@@ -26,10 +27,15 @@ const labelOf = (type: string): string => FILTER_CATALOG.find((entry) => entry.t
  * Each control has one mutation path: it computes the next stack with the pure helpers in
  * `filter-stack.ts`, previews it, and stores it. Nothing else writes the stack, which is what keeps
  * Add from adding twice (review finding F04).
+ *
+ * Nothing is refused silently. The hook's `status` is shown beside Apply: the reason known in
+ * advance (the background image, a locked layer, the pixel limit), which also disables Apply, or the
+ * reason the last preview or Apply was refused for, with Apply enabled again.
  */
 const FilterGallery: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
-  const { previewStack, applyStack, cancelPreview } = useFilterGallery();
+  const { previewStack, applyStack, cancelPreview, refusal, status } = useFilterGallery();
+  const statusId = useId();
 
   const stack = normalizeFilterStack((toolArgs as FilterToolArgs).stack);
   const hasActive = activeFilters(stack).length > 0;
@@ -57,7 +63,7 @@ const FilterGallery: React.FC<{}> = () => {
     applyingRef.current = true;
     setApplying(true);
     try {
-      if (await applyStack(stack)) reset();
+      if ((await applyStack(stack)).ok) reset();
     } finally {
       applyingRef.current = false;
       setApplying(false);
@@ -144,7 +150,9 @@ const FilterGallery: React.FC<{}> = () => {
           type="button"
           className={PRIMARY_BUTTON}
           onClick={() => void handleApply()}
-          disabled={!hasActive || applying}
+          disabled={!hasActive || applying || refusal !== null}
+          title={refusal?.message}
+          aria-describedby={status ? statusId : undefined}
           data-testid="filter-gallery-apply"
         >
           Apply
@@ -159,6 +167,7 @@ const FilterGallery: React.FC<{}> = () => {
           Cancel
         </button>
       </div>
+      <RasterCommandNotice id={statusId} refusal={status} />
     </div>
   );
 };

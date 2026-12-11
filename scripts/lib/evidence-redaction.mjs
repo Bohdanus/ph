@@ -3,9 +3,9 @@ const JWE_TEXT =
   /\beyJ[A-Za-z0-9_-]+={0,2}\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})(?![A-Za-z0-9_.-])/g;
 const JWT_TEXT = /\beyJ[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}(?![A-Za-z0-9_.-])/g;
 const SECRET_KEY_VALUE =
-  /(["']?(?:proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)(?:\[(?:REDACTED(?:_(?:TOKEN|JWT|JWE))?)\](?=$|[\r\n,;]|\s+(?:user|username)=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=)|;(?!\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)))+)/gi;
+  /(["']?(?:aws[_-]?access[_-]?key[_-]?id|aws[_-]?secret[_-]?access[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|secret[_-]?key|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)(?:\[(?:REDACTED(?:_(?:TOKEN|JWT|JWE))?)\](?=$|[\r\n,;]|\s+(?:user|username)=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=)|;(?!\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)))+)/gi;
 const MULTILINE_SECRET_PREFIX =
-  /(?<![A-Za-z0-9_-])(["']?(?:proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?[ \t]*[:=][ \t]*)/gi;
+  /(?<![A-Za-z0-9_-])(["']?(?:aws[_-]?access[_-]?key[_-]?id|aws[_-]?secret[_-]?access[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|secret[_-]?key|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?[ \t]*[:=][ \t]*)/gi;
 const JSON_AUTHORIZATION_FIELD =
   /((["'])authorization\2\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}]+)/gi;
 const AUTHORIZATION_ASSIGNMENT =
@@ -23,7 +23,7 @@ const AUTHORIZATION_TOKEN_SCHEMES = new Set([
 ]);
 const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth', 'scram-sha-1', 'scram-sha-256']);
 const STRUCTURED_SECRET_VALUE =
-  /(?<![A-Za-z0-9_-])(["']?(?:authorization|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x[_-]?github[_-]?token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)([\[{"'])/gi;
+  /(?<![A-Za-z0-9_-])(["']?(?:authorization|aws[_-]?access[_-]?key[_-]?id|aws[_-]?secret[_-]?access[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|secret[_-]?key|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x[_-]?github[_-]?token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)([\[{"'])/gi;
 const AUTHORIZATION_HEADER =
   /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
 const AUTHORIZATION_LOG_BOUNDARY =

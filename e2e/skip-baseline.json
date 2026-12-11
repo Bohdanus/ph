@@ -25,7 +25,29 @@
         "frames publish in order and survive device loss, then fall back to the CPU"
       ],
       "projectName": "Google Chrome",
-      "platforms": ["linux"]
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "3b9f95edd6721ec82324-103773e76b9fa5b587e1",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite-cache.spec.ts",
+      "titlePath": [
+        "WebGPU caching compositor (PEWORK-88)",
+        "resident tiles are reused, evicted safely, and match the CPU reference; latency recorded"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "9c011c1504164bf9a1fc-f1df21a2fa74814ce21d",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite.spec.ts",
+      "titlePath": [
+        "WebGPU composition kernels (PEWORK-88)",
+        "normal composition and translation match the CPU references across banks and seams"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     },
     {
       "specId": "8aacc00ed9d320747112-a50e9f63385faaf6da3d",
@@ -36,7 +58,26 @@
         "fallback (software) adapter: exact or refused, never wrong"
       ],
       "projectName": "Google Chrome",
-      "platforms": ["macos"]
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "specId": "8aacc00ed9d320747112-d4973eecf4f9bcff3a34",
+      "projectId": "Google Chrome",
+      "file": "webgpu-storage-self-test.spec.ts",
+      "titlePath": ["WebGPU storage-format self-test (PEWORK-212)", "default adapter: exact or refused, never wrong"],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "f4dc4048cf35091f87b5-733c0c90b66f467801eb",
+      "projectId": "Google Chrome",
+      "file": "render-worker-present.spec.ts",
+      "titlePath": [
+        "presenting from the render worker (PEWORK-88 slice 7)",
+        "a device lost at a present is replaced, the canvas configured for the new device, and presents stay correct"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

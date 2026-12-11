@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useApplyCurves } from '../../../hooks/useApplyCurves.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
@@ -8,6 +8,7 @@ import { editableKnots } from '../../../util/curve-editor-model.ts';
 import type { CurveKnot } from '../../../util/pchip-curve.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 import CurveEditor from './CurveEditor.tsx';
+import { RasterCommandNotice } from '../RasterCommandNotice.tsx';
 
 const CHANNEL_LABELS: Record<CurvesChannel, string> = { rgb: 'RGB', red: 'Red', green: 'Green', blue: 'Blue' };
 const CHANNEL_STROKES: Record<CurvesChannel, string> = {
@@ -20,10 +21,15 @@ const CHANNEL_STROKES: Record<CurvesChannel, string> = {
 /**
  * `Image ▸ Adjustments ▸ Curves`. Edits are held in the tool args and committed once, on Apply, as a
  * single history entry. There is no live canvas preview yet: Photoshop has one, this panel does not.
+ *
+ * Nothing is refused silently. The hook's `status` is shown beside Apply: the reason known in
+ * advance (the background image, a locked layer, the pixel limit), which also disables Apply, or the
+ * reason the last Apply was refused for, with Apply enabled again.
  */
 const Curves: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
-  const { applyCurves } = useApplyCurves();
+  const { applyCurves, refusal, status } = useApplyCurves();
+  const statusId = useId();
   const [channel, setChannel] = useState<CurvesChannel>('rgb');
 
   const args = toolArgs as CurvesToolArgs;
@@ -67,7 +73,9 @@ const Curves: React.FC<{}> = () => {
           type="button"
           className={PRIMARY_BUTTON}
           onClick={() => void applyCurves(curves)}
-          disabled={unchanged}
+          disabled={unchanged || refusal !== null}
+          title={refusal?.message}
+          aria-describedby={status ? statusId : undefined}
           data-testid="curves-apply"
         >
           Apply
@@ -82,6 +90,7 @@ const Curves: React.FC<{}> = () => {
           Reset
         </button>
       </div>
+      <RasterCommandNotice id={statusId} refusal={status} />
     </div>
   );
 };

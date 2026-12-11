@@ -2,7 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useInvertLayer } from '../useInvertLayer.ts';
 
-const updateLayerByTool = vi.hoisted(() => vi.fn(async () => undefined));
+const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
 const stageProcessorInput = vi.hoisted(() => vi.fn());
 const getSelectionProcessorSnapshot = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
@@ -21,7 +21,11 @@ vi.mock('../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ updateLayerByTool }),
 }));
 
-vi.mock('../../contexts/presentation-evaluator.ts', () => ({ stageProcessorInput }));
+// Only staging is stubbed: the pixel-limit precheck reads the real presentation bounds.
+vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
+  stageProcessorInput,
+}));
 
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
@@ -29,6 +33,9 @@ vi.mock('../../util/selection.ts', async (importOriginal) => ({
 }));
 
 const bitmap = { width: 10, height: 10 };
+const pos = { x: 0, y: 0, width: 10, height: 10 };
+// The fields the pixel-limit precheck reads to size the raster the command would stage.
+const geometry = { pos, operations: [] };
 const selection = {
   id: 'sel-1',
   isActive: true,
@@ -38,12 +45,13 @@ const selection = {
 
 const run = async () => {
   const { result } = renderHook(() => useInvertLayer());
-  await result.current.invertActiveLayer();
+  return result.current.invertActiveLayer();
 };
+const codeOf = (result: Awaited<ReturnType<typeof run>>) => (result.ok ? null : result.refusal.code);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  storeState.layers = { 'layer-1': { id: 'layer-1', bitmap } };
+  storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry } };
   storeState.activeLayerId = 'layer-1';
   storeState.selections = [];
   storeState.activeSelectionId = null;
@@ -52,7 +60,7 @@ beforeEach(() => {
 
 describe('useInvertLayer', () => {
   it('inverts the whole active layer as one tool action when nothing is selected', async () => {
-    await run();
+    expect(await run()).toEqual({ ok: true });
 
     expect(stageProcessorInput).not.toHaveBeenCalled();
     expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({ id: 'layer-1', toolArgs: { toolName: 'invert' } });
@@ -76,29 +84,26 @@ describe('useInvertLayer', () => {
   });
 
   it('refuses the bedrock layer, as every raster tool does', async () => {
-    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, isBedrock: true } };
+    storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry, isBedrock: true, visible: true } };
 
-    await run();
-
+    expect(codeOf(await run())).toBe('background');
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 
   it("leaves another tool's uncommitted preview on the layer alone", async () => {
     storeState.previewLayers.current = { 'layer-1': { layer: {}, toolArgs: { toolName: 'levels' } } };
 
-    await run();
-
+    expect(codeOf(await run())).toBe('pending-preview');
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['no active layer', () => (storeState.activeLayerId = null)],
-    ['a layer with no pixels', () => (storeState.layers = { 'layer-1': { id: 'layer-1' } })],
-  ])('does nothing with %s', async (_label, arrange) => {
+    ['no active layer', 'no-layer', () => (storeState.activeLayerId = null)],
+    ['a layer with no pixels', 'no-pixels', () => (storeState.layers = { 'layer-1': { id: 'layer-1', ...geometry } })],
+  ])('refuses %s with a reason', async (_label, code, arrange) => {
     arrange();
 
-    await run();
-
+    expect(codeOf(await run())).toBe(code);
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });
 
@@ -110,8 +115,7 @@ describe('useInvertLayer', () => {
     });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    await run();
-
+    expect(codeOf(await run())).toBe('stage-failed');
     expect(updateLayerByTool).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledTimes(1);
     consoleError.mockRestore();
