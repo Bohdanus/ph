@@ -388,9 +388,17 @@ describe('E2E timeout contract', () => {
       } else {
         expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
       }
-      const browserVersionStep = job.includes('- name: Record browser version') ? 1 : 0;
+      const recordVersion = job.indexOf('- name: Record browser version');
+      if (recordVersion >= 0) {
+        // The version comes from the pinned setup action's own output, which the job already
+        // verifies, so recording it neither needs the executable path nor relaunches Chrome.
+        const recordBlock = job.slice(recordVersion, job.indexOf('\n      - name:', recordVersion + 1));
+        expect(recordBlock).toContain('PLAYWRIGHT_CHROME_VERSION: ${{ steps.setup-chrome.outputs.chrome-version }}');
+        expect(recordBlock).not.toContain('PLAYWRIGHT_CHROME_PATH');
+        expect(recordBlock).not.toContain('execFileSync');
+      }
       const explicitBrowserPathCount = (job.match(/PLAYWRIGHT_CHROME_PATH:/g) ?? []).length;
-      expect(explicitBrowserPathCount).toBe(exportPinnedPath >= 0 ? 0 : testCommands.length + 1 + browserVersionStep);
+      expect(explicitBrowserPathCount).toBe(exportPinnedPath >= 0 ? 0 : testCommands.length + 1);
       expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
     }
   });
