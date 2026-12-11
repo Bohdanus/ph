@@ -226,12 +226,58 @@ describe('the Filter Gallery draft belongs to the layer it was previewed on', ()
     expect(storeState.previewLayers.current.a).toBe(installed);
   });
 
+  it('does not apply an old preview after a same-id layer is replaced', async () => {
+    const hook = render();
+    preview(hook);
+    const stale = hook.result.current;
+    const installed = storeState.previewLayers.current.a;
+
+    // The slot still has the old record, but the committed source layer now owns a different
+    // source-less bitmap under the same id. The draft must not retarget that replacement.
+    storeState.layers = { ...storeState.layers, a: layer('a') };
+    hook.rerender();
+
+    expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreview).not.toHaveBeenCalled();
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await stale.applyStack(invertStack);
+    });
+    expect(codeOf(applied)).toBe('nothing-to-apply');
+    expect(storeState.previewLayers.current.a).toBe(installed);
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+
+  it('fences callbacks from a closed draft after a new draft opens on the same layer', async () => {
+    const hook = render();
+    preview(hook);
+    const old = hook.result.current;
+
+    act(() => old.cancelPreview());
+    expect(storeState.previewLayers.current.a).toBeUndefined();
+    expect(preview(hook)).toEqual({ ok: true });
+    const currentPreview = storeState.previewLayers.current.a;
+
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await old.applyStack(invertStack);
+    });
+    act(() => old.cancelPreview());
+
+    expect(codeOf(applied)).toBe('nothing-to-apply');
+    expect(storeState.previewLayers.current.a).toBe(currentPreview);
+    expect(tempUpdateLayer).toHaveBeenCalledTimes(2);
+    expect(cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('a');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+
   it('keeps the draft through changes that leave its layer active, such as a new history state', async () => {
     const hook = render();
     preview(hook);
 
     storeState.historyIndex = 4;
-    storeState.layers = { ...storeState.layers, a: { ...layer('a') } };
+    const currentA = storeState.layers.a as ReturnType<typeof layer>;
+    storeState.layers = { ...storeState.layers, a: { ...currentA } };
     hook.rerender();
 
     expect(onDraftDiscarded).not.toHaveBeenCalled();
@@ -245,7 +291,8 @@ describe('the Filter Gallery draft belongs to the layer it was previewed on', ()
     const hook = render();
     expect(codeOf(preview(hook))).toBe('locked');
 
-    storeState.layers = { a: layer('a'), b: layer('b') };
+    const lockedA = storeState.layers.a as ReturnType<typeof layer>;
+    storeState.layers = { ...storeState.layers, a: { ...lockedA, locked: false } };
     hook.rerender();
     expect(onDraftDiscarded).not.toHaveBeenCalled();
     expect(await apply(hook)).toEqual({ ok: true });
