@@ -31,9 +31,13 @@
  * `canvas-attached`, a composite's `output` (pixels, a present to the canvas, or both), frames
  * whose `pixels` is null when only presented, with `presented` and canvas counts, and the
  * `present-unavailable` refusal.
+ *
+ * Version 5 (PEWORK-88, eviction in a real worker) added `initialize.tileStoreBytes`, the tile
+ * store's byte budget (optional, within `MIN_TILE_STORE_BYTES` and `MAX_TILE_STORE_BYTES`), and
+ * the tile store's occupancy in every frame's stats.
  */
 
-export const WORKER_PROTOCOL_VERSION = 4;
+export const WORKER_PROTOCOL_VERSION = 5;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';
@@ -67,6 +71,11 @@ export type TileOperation = Readonly<{ kind: 'invert-rgb' }> | Readonly<{ kind: 
 export type InitializeRequest = MessageIdentity & {
   type: 'initialize';
   protocolVersion: number;
+  /**
+   * Byte budget of the worker's tile store, within `MIN_TILE_STORE_BYTES` and
+   * `MAX_TILE_STORE_BYTES`. Absent: the worker's default (256 MiB). The store starts empty.
+   */
+  tileStoreBytes?: number;
 };
 
 export type ExecuteRequest = MessageIdentity & {
@@ -248,6 +257,11 @@ export type CompositeFrameStats = {
    * WebGPU configurations in total. Null when no canvas is attached.
    */
   canvas: { context: 'webgpu' | '2d' | null; presents: number; configurations: number } | null;
+  /**
+   * The worker's tile store when the frame was posted: its byte budget, the bytes and entries it
+   * held, and its evictions since the store was created (at worker start or by `initialize`).
+   */
+  tileStore: { budgetBytes: number; bytes: number; entries: number; evictions: number };
 };
 
 /** A composite that will never be published because a newer revision superseded it. */
@@ -331,6 +345,25 @@ export const MAX_COMPOSITE_TILES = 65_536;
 export const MAX_COMPOSITE_LAYERS = 64;
 /** Longest string tile id. */
 export const MAX_TILE_ID_LENGTH = 128;
+/** Smallest tile store budget `initialize` accepts: 1 MiB, four 256-texel rgba32float tiles. */
+export const MIN_TILE_STORE_BYTES = 1024 * 1024;
+/** Largest tile store budget `initialize` accepts: 2 GiB. */
+export const MAX_TILE_STORE_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** Checks a tile store budget for `initialize`. Returns it, or throws `WorkerProtocolError`. */
+export function requireTileStoreBytes(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isSafeInteger(value) ||
+    value < MIN_TILE_STORE_BYTES ||
+    value > MAX_TILE_STORE_BYTES
+  ) {
+    throw new WorkerProtocolError(
+      `tileStoreBytes must be an integer from ${MIN_TILE_STORE_BYTES} to ${MAX_TILE_STORE_BYTES}`
+    );
+  }
+  return value;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
@@ -405,7 +438,7 @@ function parseCompositeGrid(value: unknown): CompositeGrid {
  * Checks the colour policy (contracts/color.ts, PH-04) on premultiplied samples: RGB finite
  * (it may be negative or exceed alpha), alpha finite in [0, 1].
  */
-function assertPremultipliedSamples(pixels: Float32Array, what: string): void {
+export function assertPremultipliedSamples(pixels: Float32Array, what: string): void {
   for (let i = 0; i < pixels.length; i += 4) {
     const a = pixels[i + 3];
     if (!Number.isFinite(pixels[i]) || !Number.isFinite(pixels[i + 1]) || !Number.isFinite(pixels[i + 2])) {
@@ -427,7 +460,24 @@ function requireTileId(value: unknown, field: string): TileId {
 /** Per request: each tile id's version, and whether its content was already given. */
 type IdUse = Map<TileId, { version: number; content: boolean }>;
 
-function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string, ids: IdUse): CompositeTile[] {
+/** How the sender checks a request before posting it. See `parseWorkerRequest`. */
+export type ParseRequestOptions = {
+  /**
+   * True for identified tile content the sender will NOT post, because it sends a reference to
+   * an earlier upload instead. Such content is still checked for shape (a Float32Array of the
+   * tile's size), but its samples are not scanned: they do not cross the boundary, and the
+   * worker renders the upload it validated. The worker never passes this option.
+   */
+  notSent?: (tileId: TileId, tileVersion: number) => boolean;
+};
+
+function parseCompositeTiles(
+  value: unknown,
+  grid: CompositeGrid,
+  field: string,
+  ids: IdUse,
+  options: ParseRequestOptions
+): CompositeTile[] {
   if (!Array.isArray(value)) throw new WorkerProtocolError(`${field} must be an array`);
   const tilesX = Math.ceil(grid.width / grid.tileSize);
   const tilesY = Math.ceil(grid.height / grid.tileSize);
@@ -472,7 +522,9 @@ function parseCompositeTiles(value: unknown, grid: CompositeGrid, field: string,
     if (content.length !== w * h * 4) {
       throw new WorkerProtocolError(`${at} must hold ${w} x ${h} x 4 samples`);
     }
-    assertPremultipliedSamples(content, at);
+    if (!identity || !options.notSent?.(identity.tileId, identity.tileVersion)) {
+      assertPremultipliedSamples(content, at);
+    }
     return identity
       ? { tx, ty, content: localFloat32(content), ...identity }
       : { tx, ty, content: localFloat32(content) };
@@ -486,7 +538,7 @@ function requireOffset(value: unknown, field: string): number {
   return value;
 }
 
-function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec {
+function parseCompositeSpec(value: unknown, grid: CompositeGrid, options: ParseRequestOptions): CompositeSpec {
   if (!isRecord(value)) throw new WorkerProtocolError('spec must be an object');
   const ids: IdUse = new Map();
   if (value.mode === 'translate') {
@@ -494,7 +546,7 @@ function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec 
       mode: 'translate',
       dx: requireOffset(value.dx, 'dx'),
       dy: requireOffset(value.dy, 'dy'),
-      tiles: parseCompositeTiles(value.tiles, grid, 'source', ids),
+      tiles: parseCompositeTiles(value.tiles, grid, 'source', ids, options),
     };
   }
   if (value.mode === 'normal') {
@@ -510,7 +562,7 @@ function parseCompositeSpec(value: unknown, grid: CompositeGrid): CompositeSpec 
         if (typeof opacity !== 'number' || !(opacity >= 0 && opacity <= 1)) {
           throw new WorkerProtocolError(`layer ${n} opacity must be a number in [0, 1]`);
         }
-        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`, ids) };
+        return { opacity, tiles: parseCompositeTiles(layer.tiles, grid, `layer ${n}`, ids, options) };
       }),
     };
   }
@@ -552,15 +604,25 @@ function parseOperation(value: unknown): TileOperation {
 /**
  * Validates a request as the worker receives it and returns a new object holding only the
  * known fields. The tile pixels are the received (already transferred) array, not a copy.
+ *
+ * Every sample that is posted is checked, on both sides. A sender checking a request before
+ * posting it may name, with `options.notSent`, identified content it will replace by a
+ * reference; that content's shape is checked but not its samples (PEWORK-88 slice 8).
  */
-export function parseWorkerRequest(value: unknown): WorkerRequest {
+export function parseWorkerRequest(value: unknown, options: ParseRequestOptions = {}): WorkerRequest {
   if (!isRecord(value)) throw new WorkerProtocolError('request must be an object');
   const identity = requireIdentity(value);
   switch (value.type) {
     case 'initialize': {
       const protocolVersion = value.protocolVersion;
       if (typeof protocolVersion !== 'number') throw new WorkerProtocolError('protocolVersion must be a number');
-      return { ...identity, type: 'initialize', protocolVersion };
+      if (value.tileStoreBytes === undefined) return { ...identity, type: 'initialize', protocolVersion };
+      return {
+        ...identity,
+        type: 'initialize',
+        protocolVersion,
+        tileStoreBytes: requireTileStoreBytes(value.tileStoreBytes),
+      };
     }
     case 'execute': {
       const operationId = requireString(value.operationId, 'operationId');
@@ -590,7 +652,7 @@ export function parseWorkerRequest(value: unknown): WorkerRequest {
         operationId,
         revision,
         grid,
-        spec: parseCompositeSpec(value.spec, grid),
+        spec: parseCompositeSpec(value.spec, grid, options),
         output: parseCompositeOutput(value.output),
       };
     }
@@ -683,6 +745,17 @@ function parseFrameStats(value: unknown, path: 'gpu' | 'cpu'): CompositeFrameSta
     tilesReferenced: requireNonNegative(value.tilesReferenced, 'tilesReferenced'),
     gpu,
     canvas: parseCanvasStats(value.canvas),
+    tileStore: parseTileStoreStats(value.tileStore),
+  };
+}
+
+function parseTileStoreStats(value: unknown): CompositeFrameStats['tileStore'] {
+  if (!isRecord(value)) throw new WorkerProtocolError('frame tile store stats must be an object');
+  return {
+    budgetBytes: requireNonNegative(value.budgetBytes, 'tile store budgetBytes'),
+    bytes: requireNonNegative(value.bytes, 'tile store bytes'),
+    entries: requireNonNegative(value.entries, 'tile store entries'),
+    evictions: requireNonNegative(value.evictions, 'tile store evictions'),
   };
 }
 

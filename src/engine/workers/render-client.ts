@@ -37,6 +37,15 @@
  *    resend.
  *  - To resend, the client keeps references to the caller's tile arrays (never copies) until the
  *    composite ends.
+ *  - Validation (slice 8): the client checks every sample it posts, and only those. Content it
+ *    sends as a reference is checked for shape (a Float32Array of the tile's size) but its samples
+ *    are not scanned: they do not cross the boundary, and the worker renders the upload it
+ *    validated. So the copy-on-write rule is the caller's to keep: if it changes the content of a
+ *    `tileId@tileVersion` after uploading it, references go on rendering the old upload, and the
+ *    change is not detected. It never was in effect: before this, the client scanned the new
+ *    content, and the worker still rendered the old. If such content has to be uploaded later (a
+ *    resend after `unknown-tile` forgets what the worker held), it is scanned then, before
+ *    anything is posted; a resend that fails the scan ends as `error` `invalid-request`.
  *
  * Presenting (PEWORK-88 slice 7). `attachCanvas()` transfers an OffscreenCanvas (from
  * `transferControlToOffscreen()`) to the current worker; the page keeps the placeholder canvas.
@@ -71,7 +80,9 @@ import {
   type UnknownTile,
   type UploadTile,
   WorkerProtocolError,
+  assertPremultipliedSamples,
   assertTilePayload,
+  requireTileStoreBytes,
   WORKER_PROTOCOL_VERSION,
   type RefusedResponse,
   type StaleResponse,
@@ -182,6 +193,8 @@ type CompositePending = PendingBase & {
    * holding the caller's arrays. Kept for a resend.
    */
   full: CompositeSpec;
+  /** Ids whose content in `full` was not scanned, because it was to go as a reference. */
+  unscanned: Set<TileId>;
   output: CompositeOutput;
   resent: boolean;
   resolve: (outcome: CompositeOutcome) => void;
@@ -197,6 +210,12 @@ export type RenderClientOptions = {
   startTimeoutMs?: number;
   /** Most tile ids remembered as sent, least recently used forgotten first. Defaults to `MAX_TRACKED_TILE_IDS`. */
   maxTrackedTileIds?: number;
+  /**
+   * Byte budget of each worker's tile store, sent with `initialize`; from `MIN_TILE_STORE_BYTES`
+   * to `MAX_TILE_STORE_BYTES`. Defaults to the worker's (256 MiB). The constructor throws
+   * `WorkerProtocolError` for a value out of range.
+   */
+  tileStoreBytes?: number;
 };
 
 export function defaultCreateWorker(): WorkerLike {
@@ -212,6 +231,7 @@ export class RenderClient {
   private readonly createWorker: () => WorkerLike;
   private readonly startTimeoutMs: number;
   private readonly maxTrackedTileIds: number;
+  private readonly tileStoreBytes: number | undefined;
   private worker: WorkerLike | null = null;
   private generation = 0;
   private state: ClientState = 'idle';
@@ -239,6 +259,8 @@ export class RenderClient {
     this.createWorker = options.createWorker ?? defaultCreateWorker;
     this.startTimeoutMs = options.startTimeoutMs ?? 10_000;
     this.maxTrackedTileIds = options.maxTrackedTileIds ?? MAX_TRACKED_TILE_IDS;
+    this.tileStoreBytes =
+      options.tileStoreBytes === undefined ? undefined : requireTileStoreBytes(options.tileStoreBytes);
   }
 
   getState(): ClientState {
@@ -290,7 +312,11 @@ export class RenderClient {
         this.startTimeoutMs
       );
       this.startWaiter = { resolve, timer };
-      worker.postMessage({ ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION }, []);
+      const budget = this.tileStoreBytes === undefined ? {} : { tileStoreBytes: this.tileStoreBytes };
+      worker.postMessage(
+        { ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION, ...budget },
+        []
+      );
     });
   }
 
@@ -347,23 +373,36 @@ export class RenderClient {
    * Composites one document revision in the worker. Revisions must strictly increase per worker.
    * Tile content the worker may not hold is copied and the copies are transferred; the caller's
    * arrays stay attached. Throws `WorkerProtocolError` for a malformed request, before anything
-   * is sent.
+   * is sent. Content sent as a reference is checked for shape, not samples (see the file comment).
    */
   composite(input: CompositeInput): { operationId: string; done: Promise<CompositeOutcome> } {
     const operationId = `op-${this.generation}-${this.nextId++}`;
     if (this.state !== 'ready' || !this.worker) {
       return { operationId, done: Promise.resolve({ status: 'failed', message: `client is ${this.state}` }) };
     }
-    // Validates the caller's request, so a malformed one throws here and sends nothing.
-    const parsed = parseWorkerRequest({
-      ...this.identity(),
-      type: 'composite',
-      operationId,
-      revision: input.revision,
-      grid: input.grid,
-      spec: firstUseContent(input.spec, input.grid),
-      output: input.output ?? { pixels: true, present: false },
-    }) as CompositeRequest;
+    // Validates the caller's request, so a malformed one throws here and sends nothing. Samples
+    // are scanned only for content that will be posted (see the file comment).
+    const unscanned = new Set<TileId>();
+    const parsed = parseWorkerRequest(
+      {
+        ...this.identity(),
+        type: 'composite',
+        operationId,
+        revision: input.revision,
+        grid: input.grid,
+        spec: firstUseContent(input.spec, input.grid),
+        output: input.output ?? { pixels: true, present: false },
+      },
+      {
+        // Called only once the grid has been validated. Mirrors the choice `postComposite` makes.
+        notSent: (tileId, tileVersion) => {
+          const reference =
+            this.sentGrid !== null && sameGrid(this.sentGrid, input.grid) && this.sentTiles.get(tileId) === tileVersion;
+          if (reference) unscanned.add(tileId);
+          return reference;
+        },
+      }
+    ) as CompositeRequest;
     if (parsed.output.present && !this.canvasPosted) {
       throw new WorkerProtocolError('present asked for, but no canvas is attached to this worker');
     }
@@ -379,6 +418,7 @@ export class RenderClient {
       revision: parsed.revision,
       grid: parsed.grid,
       full: parsed.spec,
+      unscanned,
       output: parsed.output,
       resent: false,
       width: parsed.grid.width,
@@ -388,13 +428,32 @@ export class RenderClient {
       resolve,
     };
     this.pending.set(operationId, p);
-    this.postComposite(p);
+    try {
+      this.postComposite(p);
+    } catch (e) {
+      this.pending.delete(operationId);
+      throw e;
+    }
     return { operationId, done };
   }
 
-  /** Posts a pending composite, choosing per identified tile between a reference and its content. */
+  /**
+   * Posts a pending composite, choosing per identified tile between a reference and its content.
+   * Throws, before posting or recording anything, if content it must now upload was not scanned
+   * and breaks the colour policy.
+   */
   private postComposite(p: CompositePending): void {
-    if (!this.sentGrid || !sameGrid(this.sentGrid, p.grid)) {
+    const gridChanged = !this.sentGrid || !sameGrid(this.sentGrid, p.grid);
+    if (p.unscanned.size > 0) {
+      for (const t of contentTiles(p.full)) {
+        if (!('tileId' in t) || !p.unscanned.has(t.tileId)) continue;
+        if (gridChanged || this.sentTiles.get(t.tileId) !== t.tileVersion) {
+          assertPremultipliedSamples(t.content, `tile id ${t.tileId}`);
+          p.unscanned.delete(t.tileId);
+        }
+      }
+    }
+    if (gridChanged) {
       // The worker clears its tile store when the grid changes.
       this.sentTiles.clear();
       this.sentGrid = p.grid;
@@ -474,7 +533,12 @@ export class RenderClient {
     p.resent = true;
     this.tileTraffic.resends++;
     this.pending.set(p.operationId, p);
-    this.postComposite(p);
+    try {
+      this.postComposite(p);
+    } catch (e) {
+      // Content first scanned now (it went as a reference before) breaks the colour policy.
+      this.settle(p, { status: 'error', code: 'invalid-request', message: e instanceof Error ? e.message : String(e) });
+    }
   }
 
   /**
@@ -799,6 +863,12 @@ export class RenderClient {
 
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
   return a.width === b.width && a.height === b.height && a.tileSize === b.tileSize;
+}
+
+/** The tiles of a validated spec that carry a Float32Array. */
+function contentTiles(spec: CompositeSpec): (AnonymousTile | UploadTile)[] {
+  const lists = spec.mode === 'translate' ? [spec.tiles] : spec.layers.map((l) => l.tiles);
+  return lists.flat().filter((t): t is AnonymousTile | UploadTile => 'content' in t && typeof t.content !== 'string');
 }
 
 /**

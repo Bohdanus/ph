@@ -386,6 +386,8 @@ its first context type, so a frame from the other path is refused `present-unava
 
 `e2e/render-worker-present.spec.ts` reads the canvas back **in the test only**: two animation
 frames after the reply, the page draws the placeholder into a 2D canvas and calls `getImageData`.
+(Since slice 8 it reads once per animation frame until the expected frame shows; see
+[slice 8](#slice-8-scanning-only-what-is-sent-2026-12-11).)
 Expected values are the CPU reference converted with the display policy. The comparison is in
 premultiplied 8-bit units, with tolerances fixed beforehand: alpha within 1, colour within 2 (the
 canvas's rounding, the probe's unpremultiply rounding, and on the 2D path the table or the 2D
@@ -444,7 +446,8 @@ What this shows:
   reference names content that was validated when it was uploaded, so skipping that scan for
   references would bring a warm 2048² present to roughly 7 ms (an estimate from the measured
   ack minus post, not measured). Not done here: it changes slice 6's
-  rule that the whole request is validated before anything is sent.
+  rule that the whole request is validated before anything is sent. Done in slice 8 (below):
+  6.8 and 6.9 ms measured.
 - **On the CPU path presenting saves little.** The composite dominates, and the worker's encode
   and put cost about what the transfer, main-thread encode and put cost. What it buys is a main
   thread free of the 40 ms encode at 2048².
@@ -470,7 +473,9 @@ here tells the two apart.
 
 **Not verified.**
 
-- **Display timing.** The animation-frame bound is not a measured on-screen time.
+- **Display timing.** The animation-frame bound is not a measured on-screen time. Slice 8 found
+  that after two presents a few milliseconds apart the placeholder showed the newest a frame
+  after the reply.
 - **HDR and wide-gamut output.** The canvas is standard-range sRGB; an extended-range or
   display-p3 canvas is not tried.
 - **Other GPUs and browsers.** Only Chrome on Apple metal-3; OffscreenCanvas with WebGPU in other
@@ -481,6 +486,120 @@ here tells the two apart.
 - **The revision guard at the present point** cannot be reached by any message order, so no test
   makes it fire.
 
+## Slice 8: scanning only what is sent (2026-12-11)
+
+The client no longer scans the samples of tiles it sends as references. It scans exactly what
+crosses the boundary: every sample of every upload and plain tile, as the worker does on
+receipt. References are still checked for geometry, id and version rules, and the shape of the
+caller's array. The rules, the resend case and the copy-on-write consequence are in
+[the worker report](ph-worker-capability-report.md#what-is-scanned-pework-88-slice-8).
+
+**Latency again,** same test, method and machine as slice 7 (two runs; frame interval 16.6 to
+16.8 ms). Every warm frame still sent 48 or 192 references, and on the GPU uploaded nothing:
+
+| Path | Size  | post        | present, ack | present, next frame | readback, frame | readback, put | readback, next frame |
+| ---- | ----- | ----------- | ------------ | ------------------- | --------------- | ------------- | -------------------- |
+| GPU  | 1024² | 0.1, 0.1 ms | 4.0, 4.2 ms  | 16.6, 16.6 ms       | 12.1, 11.2 ms   | 24.7, 24.2 ms | 24.8, 24.4 ms        |
+| GPU  | 2048² | 0.2, 0.2    | 6.8, 6.9     | 16.7, 16.6          | 39.8, 32.0      | 81.0, 72.8    | 81.1, 73.0           |
+| CPU  | 1024² | 0.1, 0.1    | 39.1, 37.9   | 50.0, 50.1          | 29.7, 29.8      | 39.9, 40.0    | 50.0, 50.0           |
+| CPU  | 2048² | 0.2, 0.2    | 150.2, 149.0 | 150.4, 149.1        | 121.3, 116.6    | 163.3, 157.0  | 163.4, 157.1         |
+
+Against slice 7:
+
+- **post** fell to 0.1 ms at 1024² (was 6.5 to 6.6 ms) and to 0.2 ms at 2048² (was 25.2 to
+  26.7 ms), on both paths. It is now O(tiles).
+- **GPU present, ack** fell from 9.7 and 10.0 to 4.0 and 4.2 ms at 1024², and from 31.7 and
+  31.5 to 6.8 and 6.9 ms at 2048², as slice 7 estimated. A warm 2048² present now fits in one
+  animation frame: the next frame callback comes at 16.7 ms, not 31.7.
+- **GPU readback, frame** fell from 16.2 and 15.5 to 12.1 and 11.2 ms at 1024², and from 59.5
+  and 54.1 to 39.8 and 32.0 ms at 2048². What remains is the readback, its two copies in the
+  worker, the transfer and the client's finiteness scan of the pixels it receives.
+- **On the CPU path** ack fell by about the same as post (about 5 ms at 1024², 26 ms at 2048²).
+  The composite still dominates.
+
+**Other per-pixel passes on the warm path,** checked and kept:
+
+- The client scans a frame's pixels for finiteness only when the frame carries pixels; a
+  present-only reply skips it. The pixels it scans have crossed.
+- The GPU readback copies the mapped range, then copies it row by row to drop the row padding.
+  These are copies of what crosses, not checks.
+- On the CPU path the reference compositor checks each input sample inside its compositing loop,
+  not in a separate pass, and scans the result, which is new data. It is the shared CPU oracle,
+  so it is not changed here.
+
+Only the client's scan of referenced content was removed: it checked samples that never cross.
+
+**The flaky slice 7 present tests: display timing, not ordering.** In "presents reach the canvas
+in revision order", the canvas check after the 8-present burst failed on the GPU with a
+deviation of 255: in 6 of 20 runs, and 2 of 20 in another series. "A device lost at a present"
+failed the same way once in 10 runs, at the present retried on a new device. Both checks read
+the placeholder two animation frames after the reply.
+
+- **Evidence.** A diagnostic copy of the order test wrapped the worker to log every canvas
+  texture taken, every submit and every probe-buffer map. It read the placeholder every animation
+  frame for 30 frames, labelling each read with the revision it matched. Over 52 bursts:
+  - the worker took a new texture for each present (revisions 1 and 8, about 3 ms apart), never
+    the same one twice. It took revision 8's only after revision 1's present had finished on the
+    GPU: one submit each, in revision order;
+  - the placeholder showed revision 1 and then, a frame later, revision 8, or revision 8 at
+    once. It never showed revision 8 and then an older one, never anything else, and kept revision
+    8 for the rest of the 30 frames.
+
+  Read the same way, the device-loss test showed the previous revision first, then the right one,
+  in 26 of 30 runs at each of its two retried presents. Each of those takes two textures a few
+  milliseconds apart: the lost attempt's and the retry's. Its single presents always showed at
+  the first read. So the frame reply means the GPU finished the present, not that the placeholder
+  shows it. After two presents close together the placeholder was a frame behind. Two animation
+  frames were not always enough: the second callback after the reply sometimes ran within 2 ms of
+  it.
+
+- **Fix** (test only). Every canvas check in `e2e/render-worker-present.spec.ts` now reads the
+  placeholder once per animation frame after the reply, until it shows the expected frame, at
+  most 10 reads, and then 3 more. Each read is labelled with the frame it matches. The checks now
+  also assert that before the expected frame the canvas shows only frames presented earlier (or
+  nothing): never a superseded or cancelled one, never a mix. They also assert that the expected
+  frame stays. The tolerances are unchanged. A failure message lists every read. In the burst,
+  cancel and device-loss checks the expected images are computed before the composites, so the
+  reads start right after the reply.
+- **Result**, `--repeat-each 20` on the spec's 5 tests other than latency (100 runs):
+  - before, 94 of 100: the GPU order test failed 6 times;
+  - after, 100 of 100. The first read showed the previous frame in 16 of 20 GPU bursts; in the
+    device-loss test, at the first retried present in 20 of 20 runs and at the second in 18 of
+    20; and in 4 of 20 CPU cancels, where two puts come close together. Every time the expected
+    frame showed by the second read and stayed.
+  - with only the burst check changed, the order test passed 40 of 40 (both paths), then 40 of
+    40 more on the GPU.
+
+**Mutation checks** (each applied, the named tests run, the file restored byte-identical):
+
+| Mutant                                                                  | Caught by                                                                                                                  |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| The parser skips the samples of every identified tile (no upload scan)  | 14 tests: client and worker refuse uploads with NaN, infinity or bad alpha (10), the resend test, and the parser tests (3) |
+| The parser never scans samples                                          | 23 tests: plain tiles and uploads, on the client and in the worker, and the parser's colour tests                          |
+| The client does not scan content a resend uploads                       | "scans content when a resend has to upload it"                                                                             |
+| The client takes every identified tile for a reference at `composite()` | 5 upload tests: the error no longer names where the tile is used (the scan before posting still refuses it)                |
+| The client scans references again, as in slice 7                        | "does not scan content it sends as a reference", and the resend test                                                       |
+
+## Eviction in a real worker (2026-12-11)
+
+Until now eviction and the automatic resend were proven only over the loopback and against the
+core, because the default 256 MiB store never filled. Protocol version 5 lets `initialize` set
+the store's budget (1 MiB to 2 GiB), and every frame reports the store's budget, bytes, entries
+and evictions. The rules are in
+[the worker report](ph-worker-capability-report.md#eviction-in-a-real-worker-protocol-version-5).
+
+In `e2e/render-worker-composite.spec.ts` the budget is 2 MiB. Two 1.5 MiB documents with tile ids
+are composited in turn, on the GPU and with WebGPU hidden:
+
+- **Resends:** from the third frame on, each frame found 16 of its 24 tiles evicted by the other
+  document. The worker refused it `unknown-tile`, and the client resent those 16 once.
+- **Frames:** every frame equalled the CPU reference, revisions stayed in order, and the store
+  never reported more than 2 MiB.
+- **A frame needing both documents** (3 MiB) rendered after one resend.
+
+Both paths gave the same counts. Removing the store's budget, the client's resend, or the worker's
+use of the `initialize` budget each fails the e2e.
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
@@ -488,14 +607,13 @@ The remaining PH-08 steps are open:
 - **Tile identity from the document.** Slice 6 built the mechanism; nothing in the application
   assigns ids yet. This waits for PH-06 (immutable tile content and read-set leases), whose
   content revisions are the natural `tileId@tileVersion`.
-- **Sizing the worker tile store.** It is a fixed 256 MiB. If one frame's working set exceeds
-  it, LRU thrashes, and every warm render becomes a refusal plus a resend: correct, but slow.
-- **Eviction in a real worker.** The default store never fills in the e2e, so eviction and the
-  automatic resend are proven only over the loopback and against the core.
+- **Sizing the worker tile store.** It is 256 MiB unless `initialize` names a budget (1 MiB to
+  2 GiB). Nothing sizes it from the document's working set yet. When one frame's working set
+  exceeds it, every warm render costs a refusal and a resend. A first try whose own uploads
+  evict its references ends `refused` (see
+  [Eviction in a real worker](#eviction-in-a-real-worker-2026-12-11)).
 - **Presenting from the application.** Slice 7 built the present path; nothing in the
   application attaches a canvas yet.
-- **The client's validation of referenced tiles.** It costs 25 ms of a 32 ms warm present at
-  2048² (slice 7).
 - **HDR display.** Presents clip to standard-range sRGB.
 - **Latency on other GPUs.**
 

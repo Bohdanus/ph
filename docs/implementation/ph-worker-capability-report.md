@@ -41,9 +41,11 @@ Deferred to later cards:
 
 ## Messages
 
-`WORKER_PROTOCOL_VERSION` is 4. A worker and a client of different versions refuse each other at
+`WORKER_PROTOCOL_VERSION` is 5. A worker and a client of different versions refuse each other at
 `initialize`. Version 2 added composites; version 3 added tile identity and frame stats; version
-4 added presenting to a canvas.
+4 added presenting to a canvas; version 5 added the tile store budget in `initialize` and the
+store's occupancy in frame stats (see
+[Eviction in a real worker](#eviction-in-a-real-worker-protocol-version-5)).
 
 The client sends `initialize`, `execute`, `composite`, `cancel`, `release`, `probe-capabilities`, `attach-canvas` and `dispose`.
 
@@ -149,7 +151,9 @@ carry a stable identity, are sent once, and are then referenced.
 
 A `tileId` is a string of 1 to 128 characters or a non-negative safe integer. A `tileVersion` is a
 non-negative safe integer. `tileId@tileVersion` names immutable content: new content needs a new
-version.
+version. This copy-on-write rule is the caller's to keep. A violation is not detected for a tile
+sent as a reference: the worker renders the upload it validated, and the changed array is never
+read (see [What is scanned](#what-is-scanned-pework-88-slice-8)).
 
 **Validation**, in addition to the version 2 rules. The parser rejects:
 
@@ -177,10 +181,11 @@ version.
   to it next (refused, rejected, superseded, cancelled). What the client records as sent is
   therefore what the worker holds, until eviction. A composite's references are resolved, and
   marked as used, before its uploads are stored, so its own uploads never evict what it reads.
-- **Memory bound:** the tile store holds at most `tileStoreBytes` of arrays, 256 MiB by default,
-  and evicts least recently used first. An upload larger than the whole budget is not kept.
-  Arrays can outlive their store entry only while a composite that resolved them is waiting or
-  running, or while the GPU compositor keeps them resident. Both are bounded: at most one waiting
+- **Memory bound:** the tile store holds at most its byte budget of arrays, and evicts least
+  recently used first. The budget is 256 MiB unless `initialize` names one (protocol version 5).
+  An upload larger than the whole budget is not kept. Arrays can outlive their store entry only
+  while a composite that resolved them is waiting or running, or while the GPU compositor keeps
+  them resident. Both are bounded: at most one waiting
   and one running composite, and the compositor's atlas budget.
 - **Grid change:** a composite with another grid clears the tile store, because edge-tile sizes
   depend on the grid and the session and device are replaced anyway. The revision order
@@ -188,7 +193,9 @@ version.
 - **Frame stats:** every frame carries `stats`:
   - `tilesWithContent` and `tilesReferenced`: entries in the request;
   - `gpu`: the compositor's `uploaded`, `reused` and `evicted` counts for the run that produced
-    it, or null on the CPU path.
+    it, or null on the CPU path;
+  - `tileStore` (version 5): the store when the frame was posted: `budgetBytes`, `bytes`,
+    `entries`, and `evictions` since the store was created.
 
   The worker reads the counts by wrapping the session's runner, so `CompositeSession` is
   unchanged.
@@ -242,9 +249,108 @@ sent references only, and the compositor uploaded nothing: 16 and 48 tiles were 
 The CPU path runs in parallel with the other e2e tests, so its numbers are noisy. With ids it
 saves the copy, transfer and validation of the tiles, but it still composites every sample.
 
-**Not covered by the e2e:** eviction and the automatic resend need a tile store smaller than the
-working set. The default store is 256 MiB, so they are proven only over the loopback and against
-the core.
+### Eviction in a real worker (protocol version 5)
+
+**Setting the budget.** `initialize` may carry `tileStoreBytes`: an integer from 1 MiB
+(`MIN_TILE_STORE_BYTES`) to 2 GiB (`MAX_TILE_STORE_BYTES`).
+
+- **Worker:** with a budget it starts an empty store of that size. Without one it keeps its
+  default, 256 MiB. Its parser rejects a value out of range. Like any `initialize` it cannot parse,
+  that message gets no answer, because there is no identity to answer to.
+- **Client:** it takes the budget as its `tileStoreBytes` option and sends it with every
+  `initialize`, after a restart too. Its constructor throws `WorkerProtocolError` for a value out
+  of range, so it never sends one.
+
+**A working set larger than the budget.** This is decided as follows:
+
+- **If the first try uploads nothing**, the frame renders after one resend. That is the case
+  when every tile the frame names was sent before. The worker refuses the tiles it no longer
+  holds. The client resends them with content and references the rest. The resend's references
+  resolve before its uploads are stored, so it cannot refuse itself. Each such frame costs a
+  refusal and a resend.
+- **If the first try also uploads**, its uploads can evict the tiles it referenced, because they
+  are stored after its references resolve. The resend then references tiles that are gone and
+  is refused again. The composite ends `refused` with `unknown-tile`, naming those tiles. Its
+  revision is not consumed, so the caller can send it again with content, or start a worker with
+  a larger budget.
+- **Either way the composite ends** after at most one resend: the client never resends twice.
+
+**Measured in the real worker** (`e2e/render-worker-composite.spec.ts`; Apple metal-3, and the
+CPU path with WebGPU hidden, identical counts). The budget is 2 MiB. Two documents of 384×256
+in 64-texel tiles are used, 24 tiles and 1.5 MiB each. They are translated in turn, then
+composited together as 2 layers (3 MiB):
+
+| Frame | Document          | Resent | Tiles with content / referenced | Store after: bytes, evictions so far |
+| ----- | ----------------- | ------ | ------------------------------- | ------------------------------------ |
+| 1     | A                 | no     | 24 / 0                          | 1.5 MiB, 0                           |
+| 2     | B                 | no     | 24 / 0                          | 2 MiB, 16                            |
+| 3–6   | A, B, A, B        | yes    | 16 / 8                          | 2 MiB, 16 more each                  |
+| 7     | A and B, 2 layers | yes    | 16 / 32                         | 2 MiB, 96                            |
+
+- **Frames:** every frame equalled the CPU reference. Translations matched exactly. The 2-layer
+  frame was within 2.4e-7 on the GPU and exact on the CPU.
+- **Order and traffic:** revisions came back in order. The client made 5 resends and dropped
+  nothing.
+- **Memory:** no frame reported more than 2 MiB in the store.
+
+The bound is checked when each frame is posted. A refusal carries no stats, but the store
+enforces its budget on every upload.
+
+**Tests and mutation checks.**
+
+- **Unit tests:**
+  - budget parsing: floor, ceiling and invalid values;
+  - the frame's store stats;
+  - the client sending and validating the budget;
+  - the worker preferring it to its own default;
+  - an invalid `initialize` left unanswered;
+  - both working-set cases above.
+- **Mutants**, each applied and the file restored byte-identical:
+  - the store ignoring its budget: the e2e fails in both scopes (store over the budget), and 10
+    unit tests fail;
+  - the client not resending: the e2e fails in both scopes (composites end `refused`), and 10
+    unit tests fail;
+  - the worker ignoring the budget in `initialize`: the e2e fails (budget 256 MiB), and 1 unit
+    test fails.
+
+### What is scanned (PEWORK-88 slice 8)
+
+Exactly the samples that cross the boundary are scanned against the colour policy, on both
+sides. Before slice 8 the client scanned every caller tile, references included: 25 ms per warm
+2048² composite of 3 layers, for samples it never sent.
+
+| Tile on the wire               | Client, before posting                                                          | Worker, on receipt                                 |
+| ------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Plain (anonymous) with content | geometry, shape and every sample                                                | the same                                           |
+| Upload                         | geometry, id and version rules, shape and every sample                          | the same                                           |
+| Reference                      | geometry, id and version rules, and the shape of the caller's array; no samples | geometry and id rules; size when resolved (misfit) |
+
+- **How:** the client parses its request with `parseWorkerRequest(request, { notSent })`, where
+  `notSent(id, version)` is true exactly for the content it will replace by a reference (same
+  grid, and that version is the one it last uploaded). The worker parses without the option.
+- **Content first uploaded later.** A resend after `unknown-tile` uploads content that went as a
+  reference before, so the client scans it then, before posting or recording anything. If it
+  fails, the composite ends as `error` with `invalid-request`, and nothing is posted. The same
+  scan covers any other way a skipped array could come to be uploaded.
+- **A broken contract.** If the caller changes the content of a `tileId@tileVersion` it has
+  uploaded, a reference still renders the upload, and the change is not reported, NaN included.
+  This was already the case in effect: before slice 8 the client scanned the new array, but the
+  worker rendered the old one.
+- **Other per-pixel passes on the warm reference path.** None that check something not sent.
+  The client's finiteness scan of a frame runs only when the frame carries pixels (a
+  present-only reply has none), and it checks what crossed. The worker resolves references in
+  O(tiles) and the compositor keeps them resident by identity. The readback path copies the
+  mapped float range twice (out of the mapping, then row by row to drop the row padding); that
+  is a copy of what crosses, not a check, and is left as it is. On the CPU path the reference
+  compositor checks input samples inside its compositing loop and scans its result, which is
+  new data; it is the shared CPU oracle and is not changed.
+- **Measured** (the slice 7 latency test, warm 3-layer 2048² composites of references, two runs;
+  the full table is in
+  [the WebGPU prototype report](ph-webgpu-prototype-report.md#slice-8-scanning-only-what-is-sent-2026-12-11)):
+  `composite()` returns in 0.2 ms (was 25.4 and 25.2 ms), and a GPU present is acknowledged in
+  6.8 and 6.9 ms (was 31.7 and 31.5 ms).
+
+**Tests:** `__tests__/render-worker-ref-validate.test.ts` (19) and 3 parser tests for `notSent`.
 
 ## Presenting (protocol version 4, PEWORK-88 slice 7)
 
@@ -325,15 +431,15 @@ WebGPU report.
 
 ## Buffer ownership
 
-| Transfer                   | Sender keeps                                    | Receiver owns                               | Release rule                                                                                                                                                                             |
-| -------------------------- | ----------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `execute.input.pixels`     | The caller's original array, never transferred. | A private copy, transferred to the worker.  | The caller's array stays the authoritative source. The client never transfers it, so it is never detached.                                                                               |
-| `result.output.pixels`     | Nothing. The worker drops its reference.        | The client, then the caller of `execute`.   | The worker has nothing to publish after it sends. If the client discards the result (cancel, stale), it is just dropped.                                                                 |
-| `composite` tile contents  | The caller's original arrays.                   | A private copy of each, transferred.        | Same rule as `execute`: validated first, then copied, so a malformed request sends nothing. Since version 3, only plain tiles and uploads carry content; a reference carries none.       |
-| Uploaded tiles (version 3) | The caller's original arrays.                   | The worker's tile store, by id.             | Kept until replaced by another version, evicted (LRU, byte budget), cleared by a grid change, or disposed. The worker never holds the only copy: the caller's array stays authoritative. |
-| `frame.pixels`             | Nothing. The session keeps no frame reference.  | The client, then the caller of `composite`. | Transferred. A frame view that does not own its whole buffer is copied first, so nothing else is transferred with it. Null when only a present was asked for.                            |
-| `attach-canvas.canvas`     | The placeholder `<canvas>` only.                | The worker, for good.                       | Transferred once. The worker keeps it until `dispose` or until it ends; a restart loses it, and the caller attaches a new one.                                                           |
-| `accepted` acknowledgement | n/a                                             | n/a                                         | Marks that the worker holds the input. It is required before progress or a result is believed.                                                                                           |
+| Transfer                   | Sender keeps                                    | Receiver owns                               | Release rule                                                                                                                                                                                                                      |
+| -------------------------- | ----------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute.input.pixels`     | The caller's original array, never transferred. | A private copy, transferred to the worker.  | The caller's array stays the authoritative source. The client never transfers it, so it is never detached.                                                                                                                        |
+| `result.output.pixels`     | Nothing. The worker drops its reference.        | The client, then the caller of `execute`.   | The worker has nothing to publish after it sends. If the client discards the result (cancel, stale), it is just dropped.                                                                                                          |
+| `composite` tile contents  | The caller's original arrays.                   | A private copy of each, transferred.        | Same rule as `execute`: validated first, then copied, so a malformed request sends nothing. Since version 3, only plain tiles and uploads carry content; a reference carries none, and since slice 8 its samples are not scanned. |
+| Uploaded tiles (version 3) | The caller's original arrays.                   | The worker's tile store, by id.             | Kept until replaced by another version, evicted (LRU, byte budget), cleared by a grid change, or disposed. The worker never holds the only copy: the caller's array stays authoritative.                                          |
+| `frame.pixels`             | Nothing. The session keeps no frame reference.  | The client, then the caller of `composite`. | Transferred. A frame view that does not own its whole buffer is copied first, so nothing else is transferred with it. Null when only a present was asked for.                                                                     |
+| `attach-canvas.canvas`     | The placeholder `<canvas>` only.                | The worker, for good.                       | Transferred once. The worker keeps it until `dispose` or until it ends; a restart loses it, and the caller attaches a new one.                                                                                                    |
+| `accepted` acknowledgement | n/a                                             | n/a                                         | Marks that the worker holds the input. It is required before progress or a result is believed.                                                                                                                                    |
 
 The render worker never holds the only copy of anything. After a restart or a worker failure, the
 caller resubmits from its own canonical store. The client keeps no copy of any tile. For an
