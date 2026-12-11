@@ -386,6 +386,8 @@ its first context type, so a frame from the other path is refused `present-unava
 
 `e2e/render-worker-present.spec.ts` reads the canvas back **in the test only**: two animation
 frames after the reply, the page draws the placeholder into a 2D canvas and calls `getImageData`.
+(Since slice 8 it reads once per animation frame until the expected frame shows; see
+[slice 8](#slice-8-scanning-only-what-is-sent-2026-12-11).)
 Expected values are the CPU reference converted with the display policy. The comparison is in
 premultiplied 8-bit units, with tolerances fixed beforehand: alpha within 1, colour within 2 (the
 canvas's rounding, the probe's unpremultiply rounding, and on the 2D path the table or the 2D
@@ -471,7 +473,9 @@ here tells the two apart.
 
 **Not verified.**
 
-- **Display timing.** The animation-frame bound is not a measured on-screen time.
+- **Display timing.** The animation-frame bound is not a measured on-screen time. Slice 8 found
+  that after two presents a few milliseconds apart the placeholder showed the newest a frame
+  after the reply.
 - **HDR and wide-gamut output.** The canvas is standard-range sRGB; an extended-range or
   display-p3 canvas is not tried.
 - **Other GPUs and browsers.** Only Chrome on Apple metal-3; OffscreenCanvas with WebGPU in other
@@ -525,12 +529,46 @@ Against slice 7:
 
 Only the client's scan of referenced content was removed: it checked samples that never cross.
 
-**Found, not fixed: the slice 7 order test is flaky on the GPU.** In "presents reach the canvas
-in revision order", the canvas probe after the 8-present burst sometimes sees another image
-(deviation 255): 3 of 12 runs with slice 7's code, 1 of 6 with slice 8's. The tiles there are
-anonymous, so slice 8 does not change that path. In the failing runs the frames, their order
-and the present counts were right (revisions 1 and 8 presented, 2 to 7 `stale`), so the suspect
-is the probe's two animation frames being too few for the placeholder to show the last present.
+**The flaky slice 7 present tests: display timing, not ordering.** In "presents reach the canvas
+in revision order", the canvas check after the 8-present burst failed on the GPU with a
+deviation of 255: in 6 of 20 runs, and 2 of 20 in another series. "A device lost at a present"
+failed the same way once in 10 runs, at the present retried on a new device. Both checks read
+the placeholder two animation frames after the reply.
+
+- **Evidence.** A diagnostic copy of the order test wrapped the worker to log every canvas
+  texture taken, every submit and every probe-buffer map. It read the placeholder every animation
+  frame for 30 frames, labelling each read with the revision it matched. Over 52 bursts:
+  - the worker took a new texture for each present (revisions 1 and 8, about 3 ms apart), never
+    the same one twice. It took revision 8's only after revision 1's present had finished on the
+    GPU: one submit each, in revision order;
+  - the placeholder showed revision 1 and then, a frame later, revision 8, or revision 8 at
+    once. It never showed revision 8 and then an older one, never anything else, and kept revision
+    8 for the rest of the 30 frames.
+
+  Read the same way, the device-loss test showed the previous revision first, then the right one,
+  in 26 of 30 runs at each of its two retried presents. Each of those takes two textures a few
+  milliseconds apart: the lost attempt's and the retry's. Its single presents always showed at
+  the first read. So the frame reply means the GPU finished the present, not that the placeholder
+  shows it. After two presents close together the placeholder was a frame behind. Two animation
+  frames were not always enough: the second callback after the reply sometimes ran within 2 ms of
+  it.
+
+- **Fix** (test only). Every canvas check in `e2e/render-worker-present.spec.ts` now reads the
+  placeholder once per animation frame after the reply, until it shows the expected frame, at
+  most 10 reads, and then 3 more. Each read is labelled with the frame it matches. The checks now
+  also assert that before the expected frame the canvas shows only frames presented earlier (or
+  nothing): never a superseded or cancelled one, never a mix. They also assert that the expected
+  frame stays. The tolerances are unchanged. A failure message lists every read. In the burst,
+  cancel and device-loss checks the expected images are computed before the composites, so the
+  reads start right after the reply.
+- **Result**, `--repeat-each 20` on the spec's 5 tests other than latency (100 runs):
+  - before, 94 of 100: the GPU order test failed 6 times;
+  - after, 100 of 100. The first read showed the previous frame in 16 of 20 GPU bursts; in the
+    device-loss test, at the first retried present in 20 of 20 runs and at the second in 18 of
+    20; and in 4 of 20 CPU cancels, where two puts come close together. Every time the expected
+    frame showed by the second read and stayed.
+  - with only the burst check changed, the order test passed 40 of 40 (both paths), then 40 of
+    40 more on the GPU.
 
 **Mutation checks** (each applied, the named tests run, the file restored byte-identical):
 
