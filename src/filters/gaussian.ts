@@ -5,8 +5,12 @@
  * 14-bit integer weights from a local exp (no `Math.exp`, whose last bits differ between engines),
  * a horizontal pass on premultiplied colour stored at 16 bits, a vertical pass, and one
  * un-premultiply with floor division. sigma = radius; how Photoshop maps its radius is unconfirmed.
- * Edges clamp to the nearest pixel. A pixel whose blurred alpha rounds to zero keeps its source
- * colour. Every intermediate sum stays below 2^31, so `>>` is exact. Not wired to any UI yet.
+ * Edges clamp to the nearest pixel. Zero alpha (decided): the source colour is kept only when the
+ * un-premultiply divisor D = (A + 128) >> 8 is 0. While D > 0 the colour is computed, even when the
+ * output alpha (A + 2^21) >> 22 rounds to 0, so at r = 1 the 2x1 image [0,255,0,0, 255,0,0,1]
+ * becomes [255,0,0,0, 255,0,0,1]. Every intermediate sum stays below 2^31, so `>>` is exact. The
+ * WebGL2 passes in `webgl2-filter-runner.ts` (PEWORK-244) are byte-identical to this function. Not
+ * wired to any UI yet.
  */
 
 export const GAUSSIAN_MAX_RADIUS = 64;
@@ -215,7 +219,7 @@ export function gaussianBlurRgba8(
         out[outIdx + 1] = Math.min(MAX_CHANNEL, Math.floor((sumG2 + halfD) / D));
         out[outIdx + 2] = Math.min(MAX_CHANNEL, Math.floor((sumB2 + halfD) / D));
       } else {
-        // Fully transparent: use source color directly
+        // D = 0: nothing to un-premultiply, so the source colour is kept (only here; see the header)
         out[outIdx] = src[srcIdx];
         out[outIdx + 1] = src[srcIdx + 1];
         out[outIdx + 2] = src[srcIdx + 2];
