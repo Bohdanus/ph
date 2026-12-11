@@ -168,16 +168,17 @@ const COMMANDS = ['invert', 'curves', 'filter'] as const;
 const APPLY: Record<RasterCommand, (result: Harness) => Promise<RasterCommandResult>> = {
   invert: (result) => result.current.invert.invertActiveLayer(),
   curves: (result) => result.current.curves.applyCurves(lift),
-  // The panel's own order: the stack is previewed as it is built, then applied.
-  filter: async (result) => {
-    act(() => {
-      result.current.gallery.previewStack(invertStack);
-    });
-    return result.current.gallery.applyStack(invertStack);
-  },
+  filter: (result) => result.current.gallery.applyStack(invertStack),
 };
 
 async function apply(result: Harness, command: RasterCommand): Promise<RasterCommandResult> {
+  if (command === 'filter') {
+    // The panel previews as the stack changes, then Apply runs in a later user event. Separate
+    // act calls let React commit the draft-version update before Apply uses its current callback.
+    act(() => {
+      result.current.gallery.previewStack(invertStack);
+    });
+  }
   let returned!: RasterCommandResult;
   await act(async () => {
     returned = await APPLY[command](result);
