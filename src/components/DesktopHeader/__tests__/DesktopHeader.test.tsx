@@ -385,8 +385,8 @@ describe('DesktopHeader', () => {
   });
 
   it('disables Invert and names the reason when the active layer is refused', () => {
-    const message = 'Invert cannot change the background image. Use Layer from Background in the Layers panel first.';
-    invert.refusal = { code: 'background', message };
+    const message = 'Invert cannot change a locked layer. Unlock it in the Layers panel first.';
+    invert.refusal = { code: 'locked', message };
     renderHeader();
 
     openAdjustments();

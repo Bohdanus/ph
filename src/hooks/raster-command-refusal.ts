@@ -12,10 +12,10 @@ import { findToolProcessor } from '../tools/toolProcessors.ts';
  * its reason. The two failure codes cover what can only be known by trying: staging the layer for
  * the selection mask, and the commit itself, which reports nothing but `false`.
  *
- * The background refusal is a rule, not a defect. The operator ruling recorded in
- * `docs/HISTORY-MIGRATION.md` ("Operator rulings", Bedrock UX) keeps it, so the sentence tells the
- * user how to proceed rather than apologising: `Layer from Background` when the Layers panel offers
- * it, and plainly that it does not when it does not.
+ * The background (bedrock) layer is not refused. As in Photoshop, these three commands edit the
+ * Background's pixels in place and it stays the Background: one `TOOL_ACTION`, replayed on top of
+ * the layer's original source (operator decision of 2026-12-11, recorded in
+ * `docs/HISTORY-MIGRATION.md`, "Operator rulings").
  */
 export type RasterCommand = 'invert' | 'curves' | 'filter';
 
@@ -23,9 +23,6 @@ export type RasterCommandRefusalCode =
   | 'no-layer'
   | 'no-pixels'
   | 'over-pixel-limit'
-  | 'background'
-  | 'background-in-stack'
-  | 'background-hidden'
   | 'locked'
   | 'pending-preview'
   | 'nothing-to-apply'
@@ -47,9 +44,9 @@ const COMMAND_LABELS: Record<RasterCommand, string> = {
 
 /**
  * Whether the Layers panel offers `Layer from Background` for `layer`. `LayersTab` renders the
- * control from this predicate, so a reason that points at the control can never point at one the
- * panel is not showing. It mirrors `convertBedrockLayer()`'s own refusals: a hidden backing layer, or
- * one with any other layer in the document, is refused there.
+ * control from this predicate. It mirrors `convertBedrockLayer()`'s own refusals: a hidden backing
+ * layer, or one with any other layer in the document, is refused there. No raster command depends
+ * on it: Invert, Curves and Filter Gallery edit the Background in place.
  */
 export function canConvertBackgroundLayer(layer: Layer | null | undefined, layers: LayersRecord): boolean {
   return Boolean(layer?.isBedrock && layer.visible && Object.keys(layers).length === 1);
@@ -85,6 +82,7 @@ export function rasterCommandFailure(
 
 export type RasterCommandTarget = Readonly<{
   layer: Layer | null | undefined;
+  /** The document's layers. No rule reads them since the background rule was removed. */
   layers: LayersRecord;
   /** Another tool's uncommitted preview sits on `layer`; its pixels would be overwritten. */
   foreignPreview: boolean;
@@ -93,8 +91,7 @@ export type RasterCommandTarget = Readonly<{
 /**
  * The reason `command` cannot run on `target.layer` right now, or null when it can.
  *
- * The order is the order a user can act on. A layer above the pixel limit is reported before the
- * background rule, because converting the background would only lead to the limit.
+ * The order is the order a user can act on.
  *
  * The limit is the staging budget `toolProcessors.ts` registers for the command, the same number
  * `tempUpdateLayer` enforces, so the reason and the write path cannot disagree. It is stated here,
@@ -102,7 +99,7 @@ export type RasterCommandTarget = Readonly<{
  */
 export function rasterCommandRefusal(
   command: RasterCommand,
-  { layer, layers, foreignPreview }: RasterCommandTarget
+  { layer, foreignPreview }: RasterCommandTarget
 ): RasterCommandRefusal | null {
   const label = COMMAND_LABELS[command];
   if (!layer) return refusal('no-layer', `${label} needs an active layer. Select one in the Layers panel.`);
@@ -117,25 +114,6 @@ export function rasterCommandRefusal(
         `${label} works on layers up to ${limit.toLocaleString()} pixels. This layer has ${pixels.toLocaleString()} pixels.`
       );
     }
-  }
-
-  if (layer.isBedrock) {
-    if (canConvertBackgroundLayer(layer, layers)) {
-      return refusal(
-        'background',
-        `${label} cannot change the background image. Use Layer from Background in the Layers panel first.`
-      );
-    }
-    if (Object.keys(layers).length > 1) {
-      return refusal(
-        'background-in-stack',
-        `${label} cannot change the background image, and Layer from Background is only available while it is the only layer.`
-      );
-    }
-    return refusal(
-      'background-hidden',
-      `${label} cannot change the background image. Show it to use Layer from Background.`
-    );
   }
 
   if (layer.locked === true) {

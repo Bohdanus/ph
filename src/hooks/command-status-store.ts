@@ -15,7 +15,8 @@ import type { RasterCommandRefusal, RasterCommandResult } from './raster-command
  * gives: a refusal is not part of the document. It records the `scope` it was reported in and the
  * footer shows it only while the document, its history position and the active layer are unchanged,
  * so a reason about one layer never lingers next to another, and any edit that might have resolved
- * it (unlocking, Layer from Background, a tool switch that commits a preview) retires it.
+ * it (unlocking, a tool switch that commits a preview) retires it. The Background is not a reason:
+ * Invert edits it in place.
  */
 export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string }>;
 

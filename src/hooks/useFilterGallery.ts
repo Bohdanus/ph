@@ -40,8 +40,9 @@ const hasForeignPreview = (
  *
  * Preview and Apply build their args in one place, so what the user sees is what Apply commits,
  * including the selection clip. The rules about which layers are refused mirror `useInvertLayer`:
- * no bedrock, and no layer that holds another tool's uncommitted preview (this panel's own preview
- * is the one it replaces, so it is not a refusal).
+ * no locked layer, and no layer that holds another tool's uncommitted preview (this panel's own
+ * preview is the one it replaces, so it is not a refusal). The bedrock (Background) layer is
+ * filtered in place, as in Photoshop.
  *
  * No refusal is silent: `refusal` is the reason known before Apply, which disables it, and `status`
  * adds the reason the last preview or Apply was refused for.
