@@ -5,7 +5,7 @@
  * The root `tsconfig.json` is a solution-style stub: `"files": []` plus three
  * `references`. That shape is correct and deliberate — the app, the Node config
  * files and the Playwright suite need different `lib` and `types`, so they are
- * three projects, and `tsc -b` is the command that walks the references.
+ * four projects, and `tsc -b` is the command that walks the references.
  *
  * The cost of that shape is that plain `tsc` does NOT walk them. It reads the
  * root stub, finds zero input files, type-checks nothing, and exits 0. It is
@@ -125,11 +125,11 @@ export function decide(argv) {
  */
 const REFUSAL = `tsc: refusing to run without build mode.
 
-The root tsconfig.json is a solution stub — "files": [] plus three project
+The root tsconfig.json is a solution stub — "files": [] plus four project
 references — so this invocation type-checks ZERO files and exits 0. A zero there
 is not a typecheck, it is the absence of one.
 
-  whole project   npm run tsc                 (tsc -b over app, node and e2e)
+  whole project   npm run tsc                 (tsc -b over app, node, e2e and e2e-bench)
   one project     npx tsc -b tsconfig.app.json
 
 Build mode takes a project as its argument, so the narrow check is never lost.

@@ -6,7 +6,7 @@ import { defineConfig } from '@playwright/test';
  * launches system Chrome itself (`chromium.launchServer({ channel: 'chrome' })`) so it can sample
  * the browser's process tree; this config only provides the dev server and the base URL.
  *
- *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
+ *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts
  */
 const port = process.env.PH_BENCH_PORT ?? '5199';
 const baseURL = `http://127.0.0.1:${port}`;

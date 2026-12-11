@@ -5,7 +5,7 @@
  * `.spec.ts`, and `playwright.config.ts` only matches specs), and it skips unless `PH_BENCH=1`.
  * Run it through its own config; see "How to rerun" in `docs/adr/0005-filter-execution-model.md`:
  *
- *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
+ *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts
  *
  * Optional: `PH_BENCH_SIZES=4,12` (megapixel labels), `PH_BENCH_RUNS=3`, `PH_BENCH_PARTS=env,kernels,roundtrip,app`,
  * `PH_BENCH_KERNELS=WebGL2` (run only kernels whose name contains one of these comma-separated strings).
@@ -17,16 +17,16 @@ import { mkdir, writeFile, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, expect, test, type Browser, type BrowserServer, type Page } from '@playwright/test';
-import { readWorkspaceDocumentSize, getWorkspaceCanvas } from '../helpers/canvas-helpers';
-import { expectNoDiscardPrompt } from '../helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from '../helpers/history-helpers';
+import { readWorkspaceDocumentSize, getWorkspaceCanvas } from '../../e2e/helpers/canvas-helpers';
+import { expectNoDiscardPrompt } from '../../e2e/helpers/discard-prompt';
+import { getRedoButton, getUndoButton } from '../../e2e/helpers/history-helpers';
 import { ProcessTreeSampler, type MemorySample } from './process-memory';
 import type { KernelOp, KernelResult, ProcessorCall } from './filter-cost-page';
 
 type PageModule = typeof import('./filter-cost-page');
 
 const ENABLED = process.env.PH_BENCH === '1';
-const PAGE_MODULE = '/e2e/bench/filter-cost-page.ts';
+const PAGE_MODULE = '/scripts/e2e-bench/filter-cost-page.ts';
 const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 3));
 const KERNEL_FILTER = process.env.PH_BENCH_KERNELS ? process.env.PH_BENCH_KERNELS.split(',') : null;
 const PARTS = new Set((process.env.PH_BENCH_PARTS ?? 'env,kernels,roundtrip,app').split(','));
@@ -148,7 +148,7 @@ const call = <K extends PageFunctions>(
   ) as Promise<Awaited<ReturnType<PageModule[K]>>>;
 
 test.describe('filter cost benchmark (PEWORK-242)', () => {
-  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use e2e/bench/playwright.bench.config.ts');
+  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use scripts/e2e-bench/playwright.bench.config.ts');
   test.describe.configure({ mode: 'serial', timeout: 90 * 60_000 });
 
   test.beforeAll(async () => {
