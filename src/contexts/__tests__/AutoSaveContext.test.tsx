@@ -1457,6 +1457,33 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
   });
 
+  it('control: a copy a retry offers before any work is still replaced once the user starts editing', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const retry = deferredCheck();
+    const { api, rerender } = mount();
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    retry.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    storeState.hasUnsavedChanges = true;
+    await act(async () => {
+      rerender();
+    });
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
   it('still retires the copy when a clean document replaces another after the check', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     const { api, rerender } = mount(() => {
