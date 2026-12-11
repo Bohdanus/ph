@@ -7,6 +7,8 @@ import {
   MAX_COMPOSITE_SIDE,
   MAX_COMPOSITE_TILE_SIDE,
   MAX_TILE_ID_LENGTH,
+  MAX_TILE_STORE_BYTES,
+  MIN_TILE_STORE_BYTES,
   parseWorkerRequest,
   parseWorkerResponse,
   WORKER_PROTOCOL_VERSION,
@@ -68,8 +70,8 @@ function withLayer(layer: unknown) {
 }
 
 describe('composite request parsing', () => {
-  it('speaks protocol version 4', () => {
-    expect(WORKER_PROTOCOL_VERSION).toBe(4);
+  it('speaks protocol version 5', () => {
+    expect(WORKER_PROTOCOL_VERSION).toBe(5);
   });
 
   it('accepts translate and normal requests and keeps only known fields', () => {
@@ -179,9 +181,15 @@ const frame = {
   height: 1,
   pixels: new Float32Array(8),
   presented: false,
-  stats: { tilesWithContent: 1, tilesReferenced: 2, gpu: { uploaded: 1, reused: 2, evicted: 0 }, canvas: null },
+  stats: {
+    tilesWithContent: 1,
+    tilesReferenced: 2,
+    gpu: { uploaded: 1, reused: 2, evicted: 0 },
+    canvas: null,
+    tileStore: { budgetBytes: 4096, bytes: 2048, entries: 2, evictions: 1 },
+  },
 };
-const cpuStats = { tilesWithContent: 1, tilesReferenced: 2, gpu: null, canvas: null };
+const cpuStats = { ...frame.stats, gpu: null };
 
 describe('composite response parsing', () => {
   it('accepts frames, stale and refused replies', () => {
@@ -506,5 +514,43 @@ describe('the sender skips samples it does not send (slice 8)', () => {
     const all = { notSent: () => true };
     expect(() => parseWorkerRequest(withIds(new Float32Array(4), tile(1, 0)), all)).toThrow(/2 x 2 x 4 samples/);
     expect(() => parseWorkerRequest(withTiles([{ tx: 0, ty: 0, content: bad() }]), all)).toThrow(/non-finite RGB/);
+  });
+});
+
+describe('tile store budget (protocol version 5)', () => {
+  const init = { ...ID, type: 'initialize', protocolVersion: 5 };
+
+  it('accepts initialize with or without a budget, from the floor to the ceiling', () => {
+    expect(parseWorkerRequest(init)).toEqual(init);
+    expect('tileStoreBytes' in parseWorkerRequest(init)).toBe(false);
+    for (const tileStoreBytes of [MIN_TILE_STORE_BYTES, 64 * 1024 * 1024, MAX_TILE_STORE_BYTES]) {
+      expect(parseWorkerRequest({ ...init, tileStoreBytes })).toEqual({ ...init, tileStoreBytes });
+    }
+    expect(MIN_TILE_STORE_BYTES).toBe(1024 * 1024);
+    expect(MAX_TILE_STORE_BYTES).toBe(2 * 1024 * 1024 * 1024);
+  });
+
+  it.each([
+    ['below the floor', MIN_TILE_STORE_BYTES - 1],
+    ['zero', 0],
+    ['above the ceiling', MAX_TILE_STORE_BYTES + 1],
+    ['fractional', MIN_TILE_STORE_BYTES + 0.5],
+    ['not a number', '1048576'],
+    ['null', null],
+    ['infinite', Number.POSITIVE_INFINITY],
+  ])('rejects a budget %s', (_name, tileStoreBytes) => {
+    expect(() => parseWorkerRequest({ ...init, tileStoreBytes })).toThrow(/tileStoreBytes must be an integer/);
+  });
+
+  it('requires the tile store in frame stats, as non-negative integers', () => {
+    const { tileStore, ...rest } = frame.stats;
+    expect(parseWorkerResponse(frame)).toMatchObject({ stats: { tileStore } });
+    expect(() => parseWorkerResponse({ ...frame, stats: rest })).toThrow(/tile store stats/);
+    for (const field of ['budgetBytes', 'bytes', 'entries', 'evictions']) {
+      for (const bad of [-1, 0.5, '1']) {
+        const stats = { ...frame.stats, tileStore: { ...tileStore, [field]: bad } };
+        expect(() => parseWorkerResponse({ ...frame, stats }), `${field} ${bad}`).toThrow(WorkerProtocolError);
+      }
+    }
   });
 });

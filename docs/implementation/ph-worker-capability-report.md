@@ -41,9 +41,11 @@ Deferred to later cards:
 
 ## Messages
 
-`WORKER_PROTOCOL_VERSION` is 4. A worker and a client of different versions refuse each other at
+`WORKER_PROTOCOL_VERSION` is 5. A worker and a client of different versions refuse each other at
 `initialize`. Version 2 added composites; version 3 added tile identity and frame stats; version
-4 added presenting to a canvas.
+4 added presenting to a canvas; version 5 added the tile store budget in `initialize` and the
+store's occupancy in frame stats (see
+[Eviction in a real worker](#eviction-in-a-real-worker-protocol-version-5)).
 
 The client sends `initialize`, `execute`, `composite`, `cancel`, `release`, `probe-capabilities`, `attach-canvas` and `dispose`.
 
@@ -179,10 +181,11 @@ read (see [What is scanned](#what-is-scanned-pework-88-slice-8)).
   to it next (refused, rejected, superseded, cancelled). What the client records as sent is
   therefore what the worker holds, until eviction. A composite's references are resolved, and
   marked as used, before its uploads are stored, so its own uploads never evict what it reads.
-- **Memory bound:** the tile store holds at most `tileStoreBytes` of arrays, 256 MiB by default,
-  and evicts least recently used first. An upload larger than the whole budget is not kept.
-  Arrays can outlive their store entry only while a composite that resolved them is waiting or
-  running, or while the GPU compositor keeps them resident. Both are bounded: at most one waiting
+- **Memory bound:** the tile store holds at most its byte budget of arrays, and evicts least
+  recently used first. The budget is 256 MiB unless `initialize` names one (protocol version 5).
+  An upload larger than the whole budget is not kept. Arrays can outlive their store entry only
+  while a composite that resolved them is waiting or running, or while the GPU compositor keeps
+  them resident. Both are bounded: at most one waiting
   and one running composite, and the compositor's atlas budget.
 - **Grid change:** a composite with another grid clears the tile store, because edge-tile sizes
   depend on the grid and the session and device are replaced anyway. The revision order
@@ -190,7 +193,9 @@ read (see [What is scanned](#what-is-scanned-pework-88-slice-8)).
 - **Frame stats:** every frame carries `stats`:
   - `tilesWithContent` and `tilesReferenced`: entries in the request;
   - `gpu`: the compositor's `uploaded`, `reused` and `evicted` counts for the run that produced
-    it, or null on the CPU path.
+    it, or null on the CPU path;
+  - `tileStore` (version 5): the store when the frame was posted: `budgetBytes`, `bytes`,
+    `entries`, and `evictions` since the store was created.
 
   The worker reads the counts by wrapping the session's runner, so `CompositeSession` is
   unchanged.
@@ -244,9 +249,69 @@ sent references only, and the compositor uploaded nothing: 16 and 48 tiles were 
 The CPU path runs in parallel with the other e2e tests, so its numbers are noisy. With ids it
 saves the copy, transfer and validation of the tiles, but it still composites every sample.
 
-**Not covered by the e2e:** eviction and the automatic resend need a tile store smaller than the
-working set. The default store is 256 MiB, so they are proven only over the loopback and against
-the core.
+### Eviction in a real worker (protocol version 5)
+
+**Setting the budget.** `initialize` may carry `tileStoreBytes`: an integer from 1 MiB
+(`MIN_TILE_STORE_BYTES`) to 2 GiB (`MAX_TILE_STORE_BYTES`).
+
+- **Worker:** with a budget it starts an empty store of that size. Without one it keeps its
+  default, 256 MiB. Its parser rejects a value out of range. Like any `initialize` it cannot parse,
+  that message gets no answer, because there is no identity to answer to.
+- **Client:** it takes the budget as its `tileStoreBytes` option and sends it with every
+  `initialize`, after a restart too. Its constructor throws `WorkerProtocolError` for a value out
+  of range, so it never sends one.
+
+**A working set larger than the budget.** This is decided as follows:
+
+- **If the first try uploads nothing**, the frame renders after one resend. That is the case
+  when every tile the frame names was sent before. The worker refuses the tiles it no longer
+  holds. The client resends them with content and references the rest. The resend's references
+  resolve before its uploads are stored, so it cannot refuse itself. Each such frame costs a
+  refusal and a resend.
+- **If the first try also uploads**, its uploads can evict the tiles it referenced, because they
+  are stored after its references resolve. The resend then references tiles that are gone and
+  is refused again. The composite ends `refused` with `unknown-tile`, naming those tiles. Its
+  revision is not consumed, so the caller can send it again with content, or start a worker with
+  a larger budget.
+- **Either way the composite ends** after at most one resend: the client never resends twice.
+
+**Measured in the real worker** (`e2e/render-worker-composite.spec.ts`; Apple metal-3, and the
+CPU path with WebGPU hidden, identical counts). The budget is 2 MiB. Two documents of 384×256
+in 64-texel tiles are used, 24 tiles and 1.5 MiB each. They are translated in turn, then
+composited together as 2 layers (3 MiB):
+
+| Frame | Document          | Resent | Tiles with content / referenced | Store after: bytes, evictions so far |
+| ----- | ----------------- | ------ | ------------------------------- | ------------------------------------ |
+| 1     | A                 | no     | 24 / 0                          | 1.5 MiB, 0                           |
+| 2     | B                 | no     | 24 / 0                          | 2 MiB, 16                            |
+| 3–6   | A, B, A, B        | yes    | 16 / 8                          | 2 MiB, 16 more each                  |
+| 7     | A and B, 2 layers | yes    | 16 / 32                         | 2 MiB, 96                            |
+
+- **Frames:** every frame equalled the CPU reference. Translations matched exactly. The 2-layer
+  frame was within 2.4e-7 on the GPU and exact on the CPU.
+- **Order and traffic:** revisions came back in order. The client made 5 resends and dropped
+  nothing.
+- **Memory:** no frame reported more than 2 MiB in the store.
+
+The bound is checked when each frame is posted. A refusal carries no stats, but the store
+enforces its budget on every upload.
+
+**Tests and mutation checks.**
+
+- **Unit tests:**
+  - budget parsing: floor, ceiling and invalid values;
+  - the frame's store stats;
+  - the client sending and validating the budget;
+  - the worker preferring it to its own default;
+  - an invalid `initialize` left unanswered;
+  - both working-set cases above.
+- **Mutants**, each applied and the file restored byte-identical:
+  - the store ignoring its budget: the e2e fails in both scopes (store over the budget), and 10
+    unit tests fail;
+  - the client not resending: the e2e fails in both scopes (composites end `refused`), and 10
+    unit tests fail;
+  - the worker ignoring the budget in `initialize`: the e2e fails (budget 256 MiB), and 1 unit
+    test fails.
 
 ### What is scanned (PEWORK-88 slice 8)
 

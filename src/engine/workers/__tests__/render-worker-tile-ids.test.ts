@@ -27,6 +27,8 @@ import {
   type CompositeTile,
   type UploadTile,
   type WorkerResponse,
+  MAX_TILE_STORE_BYTES,
+  MIN_TILE_STORE_BYTES,
   WORKER_PROTOCOL_VERSION,
   WorkerProtocolError,
 } from '../../contracts/worker-protocol';
@@ -40,6 +42,8 @@ const TS = 3; // 3 x 2 tiles; the last column is 1 wide and the last row 2 high
 const grid = { width: W, height: H, tileSize: TS };
 /** Bytes of every tile of one W x H image. */
 const IMAGE_BYTES = W * H * 4 * 4;
+/** The worker's default tile store budget. */
+const DEFAULT_STORE_BYTES = 256 * 1024 * 1024;
 
 function image(seed: number): PremulImage {
   const straight = new Float32Array(W * H * 4);
@@ -205,6 +209,7 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesReferenced: 0,
       gpu: { uploaded: 6, reused: 0, evicted: 0 },
       canvas: null,
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, bytes: IMAGE_BYTES, entries: 6, evictions: 0 },
     });
     expect(references(wire[0])).toEqual([]);
 
@@ -217,6 +222,7 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesReferenced: 6,
       gpu: { uploaded: 0, reused: 6, evicted: 0 },
       canvas: null,
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, bytes: IMAGE_BYTES, entries: 6, evictions: 0 },
     });
     // On the wire: references only, nothing transferred.
     expect(withContent(wire[1])).toEqual([]);
@@ -248,6 +254,7 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesReferenced: 5,
       gpu: { uploaded: 1, reused: 5, evicted: 0 },
       canvas: null,
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, bytes: IMAGE_BYTES, entries: 6, evictions: 0 },
     });
     // The bump went out with content first time: no refusal, no resend.
     expect(f2.resent).toBe(false);
@@ -264,6 +271,8 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesReferenced: 4,
       gpu: { uploaded: 2, reused: 4, evicted: 0 },
       canvas: null,
+      // The plain tile left its id's earlier upload in the store.
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, bytes: IMAGE_BYTES, entries: 6, evictions: 0 },
     });
     expect(client.tileStats().resends).toBe(0);
   });
@@ -371,7 +380,9 @@ describe('tile identity through the render worker (loopback)', () => {
       tilesReferenced: 18,
       gpu: { uploaded: 0, reused: 12, evicted: 0 },
       canvas: null,
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, ...lb.tileStoreStats() },
     });
+    expect(lb.tileStoreStats().entries).toBe(12);
   });
 
   it('renders identified tiles on the CPU path too, with no GPU counts', async () => {
@@ -385,7 +396,13 @@ describe('tile identity through the render worker (loopback)', () => {
     const f = frameOf(await run.done);
     expect(f.path).toBe('cpu');
     expect(f.pixels).toEqual(translateClone(source, 3, 2).pixels);
-    expect(f.stats).toEqual({ tilesWithContent: 0, tilesReferenced: 6, gpu: null, canvas: null });
+    expect(f.stats).toEqual({
+      tilesWithContent: 0,
+      tilesReferenced: 6,
+      gpu: null,
+      canvas: null,
+      tileStore: { budgetBytes: DEFAULT_STORE_BYTES, bytes: IMAGE_BYTES, entries: 6, evictions: 0 },
+    });
   });
 
   it.each([
@@ -644,7 +661,7 @@ function scripted() {
   return { worker, sent, reply: (data: unknown) => worker.onmessage?.({ data }) };
 }
 
-async function scriptedReady(options: { maxTrackedTileIds?: number } = {}) {
+async function scriptedReady(options: { maxTrackedTileIds?: number; tileStoreBytes?: number } = {}) {
   const s = scripted();
   const client = new RenderClient({ sessionId: 's1', documentId: 'd1', createWorker: () => s.worker, ...options });
   const started = client.start();
@@ -803,5 +820,133 @@ describe('render client tile identity choices (scripted worker)', () => {
     client.composite(translate(7, [tileAt(0, 0, 'hot'), tileAt(0, 1, 'cold')]));
     expect(hasContent(6, 'hot')).toBe(false);
     expect(hasContent(6, 'cold')).toBe(true);
+  });
+});
+
+describe('the tile store budget and a working set larger than it', () => {
+  it('the client sends its budget with initialize, and refuses one out of range before starting', async () => {
+    for (const tileStoreBytes of [MIN_TILE_STORE_BYTES - 1, MAX_TILE_STORE_BYTES + 1, 1.5e6 + 0.5]) {
+      expect(() => new RenderClient({ sessionId: 's1', documentId: 'd1', tileStoreBytes })).toThrow(
+        WorkerProtocolError
+      );
+    }
+    const sized = await scriptedReady({ tileStoreBytes: 3 * MIN_TILE_STORE_BYTES });
+    expect(sized.sent[0].message).toMatchObject({ type: 'initialize', tileStoreBytes: 3 * MIN_TILE_STORE_BYTES });
+    const unsized = await scriptedReady();
+    expect(unsized.sent[0].message.type).toBe('initialize');
+    expect('tileStoreBytes' in unsized.sent[0].message).toBe(false);
+  });
+
+  it('the worker uses the budget initialize names, over its own default, and frames report it', async () => {
+    const gpu = residentGpu();
+    const lb = createLoopback({ composite: { ...gpu.options, tileStoreBytes: 40 } });
+    const client = new RenderClient({
+      sessionId: 's1',
+      documentId: 'd1',
+      createWorker: () => lb,
+      tileStoreBytes: MIN_TILE_STORE_BYTES,
+    });
+    const started = client.start();
+    await lb.settle();
+    expect(await started).toBe(true);
+    const run = client.composite(translate(1, idTiles(source, 1, 'src')));
+    await lb.settle();
+    const f = frameOf(await run.done);
+    // With the core's own 40-byte budget nothing would be kept.
+    expect(f.stats.tileStore).toEqual({
+      budgetBytes: MIN_TILE_STORE_BYTES,
+      bytes: IMAGE_BYTES,
+      entries: 6,
+      evictions: 0,
+    });
+  });
+
+  it('an initialize with a budget out of range is not answered and leaves the worker uninitialized', async () => {
+    const posted: WorkerResponse[] = [];
+    const core = createRenderWorkerCore((m) => posted.push(m));
+    await core.handle({ ...SID, type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION, tileStoreBytes: 1024 });
+    expect(posted).toEqual([]);
+    await core.handle({ ...SID, type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION });
+    expect(posted.map((m) => m.type)).toEqual(['ready']);
+  });
+
+  it('tiles that alone exceed the budget: every frame renders after exactly one resend, within the budget', async () => {
+    const gpu = residentGpu();
+    const budget = Math.floor(IMAGE_BYTES / 2);
+    const lb = createLoopback({ composite: { ...gpu.options, tileStoreBytes: budget } });
+    const { client, wire } = await readyClient(lb);
+    const tiles = idTiles(source, 1, 'src');
+    const first = frameOf(
+      await (async () => {
+        const run = client.composite(translate(1, tiles));
+        await lb.settle();
+        return run.done;
+      })()
+    );
+    expect(first.resent).toBe(false);
+    expect(first.stats.tileStore.bytes).toBeLessThanOrEqual(budget);
+    for (let revision = 2; revision <= 5; revision++) {
+      const run = client.composite(translate(revision, tiles, revision - 3, 1));
+      await lb.settle();
+      const f = frameOf(await run.done);
+      expect(f.pixels).toEqual(translateClone(source, revision - 3, 1).pixels);
+      expect(f.revision).toBe(revision);
+      expect(f.resent).toBe(true);
+      expect(f.stats.tileStore.bytes).toBeLessThanOrEqual(budget);
+      expect(lb.tileStoreStats().bytes).toBeLessThanOrEqual(budget);
+    }
+    // One try and one resend per warm frame, never more.
+    expect(wire.map((w) => w.revision)).toEqual([1, 2, 2, 3, 3, 4, 4, 5, 5]);
+    expect(client.tileStats().resends).toBe(4);
+    expect(client.stats()).toMatchObject({ outOfOrder: 0, pending: 0 });
+  });
+
+  it('when a first try uploads tiles that evict its own references, the resend is refused and the composite ends', async () => {
+    // Tile bytes: 0,0 and 1,0 144; 2,0 48; 0,1 and 1,1 96; 2,1 32 (560 in all). Budget 300.
+    const gpu = residentGpu();
+    const lb = createLoopback({ composite: { ...gpu.options, tileStoreBytes: 300 } });
+    const { client, wire, delivered } = await readyClient(lb);
+    const v1 = idTiles(source, 1, 'src');
+    const at = (tiles: UploadTile[], key: string) => tiles.find((t) => `${t.tx},${t.ty}` === key)!;
+    const bump = (tiles: UploadTile[], keys: string[], version: number) =>
+      tiles.map((t) =>
+        keys.includes(`${t.tx},${t.ty}`) ? { ...at(idTiles(other, version, 'src'), `${t.tx},${t.ty}`) } : t
+      );
+    // 1: everything uploaded; the store keeps 2,0 0,1 1,1 2,1.
+    client.composite(translate(1, v1));
+    await lb.settle();
+    // 2: 0,0 and 1,0 at version 2; the store ends holding only them.
+    const v2 = bump(v1, ['0,0', '1,0'], 2);
+    client.composite(translate(2, v2));
+    await lb.settle();
+    expect(lb.tileStoreStats()).toMatchObject({ entries: 2, bytes: 288 });
+    // 3: references to 0,0 and 1,0 (held) and 2,0 (not held), and new versions of the bottom row.
+    // The first try resolves 0,0 and 1,0, is refused for 2,0, and its uploads then evict 0,0 and
+    // 1,0. The resend sends 2,0 and references 0,0 and 1,0 again, which are gone now.
+    const v3 = bump(v2, ['0,1', '1,1', '2,1'], 3);
+    delivered.length = 0;
+    const run = client.composite(translate(3, v3));
+    await lb.settle();
+    expect(await run.done).toEqual({
+      status: 'refused',
+      reason: 'unknown-tile',
+      tile: null,
+      unknownTiles: [
+        { tx: 0, ty: 0, tileId: 'src:0,0', tileVersion: 2 },
+        { tx: 1, ty: 0, tileId: 'src:1,0', tileVersion: 2 },
+      ],
+    });
+    expect(delivered.map((m) => m.type)).toEqual(['refused', 'refused']);
+    expect(wire.map((w) => w.revision)).toEqual([1, 2, 3, 3]);
+    expect(lb.tileStoreStats().bytes).toBeLessThanOrEqual(300);
+    // The revision was not consumed: the caller can send it again, here with content for all.
+    const again = client.composite(
+      translate(
+        3,
+        v3.map((t) => ({ ...t, tileId: `${t.tileId}!`, tileVersion: 1 }))
+      )
+    );
+    await lb.settle();
+    expect(frameOf(await again.done).revision).toBe(3);
   });
 });
