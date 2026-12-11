@@ -32,7 +32,8 @@ Separately, and needed by either option:
   21 / 31 / 70 ms at 4 MP, upload and readback included, and 386 ms at 24 MP for r = 64. That meets
   the preview budget (≤ 100 ms at 4 MP) and the apply budget (≤ 1 s at 16 MP) synchronously, inside
   the existing synchronous processor contract that preview, commit, legacy replay and durable
-  materialization all depend on.
+  materialization all depend on. The third budget, undo ≤ 500 ms independent of the number of
+  earlier filters, is not met by either option alone: it needs the checkpoint cache (below).
 - **Its bytes match the CPU reference.** 0 mismatched bytes in every WebGL2 run (48 runs, 4 to
   24 MP, r = 2, 10, 64), including the transparent and partly transparent band in the source. So
   history stays reproducible on a device that replays on the CPU.
@@ -289,7 +290,7 @@ extrapolated by 4 %. Undo at 24 MP was not measured, because the commands refuse
 - PEWORK-244 can build on the prototype's passes: it already matches the reference, and it should
   read back bytes (RGBA8 UNORM, `value / 255`) rather than `Uint32`.
 - The Filter Gallery's Apply should commit the preview it shows rather than run the processor
-  again; that saves 52 to 128 ms per Apply here, and a whole Gaussian on the CPU path.
+  again; that saves the 38 to 137 ms re-run per Apply measured here (4 to 16 MP), and a whole Gaussian on the CPU path.
 - A checkpoint cache card is needed in the integration/history lane, through the PH-01 handoff.
 - The CPU fallback stays a main-thread cost until (b) is built. Until then the fallback should
   preview downscaled and refuse radii it cannot apply within the budget.
