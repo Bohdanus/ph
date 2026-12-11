@@ -16,6 +16,7 @@ import {
 import { commandStatusScope, useScopedCommandFailure } from './command-status-store.ts';
 import {
   isFilterGalleryPreview,
+  ownsPreviewSlot,
   registerFilterGalleryDraftOwner,
   releaseDraftPreview,
   sameDraftDocument,
@@ -148,14 +149,22 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   });
 
   // The tool switch discards the draft before it commits (`goToTool`), and an unmount for any other
-  // reason must not leave this draft's preview behind for a later commit to record.
+  // reason must not leave this draft's preview behind for a later commit to record. Export and
+  // autosave read the draft's record instead, to leave it out (`filterGalleryDraftPreviews`).
   useLayoutEffect(() => {
-    const unregister = registerFilterGalleryDraftOwner((emptyPanel) => discardDraft(emptyPanel));
+    const unregister = registerFilterGalleryDraftOwner({
+      discard: (emptyPanel) => discardDraft(emptyPanel),
+      preview: () => {
+        const draft = draftRef.current;
+        if (!draft) return null;
+        return ownsPreviewSlot(draft, liveRef.current.getCurrentState(), previewLayers.current) ? draft.entry : null;
+      },
+    });
     return () => {
       unregister();
       discardDraft(false);
     };
-  }, [discardDraft]);
+  }, [discardDraft, previewLayers]);
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const activePreview = activeLayer ? previewLayers.current[activeLayer.id] : undefined;

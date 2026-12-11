@@ -11,6 +11,7 @@ import {
   type Layer,
   type LayerId,
   type LayerOperationArgs,
+  type LayerPreviewRecord,
   type LayersRecord,
   type ToolLayerSource,
 } from './layer-types.ts';
@@ -25,7 +26,10 @@ import {
 import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
-import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
+import {
+  discardFilterGalleryDraftsBeforeLayerCommand,
+  filterGalleryDraftPreviews,
+} from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
@@ -1246,11 +1250,21 @@ export const useLayers = () => {
     const pendingPresentations = new Map<LayerId, Layer>();
 
     const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+    // A Filter Gallery draft is not a pending edit: only its Apply commits it (PEWORK-240). An
+    // unscoped flush that did not discard it first (export, the autosave snapshot) leaves the
+    // exact record an open gallery's draft installed out of the layers it returns and the history
+    // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
+    const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
+    const keptGalleryDrafts: Record<LayerId, LayerPreviewRecord> = {};
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
       // state on this caller's history entry.
       if (ownedLayerId && id !== ownedLayerId) continue;
+      if (galleryDrafts?.has(preview)) {
+        keptGalleryDrafts[id] = preview;
+        continue;
+      }
       // The publication boundary, not a second copy of the preview guard: `commitDirtyTool` is
       // reached from the tool switch, the merge and the new-document paths as well as from
       // `updateLayerByTool`, so this is where a preview that no longer renders stops becoming a
@@ -1311,7 +1325,7 @@ export const useLayers = () => {
     // Autosave snapshots preserve previews because they return layers without publishing history.
     if (!preservePreviewState) {
       if (ownedLayerId) delete previewLayersRef.current[ownedLayerId];
-      else previewLayersRef.current = {};
+      else previewLayersRef.current = keptGalleryDrafts;
     }
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
