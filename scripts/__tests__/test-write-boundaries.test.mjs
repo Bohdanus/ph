@@ -90,8 +90,8 @@ const REVIEWED = {
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2 subprocess:spawnSync=3`,
   },
   'e2e-skip-baseline.test.mjs': {
-    scope: 'Baseline and report fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=4 filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:rm=4`,
+    scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
+    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
