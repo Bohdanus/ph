@@ -365,6 +365,11 @@ export function applyDehaze(rgba: ArrayLike<number>, bake: DehazeBake, strength:
   if (transmission.length !== n) {
     throw new RangeError(`dehaze: bake transmission has ${transmission.length} values, expected ${n}`);
   }
+  for (const a of atmosphere) {
+    if (!Number.isFinite(a) || a < 0 || a > 1) {
+      throw new RangeError(`dehaze: bake atmosphere must be finite and within [0, 1], got ${atmosphere.join(', ')}`);
+    }
+  }
   const s = Math.min(1, Math.max(0, strength));
   const out = new Uint8ClampedArray(rgba.length);
   if (s === 0) {

@@ -488,3 +488,21 @@ describe('bakeDehaze / applyDehaze', () => {
     });
   });
 });
+
+describe('applyDehaze rejects a corrupt bake atmosphere', () => {
+  it('throws for NaN, infinite and out-of-range atmosphere instead of silently zeroing a channel', () => {
+    const w = 16;
+    const src = new Uint8ClampedArray(w * w * 4);
+    for (let i = 0; i < w * w; i++) src.set([(i % w) * 10, 80, 90, 255], i * 4);
+    const bake = bakeDehaze(src, w, w);
+    for (const bad of [
+      [NaN, 0.5, 0.5],
+      [0.5, Infinity, 0.5],
+      [0.5, 0.5, -0.1],
+      [1.2, 0.5, 0.5],
+    ] as const) {
+      expect(() => applyDehaze(src, { ...bake, atmosphere: bad }, 1)).toThrow(RangeError);
+    }
+    expect(() => applyDehaze(src, bake, 1)).not.toThrow();
+  });
+});
