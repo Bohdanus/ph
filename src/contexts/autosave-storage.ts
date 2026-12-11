@@ -1,6 +1,7 @@
 import type { DocumentFrame } from './document-frame.ts';
 import type { ToolName } from './tool-types.ts';
 import type { Size } from './general-types.ts';
+import type { PsdBackgroundMarker } from './psd-background.ts';
 
 const DB_NAME = 'lightshop-autosave';
 const DB_VERSION = 1;
@@ -19,6 +20,12 @@ export interface AutosaveMetadata {
   totalSize: Size;
   documentFrame: DocumentFrame;
   savedAt: number;
+  /**
+   * Which layer of the record's PSD is the document's Background (PEWORK-259), which the PSD
+   * itself cannot carry. Absent when the document has no Background, and in records written
+   * before it existed: both recover without one. Versioned inside; see `psd-background.ts`.
+   */
+  background?: PsdBackgroundMarker;
 }
 
 export interface AutosaveRecord {

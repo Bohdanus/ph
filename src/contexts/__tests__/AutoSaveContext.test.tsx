@@ -306,6 +306,45 @@ describe('AutoSaveProvider: save trigger', () => {
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
   });
 
+  it('writes the Background marker beside the PSD, and none for a document without a Background (PEWORK-259)', async () => {
+    const background = { id: 'background', order: 0, isBedrock: true } as unknown as Layer;
+    const top = { id: 'top', order: 1, isBedrock: false } as unknown as Layer;
+    getLayersForAutosaveMock.mockReturnValue({ top, background });
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+
+    expect(savePsdMock).toHaveBeenCalledWith({ top, background }, storeState.totalSize, storeState.documentFrame);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
+      version: 1,
+      layerCount: 2,
+      backgroundIndex: 0,
+    });
+  });
+
+  it('writes no Background marker for a document whose bottom layer is ordinary', async () => {
+    getLayersForAutosaveMock.mockReturnValue({
+      named: { id: 'named', name: 'Background', order: 0, isBedrock: false, locked: true } as unknown as Layer,
+    });
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata).not.toHaveProperty('background');
+  });
+
   it('debounces and saves active text drafts without a committed document change', async () => {
     const { rerender } = await mountChecked(() => {
       storeState.toolName = 'text';
@@ -865,13 +904,29 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
       await api.recoverFromAutosave();
     });
 
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8));
+    // A record written before the Background marker existed recovers without one, as before.
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
       { hasUnsavedChanges: true, startedAtRevision: 0 }
     );
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it('hands the record’s Background marker to the PSD reader (PEWORK-259)', async () => {
+    const background = { version: 1, layerCount: 2, backgroundIndex: 0 } as const;
+    loadAutosaveMock.mockResolvedValue({ metadata: { ...baseMetadata, background }, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual({ ...baseMetadata, background }));
+
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background });
   });
 
   it.each([
