@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
-import { NEW_LAYER_ACTION, REMOVE_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import { MERGE_ACTION, NEW_LAYER_ACTION, REMOVE_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
@@ -300,6 +300,186 @@ describe('race control through the real store', () => {
       expect(await applyWith(stale.applyStack)).toEqual({ ok: true });
       expect(slot(result, a)).toBeUndefined();
       expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    });
+  });
+});
+
+/**
+ * PEWORK-261. New Layer, a layer from a bitmap (Layer via Copy, paste) and Merge flush every pending
+ * preview with an unscoped `commitDirtyTool()` before they act, and Layer from Background does the
+ * same on a lone Background. A gallery draft is not one of those previews: each command discards it
+ * first, removing only the record the draft installed, so the draft's layer keeps its own pixels,
+ * no filter state is recorded, and the panel empties its stack. The control is the flush itself: a
+ * Curves preview, or a newer preview that replaced the draft's record, is still committed as a
+ * state before the command, exactly as before.
+ */
+describe('layer commands discard the draft instead of committing it', () => {
+  type Command = (result: Harness, ids: { a: string; b: string }) => Promise<void>;
+  const COMMANDS: readonly (readonly [string, Command, string])[] = [
+    [
+      'New Layer',
+      async (result, { b }) => {
+        act(() => {
+          result.current.layers.createBlankLayer(
+            { color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, ...SIZE } },
+            false,
+            b
+          );
+        });
+      },
+      NEW_LAYER_ACTION,
+    ],
+    [
+      'a layer from a bitmap (Layer via Copy, paste)',
+      async (result) => {
+        let created: boolean | undefined;
+        await act(async () => {
+          created = await result.current.layers.createLayerFromBitmap({
+            bitmap: new OffscreenCanvas(8, 8) as unknown as ImageBitmap,
+            name: 'Layer via Copy',
+            pos: { x: 0, y: 0, width: 8, height: 8 },
+          });
+        });
+        expect(created).toBe(true);
+      },
+      NEW_LAYER_ACTION,
+    ],
+    [
+      'Merge',
+      async (result) => {
+        let merged: unknown;
+        await act(async () => {
+          merged = await result.current.layers.mergeAllLayers();
+        });
+        expect(merged).not.toBeNull();
+      },
+      MERGE_ACTION,
+    ],
+  ];
+
+  /** No layer's raster is a filter run's output: the draft was not baked into anything. */
+  const nothingFiltered = (result: Harness) =>
+    Object.values(result.current.store.layers).every(
+      ({ tmpCanvas, bitmap }) => !produced.includes((tmpCanvas ?? bitmap) as OffscreenCanvas)
+    );
+  const lastAction = (result: Harness) => result.current.store.history.at(-1)!.actionName;
+
+  describe.each(COMMANDS)('%s', (_label, command, commandAction) => {
+    it('discards the draft on A: A keeps its own pixels, only the command is recorded, the stack empties', async () => {
+      const { result, a, b } = mountTwoLayers();
+      const aBefore = shown(result, a);
+      const history = actions(result);
+      expect(preview(result)).toEqual({ ok: true });
+      expect(slot(result, a)?.toolArgs?.toolName).toBe('filter');
+
+      await command(result, { a, b });
+
+      expect(slot(result, a), 'the draft no longer previews on A').toBeUndefined();
+      expect(onDraftDiscarded, 'the panel empties its stack').toHaveBeenCalledTimes(1);
+      expect(result.current.store.history).toHaveLength(history.length + 1);
+      expect(lastAction(result)).toBe(commandAction);
+      expect(actions(result).slice(0, history.length)).toEqual(history);
+      expect(nothingFiltered(result), 'the draft is baked into no layer').toBe(true);
+      if (commandAction !== MERGE_ACTION) expect(shown(result, a)).toEqual(aBefore);
+      // The draft is gone, so the old stack has nothing to apply.
+      expect(codeOf(await applyWith(result.current.gallery.applyStack))).toBe('nothing-to-apply');
+      expect(result.current.store.history).toHaveLength(history.length + 1);
+    });
+
+    it('control: still commits a Curves preview on A as a state before the command', async () => {
+      const { result, a, b } = mountTwoLayers();
+      const history = actions(result);
+      act(() => {
+        expect(
+          result.current.layers.tempUpdateLayer({ id: a, toolArgs: { toolName: 'curves', curves: lift } as ToolArgs })
+        ).toBe(true);
+      });
+
+      await command(result, { a, b });
+
+      expect(onDraftDiscarded).not.toHaveBeenCalled();
+      expect(actions(result).slice(0, history.length + 1)).toEqual([...history, [TOOL_ACTION, a]]);
+      expect(result.current.store.history[history.length]!.args).toMatchObject({ toolName: 'curves' });
+      expect(result.current.store.history).toHaveLength(history.length + 2);
+      expect(lastAction(result)).toBe(commandAction);
+    });
+
+    it('race control: a newer preview that replaced the draft’s record is committed, not discarded', async () => {
+      const { result, a, b } = mountTwoLayers();
+      expect(preview(result)).toEqual({ ok: true });
+      const history = actions(result);
+      act(() => {
+        expect(
+          result.current.layers.tempUpdateLayer({ id: a, toolArgs: { toolName: 'curves', curves: lift } as ToolArgs })
+        ).toBe(true);
+      });
+
+      await command(result, { a, b });
+
+      expect(actions(result).slice(0, history.length + 1)).toEqual([...history, [TOOL_ACTION, a]]);
+      expect(result.current.store.history[history.length]!.args).toMatchObject({ toolName: 'curves' });
+      expect(lastAction(result)).toBe(commandAction);
+    });
+  });
+
+  describe('Layer from Background', () => {
+    /** A white New Image whose only layer is its Background, active. */
+    function mountBackground() {
+      const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+      act(() => {
+        result.current.store.canvasRef.current = document.createElement('canvas');
+        result.current.store.toolOverlayRef.current = document.createElement('canvas');
+        result.current.store.previewLayers.current = {};
+      });
+      act(() => {
+        result.current.layers.createBlankLayer({ color: '#ffffff', opacity: 1, isBedrock: true, size: SIZE }, true);
+      });
+      const background = Object.values(result.current.store.layers)[0]!.id;
+      act(() => {
+        result.current.layers.setActiveLayer(background);
+      });
+      return { result, background };
+    }
+
+    async function convert(result: Harness) {
+      let converted: unknown;
+      await act(async () => {
+        converted = await result.current.layers.convertBedrockLayer();
+      });
+      expect(converted).not.toBeNull();
+    }
+
+    it('discards the Background’s draft: only the conversion is recorded, and the stack empties', async () => {
+      const { result, background } = mountBackground();
+      const history = actions(result);
+      expect(preview(result)).toEqual({ ok: true });
+      expect(slot(result, background)?.toolArgs?.toolName).toBe('filter');
+
+      await convert(result);
+
+      expect(slot(result, background)).toBeUndefined();
+      expect(result.current.store.layers[background]!.isBedrock).toBe(false);
+      expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
+      expect(actions(result)).toEqual([...history, [NEW_LAYER_ACTION, background]]);
+      expect(nothingFiltered(result), 'the converted layer holds the Background’s own pixels').toBe(true);
+    });
+
+    it('control: still commits a Curves preview on the Background before the conversion', async () => {
+      const { result, background } = mountBackground();
+      const history = actions(result);
+      act(() => {
+        expect(
+          result.current.layers.tempUpdateLayer({
+            id: background,
+            toolArgs: { toolName: 'curves', curves: lift } as ToolArgs,
+          })
+        ).toBe(true);
+      });
+
+      await convert(result);
+
+      expect(onDraftDiscarded).not.toHaveBeenCalled();
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, background], [NEW_LAYER_ACTION, background]]);
     });
   });
 });

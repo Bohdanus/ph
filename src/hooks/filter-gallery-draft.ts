@@ -10,8 +10,9 @@ import { saveLastSettings } from '../util/settings.ts';
  * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history
  * state. The gallery is different, as Photoshop's modal gallery is: leaving it, or moving to
  * another layer or document, discards the draft and records nothing. `useFilterGallery` owns the
- * draft while the panel is open; this module holds what the tool switch needs as well, because the
- * switch commits before the panel unmounts, so the panel cannot wait for its own unmount.
+ * draft while the panel is open; this module holds what the tool switch and the layer commands
+ * need as well, because both commit before the panel can react: the switch before the panel
+ * unmounts, and New Layer, Layer via Copy, Merge or Layer from Background while it stays open.
  *
  * **Race control.** A cleanup may remove only the preview it installed. The draft records the
  * document, the layer and the exact preview record `tempUpdateLayer` put in that layer's slot
@@ -68,11 +69,17 @@ export function releaseDraftPreview(
   return true;
 }
 
-/** The open galleries' discard functions, for the tool switch. */
-const draftOwners = new Set<() => void>();
+/**
+ * A mounted gallery's discard function. `emptyPanel` asks it to empty the stack its panel shows,
+ * for a discard the panel stays open through.
+ */
+export type FilterGalleryDraftOwner = (emptyPanel: boolean) => void;
+
+/** The open galleries' discard functions, for the commands that must not commit a draft. */
+const draftOwners = new Set<FilterGalleryDraftOwner>();
 
 /** Registers a mounted gallery's discard function; returns the unregister function. */
-export function registerFilterGalleryDraftOwner(discard: () => void): () => void {
+export function registerFilterGalleryDraftOwner(discard: FilterGalleryDraftOwner): () => void {
   draftOwners.add(discard);
   return () => {
     draftOwners.delete(discard);
@@ -83,9 +90,24 @@ export function registerFilterGalleryDraftOwner(discard: () => void): () => void
  * The tool switch's cleanup: every open gallery discards its own draft (each removes only the
  * preview it installed), and the gallery's remembered stack is emptied, so returning to the
  * gallery shows an empty stack rather than filters that no longer preview anywhere. Records
- * nothing.
+ * nothing. The panel is not asked to empty itself: it is about to unmount, and setting its tool
+ * args now would race the switch to the next tool.
  */
 export function discardFilterGalleryDrafts(): void {
-  for (const discard of [...draftOwners]) discard();
+  for (const discard of [...draftOwners]) discard(false);
   saveLastSettings({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
+}
+
+/**
+ * The cleanup of the layer commands that flush every pending preview with an unscoped
+ * `commitDirtyTool()` before they act (PEWORK-261): New Layer, Layer via Copy and paste as a new
+ * layer (`createBlankLayer`, `createLayerFromBitmap`), Merge (`mergeLayers`) and Layer from
+ * Background (`convertBedrockLayer`), all in `useLayer.ts`. That flush is how Brightness/Contrast,
+ * Levels or Free Transform reach history, but a gallery stack is a draft only Apply commits. So,
+ * just before the flush, every open gallery discards its own draft (removing only the preview
+ * record it installed) and empties its panel's stack; the gallery stays the current tool, and the
+ * flush then finds nothing of the draft to record. Records nothing itself.
+ */
+export function discardFilterGalleryDraftsBeforeLayerCommand(): void {
+  for (const discard of [...draftOwners]) discard(true);
 }
