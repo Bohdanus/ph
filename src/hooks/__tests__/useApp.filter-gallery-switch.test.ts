@@ -58,7 +58,7 @@ afterEach(() => unregister());
 
 beforeEach(() => {
   vi.clearAllMocks();
-  unregister = registerFilterGalleryDraftOwner(galleryDiscard);
+  unregister = registerFilterGalleryDraftOwner({ discard: galleryDiscard, preview: () => null });
   resetDocumentGestures();
   harness.previews.current = {
     a: { toolArgs: { toolName: 'filter' } },

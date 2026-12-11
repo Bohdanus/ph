@@ -9,7 +9,7 @@ import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust
 import type { FilterStack } from '../../filters/filter-stack.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 import { useFilterGallery } from '../useFilterGallery.ts';
-import { discardFilterGalleryDrafts } from '../filter-gallery-draft.ts';
+import { discardFilterGalleryDrafts, filterGalleryDraftPreviews } from '../filter-gallery-draft.ts';
 import { clearCommandStatus } from '../command-status-store.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
 
@@ -481,5 +481,131 @@ describe('layer commands discard the draft instead of committing it', () => {
       expect(onDraftDiscarded).not.toHaveBeenCalled();
       expect(actions(result)).toEqual([...history, [TOOL_ACTION, background], [NEW_LAYER_ACTION, background]]);
     });
+  });
+});
+
+/**
+ * PEWORK-262. Export (File > Save, Ctrl+S and the two mobile entry points) and the autosave snapshot
+ * run an unscoped `commitDirtyTool()` without discarding first. That flush leaves the exact record
+ * an open gallery's draft installed out of the layers it returns and out of history, and keeps it
+ * previewing in its slot, so the draft can still be applied or cancelled. Any other preview,
+ * including a newer one that replaced the draft's record, is flushed exactly as before.
+ */
+describe('export and autosave leave the draft out and keep it previewing', () => {
+  /** Whether a returned layer record's raster is a filter (or Curves) run's output. */
+  const filtered = (layers: Record<string, { tmpCanvas?: unknown; bitmap?: unknown }> | null, id: string) => {
+    const layer = layers?.[id];
+    if (!layer) throw new Error(`no layer ${id} in the returned layers`);
+    return produced.includes((layer.tmpCanvas ?? layer.bitmap) as OffscreenCanvas);
+  };
+  const curves = { toolName: 'curves', curves: lift } as ToolArgs;
+  const flush = (result: Harness) => {
+    let returned!: ReturnType<Harness['current']['layers']['commitDirtyTool']>;
+    act(() => {
+      returned = result.current.layers.commitDirtyTool();
+    });
+    return returned;
+  };
+  const autosave = (result: Harness) => {
+    let returned!: ReturnType<Harness['current']['layers']['getLayersForAutosave']>;
+    act(() => {
+      returned = result.current.layers.getLayersForAutosave();
+    });
+    return returned;
+  };
+
+  it('the export flush returns A’s own pixels, records nothing, and keeps the draft’s exact record', async () => {
+    const { result, a } = mountTwoLayers();
+    const aBefore = shown(result, a);
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    const installed = slot(result, a);
+    expect([...filterGalleryDraftPreviews()], 'the registry names the draft’s record').toEqual([installed]);
+
+    const returned = flush(result);
+
+    expect(returned).not.toBeNull();
+    expect(filtered(returned, a), 'the exported A is not the draft').toBe(false);
+    expect(actions(result)).toEqual(history);
+    expect(slot(result, a), 'the draft keeps previewing').toBe(installed);
+    expect(shown(result, a)).toEqual(aBefore);
+    expect(onDraftDiscarded).not.toHaveBeenCalled();
+
+    // Still a live draft: Apply commits it once, on A.
+    expect(await applyWith(result.current.gallery.applyStack)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    expect(result.current.store.history.at(-1)!.args).toMatchObject({ toolName: 'filter', stack: invertStack });
+  });
+
+  it('control: the same flush still commits a Curves preview on B, beside the kept draft on A', () => {
+    const { result, a, b } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    const installed = slot(result, a);
+    act(() => {
+      expect(result.current.layers.tempUpdateLayer({ id: b, toolArgs: curves })).toBe(true);
+    });
+
+    const returned = flush(result);
+
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, b]]);
+    expect(result.current.store.history.at(-1)!.args).toMatchObject({ toolName: 'curves' });
+    expect(filtered(returned, b), 'B is exported with its Curves').toBe(true);
+    expect(filtered(returned, a)).toBe(false);
+    expect(slot(result, b)).toBeUndefined();
+    expect(slot(result, a), 'the draft keeps previewing').toBe(installed);
+  });
+
+  it.each([
+    ['Curves', curves],
+    ['another Filter Gallery stack', { toolName: 'filter', stack: otherStack } as ToolArgs],
+  ] as const)(
+    'race control: a newer %s record that replaced the draft’s is committed by the flush',
+    (_label, newer) => {
+      const { result, a } = mountTwoLayers();
+      expect(preview(result)).toEqual({ ok: true });
+      const history = actions(result);
+      act(() => {
+        expect(result.current.layers.tempUpdateLayer({ id: a, toolArgs: newer })).toBe(true);
+      });
+      expect([...filterGalleryDraftPreviews()], 'the draft no longer owns A’s slot').toEqual([]);
+
+      const returned = flush(result);
+
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+      expect(result.current.store.history.at(-1)!.args).toMatchObject({ toolName: newer.toolName });
+      expect(filtered(returned, a)).toBe(true);
+      expect(slot(result, a)).toBeUndefined();
+    }
+  );
+
+  it('the autosave snapshot leaves the draft out and does not discard it', () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    const installed = slot(result, a);
+
+    const snapshot = autosave(result);
+
+    expect(snapshot).not.toBeNull();
+    expect(filtered(snapshot, a), 'the snapshot holds A’s own pixels').toBe(false);
+    expect(slot(result, a), 'the draft keeps previewing').toBe(installed);
+    expect(actions(result)).toEqual(history);
+    expect(onDraftDiscarded).not.toHaveBeenCalled();
+  });
+
+  it('control: the autosave snapshot still includes a Curves preview, and keeps it', () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    act(() => {
+      expect(result.current.layers.tempUpdateLayer({ id: a, toolArgs: curves })).toBe(true);
+    });
+    const installed = slot(result, a);
+
+    const snapshot = autosave(result);
+
+    expect(filtered(snapshot, a), 'the snapshot holds the Curves preview').toBe(true);
+    expect(slot(result, a)).toBe(installed);
+    expect(actions(result)).toEqual(history);
   });
 });
