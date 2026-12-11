@@ -42,6 +42,12 @@ export type SmudgeToolArgs = {
    */
   layerBounds?: Pos;
   documentBounds?: Pos;
+  /**
+   * Version 2 only. Pick colour up from every visible layer (the document composite at stroke
+   * start) while writing to this layer only: Photoshop's `Sample All Layers`. Needs `layerBounds`
+   * to place the layer in the composite. See `src/tools/documentSample.ts`.
+   */
+  sampleAllLayers?: boolean;
 };
 
 /** Toolbar state. The per-gesture fields (`algorithm`, `color`, `layerBounds`, `documentBounds`) are stamped by `SmudgeToolArea`. */

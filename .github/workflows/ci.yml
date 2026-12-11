@@ -420,13 +420,13 @@ jobs:
           - platform: linux
             os: ubuntu-latest
             shard: 1
-            shards: 2
+            shards: 4
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 1
-            shards: 2
+            shards: 4
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: macos
@@ -438,19 +438,43 @@ jobs:
           - platform: linux
             os: ubuntu-latest
             shard: 2
-            shards: 2
+            shards: 4
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 2
-            shards: 2
+            shards: 4
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 2
             shards: 2
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 3
+            shards: 4
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 3
+            shards: 4
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 4
+            shards: 4
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 4
+            shards: 4
             timeout: 40
             install-command: npm run test:e2e:install
     needs: validate-dispatch
@@ -518,6 +542,22 @@ jobs:
         shell: bash
         run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
+      - name: Record exact E2E shard provenance
+        env:
+          E2E_PROVENANCE_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
+          E2E_PROVENANCE_WORKFLOW_SHA: ${{ github.sha }}
+          E2E_PROVENANCE_PLATFORM: ${{ matrix.platform }}
+          E2E_PROVENANCE_SHARD: ${{ matrix.shard }}
+          E2E_PROVENANCE_TOTAL_SHARDS: ${{ matrix.shards }}
+        run: node scripts/e2e-skip-baseline.mjs --write-provenance
+
+      - name: Collect full-platform test inventory
+        if: ${{ matrix.shard == 1 }}
+        shell: bash
+        run: |
+          mkdir -p test-inventory
+          npx playwright test --list --reporter=json > test-inventory/results.json
+
       - name: Run Playwright specs
         # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
         # `scripts/e2e-run.mjs`, which takes an advisory swarm lock and gives each
@@ -579,8 +619,10 @@ jobs:
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
+            e2e-provenance.json
             playwright-report/
             test-results/
+            test-inventory/
           retention-days: 7
           # `error`, NOT `ignore`. `ignore` makes a run that wrote NO report at all a
           # GREEN upload step, which is the same hole `failOnFlakyTests` closes on the
@@ -589,10 +631,9 @@ jobs:
           # this workflow already treat a missing report as an error.
           if-no-files-found: error
 
-  # The Playwright job is split across three platforms and two shards. Compare
-  # the complete skip set only after all six machine-readable reports are back.
-  # Checking the global baseline in each individual shard would incorrectly
-  # require that shard to contain skips assigned to its sibling shard.
+  # Linux and Windows use four shards each; macOS keeps two pending runner
+  # allocation evidence. Compare all ten reports and each platform's full test
+  # inventory so a missing or duplicated identity cannot produce false green.
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]
@@ -619,6 +660,11 @@ jobs:
           merge-multiple: false
 
       - name: Enforce the reviewed E2E skip baseline
+        env:
+          E2E_EXPECTED_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
+          E2E_EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
+          E2E_EXPECTED_RUN_ID: ${{ github.run_id }}
+          E2E_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: node scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
 
   # Keep the existing `ci` status check as a final gate. The expensive jobs run

@@ -12,10 +12,19 @@ import type { LayerId } from './layer-types.ts';
 import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
+import { requiresDocumentSample } from '../tools/documentSample.ts';
 
 export type DurableReplayLayer = Readonly<{
   snapshot: DurableLayerSnapshot;
   operations: readonly DurableOperation[];
+  /**
+   * Sample All Layers: for the index of each raster operation in `operations` that reads the
+   * document composite (`requiresDocumentSample`), the whole document replayed up to (not
+   * including) that operation. Materialization composites it with the durable compositor and
+   * hands it to the processor. The captured layers are the same frozen records this reducer
+   * already built, so capturing costs one map copy, not a pixel. Absent when no operation needs it.
+   */
+  documentSamples?: Readonly<Record<number, DurableReplayResult>>;
 }>;
 
 export type DurableReplayResult = Readonly<{
@@ -40,13 +49,22 @@ function layerWithSnapshot(layer: DurableReplayLayer, snapshot: DurableLayerSnap
   return Object.freeze({
     snapshot: cloneLayerSnapshot(snapshot),
     operations: Object.freeze([...layer.operations]),
+    ...(layer.documentSamples ? { documentSamples: layer.documentSamples } : {}),
   });
 }
 
-function addOperation(layer: DurableReplayLayer, operation: DurableOperation): DurableReplayLayer {
+function addOperation(
+  layer: DurableReplayLayer,
+  operation: DurableOperation,
+  documentSample?: DurableReplayResult
+): DurableReplayLayer {
+  const documentSamples = documentSample
+    ? Object.freeze({ ...layer.documentSamples, [layer.operations.length]: documentSample })
+    : layer.documentSamples;
   return Object.freeze({
     snapshot: layer.snapshot,
     operations: Object.freeze([...layer.operations, operation]),
+    ...(documentSamples ? { documentSamples } : {}),
   });
 }
 
@@ -195,10 +213,19 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         break;
       }
       case 'apply-filter':
-      case 'apply-affine-transform':
-      case 'apply-raster-processor': {
+      case 'apply-affine-transform': {
         const layer = layers.get(operation.layerId);
         if (layer) layers.set(operation.layerId, addOperation(layer, operation));
+        break;
+      }
+      case 'apply-raster-processor': {
+        const layer = layers.get(operation.layerId);
+        if (!layer) break;
+        const documentSample =
+          operation.processorId === 'smudge' && requiresDocumentSample(operation.args)
+            ? replayResult(layers, frame, selections, activeLayerId, index - 1)
+            : undefined;
+        layers.set(operation.layerId, addOperation(layer, operation, documentSample));
         break;
       }
       case 'set-document-frame':
@@ -263,29 +290,40 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
     }
   }
 
-  const layerRecord = Object.freeze(Object.fromEntries(layers.entries()));
-  const activeSelectionId =
-    selections.activeSelectionId !== null &&
-    selections.activeSelectionId.length > 0 &&
-    selections.selections.some((selection) => selection.id === selections.activeSelectionId)
-      ? selections.activeSelectionId
-      : null;
-  return Object.freeze({
-    documentId: document.documentId,
-    documentRevision: document.documentRevision,
-    branchRevision: document.branchRevision,
-    durableRevision: document.durableRevision,
-    cursor: normalizedCursor,
-    frame,
-    totalSize: documentFrameSize(frame),
-    layers: layerRecord,
-    selections: Object.freeze({ ...selections, activeSelectionId }),
-    activeLayerId:
-      activeLayerId && layerRecord[activeLayerId]
-        ? activeLayerId
-        : ([...layers.values()].sort((left, right) => right.snapshot.order - left.snapshot.order)[0]?.snapshot.id ??
-          null),
-  });
+  return replayResult(layers, frame, selections, activeLayerId, normalizedCursor);
+
+  /** The frozen result for the state built so far; `cursor` is the last entry it includes. */
+  function replayResult(
+    layerMap: ReadonlyMap<LayerId, DurableReplayLayer>,
+    resultFrame: DocumentFrame,
+    resultSelections: SelectionSnapshot,
+    resultActiveLayerId: LayerId | null,
+    cursor: number
+  ): DurableReplayResult {
+    const layerRecord = Object.freeze(Object.fromEntries(layerMap.entries()));
+    const activeSelectionId =
+      resultSelections.activeSelectionId !== null &&
+      resultSelections.activeSelectionId.length > 0 &&
+      resultSelections.selections.some((selection) => selection.id === resultSelections.activeSelectionId)
+        ? resultSelections.activeSelectionId
+        : null;
+    return Object.freeze({
+      documentId: document.documentId,
+      documentRevision: document.documentRevision,
+      branchRevision: document.branchRevision,
+      durableRevision: document.durableRevision,
+      cursor,
+      frame: resultFrame,
+      totalSize: documentFrameSize(resultFrame),
+      layers: layerRecord,
+      selections: Object.freeze({ ...resultSelections, activeSelectionId }),
+      activeLayerId:
+        resultActiveLayerId && layerRecord[resultActiveLayerId]
+          ? resultActiveLayerId
+          : ([...layerMap.values()].sort((left, right) => right.snapshot.order - left.snapshot.order)[0]?.snapshot.id ??
+            null),
+    });
+  }
 }
 
 export function replayDurableAtCursor(document: DurableDocument, cursor: number): DurableReplayResult {

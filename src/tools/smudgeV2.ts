@@ -45,6 +45,7 @@ import {
   type SmudgePickupPlan,
 } from './smudgePickup.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
 
 export const SMUDGE_ALGORITHM_LEGACY = 1;
 export const SMUDGE_ALGORITHM_PICKUP = 2;
@@ -190,18 +191,49 @@ const canvasWith = (width: number, height: number, bitmap: CanvasImageSource, x:
 };
 
 /**
+ * Sample All Layers: the composite's pixels under `region`, as sRGB8 RGBA bytes the region's size.
+ * Layer pixel `i` covers document `layerBounds.x + i` (the identity scale the gesture records), so
+ * region pixel `(0, 0)` reads composite pixel `(layerBounds.x + region.x - sample.x, ...)`. Region
+ * pixels outside the composite (outside the document) read as transparent. Nearest-pixel copy: a
+ * fractional layer origin must not blur what is picked up.
+ */
+export const sampleRegionFromComposite = (
+  sample: DocumentSample,
+  layerBounds: Pos,
+  region: PixelRect
+): Uint8ClampedArray | null => {
+  const canvas = new OffscreenCanvas(region.width, region.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof ctx.getImageData !== 'function') return null;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    sample.bitmap as CanvasImageSource,
+    sample.x - (layerBounds.x + region.x),
+    sample.y - (layerBounds.y + region.y)
+  );
+  const image = ctx.getImageData(0, 0, region.width, region.height);
+  return image.width === region.width && image.height === region.height ? image.data : null;
+};
+
+/**
  * The version-2 processor. Returns a fresh canvas the size of the (possibly grown) layer, and a
  * position patch in DOCUMENT coordinates when the layer grew. The patch is absolute, which is what
  * the preview, history replay and durable materialization all merge over the staged bounds.
  */
 export const smudgeV2 =
-  ({ bitmap, size }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample }: ProcessorToolParams) =>
   (args: SmudgeToolArgs): ToolResult => {
     const width = extent(size.width);
     const height = extent(size.height);
+    // Fail closed rather than silently sampling one layer: a Sample All Layers stroke replayed
+    // without its composite would render different pixels from the ones the user saw.
+    const sampleAllLayers = requiresDocumentSample(args);
+    if (sampleAllLayers && (!documentSample || !args.layerBounds)) throw new DocumentSampleMissingError('smudge');
     const plan = planSmudgeV2(args, width, height);
     // Decided before any allocation, like the pickup processor: a stroke whose working region would
     // not fit the engine's memory budget is rendered by the version-1 renderer rather than risk the tab.
+    // That renderer reads the active layer only, so such a stroke ignores Sample All Layers (a
+    // region over 24M pixels; recorded as a known gap in `focus.notes.md`).
     if (plan && plan.region.width * plan.region.height > SMUDGE_PICKUP_MAX_REGION_PIXELS) {
       return smudge({ bitmap, size })(args);
     }
@@ -230,12 +262,24 @@ export const smudgeV2 =
     const image = work.ctx.getImageData(region.x - workLeft, region.y - workTop, region.width, region.height);
     if (image.width !== region.width || image.height !== region.height) return identity();
 
+    let pickupPixels: Uint8ClampedArray | undefined;
+    if (sampleAllLayers && documentSample && args.layerBounds) {
+      const sampled = sampleRegionFromComposite(documentSample, args.layerBounds, region);
+      if (!sampled) throw new DocumentSampleMissingError('smudge');
+      pickupPixels = sampled;
+    }
+
     const { infinite } = smudgeRetentionForStrength(args.strength);
-    const dirty = applySmudgePickupToRegion(image.data, plan, {
-      ...args,
-      infiniteCarry: infinite,
-      preserveTexture: false,
-    });
+    const dirty = applySmudgePickupToRegion(
+      image.data,
+      plan,
+      {
+        ...args,
+        infiniteCarry: infinite,
+        preserveTexture: false,
+      },
+      pickupPixels
+    );
     if (!dirty) return identity();
     work.ctx.putImageData(image, region.x - workLeft, region.y - workTop);
 

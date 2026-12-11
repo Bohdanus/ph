@@ -96,19 +96,45 @@ describe('Smudge toolbar', () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Photoshop's bar: three sliders, the Mode menu and Finger Painting, in that order", () => {
+  it("renders Photoshop's bar: three sliders, the Mode menu, Sample All Layers and Finger Painting, in that order", () => {
     render(<Smudge />);
 
-    // Size, Hardness, Mode, Strength, Finger Painting. `Sample All Layers` is deliberately
-    // absent: the processor sees only the active layer's raster, so it could not honour it.
+    // Size, Hardness, Mode, Strength, Sample All Layers, Finger Painting.
     expect(screen.getAllByRole('slider')).toHaveLength(3);
     expect(screen.getAllByRole('combobox')).toHaveLength(1);
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
-    const order = [getSize(), getHardness(), screen.getByRole('combobox', { name: 'Mode' }), getStrength()].map(
-      (element) => element.id
-    );
-    expect(order).toEqual(['smudge-size', 'smudge-hardness', 'smudge-mode', 'smudge-strength']);
-    expect(screen.queryByRole('checkbox', { name: /sample all layers/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    const controls = [
+      getSize(),
+      getHardness(),
+      screen.getByRole('combobox', { name: 'Mode' }),
+      getStrength(),
+      screen.getByRole('checkbox', { name: 'Sample All Layers' }),
+      screen.getByRole('checkbox', { name: 'Finger Painting' }),
+    ];
+    expect(controls.map((element) => element.id)).toEqual([
+      'smudge-size',
+      'smudge-hardness',
+      'smudge-mode',
+      'smudge-strength',
+      'smudge-sample-all-layers',
+      'smudge-finger-painting',
+    ]);
+    // Document order is the bar's visual order.
+    for (let index = 1; index < controls.length; index++) {
+      expect(
+        controls[index - 1]!.compareDocumentPosition(controls[index]!) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    }
+  });
+
+  it('toggles Sample All Layers, off by default', () => {
+    resetToolArgs();
+    render(<Smudge />);
+
+    const box = screen.getByRole('checkbox', { name: 'Sample All Layers' });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    expect(lastPublished()).toMatchObject({ sampleAllLayers: true });
   });
 
   it("lists Photoshop's seven Smudge modes and writes the chosen one", () => {
@@ -274,6 +300,7 @@ describe('Smudge toolbar', () => {
         strength: 50,
         mode: 'normal',
         fingerPainting: false,
+        sampleAllLayers: false,
         points: [],
       });
     });

@@ -1,5 +1,6 @@
 import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
+import type { DocumentSample } from './documentSample.ts';
 import { blur } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
@@ -37,6 +38,11 @@ export type ProcessorToolParams = {
   size: Size;
   bitmap: BitmapSource;
   backingScale?: number;
+  /**
+   * The visible document composite at stroke start, supplied only for a stroke that
+   * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
+   */
+  documentSample?: DocumentSample;
 };
 
 export type CreatorToolParams = {

@@ -371,6 +371,17 @@ production caller, `composeDurableDocument()` in `durable-compositor.ts`;
 `materializeLayer` is reached only from inside `materializeDocument()` and has no
 importer of its own.
 
+**One operation reads other layers.** A Smudge stroke recorded with Sample All
+Layers (`requiresDocumentSample()` in `src/tools/documentSample.ts`) picks its colour
+up from the visible document composite as it was when the stroke started. Every
+other operation reads only its own layer. `replayDurableDocument()` captures the
+whole replayed state before such an operation into the layer's
+`documentSamples`. `materializeLayer()` composites that capture with
+`composeDurableDocument()`, a deliberate module cycle, and keys the layer on the
+captured layers' own keys. Legacy replay passes `applyRasterTool` the layers
+replayed so far. The live preview composites the committed store layers. Both use
+`composeDocumentSample()` in `layer-renderer.ts`.
+
 ## The tool registry
 
 Two registries with different key sets, which is easy to misread as one:

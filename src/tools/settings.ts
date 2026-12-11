@@ -344,6 +344,7 @@ export const defaultSettings = {
     strength: 50,
     mode: 'normal',
     fingerPainting: false,
+    sampleAllLayers: false,
     points: [],
     toolName: 'smudge',
   } satisfies SmudgeToolArgs,
