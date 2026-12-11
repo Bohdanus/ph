@@ -3,7 +3,9 @@ const JWE_TEXT =
   /\beyJ[A-Za-z0-9_-]+={0,2}\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})\.(?:[A-Za-z0-9_-]*={0,2})(?![A-Za-z0-9_.-])/g;
 const JWT_TEXT = /\beyJ[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}\.[A-Za-z0-9_-]+={0,2}(?![A-Za-z0-9_.-])/g;
 const SECRET_KEY_VALUE =
-  /(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|x-github-token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=)|;(?!\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)))+)/gi;
+  /(["']?(?:proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)(?:\[(?:REDACTED(?:_(?:TOKEN|JWT|JWE))?)\](?=$|[\r\n,;]|\s+(?:user|username)=)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\{[^\r\n]*|\[[^\r\n]*|(?:[^,\r\n;]|,(?!\s*[A-Za-z_][A-Za-z0-9_-]*\s*=)|;(?!\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)))+)/gi;
+const MULTILINE_SECRET_PREFIX =
+  /(?<![A-Za-z0-9_-])(["']?(?:proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x-github-token|github[_-]?token|token|password|secret)["']?[ \t]*[:=][ \t]*)/gi;
 const JSON_AUTHORIZATION_FIELD =
   /((["'])authorization\2\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'`,;}]+)/gi;
 const AUTHORIZATION_ASSIGNMENT =
@@ -21,7 +23,7 @@ const AUTHORIZATION_TOKEN_SCHEMES = new Set([
 ]);
 const AUTHORIZATION_REST_SCHEMES = new Set(['aws4-hmac-sha256', 'digest', 'oauth', 'scram-sha-1', 'scram-sha-256']);
 const STRUCTURED_SECRET_VALUE =
-  /(?<![A-Za-z0-9_-])(["']?(?:authorization|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|x[_-]?github[_-]?token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)([\[{"'])/gi;
+  /(?<![A-Za-z0-9_-])(["']?(?:authorization|proxy[_-]?authorization|www[_-]?authenticate|x[_-]?amz[_-]?security[_-]?token|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|passphrase|credential|x[_-]?github[_-]?token|github[_-]?token|token|password|secret)["']?\s*[:=]\s*)([\[{"'])/gi;
 const AUTHORIZATION_HEADER =
   /(\bauthorization\s*:\s*)([A-Za-z][A-Za-z0-9_-]*)(\s+)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^,\s;]+))([^\r\n]*)/gi;
 const AUTHORIZATION_LOG_BOUNDARY =
@@ -115,6 +117,13 @@ function redactStructuredSecrets(text) {
 
   while ((match = STRUCTURED_SECRET_VALUE.exec(text))) {
     const valueStart = match.index + match[0].length - 1;
+    const existingRedaction = /^\[(?:REDACTED(?:_(?:TOKEN|JWT|JWE))?)\](?=$|[\r\n,;]|\s+(?:user|username)=)/i.exec(
+      text.slice(valueStart)
+    );
+    if (existingRedaction) {
+      STRUCTURED_SECRET_VALUE.lastIndex = valueStart + existingRedaction[0].length;
+      continue;
+    }
     const valueEnd =
       text[valueStart] === '{' || text[valueStart] === '['
         ? structuredValueEnd(text, valueStart)
@@ -130,6 +139,62 @@ function redactStructuredSecrets(text) {
     output += `${text.slice(cursor, match.index)}${match[1]}${replacement}`;
     cursor = valueEnd;
     STRUCTURED_SECRET_VALUE.lastIndex = valueEnd;
+  }
+
+  return cursor === 0 ? text : output + text.slice(cursor);
+}
+
+function redactMultilineBareSecretValues(text) {
+  let output = '';
+  let cursor = 0;
+  let match;
+  MULTILINE_SECRET_PREFIX.lastIndex = 0;
+
+  while ((match = MULTILINE_SECRET_PREFIX.exec(text))) {
+    if (match.index < cursor) continue;
+
+    const valueStart = match.index + match[1].length;
+    const firstCharacter = text[valueStart];
+    if (!firstCharacter || /[\[\{"']/.test(firstCharacter)) continue;
+
+    const firstLineEnd = text.indexOf('\n', valueStart);
+    if (firstLineEnd < 0) continue;
+    const continuationStart = firstLineEnd + 1;
+    const firstLine = text.slice(valueStart, firstLineEnd).trim();
+    if (/[;,]\s*(?:[A-Za-z_][A-Za-z0-9_-]*\s*=|authorization\s*:)/i.test(firstLine)) continue;
+    const normalizedKey = match[1].replace(/["'\s:=]/g, '').toLowerCase();
+    const [diagnosticScheme, ...diagnosticValue] = firstLine.split(/\s+/);
+    if (
+      normalizedKey === 'authorization' &&
+      isAuthorizationDiagnostic(diagnosticScheme ?? '', diagnosticValue.join(' '))
+    ) {
+      continue;
+    }
+
+    let lineStart = continuationStart;
+    let hasContinuation = false;
+    let boundaryStart = text.length;
+    while (lineStart < text.length) {
+      const lineBreak = text.indexOf('\n', lineStart);
+      const lineEnd = lineBreak < 0 ? text.length : lineBreak;
+      const line = text.slice(lineStart, lineEnd).replace(/\r$/, '');
+      if (AUTHORIZATION_LOG_BOUNDARY.test(line) || /^\s*\{?\s*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?\s*[:=]/.test(line)) {
+        boundaryStart = lineStart;
+        break;
+      }
+
+      hasContinuation = true;
+      if (lineBreak < 0) {
+        lineStart = text.length;
+        break;
+      }
+      lineStart = lineBreak + 1;
+    }
+
+    if (!hasContinuation) continue;
+    output += `${text.slice(cursor, match.index)}${match[1]}[REDACTED]`;
+    cursor = boundaryStart < text.length ? boundaryStart - 1 : text.length;
+    MULTILINE_SECRET_PREFIX.lastIndex = boundaryStart;
   }
 
   return cursor === 0 ? text : output + text.slice(cursor);
@@ -177,7 +242,7 @@ function redactAuthorizationSuffix(suffix) {
 
 /** Redact common credential forms before CI evidence is displayed or persisted. */
 export function redactEvidence(text) {
-  const source = redactStructuredSecrets(String(text));
+  const source = redactMultilineBareSecretValues(redactStructuredSecrets(String(text)));
   return source
     .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
     .replace(JWE_TEXT, '[REDACTED_JWE]')

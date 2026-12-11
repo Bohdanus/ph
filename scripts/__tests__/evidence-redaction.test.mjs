@@ -215,6 +215,7 @@ describe('redactEvidence', () => {
         'FAIL: preserve evidence after malformed authorization line',
       ].join('\n')
     );
+    expect(redactEvidence(redacted)).toBe(redacted);
   });
 
   it.each([
@@ -237,7 +238,7 @@ describe('redactEvidence', () => {
     expect(redacted).toBe('{"Authorization":"[REDACTED]"');
   });
 
-  it.each(['password', 'proxy-authorization', 'x-amz-security-token'])(
+  it.each(['password', 'proxy-authorization', 'x-amz-security-token', 'credential'])(
     'redacts multiline structured values assigned to %s',
     (key) => {
       const input = `${key}={\n  "credential": "nested-parent-secret"\n}`;
@@ -258,4 +259,41 @@ describe('redactEvidence', () => {
     expect(redacted).not.toContain('nested-parent-secret');
     expect(redacted).toBe('password=[REDACTED]\nFAIL: later assertion details');
   });
+
+  it('redacts multiline bare values through a log boundary and preserves the failure entry', () => {
+    const input = 'password=first line\nsecond line with secret\nFAIL: later assertion details';
+
+    const redacted = redactEvidence(input);
+
+    expect(redacted).not.toContain('second line with secret');
+    expect(redacted).toBe('password=[REDACTED]\nFAIL: later assertion details');
+    expect(redactEvidence(redacted)).toBe(redacted);
+  });
+
+  it('stops a multiline bare value at a new key-value record', () => {
+    const input = 'password=first line\nsecret=second-secret\nFAIL: later assertion details';
+
+    const redacted = redactEvidence(input);
+
+    expect(redacted).not.toContain('second-secret');
+    expect(redacted).toBe('password=[REDACTED]\nsecret=[REDACTED]\nFAIL: later assertion details');
+  });
+
+  it('does not trust a redaction marker when a credential suffix follows it', () => {
+    const redacted = redactEvidence('password=[REDACTED]suffix-secret');
+
+    expect(redacted).not.toContain('suffix-secret');
+    expect(redacted).toBe('password=[REDACTED]');
+    expect(redactEvidence(redacted)).toBe(redacted);
+  });
+
+  it.each(['proxy-authorization', 'www-authenticate', 'x-amz-security-token'])(
+    'redacts %s header and assignment values',
+    (key) => {
+      const secret = key === 'proxy-authorization' ? 'Basic dXNlcjpwYXNz' : 'example-secret-token';
+
+      expect(redactEvidence(`${key}: ${secret}`)).toBe(`${key}: [REDACTED]`);
+      expect(redactEvidence(`${key}=${secret}`)).toBe(`${key}=[REDACTED]`);
+    }
+  );
 });
