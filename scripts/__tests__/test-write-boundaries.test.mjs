@@ -198,6 +198,11 @@ const REVIEWED = {
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
     patterns: '',
   },
+  'evidence-redaction.test.mjs': {
+    scope:
+      'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
+    patterns: '',
+  },
   'mirror-ff.test.mjs': {
     scope:
       'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',

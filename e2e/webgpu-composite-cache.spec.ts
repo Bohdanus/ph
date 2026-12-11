@@ -4,6 +4,7 @@
  * eviction behaviour, then cold and warm latency at representative sizes.
  */
 import { expect, test } from './fixtures/extended-test';
+import { WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const MODULES = {
   cache: '/src/engine/backends/webgpu/composite-cache.ts',
@@ -12,6 +13,8 @@ const MODULES = {
 };
 
 test.describe('WebGPU caching compositor (PEWORK-88)', () => {
+  test.describe.configure({ timeout: WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });
@@ -19,7 +22,6 @@ test.describe('WebGPU caching compositor (PEWORK-88)', () => {
   test('resident tiles are reused, evicted safely, and match the CPU reference; latency recorded', async ({
     page,
   }, testInfo) => {
-    test.setTimeout(240_000);
     const run = await page.evaluate(async (urls) => {
       const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
       const adapter = await gpu?.requestAdapter();

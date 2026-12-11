@@ -1,20 +1,85 @@
 name: CI Failure Analysis
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && format('CI Failure Analysis source {0} attempt {1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || format('CI Failure Reconciliation {0}', github.run_id) }}
 on:
   workflow_run:
     workflows: ['CI']
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  reconcile-evidence:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: ci-evidence-reconciliation-main
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted main history
+        uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Reconcile recent main push evidence
+        id: reconcile
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          RECONCILIATION_RUN_ID: ${{ github.run_id }}
+        run: node scripts/ci-reconcile.mjs --repo "$REPOSITORY" --run-id "$RECONCILIATION_RUN_ID"
+
+      - name: Upload reconciliation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence-reconciliation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            .ci-reports/ci-reconciliation-${{ github.run_id }}.json
+            .ci-reports/ci-reconciliation-${{ github.run_id }}.md
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Reconciliation summary
+        if: always()
+        env:
+          RECONCILIATION_OUTCOME: ${{ steps.reconcile.outcome }}
+        run: |
+          report=".ci-reports/ci-reconciliation-${{ github.run_id }}.md"
+          if [ -f "$report" ]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '## CI evidence reconciliation' >> "$GITHUB_STEP_SUMMARY"
+            echo "No report was produced (step outcome: $RECONCILIATION_OUTCOME)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$RECONCILIATION_OUTCOME" != "success" ]]; then exit 1; fi
+
   analyze-failure:
     # Branch filters alone do not prove this was an in-repository push to main.
+    # Keep evidence from failed, cancelled, and timed-out main pushes.
     # Reject PRs, foreign/deleted repositories, dispatches, and other branches before checkout or install.
     if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'cancelled' ||
+      github.event.workflow_run.conclusion == 'timed_out') &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
@@ -74,6 +139,21 @@ jobs:
         id: install
         run: npm ci
 
+      - name: Download exact source push boundary
+        id: boundary
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" \
+            --repo "$REPO" \
+            --name "ci-push-boundary-${RUN_ID}-attempt-${RUN_ATTEMPT}" \
+            --dir "$RUNNER_TEMP/ci-push-boundary"
+
       - name: Run CI Failure Analysis
         id: analyze
         env:
@@ -82,12 +162,14 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           REPO: ${{ github.repository }}
+          BOUNDARY_RECEIPT: ${{ runner.temp }}/ci-push-boundary/ci-push-boundary.json
         run: |
           mkdir -p .ci-reports
           node scripts/ci-issue-detect.mjs analyze \
             --run-id "$RUN_ID" \
             --attempt "$RUN_ATTEMPT" \
             --head-sha "$HEAD_SHA" \
+            --boundary-receipt "$BOUNDARY_RECEIPT" \
             --repo "$REPO"
 
       - name: Ensure exact report or fallback receipt

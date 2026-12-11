@@ -7,7 +7,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  realpathSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -18,6 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { entryKind, isGeneratedLauncher, removeLaunchers } from '../install-no-hooks.mjs';
+import { samePath } from '../lib/path-identity.mjs';
 
 // Every test builds a throwaway repository and runs real `git` and `npm` in it. Measured here, one test
 // takes 0.4 to 2s on Linux; the budget leaves room for a slower machine and for Windows process start-up.
@@ -54,7 +54,8 @@ function makeFixture({ prepare = 'node scripts/install-git-hooks.js', files = {}
   const globalConfig = path.join(root, 'global-gitconfig');
   const env = { ...process.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1' };
   for (const key of Object.keys(env)) {
-    if (key.startsWith('npm_') || key === 'HUSKY' || key === 'CI') delete env[key];
+    const normalizedKey = key.toLowerCase();
+    if (normalizedKey.startsWith('npm_') || normalizedKey === 'husky' || normalizedKey === 'ci') delete env[key];
   }
 
   const run = (command, args, cwd = repo) =>
@@ -203,7 +204,7 @@ describe('install:no-hooks', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(path.join(fx.repo, 'install-ran'))).toBe(true);
     expect(fx.launchers()).toEqual(KEPT_HOOKS);
-    expect(fx.git('config', '--local', '--get', 'core.hooksPath')).toBe(realpathSync(fx.gate));
+    expect(samePath(fx.git('config', '--local', '--get', 'core.hooksPath'), fx.gate)).toBe(true);
     expect(fx.commit().status).toBe(0);
     expect(fx.push().status).toBe(0);
   });

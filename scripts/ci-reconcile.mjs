@@ -1,0 +1,659 @@
+#!/usr/bin/env node
+/**
+ * Read-only watchdog for post-merge CI evidence. It checks recent same-repository main pushes
+ * for exact source-boundary and analyzer artifacts after a conservative delivery grace period.
+ */
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { runCommand } from './ci-bisect.mjs';
+import { runGhApi } from './ci-issue-detect.mjs';
+import { redactEvidence } from './lib/evidence-redaction.mjs';
+import { isEntryPoint } from './lib/entrypoint.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, '..');
+const FAILED_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
+const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ROLLOUT_MARKER = 'ci-push-boundary-rollout:v1';
+
+export const RECONCILE_LIMITS = Object.freeze({
+  lookbackDays: 28,
+  graceMinutes: 60,
+  stuckObserverMinutes: 180,
+  sourceRuns: 1000,
+  apiPages: 10,
+  priorAttempts: 100,
+  failureAttempts: 20,
+  observerAttempts: 20,
+});
+
+function validId(value) {
+  return /^\d{1,20}$/.test(String(value ?? ''));
+}
+
+function attemptNumber(value) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function workflowRunUrl(repo, workflow, { branch, event, since, page }) {
+  const query = new URLSearchParams({
+    branch,
+    event,
+    created: `>=${since}`,
+    per_page: '100',
+    page: String(page),
+  });
+  return `/repos/${repo}/actions/workflows/${workflow}/runs?${query}`;
+}
+
+function getWorkflowId(repo, workflowPath, getJson) {
+  const result = getJson(`/repos/${repo}/actions/workflows/${workflowPath}`);
+  if (!validId(result?.id) || result.path !== `.github/workflows/${workflowPath}`) {
+    throw new Error(`GitHub did not return the expected workflow identity for ${workflowPath}.`);
+  }
+  return String(result.id);
+}
+
+/**
+ * Return the bounded recent run list. If the API reports more rows than the budget allows,
+ * callers receive a truncated flag and must not report a green reconciliation.
+ */
+export function listWorkflowRuns({
+  repo,
+  workflow,
+  branch = 'main',
+  event,
+  since,
+  getJson,
+  maxRuns = RECONCILE_LIMITS.sourceRuns,
+  maxPages = RECONCILE_LIMITS.apiPages,
+}) {
+  const rows = [];
+  const seen = new Set();
+  let totalCount = null;
+  let inconsistent = false;
+  let page = 1;
+
+  while (page <= maxPages && rows.length < maxRuns) {
+    const response = getJson(workflowRunUrl(repo, workflow, { branch, event, since, page }));
+    if (!Array.isArray(response?.workflow_runs) || !Number.isSafeInteger(response?.total_count)) {
+      throw new Error(`GitHub returned an incomplete workflow run list for ${workflow}.`);
+    }
+    if (totalCount === null) totalCount = response.total_count;
+    else if (response.total_count !== totalCount) inconsistent = true;
+    for (const run of response.workflow_runs) {
+      if (!validId(run?.id)) continue;
+      if (seen.has(String(run.id))) {
+        inconsistent = true;
+        continue;
+      }
+      seen.add(String(run.id));
+      rows.push(run);
+      if (rows.length >= maxRuns) break;
+    }
+    if (rows.length >= totalCount || response.workflow_runs.length === 0) break;
+    page += 1;
+  }
+
+  return {
+    runs: rows,
+    totalCount: totalCount ?? 0,
+    truncated: rows.length < (totalCount ?? 0),
+    inconsistent,
+  };
+}
+
+/** Find the first trusted mainline commit that added the explicit boundary rollout marker. */
+export function findBoundaryRolloutSha({ cwd = REPO_ROOT, run = runCommand } = {}) {
+  const result = run(
+    'git',
+    ['log', '--first-parent', '--reverse', '--format=%H', '-S', ROLLOUT_MARKER, '--', '.github/workflows/ci.yml'],
+    { cwd, timeout: 60_000, maxBuffer: 1024 * 1024 }
+  );
+  if (result.status !== 0) throw new Error(`Could not find the CI boundary rollout commit: ${result.stderr}`);
+  const sha = result.stdout.split(/\r?\n/).find((line) => SHA_PATTERN.test(line));
+  if (!sha) throw new Error(`The trusted main history has no ${ROLLOUT_MARKER} marker.`);
+  return sha.toLowerCase();
+}
+
+function isAncestor(ancestor, descendant, { cwd, run }) {
+  const result = run('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
+    cwd,
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  });
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new Error(`Could not verify source ancestry for ${descendant}: ${result.stderr || result.stdout}`);
+}
+
+function runIdentityMatches(run, repo, { runId, attempt, headSha, event = 'push' } = {}) {
+  return (
+    String(run?.id) === String(runId) &&
+    Number(run?.run_attempt) === Number(attempt) &&
+    run?.event === event &&
+    run?.head_branch === 'main' &&
+    run?.head_repository?.full_name === repo &&
+    typeof run?.head_sha === 'string' &&
+    run.head_sha.toLowerCase() === headSha.toLowerCase()
+  );
+}
+
+function exactArtifact(artifacts, name, workflowRunId, headSha) {
+  return artifacts.find(
+    (artifact) =>
+      artifact?.name === name &&
+      artifact.expired === false &&
+      Number.isSafeInteger(artifact.size_in_bytes) &&
+      artifact.size_in_bytes > 0 &&
+      String(artifact.workflow_run?.id) === String(workflowRunId) &&
+      typeof artifact.workflow_run?.head_sha === 'string' &&
+      artifact.workflow_run.head_sha.toLowerCase() === headSha.toLowerCase() &&
+      artifact.workflow_run?.head_branch === 'main'
+  );
+}
+
+function failureAttemptFromRun(run) {
+  return {
+    runId: String(run.id),
+    attempt: Number(run.run_attempt),
+    conclusion: run.conclusion,
+    headSha: run.head_sha.toLowerCase(),
+    completedAt: run.completed_at ?? run.updated_at,
+  };
+}
+
+function attemptCompletedAt(attempt) {
+  return attempt?.completed_at ?? attempt?.updated_at ?? attempt?.created_at ?? null;
+}
+
+function ageMinutes(isoTime, nowMs) {
+  const parsed = Date.parse(isoTime ?? '');
+  return Number.isFinite(parsed) ? (nowMs - parsed) / 60_000 : null;
+}
+
+function sortOldestFirst(a, b) {
+  const aTime = Date.parse(a.completedAt ?? '') || 0;
+  const bTime = Date.parse(b.completedAt ?? '') || 0;
+  return aTime - bTime || Number(a.runId) - Number(b.runId) || a.attempt - b.attempt;
+}
+
+/** Rotate a bounded batch through a stable oldest-first attempt list on each half-hour slot. */
+export function selectFailureAttemptWindow(attempts, { nowMs, limit, intervalMs = 30 * 60_000 }) {
+  const sorted = [...attempts].sort(sortOldestFirst);
+  if (sorted.length <= limit) return { attempts: sorted, offset: 0, unprocessed: 0 };
+  const slot = Math.floor(nowMs / intervalMs);
+  const offset = (slot * limit) % sorted.length;
+  const selected = [];
+  for (let index = 0; index < limit; index += 1) selected.push(sorted[(offset + index) % sorted.length]);
+  return { attempts: selected, offset, unprocessed: sorted.length - selected.length };
+}
+
+function appendIssue(report, kind, attempt, detail) {
+  report.issues.push({
+    kind,
+    runId: attempt.runId,
+    attempt: attempt.attempt,
+    headSha: attempt.headSha,
+    conclusion: attempt.conclusion,
+    detail,
+  });
+}
+
+function findSourceBoundary({ repo, attempt, getJson }) {
+  const name = `ci-push-boundary-${attempt.runId}-attempt-${attempt.attempt}`;
+  const result = getJson(
+    `/repos/${repo}/actions/runs/${attempt.runId}/artifacts?${new URLSearchParams({ name, per_page: '100' })}`
+  );
+  if (!Array.isArray(result?.artifacts))
+    throw new Error(`GitHub returned an incomplete artifact list for run ${attempt.runId}.`);
+  const exact = result.artifacts.filter((artifact) => artifact?.name === name);
+  if (exactArtifact(exact, name, attempt.runId, attempt.headSha)) return 'present';
+  if (exact.some((artifact) => artifact?.expired === true)) return 'expired';
+  if (
+    exact.some(
+      (artifact) =>
+        String(artifact.workflow_run?.id) !== attempt.runId ||
+        artifact.workflow_run?.head_branch !== 'main' ||
+        String(artifact.workflow_run?.head_sha ?? '').toLowerCase() !== attempt.headSha
+    )
+  ) {
+    return 'identity-mismatch';
+  }
+  return 'missing';
+}
+
+function trustedObserverRuns({ repo, workflowId, attempt, runs }) {
+  const title = `CI Failure Analysis source ${attempt.runId} attempt ${attempt.attempt}`;
+  return runs.filter(
+    (run) =>
+      run?.display_title === title &&
+      String(run.workflow_id) === String(workflowId) &&
+      run.event === 'workflow_run' &&
+      run.head_branch === 'main' &&
+      run.head_repository?.full_name === repo &&
+      typeof run.head_sha === 'string' &&
+      run.head_sha.toLowerCase() === attempt.headSha
+  );
+}
+
+function hasObserverReport({ repo, attempt, observer, getJson, maxObserverAttempts }) {
+  const observerAttemptCount = attemptNumber(observer.run_attempt);
+  if (!observerAttemptCount) throw new Error(`Observer run ${observer.id} has an invalid attempt count.`);
+  if (observerAttemptCount > maxObserverAttempts) {
+    return { present: false, incomplete: true, reason: 'observer-attempt-cap' };
+  }
+
+  for (let observerAttempt = 1; observerAttempt <= observerAttemptCount; observerAttempt += 1) {
+    const name =
+      `ci-failure-analysis-${attempt.runId}-attempt-${attempt.attempt}` +
+      `-observer-${observer.id}-attempt-${observerAttempt}`;
+    const result = getJson(
+      `/repos/${repo}/actions/runs/${observer.id}/artifacts?${new URLSearchParams({ name, per_page: '100' })}`
+    );
+    if (!Array.isArray(result?.artifacts)) {
+      throw new Error(`GitHub returned an incomplete artifact list for observer run ${observer.id}.`);
+    }
+    if (exactArtifact(result.artifacts, name, observer.id, attempt.headSha)) {
+      return { present: true, incomplete: false };
+    }
+  }
+  return { present: false, incomplete: false, reason: 'analysis-artifact-missing' };
+}
+
+function addDeferred(report, attempt, reason) {
+  report.deferred.push({ runId: attempt.runId, attempt: attempt.attempt, reason });
+}
+
+function finalizeReport(report) {
+  report.status = report.error
+    ? 'error'
+    : report.incomplete
+      ? 'incomplete'
+      : report.issues.length
+        ? 'findings'
+        : 'pass';
+  report.complete = report.status === 'pass' || report.status === 'findings';
+  return report;
+}
+
+/**
+ * Reconcile exact source and observer artifacts for recent post-rollout main push attempts.
+ * `getJson`, `isAncestor`, and the clock are injectable so all policy is fixture-testable.
+ */
+export function reconcileCiEvidence({
+  repo,
+  now = new Date(),
+  rolloutSha,
+  cwd = REPO_ROOT,
+  run = runCommand,
+  getJson = (endpoint) => runGhApi(endpoint, repo),
+  ancestorCheck = (ancestor, descendant) => isAncestor(ancestor, descendant, { cwd, run }),
+  limits = RECONCILE_LIMITS,
+} = {}) {
+  if (typeof repo !== 'string' || !REPOSITORY_PATTERN.test(repo))
+    throw new Error('Provide a valid owner/repository name.');
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
+    throw new Error('Provide a valid reconciliation clock.');
+
+  const nowMs = now.getTime();
+  const since = new Date(nowMs - limits.lookbackDays * 24 * 60 * 60 * 1000).toISOString();
+  const report = {
+    schemaVersion: 1,
+    checkedAt: now.toISOString(),
+    repository: repo,
+    rolloutSha: null,
+    lookbackSince: since,
+    limits: {
+      lookbackDays: limits.lookbackDays,
+      graceMinutes: limits.graceMinutes,
+      stuckObserverMinutes: limits.stuckObserverMinutes,
+      sourceRuns: limits.sourceRuns,
+      failureAttempts: limits.failureAttempts,
+      priorAttempts: limits.priorAttempts,
+      observerAttempts: limits.observerAttempts,
+    },
+    scannedSourceRuns: 0,
+    checkedFailureAttempts: 0,
+    eligibleFailureAttempts: 0,
+    failureAttemptSelectionOffset: 0,
+    unprocessedFailureAttempts: 0,
+    skippedPreRolloutRuns: 0,
+    deferred: [],
+    issues: [],
+    incomplete: false,
+    complete: false,
+    status: 'error',
+  };
+
+  try {
+    const trustedRolloutSha = rolloutSha ?? findBoundaryRolloutSha({ cwd, run });
+    if (!SHA_PATTERN.test(trustedRolloutSha)) throw new Error('The CI boundary rollout SHA is invalid.');
+    report.rolloutSha = trustedRolloutSha.toLowerCase();
+
+    const ciWorkflowId = getWorkflowId(repo, 'ci.yml', getJson);
+    const analysisWorkflowId = getWorkflowId(repo, 'ci-failure-analysis.yml', getJson);
+    const sourceList = listWorkflowRuns({
+      repo,
+      workflow: ciWorkflowId,
+      branch: 'main',
+      event: 'push',
+      since,
+      getJson,
+      maxRuns: limits.sourceRuns,
+      maxPages: limits.apiPages,
+    });
+    const analyzerList = listWorkflowRuns({
+      repo,
+      workflow: analysisWorkflowId,
+      branch: 'main',
+      event: 'workflow_run',
+      since,
+      getJson,
+      maxRuns: limits.sourceRuns,
+      maxPages: limits.apiPages,
+    });
+    report.scannedSourceRuns = sourceList.runs.length;
+    report.incomplete ||=
+      sourceList.truncated || analyzerList.truncated || sourceList.inconsistent || analyzerList.inconsistent;
+    if (sourceList.truncated) report.issues.push({ kind: 'source-run-scan-truncated' });
+    if (analyzerList.truncated) report.issues.push({ kind: 'observer-run-scan-truncated' });
+    if (sourceList.inconsistent) report.issues.push({ kind: 'source-run-list-changed-during-scan' });
+    if (analyzerList.inconsistent) report.issues.push({ kind: 'observer-run-list-changed-during-scan' });
+
+    const candidateSourceRuns = sourceList.runs.filter(
+      (source) => source.event === 'push' && source.head_branch === 'main'
+    );
+    const recentSourceRuns = [];
+    for (const source of candidateSourceRuns) {
+      if (
+        source.head_repository?.full_name !== repo ||
+        typeof source.head_sha !== 'string' ||
+        !SHA_PATTERN.test(source.head_sha)
+      ) {
+        report.incomplete = true;
+        report.issues.push({ kind: 'source-run-identity-unverified', runId: String(source.id) });
+        continue;
+      }
+      recentSourceRuns.push(source);
+    }
+    const eligibleRuns = [];
+    for (const source of recentSourceRuns) {
+      if (!ancestorCheck(report.rolloutSha, source.head_sha.toLowerCase())) {
+        report.skippedPreRolloutRuns += 1;
+        continue;
+      }
+      eligibleRuns.push(source);
+    }
+
+    const failureAttempts = [];
+    let priorAttemptLookups = 0;
+    for (const source of eligibleRuns) {
+      const count = attemptNumber(source.run_attempt);
+      if (!count) {
+        report.incomplete = true;
+        report.issues.push({ kind: 'source-run-attempt-count-invalid', runId: String(source.id) });
+        continue;
+      }
+      if (FAILED_CONCLUSIONS.has(source.conclusion)) failureAttempts.push(failureAttemptFromRun(source));
+
+      // The list endpoint exposes only the latest conclusion. A prior failed attempt may have
+      // disappeared behind a later successful rerun, so query each earlier attempt explicitly.
+      for (let attempt = 1; attempt < count; attempt += 1) {
+        if (priorAttemptLookups >= limits.priorAttempts) {
+          report.incomplete = true;
+          report.issues.push({ kind: 'prior-attempt-scan-truncated', runId: String(source.id) });
+          break;
+        }
+        priorAttemptLookups += 1;
+        const prior = getJson(`/repos/${repo}/actions/runs/${source.id}/attempts/${attempt}`);
+        if (
+          !runIdentityMatches(prior, repo, {
+            runId: source.id,
+            attempt,
+            headSha: source.head_sha,
+          })
+        ) {
+          report.incomplete = true;
+          report.issues.push({ kind: 'source-attempt-identity-mismatch', runId: String(source.id), attempt });
+          continue;
+        }
+        if (FAILED_CONCLUSIONS.has(prior.conclusion)) {
+          failureAttempts.push({
+            runId: String(source.id),
+            attempt,
+            conclusion: prior.conclusion,
+            headSha: prior.head_sha.toLowerCase(),
+            completedAt: attemptCompletedAt(prior),
+          });
+        }
+      }
+    }
+
+    const selection = selectFailureAttemptWindow(failureAttempts, {
+      nowMs,
+      limit: limits.failureAttempts,
+    });
+    const checkedAttempts = selection.attempts;
+    report.eligibleFailureAttempts = failureAttempts.length;
+    report.failureAttemptSelectionOffset = selection.offset;
+    report.unprocessedFailureAttempts = selection.unprocessed;
+    if (selection.unprocessed > 0) {
+      report.incomplete = true;
+      report.issues.push({
+        kind: 'failure-attempt-scan-truncated',
+        unprocessedAttempts: selection.unprocessed,
+        selectionOffset: selection.offset,
+      });
+    }
+    report.checkedFailureAttempts = checkedAttempts.length;
+
+    for (const attempt of checkedAttempts) {
+      const age = ageMinutes(attempt.completedAt, nowMs);
+      if (age === null || age < 0) {
+        report.incomplete = true;
+        appendIssue(
+          report,
+          'source-completion-time-invalid',
+          attempt,
+          'Could not verify the source attempt completion time.'
+        );
+        continue;
+      }
+      if (age < limits.graceMinutes) {
+        addDeferred(report, attempt, 'observer-delivery-grace');
+        continue;
+      }
+
+      const boundary = findSourceBoundary({ repo, attempt, getJson });
+      if (boundary !== 'present') {
+        appendIssue(
+          report,
+          `source-boundary-${boundary}`,
+          attempt,
+          'The exact source boundary artifact is not usable.'
+        );
+      }
+
+      const observers = trustedObserverRuns({
+        repo,
+        workflowId: analysisWorkflowId,
+        attempt,
+        runs: analyzerList.runs,
+      });
+      if (observers.length === 0) {
+        appendIssue(
+          report,
+          'analysis-run-missing',
+          attempt,
+          'No matching trusted observer run exists after the delivery grace period.'
+        );
+        continue;
+      }
+
+      let reportPresent = false;
+      let observerActive = false;
+      let observerTooOld = false;
+      let observerIncomplete = false;
+      let observerWithoutReport = false;
+      for (const observer of observers) {
+        if (ACTIVE_STATUSES.has(observer.status)) {
+          const observerAge = ageMinutes(observer.updated_at ?? observer.created_at, nowMs);
+          if (observerAge !== null && observerAge > limits.stuckObserverMinutes) observerTooOld = true;
+          else observerActive = true;
+        }
+        const artifact = hasObserverReport({
+          repo,
+          attempt,
+          observer,
+          getJson,
+          maxObserverAttempts: limits.observerAttempts,
+        });
+        if (artifact.incomplete) {
+          observerIncomplete = true;
+          report.incomplete = true;
+          appendIssue(report, artifact.reason, attempt, `Observer run ${observer.id} exceeded the retry scan limit.`);
+        }
+        if (artifact.present) reportPresent = true;
+        else if (!artifact.incomplete) observerWithoutReport = true;
+      }
+      if (reportPresent) continue;
+      if (observerActive) {
+        addDeferred(report, attempt, 'observer-running');
+        continue;
+      }
+      if (observerTooOld) {
+        appendIssue(
+          report,
+          'analysis-run-stalled',
+          attempt,
+          'The matching observer has remained active beyond its bounded wait.'
+        );
+        continue;
+      }
+      if (observerIncomplete && !observerWithoutReport) continue;
+      appendIssue(
+        report,
+        'analysis-artifact-missing',
+        attempt,
+        'The matching observer completed without a usable exact-attempt report artifact.'
+      );
+    }
+  } catch (error) {
+    const message = redactEvidence(error instanceof Error ? error.message : String(error)).slice(0, 1000);
+    report.error = message || 'Reconciliation stopped before evidence could be verified.';
+  }
+
+  return finalizeReport(report);
+}
+
+export function renderReconciliationMarkdown(report) {
+  const lines = [
+    '# CI Evidence Reconciliation',
+    '',
+    `- Status: **${report.status}**`,
+    `- Checked at: ${report.checkedAt}`,
+    `- Repository: ${report.repository}`,
+    `- Trusted boundary rollout: ${report.rolloutSha ?? 'unknown'}`,
+    `- Lookback begins: ${report.lookbackSince}`,
+    `- Source runs scanned: ${report.scannedSourceRuns}`,
+    `- Failed attempts checked: ${report.checkedFailureAttempts}`,
+    `- Eligible failed attempts: ${report.eligibleFailureAttempts ?? report.checkedFailureAttempts}`,
+    `- Unprocessed attempts this pass: ${report.unprocessedFailureAttempts ?? 0}`,
+    `- Pre-rollout runs skipped: ${report.skippedPreRolloutRuns}`,
+    '',
+  ];
+  if (report.error) lines.push(`Reconciliation error: ${report.error}`, '');
+  if (report.issues.length) {
+    lines.push('## Findings', '');
+    for (const issue of report.issues) {
+      const identity = issue.runId ? `run ${issue.runId}, attempt ${issue.attempt}` : '';
+      lines.push(`- **${issue.kind}**${identity ? ` (${identity})` : ''}${issue.detail ? `: ${issue.detail}` : ''}`);
+    }
+    lines.push('');
+  }
+  if (report.deferred.length) {
+    lines.push('## Deferred', '');
+    for (const entry of report.deferred) lines.push(`- Run ${entry.runId}, attempt ${entry.attempt}: ${entry.reason}`);
+    lines.push('');
+  }
+  if (!report.issues.length && !report.error)
+    lines.push(
+      'All eligible attempts had the exact source receipt and trusted observer report, or remain inside an explicit wait window.',
+      ''
+    );
+  return `${lines.join('\n')}\n`;
+}
+
+export function writeReconciliationReport(report, { runId, reportDir = join(REPO_ROOT, '.ci-reports') } = {}) {
+  if (!validId(runId)) throw new Error('Provide a numeric reconciliation run ID.');
+  mkdirSync(reportDir, { recursive: true });
+  const jsonPath = join(reportDir, `ci-reconciliation-${runId}.json`);
+  const markdownPath = join(reportDir, `ci-reconciliation-${runId}.md`);
+  writeFileSync(jsonPath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  writeFileSync(markdownPath, renderReconciliationMarkdown(report), { encoding: 'utf8', mode: 0o600 });
+  return { jsonPath, markdownPath };
+}
+
+function parseArgs(argv) {
+  const args = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if ((flag !== '--repo' && flag !== '--run-id') || !value || value.startsWith('--')) {
+      throw new Error('Usage: node scripts/ci-reconcile.mjs --repo <owner/repo> --run-id <numeric-id>');
+    }
+    if (flag === '--repo') args.repo = value;
+    else args.runId = value;
+    index += 1;
+  }
+  if (!REPOSITORY_PATTERN.test(args.repo ?? '') || !validId(args.runId)) {
+    throw new Error('Usage: node scripts/ci-reconcile.mjs --repo <owner/repo> --run-id <numeric-id>');
+  }
+  return args;
+}
+
+function main(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error(error.message);
+    return 2;
+  }
+  let report;
+  try {
+    report = reconcileCiEvidence({ repo: args.repo });
+  } catch (error) {
+    report = finalizeReport({
+      schemaVersion: 1,
+      checkedAt: new Date().toISOString(),
+      repository: args.repo,
+      rolloutSha: null,
+      lookbackSince: null,
+      scannedSourceRuns: 0,
+      checkedFailureAttempts: 0,
+      skippedPreRolloutRuns: 0,
+      deferred: [],
+      issues: [],
+      incomplete: false,
+      complete: false,
+      status: 'error',
+      error: redactEvidence(error instanceof Error ? error.message : String(error)).slice(0, 1000),
+    });
+  }
+  const paths = writeReconciliationReport(report, { runId: args.runId });
+  console.log(
+    `CI evidence reconciliation: ${report.status} (${report.issues.length} finding(s)); report: ${paths.markdownPath}`
+  );
+  if (report.error) console.error(report.error);
+  return report.status === 'pass' ? 0 : 1;
+}
+
+if (isEntryPoint(import.meta.url)) process.exitCode = main();

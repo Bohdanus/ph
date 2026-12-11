@@ -87,6 +87,8 @@ async function dispatchDragOverAndExpectPrevented(page: Page, target: Locator, e
 }
 
 test.describe('Layers', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     const canvas = getWorkspaceCanvas(page);
