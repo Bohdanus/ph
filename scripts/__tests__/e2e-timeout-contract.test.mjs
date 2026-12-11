@@ -388,9 +388,17 @@ describe('E2E timeout contract', () => {
       } else {
         expect(job).toContain("steps.setup-chrome.outputs.chrome-path == ''");
       }
-      const browserVersionStep = job.includes('- name: Record browser version') ? 1 : 0;
+      const browserVersionStep = job.indexOf('- name: Record browser version');
       const explicitBrowserPathCount = (job.match(/PLAYWRIGHT_CHROME_PATH:/g) ?? []).length;
-      expect(explicitBrowserPathCount).toBe(exportPinnedPath >= 0 ? 0 : testCommands.length + 1 + browserVersionStep);
+      expect(explicitBrowserPathCount).toBe(exportPinnedPath >= 0 ? 0 : testCommands.length + 1);
+      if (browserVersionStep >= 0) {
+        const nextStep = job.indexOf('\n      - name:', browserVersionStep + 1);
+        const browserVersionBlock = job.slice(browserVersionStep, nextStep < 0 ? undefined : nextStep);
+        expect(browserVersionBlock).toContain(
+          'PLAYWRIGHT_CHROME_VERSION: ${{ steps.setup-chrome.outputs.chrome-version }}'
+        );
+        expect(browserVersionBlock).not.toContain('PLAYWRIGHT_CHROME_PATH:');
+      }
       expect(job.match(/PLAYWRIGHT_CHANNEL: chrome/g)).toHaveLength(testCommands.length + 1);
     }
   });
