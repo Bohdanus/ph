@@ -470,6 +470,27 @@ describe('DesktopHeader', () => {
       expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
     });
 
+    it('is enabled on a 24 megapixel layer taken whole', () => {
+      storeState.layers = { a: paintedLayer({ pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+      renderHeader();
+      openBlur();
+      expect(screen.getByTestId('filter-menu-gaussian-blur-button')).not.toBeDisabled();
+      expect(screen.queryByTestId('filter-menu-gaussian-blur-reason')).toBeNull();
+    });
+
+    it('is disabled with the selection-mask reason on a 24 megapixel layer inside a selection', () => {
+      storeState.layers = { a: paintedLayer({ pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+      storeState.selections = [{ id: 'sel', isActive: true }] as unknown as Array<{ id: string }>;
+      renderHeader();
+      openBlur();
+      const message =
+        'Gaussian Blur inside a selection works on layers up to 16,777,216 pixels. This layer has 24,000,000 pixels. Deselect to apply it to the whole layer.';
+      const item = screen.getByTestId('filter-menu-gaussian-blur-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      expect(screen.getByTestId('filter-menu-gaussian-blur-reason')).toHaveTextContent(message);
+    });
+
     it('is disabled with its reason while another tool’s preview is on the layer', () => {
       storeState.previewLayers = { current: { a: {} } };
       renderHeader();

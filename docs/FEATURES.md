@@ -279,13 +279,16 @@ or given another opacity, fill opacity or blend mode. The paint tools still refu
 colour-mode and bit-depth limits on filters do not apply: every document here is 8-bit RGBA.
 
 **Raster command refusals:** Invert, Curves and the Filter Gallery change only an unlocked layer
-that has pixels, holds no other tool's pending preview, and is no larger than 16,777,216 pixels,
-the staging limit `toolProcessors.ts` registers for all three (`MAX_RASTER_SELECTION_PIXELS`); the
-Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
+that has pixels, holds no other tool's pending preview, and is no larger than 25,000,000 pixels,
+the staging limit `toolProcessors.ts` registers for all three (`MAX_RASTER_FILTER_PIXELS`, inclusive,
+so a 6016 x 4016 camera photo is taken whole); with a selection active the layer must also be no
+larger than 16,777,216 pixels, the selection-mask bound (`MAX_RASTER_SELECTION_PIXELS`), which this
+limit does not raise; the Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
 options bars show the reason beside Apply, which is disabled when the reason is known in advance
 and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
 underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). The pixel
-limit is shown with the layer's own pixel count. Raising it needs the FLT-04 measurement first.
+limit is shown with the layer's own pixel count. Above 25,000,000 pixels the work needs tiling, which
+is separate work (`docs/adr/0005-filter-execution-model.md`, "Pixel cap").
 
 ## History
 

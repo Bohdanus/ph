@@ -61,6 +61,7 @@ const onClose = vi.fn();
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
   dialog: ReturnType<typeof useFilterDialog> | null;
 };
@@ -81,10 +82,11 @@ function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
 }
 
 function Shell({ open, probeRef }: { open: boolean; probeRef: { current: Probe } }) {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const layers = useLayers();
   useLayoutEffect(() => {
     probeRef.current.store = store;
+    probeRef.current.dispatch = dispatch;
     probeRef.current.layers = layers;
   });
   return open ? <Dialog probeRef={probeRef} /> : null;
@@ -118,7 +120,7 @@ afterEach(() => {
  * A white Background with layer A (black) above it, A active (or the Background), and then the
  * dialog opened, as the menu opens it, on the document that exists by then.
  */
-function openDialog(options: { lockA?: boolean; activeBackground?: boolean } = {}) {
+function openDialog(options: { lockA?: boolean; activeBackground?: boolean; layerSize?: typeof SIZE } = {}) {
   const probeRef = { current: { dialog: null } as unknown as Probe };
   const view = render(
     <StoreProvider>
@@ -137,7 +139,7 @@ function openDialog(options: { lockA?: boolean; activeBackground?: boolean } = {
   const background = Object.values(result.current.store.layers)[0]!.id;
   act(() => {
     result.current.layers.createBlankLayer(
-      { color: '#000000', opacity: 1, pos: { x: 0, y: 0, ...SIZE } },
+      { color: '#000000', opacity: 1, pos: { x: 0, y: 0, ...(options.layerSize ?? SIZE) } },
       false,
       background
     );
@@ -357,6 +359,48 @@ describe('OK and Cancel', () => {
     expect(await ok(result)).toEqual({ ok: true });
     expect(actions(result)).toEqual([...history, [TOOL_ACTION, background]]);
     expect(result.current.store.layers[background]!.isBedrock).toBe(true);
+  });
+
+  it('takes a 24 megapixel layer whole: the preview runs and OK records one state', async () => {
+    const { result, a } = openDialog({ layerSize: { width: 6000, height: 4000 } });
+    flushFrame();
+
+    expect(dialog(result).status).toBeNull();
+    expect(slot(result, a)).toBeDefined();
+    expect(codeOf(await ok(result))).toBeNull();
+  });
+
+  it('refuses a 24 megapixel layer inside a selection with the mask limit: no preview, and OK records nothing', async () => {
+    const { result, a } = openDialog({ layerSize: { width: 6000, height: 4000 } });
+    act(() => {
+      result.current.dispatch({
+        type: 'SET_SELECTIONS',
+        payload: [
+          {
+            id: 'sel',
+            isActive: true,
+            pos: { x: 0, y: 0, width: 10, height: 10 },
+            points: [
+              [
+                { x: 0, y: 0 },
+                { x: 10, y: 0 },
+                { x: 10, y: 10 },
+              ],
+            ],
+          } as never,
+        ],
+      });
+    });
+    const history = actions(result);
+    flushFrame();
+
+    expect(dialog(result).status?.code).toBe('selection-over-pixel-limit');
+    expect(dialog(result).status?.message).toBe(
+      'Gaussian Blur inside a selection works on layers up to 16,777,216 pixels. This layer has 24,000,000 pixels. Deselect to apply it to the whole layer.'
+    );
+    expect(slot(result, a)).toBeUndefined();
+    expect(codeOf(await ok(result))).toBe('selection-over-pixel-limit');
+    expect(actions(result)).toEqual(history);
   });
 
   it('refuses a locked layer with its reason: no preview, and OK records nothing', async () => {

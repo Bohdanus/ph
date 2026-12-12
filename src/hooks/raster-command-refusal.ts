@@ -1,6 +1,7 @@
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import { getProcessorRasterSize, processorPresentationBounds } from '../contexts/presentation-evaluator.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 
 /**
  * Why `Image ▸ Adjustments ▸ Invert`, `Image ▸ Adjustments ▸ Curves`, `Filter ▸ Filter Gallery` and
@@ -25,6 +26,7 @@ export type RasterCommandRefusalCode =
   | 'no-layer'
   | 'no-pixels'
   | 'over-pixel-limit'
+  | 'selection-over-pixel-limit'
   | 'locked'
   | 'pending-preview'
   | 'nothing-to-apply'
@@ -88,6 +90,11 @@ export type RasterCommandTarget = Readonly<{
   layers: LayersRecord;
   /** Another tool's uncommitted preview sits on `layer`; its pixels would be overwritten. */
   foreignPreview: boolean;
+  /**
+   * A selection is active, so the command builds a mask over the layer, and the mask has its own,
+   * smaller, bound (`MAX_RASTER_SELECTION_PIXELS`). Absent means no selection.
+   */
+  hasSelection?: boolean;
 }>;
 
 /**
@@ -95,13 +102,14 @@ export type RasterCommandTarget = Readonly<{
  *
  * The order is the order a user can act on.
  *
- * The limit is the staging budget `toolProcessors.ts` registers for the command, the same number
- * `tempUpdateLayer` enforces, so the reason and the write path cannot disagree. It is stated here,
- * not raised: raising it needs the FLT-04 measurement first.
+ * The whole-layer limit is the staging budget `toolProcessors.ts` registers for the command, the same
+ * number `tempUpdateLayer` enforces, so the reason and the write path cannot disagree. A selection
+ * adds the mask's own bound, which stays below it (`raster-filter-limit.ts`): the same layer that is
+ * filtered whole is refused inside a selection, with a reason that says so and says how to proceed.
  */
 export function rasterCommandRefusal(
   command: RasterCommand,
-  { layer, foreignPreview }: RasterCommandTarget,
+  { layer, foreignPreview, hasSelection = false }: RasterCommandTarget,
   label: string = COMMAND_LABELS[command]
 ): RasterCommandRefusal | null {
   if (!layer) return refusal('no-layer', `${label} needs an active layer. Select one in the Layers panel.`);
@@ -114,6 +122,12 @@ export function rasterCommandRefusal(
       return refusal(
         'over-pixel-limit',
         `${label} works on layers up to ${limit.toLocaleString()} pixels. This layer has ${pixels.toLocaleString()} pixels.`
+      );
+    }
+    if (hasSelection && pixels > MAX_RASTER_SELECTION_PIXELS) {
+      return refusal(
+        'selection-over-pixel-limit',
+        `${label} inside a selection works on layers up to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels. This layer has ${pixels.toLocaleString()} pixels. Deselect to apply it to the whole layer.`
       );
     }
   }

@@ -93,6 +93,8 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
     {
       layers,
       activeLayerId,
+      selections,
+      activeSelectionId,
       previewLayers,
       documentId,
       documentRevision,
@@ -193,6 +195,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
     layers,
     // Advisory, for the render: another tool's preview. Each call judges the exact record instead.
     foreignPreview: Boolean(activePreview && !isFilterGalleryPreview(activePreview)),
+    hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
   });
 
   /** The args for `input` on the active layer, read from the live store. */
@@ -204,6 +207,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         layer,
         layers: state.layers,
         foreignPreview: Boolean(layer && hasForeignPreview(previewLayers.current, layer.id, draftRef.current)),
+        hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
       });
       if (refused) return { kind: 'refused', refusal: refused };
       // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.

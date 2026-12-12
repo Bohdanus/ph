@@ -276,21 +276,56 @@ retirement rules `StoreContext.tsx` applies to presentation bitmaps.
 
 ## Pixel cap
 
-`MAX_RASTER_SELECTION_PIXELS` (16 777 216) is a selection-mask bound, and Invert, Curves and the
-Filter Gallery reuse it as `maxStagingPixelCount`. Measured, the 24 MP photo opens (+412 and +586 MiB peak in two runs)
-and both commands refuse it with "works on layers up to 16,777,216 pixels. This layer has
-24,000,000 pixels." No processor is called.
+**Decided 11 Dec 2026 (PEDEC-22) and built in PEWORK-264:** Invert, Curves and the Filter Gallery take
+a whole layer of up to **25,000,000 pixels, inclusive** (`MAX_RASTER_FILTER_PIXELS`,
+`src/util/raster-filter-limit.ts`, registered as `maxStagingPixelCount` in `toolProcessors.ts`). It
+covers 24 MP cameras (6000 x 4000, 6016 x 4016 = 24.2 M). A layer of 25,000,001 pixels is refused
+before any buffer is allocated, with "works on layers up to 25,000,000 pixels. This layer has N
+pixels."
 
-At 24 MP the kernels themselves run: Invert's processor in 129 ms, the runner in 190 ms, the
-WebGL2 Gaussian in 142 to 386 ms, inside the 16 384 texture-size limit. Peak RSS stayed under
-2.2 GiB in every 24 MP kernel run.
+`MAX_RASTER_SELECTION_PIXELS` (16 777 216) is not raised. It bounds the selection mask, which is built
+beside the raster and kept in history, so a command that runs inside a selection still refuses a layer
+above it, with its own code (`selection-over-pixel-limit`) and a message that says to deselect. The
+whole-layer limit is reported first when both apply. Above 25 M the work needs tiling (separate work).
 
-Recommendation: give the three commands their own `MAX_RASTER_FILTER_PIXELS = 25_000_000`, which
-covers 24 MP cameras (6000 × 4000, 6016 × 4016 = 24.2 M), and keep 16 777 216 only where a
-selection mask is built. That is, a filtered selection above 16.8 M pixels still refuses, until the
-mask bound itself is revisited. Above 25 M the work needs tiling (MAX_TEXTURE_SIZE is 16 384 per
-side, and memory scales as in the table above). Measured to 24.0 M; the step to 25 M is
-extrapolated by 4 %. Undo at 24 MP was not measured, because the commands refuse.
+The GPU limits each texture side (16 384 here), not the pixel count. A layer wider or taller than the
+GPU accepts goes straight to the CPU reference, which gives the same bytes, without logging an error.
+That path is unit-tested; no layer that wide was measured in the app (New Image stops at 10 000 a
+side, and the 10 000 x 2 500 strip below is inside the limit).
+
+### Measured in the app (PEWORK-264)
+
+`e2e/bench/filter-cost.bench.ts`, app part only, 3 runs, one Apple M3 Pro, Chrome 158 with hardware
+WebGL2 (ANGLE Metal), dev build, 1600 x 1000 viewport. "Peak" is the browser's whole process tree
+sampled with `ps`, so it includes the app's baseline of about 1.0 to 2.2 GiB; "delta" is the rise
+during the step. No console error at any size.
+
+| Step (median)                              | 16 MP      | 24 MP      | 25 MP (5000 x 5000) | 25 MP wide (10000 x 2500) |
+| ------------------------------------------ | ---------- | ---------- | ------------------- | ------------------------- |
+| Open the photo, peak MiB (delta)           | 1312 (331) | 1660 (412) | 1692 (403)          | 1712 (398)                |
+| Ctrl+I, input to paint, ms                 | 116        | 153        | 167                 | 181                       |
+| Ctrl+I, the Invert processor, ms           | 82         | 114        | 127                 | 129                       |
+| Ctrl+I, peak MiB (delta)                   | 1495 (62)  | 1622 (94)  | 2124 (96)           | 1916 (96)                 |
+| Filter Gallery preview, input to paint, ms | 122        | 342        | 119                 | 123                       |
+| Filter Gallery Apply, input to paint, ms   | 41         | 62         | 46                  | 44                        |
+| Undo after 1 step, ms                      | 9          | 9          | 9                   | 9                         |
+| Undo after 5 steps, ms                     | 445        | 434        | 489                 | 500                       |
+| Undo after 10 steps, ms                    | 861        | 1086       | 1208                | 1218                      |
+| Redo of a filter step, ms                  | 114        | 134        | 116                 | 204                       |
+
+Undo still replays every earlier raster step (the checkpoint cache above is not built), so it grows
+with the step count and with the layer: ten steps at 25 MP take 1.2 s. The "Undo after 1 step" row is
+the case the cap change alone governs, and it is flat.
+
+`e2e/filter-pixel-cap.spec.ts` runs the commands through the real UI at 24 MP (Ctrl+I, Curves,
+Filter Gallery), at exactly 25 MP (Ctrl+I), and on the 10 000 x 2 500 strip (Filter Gallery), reading a
+5 x 5 grid of the composite that reaches all four corners before, after, after undo and after redo. It
+also pins the refusals: 25,005,000 pixels names the new limit, and a selection on a 24 MP layer keeps
+the 16,777,216 message and works again once deselected.
+
+Not measured: a software or no-GPU run (the CPU path is unit-tested and byte-identical to the GPU
+path, but its time at 25 MP was not measured here); GPU memory (Metal allocations are not in the
+process tree's RSS); a second machine; peak memory with a selection (it refuses above 16.8 M).
 
 ## What was not measured
 
@@ -339,7 +374,7 @@ dev server on port 5199 and launches system Chrome.
 PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts
 ```
 
-Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24), `PH_BENCH_RUNS=3`,
+Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24, 25, 25-wide; the last two are the whole-layer cap, square and 10000 x 2500), `PH_BENCH_RUNS=3`,
 `PH_BENCH_PARTS=env,kernels,roundtrip,app`, `PH_BENCH_PORT`. The full run takes about 20 minutes on
 the machine above, 15 of them the CPU Gaussian at r = 64. Every sample is written to
 `test-results/bench/filter-cost-<timestamp>.json` (not committed) and medians are printed as
