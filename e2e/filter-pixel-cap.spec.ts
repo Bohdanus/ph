@@ -216,6 +216,71 @@ test.describe('a layer of up to 25 million pixels is filtered whole', () => {
   }
 });
 
+/**
+ * `Filter ▸ Blur ▸ Gaussian Blur…` (PEWORK-245) on a 24 MP Background, the card's last acceptance line:
+ * the dialog previews and OK commits through the GPU path, one state, undo and redo exact, with no
+ * refusal. The image is uniform grey, which a blur leaves unchanged, so this is about the path, the
+ * history and the cost at full size, not about the blur's values: those are compared with the CPU
+ * reference byte for byte on a photograph in `filter-gaussian-dialog.spec.ts` and `filter-gaussian-webgl2.spec.ts`.
+ */
+test.describe('the Gaussian Blur dialog on a layer of 24 million pixels', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 5 });
+
+  test('previews and commits on the GPU path as one state, and undo and redo are exact', async ({ page }, testInfo) => {
+    const size = { width: 6000, height: 4000 } as const;
+    await newGreyImage(page, size);
+    await expectGrid(page, size, everyPixel(GREY_VALUE), 'the New Image is mid-grey');
+    const before = await settledHistoryCount(page);
+
+    const openedAt = Date.now();
+    await page.getByTestId('header-filter-menu-button').click();
+    await page.getByTestId('filter-menu-blur-button').click();
+    await page.getByTestId('filter-menu-gaussian-blur-button').click();
+    const dialog = page.getByRole('dialog', { name: 'Gaussian Blur' });
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('filter-dialog-param-radius-input').fill('12');
+
+    // The preview ran on the GPU, and nothing in the dialog refuses.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const url = '/src/tools/filter.ts';
+            const module = (await import(/* @vite-ignore */ url)) as { getLastFilterBackend(): string | null };
+            return module.getLastFilterBackend();
+          }),
+        { message: 'the 24 MP preview ran on the GPU', timeout: 120_000, intervals: [500] }
+      )
+      .toBe('webgl2');
+    const previewMs = Date.now() - openedAt;
+    await expect(page.getByTestId('filter-dialog-status')).toHaveCount(0);
+    await expect(historyRows(page), 'the preview records no state').toHaveCount(before);
+
+    const okAt = Date.now();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden({ timeout: 120_000 });
+    await expect(historyRows(page)).toHaveCount(before + 1, { timeout: 120_000 });
+    await expect(historyRows(page).first()).toContainText('Gaussian Blur');
+    await expect(footerStatus(page), 'no reason is shown').toHaveCount(0);
+    const okMs = Date.now() - okAt;
+    await expectGrid(page, size, everyPixel(GREY_VALUE), 'a blur leaves a uniform grey as it was');
+
+    const undoAt = Date.now();
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(historyRows(page)).toHaveCount(before + 1);
+    await expectGrid(page, size, everyPixel(GREY_VALUE), 'undo restores the grey');
+    await page.keyboard.press(`${MOD}+Shift+z`);
+    await expectGrid(page, size, everyPixel(GREY_VALUE), 'redo restores the blur');
+    const undoRedoMs = Date.now() - undoAt;
+
+    note(
+      testInfo,
+      'cap-measurement',
+      `Gaussian Blur dialog 6000x4000 radius 12: open to GPU preview ${previewMs} ms, OK ${okMs} ms, undo and redo ${undoRedoMs} ms`
+    );
+  });
+});
+
 test.describe('what is still refused', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 3 });
 
