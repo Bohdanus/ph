@@ -79,6 +79,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Retired Notion handoff context; active coordination is documented in `SUPABASE-WORKFLOW.md`          |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                             | Deterministic compact Supabase context queries and the authenticated-client blocker                  |
+| [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                             | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                         | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
