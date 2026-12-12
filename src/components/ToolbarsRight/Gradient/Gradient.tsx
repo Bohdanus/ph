@@ -54,8 +54,17 @@ const Gradient: React.FC<{}> = () => {
   const { getToolArgs, patchToolArgs } = useCurrentTool();
 
   const args = getToolArgs('gradient');
-  const pendingRef = useRef<GradientToolArgs | null>(null);
+  // The opacity not yet written, and the newest `patchToolArgs` the store handed out. A patch is
+  // laid over the args of the render that created it, so the frame that lands must use the NEWEST
+  // one, and must carry only what the user moved: a copy of the old args would write back a
+  // control changed since.
+  const pendingRef = useRef<Partial<GradientToolArgs> | null>(null);
+  const patchRef = useRef(patchToolArgs);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    patchRef.current = patchToolArgs;
+  }, [patchToolArgs]);
 
   useEffect(() => {
     return () => {
@@ -70,21 +79,31 @@ const Gradient: React.FC<{}> = () => {
    * One write per frame while a slider is dragged, not one per input event: `patchToolArgs`
    * publishes to React state and to `saveLastSettings`, and a range control emits an event per
    * pointer move. The pending value is kept in a ref so the frame that lands always carries the
-   * newest one rather than the value the drag started on.
+   * newest one rather than the value the drag started on, and only the fields the user moved.
    */
   const throttledPatch = (patch: Partial<GradientToolArgs>) => {
     if (!args) return;
 
-    pendingRef.current = { ...args, ...patch };
+    pendingRef.current = { ...pendingRef.current, ...patch };
     if (rafIdRef.current !== null) return;
 
     rafIdRef.current = requestAnimationFrame(() => {
       rafIdRef.current = null;
-      if (pendingRef.current === null) return;
-
-      patchToolArgs('gradient', pendingRef.current);
+      const pending = pendingRef.current;
       pendingRef.current = null;
+      if (pending !== null) patchRef.current('gradient', pending);
     });
+  };
+
+  /** A one-shot control writes at once, carrying any opacity change still waiting for its frame. */
+  const patchNow = (patch: Partial<GradientToolArgs>) => {
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    patchRef.current('gradient', { ...pending, ...patch });
   };
 
   if (!args) return null;
@@ -94,7 +113,7 @@ const Gradient: React.FC<{}> = () => {
     const type = GRADIENT_TYPES.find((entry) => entry.value === value)?.value;
     if (!type) return;
 
-    patchToolArgs('gradient', { type });
+    patchNow({ type });
   };
 
   const handleOpacityChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -102,11 +121,11 @@ const Gradient: React.FC<{}> = () => {
   };
 
   const handleColorAChange = (event: ChangeEvent<HTMLInputElement>) => {
-    patchToolArgs('gradient', { colorA: event.target.value });
+    patchNow({ colorA: event.target.value });
   };
 
   const handleColorBChange = (event: ChangeEvent<HTMLInputElement>) => {
-    patchToolArgs('gradient', { colorB: event.target.value });
+    patchNow({ colorB: event.target.value });
   };
 
   return (

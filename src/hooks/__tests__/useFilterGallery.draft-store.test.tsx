@@ -201,6 +201,48 @@ describe('the draft belongs to the layer it was first previewed on', () => {
   });
 });
 
+describe('Filter Gallery Apply uses its authorized preview raster', () => {
+  it('commits the exact preview without running the processor again and records one history row', async () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+
+    expect(preview(result)).toEqual({ ok: true });
+    const entry = slot(result, a)!;
+    const previewRaster = entry.layer.tmpCanvas;
+    expect(previewRaster).toBeDefined();
+    expect(produced).toHaveLength(1);
+
+    expect(await applyWith(result.current.gallery.applyStack)).toEqual({ ok: true });
+
+    expect(produced, 'Apply publishes the preview record instead of recomputing').toHaveLength(1);
+    expect(slot(result, a)).toBeUndefined();
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    expect(result.current.store.history.at(-1)?.args).toMatchObject({ toolName: 'filter', stack: invertStack });
+    const committed = result.current.store.layers[a]!;
+    expect(committed.tmpCanvas ?? committed.bitmap).toMatchObject({
+      width: previewRaster!.width,
+      height: previewRaster!.height,
+    });
+  });
+
+  it('recomputes once when this still-owned preview has lost its cached raster', async () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+
+    expect(preview(result)).toEqual({ ok: true });
+    const entry = slot(result, a)!;
+    expect(produced).toHaveLength(1);
+    // Keep the ownership token and args intact while simulating an evicted preview cache.
+    Object.assign(entry.layer, { tmpCanvas: null });
+
+    expect(await applyWith(result.current.gallery.applyStack)).toEqual({ ok: true });
+
+    expect(produced, 'an authorized cache miss performs one replacement computation').toHaveLength(2);
+    expect(slot(result, a)).toBeUndefined();
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+  });
+});
+
 /**
  * Race control. The draft is installed on A, then A's slot is replaced by a NEWER preview, written
  * through `tempUpdateLayer` exactly as Curves or another stack would write it. The old render's

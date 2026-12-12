@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { isEqual } from 'lodash-es';
 import { useStore } from './StoreContext.tsx';
 import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
@@ -23,7 +24,8 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
-import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import {
@@ -93,6 +95,7 @@ import {
   documentFrameFromSize,
   documentFrameSize,
   isValidDocumentFrame,
+  type DocumentFrame,
 } from './document-frame.ts';
 import {
   documentAffineToLayerLocal,
@@ -113,9 +116,21 @@ const SMALL_CAPS_PRESENTATION_RETRY_BASE_DELAY_MS = 250;
 const SMALL_CAPS_PRESENTATION_RETRY_MAX_DELAY_MS = 2_000;
 const smallCapsDraftOnLastPaintByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
 
+export type ExpectedLayerPreview = Readonly<{
+  /** Exact preview record the caller is authorized to publish. */
+  record: LayerPreviewRecord;
+  layerId: LayerId;
+  documentId: string;
+  documentRevision: number;
+  branchRevision: number;
+  historyIndex: number;
+}>;
+
 export type LayerEditParams = {
   id?: LayerId | null;
   toolArgs: ToolArgs;
+  /** Strict cache-commit path. A stale token refuses without changing any preview. */
+  expectedPreview?: ExpectedLayerPreview;
 };
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
@@ -303,6 +318,23 @@ export const useLayers = () => {
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
+  // One slot: the Sample All Layers composite of the committed layers record a stroke is
+  // previewing against. Every pointer move of a stroke reuses it; the next commit replaces the
+  // record and the next stroke rebuilds it.
+  const documentSampleRef = useRef<{
+    layers: LayersRecord;
+    frame: DocumentFrame;
+    sample: DocumentSample | null;
+  } | null>(null);
+  const documentSampleFor = (layersRecord: LayersRecord, frame: DocumentFrame): DocumentSample | undefined => {
+    const cached = documentSampleRef.current;
+    if (cached && cached.layers === layersRecord && documentFrameEquals(cached.frame, frame)) {
+      return cached.sample ?? undefined;
+    }
+    const sample = composeDocumentSample(getSortedLayersArray(layersRecord), frame);
+    documentSampleRef.current = { layers: layersRecord, frame, sample };
+    return sample ?? undefined;
+  };
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -774,11 +806,13 @@ export const useLayers = () => {
   const updateLayerByTool = async ({
     id = activeLayerId,
     toolArgs: inputToolArgs,
+    expectedPreview,
   }: LayerEditParams): Promise<boolean> => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
       if (
+        !expectedPreview &&
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
@@ -818,6 +852,35 @@ export const useLayers = () => {
       return refuse();
     }
 
+    if (expectedPreview) {
+      const currentLayer = initialState.layers[id];
+      const record = expectedPreview.record;
+      const currentPreview = previewLayersRef.current[id];
+      const raster = record.layer.tmpCanvas;
+      if (
+        expectedPreview.layerId !== id ||
+        initialState.activeLayerId !== id ||
+        initialState.documentId !== expectedPreview.documentId ||
+        initialState.documentRevision !== expectedPreview.documentRevision ||
+        (initialState.branchRevision ?? 0) !== expectedPreview.branchRevision ||
+        initialState.historyIndex !== expectedPreview.historyIndex ||
+        currentPreview !== record ||
+        record.toolArgs?.toolName !== 'filter' ||
+        !isEqual(record.toolArgs, toolArgs) ||
+        !record.baseLayer ||
+        !currentLayer ||
+        !sameLayerMaterializationInputs(record.baseLayer, currentLayer) ||
+        !raster ||
+        raster.width <= 0 ||
+        raster.height <= 0
+      ) {
+        // A strict cache commit never falls back to the current layer and never clears the slot
+        // when its ownership token has gone stale. The caller may safely retry only through a
+        // separately authorized recompute after it revalidates the draft.
+        return false;
+      }
+    }
+
     // Whole-document merging is not a transparent step inside a tool, and there is
     // no processor flag that asks for one: `mergeAllLayers` below is reached by the
     // user pressing `Merge all` in `ToolbarsRight/Move/Reposition.tsx` or
@@ -826,9 +889,12 @@ export const useLayers = () => {
     // only two tests could reach, by mutating the `toolProcessors` record at
     // runtime — a branch nothing verified.
 
-    // should mark layer dirty
-    if (!tempUpdateLayer({ id, toolArgs })) return refuse();
-    ownsStagedPreview = true;
+    // A strict Filter Gallery commit publishes the record already in the owned preview slot.
+    // Ordinary tool commits still stage their raster through `tempUpdateLayer` as before.
+    if (!expectedPreview) {
+      if (!tempUpdateLayer({ id, toolArgs })) return refuse();
+      ownsStagedPreview = true;
+    }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
     // function records ONE `TOOL_ACTION` entry, for ONE layer, so no other layer's pixels may
     // ride out in the record it is about to publish.
@@ -1800,8 +1866,21 @@ export const useLayers = () => {
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
       input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
+      // Sample All Layers reads the COMMITTED document (previews live outside state), so every
+      // preview of a stroke and its commit see the same stroke-start composite.
+      const documentSample =
+        input && requiresDocumentSample(toolArgs as unknown as Record<string, unknown>)
+          ? documentSampleFor(
+              currentState.layers,
+              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
+            )
+          : undefined;
       const processorParams: ProcessorToolParams | CreatorToolParams = input
-        ? ({ bitmap: input.bitmap, size: input.rasterSize } as ProcessorToolParams)
+        ? ({
+            bitmap: input.bitmap,
+            size: input.rasterSize,
+            ...(documentSample ? { documentSample } : {}),
+          } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
     } catch (error) {

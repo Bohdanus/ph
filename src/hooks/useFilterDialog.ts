@@ -3,6 +3,7 @@ import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
 import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
 import type { Layer, LayerId } from '../contexts/layer-types.ts';
+import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import {
@@ -156,6 +157,7 @@ export const useFilterDialog = ({ type, onClose, schedulePreview = animationFram
         state.historyIndex === session.historyIndex &&
         state.activeLayerId === session.layerId &&
         Boolean(state.layers[session.layerId]) &&
+        sameLayerMaterializationInputs(session.baseLayer, state.layers[session.layerId]) &&
         (session.entry === null || previewLayers.current[session.layerId] === session.entry)
       );
     },
@@ -258,13 +260,15 @@ export const useFilterDialog = ({ type, onClose, schedulePreview = animationFram
   useLayoutEffect(() => {
     const state = liveRef.current.getCurrentState();
     closedRef.current = false;
-    sessionRef.current = state.activeLayerId
+    const baseLayer = state.activeLayerId ? state.layers[state.activeLayerId] : undefined;
+    sessionRef.current = baseLayer
       ? {
           documentId: state.documentId,
           documentRevision: state.documentRevision,
           branchRevision: state.branchRevision,
           historyIndex: state.historyIndex,
-          layerId: state.activeLayerId,
+          layerId: baseLayer.id,
+          baseLayer,
           entry: null,
         }
       : null;

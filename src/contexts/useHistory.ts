@@ -5,7 +5,8 @@ import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
-import { drawLayersToCanvas } from './layer-renderer.ts';
+import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
+import { requiresDocumentSample } from '../tools/documentSample.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
@@ -377,7 +378,7 @@ export const useHistory = () => {
             const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
             return createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale });
           },
-          applyRasterTool: (layer, args) => {
+          applyRasterTool: (layer, args, context) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
             if (!bitmap) return layer;
             // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so the layer is
@@ -390,7 +391,16 @@ export const useHistory = () => {
             // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
             // evaluation over the same layer — so it adds no failure class, only an earlier failure.
             const staged = stageProcessorInputForTool(layer, bitmap, processor);
-            const [canvas, patch] = processor.imageProcessor({ bitmap: staged.bitmap, size: staged.rasterSize })(args);
+            // Sample All Layers: the document as replayed up to this stroke, which is what the
+            // live preview composited from the committed layers when the stroke was made.
+            const documentSample = requiresDocumentSample(args as unknown as Record<string, unknown>)
+              ? (composeDocumentSample(getSortedLayersArray(context.layers), context.documentFrame) ?? undefined)
+              : undefined;
+            const [canvas, patch] = processor.imageProcessor({
+              bitmap: staged.bitmap,
+              size: staged.rasterSize,
+              ...(documentSample ? { documentSample } : {}),
+            })(args);
             // Published at the bounds that raster occupies, with the operations baked into it
             // dropped from the list the renderer evaluates again. Keeping both was the double
             // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then

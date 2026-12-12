@@ -17,6 +17,9 @@ import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
  */
 
 const DESKTOP = { width: 1280, height: 800 };
+// Keep tool selection out of the three-dots overflow path. This test exercises
+// panel ownership across the mobile breakpoint, not toolbar-fit transitions.
+const TALL_DESKTOP = { width: 1280, height: 1600 };
 /**
  * A short desktop window: 600px, which is not a device size and does not need to be one.
  *
@@ -717,7 +720,7 @@ test.describe('Mobile shell does not leak onto the desktop path', () => {
     // Select before narrowing because the desktop rail is hidden at MOBILE. The tool selection is
     // state, not layout, so it survives the crossing in both directions — which is the property
     // the crossing is supposed to preserve.
-    await page.setViewportSize(DESKTOP);
+    await page.setViewportSize(TALL_DESKTOP);
     await clickToolButton(page, 'text');
     await expect(page.locator('#font-family-select'), 'the desktop toolbar owns the Type panel').toHaveCount(1);
 

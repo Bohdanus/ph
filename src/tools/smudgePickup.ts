@@ -151,14 +151,25 @@ export const planSmudgePickup = (args: SmudgePickupToolArgs, canvas: Size): Smud
 export const applySmudgePickupToRegion = (
   pixels: Uint8ClampedArray,
   plan: SmudgePickupPlan,
-  args: SmudgePickupToolArgs
+  args: SmudgePickupToolArgs,
+  /**
+   * Optional sRGB8 RGBA bytes of the region to pick colour up from instead of `pixels`, the same
+   * size: Sample All Layers passes the document composite here. `pixels` is still what is written.
+   */
+  pickupPixels?: Uint8ClampedArray
 ): DirtyRect | null => {
   const { width, height } = plan.region;
   const pixelCount = width * height;
   if (pixels.length < pixelCount * 4) return null;
+  if (pickupPixels && pickupPixels.length < pixelCount * 4) return null;
 
   const raster: FloatRaster = { width, height, data: new Float32Array(pixelCount * 4) };
   decodeSrgb8ToLinearPremul(pixels, raster.data, pixelCount);
+  let pickupRaster: Float32Array | undefined;
+  if (pickupPixels) {
+    pickupRaster = new Float32Array(pixelCount * 4);
+    decodeSrgb8ToLinearPremul(pickupPixels, pickupRaster, pixelCount);
+  }
 
   const original = args.preserveTexture === true ? raster.data : null;
   let high: Float32Array | null = null;
@@ -187,6 +198,7 @@ export const applySmudgePickupToRegion = (
     mode: args.mode ?? 'normal',
     preserveAlpha: args.preserveAlpha === true,
     touched,
+    ...(pickupRaster ? { pickupRaster } : {}),
   });
   if (!result.dirty) return null;
 

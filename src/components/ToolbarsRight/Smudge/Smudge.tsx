@@ -57,7 +57,7 @@ const toPercent = (strength: number): number =>
 
 /**
  * The Photoshop Smudge options bar, in Photoshop's order: the tip (`Size`, `Hardness`), `Mode`,
- * `Strength`, `Finger Painting`.
+ * `Strength`, `Sample All Layers`, `Finger Painting`.
  *
  * Every control writes a field `SmudgeToolArgs` carries and the version-2 renderer reads
  * (`src/tools/smudgeV2.ts`). `points` and the per-gesture fields (`algorithm`, the foreground
@@ -65,13 +65,14 @@ const toPercent = (strength: number): number =>
  *
  * - `Mode` is the deposit mode of the carried colour (Normal, Darken, Lighten, Hue, Saturation,
  *   Color, Luminosity), not the layer's blend mode.
+ * - `Sample All Layers` picks colour up from every visible layer and writes to the active layer
+ *   only; the preview and both replays hand the renderer the stroke-start document composite
+ *   (`src/tools/documentSample.ts`).
  * - `Finger Painting` starts each stroke with a drop of the foreground colour; Alt/Option held
  *   at pointer-down reverses it for that stroke, as in Photoshop.
  *
- * Not shown: `Sample All Layers`, because the processor is handed the active layer's raster
- * only and a checkbox the renderer cannot honour is worse than a missing one; and the `Brush
- * Preset Picker`, because this editor has one tip shape and `Size`/`Hardness` are its live
- * parameters.
+ * Not shown: the `Brush Preset Picker`, because this editor has one tip shape and
+ * `Size`/`Hardness` are its live parameters.
  *
  * `aria-label` carries the accessible name on each input, because the visible `<label>` also
  * holds a live numeric readout — without it the computed name would change as the user drags
@@ -154,6 +155,10 @@ const Smudge: React.FC<{}> = () => {
     if (isSmudgeMode(value)) patchToolArgs('smudge', { mode: value });
   };
 
+  const handleSampleAllLayersChange = (event: ChangeEvent<HTMLInputElement>) => {
+    patchToolArgs('smudge', { sampleAllLayers: event.target.checked });
+  };
+
   const handleFingerPaintingChange = (event: ChangeEvent<HTMLInputElement>) => {
     patchToolArgs('smudge', { fingerPainting: event.target.checked });
   };
@@ -213,6 +218,16 @@ const Smudge: React.FC<{}> = () => {
           value={strength}
           onChange={handleStrengthChange}
         />
+      </label>
+
+      <label htmlFor="smudge-sample-all-layers" className={CHECKBOX_LABEL_CLASS}>
+        <input
+          id="smudge-sample-all-layers"
+          type="checkbox"
+          checked={args.sampleAllLayers === true}
+          onChange={handleSampleAllLayersChange}
+        />
+        Sample All Layers
       </label>
 
       <label htmlFor="smudge-finger-painting" className={CHECKBOX_LABEL_CLASS}>

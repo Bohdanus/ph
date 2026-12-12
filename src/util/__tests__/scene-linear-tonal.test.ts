@@ -9,6 +9,7 @@ import {
   filmicShoulder,
   filmicShoulderInverse,
   gamutClipAtLightness,
+  gamutClipChromaScale,
   gamutClipOklab,
   linearLuminance,
   linearRgbToOklab,
@@ -23,6 +24,9 @@ import {
   tonalRangeWeights,
   type LinearRgb,
 } from '../scene-linear-tonal.ts';
+
+/** Hue the Sponge's clip may move a colour by: asin(CLIP_DRIFT_FRACTION), with a little room. */
+const CLIP_HUE_BOUND_DEG = 3;
 
 const fromSrgb8 = (r: number, g: number, b: number): LinearRgb => ({
   r: srgb8ToLinear(r),
@@ -353,7 +357,8 @@ describe('spongeLinear', () => {
     const vividRed = { r: 0.9, g: 0.02, b: 0.02 };
     const saturated = spongeLinear(vividRed, { mode: 'saturate', strength: 1, weight: 1 });
     expect(inUnitCube(saturated)).toBe(true);
-    expect(hueDrift(vividRed, saturated)).toBeLessThan(0.05);
+    // Past the gamut the clip clamps, within a drift bound: hue moves by at most asin(0.05) degrees.
+    expect(hueDrift(vividRed, saturated)).toBeLessThan(CLIP_HUE_BOUND_DEG);
   });
 
   it('desaturate at full strength goes to grey; a grey is untouched by every mode', () => {
@@ -608,12 +613,12 @@ describe('spongeLinear at the gamut boundary', () => {
     expect(worst).toBeGreaterThan(0.1);
   });
 
-  it('negative control: an anchored clip without the tolerance sticks on the blue primary when desaturating', () => {
+  it('negative control: a hue-exact anchored clip sticks on the blue primary when desaturating', () => {
     const lab = linearRgbToOklab({ r: 0, g: 0, b: 1 });
     const stuck = gamutClipOklab(lab.L, lab.a * 0.88, lab.b * 0.88, 1, lab);
-    const tolerant = gamutClipOklab(lab.L, lab.a * 0.88, lab.b * 0.88, 1, lab, 2e-3);
+    const walked = gamutClipChromaScale(lab, 0.88);
     expect(stuck.b).toBeGreaterThan(0.99);
-    expect(tolerant.b).toBeLessThan(0.9);
+    expect(walked.b).toBeLessThan(0.9);
   });
 
   it('a mild desaturation of the blue primary actually moves it', () => {
@@ -891,5 +896,266 @@ describe('near-neutral colours keep their faint hue', () => {
     const after = oklabToOklch(linearRgbToOklab(out));
     expect(after.C).toBeGreaterThan(1e-4);
     expect(angleDiffDeg(before.h, after.h)).toBeLessThan(8);
+  });
+});
+
+describe('applyToneToRgba8 is the per-pixel rule, nothing more', () => {
+  it('is byte-identical to dodgeBurnLinear plus rounding over a large mixed image', () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const width = 300;
+    const height = 300;
+    const data = new Uint8ClampedArray(width * height * 4);
+    const weights = new Float32Array(width * height);
+    for (let i = 0; i < width * height; i++) {
+      // Every fourth pixel repeats an earlier colour, so the image has repeats as well as new colours.
+      const source = i % 4 === 3 && i >= 4 ? (i - 3) * 4 : i * 4;
+      for (let c = 0; c < 3; c++) data[i * 4 + c] = source < i * 4 ? data[source + c]! : Math.floor(random() * 256);
+      data[i * 4 + 3] = i % 97 === 0 ? 0 : 255;
+      weights[i] = i % 5 === 0 ? 0 : i % 3 === 0 ? 1 : random();
+    }
+    for (const operation of [
+      { kind: 'dodgeBurn', tool: 'dodge', range: 'midtones', exposureEV: 1.7 },
+      { kind: 'dodgeBurn', tool: 'burn', range: 'highlights', exposureEV: 0.9 },
+    ] as const) {
+      const cached = new Uint8ClampedArray(data);
+      applyToneToRgba8(cached, { width, height }, weights, operation);
+      const reference = new Uint8ClampedArray(data);
+      for (let i = 0; i < width * height; i++) {
+        const o = i * 4;
+        if (!(weights[i]! > 0) || data[o + 3] === 0) continue;
+        const next = dodgeBurnLinear(
+          { r: srgb8ToLinear(data[o]!), g: srgb8ToLinear(data[o + 1]!), b: srgb8ToLinear(data[o + 2]!) },
+          { ...operation, weight: weights[i]! }
+        );
+        reference[o] = linearToSrgb8(next.r);
+        reference[o + 1] = linearToSrgb8(next.g);
+        reference[o + 2] = linearToSrgb8(next.b);
+      }
+      expect(Array.from(cached)).toEqual(Array.from(reference));
+    }
+  });
+});
+
+describe('a dodge never darkens, white included (independent review PEMSG-659)', () => {
+  const ranges = ['shadows', 'midtones', 'highlights'] as const;
+  const exposures = [0.02, 0.1, 0.5, 1, 2];
+  const whites: LinearRgb[] = [
+    { r: 1, g: 1, b: 1 },
+    fromSrgb8(255, 255, 254),
+    fromSrgb8(254, 254, 254),
+    fromSrgb8(250, 250, 250),
+  ];
+
+  it.each(whites.map((rgb, i) => [i, rgb] as const))('white-ish pixel %i keeps or raises luminance', (_i, rgb) => {
+    for (const range of ranges) {
+      for (const exposureEV of exposures) {
+        const out = dodgeBurnLinear(rgb, { tool: 'dodge', range, exposureEV, weight: 1 });
+        expect(linearLuminance(out)).toBeGreaterThanOrEqual(linearLuminance(rgb));
+        expect(out.r).toBeLessThanOrEqual(1);
+        expect(out.g).toBeLessThanOrEqual(1);
+        expect(out.b).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it('pure white is returned exactly, at any opacity', () => {
+    const white = { r: 1, g: 1, b: 1 };
+    for (const weight of [0.25, 1]) {
+      const out = dodgeBurnLinear(white, { tool: 'dodge', range: 'highlights', exposureEV: 0.02, weight });
+      expect(out).toEqual(white);
+    }
+  });
+});
+
+describe('spongeLinear near a gamut rail (independent review of the Sponge)', () => {
+  const modes = ['saturate', 'vibrance'] as const;
+  const chromaOf = (rgb: LinearRgb) => oklch(rgb).C;
+  // Colours with a channel at or near 0: the hue ray leaves the gamut almost at once.
+  const nearRail = [
+    fromSrgb8(2, 32, 96),
+    fromSrgb8(1, 32, 96),
+    fromSrgb8(0, 32, 96),
+    fromSrgb8(0, 2, 16),
+    fromSrgb8(16, 8, 0),
+    fromSrgb8(16, 2, 1),
+    fromSrgb8(96, 16, 2),
+    fromSrgb8(0, 0, 255),
+    fromSrgb8(255, 0, 0),
+    fromSrgb8(0, 255, 0),
+    fromSrgb8(230, 40, 20),
+    fromSrgb8(20, 200, 10),
+  ];
+  const strengths = Array.from({ length: 41 }, (_, i) => i / 40);
+
+  /** The clip this module shipped with: clamp a hair outside, else the hue-exact anchored clip. */
+  const shippedClip = (rgb: LinearRgb, factor: number): LinearRgb => {
+    const lab = linearRgbToOklab(rgb);
+    const target = { L: lab.L, a: lab.a * factor, b: lab.b * factor };
+    const direct = oklabToLinearRgb(target);
+    const hair = 2e-3;
+    if ([direct.r, direct.g, direct.b].every((v) => v >= -hair && v <= 1 + hair)) {
+      return {
+        r: Math.min(1, Math.max(0, direct.r)),
+        g: Math.min(1, Math.max(0, direct.g)),
+        b: Math.min(1, Math.max(0, direct.b)),
+      };
+    }
+    return gamutClipOklab(target.L, target.a, target.b, 1, lab);
+  };
+
+  for (const mode of modes) {
+    it(`${mode}: a stronger stroke is never less saturated than a gentler one`, () => {
+      for (const rgb of nearRail) {
+        let prev = chromaOf(rgb);
+        for (const strength of strengths) {
+          const out = spongeLinear(rgb, { mode, weight: 1, strength });
+          const chroma = chromaOf(out);
+          expect(chroma, `${mode} ${JSON.stringify(rgb)} at ${strength}`).toBeGreaterThanOrEqual(prev - 1e-3);
+          prev = chroma;
+        }
+      }
+    });
+
+    it(`${mode}: never leaves a pixel less saturated than it found it, and stays in gamut`, () => {
+      const levels = [0, 3, 12, 40, 90, 140, 200, 255];
+      for (const r of levels) {
+        for (const g of levels) {
+          for (const b of levels) {
+            const rgb = fromSrgb8(r, g, b);
+            for (const strength of [0.3, 1]) {
+              const out = spongeLinear(rgb, { mode, weight: 1, strength });
+              expect(chromaOf(out), `${r},${g},${b} at ${strength}`).toBeGreaterThanOrEqual(chromaOf(rgb) - 1e-6);
+              expect(inUnitCube(out), `${r},${g},${b} at ${strength}`).toBe(true);
+            }
+          }
+        }
+      }
+    });
+  }
+
+  it('a strong stroke plateaus: past the point the clip stops, every strength gives one colour', () => {
+    const rgb = fromSrgb8(1, 32, 96);
+    const a = spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 0.8 });
+    const b = spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 1 });
+    expect(Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b)).toBeLessThan(1e-9);
+  });
+
+  it('hue and lightness stay within the clip bound on dark colours (a fixed tolerance rotated shadows)', () => {
+    for (const rgb of [
+      fromSrgb8(16, 8, 0),
+      fromSrgb8(16, 2, 1),
+      fromSrgb8(8, 4, 0),
+      fromSrgb8(96, 16, 2),
+      fromSrgb8(0, 2, 16),
+    ]) {
+      for (const mode of modes) {
+        for (const strength of [0.25, 0.5, 1]) {
+          const out = spongeLinear(rgb, { mode, weight: 1, strength });
+          expect(hueDrift(rgb, out), `${mode} ${JSON.stringify(rgb)} at ${strength}`).toBeLessThan(CLIP_HUE_BOUND_DEG);
+          expect(Math.abs(oklch(out).L - oklch(rgb).L)).toBeLessThan(0.02);
+        }
+      }
+    }
+  });
+
+  it('negative control: the shipped clip rotated a dark brown by more than 20 degrees', () => {
+    const rgb = fromSrgb8(16, 8, 0);
+    expect(hueDrift(rgb, shippedClip(rgb, 2))).toBeGreaterThan(20);
+    expect(hueDrift(rgb, spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 1 }))).toBeLessThan(
+      CLIP_HUE_BOUND_DEG
+    );
+  });
+
+  it('negative control: the shipped clip made a dark blue LESS saturated as the stroke got stronger', () => {
+    const rgb = fromSrgb8(2, 32, 96);
+    const gentle = chromaOf(shippedClip(rgb, 1.35));
+    const strong = chromaOf(shippedClip(rgb, 1.45));
+    expect(strong).toBeLessThan(gentle - 0.02);
+    const gentleNow = chromaOf(spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 0.35 }));
+    const strongNow = chromaOf(spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 0.45 }));
+    expect(strongNow).toBeGreaterThanOrEqual(gentleNow);
+  });
+
+  it('negative control: a hue-exact clip leaves a near-rail dark blue almost unchanged at full strength', () => {
+    const rgb = fromSrgb8(2, 32, 96);
+    const lab = linearRgbToOklab(rgb);
+    const exact = gamutClipOklab(lab.L, lab.a * 2, lab.b * 2, 1, lab);
+    expect(chromaOf(exact) / chromaOf(rgb)).toBeLessThan(1.1);
+    expect(chromaOf(spongeLinear(rgb, { mode: 'saturate', weight: 1, strength: 1 })) / chromaOf(rgb)).toBeGreaterThan(
+      1.3
+    );
+  });
+});
+
+describe('spongeLinear avoidClipping: Adobe Vibrance, "minimize clipping"', () => {
+  const levels = [0, 3, 12, 40, 90, 140, 200, 255];
+  const nearRail = [
+    fromSrgb8(2, 32, 96),
+    fromSrgb8(0, 2, 16),
+    fromSrgb8(16, 8, 0),
+    fromSrgb8(230, 40, 20),
+    fromSrgb8(20, 200, 10),
+    fromSrgb8(255, 0, 0),
+    fromSrgb8(0, 0, 255),
+  ];
+  const guarded = (rgb: LinearRgb, strength: number) =>
+    spongeLinear(rgb, { mode: 'saturate', weight: 1, strength, avoidClipping: true });
+  const plain = (rgb: LinearRgb, strength: number) => spongeLinear(rgb, { mode: 'saturate', weight: 1, strength });
+
+  it('never clamps: hue and lightness are exact and the colour stays in gamut', () => {
+    for (const r of levels) {
+      for (const g of levels) {
+        for (const b of levels) {
+          const rgb = fromSrgb8(r, g, b);
+          if (oklch(rgb).C < 0.02) continue; // hue of a near-grey is noise
+          for (const strength of [0.3, 1]) {
+            const out = guarded(rgb, strength);
+            expect(inUnitCube(out), `${r},${g},${b} at ${strength}`).toBe(true);
+            expect(hueDrift(rgb, out), `${r},${g},${b} at ${strength}`).toBeLessThan(0.05);
+            expect(Math.abs(oklch(out).L - oklch(rgb).L)).toBeLessThan(1e-4);
+          }
+        }
+      }
+    }
+  });
+
+  it('never adds chroma over plain Saturate, never loses it, and rises with strength', () => {
+    for (const rgb of nearRail) {
+      let prev = oklch(rgb).C;
+      for (let strength = 0.05; strength <= 1.0001; strength += 0.05) {
+        const chroma = oklch(guarded(rgb, strength)).C;
+        expect(chroma, `${JSON.stringify(rgb)} at ${strength}`).toBeGreaterThanOrEqual(prev - 1e-6);
+        expect(chroma).toBeLessThanOrEqual(oklch(plain(rgb, strength)).C + 1e-6);
+        prev = chroma;
+      }
+    }
+  });
+
+  it('a pixel already on a rail does not move: Vibrance refuses to clip rather than discard', () => {
+    for (const rgb of [fromSrgb8(255, 0, 0), fromSrgb8(0, 0, 255), fromSrgb8(0, 255, 0)]) {
+      expect(oklch(guarded(rgb, 1)).C / oklch(rgb).C).toBeLessThan(1.005);
+    }
+  });
+
+  it('is inert for Desaturate and for colours that have room', () => {
+    const room = fromOklch(0.6, 0.05, 260);
+    expect(guarded(room, 1)).toEqual(plain(room, 1));
+    // Mild strengths matter: the blue primary's hue ray bows out of gamut just below its own chroma.
+    for (const rgb of nearRail) {
+      for (const strength of [0.05, 0.12, 0.3, 0.8]) {
+        const flagged = spongeLinear(rgb, { mode: 'desaturate', weight: 1, strength, avoidClipping: true });
+        expect(flagged, `${JSON.stringify(rgb)} at ${strength}`).toEqual(
+          spongeLinear(rgb, { mode: 'desaturate', weight: 1, strength })
+        );
+      }
+    }
+  });
+
+  it('negative control: without the flag a near-rail dark blue is clamped and gains far more chroma', () => {
+    const rgb = fromSrgb8(2, 32, 96);
+    expect(oklch(plain(rgb, 1)).C / oklch(rgb).C).toBeGreaterThan(1.25);
+    expect(oklch(guarded(rgb, 1)).C / oklch(rgb).C).toBeLessThan(1.1);
+    expect(hueDrift(rgb, plain(rgb, 1))).toBeGreaterThan(1);
   });
 });

@@ -454,6 +454,8 @@ describe('SmudgeToolArea', () => {
       algorithm: 2,
       color: '#112233',
       fingerPainting: false,
+      sampleAllLayers: false,
+      clipToDocument: true,
       layerBounds: { x: 0, y: 0, width: 200, height: 120 },
       documentBounds: { x: 0, y: 0, width: 200, height: 120 },
       points: [
@@ -481,6 +483,21 @@ describe('SmudgeToolArea', () => {
       expect(commitCalls()[0].toolArgs.fingerPainting, `checkbox ${checkbox}, alt ${alt}`).toBe(expected);
       view.unmount();
     }
+  });
+
+  it('records the Sample All Layers checkbox as the stroke saw it at pointer-down', () => {
+    toolState.toolArgs = { ...smudgeArgs(), sampleAllLayers: true };
+    const { toolArea, view } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+    // Unticked mid-drag: the stroke keeps the choice it started with.
+    toolState.toolArgs = { ...smudgeArgs(), sampleAllLayers: false };
+    view.rerender(<SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />);
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 10 });
+
+    expect(commitCalls()[0].toolArgs.sampleAllLayers).toBe(true);
+    expect(previewCalls().at(-1)!.toolArgs.sampleAllLayers).toBe(true);
   });
 
   it('records layer bounds that match the rebase of the same call, even if the layer moves mid-gesture', () => {

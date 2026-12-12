@@ -390,7 +390,8 @@ family and settles three points the other references leave vague:
 The same page also corrects a common misconception about `Sample All Layers` that is worth having in
 the data file: "this option instructs the Smudge tool to grab colors in all visible layers and
 smudge them into the current layer. **Whether the option is on or off, only the current layer is
-affected**" — which is the rule the app's implementation already happens to follow.
+affected**" — which is the rule the app follows: the stroke reads the visible composite at stroke
+start and writes the active layer only (`src/tools/documentSample.ts`).
 
 | Control             | Photoshop behaviour                                                                           | Default / range | App status            | App source                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------- | --------------- | --------------------- | --------------------------------------------------------------------------------------------- |
@@ -398,7 +399,7 @@ affected**" — which is the rule the app's implementation already happens to fo
 | Mode                | Blend mode the carried colour composites with; Darken and Lighten are the useful ones         | Normal          | `missing`             | —                                                                                             |
 | Strength            | Percent of the carried colour blended per dab; 100% carries one colour the length of the drag | 50%, 1–100      | `partial`             | `src/components/ToolbarsRight/Smudge/Smudge.tsx` — `Smudge()`'s `Strength` slider             |
 | Finger Painting     | Start each stroke with a drop of the foreground colour ("dipping")                            | off             | `missing`             | —                                                                                             |
-| Sample All Layers   | Pick colour up from the composite; only the active layer is written either way                | off             | `missing`             | —                                                                                             |
+| Sample All Layers   | Pick colour up from the composite; only the active layer is written either way                | off             | `present`             | `src/components/ToolbarsRight/Smudge/Smudge.tsx` — `Smudge()`'s `Sample All Layers` checkbox  |
 | _Flow_              | _reported on the shared bar; see `## Unverified`_                                             | _50%, 1–100_    | _omitted — unsourced_ | —                                                                                             |
 
 **`Strength` moved from `present` to `partial`, and the range is the whole reason.** The bar's
@@ -431,8 +432,10 @@ for `blendMode` across `src/components/` returns only the paint tool's own `Mode
 blend-mode control at all. `Layer.blendMode` is a data field written from paint-tool args by
 `src/contexts/layer-utils.ts` — `createLayerSource()` — and set by the PSD importer
 (`src/contexts/psd-utils.ts`, on the flattened-composite layer literal), and nothing else can change
-it. Finger Painting is missing because `SmudgeToolArgs` has no field for it and Sample All Layers
-because the processor is handed one layer's bitmap. The preset picker is `partial` rather than
+it. Finger Painting is missing because `SmudgeToolArgs` has no field for it. Sample All Layers was
+missing while the processor saw one layer's bitmap; the preview and both history replays now hand
+it the stroke-start document composite. A stroke whose working region exceeds the 24M-pixel engine
+budget falls back to the version-1 renderer, which reads the active layer only. The preset picker is `partial` rather than
 absent because this editor has one tip shape and no presets, though Size and Hardness — the preset's
 two live parameters — are both there. `Alt` is not bound.
 

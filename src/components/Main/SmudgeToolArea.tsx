@@ -23,6 +23,10 @@ import { SMUDGE_ALGORITHM_PICKUP } from '../../tools/smudgeV2.ts';
  *   color. If Finger Painting is turned on, Alt-dragging smudges normally").
  * - `layerBounds` / `documentBounds` (the document frame): let the stroke carry pixels past a
  *   small layer's edge into the document and grow the layer to hold them.
+ * - `sampleAllLayers`: the checkbox, recorded as a plain boolean so replay reads the stroke's own
+ *   choice, never the current toolbar.
+ * - `clipToDocument: true`: the stroke writes only inside the canvas. A property of the record so
+ *   strokes made before it keep replaying with their original, unclipped window.
  */
 export const smudgeGestureArgs = (
   settings: SmudgeToolArgs,
@@ -32,6 +36,8 @@ export const smudgeGestureArgs = (
   algorithm: SMUDGE_ALGORITHM_PICKUP,
   color: gesture.foreground,
   fingerPainting: (settings.fingerPainting === true) !== gesture.altKey,
+  sampleAllLayers: settings.sampleAllLayers === true,
+  clipToDocument: true,
   ...(gesture.layerBounds ? { layerBounds: { ...gesture.layerBounds } } : {}),
   documentBounds: { ...gesture.documentBounds },
 });

@@ -306,10 +306,14 @@ describe('E2E timeout contract', () => {
     expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual([
       'linux/shard-1',
       'linux/shard-2',
+      'linux/shard-3',
+      'linux/shard-4',
       'macos/shard-1',
       'macos/shard-2',
       'windows/shard-1',
       'windows/shard-2',
+      'windows/shard-3',
+      'windows/shard-4',
     ]);
     expect(readPlaywrightRunCommands(job)).toEqual([
       'npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
@@ -323,7 +327,7 @@ describe('E2E timeout contract', () => {
           macos: 'macos-latest',
         }[entry.platform]
       );
-      expect(entry.shards).toBe(2);
+      expect(entry.shards).toBe({ linux: 4, windows: 4, macos: 2 }[entry.platform]);
       expect(entry.installCommand).toBe(
         entry.platform === 'linux'
           ? 'npx playwright install-deps chromium && npm run test:e2e:install'
@@ -333,6 +337,23 @@ describe('E2E timeout contract', () => {
       const playwrightTimeoutMinutes = entry.platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
       expect(entry.jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
+  });
+
+  it('records provenance and platform inventory before archiving each E2E shard', () => {
+    const job = readJobBlock(ciWorkflow, 'e2e');
+    expect(job).toContain('run: node scripts/e2e-skip-baseline.mjs --write-provenance');
+    expect(job).toContain('E2E_PROVENANCE_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(job).toContain('E2E_PROVENANCE_WORKFLOW_SHA: ${{ github.sha }}');
+    expect(job).toContain('if: ${{ matrix.shard == 1 }}');
+    expect(job).toContain('npx playwright test --list --reporter=json > test-inventory/results.json');
+    expect(job).toContain('e2e-provenance.json');
+    expect(job).toContain('test-inventory/');
+
+    const aggregator = readJobBlock(ciWorkflow, 'e2e-skip-baseline');
+    expect(aggregator).toContain('E2E_EXPECTED_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(aggregator).toContain('E2E_EXPECTED_WORKFLOW_SHA: ${{ github.sha }}');
+    expect(aggregator).toContain('E2E_EXPECTED_RUN_ID: ${{ github.run_id }}');
+    expect(aggregator).toContain('E2E_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}');
   });
 
   it('applies the trusted pinned-browser override to source commits that predate it', () => {

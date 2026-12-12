@@ -42,12 +42,25 @@ export type SmudgeToolArgs = {
    */
   layerBounds?: Pos;
   documentBounds?: Pos;
+  /**
+   * Version 2 only. Pick colour up from every visible layer (the document composite at stroke
+   * start) while writing to this layer only: Photoshop's `Sample All Layers`. Needs `layerBounds`
+   * to place the layer in the composite. See `src/tools/documentSample.ts`.
+   */
+  sampleAllLayers?: boolean;
+  /**
+   * Version 2 only. Write only inside the document frame (`documentBounds`): layer pixels outside
+   * the canvas, which a crop retains as hidden data, are never changed. Stamped `true` on every
+   * new stroke; version-2 strokes recorded before it lack the field and keep their original
+   * window (the layer AND the document), so they replay byte for byte. See `smudgeWriteWindow`.
+   */
+  clipToDocument?: boolean;
 };
 
 /** Toolbar state. The per-gesture fields (`algorithm`, `color`, `layerBounds`, `documentBounds`) are stamped by `SmudgeToolArea`. */
 export type SmudgeToolSettings = Omit<
   SmudgeToolArgs,
-  'points' | 'algorithm' | 'color' | 'layerBounds' | 'documentBounds'
+  'points' | 'algorithm' | 'color' | 'layerBounds' | 'documentBounds' | 'clipToDocument'
 >;
 
 /**

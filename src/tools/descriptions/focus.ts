@@ -139,34 +139,35 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
         detail:
           'The tip the smudge is carried with, carrying its Size and Hardness. The smudge is the size of the fingertip, so the preset is a statement about scale rather than about texture.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:165',
+        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:170',
       },
       {
         control: 'Mode',
         detail:
           'The blend mode the carried colour is composited with; Adobe\'s own page for this tool puts "blend mode options" on the bar without naming a default, and Normal is the one every painting tool starts on. Darken and Lighten are the useful ones here: they smear only the pixels that are darker or lighter than the colour the stroke started on, which is how a smudge is used to push a background out from behind a subject.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:193',
+        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:198',
       },
       {
         control: 'Strength',
         detail:
           'The percentage of the carried colour blended per dab, 1-100% and 50% by default. A Strength of 100% is described as equivalent to infinity: it carries the colour sampled at the start of the drag all the way to the release, at which point the smudge is effectively painting. Below 100% the carried colour fades and picks up the new colour under the brush as it goes. No Adobe page gives the range either way; the CS2 Bible covers the Smudge Strength in the same paragraph as the Blur and Sharpen one and gives the same floor ("1 percent being the minimum and 100 percent being the maximum").',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:204',
+        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:209',
       },
       {
         control: 'Finger Painting',
         detail:
           'Off by default, and called "dipping" in older versions of Photoshop. With it on, the stroke first applies a drop of the foreground colour and blends it into the image, then smudges that through as if a finger had been dipped in paint; the Strength setting then specifies how much foreground colour is applied, so at 100% the Smudge becomes the Brush. With it off, the colour under the pointer at the start of the stroke is used instead.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:218',
+        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:233',
       },
       {
         control: 'Sample All Layers',
         detail:
           'Off by default, and called "Use All Layers" before CS2. With it on, the tool grabs colour from every visible layer and smudges it into the current layer. The layers underneath are not modified either way, which is what makes the recommended workflow - a new empty layer with the box ticked - non-destructive.',
-        status: 'missing',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/Smudge/Smudge.tsx:223',
       },
     ],
     modifiers: [
@@ -197,15 +198,15 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
       'src/tools/smudgeV2.ts:273',
       'src/tools/smudge.ts:154',
       'src/tools/settings.ts:341',
-      'src/components/ToolbarsRight/Smudge/Smudge.tsx:165',
-      'src/components/ToolbarsRight/Smudge/Smudge.tsx:204',
+      'src/components/ToolbarsRight/Smudge/Smudge.tsx:170',
+      'src/components/ToolbarsRight/Smudge/Smudge.tsx:209',
       'src/components/Main/SmudgeToolArea.tsx:27',
       'src/components/Common/AppKeyboardShortcuts.tsx:69',
       'src/components/Common/AppKeyboardShortcuts.tsx:539',
       'src/tools/toolProcessors.ts:334',
     ],
     appNotes:
-      "New strokes use the carried-pickup renderer (`smudgeV2` in src/tools/smudgeV2.ts): a brush-local pickup travels with the brush, mixes in the colour under each dab as the carried colour fades, and deposits through the shared tip falloff in linear-light premultiplied RGBA, so a drag pulls a continuous streak that bends with the path instead of stamping offset copies, and a transparent edge adds no dark fringe. Retention is normalised by travelled distance, so dab spacing and how the pointer events partition the drag do not change the trail. Strength maps to a half-life of the carried colour (about a quarter of the tip at 50%, two tips at 85%) and 100% is infinite carry, as Photoshop describes; the slider still reaches 0%, which is the identity, while sources put the floor at 1%, so Strength stays `partial`. Mode offers Photoshop's Normal, Darken, Lighten, Hue, Saturation, Color and Luminosity, computed in Oklab. Finger Painting starts the stroke with the foreground colour captured at pointer-down, and Alt/Option held at pointer-down reverses the checkbox for that stroke. Dragging off a layer smaller than the document carries pixels into the transparent document area and grows the layer to the union of its old bounds and the pixels actually written, as one undoable edit. Strokes recorded before this renderer carry no `algorithm` field and keep replaying through the original one-dab-behind renderer byte for byte. Sample All Layers is missing because the processor is handed only the active layer's raster. The Brush Preset Picker is partial: one tip shape, with Size and Hardness. There is no build-up while the button is held still, which keeps the tool `partial`.",
+      "New strokes use the carried-pickup renderer (`smudgeV2` in src/tools/smudgeV2.ts): a brush-local pickup travels with the brush, mixes in the colour under each dab as the carried colour fades, and deposits through the shared tip falloff in linear-light premultiplied RGBA, so a drag pulls a continuous streak that bends with the path instead of stamping offset copies, and a transparent edge adds no dark fringe. Retention is normalised by travelled distance, so dab spacing and how the pointer events partition the drag do not change the trail. Strength maps to a half-life of the carried colour (about a quarter of the tip at 50%, two tips at 85%) and 100% is infinite carry, as Photoshop describes; the slider still reaches 0%, which is the identity, while sources put the floor at 1%, so Strength stays `partial`. Mode offers Photoshop's Normal, Darken, Lighten, Hue, Saturation, Color and Luminosity, computed in Oklab. Finger Painting starts the stroke with the foreground colour captured at pointer-down, and Alt/Option held at pointer-down reverses the checkbox for that stroke. Dragging off a layer smaller than the document carries pixels into the transparent document area and grows the layer to the union of its old bounds and the pixels actually written, as one undoable edit. New strokes write only inside the canvas: layer pixels a crop left outside it are never changed, including when a long stroke falls back to the version-1 renderer; strokes recorded before that rule keep replaying with their original window. Strokes recorded before this renderer carry no `algorithm` field and keep replaying through the original one-dab-behind renderer byte for byte. Sample All Layers picks colour up from the visible composite at stroke start and writes the active layer only; the preview, legacy undo and durable replay each supply that composite, and a stroke over the 24M-pixel engine budget falls back to the version-1 renderer, which reads the active layer only. The Brush Preset Picker is partial: one tip shape, with Size and Hardness. There is no build-up while the button is held still, which keeps the tool `partial`.",
     sources: [
       'https://helpx.adobe.com/photoshop/using/tool-techniques/smudge-tool.html',
       'https://helpx.adobe.com/photoshop/desktop/apply-painting-techniques/fill-objects-selections-layers/smudge-image-areas.html',
@@ -444,7 +445,7 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
       {
         control: 'Vibrance',
         detail:
-          "Adobe's only documented description of it is 'Select the Vibrance option to minimize clipping for fully saturated or desaturated colors', so it is a gamut guard rather than a second intensity control: with it on the stroke cannot push a channel off the end of its range. Whether Adobe ships it checked is not stated on any page found. This app also has an opt-in `Scene-linear` checkbox beside it, which is an app extension and not an Adobe control: when on, the stroke runs in scene-linear Oklab with hue and lightness held, and Saturate with Vibrance on becomes a skin-safe vibrance curve instead of the encoded-sRGB chroma scale. It is off by default, and strokes recorded before it existed replay on the original arithmetic byte for byte.",
+          "Adobe's only documented description of it is 'Select the Vibrance option to minimize clipping for fully saturated or desaturated colors', so it is a gamut guard rather than a second intensity control: with it on the stroke cannot push a channel off the end of its range. Whether Adobe ships it checked is not stated on any page found. This app also has an opt-in `Scene-linear` checkbox beside it, which is an app extension and not an Adobe control: when on, the stroke runs in scene-linear Oklab with hue and lightness held instead of the encoded-sRGB chroma scale, and Vibrance keeps the meaning above: with it on, Saturate stops where the colour would leave the gamut, so nothing is clamped and hue and lightness stay exact, while with it off Saturate may clamp a channel, as in Photoshop. It is off by default, and strokes recorded before it existed replay on the original arithmetic byte for byte.",
         status: 'present',
         appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:163',
       },
