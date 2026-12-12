@@ -319,10 +319,13 @@ const highPassDefinition = {
   label: 'High Pass',
   menuPath: ['Filter', 'Other', 'High Pass…'],
   kind: 'neighbourhood',
-  // Filter > Other > High Pass is the widely documented path and name, with one Radius control; no
-  // Adobe page that could be read confirms it (the fetch tool is refused with HTTP 403 and the page
-  // that was read for Unsharp Mask does not cover it), so it is unconfirmed. The Radius is Gaussian
-  // Blur's: 0.1 to 64 in tenths, logarithmic slider, the same default.
+  // Filter > Other > High Pass: Adobe's filter effects reference (last updated 4 Oct 2026, read on
+  // 12 Dec 2026 in the built-in browser; the fetch tool is refused with HTTP 403) lists High Pass
+  // under "Other filters" as retaining edge detail in a specified radius where sharp colour
+  // transitions occur and suppressing the rest. That confirms the name, the category and that it is
+  // a radius filter; it states no Radius range and no default, so those are this app's: Gaussian
+  // Blur's 0.1 to 64 in tenths, logarithmic slider, the same default. A dedicated High Pass page
+  // was not found.
   params: [
     {
       key: 'radius',
@@ -378,8 +381,11 @@ export const FILTER_REGISTRY = {
  * - `Filter ▸ Blur ▸ Gaussian Blur`, with a Radius control:
  *   https://helpx.adobe.com/photoshop/desktop/effects-filters/blur-sharpen-filters/overview-of-adding-blur-to-images.html
  *   (and https://helpx.adobe.com/photoshop/using/filter-effects-reference.html, not read).
- * - `Filter ▸ Other ▸ High Pass` is NOT confirmed by any Adobe page that has been read: it is the
- *   widely documented name, kept unconfirmed until a page is read.
+ * - `Filter ▸ Other ▸ High Pass`: listed under "Other filters" in Adobe's filter effects reference
+ *   (last updated 4 October 2026, read on 12 December 2026 in the built-in browser), "Retains edge
+ *   detail in specified radius where sharp color transitions occur, suppressing the rest":
+ *   https://helpx.adobe.com/photoshop/using/filter-effects-reference.html
+ *   The page gives no Radius range or default, so the app's own range stands.
  */
 export const FILTER_MENU = [
   'blur.gaussian',
