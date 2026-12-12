@@ -14,6 +14,7 @@ import {
   type SnapshotInputs,
 } from '../snapshot.ts';
 import { pipelineNeedsForTier } from '../tier-table.ts';
+import { chooseTier } from '../tiers.ts';
 import { CI_LIKE_ADAPTER, FakeGpu } from './fake-gpu.ts';
 import { availableGpu, GIB, makeSnapshot, MIB } from './fixtures.ts';
 
@@ -74,6 +75,7 @@ function inputs(overrides: Partial<SnapshotInputs> = {}): SnapshotInputs {
     acquisition,
     deviceMemory: 8,
     hardwareConcurrency: 8,
+    maxTouchPoints: 0,
     crossOriginIsolated: false,
     sharedArrayBufferAvailable: true,
     opfsAvailable: true,
@@ -92,6 +94,7 @@ describe('buildCapabilitySnapshot', () => {
       environment: 'window',
       deviceMemoryGiB: 8,
       hardwareConcurrency: 8,
+      maxTouchPoints: 0,
       offscreenCanvasAvailable: true,
       crossOriginIsolated: false,
       sharedArrayBufferAvailable: true,
@@ -141,6 +144,7 @@ describe('buildCapabilitySnapshot', () => {
       environment: null,
       deviceMemoryGiB: null,
       hardwareConcurrency: null,
+      maxTouchPoints: null,
       offscreenCanvasAvailable: null,
       crossOriginIsolated: null,
       sharedArrayBufferAvailable: null,
@@ -212,6 +216,18 @@ describe('buildCapabilitySnapshot', () => {
       const absent = inputs();
       delete absent.jsHeapLimitBytes;
       expect(buildCapabilitySnapshot(absent).jsHeapLimitBytes).toBeNull();
+    });
+
+    it('maxTouchPoints is a whole number of zero or more, and zero is an answer, not unknown', () => {
+      for (const good of [0, 1, 2, 5, 10, 256]) {
+        expect(buildCapabilitySnapshot(inputs({ maxTouchPoints: good })).maxTouchPoints).toBe(good);
+      }
+      for (const bad of [-1, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, '5', true, null, undefined, {}, []]) {
+        expect(buildCapabilitySnapshot(inputs({ maxTouchPoints: bad })).maxTouchPoints, String(bad)).toBeNull();
+      }
+      const absent = inputs();
+      delete absent.maxTouchPoints;
+      expect(buildCapabilitySnapshot(absent).maxTouchPoints).toBeNull();
     });
 
     it('hardwareConcurrency is a positive integer', () => {
@@ -422,6 +438,13 @@ describe('parseCapabilitySnapshot', () => {
       ['sharedArrayBufferAvailable', (s) => (s.sharedArrayBufferAvailable = 0)],
       ['opfsAvailable', (s) => (s.opfsAvailable = 'yes')],
       ['webLocksAvailable', (s) => (s.webLocksAvailable = {})],
+      ['maxTouchPoints missing', (s) => delete s.maxTouchPoints],
+      ['maxTouchPoints string', (s) => (s.maxTouchPoints = '5')],
+      ['maxTouchPoints negative', (s) => (s.maxTouchPoints = -1)],
+      ['maxTouchPoints fraction', (s) => (s.maxTouchPoints = 2.5)],
+      ['maxTouchPoints NaN', (s) => (s.maxTouchPoints = Number.NaN)],
+      ['maxTouchPoints infinite', (s) => (s.maxTouchPoints = Number.POSITIVE_INFINITY)],
+      ['maxTouchPoints boolean', (s) => (s.maxTouchPoints = true)],
       ['jsHeapLimitBytes missing', (s) => delete s.jsHeapLimitBytes],
       ['jsHeapLimitBytes string', (s) => (s.jsHeapLimitBytes = '3586')],
       ['jsHeapLimitBytes zero', (s) => (s.jsHeapLimitBytes = 0)],
@@ -518,6 +541,14 @@ describe('parseCapabilitySnapshot', () => {
     }
   });
 
+  it('accepts any whole number of touch points from zero, and null', () => {
+    for (const touch of [0, 1, 2, 5, 10, null]) {
+      const snapshot = JSON.parse(JSON.stringify(full()));
+      snapshot.maxTouchPoints = touch;
+      expect(parseCapabilitySnapshot(snapshot), String(touch)).toEqual(snapshot);
+    }
+  });
+
   it('accepts a well-formed lowered request, asked at the offer or not asked at all', () => {
     const snapshot = JSON.parse(JSON.stringify(full()));
     snapshot.gpu.limits.loweredRequests = [
@@ -584,6 +615,7 @@ function environment(gpu: FakeGpu | undefined, extra: Partial<SnapshotEnvironmen
       offscreenCanvas: true,
     },
     deviceMemory: 8,
+    maxTouchPoints: 0,
     crossOriginIsolated: false,
     sharedArrayBuffer: function SharedArrayBuffer() {},
     storage,
@@ -602,6 +634,7 @@ describe('takeCapabilitySnapshot', () => {
       environment: 'window',
       deviceMemoryGiB: 8,
       hardwareConcurrency: 8,
+      maxTouchPoints: 0,
       offscreenCanvasAvailable: true,
       crossOriginIsolated: false,
       sharedArrayBufferAvailable: true,
@@ -890,6 +923,64 @@ describe('takeCapabilitySnapshot', () => {
     });
   });
 
+  describe('engine-shaped environments, from the gatherer through the tier choice', () => {
+    const shaped = (
+      cores: number,
+      extra: Partial<SnapshotEnvironment>,
+      gpu: FakeGpu | undefined = new FakeGpu(CI_LIKE_ADAPTER)
+    ) =>
+      environment(gpu, {
+        probe: {
+          environment: 'window',
+          gpu: gpu as unknown as GPU | undefined,
+          hardwareConcurrency: cores,
+          offscreenCanvas: true,
+        },
+        ...extra,
+      });
+
+    it('iPad Safari (Macintosh UA, no deviceMemory, 8 cores, 5 touch points) is mobile', async () => {
+      const snapshot = await takeCapabilitySnapshot(shaped(8, { deviceMemory: undefined, maxTouchPoints: 5 }));
+      expect(snapshot.deviceMemoryGiB).toBeNull();
+      expect(snapshot.maxTouchPoints).toBe(5);
+      expect(parseCapabilitySnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot);
+      const choice = chooseTier(snapshot);
+      expect(choice.tier).toBe('mobile');
+      expect(choice.reasons).toEqual(['touch-device-without-memory-hint']);
+    });
+
+    it('Safari on a Mac (no deviceMemory, 10 cores, 0 touch points) stays desktop, and 0 is kept as 0', async () => {
+      const snapshot = await takeCapabilitySnapshot(shaped(10, { deviceMemory: undefined, maxTouchPoints: 0 }));
+      expect(snapshot.maxTouchPoints).toBe(0);
+      const choice = chooseTier(snapshot);
+      expect(choice.tier).toBe('desktop');
+      expect(choice.reasons).toEqual([]);
+    });
+
+    it('Firefox on a desktop (no deviceMemory, no performance.memory, 0 touch points) stays desktop', async () => {
+      const snapshot = await takeCapabilitySnapshot(
+        shaped(8, { deviceMemory: undefined, performanceMemory: undefined, maxTouchPoints: 0 })
+      );
+      expect(snapshot.jsHeapLimitBytes).toBeNull();
+      expect(chooseTier(snapshot).tier).toBe('desktop');
+    });
+
+    it('Chrome on a touch laptop (deviceMemory 8, 10 touch points) stays desktop', async () => {
+      const snapshot = await takeCapabilitySnapshot(shaped(8, { deviceMemory: 8, maxTouchPoints: 10 }));
+      expect(snapshot.maxTouchPoints).toBe(10);
+      const choice = chooseTier(snapshot);
+      expect(choice.tier).toBe('desktop');
+      expect(choice.reasons).toEqual([]);
+    });
+
+    it('a worker has no maxTouchPoints, so the snapshot holds null and the tier is decided as before', async () => {
+      const snapshot = await takeCapabilitySnapshot(shaped(8, { deviceMemory: undefined, maxTouchPoints: undefined }));
+      expect(snapshot.maxTouchPoints).toBeNull();
+      expect(chooseTier(snapshot).tier).toBe('desktop');
+      expect(chooseTier(snapshot).inputs.maxTouchPoints.use).toBe('unknown');
+    });
+  });
+
   describe('never throws', () => {
     it('resolves for an environment where every read is missing', async () => {
       const bare = {
@@ -907,6 +998,7 @@ describe('takeCapabilitySnapshot', () => {
         environment: 'other',
         deviceMemoryGiB: null,
         hardwareConcurrency: null,
+        maxTouchPoints: null,
         offscreenCanvasAvailable: false,
         crossOriginIsolated: null,
         sharedArrayBufferAvailable: false,
@@ -984,6 +1076,32 @@ describe('currentSnapshotEnvironment', () => {
       expect(currentSnapshotEnvironment().performanceMemory).toBeUndefined();
     } finally {
       Object.defineProperty(g, 'performance', { value: real, configurable: true, writable: true });
+    }
+  });
+
+  it('reads navigator.maxTouchPoints, and reads null where it is missing or throws', async () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const nav = g.navigator as unknown as Record<string, unknown>;
+    const saved = Object.getOwnPropertyDescriptor(nav, 'maxTouchPoints');
+    try {
+      Object.defineProperty(nav, 'maxTouchPoints', { value: 5, configurable: true });
+      expect(currentSnapshotEnvironment().maxTouchPoints).toBe(5);
+      expect((await takeCapabilitySnapshot()).maxTouchPoints).toBe(5);
+      Object.defineProperty(nav, 'maxTouchPoints', { value: 0, configurable: true });
+      expect((await takeCapabilitySnapshot()).maxTouchPoints).toBe(0);
+      Object.defineProperty(nav, 'maxTouchPoints', { value: undefined, configurable: true });
+      expect((await takeCapabilitySnapshot()).maxTouchPoints).toBeNull();
+      Object.defineProperty(nav, 'maxTouchPoints', {
+        get() {
+          throw new Error('boom');
+        },
+        configurable: true,
+      });
+      expect(currentSnapshotEnvironment().maxTouchPoints).toBeUndefined();
+      expect((await takeCapabilitySnapshot()).maxTouchPoints).toBeNull();
+    } finally {
+      if (saved) Object.defineProperty(nav, 'maxTouchPoints', saved);
+      else delete nav.maxTouchPoints;
     }
   });
 

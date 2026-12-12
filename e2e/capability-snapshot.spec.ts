@@ -47,6 +47,7 @@ const SNAPSHOT_KEYS = [
   'gpu',
   'hardwareConcurrency',
   'jsHeapLimitBytes',
+  'maxTouchPoints',
   'offscreenCanvasAvailable',
   'opfsAvailable',
   'sharedArrayBufferAvailable',
@@ -63,6 +64,8 @@ type Truth = {
   sharedArrayBuffer: boolean;
   hardwareConcurrency: number;
   deviceMemory: number | null;
+  /** `navigator.maxTouchPoints`: 0 on a headless desktop. */
+  maxTouchPoints: number;
   /** `performance.memory.jsHeapSizeLimit`, Chromium only. */
   jsHeapLimit: number | null;
   hasGpuObject: boolean;
@@ -79,6 +82,7 @@ async function browserTruth(page: Page): Promise<Truth> {
       sharedArrayBuffer: typeof SharedArrayBuffer === 'function',
       hardwareConcurrency: nav.hardwareConcurrency,
       deviceMemory: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
+      maxTouchPoints: nav.maxTouchPoints,
       jsHeapLimit:
         (performance as Performance & { memory?: { jsHeapSizeLimit?: number } }).memory?.jsHeapSizeLimit ?? null,
       hasGpuObject: !!nav.gpu,
@@ -126,6 +130,7 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
     expect(snapshot.hardwareConcurrency).toBe(truth.hardwareConcurrency);
     expect(snapshot.deviceMemoryGiB).toBe(truth.deviceMemory);
     expect(snapshot.jsHeapLimitBytes).toBe(truth.jsHeapLimit);
+    expect(snapshot.maxTouchPoints).toBe(truth.maxTouchPoints);
     expect(snapshot.crossOriginIsolated).toBe(truth.crossOriginIsolated);
     expect(snapshot.sharedArrayBufferAvailable).toBe(truth.sharedArrayBuffer);
     expect(snapshot.offscreenCanvasAvailable).toBe(truth.offscreenCanvas);
@@ -164,7 +169,11 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
     expect(result.gpu).toEqual({ status: 'absent' });
     expect(['desktop', 'mobile']).toContain(result.choice.tier);
     // Without WebGPU the adapter rules do not apply; only memory and cores can lower the tier.
-    expect(result.choice.reasons.every((r: string) => r.startsWith('cores-') || r === 'device-memory-low')).toBe(true);
+    expect(
+      result.choice.reasons.every(
+        (r: string) => r.startsWith('cores-') || r === 'device-memory-low' || r === 'touch-device-without-memory-hint'
+      )
+    ).toBe(true);
     expect(result.choice.inputs.adapterLimits.use).toBe('not-applicable');
   });
 
@@ -207,6 +216,14 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
     expect(a.tileBudget).toBeGreaterThanOrEqual(16);
     expect(a.byteBudget).toBe(a.tileBudget * 524_288);
     expect(a.inputs.override).toBe('none');
+    // The touch rule agrees with what the browser itself reports: it applies exactly when there is no
+    // memory hint and the browser says 2 or more touch points.
+    const touchPoints = await page.evaluate(() => navigator.maxTouchPoints);
+    expect(a.inputs.maxTouchPoints.value).toBe(touchPoints);
+    expect(a.inputs.maxTouchPoints.tabletMinimum).toBe(2);
+    expect(a.reasons.includes('touch-device-without-memory-hint')).toBe(
+      a.inputs.deviceMemory.valueGiB === null && touchPoints >= 2
+    );
 
     expect([result.toDesktop.tier, result.toDesktop.source, result.toDesktop.autoTier]).toEqual([
       'desktop',
@@ -226,6 +243,69 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
     ]);
     // No snapshot at all is a defined answer, not an exception.
     expect(result.nullSnapshot.tier).toBe('mobile');
+  });
+
+  test('real touch emulation: with no memory hint 5 touch points is mobile, 0 and 1 are not, a known memory keeps desktop', async ({
+    page,
+  }) => {
+    const truth = await browserTruth(page);
+    const cdp = await page.context().newCDPSession(page);
+    const read = async (maxTouchPoints: number) => {
+      // Chromium reports exactly this many touch points once touch emulation is on, and 0 when it is off.
+      // (Chromium accepts 1 to 16 points when emulation is on; off is how a page gets 0.)
+      await cdp.send(
+        'Emulation.setTouchEmulationEnabled',
+        maxTouchPoints > 0 ? { enabled: true, maxTouchPoints } : { enabled: false }
+      );
+      return page.evaluate(async (urls) => {
+        const { takeCapabilitySnapshot, currentSnapshotEnvironment } = await import(/* @vite-ignore */ urls.snapshot);
+        const { chooseTier } = await import(/* @vite-ignore */ urls.tiers);
+        const env = currentSnapshotEnvironment();
+        // No GPU, so only the memory, cores and touch rules are in play. The snapshot reads the real navigator.
+        const bare = { ...env, probe: { ...env.probe, gpu: undefined } };
+        const known = await takeCapabilitySnapshot(bare);
+        // An iPad-shaped page: the same navigator, without a memory hint.
+        const hidden = await takeCapabilitySnapshot({ ...bare, deviceMemory: undefined });
+        const summary = (snapshot: typeof known) => {
+          const choice = chooseTier(snapshot);
+          return {
+            snapshotTouch: snapshot.maxTouchPoints,
+            memory: snapshot.deviceMemoryGiB,
+            tier: choice.tier,
+            reasons: choice.reasons as string[],
+            touch: choice.inputs.maxTouchPoints,
+          };
+        };
+        return { reported: navigator.maxTouchPoints, known: summary(known), hidden: summary(hidden) };
+      }, MODULES);
+    };
+    const TOUCH_REASON = 'touch-device-without-memory-hint';
+
+    const five = await read(5);
+    expect(five.reported).toBe(5);
+    expect(five.hidden.snapshotTouch).toBe(5);
+    expect(five.hidden.memory).toBeNull();
+    expect(five.hidden.tier).toBe('mobile');
+    expect(five.hidden.reasons).toContain(TOUCH_REASON);
+    expect(five.hidden.touch).toEqual({ value: 5, tabletMinimum: 2, use: 'touch-tablet-forces-mobile' });
+    if (truth.deviceMemory !== null) {
+      // A touch laptop on Chrome reports its memory: the touch rule does not apply.
+      expect(five.known.memory).toBe(truth.deviceMemory);
+      expect(five.known.reasons).not.toContain(TOUCH_REASON);
+      expect(five.known.touch).toEqual({ value: 5, tabletMinimum: 2, use: 'memory-known-not-applied' });
+    }
+
+    for (const touchPoints of [1, 0]) {
+      const low = await read(touchPoints);
+      expect(low.reported, String(touchPoints)).toBe(touchPoints);
+      expect(low.hidden.snapshotTouch, String(touchPoints)).toBe(touchPoints);
+      expect(low.hidden.reasons, String(touchPoints)).not.toContain(TOUCH_REASON);
+      expect(low.hidden.touch, String(touchPoints)).toEqual({
+        value: touchPoints,
+        tabletMinimum: 2,
+        use: 'below-tablet-minimum',
+      });
+    }
   });
 
   test('this page is not cross-origin isolated, so the decision is single-threaded', async ({ page }, testInfo) => {

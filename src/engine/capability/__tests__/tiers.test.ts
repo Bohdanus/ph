@@ -123,7 +123,12 @@ describe('storageWatermarks', () => {
       hardFraction: 0.8,
       minTileBudget: 16,
     });
-    expect(TIER_RULES).toEqual({ lowDeviceMemoryGiB: 4, minCoresWithMemoryHint: 4, minCoresWithoutMemoryHint: 8 });
+    expect(TIER_RULES).toEqual({
+      lowDeviceMemoryGiB: 4,
+      minCoresWithMemoryHint: 4,
+      minCoresWithoutMemoryHint: 8,
+      minTouchPointsForTablet: 2,
+    });
   });
 });
 
@@ -457,6 +462,159 @@ describe('chooseTier: the rules', () => {
   });
 });
 
+describe('chooseTier: touch tablets without a memory hint (the iPad)', () => {
+  // iPadOS Safari: a Macintosh-like user agent, no deviceMemory, 8 or more cores, maxTouchPoints 5.
+  const ipad = (extra: Parameters<typeof makeSnapshot>[0] = {}) =>
+    makeSnapshot({ deviceMemoryGiB: null, hardwareConcurrency: 8, maxTouchPoints: 5, ...extra });
+  // Safari on a Mac: the same, but no touch screen.
+  const macSafari = (extra: Parameters<typeof makeSnapshot>[0] = {}) =>
+    makeSnapshot({ deviceMemoryGiB: null, hardwareConcurrency: 10, maxTouchPoints: 0, ...extra });
+
+  it('judges an iPad-shaped machine mobile, for the touch reason alone', () => {
+    const choice = chooseTier(ipad());
+    expect(choice.tier).toBe('mobile');
+    expect(choice.autoTier).toBe('mobile');
+    expect(choice.source).toBe('auto');
+    expect(choice.reasons).toEqual(['touch-device-without-memory-hint']);
+    expect(choice.inputs.maxTouchPoints).toEqual({ value: 5, tabletMinimum: 2, use: 'touch-tablet-forces-mobile' });
+    expect(choice.tileBudget).toBe(192);
+    expect(choice.byteBudget).toBe(100663296);
+  });
+
+  it('keeps a Mac Safari-shaped machine (no touch, 10 cores) on desktop', () => {
+    const choice = chooseTier(macSafari());
+    expect(choice.tier).toBe('desktop');
+    expect(choice.reasons).toEqual([]);
+    expect(choice.inputs.maxTouchPoints).toEqual({ value: 0, tabletMinimum: 2, use: 'below-tablet-minimum' });
+    expect(choice.tileBudget).toBe(512);
+  });
+
+  it('puts the boundary at 2 touch points: 0 and 1 stay desktop, 2 and more are mobile', () => {
+    const expected: [number, 'desktop' | 'mobile', string][] = [
+      [0, 'desktop', 'below-tablet-minimum'],
+      [1, 'desktop', 'below-tablet-minimum'],
+      [2, 'mobile', 'touch-tablet-forces-mobile'],
+      [3, 'mobile', 'touch-tablet-forces-mobile'],
+      [5, 'mobile', 'touch-tablet-forces-mobile'],
+      [10, 'mobile', 'touch-tablet-forces-mobile'],
+      [256, 'mobile', 'touch-tablet-forces-mobile'],
+    ];
+    for (const [touch, tier, use] of expected) {
+      const choice = chooseTier(ipad({ maxTouchPoints: touch }));
+      expect(choice.tier, String(touch)).toBe(tier);
+      expect(choice.inputs.maxTouchPoints.use, String(touch)).toBe(use);
+      expect(choice.reasons, String(touch)).toEqual(tier === 'mobile' ? ['touch-device-without-memory-hint'] : []);
+    }
+  });
+
+  it('keeps a touch laptop on Chrome desktop-capable, because it reports its memory', () => {
+    for (const touch of [2, 5, 10]) {
+      for (const memory of [8, 16, 5]) {
+        const choice = chooseTier(
+          makeSnapshot({ deviceMemoryGiB: memory, hardwareConcurrency: 8, maxTouchPoints: touch })
+        );
+        expect(choice.tier, `${memory} GiB, ${touch} touch`).toBe('desktop');
+        expect(choice.reasons, `${memory} GiB, ${touch} touch`).toEqual([]);
+        expect(choice.inputs.maxTouchPoints, `${memory} GiB, ${touch} touch`).toEqual({
+          value: touch,
+          tabletMinimum: 2,
+          use: 'memory-known-not-applied',
+        });
+      }
+    }
+  });
+
+  it('does not let a known low memory figure hide behind touch: only the memory reason is given', () => {
+    const choice = chooseTier(makeSnapshot({ deviceMemoryGiB: 4, hardwareConcurrency: 8, maxTouchPoints: 10 }));
+    expect(choice.tier).toBe('mobile');
+    expect(choice.reasons).toEqual(['device-memory-low']);
+    expect(choice.inputs.maxTouchPoints.use).toBe('memory-known-not-applied');
+  });
+
+  it('behaves exactly as before for unknown touch points, with or without a memory hint', () => {
+    const noHint = chooseTier(ipad({ maxTouchPoints: null }));
+    expect(noHint.tier).toBe('desktop');
+    expect(noHint.reasons).toEqual([]);
+    expect(noHint.inputs.maxTouchPoints).toEqual({ value: null, tabletMinimum: 2, use: 'unknown' });
+    const hint = chooseTier(makeSnapshot({ deviceMemoryGiB: 8, maxTouchPoints: null }));
+    expect(hint.tier).toBe('desktop');
+    expect(hint.inputs.maxTouchPoints.use).toBe('unknown');
+    // Unknown is not zero and not a tablet: the same result as a snapshot without the field at all.
+    const old = makeSnapshot({ deviceMemoryGiB: null }) as unknown as Record<string, unknown>;
+    delete old.maxTouchPoints;
+    expect(chooseTier(old as never)).toEqual(chooseTier(ipad({ maxTouchPoints: null })));
+  });
+
+  it('does not take a malformed touch count as a tablet', () => {
+    // Negative, fractional, non-finite, and non-number values are unknown, so they cannot force mobile.
+    for (const touch of [-1, -5, 1.5, 2.5, 5.5, Number.NaN, Number.POSITIVE_INFINITY, '5', true, [], {}] as never[]) {
+      const choice = chooseTier(ipad({ maxTouchPoints: touch }));
+      expect(choice.tier, String(touch)).toBe('desktop');
+      expect(choice.reasons, String(touch)).toEqual([]);
+      expect(choice.inputs.maxTouchPoints, String(touch)).toEqual({ value: null, tabletMinimum: 2, use: 'unknown' });
+    }
+  });
+
+  it('judges a tablet mobile whether or not WebGPU is there, and whatever its adapter', () => {
+    for (const gpu of [
+      { status: 'absent' as const },
+      { status: 'unknown' as const },
+      { status: 'no-adapter' as const },
+    ]) {
+      const choice = chooseTier(ipad({ gpu }));
+      expect(choice.tier, gpu.status).toBe('mobile');
+      expect(choice.reasons, gpu.status).toEqual(['touch-device-without-memory-hint']);
+    }
+  });
+
+  it('lists the touch reason after the rules before it, in rule order', () => {
+    expect(chooseTier(ipad({ hardwareConcurrency: 4 })).reasons).toEqual([
+      'cores-low-for-unknown-memory',
+      'touch-device-without-memory-hint',
+    ]);
+    expect(chooseTier(ipad({ hardwareConcurrency: null })).reasons).toEqual([
+      'cores-unknown',
+      'touch-device-without-memory-hint',
+    ]);
+    expect(
+      chooseTier(ipad({ gpu: availableGpu({ isFallbackAdapter: true, description: 'SwiftShader', limits: null }) }))
+        .reasons
+    ).toEqual([
+      'software-adapter',
+      'software-adapter-name',
+      'adapter-limits-unknown',
+      'touch-device-without-memory-hint',
+    ]);
+  });
+
+  it('is overridden like every other rule, and still records why the rules said mobile', () => {
+    const choice = chooseTier(ipad(), 'desktop');
+    expect(choice.tier).toBe('desktop');
+    expect(choice.source).toBe('override');
+    expect(choice.autoTier).toBe('mobile');
+    expect(choice.reasons).toEqual(['touch-device-without-memory-hint']);
+    expect(choice.tileBudget).toBe(512);
+    expect(chooseTier(macSafari(), 'mobile').tier).toBe('mobile');
+  });
+
+  it('feeds the telemetry tier, which stays a coarse desktop or mobile', () => {
+    expect(telemetryTier(ipad())).toBe('mobile');
+    expect(telemetryTier(macSafari())).toBe('desktop');
+    expect(telemetryTier(makeSnapshot({ maxTouchPoints: 10 }))).toBe('desktop');
+  });
+
+  it('gives the same answer every time, through JSON, and without modifying a frozen snapshot', () => {
+    const snapshot = deepFreeze(ipad());
+    const first = JSON.stringify(chooseTier(snapshot));
+    for (let i = 0; i < 50; i++) expect(JSON.stringify(chooseTier(snapshot))).toBe(first);
+    expect(JSON.stringify(chooseTier(JSON.parse(JSON.stringify(snapshot))))).toBe(first);
+  });
+
+  it('states the rule constant', () => {
+    expect(TIER_RULES.minTouchPointsForTablet).toBe(2);
+  });
+});
+
 describe('chooseTier: the override', () => {
   it('wins on a strong machine and is recorded as the source', () => {
     const choice = chooseTier(makeSnapshot(), 'mobile');
@@ -606,6 +764,7 @@ describe('chooseTier: how each input was used', () => {
       override: 'none',
       deviceMemory: { valueGiB: 8, use: 'above-low-threshold' },
       hardwareConcurrency: { value: 8, minimum: 4, use: 'meets-minimum' },
+      maxTouchPoints: { value: 0, tabletMinimum: 2, use: 'memory-known-not-applied' },
       fallbackAdapter: { labelled: false, nameMatchesSoftware: false, use: 'not-software' },
       adapterLimits: {
         maxBufferSize: 4294967296,
@@ -627,6 +786,7 @@ describe('chooseTier: how each input was used', () => {
       override: 'none',
       deviceMemory: { valueGiB: null, use: 'unknown' },
       hardwareConcurrency: { value: 4, minimum: 8, use: 'below-minimum-forces-mobile' },
+      maxTouchPoints: { value: 0, tabletMinimum: 2, use: 'below-tablet-minimum' },
       fallbackAdapter: { labelled: null, nameMatchesSoftware: false, use: 'not-applicable' },
       adapterLimits: {
         maxBufferSize: null,
