@@ -1,6 +1,8 @@
 import { expect, test } from './fixtures/extended-test';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
   documentToCanvasOffset,
+  drawLineFromDocument,
   getColorAtPoint,
   getWorkspaceCanvas,
   loadImageData,
@@ -9,6 +11,9 @@ import {
 import { setForegroundColor } from './helpers/color-helpers';
 import { hasNoCommittedAnts, waitForCommittedAnts } from './helpers/selection-ants';
 import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+
+// The first navigation can spend most of a test budget compiling the cold Vite graph; the visible canvas below is the readiness signal.
+test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
 
 type CanvasBox = { x: number; y: number; width: number; height: number };
 type CanvasPoint = { x: number; y: number };
@@ -75,9 +80,9 @@ async function selectBrushOrPencil(
 
 for (const toolName of ['brush', 'pencil'] as const) {
   test(`${toolName} paints only inside the active selection and remains undoable`, async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible();
+    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -174,11 +179,122 @@ for (const toolName of ['brush', 'pencil'] as const) {
   });
 }
 
+test('Eraser reveals the layer underneath only inside a selection and replays as one stroke', async ({ page }) => {
+  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+  const documentSize = await readWorkspaceDocumentSize(page, 'selection-constrained eraser stroke');
+  const drag = async (startX: number, startY: number, endX: number, endY: number) => {
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('The workspace canvas has no visible bounds');
+    await drawLineFromDocument(
+      page,
+      box,
+      startX * documentSize.width,
+      startY * documentSize.height,
+      endX * documentSize.width,
+      endY * documentSize.height,
+      { steps: 16 },
+      documentSize
+    );
+  };
+  const samplePositions = [0.25, 0.34, 0.36, 0.45, 0.55, 0.64, 0.66, 0.75];
+  const previewCoreIndices = [0, 3, 4, 7];
+  const readStrokePixels = () => Promise.all(samplePositions.map((x) => readWorkspacePixel(canvas, x, 0.5)));
+  const sampleStrokeScreenshot = async (box: CanvasBox) => {
+    const screenshot = await screenshotCanvas(page, box);
+    return Promise.all(samplePositions.map((x) => sampleScreenshot(screenshot, x, 0.5)));
+  };
+  const blue = { red: 0, green: 0, blue: 204, alpha: 255 };
+  const red = { red: 204, green: 0, blue: 0, alpha: 255 };
+  const blueBaseline = samplePositions.map(() => blue);
+  const before = samplePositions.map(() => red);
+  const after = [red, red, blue, blue, blue, blue, red, red];
+  const screenshotAfter = [red, blue, blue, red].map(({ red: r, green: g, blue: b }) => ({
+    red: r,
+    green: g,
+    blue: b,
+  }));
+
+  // Draw adds a layer on each stroke, leaving the red layer active above the blue one.
+  await clickToolButton(page, 'draw');
+  await page.getByRole('slider', { name: /^Size/ }).fill('80');
+  await page.getByRole('slider', { name: /^Opacity/ }).fill('1');
+  await setForegroundColor(page, '#0000cc', true);
+  await drag(0.15, 0.5, 0.85, 0.5);
+  await expect.poll(readStrokePixels, { message: 'the opaque blue underlay is visible' }).toEqual(blueBaseline);
+  await setForegroundColor(page, '#cc0000', true);
+  await drag(0.15, 0.5, 0.85, 0.5);
+  await expect.poll(readStrokePixels, { message: 'the opaque red layer covers all stroke samples' }).toEqual(before);
+
+  await clickToolButton(page, 'rectangular-selection');
+  await drag(0.35, 0.3, 0.65, 0.7);
+  await waitForCommittedAnts(page, 'the erase-constraining selection');
+
+  await clickToolButton(page, 'eraser');
+  await expectToolSelected(page, 'eraser');
+  await page.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('brush');
+  await page.getByRole('slider', { name: /^Size/ }).fill('40');
+  await page.getByRole('slider', { name: /^Hardness/ }).fill('100');
+  await page.getByRole('slider', { name: /^Opacity/ }).fill('100');
+  await page.getByRole('slider', { name: /^Flow/ }).fill('100');
+  const historyRows = page.getByTitle('Click to go back to this state');
+  await expect(historyRows.first()).toBeVisible();
+  const historyBefore = await historyRows.count();
+
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('The workspace canvas has no visible bounds');
+  const start = documentToCanvasOffset(box, 0.2 * documentSize.width, 0.5 * documentSize.height, documentSize);
+  const end = documentToCanvasOffset(box, 0.8 * documentSize.width, 0.5 * documentSize.height, documentSize);
+  await page.mouse.move(box.x + start.x, box.y + start.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + end.x, box.y + end.y, { steps: 16 });
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      })
+  );
+  const preview = await sampleStrokeScreenshot(box);
+  expect(
+    previewCoreIndices.map((index) => preview[index]),
+    'the live Eraser preview is clipped to the selected region'
+  ).toEqual(screenshotAfter);
+  await page.mouse.up();
+  await expect
+    .poll(readStrokePixels, { message: 'the committed erase affects only the selected samples' })
+    .toEqual(after);
+  const committed = await sampleStrokeScreenshot(box);
+  expect(committed, 'pointer-up preserves the exact visible Eraser preview pixels').toEqual(preview);
+
+  await expect(historyRows).toHaveCount(historyBefore + 1);
+  await expect(historyRows.first().getByText('eraser', { exact: true })).toBeVisible();
+
+  await page.keyboard.press('Control+d');
+  await expect.poll(() => hasNoCommittedAnts(page), { message: 'Deselect commits after the Eraser stroke' }).toBe(true);
+  await page.getByTestId('undo-button').click();
+  await expect(page.getByTestId('selection-ants-canvas')).toBeVisible();
+  await expect.poll(readStrokePixels, { message: 'Undo Deselect restores the Eraser selection state' }).toEqual(after);
+  await page.getByTestId('undo-button').click();
+  await expect.poll(readStrokePixels, { message: 'one Undo restores both erased samples' }).toEqual(before);
+  await expect(page.getByTestId('selection-ants-canvas')).toBeVisible();
+  await page.getByTestId('redo-button').click();
+  await expect.poll(readStrokePixels, { message: 'one Redo reproduces the clipped erase' }).toEqual(after);
+  await expect(page.getByTestId('selection-ants-canvas')).toBeVisible();
+  await page.getByTestId('redo-button').click();
+  await expect
+    .poll(() => hasNoCommittedAnts(page), { message: 'Redo Deselect removes the selection again' })
+    .toBe(true);
+  await expect
+    .poll(readStrokePixels, { message: 'changing selection state does not change the redone pixels' })
+    .toEqual(after);
+});
+
 for (const toolName of ['brush', 'pencil'] as const) {
   test(`${toolName} does not add history for a stroke outside the selection`, async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible();
+    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -208,9 +324,9 @@ for (const toolName of ['brush', 'pencil'] as const) {
   });
 
   test(`${toolName} skips a diagonal stroke that misses a selection inside its bounds`, async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible();
+    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -243,9 +359,9 @@ for (const toolName of ['brush', 'pencil'] as const) {
 }
 
 test('selection paint preview and commit stay clipped while zoomed in', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
   const canvas = getWorkspaceCanvas(page);
-  await expect(canvas).toBeVisible();
+  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
   const initialBox = await canvas.boundingBox();
   if (!initialBox) throw new Error('The workspace canvas has no visible bounds');
 
@@ -306,7 +422,7 @@ test('selection paint preview and commit stay clipped while zoomed in', async ({
 });
 
 test('the selection rasterizer keeps selected pixels at the active backing scale', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
   const pixels = await page.evaluate(async () => {
     const loadDrawModule = new Function('return import("/src/tools/draw.ts")') as () => Promise<{
       drawPaintWithSelection: (...args: never[]) => [OffscreenCanvas];
@@ -353,9 +469,9 @@ test('the selection rasterizer keeps selected pixels at the active backing scale
 });
 
 test('feathered selection edges keep matching preview and committed paint coverage', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
   const canvas = getWorkspaceCanvas(page);
-  await expect(canvas).toBeVisible();
+  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
   const documentSize = await readWorkspaceDocumentSize(page, 'feathered selection paint');
   const workspace = page.getByTestId('workspace-container');
   const documentPoint = async (x: number, y: number) => {
