@@ -31,7 +31,7 @@
  */
 import { type ColorDescriptor, parseColorDescriptor, sameColorMeaning } from '../contracts/color';
 import type { RasterStorageFormat } from '../contracts/raster';
-import { Sha256, toHex } from './sha256';
+import { Sha256, toHex } from '../../util/sha256';
 import { TILE_SIZE } from './tile-address';
 
 export type ContentSemantic = 'color' | 'mask';

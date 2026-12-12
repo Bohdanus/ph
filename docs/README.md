@@ -85,6 +85,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`implementation/ph-raster-content-store.md`](implementation/ph-raster-content-store.md)               | PH-06 immutable raster content store (CPU reference): content ids, copy-on-write maps, read sets     |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
+| [`implementation/ph-raster-content-store.md`](implementation/ph-raster-content-store.md)               | Immutable tile content store: identity, budget, revisions, read sets, codec note                     |
 | [`implementation/ph-webgpu-f16-fidelity.md`](implementation/ph-webgpu-f16-fidelity.md)                 | rgba16float bit-fidelity probe, measured per adapter, and the runner each text_11 gate needs         |
 | [`implementation/ph-webgpu-prototype-report.md`](implementation/ph-webgpu-prototype-report.md)         | PH-08 WebGPU atlas prototype: slot allocator, epochs, budget; later compositor slices                |
 | [`implementation/ph-webgpu-storage-self-test.md`](implementation/ph-webgpu-storage-self-test.md)       | WebGPU storage-format self-test (PEWORK-212 step C) and measured per-adapter matrices                |
