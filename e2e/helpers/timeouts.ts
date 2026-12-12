@@ -110,3 +110,11 @@ export const WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS = 240_000;
  * milliseconds; the budget leaves an order of magnitude over what was measured.
  */
 export const GPU_HARNESS_TEST_TIMEOUT_MS = 120_000;
+
+/**
+ * The 12 megapixel case of `filter-studio-dialog.spec.ts` (PEWORK-248): the page builds and encodes a
+ * 4000 x 3000 photograph, the app decodes it, and two sliced filters (Median at radius 10, about 8 s
+ * of arithmetic, then Surface Blur at radius 3, about 8 s) run on it with a main-thread probe watching.
+ * Each is more than 10 s on a quiet machine, so the budget leaves room for a busy one.
+ */
+export const STUDIO_FILTER_12MP_TEST_TIMEOUT_MS = 240_000;

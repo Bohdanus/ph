@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { DIALOG_SECONDARY_BUTTON, PRIMARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { useDialogFocusContainment } from '../../hooks/useDialogFocusContainment.ts';
@@ -14,12 +14,40 @@ import type { FilterParamSchema, FilterParamUnit, RegisteredFilterType } from '.
  * The preview is the canvas itself, so the panel sits at the top right over a transparent,
  * inert backdrop rather than dimming and covering the image. The session, the preview and the
  * commit are `useFilterDialog`'s.
+ *
+ * A filter that runs in slices (Median, Surface Blur, Dust & Scratches; PEWORK-248) has no Preview
+ * box: the dialog says so, states each value's range (this app's own limits), estimates the time on
+ * this layer, and while OK runs it shows a progress bar and keeps Cancel, and Escape, working: they
+ * stop the run and leave the dialog open with its values.
  */
 
 /** Positions on a logarithmic slider: fine enough that every position is under one radius step. */
 const LOG_SLIDER_POSITIONS = 1000;
 
-const UNIT_LABELS: Record<FilterParamUnit, string> = { px: 'Pixels', percent: '%', none: '' };
+const UNIT_LABELS: Record<FilterParamUnit, string> = { px: 'Pixels', percent: '%', levels: 'Levels', none: '' };
+
+/** "Radius 1 to 100 px", the range the control accepts, for a filter with no live preview to show it. */
+const rangeHint = (schema: FilterParamSchema) => {
+  const unit =
+    schema.unit === 'px' ? ' px' : schema.unit === 'levels' ? ' levels' : schema.unit === 'percent' ? ' %' : '';
+  return `${schema.label} ${schema.min} to ${schema.max}${unit}${schema.unit === 'px' ? " (this app's limit)" : ''}`;
+};
+
+/** A duration as a person reads it: "under a second", "12 s", "3 min", "1.4 h". */
+const formatDuration = (ms: number) => {
+  if (ms < 1000) return 'under a second';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 90) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 90 ? `${minutes} min` : `${(minutes / 60).toFixed(1)} h`;
+};
+
+/** A layer's size: megapixels from a tenth of one up, otherwise the count. */
+const formatPixels = (pixels: number) =>
+  pixels >= 100_000 ? `${(pixels / 1_000_000).toFixed(1)} megapixels` : `${pixels.toLocaleString('en-US')} pixels`;
+
+/** An estimate this long is worth a warning before the user presses OK. */
+const LONG_ESTIMATE_MS = 60_000;
 
 const formatParam = (value: number, schema: FilterParamSchema) =>
   schema.type === 'decimal' ? value.toFixed(schema.decimals) : String(value);
@@ -45,10 +73,12 @@ type ParamControlProps = {
   schema: FilterParamSchema;
   value: number;
   disabled: boolean;
+  /** The range, stated under the control, for a filter that has no preview to show it. */
+  hint?: string;
   onChange: (value: number) => void;
 };
 
-function ParamControl({ schema, value, disabled, onChange }: ParamControlProps) {
+function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const unit = UNIT_LABELS[schema.unit];
@@ -117,6 +147,14 @@ function ParamControl({ schema, value, disabled, onChange }: ParamControlProps) 
         className="h-8 w-full cursor-pointer accent-blue-600"
         data-testid={`filter-dialog-param-${schema.key}-slider`}
       />
+      {hint && (
+        <p
+          className="m-0 text-xs text-gray-600 dark:text-gray-300"
+          data-testid={`filter-dialog-param-${schema.key}-range`}
+        >
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
@@ -129,12 +167,26 @@ export type FilterDialogProps = Readonly<{
 }>;
 
 export default function FilterDialog({ type, onClose, schedulePreview }: FilterDialogProps) {
-  const { definition, params, setParam, preview, setPreview, ok, cancel, status } = useFilterDialog({
+  const {
+    definition,
+    params,
+    setParam,
+    preview,
+    setPreview,
+    ok,
+    cancel,
+    status,
+    sliced,
+    progress,
+    pixelCount,
+    estimateMs,
+  } = useFilterDialog({
     type,
     onClose,
     schedulePreview,
   });
   const [busy, setBusy] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const statusId = useId();
   const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: cancel });
@@ -142,6 +194,8 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
   const submit = async () => {
     if (busy) return;
     setBusy(true);
+    // The fields are disabled while a sliced run goes on; keep the keyboard on the one control that works.
+    if (sliced) cancelRef.current?.focus();
     const result = await ok();
     // On success the session has closed the dialog; otherwise its reason is in `status`.
     if (!result.ok) setBusy(false);
@@ -189,25 +243,70 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
             schema={schema}
             value={params[schema.key] ?? schema.default}
             disabled={busy}
+            hint={sliced ? rangeHint(schema) : undefined}
             onChange={(value) => setParam(schema.key, value)}
           />
         ))}
-        <label className="mb-4 flex min-h-9 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-          <input
-            type="checkbox"
-            checked={preview}
-            disabled={busy}
-            onChange={(event) => setPreview(event.target.checked)}
-            className="h-5 w-5 accent-blue-600"
-            data-testid="filter-dialog-preview"
-          />
-          Preview
-        </label>
+        {sliced ? (
+          <div className="mb-4 text-xs leading-snug text-gray-700 dark:text-gray-300">
+            <p className="m-0 mb-2" data-testid="filter-dialog-sliced-note">
+              No live preview. {definition.label} runs when you press OK, in small steps so the page stays usable, with
+              progress and Cancel. Nothing changes until it has finished.
+            </p>
+            {estimateMs !== null && (
+              <p className="m-0" data-testid="filter-dialog-estimate">
+                This layer has {formatPixels(pixelCount)}. At these values it takes about {formatDuration(estimateMs)},
+                a guide measured on one computer; a slower or busier one takes longer.
+                {estimateMs > LONG_ESTIMATE_MS
+                  ? ' That is a long time: choose smaller values, or cancel at any time.'
+                  : ''}
+              </p>
+            )}
+          </div>
+        ) : (
+          <label className="mb-4 flex min-h-9 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+            <input
+              type="checkbox"
+              checked={preview}
+              disabled={busy}
+              onChange={(event) => setPreview(event.target.checked)}
+              className="h-5 w-5 accent-blue-600"
+              data-testid="filter-dialog-preview"
+            />
+            Preview
+          </label>
+        )}
+        {progress && (
+          <div className="mb-4" data-testid="filter-dialog-progress-block">
+            <div
+              role="progressbar"
+              aria-label={`${definition.label} progress`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={progress.percent}
+              className="h-2 w-full overflow-hidden rounded bg-gray-200 dark:bg-gray-600"
+              data-testid="filter-dialog-progress"
+            >
+              <div className="h-full bg-blue-600" style={{ width: `${progress.percent}%` }} />
+            </div>
+            <p
+              className="m-0 mt-1 text-xs text-gray-700 dark:text-gray-300"
+              aria-live="off"
+              data-testid="filter-dialog-progress-text"
+            >
+              Applying… {progress.percent} %
+              {progress.etaMs !== null ? `, about ${formatDuration(progress.etaMs)} left` : ''}. Cancel or Escape stops
+              it.
+            </p>
+          </div>
+        )}
         {status && (
           <p
             id={statusId}
             role="status"
-            className="m-0 mb-4 text-xs leading-snug text-red-700 dark:text-red-300"
+            className={`m-0 mb-4 text-xs leading-snug ${
+              status.code === 'cancelled' ? 'text-gray-700 dark:text-gray-300' : 'text-red-700 dark:text-red-300'
+            }`}
             data-testid="filter-dialog-status"
           >
             {status.message}
@@ -215,9 +314,10 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
         )}
         <div className="flex justify-end">
           <button
+            ref={cancelRef}
             type="button"
             className={DIALOG_SECONDARY_BUTTON}
-            disabled={busy}
+            disabled={busy && !sliced}
             onClick={cancel}
             data-testid="filter-dialog-cancel"
           >

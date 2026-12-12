@@ -1,4 +1,10 @@
 import { invertPixels } from '../tools/invert.ts';
+import {
+  DUST_AND_SCRATCHES_MAX_RADIUS,
+  MEDIAN_MAX_RADIUS,
+  SURFACE_BLUR_MAX_RADIUS,
+  studioFilterApron,
+} from '../util/studio-filters.ts';
 import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
 import { GAUSSIAN_MAX_RADIUS, gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
 import {
@@ -12,6 +18,13 @@ import {
   unsharpMask,
   unsharpMaskFromBlur,
 } from './unsharp-mask.ts';
+import type { SlicedJob } from './sliced-runner.ts';
+import {
+  createStudioFilterJob,
+  studioFilterBytes,
+  studioFilterEstimateMs,
+  type StudioFilterSpec,
+} from './studio-bands.ts';
 import { INVERT_FRAGMENT_SHADER, type WebGL2FilterRunner } from './webgl2-filter-runner.ts';
 
 /**
@@ -41,8 +54,20 @@ import { INVERT_FRAGMENT_SHADER, type WebGL2FilterRunner } from './webgl2-filter
  *   So the optional `mask` argument of the PEWORK-247 utils (a straight-RGBA blend) is never passed.
  *
  * Registered: Invert (point, with v1 semantics), Box Blur, Gaussian Blur, Unsharp Mask and High Pass
- * (neighbourhood). The other PEWORK-247 utils are not registered yet; see the PEWORK-241 report for
- * why each waits.
+ * (neighbourhood), and, since PEWORK-248, Median, Surface Blur and Dust and Scratches. The other
+ * PEWORK-247 utils are not registered yet; see the PEWORK-241 report for why each waits.
+ *
+ * **CPU filters that run in slices.** Median, Surface Blur and Dust and Scratches have no GPU form
+ * and cost seconds to minutes per megapixel, so their definitions say `execution:
+ * 'async-cpu-sliced'` and their algorithm carries a `sliced` form beside its `cpu`: the dialog runs
+ * it cooperatively on the main thread, with progress and Cancel (`sliced-runner.ts`), and commits
+ * the finished bytes through the ordinary one-state path. `cpu` stays the definition, and the one
+ * that replay, redo and export run, synchronously, with no UI. `sliced` must produce `cpu`'s bytes.
+ * The three are the util's own functions (`util/studio-filters.ts`, the oracle) with the default
+ * alpha rule, 'ignore-transparent'; changing the rule, the window or the weights is a new algo. One
+ * dependency is outside this file's scan: Surface Blur's spatial weights take a square root of
+ * a small integer through the engine's `Math.sqrt`, which every engine rounds correctly (it is an
+ * IEEE operation) but ECMAScript does not require; no other library function decides a byte.
  */
 
 export type FilterKind = 'point' | 'neighbourhood' | 'geometric' | 'generator';
@@ -60,7 +85,7 @@ export type FilterKind = 'point' | 'neighbourhood' | 'geometric' | 'generator';
 export type FilterEdgeMode = 'clamp';
 export const FILTER_EDGE_MODES: readonly FilterEdgeMode[] = ['clamp'];
 
-export type FilterParamUnit = 'px' | 'percent' | 'none';
+export type FilterParamUnit = 'px' | 'percent' | 'levels' | 'none';
 
 /**
  * One parameter, on the grid `min + n * step` with `min <= v <= max`.
@@ -107,12 +132,37 @@ export type FilterGpuPass = Readonly<
   | { run: (runner: WebGL2FilterRunner, raster: FilterRaster, params: FilterParams) => Uint8ClampedArray }
 >;
 
+/**
+ * A CPU algorithm cut into units, byte-identical to its `cpu` (PEWORK-248). `plan` returns a job
+ * whose `result()`, once every unit has run, is `cpu`'s output; `runSliced` interleaves the units
+ * with the event loop. It never touches the raster it is given.
+ */
+export type FilterSlicedForm = Readonly<{
+  plan: (raster: FilterRaster, params: FilterParams, edge: FilterEdgeMode) => SlicedJob<Uint8ClampedArray>;
+  /**
+   * A guide to how long `cpu` takes on `pixels` pixels, in milliseconds, from a cost measured on one
+   * machine: for the dialog's estimate, never for pixels.
+   */
+  estimateMs: (pixels: number, params: FilterParams) => number;
+}>;
+
 export type FilterAlgorithm = Readonly<{
   /** Straight-alpha RGBA8 in, new straight-alpha RGBA8 of the same size out. Never mutates `raster`. */
   cpu: (raster: FilterRaster, params: FilterParams, edge: FilterEdgeMode) => Uint8ClampedArray;
   /** An optional GPU implementation, byte-identical to `cpu`. Only `clamp` edges exist, so it takes none. */
   gpu?: FilterGpuPass;
+  /** The CPU algorithm in units, for a filter whose `execution` is 'async-cpu-sliced'. */
+  sliced?: FilterSlicedForm;
 }>;
+
+/**
+ * How a filter's dialog runs it:
+ * - `sync` (the default): in one synchronous call, on the GPU where there is one, with a live preview;
+ * - `async-cpu-sliced`: the CPU algorithm in time slices on the main thread, with progress and
+ *   Cancel and no live preview (it costs seconds per megapixel), committed as one history state when
+ *   it finishes. Replay still calls `cpu` synchronously, so a stored entry never needs a dialog.
+ */
+export type FilterExecution = 'sync' | 'async-cpu-sliced';
 
 export type FilterDefinition = Readonly<{
   /** The id stored in history. Never renamed. */
@@ -124,6 +174,8 @@ export type FilterDefinition = Readonly<{
    */
   menuPath: readonly string[];
   kind: FilterKind;
+  /** Absent means `sync`. */
+  execution?: FilterExecution;
   params: readonly FilterParamSchema[];
   /** How far, in pixels, one output pixel reads from its own position. 0 for a point filter. */
   halo: (params: FilterParams) => number;
@@ -357,19 +409,171 @@ const highPassDefinition = {
   },
 } as const satisfies FilterDefinition;
 
+/**
+ * The CPU algorithm and its sliced form for one of the three studio filters, from one spec builder,
+ * so the two cannot be given different arithmetic: `cpu` is the util's whole-raster call and
+ * `sliced` plans the same call in units (`studio-bands.ts`).
+ */
+const studioAlgorithm = (spec: (params: FilterParams) => StudioFilterSpec): FilterAlgorithm => ({
+  cpu: ({ data, width, height }, params) => studioFilterBytes({ width, height, data }, spec(params)),
+  sliced: {
+    plan: ({ data, width, height }, params) => createStudioFilterJob({ width, height, data }, spec(params)),
+    estimateMs: (pixels, params) => studioFilterEstimateMs(spec(params), pixels),
+  },
+});
+
+const medianDefinition = {
+  type: 'noise.median',
+  label: 'Median',
+  menuPath: ['Filter', 'Noise', 'Median…'],
+  kind: 'neighbourhood',
+  execution: 'async-cpu-sliced',
+  // Filter > Noise > Median: the card's reading of Adobe's filter effects reference
+  // (https://helpx.adobe.com/photoshop/using/filter-effects-reference.html) is that it lists Median
+  // under Noise; this implementer could not re-read the page (the fetch tool is refused with HTTP
+  // 403). The page states no radius range, so 1 to 100 pixels is THIS APP'S cap: `util/studio-filters.ts`
+  // refuses more, because the reference's cost grows with the radius (about 0.6 to 0.8 s per megapixel
+  // at radius 10 and 2 to 4 s at 100, measured in PEWORK-248). Radius 0 is the identity and is not offered.
+  // The window is the util's square (2r+1) x (2r+1), taking the lower median of each channel, which
+  // is this app's own choice and will not match Photoshop's pixel for pixel. The default is the
+  // smallest radius; the slider is logarithmic because 1 to 100 spans two decades.
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'integer',
+      min: 1,
+      max: MEDIAN_MAX_RADIUS,
+      step: 1,
+      default: 1,
+      unit: 'px',
+      slider: 'log',
+    },
+  ],
+  halo: (params) => studioFilterApron(params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `util/studio-filters.ts` `medianFilter` as of PEWORK-196: square window, clamp-to-edge,
+    // per-channel lower median by sliding histograms, alpha 'ignore-transparent'.
+    1: studioAlgorithm((params) => ({ kind: 'median', radius: params.radius })),
+  },
+} as const satisfies FilterDefinition;
+
+const surfaceBlurDefinition = {
+  type: 'blur.surface',
+  label: 'Surface Blur',
+  menuPath: ['Filter', 'Blur', 'Surface Blur…'],
+  kind: 'neighbourhood',
+  execution: 'async-cpu-sliced',
+  // Filter > Blur > Surface Blur: the card's reading of Adobe's filter effects reference lists it
+  // under Blur (not re-read here; see Median). The page states no Radius or Threshold range, so
+  // both are THIS APP'S: Radius 1 to 64 pixels, `util/studio-filters.ts`'s cap (the reference costs
+  // 11 to 14 seconds per megapixel at radius 16, measured, and about 200 at radius 64, estimated, so
+  // a larger radius is not offered), and Threshold 1 to 255 levels (0 would be the identity, so it is
+  // not offered). The defaults, Radius 5 and Threshold 15, are this app's own: a visible smoothing
+  // that costs about 1.2 s per megapixel, measured. The kernel (circular tent spatial weight times a linear range weight on
+  // the largest channel distance) is the util's, not Photoshop's undocumented one.
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'integer',
+      min: 1,
+      max: SURFACE_BLUR_MAX_RADIUS,
+      step: 1,
+      default: 5,
+      unit: 'px',
+      slider: 'log',
+    },
+    {
+      key: 'threshold',
+      label: 'Threshold',
+      type: 'integer',
+      min: 1,
+      max: 255,
+      step: 1,
+      default: 15,
+      unit: 'levels',
+      slider: 'linear',
+    },
+  ],
+  halo: (params) => studioFilterApron(params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `util/studio-filters.ts` `surfaceBlur` as of PEWORK-196: bilateral-style weights over a
+    // circular window, colour weighted by neighbour alpha, clamp-to-edge, alpha 'ignore-transparent'.
+    1: studioAlgorithm((params) => ({ kind: 'surface-blur', radius: params.radius, threshold: params.threshold })),
+  },
+} as const satisfies FilterDefinition;
+
+const dustAndScratchesDefinition = {
+  type: 'noise.dust-and-scratches',
+  label: 'Dust & Scratches',
+  menuPath: ['Filter', 'Noise', 'Dust & Scratches…'],
+  kind: 'neighbourhood',
+  execution: 'async-cpu-sliced',
+  // Filter > Noise > Dust & Scratches: the card's reading of Adobe's filter effects reference lists
+  // it under Noise (not re-read here; see Median). The page states no range, so Radius 1 to 16
+  // pixels (`util/studio-filters.ts`'s cap) and Threshold 0 to 255 levels are THIS APP'S. Threshold
+  // 0 replaces every pixel with the median, which is a real setting, so it is offered. The
+  // defaults, Radius 1 and Threshold 0, are the neutral ends and this app's own.
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'integer',
+      min: 1,
+      max: DUST_AND_SCRATCHES_MAX_RADIUS,
+      step: 1,
+      default: 1,
+      unit: 'px',
+      slider: 'linear',
+    },
+    {
+      key: 'threshold',
+      label: 'Threshold',
+      type: 'integer',
+      min: 0,
+      max: 255,
+      step: 1,
+      default: 0,
+      unit: 'levels',
+      slider: 'linear',
+    },
+  ],
+  halo: (params) => studioFilterApron(params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `util/studio-filters.ts` `dustAndScratches` as of PEWORK-196: the median, kept only where a
+    // pixel is at least `threshold` levels from it, alpha 'ignore-transparent'.
+    1: studioAlgorithm((params) => ({
+      kind: 'dust-and-scratches',
+      radius: params.radius,
+      threshold: params.threshold,
+    })),
+  },
+} as const satisfies FilterDefinition;
+
 export const FILTER_REGISTRY = {
   [invertDefinition.type]: invertDefinition,
   [boxBlurDefinition.type]: boxBlurDefinition,
   [gaussianBlurDefinition.type]: gaussianBlurDefinition,
   [unsharpMaskDefinition.type]: unsharpMaskDefinition,
   [highPassDefinition.type]: highPassDefinition,
+  [medianDefinition.type]: medianDefinition,
+  [surfaceBlurDefinition.type]: surfaceBlurDefinition,
+  [dustAndScratchesDefinition.type]: dustAndScratchesDefinition,
 } as const satisfies Readonly<Record<string, FilterDefinition>>;
 
 /**
  * The filters `Filter` offers as commands with a dialog, in menu order (PEWORK-245, FLT-06;
- * PEWORK-246, FLT-07). Each sits at its definition's `menuPath`, and the header groups them by its
- * middle item, in order of first appearance: Blur, Sharpen, Other. Box Blur is registered but not
- * offered yet: its range is still to be confirmed against Photoshop's.
+ * PEWORK-246, FLT-07; PEWORK-248, FLT-09). Each sits at its definition's `menuPath`, and the header
+ * groups them by its middle item, in order of first appearance: Blur, Noise, Sharpen, Other, which
+ * is the order of Photoshop's Filter menu. Box Blur is registered but not offered yet: its range is
+ * still to be confirmed against Photoshop's.
  *
  * Names, from Adobe's pages as read on 12 December 2026 by PEWORK-246's coordinator in the built-in
  * browser (the fetch tool is refused by helpx.adobe.com with HTTP 403, so the implementer did not
@@ -386,9 +590,18 @@ export const FILTER_REGISTRY = {
  *   detail in specified radius where sharp color transitions occur, suppressing the rest":
  *   https://helpx.adobe.com/photoshop/using/filter-effects-reference.html
  *   The page gives no Radius range or default, so the app's own range stands.
+ * - `Filter ▸ Noise ▸ Median`, `Filter ▸ Noise ▸ Dust & Scratches` and `Filter ▸ Blur ▸ Surface
+ *   Blur`: the card's reading of the same filter effects reference is that it lists Median and
+ *   Dust & Scratches under Noise and Surface Blur under Blur. This implementer did not re-read it
+ *   (the fetch tool is refused), and the page's radius ranges are not relied on: the caps are this
+ *   app's own (`util/studio-filters.ts`). These three run in slices with progress and Cancel and
+ *   have no live preview (`FilterDefinition.execution`).
  */
 export const FILTER_MENU = [
   'blur.gaussian',
+  'blur.surface',
+  'noise.median',
+  'noise.dust-and-scratches',
   'sharpen.unsharp-mask',
   'other.high-pass',
 ] as const satisfies readonly RegisteredFilterType[];

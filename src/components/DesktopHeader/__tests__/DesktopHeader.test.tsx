@@ -414,7 +414,7 @@ describe('DesktopHeader', () => {
       fireEvent.click(screen.getByTestId('filter-menu-blur-button'));
     }
 
-    it('follows Filter Gallery… with the Blur, Sharpen and Other submenus, Blur holding only Gaussian Blur…', () => {
+    it('follows Filter Gallery… with the Blur, Noise, Sharpen and Other submenus, Blur holding Gaussian Blur… and Surface Blur…', () => {
       renderHeader();
       fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
       const menu = screen.getByTestId('header-filter-menu');
@@ -422,7 +422,7 @@ describe('DesktopHeader', () => {
         within(menu)
           .getAllByRole('button')
           .map((button) => button.textContent)
-      ).toEqual(['Filter Gallery…', 'Blur', 'Sharpen', 'Other']);
+      ).toEqual(['Filter Gallery…', 'Blur', 'Noise', 'Sharpen', 'Other']);
 
       const blur = screen.getByTestId('filter-menu-blur-button');
       expect(blur).toHaveAttribute('aria-expanded', 'false');
@@ -432,7 +432,14 @@ describe('DesktopHeader', () => {
         within(screen.getByTestId('filter-menu-blur'))
           .getAllByRole('button')
           .map((button) => button.textContent)
-      ).toEqual(['Gaussian Blur…']);
+      ).toEqual(['Gaussian Blur…', 'Surface Blur…']);
+
+      fireEvent.click(screen.getByTestId('filter-menu-noise-button'));
+      expect(
+        within(screen.getByTestId('filter-menu-noise'))
+          .getAllByRole('button')
+          .map((button) => button.textContent)
+      ).toEqual(['Median…', 'Dust & Scratches…']);
     });
 
     it('opens the Gaussian Blur dialog, closes the menu, and closes the dialog when it ends', () => {
@@ -618,6 +625,85 @@ describe('DesktopHeader', () => {
       storeState.hasImage = false;
       renderHeader();
       openCategory();
+      expect(screen.getByTestId(`${itemId}-button`)).toBeDisabled();
+      expect(screen.queryByTestId(`${itemId}-reason`)).toBeNull();
+    });
+  });
+
+  // PEWORK-248: the three filters that run in slices are menu items like the others; what differs
+  // (no live preview, progress, Cancel) is the dialog's, which `FilterDialog.test.tsx` covers.
+  describe.each([
+    {
+      category: 'Blur',
+      categoryTestId: 'filter-menu-blur',
+      label: 'Surface Blur',
+      text: 'Surface Blur…',
+      itemId: 'filter-menu-surface-blur',
+      type: 'blur.surface',
+    },
+    {
+      category: 'Noise',
+      categoryTestId: 'filter-menu-noise',
+      label: 'Median',
+      text: 'Median…',
+      itemId: 'filter-menu-median',
+      type: 'noise.median',
+    },
+    {
+      category: 'Noise',
+      categoryTestId: 'filter-menu-noise',
+      label: 'Dust & Scratches',
+      text: 'Dust & Scratches…',
+      itemId: 'filter-menu-dust-scratches',
+      type: 'noise.dust-and-scratches',
+    },
+  ])('Filter ▸ $category ▸ $text', ({ categoryTestId, label, text, itemId, type }) => {
+    const paintedLayer = (overrides = {}) =>
+      createMockLayer({ id: 'a', bitmap: {} as ImageBitmap, ...overrides }) as unknown as Record<string, unknown>;
+
+    beforeEach(() => {
+      storeState.layers = { a: paintedLayer() };
+      storeState.activeLayerId = 'a';
+    });
+
+    function openItem() {
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      fireEvent.click(screen.getByTestId(`${categoryTestId}-button`));
+    }
+
+    it('is in its submenu, named as the card names it, and opens its own dialog', () => {
+      renderHeader();
+      openItem();
+      expect(
+        within(screen.getByTestId(categoryTestId))
+          .getAllByRole('button')
+          .map((button) => button.textContent)
+      ).toContain(text);
+      const item = screen.getByTestId(`${itemId}-button`);
+      expect(item).not.toBeDisabled();
+      fireEvent.click(item);
+      expect(screen.getByTestId('filter-dialog-stub')).toHaveAttribute('data-type', type);
+      expect(screen.queryByTestId('header-filter-menu')).toBeNull();
+      expect(app.goToTool, 'a filter command is not a tool switch').not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['locked', { locked: true }, `${label} cannot change a locked layer. Unlock it in the Layers panel first.`],
+      ['empty', { bitmap: null }, `${label} cannot run: this layer has no pixels.`],
+    ] as const)('is disabled with its reason on a %s layer', (_state, overrides, message) => {
+      storeState.layers = { a: paintedLayer(overrides) };
+      renderHeader();
+      openItem();
+      const item = screen.getByTestId(`${itemId}-button`);
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      expect(screen.getByTestId(`${itemId}-reason`)).toHaveTextContent(message);
+    });
+
+    it('is disabled without a reason when there is no image', () => {
+      storeState.hasImage = false;
+      renderHeader();
+      openItem();
       expect(screen.getByTestId(`${itemId}-button`)).toBeDisabled();
       expect(screen.queryByTestId(`${itemId}-reason`)).toBeNull();
     });
