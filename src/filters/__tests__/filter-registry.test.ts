@@ -153,6 +153,7 @@ describe('filter registry', () => {
       '../unsharp-mask.ts',
       '../deterministic-math.ts',
       '../../util/defringe.ts',
+      '../reduce-color-fringing.ts',
       '../webgl2-filter-runner.ts',
       '../../tools/invert.ts',
       '../../tools/filter.ts',
