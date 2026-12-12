@@ -21,6 +21,10 @@ const REVIEWED = {
       'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
     patterns: ``,
   },
+  'no-stray-backup-files.test.mjs': {
+    scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
+    patterns: `subprocess:execFileSync=1`,
+  },
   'report-unreachable-modules.test.mjs': {
     scope:
       'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
