@@ -1,5 +1,5 @@
 import { useHistory } from '../../contexts/useHistory.ts';
-import { isDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { TRANSPARENT_DARK_ICON_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { createAssetIcon } from '../SidebarLeft/icons/AssetIcon.tsx';
 
@@ -33,12 +33,12 @@ const HistoryControls = () => {
   // render would stay disabled after the release. `disabled` is advisory
   // anyway — this handler is the guarantee, and it reads the slot at click time.
   const handleUndo = () => {
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     undo();
   };
 
   const handleRedo = () => {
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     redo();
   };
 
