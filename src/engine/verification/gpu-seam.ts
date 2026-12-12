@@ -192,7 +192,7 @@ export async function createGpuSeamRunner(device: GPUDevice): Promise<GpuSeamRun
       const second = encoder.beginComputePass();
       second.setPipeline(colsPipeline);
       second.setBindGroup(0, colsGroup);
-      second.dispatchWorkgroups(SEAM_CANVAS_WIDTH / 16, SEAM_CANVAS_HEIGHT / 16);
+      second.dispatchWorkgroups(Math.ceil(SEAM_CANVAS_WIDTH / 16), Math.ceil(SEAM_CANVAS_HEIGHT / 16));
       second.end();
       device.queue.submit([encoder.finish()]);
 
