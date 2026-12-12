@@ -183,6 +183,7 @@ export const useHistory = () => {
       clearPreviewLayers,
       getCurrentState,
       publishDurableNavigationPresentation,
+      replayAnchor,
       beginHistoryReplayPresentation,
       isHistoryReplayPresentationCurrent,
       hasPendingHistoryReplayPresentation,
@@ -330,24 +331,35 @@ export const useHistory = () => {
         return Promise.resolve();
       }
     }
-    const previousReplay = {
-      updates: {
-        layers: current.layers,
-        deletedLayers: current.deletedLayers,
-        activeLayerId: current.activeLayerId,
-        totalSize: current.totalSize,
-        documentFrame: current.documentFrame,
-        selections: current.selections,
-        activeSelectionId: current.activeSelectionId,
-        hasUnsavedChanges: current.hasUnsavedChanges,
-      },
-      timeline: {
-        entries: current.history,
-        cursor: current.historyIndex,
-        branchRevision: current.branchRevision,
-      },
-      preserveHasUnsavedChanges: true,
-    };
+    // A superseded replay can move the cursor without publishing pixels.
+    const anchor = replayAnchor?.current;
+    const previousReplay =
+      anchor &&
+      hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision) &&
+      isHistoryReplayPresentationCurrent?.(anchor.attempt) &&
+      current.historyIndex === anchor.cursor &&
+      current.branchRevision === anchor.branch &&
+      current.history.length === anchor.entries.length &&
+      current.history.every((item, i) => item === anchor.entries[i])
+        ? anchor.rollback
+        : {
+            updates: {
+              layers: current.layers,
+              deletedLayers: current.deletedLayers,
+              activeLayerId: current.activeLayerId,
+              totalSize: current.totalSize,
+              documentFrame: current.documentFrame,
+              selections: current.selections,
+              activeSelectionId: current.activeSelectionId,
+              hasUnsavedChanges: current.hasUnsavedChanges,
+            },
+            timeline: {
+              entries: current.history,
+              cursor: current.historyIndex,
+              branchRevision: current.branchRevision,
+            },
+            preserveHasUnsavedChanges: true,
+          };
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
@@ -444,6 +456,15 @@ export const useHistory = () => {
       // keeps a dispatch failure from superseding an accepted async replay,
       // while still fencing that older publication before it can resume.
       attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+      if (replayAnchor) {
+        replayAnchor.current = {
+          attempt: attemptId,
+          rollback: previousReplay,
+          cursor: targetIndex,
+          branch: replayBranchRevision,
+          entries: replayEntries,
+        };
+      }
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
@@ -470,6 +491,10 @@ export const useHistory = () => {
               );
             })()
           : drawReplay(replay.layers, replay.documentFrame);
+      if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
+        cancelHistoryReplayPresentation?.(attemptId);
+        return;
+      }
       if (!painted) {
         // APPLY_HISTORY_REPLAY advances logical history before the asynchronous
         // durable presentation gate can finish. Restore the prior timeline when
@@ -484,6 +509,7 @@ export const useHistory = () => {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
       }
+      if (replayAnchor) replayAnchor.current = null;
       // Dropped HERE, after the replay has been published and applied, and not
       // ahead of it. A navigation that throws — a converter refusal, a tool
       // processor, a refused publication — leaves the visible canvas and the
@@ -494,14 +520,28 @@ export const useHistory = () => {
       // layers: left standing, the draft would survive in state while its
       // pixels were gone from the canvas, so the next `commitDirtyTool()` would
       // apply a stroke the user could no longer see.
-      clearPreviewLayers?.();
-      const finalized = finalizeHistoryReplayPresentation?.({
-        attemptId,
-        documentId: replayDocumentId,
-        documentRevision: replayDocumentRevision,
-        branchRevision: replayBranchRevision,
-        historyIndex: targetIndex,
-      });
+      //
+      // The paint is accepted from here on. A failing cleanup step is reported and never rolls the accepted
+      // result back (PEWORK-297): each step runs on its own, so a throwing preview clear still lets the
+      // presentation be finalized and its departed bitmaps be retired exactly once.
+      try {
+        clearPreviewLayers?.();
+      } catch (cleanupError) {
+        console.error('History replay: clearing the tool preview failed after an accepted paint', cleanupError);
+      }
+      let finalized: boolean | undefined;
+      try {
+        finalized = finalizeHistoryReplayPresentation?.({
+          attemptId,
+          documentId: replayDocumentId,
+          documentRevision: replayDocumentRevision,
+          branchRevision: replayBranchRevision,
+          historyIndex: targetIndex,
+        });
+      } catch (cleanupError) {
+        console.error('History replay: finalizing the presentation failed after an accepted paint', cleanupError);
+        finalized = false;
+      }
       if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
       // Reported HERE rather than inside `replayHistory`, which collects instead
       // of logging (see `ReplayDiagnostic`): replay runs on every undo, redo and

@@ -492,7 +492,18 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
-type StoreContextState = StoreData & { getCurrentState: () => StoreData; isStoreMounted: () => boolean };
+type ReplayAnchor = {
+  attempt: number;
+  rollback: ApplyHistoryReplayIntentPayload;
+  cursor: number;
+  branch: number;
+  entries: StoreData['history'];
+};
+type StoreContextState = StoreData & {
+  replayAnchor?: { current: ReplayAnchor | null };
+  getCurrentState: () => StoreData;
+  isStoreMounted: () => boolean;
+};
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
@@ -1545,6 +1556,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
   const isStoreMountedRef = useRef(true);
+  const replayAnchor = useRef<ReplayAnchor | null>(null);
   const historyReplayAttemptRef = useRef(0);
   const historyReplayAttemptPendingRef = useRef(false);
   const historyReplayAttemptDocumentIdRef = useRef<string | null>(null);
@@ -1557,6 +1569,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     historyReplayAttemptDocumentRevisionRef.current === documentRevision;
   const cancelHistoryReplayPresentation = (attemptId: number) => {
     if (attemptId === historyReplayAttemptRef.current) {
+      replayAnchor.current = null;
       historyReplayAttemptPendingRef.current = false;
       historyReplayAttemptDocumentIdRef.current = null;
       historyReplayAttemptDocumentRevisionRef.current = null;
@@ -2379,6 +2392,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ) {
       return false;
     }
+    replayAnchor.current = null;
     historyReplayAttemptPendingRef.current = false;
     historyReplayAttemptDocumentIdRef.current = null;
     historyReplayAttemptDocumentRevisionRef.current = null;
@@ -2438,6 +2452,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
+    replayAnchor,
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
     canvasRef,

@@ -4,6 +4,9 @@ import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspac
 import {
   ExportMemoryRefusal,
   estimateExportPeakBytes,
+  exportMemoryCoverage,
+  isExportMemoryGateActive,
+  isFormatGated,
   getExportMemoryPolicy,
   reserveExportMemory,
   setExportMemoryPolicy,
@@ -16,6 +19,7 @@ const policy = (budgetBytes: number, extra: Partial<ExportMemoryPolicy> = {}): E
   ledger: new WorkspaceMemoryLedger(budgetBytes),
   canvasCopies: 2,
   encoderCopies: 1,
+  qualified: true,
   ...extra,
 });
 
@@ -288,5 +292,145 @@ describe('the policy holder', () => {
     expect(getExportMemoryPolicy()).toBeNull();
     expect(() => setExportMemoryPolicy({ ...p, canvasCopies: 0 })).toThrow(TypeError);
     expect(getExportMemoryPolicy()).toBeNull();
+  });
+});
+
+describe('PEDEC-27 admission profile', () => {
+  it('only a qualified policy is active', () => {
+    expect(isExportMemoryGateActive(null)).toBe(false);
+    expect(isExportMemoryGateActive(policy(1e9, { qualified: false }))).toBe(false);
+    expect(isExportMemoryGateActive(policy(1e9))).toBe(true);
+  });
+
+  it('prices each format from its own measured copies and the compositor only for durable exports', () => {
+    const p = policy(1e12, {
+      formats: {
+        'image/png': { canvasCopies: 2, encoderCopies: 1 },
+        'image/jpeg': { canvasCopies: 1, encoderCopies: 0 },
+      },
+      compositorCopies: 2,
+    });
+    expect(estimateExportPeakBytes(1000, 500, p, { format: 'image/png' })).toBe(6_000_000);
+    expect(estimateExportPeakBytes(1000, 500, p, { format: 'image/jpeg' })).toBe(2_000_000);
+    expect(estimateExportPeakBytes(1000, 500, p, { format: 'image/jpeg', durable: true })).toBe(6_000_000);
+  });
+
+  it('gates only the formats the table names; PSD can never be listed, and coverage says what is not gated', () => {
+    const p = policy(1e9, { formats: { 'image/png': { canvasCopies: 2, encoderCopies: 1 } } });
+    expect(isFormatGated(p, 'image/png')).toBe(true);
+    expect(isFormatGated(p, 'image/webp')).toBe(false);
+    expect(isFormatGated(p, 'psd')).toBe(false);
+    expect(isFormatGated(policy(1e9), 'image/webp')).toBe(true);
+    expect(() =>
+      reserveExportMemory(policy(1e9, { formats: { psd: { canvasCopies: 1, encoderCopies: 0 } } }), 10, 10)
+    ).toThrow(TypeError);
+    expect(exportMemoryCoverage(p)).toEqual({ active: true, gated: ['image/png'], ungated: ['psd'] });
+    expect(exportMemoryCoverage(null)).toEqual({ active: false, gated: [], ungated: [] });
+  });
+
+  it('a format the table omits runs ungated through withExportMemory', async () => {
+    const p = policy(10, { formats: { 'image/png': { canvasCopies: 2, encoderCopies: 1 } } });
+    await expect(
+      withExportMemory(p, { width: 5000, height: 5000 }, () => 'ran', { format: 'image/webp' })
+    ).resolves.toBe('ran');
+    await expect(
+      withExportMemory(p, { width: 5000, height: 5000 }, () => 'ran', { format: 'image/png' })
+    ).rejects.toBeInstanceOf(ExportMemoryRefusal);
+  });
+
+  it('ensure grows the lease by the difference only, and a refused growth leaves what it held', () => {
+    const p = policy(10_000_000);
+    const lease = reserveExportMemory(p, 1000, 500); // 6,000,000
+    lease.ensure(1000, 500); // no growth
+    expect(lease.bytes).toBe(6_000_000);
+    lease.ensure(1200, 500); // 7,200,000
+    expect(lease.bytes).toBe(7_200_000);
+    expect(p.ledger.snapshot().availableBytes).toBe(10_000_000 - 7_200_000);
+    expect(() => lease.ensure(3000, 500)).toThrow(ExportMemoryRefusal);
+    expect(lease.bytes).toBe(7_200_000);
+    expect(p.ledger.snapshot().availableBytes).toBe(10_000_000 - 7_200_000);
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 10_000_000, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+
+  it('a cancelled export keeps its bytes until it is released (the encode may still be running)', () => {
+    const p = policy(7_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.cancel();
+    expect(p.ledger.snapshot().availableBytes).toBe(1_000_000);
+    expect(() => reserveExportMemory(p, 1000, 500)).toThrow(ExportMemoryRefusal);
+    lease.release();
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 7_000_000, openReservations: 0 });
+    expect(() => lease.ensure(10, 10)).toThrow(/already released/);
+  });
+
+  it('canvas dimension and area limits refuse before the ledger is touched, exactly at the boundary', () => {
+    const p = policy(1e12, { maxCanvasDimension: 16_384, maxCanvasPixels: 268_435_456 });
+    expect(() => reserveExportMemory(p, 16_385, 10)).toThrow(/wider or taller/);
+    expect(() => reserveExportMemory(p, 16_384, 16_385)).toThrow(/wider or taller/);
+    expect(() => reserveExportMemory(p, 16_384, 16_384).release()).not.toThrow();
+    const q = policy(1e12, { maxCanvasPixels: 100 });
+    expect(() => reserveExportMemory(q, 10, 11)).toThrow(/more pixels/);
+    reserveExportMemory(q, 10, 10).release();
+    expect(q.ledger.snapshot().openReservations).toBe(0);
+  });
+});
+
+describe('PEWORK-290 review findings', () => {
+  it('format keys must be values the Save dialog sends, and aliases resolve to them', () => {
+    expect(() =>
+      reserveExportMemory(policy(1e9, { formats: { png: { canvasCopies: 1, encoderCopies: 0 } } }), 10, 10)
+    ).toThrow(/not a format the Save dialog sends/);
+    const p = policy(1e9, { formats: { 'image/jpeg': { canvasCopies: 1, encoderCopies: 0 } } });
+    for (const alias of ['image/jpeg', 'jpg', 'jpeg', 'image/jpg', ' JPG ']) expect(isFormatGated(p, alias)).toBe(true);
+    expect(isFormatGated(p, 'image/png')).toBe(false);
+    expect(estimateExportPeakBytes(1000, 500, p, { format: 'jpg' })).toBe(2_000_000);
+  });
+
+  it('a format the gate does not admit still admits the durable composition on its own', async () => {
+    const p = policy(1_000_000, {
+      compositorCopies: 2,
+      formats: { 'image/jpeg': { canvasCopies: 1, encoderCopies: 0 } },
+    });
+    expect(estimateExportPeakBytes(100, 80, p, { format: 'psd', durable: true, composeOnly: true })).toBe(64_000);
+    let held = -1;
+    await withExportMemory(
+      p,
+      { width: 100, height: 80 },
+      () => {
+        held = 1_000_000 - p.ledger.snapshot().availableBytes;
+      },
+      { format: 'psd', durable: true }
+    );
+    expect(held).toBe(64_000);
+    // Not durable: nothing allocates up front for PSD, so nothing is reserved.
+    await withExportMemory(
+      p,
+      { width: 100, height: 80 },
+      () => {
+        held = p.ledger.snapshot().openReservations;
+      },
+      { format: 'psd' }
+    );
+    expect(held).toBe(0);
+    const tiny = policy(10, { compositorCopies: 2 });
+    await expect(
+      withExportMemory(tiny, { width: 100, height: 80 }, () => 'ran', { format: 'psd', durable: true })
+    ).rejects.toBeInstanceOf(ExportMemoryRefusal);
+  });
+
+  it('a compose-only lease stays compose-only when it is grown', () => {
+    const p = policy(1e9, { compositorCopies: 2 });
+    const lease = reserveExportMemory(p, 100, 80, { format: 'psd', durable: true, composeOnly: true });
+    lease.ensure(200, 80);
+    expect(lease.bytes).toBe(2 * 200 * 80 * 4);
+  });
+
+  it('a huge finite size gets the canvas refusal, not "invalid size"', () => {
+    const p = policy(1e12, { maxCanvasDimension: 16_384 });
+    expect(() => reserveExportMemory(p, 1e300, 1)).toThrow(/wider or taller/);
+    expect(() => reserveExportMemory(p, Number.NaN, 1)).toThrow(/valid/);
   });
 });
