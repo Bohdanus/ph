@@ -42,6 +42,9 @@ describe('maxAbsDelta', () => {
 
   it('cannot compare arrays of different length, or nothing: NaN, never 0', () => {
     expect(maxAbsDelta([1, 2], [1])).toBeNaN();
+    // The other order too: a shorter first argument must not be compared over its own length.
+    expect(maxAbsDelta([1], [1, 2])).toBeNaN();
+    expect(maxAbsDeltaAt([1], [1, 2])).toEqual({ value: Number.NaN, index: -1 });
     expect(maxAbsDelta([], [])).toBeNaN();
     expect(maxAbsDeltaAt([], [])).toEqual({ value: Number.NaN, index: -1 });
   });

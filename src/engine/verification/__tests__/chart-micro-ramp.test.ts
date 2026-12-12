@@ -111,6 +111,10 @@ describe('micro-ramp chart: what each precision must keep distinct', () => {
     expect(distinctCount(lossy)).toBe(6);
     expect(distinctCount(lossy) < 1311).toBe(true);
     expect(distinctCount([])).toBe(0);
+    // It tells apart values that are close but not equal: the float32 ramp has 1311 of them, and two
+    // neighbouring float32 numbers are two values.
+    expect(distinctCount(microRampValues())).toBe(1311);
+    expect(distinctCount([0.1, Math.fround(0.1) + 2 ** -27])).toBe(2);
     expect(distinctCount([0.1, 0.1, 0.1])).toBe(1);
   });
 

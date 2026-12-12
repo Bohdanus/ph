@@ -52,6 +52,10 @@ describe('textureBytes', () => {
   it('never lets a mip level collapse to zero: a 4 x 1 texture keeps width 1 at the last level', () => {
     // Levels: 4 x 1, 2 x 1, 1 x 1 = 4 + 2 + 1 = 7 texels of r8unorm.
     expect(textureBytes({ size: [4, 1], format: 'r8unorm', mipLevelCount: 3 })).toBe(7);
+    // The same on the other side: 1 x 4 has levels 1 x 4, 1 x 2, 1 x 1 = 4 + 2 + 1 = 7 texels, width never 0.
+    expect(textureBytes({ size: [1, 4], format: 'r8unorm', mipLevelCount: 3 })).toBe(7);
+    // And a 1 x 1 texture asked for 3 levels (more than it has) still counts width 1, height 1 at each: 3 texels.
+    expect(textureBytes({ size: [1, 1], format: 'r8unorm', mipLevelCount: 3 })).toBe(3);
   });
 
   it('multiplies by the sample count: 8 x 8 rgba8unorm at 4 samples is 1024 bytes', () => {
