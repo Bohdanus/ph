@@ -158,7 +158,7 @@ describe('filter registry', () => {
     expect(digest.digest('hex')).toBe('1700738443e39996a3ead159bc0e56c49896c32c6977a3815ae8f88275faebfd');
   });
 
-  it('decides stored pixels with integer arithmetic only: no engine-dependent Math function', () => {
+  it('avoids engine-dependent transcendental Math functions in pixel-deciding modules', () => {
     // Every module a registered algorithm or the coverage step runs through.
     const modules = [
       '../filter-registry.ts',

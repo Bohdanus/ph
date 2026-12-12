@@ -27,7 +27,7 @@ import type { Layer } from '../contexts/layer-types.ts';
  *
  * Two readers:
  * - `readStoredFilterStack` reads history and saved state. It is strict: an unknown version, type
- *   or algo, a parameter that is missing, unknown, not an integer, off its step or out of range, or
+ *   or algo, a missing or unknown parameter, a value outside its fixed schema grid or range, or
  *   any malformed field throws `FilterContractError` naming the entry. Nothing is dropped, so a
  *   document never reopens with a filter silently not applied.
  * - `normalizeFilterStackV2` reads what a panel holds. It is lenient: it drops what it cannot use,

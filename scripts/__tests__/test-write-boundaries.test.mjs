@@ -296,8 +296,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=3 filesystem-write:writeFileSync=6 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -358,7 +358,7 @@ const REVIEWED = {
   'task-start.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:writeFileSync=6 filesystem-write:rmSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'ph-lock.test.mjs': {
     scope:

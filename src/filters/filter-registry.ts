@@ -12,9 +12,11 @@ import { GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER, GAUSSIAN_VERTICAL_FRAGMENT_SHADER 
  * Rules every entry keeps:
  * - **algo** is bumped whenever the arithmetic changes, and the old algorithm stays registered, so
  *   history written with it keeps replaying byte for byte. `algo` is what Apply writes today.
- * - **Integer arithmetic only** in anything that decides stored pixels: no `Math.exp`, `Math.pow`,
- *   `Math.sin` and the like, whose last bits differ between engines. A random filter stores its
- *   seed as a parameter (`usesSeed`), so replay draws the same numbers.
+ * - **Deterministic arithmetic** for stored pixels. Convolutions use integer arithmetic. Gaussian
+ *   weight generation uses the fixed `expApprox` sequence before quantizing to integer weights; its
+ *   supported radius grid is pinned by a hash test. Avoid engine-dependent transcendental Math
+ *   functions such as `Math.exp`, `Math.pow` and `Math.sin`. A random filter stores its seed as a
+ *   parameter (`usesSeed`), so replay draws the same numbers.
  * - **Neighbourhood filters average premultiplied colour** (colour weighted by alpha); averaging
  *   straight colour lets the colour of transparent pixels bleed in, which is a defect.
  * - **The CPU function is the definition.** It reads straight-alpha RGBA8, returns new straight-alpha
