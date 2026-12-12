@@ -1,0 +1,558 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  compareCodes,
+  reportToCsv,
+  snapshotDigest,
+  stronglyConnectedComponents,
+  validateDispatch,
+} from '../lib/dispatch-validator.mjs';
+import { run } from '../king-dispatch-validator.mjs';
+
+const NOW = '2026-12-12T12:00:00.000Z';
+let nextId = 1;
+const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
+  code,
+  id: nextId++,
+  state,
+  ownerAgentId: null,
+  attempt: 0,
+  claimedUntil: null,
+  evidence: null,
+  dependencies,
+  ...extra,
+});
+const snap = (rows, extra = {}) => ({ now: NOW, rows, ...extra });
+const byCode = (report) => Object.fromEntries(report.rows.map((r) => [r.code, r]));
+const P = (n) => `PEWORK-${n}`;
+
+/** The 250-258 cluster as King stores it on 12 Dec 2026: raw dependency arrays and states. */
+const CLUSTER = [
+  [250, [168, 212, 213, 251, 252, 253, 254, 255, 256, 258], 'Proposed'],
+  [251, [168, 88, 90, 211, 212, 250], 'Proposed'],
+  [252, [168, 88, 90, 209, 212, 251], 'Proposed'],
+  [253, [168, 88, 211, 213, 250, 254], 'Proposed'],
+  [254, [168, 98, 100, 101, 250, 253], 'Proposed'],
+  [255, [168, 75, 250], 'Proposed'],
+  [256, [168, 85, 211, 215, 255], 'Proposed'],
+  [257, [168, 92, 101, 85], 'Proposed'],
+  [258, [168, 213, 212], 'Review'],
+];
+const clusterRows = () => CLUSTER.map(([n, deps, state]) => row(P(n), deps.map(P), state));
+/** Every dependency target outside the cluster, present and Done, so only the cluster's own structure matters. */
+const external = () => {
+  const inCluster = new Set(CLUSTER.map(([n]) => n));
+  const needed = new Set(CLUSTER.flatMap(([, deps]) => deps).filter((n) => !inCluster.has(n)));
+  return [...needed].map((n) => row(P(n), [], 'Done'));
+};
+
+describe('the real 250-256 strongly connected component', () => {
+  const report = validateDispatch(snap([...clusterRows(), ...external()]));
+
+  it('finds exactly one literal hard cycle, {250..256}, and neither 257 nor 258', () => {
+    expect(report.hardCycles).toEqual([[250, 251, 252, 253, 254, 255, 256].map(P)]);
+    expect(report.literalCycles).toEqual(report.hardCycles);
+  });
+
+  it('blocks every member, names the cycle, and dispatches none of them', () => {
+    const rows = byCode(report);
+    for (const n of [250, 251, 252, 253, 254, 255, 256]) {
+      expect(rows[P(n)].eligible, P(n)).toBe(false);
+      expect(rows[P(n)].lane, P(n)).toBe('blocked');
+      expect(rows[P(n)].reasons, P(n)).toContain(
+        'hard-cycle:PEWORK-250,PEWORK-251,PEWORK-252,PEWORK-253,PEWORK-254,PEWORK-255,PEWORK-256'
+      );
+    }
+    for (const n of [250, 251, 252, 253, 254, 255, 256]) expect(report.manifest).not.toContain(P(n));
+  });
+
+  it('257 is outside the cycle but its prerequisites are not met, and 258 stays Review, never Done', () => {
+    const rows = byCode(report);
+    expect(rows[P(257)].reasons.some((r) => r.startsWith('hard-cycle'))).toBe(false);
+    expect(rows[P(257)].eligible).toBe(true); // 168, 92, 101, 85 are Done in this fixture
+    expect(rows[P(258)]).toMatchObject({ lane: 'review', eligible: false, reasons: ['review-is-not-done'] });
+  });
+
+  it('proposes exactly the seven back edges by code order, as related, flagged for owner approval', () => {
+    expect(report.proposedEdgeDeltas.map((d) => `${d.from}>${d.to}`)).toEqual([
+      'PEWORK-250>PEWORK-251',
+      'PEWORK-250>PEWORK-252',
+      'PEWORK-250>PEWORK-253',
+      'PEWORK-250>PEWORK-254',
+      'PEWORK-250>PEWORK-255',
+      'PEWORK-250>PEWORK-256',
+      'PEWORK-253>PEWORK-254',
+    ]);
+    expect(
+      report.proposedEdgeDeltas.every(
+        (d) => d.was === 'hard' && d.proposed === 'related' && d.needsOwnerApproval === true
+      )
+    ).toBe(true);
+    expect(report.hardAcyclicAfterDeltas).toBe(true);
+  });
+
+  it('applying the deltas as a classification removes every hard cycle but leaves the raw graph as it was', () => {
+    const classification = Object.fromEntries(report.proposedEdgeDeltas.map((d) => [`${d.from}>${d.to}`, d.proposed]));
+    const after = validateDispatch(snap([...clusterRows(), ...external()], { classification }));
+    expect(after.hardCycles).toEqual([]);
+    expect(after.literalCycles).toEqual(report.literalCycles);
+    expect(after.order.indexOf(P(250))).toBeLessThan(after.order.indexOf(P(255)));
+    expect(after.order.indexOf(P(255))).toBeLessThan(after.order.indexOf(P(256)));
+    // 250 still hard-depends on 258, which is Review: Review is not Done, so it stays blocked.
+    expect(byCode(after)[P(250)].reasons).toEqual(['unmet-hard-dependency:PEWORK-258(Review)']);
+  });
+});
+
+describe('edge kinds and phase', () => {
+  const two = (kind, phase, depState = 'Proposed') =>
+    validateDispatch(
+      snap([row(P(1), [P(2)]), row(P(2), [], depState)], {
+        classification: kind ? { 'PEWORK-1>PEWORK-2': kind } : {},
+        phase,
+      })
+    );
+
+  it('an unclassified edge is hard: unknown stays strict', () => {
+    expect(byCode(two(undefined))[P(1)]).toMatchObject({
+      eligible: false,
+      reasons: ['unmet-hard-dependency:PEWORK-2(Proposed)'],
+    });
+  });
+
+  it('a related edge never gates; a decision edge gates dispatch until Done; a verification edge gates only closure', () => {
+    expect(byCode(two('related'))[P(1)].eligible).toBe(true);
+    expect(byCode(two('decision'))[P(1)]).toMatchObject({
+      eligible: false,
+      reasons: ['unresolved-decision:PEWORK-2(Proposed)'],
+    });
+    expect(byCode(two('decision', 'dispatch', 'Done'))[P(1)].eligible).toBe(true);
+    expect(byCode(two('verification', 'dispatch'))[P(1)].eligible).toBe(true);
+    expect(byCode(two('verification', 'closure'))[P(1)]).toMatchObject({
+      eligible: false,
+      reasons: ['unverified:PEWORK-2(Proposed)'],
+    });
+    expect(byCode(two('verification', 'closure', 'Done'))[P(1)].eligible).toBe(true);
+  });
+
+  it('only hard edges order: a non-hard edge does not put its target first', () => {
+    const report = validateDispatch(
+      snap([row(P(1), [P(2)]), row(P(2), [])], { classification: { 'PEWORK-1>PEWORK-2': 'related' } })
+    );
+    expect(report.order).toEqual([P(1), P(2)]); // plain code order, no constraint
+    const hard = validateDispatch(snap([row(P(1), [P(2)]), row(P(2), [])]));
+    expect(hard.order).toEqual([P(2), P(1)]);
+  });
+
+  it('an invalid edge kind fails closed to hard and is reported', () => {
+    const report = validateDispatch(
+      snap([row(P(1), [P(2)]), row(P(2), [])], { classification: { 'PEWORK-1>PEWORK-2': 'optional' } })
+    );
+    expect(report.edgeKindProblems).toEqual([{ from: P(1), to: P(2), kind: 'optional' }]);
+    expect(byCode(report)[P(1)].reasons).toEqual(['unmet-hard-dependency:PEWORK-2(Proposed)']);
+  });
+});
+
+describe('cycles that are not all hard', () => {
+  const cycle = (kinds) => {
+    const rows = [row(P(1), [P(2)]), row(P(2), [P(3)]), row(P(3), [P(1)])];
+    const classification = {};
+    ['PEWORK-1>PEWORK-2', 'PEWORK-2>PEWORK-3', 'PEWORK-3>PEWORK-1'].forEach((k, i) => {
+      if (kinds[i] !== 'hard') classification[k] = kinds[i];
+    });
+    return validateDispatch(snap(rows, { classification }));
+  };
+
+  it('a cycle made only of related edges is not a hard cycle and blocks nothing', () => {
+    const report = cycle(['related', 'related', 'related']);
+    expect(report.hardCycles).toEqual([]);
+    expect(report.literalCycles).toEqual([[P(1), P(2), P(3)]]);
+    expect(report.manifest).toEqual([P(1), P(2), P(3)]);
+  });
+
+  it('a mixed cycle with one non-hard edge is broken: the hard edges form a chain, ordered', () => {
+    const report = cycle(['hard', 'hard', 'verification']);
+    expect(report.hardCycles).toEqual([]);
+    expect(report.order).toEqual([P(3), P(2), P(1)]);
+  });
+
+  it('a fully hard cycle blocks all three, and a self-loop is a cycle by itself', () => {
+    const report = cycle(['hard', 'hard', 'hard']);
+    expect(report.hardCycles).toEqual([[P(1), P(2), P(3)]]);
+    expect(report.manifest).toEqual([]);
+    const loop = validateDispatch(snap([row(P(1), [P(1)])]));
+    expect(loop.hardCycles).toEqual([[P(1)]]);
+    expect(byCode(loop)[P(1)].reasons).toContain('hard-cycle:PEWORK-1');
+    expect(loop.proposedEdgeDeltas).toEqual([
+      { from: P(1), to: P(1), was: 'hard', proposed: 'related', basis: 'self-loop', needsOwnerApproval: true },
+    ]);
+    expect(loop.hardAcyclicAfterDeltas).toBe(true);
+  });
+});
+
+describe('unknown ids are never read as satisfied', () => {
+  it('names why each token is unknown: missing PEWORK, PEDEC decision, bare number, foreign namespace, malformed', () => {
+    const tokens = ['PEWORK-999', 'PEDEC-24', '92', 'notion:92', ' PEWORK-2', 'pework-2', ''];
+    const report = validateDispatch(snap([row(P(1), tokens), row(P(2), [], 'Done')]));
+    expect(report.unknownEdges.map((e) => [e.to, e.why])).toEqual(
+      [
+        ['', 'malformed-token'],
+        [' PEWORK-2', 'malformed-token'],
+        ['92', 'ambiguous-number'],
+        ['PEDEC-24', 'decision-id'],
+        ['PEWORK-999', 'unknown-code'],
+        ['notion:92', 'foreign-namespace'],
+        ['pework-2', 'unknown-code'],
+      ].sort((a, b) => compareCodes(a[0], b[0]))
+    );
+    const r = byCode(report)[P(1)];
+    expect(r.eligible).toBe(false);
+    expect(r.reasons).toContain('unknown-dependency:92:ambiguous-number');
+    expect(r.reasons).toContain('unknown-dependency:PEDEC-24:decision-id');
+    expect(r.reasons).toContain('unknown-dependency:notion:92:foreign-namespace');
+  });
+
+  it('a Notion number that collides with a PEWORK number is ambiguous, never resolved to the PEWORK row', () => {
+    const report = validateDispatch(snap([row(P(1), ['92']), row(P(92), [], 'Done')]));
+    expect(byCode(report)[P(1)].reasons).toEqual(['unknown-dependency:92:ambiguous-number']);
+  });
+
+  it('an unknown related edge does not block, and an unknown verification edge blocks only closure', () => {
+    const rows = [row(P(1), ['PEWORK-404', 'PEWORK-405'])];
+    const classification = { 'PEWORK-1>PEWORK-404': 'related', 'PEWORK-1>PEWORK-405': 'verification' };
+    expect(byCode(validateDispatch(snap(rows, { classification })))[P(1)].eligible).toBe(true);
+    expect(byCode(validateDispatch(snap(rows, { classification, phase: 'closure' })))[P(1)].reasons).toEqual([
+      'unknown-dependency:PEWORK-405:unknown-code',
+    ]);
+  });
+});
+
+describe('identity, claims and evidence', () => {
+  it('reports duplicate codes and duplicate row ids on every row involved, and uses none of them', () => {
+    const a = row(P(1), []);
+    const dup = { ...row(P(1), []), id: 77 };
+    const sameId = row(P(2), [], 'Proposed', { id: 500 });
+    const sameId2 = row(P(3), [], 'Proposed', { id: 500 });
+    const report = validateDispatch(snap([a, dup, sameId, sameId2, row(P(4), [P(1)])]));
+    const codes = report.rows.filter((r) => r.code === P(1));
+    expect(codes).toHaveLength(2);
+    for (const r of codes) expect(r).toMatchObject({ eligible: false, reasons: ['duplicate-code'] });
+    expect(byCode(report)[P(2)].reasons).toEqual(['duplicate-row-id']);
+    expect(byCode(report)[P(3)].reasons).toEqual(['duplicate-row-id']);
+    expect(byCode(report)[P(4)].reasons).toEqual(['unknown-dependency:PEWORK-1:unknown-code']); // a duplicated code is not a usable target
+    expect(report.manifest).toEqual([]);
+  });
+
+  it('an active claim, an expired claim and an owner without a lease are all left alone, never stolen', () => {
+    const report = validateDispatch(
+      snap([
+        row(P(1), [], 'Proposed', { claimedUntil: '2026-12-12T18:00:00.000Z', ownerAgentId: 'a' }),
+        row(P(2), [], 'Proposed', { claimedUntil: '2026-12-12T08:00:00.000Z', ownerAgentId: 'a', attempt: 1 }),
+        row(P(3), [], 'Proposed', { ownerAgentId: 'b' }),
+        row(P(4), [], 'Claimed', { ownerAgentId: 'c' }),
+        row(P(5), [], 'In progress', { ownerAgentId: 'c' }),
+        row(P(6), [], 'Proposed', { claimedUntil: 'not a date' }),
+      ])
+    );
+    const r = byCode(report);
+    expect(r[P(1)]).toMatchObject({ lane: 'claimed', eligible: false, reasons: ['claimed-lease-active'] });
+    expect(r[P(2)]).toMatchObject({ lane: 'claimed', eligible: false, reasons: ['claim-expired-do-not-steal'] });
+    expect(r[P(3)]).toMatchObject({ lane: 'claimed', eligible: false, reasons: ['owned-without-lease'] });
+    expect(r[P(4)].lane).toBe('claimed');
+    expect(r[P(5)].lane).toBe('claimed');
+    expect(r[P(6)]).toMatchObject({ eligible: false, reasons: ['malformed-claimed-until'] });
+    expect(report.manifest).toEqual([]);
+  });
+
+  it('a Proposed row with landed evidence is the reconciliation lane, not dispatched; with knownShas a missing receipt is flagged stale', () => {
+    const rows = [
+      row(P(1), [], 'Proposed', { evidence: 'merged at 2c44eb8bc6e3b3523d128995979dcf73b81f2f7f, tests green' }),
+      row(P(2), [], 'Proposed', { evidence: 'landed as deadbeef1 on a branch' }),
+      row(P(3), [], 'Proposed', { evidence: 'discussion only, no commit' }),
+    ];
+    const plain = byCode(validateDispatch(snap(rows)));
+    expect(plain[P(1)]).toMatchObject({
+      lane: 'reconciliation',
+      eligible: false,
+      reasons: ['proposed-with-landed-evidence'],
+    });
+    expect(plain[P(3)]).toMatchObject({ lane: 'dispatch', eligible: true });
+    const known = byCode(validateDispatch(snap(rows, { knownShas: ['2c44eb8bc6e3b3523d128995979dcf73b81f2f7f'] })));
+    expect(known[P(1)].reasons).toEqual(['proposed-with-landed-evidence']);
+    expect(known[P(2)].reasons).toEqual([
+      'proposed-with-landed-evidence',
+      'stale-evidence-sha-not-on-canonical:deadbeef1',
+    ]);
+  });
+
+  it('an all-digit run id in evidence also parks a Proposed row in reconciliation (fails closed)', () => {
+    const r = byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: 'CI run 48986694693 only' })])));
+    expect(r[P(1)]).toMatchObject({ lane: 'reconciliation', eligible: false });
+  });
+
+  it('Review and Done are never dispatchable, and a Review dependency does not satisfy a hard edge', () => {
+    const report = validateDispatch(
+      snap([row(P(1), [P(2)]), row(P(2), [], 'Review'), row(P(3), [P(4)]), row(P(4), [], 'Done')])
+    );
+    const r = byCode(report);
+    expect(r[P(1)].reasons).toEqual(['unmet-hard-dependency:PEWORK-2(Review)']);
+    expect(r[P(2)]).toMatchObject({ lane: 'review', eligible: false });
+    expect(r[P(3)].eligible).toBe(true);
+    expect(r[P(4)]).toMatchObject({ lane: 'done', eligible: false });
+  });
+});
+
+describe('partial interface receipts', () => {
+  const rows = () => [row(P(10), [P(89)]), row(P(11), [P(89)]), row(P(89), [], 'Review')];
+
+  it('satisfy a hard edge only for a named dependent with a non-empty slice; the whole card is still not Done', () => {
+    const receipts = [{ code: P(89), slice: 'resolver-interface', acceptedBy: [P(10)] }];
+    const r = byCode(validateDispatch(snap(rows(), { partialReceipts: receipts })));
+    expect(r[P(10)]).toMatchObject({
+      eligible: true,
+      reasons: [],
+      notes: ['partial-receipt-accepted:PEWORK-89:resolver-interface'],
+    });
+    expect(r[P(11)]).toMatchObject({ eligible: false, reasons: ['unmet-hard-dependency:PEWORK-89(Review)'] });
+    expect(r[P(89)].lane).toBe('review');
+  });
+
+  it('a receipt with an empty slice, a missing acceptedBy or another card code is ignored', () => {
+    for (const receipts of [
+      [{ code: P(89), slice: '', acceptedBy: [P(10)] }],
+      [{ code: P(89), slice: 's' }],
+      [{ code: P(90), slice: 's', acceptedBy: [P(10)] }],
+      [{ code: P(89), slice: 's', acceptedBy: [P(11)] }],
+    ]) {
+      expect(byCode(validateDispatch(snap(rows(), { partialReceipts: receipts })))[P(10)].eligible).toBe(false);
+    }
+  });
+});
+
+describe('determinism and the digest', () => {
+  const rows = () => [...clusterRows(), ...external()];
+
+  it('the report is identical for any row order and any dependency order', () => {
+    const a = validateDispatch(snap(rows()));
+    const shuffled = rows()
+      .reverse()
+      .map((r) => ({ ...r, dependencies: [...r.dependencies].reverse() }));
+    const b = validateDispatch(snap(shuffled));
+    expect(JSON.stringify(b.rows.map(({ id, ...rest }) => rest))).toBe(
+      JSON.stringify(a.rows.map(({ id, ...rest }) => rest))
+    );
+    expect(b.hardCycles).toEqual(a.hardCycles);
+    expect(b.order).toEqual(a.order);
+    expect(b.proposedEdgeDeltas).toEqual(a.proposedEdgeDeltas);
+  });
+
+  it('the digest ignores order but changes with any field that can change a result', () => {
+    const base = snap(rows());
+    const d = snapshotDigest(base);
+    const same = { ...base, rows: [...base.rows].reverse() };
+    expect(snapshotDigest(same)).toBe(d);
+    expect(snapshotDigest({ ...base, now: '2026-12-13T12:00:00.000Z' })).not.toBe(d);
+    expect(snapshotDigest({ ...base, phase: 'closure' })).not.toBe(d);
+    expect(snapshotDigest({ ...base, classification: { 'PEWORK-250>PEWORK-251': 'related' } })).not.toBe(d);
+    const edited = base.rows.map((r) => (r.code === P(257) ? { ...r, state: 'Done' } : r));
+    expect(snapshotDigest({ ...base, rows: edited })).not.toBe(d);
+    expect(d).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('is pure: the input snapshot is not modified', () => {
+    const input = snap(rows(), { classification: { 'PEWORK-250>PEWORK-251': 'related' } });
+    const before = JSON.stringify(input);
+    validateDispatch(input);
+    expect(JSON.stringify(input)).toBe(before);
+  });
+
+  it('the CSV has one line per row, a header, and quotes cells that need it', () => {
+    const csv = reportToCsv(validateDispatch(snap([row(P(1), ['a,b "c"']), row(P(2), [], 'Done')])));
+    const lines = csv.trimEnd().split('\n');
+    expect(lines[0]).toBe('code,id,state,lane,eligible,reasons');
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain('"unknown-dependency:a,b ""c"":unknown-code"');
+  });
+});
+
+describe('input validation', () => {
+  it('rejects a malformed snapshot with a TypeError and reports a malformed row instead of dropping it', () => {
+    for (const bad of [
+      null,
+      [],
+      {},
+      { now: 'x', rows: [] },
+      { now: NOW },
+      { now: NOW, rows: [{ code: 'A' }] },
+      { now: NOW, rows: [], phase: 'weekly' },
+    ]) {
+      expect(() => validateDispatch(bad), JSON.stringify(bad)).toThrow(TypeError);
+    }
+    const report = validateDispatch(
+      snap([
+        { code: '', id: 1, state: 'Proposed', dependencies: [] },
+        { code: P(1), id: null, state: '', dependencies: [] },
+      ])
+    );
+    expect(report.rows).toHaveLength(2);
+    expect(
+      report.rows.every((r) => r.eligible === false && r.reasons.some((x) => x.startsWith('malformed-row'))),
+      JSON.stringify(report.rows)
+    ).toBe(true);
+  });
+});
+
+/** All pairs (a, b) with a reaching b and b reaching a, by transitive closure: an oracle with nothing in common with Tarjan. */
+const oracleComponents = (n, edges) => {
+  const reach = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i === j));
+  for (const [a, b] of edges) reach[a][b] = true;
+  for (let k = 0; k < n; k++)
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (reach[i][k] && reach[k][j]) reach[i][j] = true;
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (seen.has(i)) continue;
+    const comp = [];
+    for (let j = 0; j < n; j++) if (reach[i][j] && reach[j][i]) comp.push(j);
+    comp.forEach((c) => seen.add(c));
+    out.push(comp);
+  }
+  return out;
+};
+
+describe('the strongly connected component routine', () => {
+  const lcg = (seed) => {
+    let s = seed >>> 0;
+    return (n) => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), (s >>> 8) % n);
+  };
+
+  it('matches a transitive-closure oracle on 600 seeded random graphs of up to 9 nodes', () => {
+    const next = lcg(273);
+    for (let g = 0; g < 600; g++) {
+      const n = 1 + next(9);
+      const edges = [];
+      for (let k = next(n * 3); k > 0; k--) edges.push([next(n), next(n)]);
+      const ids = Array.from({ length: n }, (_, i) => P(i + 1));
+      const map = new Map(ids.map((id) => [id, []]));
+      for (const [a, b] of edges) if (!map.get(ids[a]).includes(ids[b])) map.get(ids[a]).push(ids[b]);
+      for (const list of map.values()) list.sort(compareCodes);
+      const got = stronglyConnectedComponents(ids, map)
+        .map((c) => c.join(','))
+        .sort();
+      const want = oracleComponents(n, edges)
+        .map((c) =>
+          c
+            .map((i) => ids[i])
+            .sort(compareCodes)
+            .join(',')
+        )
+        .sort();
+      expect(got, JSON.stringify(edges)).toEqual(want);
+    }
+  });
+
+  it('returns components with dependencies first (reverse topological order of the condensation)', () => {
+    const map = new Map([
+      [P(1), [P(2)]],
+      [P(2), [P(3)]],
+      [P(3), []],
+    ]);
+    expect(stronglyConnectedComponents([P(1), P(2), P(3)], map)).toEqual([[P(3)], [P(2)], [P(1)]]);
+  });
+
+  it('survives a 50000-long chain and a 50000-node cycle without a stack overflow', () => {
+    const n = 50_000;
+    const ids = Array.from({ length: n }, (_, i) => P(i + 1));
+    const chain = new Map(ids.map((id, i) => [id, i + 1 < n ? [ids[i + 1]] : []]));
+    expect(stronglyConnectedComponents(ids, chain)).toHaveLength(n);
+    const ring = new Map(ids.map((id, i) => [id, [ids[(i + 1) % n]]]));
+    const comps = stronglyConnectedComponents(ids, ring);
+    expect(comps).toHaveLength(1);
+    expect(comps[0]).toHaveLength(n);
+  });
+
+  it('codes sort by prefix then number: PEWORK-9 before PEWORK-10, PEDEC before PEWORK', () => {
+    expect(['PEWORK-10', 'PEWORK-9', 'PEDEC-100', 'PEWORK-2'].sort(compareCodes)).toEqual([
+      'PEDEC-100',
+      'PEWORK-2',
+      'PEWORK-9',
+      'PEWORK-10',
+    ]);
+  });
+});
+
+describe('the command line', () => {
+  let files = {};
+  const capture = () => {
+    const out = [];
+    const err = [];
+    return {
+      io: {
+        stdout: { write: (s) => out.push(s) },
+        stderr: { write: (s) => err.push(s) },
+        readText: (path) => {
+          if (!(path in files)) throw new Error(`ENOENT: ${path}`);
+          return files[path];
+        },
+      },
+      out,
+      err,
+    };
+  };
+  const withFile = (content, fn) => {
+    files = { 'snapshot.json': content };
+    return fn('snapshot.json');
+  };
+  const snapshotText = JSON.stringify(snap([row(P(1), [P(2)]), row(P(2), [], 'Done')]));
+
+  it('prints the JSON report, the CSV, or the manifest, and returns 0', () => {
+    withFile(snapshotText, (path) => {
+      const json = capture();
+      expect(run([path], json.io)).toBe(0);
+      expect(JSON.parse(json.out.join('')).manifest).toEqual([P(1)]);
+      const csv = capture();
+      expect(run([path, '--csv'], csv.io)).toBe(0);
+      expect(csv.out.join('')).toContain('PEWORK-1,');
+      const manifest = capture();
+      expect(run([path, '--manifest'], manifest.io)).toBe(0);
+      expect(manifest.out.join('')).toBe('PEWORK-1\n');
+    });
+  });
+
+  it('returns 2 with a message for a missing file, bad JSON, a malformed snapshot, or bad arguments, and writes nothing to stdout', () => {
+    for (const argv of [[], ['/no/such/file.json'], ['--bogus-only', '--csv', 'extra']]) {
+      const c = capture();
+      expect(run(argv, c.io), JSON.stringify(argv)).toBe(2);
+      expect(c.out).toEqual([]);
+    }
+    withFile('{not json', (path) => {
+      const c = capture();
+      expect(run([path], c.io)).toBe(2);
+      expect(c.out).toEqual([]);
+    });
+    withFile('{"now":"2026-12-12T00:00:00Z"}', (path) => {
+      const c = capture();
+      expect(run([path], c.io)).toBe(2);
+      expect(c.err.join('')).toContain('rows must be an array');
+    });
+  });
+
+  it('--help prints usage to stderr and returns 0', () => {
+    const c = capture();
+    expect(run(['--help'], c.io)).toBe(0);
+    expect(c.err.join('')).toContain('Usage');
+  });
+});
+
+describe('read-only guarantee', () => {
+  it('the library and the CLI import no database client, no network, no child process and write no file', async () => {
+    const { readFileSync } = await import('node:fs');
+    for (const file of ['scripts/lib/dispatch-validator.mjs', 'scripts/king-dispatch-validator.mjs']) {
+      const source = readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '');
+      expect(source, file).not.toMatch(
+        /supabase|node:http|node:https|node:net|fetch\(|child_process|writeFile|appendFile|unlink|rmSync|mkdirSync/
+      );
+    }
+  });
+});
