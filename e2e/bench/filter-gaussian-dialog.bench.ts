@@ -6,7 +6,7 @@
  *
  *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-gaussian-dialog
  *
- * Optional: `PH_BENCH_RUNS=5`. Times are input to paint: from the last keydown (typing a radius,
+ * Optional: `PH_BENCH_RUNS=5`, `PH_BENCH_APPLY_MP=16|24|25`. Times are input to paint: from the last keydown (typing a radius,
  * or Enter for OK), stamped in the capture phase before any app handler, to the second animation
  * frame after the processor call it caused: the preview's, or the commit's on OK. The processor's
  * own time is recorded beside it. Opening the dialog is timed from the click on the menu item, and
@@ -28,7 +28,19 @@ const ENABLED = process.env.PH_BENCH === '1';
 const PAGE_MODULE = '/e2e/bench/filter-cost-page.ts';
 const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 5));
 const PREVIEW = { label: '4MP', width: 2304, height: 1728, budgetMs: 100 } as const;
-const APPLY = { label: '16MP', width: 4608, height: 3456, budgetMs: 1000 } as const;
+/**
+ * The apply size: 16 MP by default, which is the ADR's budget. `PH_BENCH_APPLY_MP=24` or `25` measures
+ * the larger layers the whole-layer cap admits (PEWORK-264), with the same 1 s figure printed as the
+ * reference rather than a promise: the budget was set at 16 MP.
+ */
+const APPLY_SIZES = {
+  '16': { label: '16MP', width: 4608, height: 3456 },
+  '24': { label: '24MP', width: 6000, height: 4000 },
+  '25': { label: '25MP', width: 5000, height: 5000 },
+} as const;
+const APPLY_KEY = (process.env.PH_BENCH_APPLY_MP ?? '16') as keyof typeof APPLY_SIZES;
+if (!(APPLY_KEY in APPLY_SIZES)) throw new Error(`PH_BENCH_APPLY_MP must be one of ${Object.keys(APPLY_SIZES)}`);
+const APPLY = { ...APPLY_SIZES[APPLY_KEY], budgetMs: 1000 } as const;
 const RADII = [1, 4, 16, 64] as const;
 const HISTORY_ROW = '[title="Click to go back to this state"]';
 

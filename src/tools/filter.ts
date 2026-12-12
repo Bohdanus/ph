@@ -61,7 +61,10 @@ export const runFilterOnGpuOrCpu = (
 ): { pixels: Uint8ClampedArray; backend: FilterBackend } => {
   const gpu = algorithm.gpu;
   const runner = gpu ? getWebGL2FilterRunner() : null;
-  if (gpu && runner) {
+  // The GPU limits each side of a texture, not the pixel count, so a wide or tall layer well inside
+  // the whole-layer budget (25000 x 1000 is 25 million pixels) can still be one it cannot take. That
+  // is expected, not a fault: it goes straight to the CPU reference, with no error reported.
+  if (gpu && runner && raster.width <= runner.maxTextureSize && raster.height <= runner.maxTextureSize) {
     try {
       const pixels =
         'fragmentShader' in gpu

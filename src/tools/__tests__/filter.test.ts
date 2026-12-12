@@ -207,6 +207,48 @@ describe('filter processor', () => {
     expect(compiled).not.toHaveBeenCalled();
   });
 
+  it('takes a version 2 layer past the GPU texture side limit on the CPU reference, with no error reported', () => {
+    const run = () =>
+      bufferOf(filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs)[0]);
+    const expected = run();
+    expect(getLastFilterBackend()).toBe('cpu');
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const compiled = vi.fn();
+    const MAX_TEXTURE_SIZE = 3379;
+    // A context that would filter fine, except that its textures are one pixel on a side.
+    PixelOffscreenCanvas.webgl2 = new Proxy(
+      {
+        isContextLost: () => false,
+        createVertexArray: () => ({}),
+        createShader: () => {
+          compiled();
+          return {};
+        },
+        getParameter: (parameter: number) => (parameter === MAX_TEXTURE_SIZE ? 1 : 16384),
+      },
+      {
+        get: (target, key) =>
+          key in target
+            ? target[key as keyof typeof target]
+            : key === 'MAX_TEXTURE_SIZE'
+              ? MAX_TEXTURE_SIZE
+              : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
+                ? 2
+                : () => {},
+      }
+    );
+    resetWebGL2FilterRunnerForTests();
+    // The fake canvas hands its 2D context to the first instance of a run only.
+    PixelOffscreenCanvas.instances = [];
+
+    expect(run()).toEqual(expected);
+    expect(getLastFilterBackend()).toBe('cpu');
+    expect(error).not.toHaveBeenCalled();
+    // The GPU path was not entered at all, so nothing was compiled.
+    expect(compiled).not.toHaveBeenCalled();
+  });
+
   it('falls back to the CPU reference, not the unfiltered input, when the GPU program fails', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     // A context whose shaders never compile.
