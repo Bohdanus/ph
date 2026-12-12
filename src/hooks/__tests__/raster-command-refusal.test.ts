@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Layer, LayersRecord } from '../../contexts/layer-types.ts';
+import { MAX_RASTER_FILTER_PIXELS } from '../../util/raster-filter-limit.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
+import { findToolProcessor } from '../../tools/toolProcessors.ts';
 import {
   FILTER_DIALOG_CPU_MAX_PIXELS,
   canConvertBackgroundLayer,
@@ -103,19 +105,110 @@ describe('rasterCommandRefusal', () => {
   it.each(COMMANDS)(
     'states the pixel limit and the layer size for %s, from the registered staging budget',
     (command, label) => {
-      const layer = makeLayer('a', { pos: { x: 0, y: 0, width: 4100, height: 4100 } });
+      const layer = makeLayer('a', { pos: { x: 0, y: 0, width: 5001, height: 5000 } });
       const refusal = rasterCommandRefusal(command, { layer, layers: only(layer), foreignPreview: false });
       expect(refusal).toEqual({
         code: 'over-pixel-limit',
-        message: `${label} works on layers up to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels. This layer has ${(4100 * 4100).toLocaleString()} pixels.`,
+        message: `${label} works on layers up to ${MAX_RASTER_FILTER_PIXELS.toLocaleString()} pixels. This layer has ${(5001 * 5000).toLocaleString()} pixels.`,
       });
     }
   );
 
-  it('accepts a layer at exactly the limit', () => {
-    const layer = makeLayer('a', { pos: { x: 0, y: 0, width: 4096, height: 4096 } });
-    expect(4096 * 4096).toBe(MAX_RASTER_SELECTION_PIXELS);
-    expect(rasterCommandRefusal('invert', { layer, layers: only(layer), foreignPreview: false })).toBeNull();
+  it.each(COMMANDS)('registers the whole-layer budget for %s, apart from the selection mask bound', (command) => {
+    expect(findToolProcessor(command)?.maxStagingPixelCount).toBe(MAX_RASTER_FILTER_PIXELS);
+    expect(MAX_RASTER_FILTER_PIXELS).toBe(25_000_000);
+    // The mask bound is not raised with it: a mask is a byte per pixel kept in history.
+    expect(MAX_RASTER_SELECTION_PIXELS).toBe(16_777_216);
+  });
+
+  it.each(COMMANDS)('accepts %s on a layer at exactly the limit and refuses one pixel above it', (command) => {
+    const atLimit = makeLayer('a', { pos: { x: 0, y: 0, width: 5000, height: 5000 } });
+    expect(5000 * 5000).toBe(MAX_RASTER_FILTER_PIXELS);
+    expect(rasterCommandRefusal(command, { layer: atLimit, layers: only(atLimit), foreignPreview: false })).toBeNull();
+
+    // 25,000,001 = 13 x 1,923,077, a layer one pixel past the limit rather than a convenient round size.
+    const onePast = makeLayer('b', { pos: { x: 0, y: 0, width: 1_923_077, height: 13 } });
+    expect(1_923_077 * 13).toBe(MAX_RASTER_FILTER_PIXELS + 1);
+    const refusal = rasterCommandRefusal(command, { layer: onePast, layers: only(onePast), foreignPreview: false });
+    expect(refusal?.code).toBe('over-pixel-limit');
+    expect(refusal?.message).toContain(`${MAX_RASTER_FILTER_PIXELS.toLocaleString()} pixels`);
+    expect(refusal?.message).toContain(`${(MAX_RASTER_FILTER_PIXELS + 1).toLocaleString()} pixels.`);
+  });
+
+  it.each([
+    ['6000 x 4000', 6000, 4000],
+    ['6016 x 4016', 6016, 4016],
+    ['a wide, thin 25000 x 1000', 25_000, 1000],
+  ])('takes a %s layer whole', (_label, width, height) => {
+    const layer = makeLayer('a', { pos: { x: 0, y: 0, width, height } });
+    for (const [command] of COMMANDS) {
+      expect(rasterCommandRefusal(command, { layer, layers: only(layer), foreignPreview: false })).toBeNull();
+    }
+  });
+
+  describe('inside a selection', () => {
+    const big = makeLayer('a', { pos: { x: 0, y: 0, width: 6000, height: 4000 } });
+
+    it.each(COMMANDS)(
+      'keeps the selection mask bound for %s, with a reason that says how to proceed',
+      (command, label) => {
+        expect(
+          rasterCommandRefusal(command, { layer: big, layers: only(big), foreignPreview: false, hasSelection: true })
+        ).toEqual({
+          code: 'selection-over-pixel-limit',
+          message: `${label} inside a selection works on layers up to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels. This layer has ${(6000 * 4000).toLocaleString()} pixels. Deselect to apply it to the whole layer.`,
+        });
+      }
+    );
+
+    it('lets the same layer through once the selection is gone', () => {
+      expect(rasterCommandRefusal('invert', { layer: big, layers: only(big), foreignPreview: false })).toBeNull();
+      expect(
+        rasterCommandRefusal('invert', { layer: big, layers: only(big), foreignPreview: false, hasSelection: false })
+      ).toBeNull();
+    });
+
+    it('accepts a layer at exactly the mask bound', () => {
+      const atBound = makeLayer('a', { pos: { x: 0, y: 0, width: 4096, height: 4096 } });
+      expect(4096 * 4096).toBe(MAX_RASTER_SELECTION_PIXELS);
+      expect(
+        rasterCommandRefusal('curves', {
+          layer: atBound,
+          layers: only(atBound),
+          foreignPreview: false,
+          hasSelection: true,
+        })
+      ).toBeNull();
+      const onePast = makeLayer('b', { pos: { x: 0, y: 0, width: 4097, height: 4096 } });
+      expect(
+        rasterCommandRefusal('curves', {
+          layer: onePast,
+          layers: only(onePast),
+          foreignPreview: false,
+          hasSelection: true,
+        })?.code
+      ).toBe('selection-over-pixel-limit');
+    });
+
+    it('reports the whole-layer limit first when the layer is past it too', () => {
+      const huge = makeLayer('a', { pos: { x: 0, y: 0, width: 5001, height: 5000 } });
+      expect(
+        rasterCommandRefusal('filter', { layer: huge, layers: only(huge), foreignPreview: false, hasSelection: true })
+          ?.code
+      ).toBe('over-pixel-limit');
+    });
+
+    it('is answered before a lock, so the reason that decides whether the command can run at all comes first', () => {
+      const locked = makeLayer('a', { locked: true, pos: { x: 0, y: 0, width: 6000, height: 4000 } });
+      expect(
+        rasterCommandRefusal('invert', {
+          layer: locked,
+          layers: only(locked),
+          foreignPreview: false,
+          hasSelection: true,
+        })?.code
+      ).toBe('selection-over-pixel-limit');
+    });
   });
 
   it('counts the raster the command would stage, rounded up to whole pixels', () => {
@@ -123,10 +216,12 @@ describe('rasterCommandRefusal', () => {
   });
 
   it('applies the pixel limit to the background as to any layer', () => {
-    const layer = makeLayer('bg', { isBedrock: true, pos: { x: 0, y: 0, width: 6000, height: 4000 } });
+    const layer = makeLayer('bg', { isBedrock: true, pos: { x: 0, y: 0, width: 5001, height: 5000 } });
     expect(rasterCommandRefusal('invert', { layer, layers: only(layer), foreignPreview: false })?.code).toBe(
       'over-pixel-limit'
     );
+    const camera = makeLayer('bg', { isBedrock: true, pos: { x: 0, y: 0, width: 6000, height: 4000 } });
+    expect(rasterCommandRefusal('invert', { layer: camera, layers: only(camera), foreignPreview: false })).toBeNull();
   });
 
   it('applies the lock and the pending preview to the background as to any layer', () => {

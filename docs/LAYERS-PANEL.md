@@ -802,7 +802,7 @@ From Background`, or clicking its padlock. (Adobe, primary.)
   not loosen the layer's other protections: it still cannot be dragged, reordered, moved, locked,
   or given another opacity, fill opacity or blend mode (the `isBedrock` guards in `useLayer.ts` and
   above). The three commands still refuse, and say why, a layer locked with this panel's lock,
-  another tool's pending preview, a layer above the 16,777,216-pixel staging limit, and a commit
+  another tool's pending preview, a layer above the 25,000,000-pixel staging limit (16,777,216 inside a selection), and a commit
   the layer store refused: beside a disabled Apply in the Curves and Filter Gallery options bars,
   under the disabled `Image ▸ Adjustments ▸ Invert` item, and in the footer for `Ctrl+I`
   (`src/hooks/raster-command-refusal.ts`).

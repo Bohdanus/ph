@@ -26,6 +26,7 @@ import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { useIsMobileViewport } from '../../hooks/useMediaQuery.ts';
 import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
+import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
 
@@ -179,6 +180,7 @@ const DesktopHeader = () => {
       documentFrame,
       hasImage,
       selections,
+      activeSelectionId,
       viewState,
       setViewState,
       layers,
@@ -307,6 +309,7 @@ const DesktopHeader = () => {
             layer: activeLayer,
             layers,
             foreignPreview: Boolean(activeLayer && previewLayers.current[activeLayer.id]),
+            hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
           },
           getFilterDefinition(type).label
         )?.message ?? null)

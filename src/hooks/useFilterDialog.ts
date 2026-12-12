@@ -223,7 +223,12 @@ export const useFilterDialog = ({
       const slot = session ? previewLayers.current[session.layerId] : undefined;
       const refused = rasterCommandRefusal(
         'filter',
-        { layer, layers: state.layers, foreignPreview: Boolean(slot && slot !== session?.entry) },
+        {
+          layer,
+          layers: state.layers,
+          foreignPreview: Boolean(slot && slot !== session?.entry),
+          hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+        },
         label
       );
       if (refused) return { kind: 'refused', refusal: refused };
