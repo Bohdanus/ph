@@ -25,14 +25,20 @@
  * included), and the reservation is held until the encode and download have actually finished. A refusal is typed,
  * readable, changes nothing and never silently lowers resolution, quality or format. No byte limit, copy count or
  * browser limit is chosen here: they are fields of an injected, measured, reviewed profile, and a policy that is not
- * marked `qualified` is inactive. COVERAGE: raster formats only. PSD has its own rasterization and is NOT
- * admitted here ({@link exportMemoryCoverage} says so); a formats table that omits a raster format leaves that
- * format ungated and says so rather than refusing it or claiming it.
+ * marked `qualified` is inactive.
+ *
+ * COVERAGE: the raster formats the profile names are admitted as a whole. PSD rasterizes through its own canvases and
+ * is NOT admitted as a whole ({@link exportMemoryCoverage} says so), and neither is a raster format the profile omits;
+ * for those, a DURABLE export still admits the composition's own copies (`compositorCopies`) before it allocates.
+ * Format keys are the Save dialog's MIME values; the encoder's aliases (`jpg`, `tif`) resolve to them.
+ * KNOWN CONSERVATISM: when a durable composition fails and the export falls back to the legacy path, the compositor
+ * copies stay held until the export ends (a false refusal is possible, a leak is not).
  *
  * ORDER OF REFUSALS: an invalid size, then a browser canvas dimension or area limit (a typed refusal of its
  * own, so the user never meets a raw browser exception for an oversized canvas), then the memory budget.
  * The ledger is only asked after the cheap checks pass, and a refusal never changes it.
  */
+import { IMAGE_FORMATS, resolveImageFormat } from '../constants/imageFormats.ts';
 import {
   LedgerError,
   checkedAdd,
@@ -75,14 +81,30 @@ export type ExportMemoryPolicy = Readonly<{
 
 /** What one export asks for besides its size. */
 export type ExportAdmissionOptions = Readonly<{
-  /** The output format (`png`, `jpeg`, ...). Absent means the policy defaults. */
+  /** The output format as the Save dialog sends it (`image/png`, `image/jpeg`, `psd`, ...). Absent means the policy defaults. */
   format?: string;
   /** Whether the durable composition runs (its compositor copies are added). */
   durable?: boolean;
+  /**
+   * Reserve only the durable composition's copies, for an export this gate does not admit as a whole (PSD, a raster
+   * format the profile does not name): the composition still allocates before that format's own path runs.
+   */
+  composeOnly?: boolean;
 }>;
 
 /** Formats this gate does not admit, because their path allocates through other code. */
 export const UNGATED_FORMATS: readonly string[] = Object.freeze(['psd']);
+
+/** The raster formats the Save dialog can send (their MIME values), the only valid keys of `policy.formats`. */
+const RASTER_FORMATS: readonly string[] = IMAGE_FORMATS.map((f) => f.value);
+
+/**
+ * The key a format is gated under: the dialog's MIME value, with the encoder's own aliases (`jpg`, `tif`, `image/jpg`)
+ * resolved the way `saveImageToDisk` resolves them, so an alias cannot slip past a table keyed by the canonical name.
+ */
+function canonicalFormat(format: string): string {
+  return format.trim().toLowerCase() === 'psd' ? 'psd' : resolveImageFormat(format).value;
+}
 
 export type ExportMemoryRefusalReason =
   'invalid-size' | 'canvas-dimension' | 'canvas-area' | 'overflow' | 'over-budget';
@@ -126,6 +148,9 @@ function assertPolicy(policy: ExportMemoryPolicy): void {
     for (const [name, copies] of Object.entries(policy.formats)) {
       if (UNGATED_FORMATS.includes(name))
         throw new TypeError(`${name} cannot be listed: it is not admitted by this gate`);
+      if (!RASTER_FORMATS.includes(name)) {
+        throw new TypeError(`formats.${name} is not a format the Save dialog sends (${RASTER_FORMATS.join(', ')})`);
+      }
       if (!isCount(copies?.canvasCopies, 1) || !isCount(copies?.encoderCopies, 0)) {
         throw new TypeError(`formats.${name} needs canvasCopies >= 1 and encoderCopies >= 0`);
       }
@@ -155,9 +180,11 @@ export function isExportMemoryGateActive(policy: ExportMemoryPolicy | null | und
 
 /** True when this gate admits `format` under `policy` (PSD never; a raster format the `formats` table omits, no). */
 export function isFormatGated(policy: ExportMemoryPolicy, format: string | undefined): boolean {
-  if (format !== undefined && UNGATED_FORMATS.includes(format)) return false;
-  if (policy.formats === undefined || format === undefined) return true;
-  return Object.hasOwn(policy.formats, format);
+  if (format === undefined) return true;
+  const key = canonicalFormat(format);
+  if (UNGATED_FORMATS.includes(key)) return false;
+  if (policy.formats === undefined) return true;
+  return Object.hasOwn(policy.formats, key);
 }
 
 /** What the active profile covers, so nobody has to read the code to know (and nothing is claimed that is not). */
@@ -183,11 +210,14 @@ export function estimateExportPeakBytes(
 ): number {
   assertPolicy(policy);
   if (!isCount(width, 1) || !isCount(height, 1)) refuseSize(width, height);
-  const named = options.format !== undefined ? policy.formats?.[options.format] : undefined;
+  const key = options.format !== undefined ? canonicalFormat(options.format) : undefined;
+  const named =
+    key !== undefined && policy.formats && Object.hasOwn(policy.formats, key) ? policy.formats[key] : undefined;
   const canvasCopies = named?.canvasCopies ?? policy.canvasCopies;
   const encoderCopies = named?.encoderCopies ?? policy.encoderCopies;
   try {
     const canvasBytes = rgba8Bytes(width, height);
+    if (options.composeOnly) return checkedMul(canvasBytes, policy.compositorCopies ?? 0);
     let copies = checkedAdd(canvasCopies, encoderCopies);
     if (options.durable) copies = checkedAdd(copies, policy.compositorCopies ?? 0);
     return checkedAdd(checkedMul(canvasBytes, copies), policy.fixedOverheadBytes ?? 0);
@@ -263,8 +293,11 @@ export function reserveExportMemory(
   options: ExportAdmissionOptions = {}
 ): ExportMemoryLease {
   assertPolicy(policy);
+  // A finite size beyond the browser's canvas limit is that refusal, not "not a valid size" (ceil can make one).
+  if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+    checkCanvasLimits(policy, width, height);
+  }
   if (!isCount(width, 1) || !isCount(height, 1)) refuseSize(width, height);
-  checkCanvasLimits(policy, width, height);
   const reservations: Reservation[] = [];
   let held = 0;
   let cancelled = false;
@@ -284,7 +317,7 @@ export function reserveExportMemory(
       if (released) throw new Error('the export memory lease was already released');
       if (!isCount(w, 1) || !isCount(h, 1)) refuseSize(w, h);
       checkCanvasLimits(policy, w, h);
-      const wanted = estimateExportPeakBytes(w, h, policy, o);
+      const wanted = estimateExportPeakBytes(w, h, policy, { ...options, ...o });
       if (wanted > held) take(wanted - held, w, h);
     },
     cancel() {
@@ -316,10 +349,15 @@ export async function withExportMemory<T>(
   work: () => Promise<T> | T,
   options: ExportAdmissionOptions = {}
 ): Promise<T> {
-  if (!isExportMemoryGateActive(policy) || (options.format !== undefined && !isFormatGated(policy, options.format))) {
-    return await work();
-  }
-  const lease = reserveExportMemory(policy, size.width, size.height, options);
+  if (!isExportMemoryGateActive(policy)) return await work();
+  const gated = isFormatGated(policy, options.format);
+  if (!gated && !(options.durable && (policy.compositorCopies ?? 0) > 0)) return await work();
+  const lease = reserveExportMemory(
+    policy,
+    size.width,
+    size.height,
+    gated ? options : { ...options, composeOnly: true }
+  );
   try {
     return await work();
   } finally {

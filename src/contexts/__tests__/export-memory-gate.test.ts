@@ -377,3 +377,60 @@ describe('PEDEC-27 admission profile', () => {
     expect(q.ledger.snapshot().openReservations).toBe(0);
   });
 });
+
+describe('PEWORK-290 review findings', () => {
+  it('format keys must be values the Save dialog sends, and aliases resolve to them', () => {
+    expect(() =>
+      reserveExportMemory(policy(1e9, { formats: { png: { canvasCopies: 1, encoderCopies: 0 } } }), 10, 10)
+    ).toThrow(/not a format the Save dialog sends/);
+    const p = policy(1e9, { formats: { 'image/jpeg': { canvasCopies: 1, encoderCopies: 0 } } });
+    for (const alias of ['image/jpeg', 'jpg', 'jpeg', 'image/jpg', ' JPG ']) expect(isFormatGated(p, alias)).toBe(true);
+    expect(isFormatGated(p, 'image/png')).toBe(false);
+    expect(estimateExportPeakBytes(1000, 500, p, { format: 'jpg' })).toBe(2_000_000);
+  });
+
+  it('a format the gate does not admit still admits the durable composition on its own', async () => {
+    const p = policy(1_000_000, {
+      compositorCopies: 2,
+      formats: { 'image/jpeg': { canvasCopies: 1, encoderCopies: 0 } },
+    });
+    expect(estimateExportPeakBytes(100, 80, p, { format: 'psd', durable: true, composeOnly: true })).toBe(64_000);
+    let held = -1;
+    await withExportMemory(
+      p,
+      { width: 100, height: 80 },
+      () => {
+        held = 1_000_000 - p.ledger.snapshot().availableBytes;
+      },
+      { format: 'psd', durable: true }
+    );
+    expect(held).toBe(64_000);
+    // Not durable: nothing allocates up front for PSD, so nothing is reserved.
+    await withExportMemory(
+      p,
+      { width: 100, height: 80 },
+      () => {
+        held = p.ledger.snapshot().openReservations;
+      },
+      { format: 'psd' }
+    );
+    expect(held).toBe(0);
+    const tiny = policy(10, { compositorCopies: 2 });
+    await expect(
+      withExportMemory(tiny, { width: 100, height: 80 }, () => 'ran', { format: 'psd', durable: true })
+    ).rejects.toBeInstanceOf(ExportMemoryRefusal);
+  });
+
+  it('a compose-only lease stays compose-only when it is grown', () => {
+    const p = policy(1e9, { compositorCopies: 2 });
+    const lease = reserveExportMemory(p, 100, 80, { format: 'psd', durable: true, composeOnly: true });
+    lease.ensure(200, 80);
+    expect(lease.bytes).toBe(2 * 200 * 80 * 4);
+  });
+
+  it('a huge finite size gets the canvas refusal, not "invalid size"', () => {
+    const p = policy(1e12, { maxCanvasDimension: 16_384 });
+    expect(() => reserveExportMemory(p, 1e300, 1)).toThrow(/wider or taller/);
+    expect(() => reserveExportMemory(p, Number.NaN, 1)).toThrow(/valid/);
+  });
+});
