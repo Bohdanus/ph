@@ -112,6 +112,7 @@ const BUDGETED = [
   'merge-takeover-guard-install.test.mjs',
   'orphan-branches.test.mjs',
   'ownership-orchestration.test.mjs',
+  'no-stray-backup-files.test.mjs',
   'path-identity.test.mjs',
   'pin-playwright-browser-config.test.mjs',
   'ph-lock.test.mjs',
