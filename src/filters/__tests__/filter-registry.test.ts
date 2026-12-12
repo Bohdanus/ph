@@ -152,6 +152,7 @@ describe('filter registry', () => {
       '../gaussian.ts',
       '../unsharp-mask.ts',
       '../deterministic-math.ts',
+      '../../util/defringe.ts',
       '../webgl2-filter-runner.ts',
       '../../tools/invert.ts',
       '../../tools/filter.ts',
