@@ -4,7 +4,7 @@
  *
  * A benchmark, not a test: skipped unless `PH_BENCH=1`, and collected only by the bench config.
  *
- *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-gaussian-dialog
+ *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts filter-gaussian-dialog
  *
  * Optional: `PH_BENCH_RUNS=5`, `PH_BENCH_APPLY_MP=16|24|25`. Times are input to paint: from the last keydown (typing a radius,
  * or Enter for OK), stamped in the capture phase before any app handler, to the second animation
@@ -17,15 +17,15 @@ import { access, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
-import { getWorkspaceCanvas, readWorkspaceDocumentSize } from '../helpers/canvas-helpers';
-import { expectNoDiscardPrompt } from '../helpers/discard-prompt';
-import { getUndoButton } from '../helpers/history-helpers';
+import { getWorkspaceCanvas, readWorkspaceDocumentSize } from '../../e2e/helpers/canvas-helpers';
+import { expectNoDiscardPrompt } from '../../e2e/helpers/discard-prompt';
+import { getUndoButton } from '../../e2e/helpers/history-helpers';
 import type { ProcessorCall } from './filter-cost-page';
 
 type PageModule = typeof import('./filter-cost-page');
 
 const ENABLED = process.env.PH_BENCH === '1';
-const PAGE_MODULE = '/e2e/bench/filter-cost-page.ts';
+const PAGE_MODULE = '/scripts/e2e-bench/filter-cost-page.ts';
 const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 5));
 const PREVIEW = { label: '4MP', width: 2304, height: 1728, budgetMs: 100 } as const;
 /**
@@ -157,7 +157,7 @@ const settle = async (page: Page) => {
 const processorMs = (calls: ProcessorCall[]) => calls.filter((c) => c.tool === 'filter').map((c) => c.ms);
 
 test.describe('Gaussian Blur dialog budgets (PEWORK-245)', () => {
-  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use e2e/bench/playwright.bench.config.ts');
+  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use scripts/e2e-bench/playwright.bench.config.ts');
   test.describe.configure({ mode: 'serial', timeout: 60 * 60_000 });
 
   test.beforeAll(async () => {

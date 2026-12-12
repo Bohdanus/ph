@@ -747,7 +747,7 @@ describe('the processor counter', () => {
     const HEADER = 'Error';
     // A checkout under a directory called `src` puts "/src/" in the wrapper's own path; the
     // benchmark-directory skip is what keeps that frame from being taken for an application frame.
-    const WRAPPER = '    at wrapper (/home/dev/src/ph/e2e/bench/filter-cost-page.ts:1:1)';
+    const WRAPPER = '    at wrapper (/home/dev/src/ph/scripts/e2e-bench/filter-cost-page.ts:1:1)';
     const frame = (path: string) => `    at fn (http://localhost:5199${path}:10:5)`;
 
     it.each([
@@ -788,7 +788,7 @@ describe('the processor counter', () => {
       const stack = [
         HEADER,
         WRAPPER,
-        frame('/home/dev/src/ph/e2e/bench/other-helper.ts'),
+        frame('/home/dev/src/ph/scripts/e2e-bench/other-helper.ts'),
         frame('/src/contexts/useHistory.tsx'),
       ].join('\n');
       callProcessor('invert', { width: 1, height: 1 }, stack);

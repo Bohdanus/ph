@@ -40,6 +40,9 @@ import * as ts from 'typescript';
 const E2E_DIR = fileURLToPath(new URL('../../', import.meta.url));
 /** `<repo>`, with a trailing separator; every set below is keyed by a slice of it. */
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+/** Benchmark helpers live outside the E2E TypeScript project. */
+const BENCH_DIR = join(REPO_ROOT, 'scripts', 'e2e-bench');
+const LEGACY_BENCH_DIR = join(E2E_DIR, 'bench');
 /** The e2e TypeScript project: an input this gate does not own and did not write. */
 const E2E_TSCONFIG = join(REPO_ROOT, 'tsconfig.e2e.json');
 
@@ -62,9 +65,9 @@ const TEST_SUPPORT_DIRECTORIES = new Set(['__tests__']);
  * `*.spec.ts` and `*.test.ts` are Playwright specs and Vitest tests: loading one registers tests,
  * so they are the thing that runs, never a dependency of something else that runs.
  *
- * `*.bench.ts` is the same kind of file. The benchmarks in `e2e/bench/` import `test` from
+ * `*.bench.ts` is the same kind of file. The benchmarks in `scripts/e2e-bench/` import `test` from
  * `@playwright/test` and call `test()` or `test.describe()` at module scope; only
- * `e2e/bench/playwright.bench.config.ts` collects them (its `testMatch` is the glob for every
+ * `scripts/e2e-bench/playwright.bench.config.ts` collects them (its `testMatch` is the glob for every
  * `.bench.ts` file under it). Under Vitest, importing one throws "Playwright Test did not expect
  * test() to be called here", which is why no unit test can reach it and why requiring it would
  * make this gate unsatisfiable rather than strict. They are named by suffix, not listed, so a
@@ -72,9 +75,8 @@ const TEST_SUPPORT_DIRECTORIES = new Set(['__tests__']);
  * below refuses a `.bench.ts` that does not actually behave like an entry point, so the suffix
  * cannot be used to hide an ordinary module.
  *
- * Everything a benchmark imports (`process-memory.ts`, `filter-cost-page.ts`, ...) stays in the
- * universe and must be reachable from a unit test. `playwright.bench.config.ts` does not end in
- * `.bench.ts`; it is a plain module that Vitest can import, and it is tested as one.
+ * The E2E helper universe remains under `e2e/`; the separate benchmark module universe is
+ * enumerated from `scripts/e2e-bench/` below. Its plain modules stay reachable from their unit tests.
  */
 const isSuiteFile = (name: string): boolean =>
   name.endsWith('.spec.ts') || name.endsWith('.test.ts') || name.endsWith('.bench.ts');
@@ -263,6 +265,15 @@ function closeOverDisk(roots: readonly string[]): Set<string> {
 // ENUMERATION ONE: the directory walk. This is the input the gate decides on.
 const WALKED_MODULES = walkTypeScript(E2E_DIR, TEST_SUPPORT_DIRECTORIES, isModuleFile);
 const WALKED_UNIT_TESTS = walkTypeScript(E2E_DIR, new Set<string>(), isUnitTestFile);
+const WALKED_BENCH_MODULES = walkTypeScript(BENCH_DIR, TEST_SUPPORT_DIRECTORIES, isModuleFile);
+const WALKED_BENCH_UNIT_TESTS = walkTypeScript(BENCH_DIR, new Set<string>(), isUnitTestFile);
+const BENCH_MODULES_REACHABLE_FROM_TESTS = closeOverDisk(WALKED_BENCH_UNIT_TESTS);
+const BENCH_MODULES_UNREACHABLE_FROM_TESTS = WALKED_BENCH_MODULES.filter(
+  (module) => !BENCH_MODULES_REACHABLE_FROM_TESTS.has(module)
+);
+const LEGACY_BENCHMARKS = existsSync(LEGACY_BENCH_DIR)
+  ? walkTypeScript(LEGACY_BENCH_DIR, new Set<string>(), (name) => name.endsWith('.bench.ts'))
+  : [];
 
 // ENUMERATION TWO: the e2e TypeScript project. Nothing above shares code with this.
 const PROJECT_FILES = e2eProjectFiles();
@@ -414,7 +425,7 @@ describe('the suite-file rule', () => {
     ['screenshot-scale.unit.test.ts', true],
     ['filter-cost.bench.ts', true],
     ['x.bench.ts', true],
-    // Negative controls: neighbours in e2e/bench/ that are ordinary modules, and near misses.
+    // Negative controls: neighbours in scripts/e2e-bench/ that are ordinary modules, and near misses.
     ['process-memory.ts', false],
     ['filter-cost-page.ts', false],
     ['webgl2-gaussian-prototype.ts', false],
@@ -439,13 +450,16 @@ describe('the suite-file rule', () => {
 
   it('leaves no benchmark entry point in the enumerated universe, and no ordinary module out of it', () => {
     expect(WALKED_MODULES.filter((module) => module.endsWith('.bench.ts'))).toEqual([]);
-    expect(WALKED_MODULES).toContain('e2e/bench/process-memory.ts');
-    expect(WALKED_MODULES).toContain('e2e/bench/playwright.bench.config.ts');
+    expect(WALKED_BENCH_MODULES.filter((module) => module.endsWith('.bench.ts'))).toEqual([]);
+    expect(WALKED_BENCH_MODULES).toContain('scripts/e2e-bench/process-memory.ts');
+    expect(WALKED_BENCH_MODULES).toContain('scripts/e2e-bench/playwright.bench.config.ts');
+    expect(BENCH_MODULES_UNREACHABLE_FROM_TESTS).toEqual([]);
+    expect(LEGACY_BENCHMARKS).toEqual([]);
   });
 
   it('accepts only a .bench.ts that really calls Playwright test() at module scope', () => {
     // Every benchmark on disk must be an entry point, so the suffix cannot hide a module.
-    const benchmarks = walkTypeScript(E2E_DIR, new Set<string>(), (name) => name.endsWith('.bench.ts'));
+    const benchmarks = walkTypeScript(BENCH_DIR, new Set<string>(), (name) => name.endsWith('.bench.ts'));
     for (const benchmark of benchmarks) {
       expect(
         callsPlaywrightTestAtModuleScope(readFileSync(join(REPO_ROOT, benchmark), 'utf8')),

@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.e2e.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.e2e-bench.tsbuildinfo"
+  },
+  "include": ["scripts/e2e-bench/**/*.ts"],
+  "exclude": ["node_modules"]
+}

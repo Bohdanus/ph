@@ -4,16 +4,20 @@ import {
   drawLineFromDocument,
   DEFAULT_DOCUMENT_SIZE,
   documentToCanvasOffset,
+  getColorAtPoint,
   getDarkPixelBounds,
+  loadImageData,
   takeLineScreenshot,
   viewportClip,
+  WHOLE_CAPTURE,
   workspaceDocumentPixelMask,
   waitForCanvasRedraw,
   type BoundingBox,
   type ViewportClip,
 } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 
 /**
  * Browser coverage for the transform tool, and specifically for the geometry the
@@ -433,6 +437,111 @@ test.describe('Transform tool', () => {
       Math.abs(afterUndo!.height - before!.height) / before!.height,
       'the restored bar is the same thickness as the one that was drawn'
     ).toBeLessThan(0.15);
+  });
+
+  test('Move and Free Transform replay as two separate edits', async ({ page }) => {
+    await page.goto('/');
+    const canvas = page.getByTestId('workspace-canvas');
+    const box = await canvas.boundingBox();
+    expect(box, 'workspace canvas should have visible coordinates').not.toBeNull();
+    if (!box) throw new Error('Workspace canvas has no bounding box');
+
+    const historyRows = page.getByTitle('Click to go back to this state');
+    const readPixels = () => canvas.evaluate((node) => (node as HTMLCanvasElement).toDataURL());
+    const readBounds = async () => {
+      const pixels = await readPixels();
+      return getDarkPixelBounds(Buffer.from(pixels.slice(pixels.indexOf(',') + 1), 'base64'), WHOLE_CAPTURE);
+    };
+    await expect(historyRows).toHaveCount(1);
+    await clickToolButton(page, 'draw');
+    await setForegroundColor(page, '#000000', true);
+    await page.locator('#size-slider').fill(String(BRUSH_SIZE));
+
+    // Draw an L in one stroke so both arms belong to the same newly painted layer.
+    const start = documentToCanvasOffset(box, 370, 180);
+    const corner = documentToCanvasOffset(box, 170, 180);
+    const end = documentToCanvasOffset(box, 170, 240);
+    await page.mouse.move(box.x + start.x, box.y + start.y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + corner.x, box.y + corner.y, { steps: 12 });
+    await page.mouse.move(box.x + end.x, box.y + end.y, { steps: 6 });
+    await page.mouse.up();
+    await expect(historyRows).toHaveCount(2);
+    await expect.poll(async () => (await readBounds()) !== null, { message: 'the painted L is visible' }).toBe(true);
+    const original = (await readBounds())!;
+    expect(original.width / original.height).toBeGreaterThan(2);
+    const paintedPixels = await readPixels();
+
+    const moveBy = { x: 180, y: 160 };
+    await clickToolButton(page, 'reposition');
+    await expectToolSelected(page, 'reposition');
+    await drawLineFromDocument(page, box, 270, 180, 270 + moveBy.x, 180 + moveBy.y, { steps: 12 });
+    await expect(historyRows, 'Move appends one history row').toHaveCount(3);
+    await expect
+      .poll(
+        async () => {
+          const moved = await readBounds();
+          if (!moved) return Infinity;
+          return Math.max(
+            Math.abs(centreX(moved) - centreX(original) - moveBy.x / DEFAULT_DOCUMENT_SIZE.width),
+            Math.abs(centreY(moved) - centreY(original) - moveBy.y / DEFAULT_DOCUMENT_SIZE.height)
+          );
+        },
+        { message: 'Move translates the mark by the drag distance' }
+      )
+      .toBeLessThan(0.02);
+    const moved = (await readBounds())!;
+    const movedPixels = await readPixels();
+
+    await openTransformTool(page);
+    await page.getByTitle('Rotate 90° Right').click();
+    await expect(historyRows, 'Rotate appends a row after Move').toHaveCount(4);
+    await expect
+      .poll(
+        async () => {
+          const bounds = await readBounds();
+          return bounds ? bounds.height / bounds.width : 0;
+        },
+        { message: 'a right-angle rotation makes the mark taller than it is wide' }
+      )
+      .toBeGreaterThan(2);
+    const rotated = (await readBounds())!;
+    expect(Math.abs(centreX(rotated) - centreX(moved)), 'rotation keeps the moved horizontal position').toBeLessThan(
+      0.03
+    );
+    expect(Math.abs(centreY(rotated) - centreY(moved)), 'rotation keeps the moved vertical position').toBeLessThan(
+      0.03
+    );
+    const rotatedPixels = await readPixels();
+    const rotatedImage = await loadImageData(
+      Buffer.from(rotatedPixels.slice(rotatedPixels.indexOf(',') + 1), 'base64')
+    );
+    const rotatedArmInset = Math.round(rotated.width * 0.15);
+    const isDarkAt = async (x: number, y: number) => {
+      const color = await getColorAtPoint(rotatedImage, Math.round(x), Math.round(y), 0);
+      return color !== null && Math.max(color.red, color.green, color.blue) < 80;
+    };
+    expect(
+      await isDarkAt(rotated.right - rotatedArmInset, centreY(rotated) * rotated.imageHeight),
+      'Rotate 90° Right keeps the long arm on the right side'
+    ).toBe(true);
+    expect(
+      await isDarkAt(centreX(rotated) * rotated.imageWidth, rotated.top + rotatedArmInset),
+      'Rotate 90° Right places the short arm across the top'
+    ).toBe(true);
+    expect(
+      await isDarkAt(rotated.left + rotatedArmInset, centreY(rotated) * rotated.imageHeight),
+      'a left rotation would put the long arm on the opposite side'
+    ).toBe(false);
+
+    await getUndoButton(page).click();
+    await expect.poll(readPixels, { message: 'Undo Rotate restores the moved pixels' }).toBe(movedPixels);
+    await getUndoButton(page).click();
+    await expect.poll(readPixels, { message: 'Undo Move restores the painted pixels' }).toBe(paintedPixels);
+    await getRedoButton(page).click();
+    await expect.poll(readPixels, { message: 'Redo Move restores the moved pixels' }).toBe(movedPixels);
+    await getRedoButton(page).click();
+    await expect.poll(readPixels, { message: 'Redo Rotate restores the rotated pixels' }).toBe(rotatedPixels);
   });
 
   test('tapers a layer so the bottom narrows and the top does not, and keeps it after the commit', async ({

@@ -3147,16 +3147,20 @@ describe('committed export baselines have no orphans', () => {
   /** The files `visual-regression.spec.ts` actually reads: `drawing<ext>.png` per OS subdir. */
   const EXPECTED_BASELINE_NAMES = browserVerifiedFormats.map((format) => `drawing${format.extension}.png`);
 
-  it('the baseline directory contains only platform subdirectories, no stray files', () => {
+  it('the baseline root contains only platform subdirectories and optional provenance metadata', () => {
     if (!existsSync(BASELINE_ROOT)) {
       throw new Error(
         `the export-baselines directory is missing at ${BASELINE_ROOT} — the committed baselines were deleted or moved`
       );
     }
     const entries = readdirSync(BASELINE_ROOT, { withFileTypes: true });
-    const files = entries.filter((entry) => entry.isFile() && !entry.name.startsWith('.'));
+    const provenance = entries.find((entry) => entry.name === 'provenance.json');
+    expect(provenance === undefined || provenance.isFile(), 'baseline provenance must be a regular file').toBe(true);
 
-    expect(files, 'stray files at the baseline root would be orphans again').toEqual([]);
+    const unexpectedEntries = entries.filter(
+      (entry) => !entry.name.startsWith('.') && entry.name !== 'provenance.json' && !entry.isDirectory()
+    );
+    expect(unexpectedEntries, 'stray baseline-root entries would be orphans again').toEqual([]);
   });
 
   it('every platform subdir contains exactly the browser-verified baselines', () => {

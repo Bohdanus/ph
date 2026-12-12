@@ -6,7 +6,7 @@
  *
  * A benchmark, not a test: skipped unless `PH_BENCH=1`, and collected only by the bench config.
  *
- *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-sharpen-processor
+ *   PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts filter-sharpen-processor
  *
  * It is the processor alone, not the dialog: the dialog adds the same frame and input costs as
  * `filter-gaussian-dialog.bench.ts` measures. Every sample is written to
@@ -15,7 +15,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { getWorkspaceCanvas } from '../helpers/canvas-helpers';
+import { getWorkspaceCanvas } from '../../e2e/helpers/canvas-helpers';
 
 const ENABLED = process.env.PH_BENCH === '1';
 const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 5));
@@ -23,7 +23,7 @@ const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 5));
 type Sample = { size: string; filter: string; backend: string | null; samples: number[] };
 
 test('the filter processor for Gaussian Blur, Unsharp Mask and High Pass at 4 MP and 16 MP', async ({ page }) => {
-  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use e2e/bench/playwright.bench.config.ts');
+  test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use scripts/e2e-bench/playwright.bench.config.ts');
   test.setTimeout(30 * 60_000);
   await page.route('https://www.googletagmanager.com/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/javascript', body: '' })

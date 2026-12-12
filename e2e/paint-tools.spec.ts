@@ -679,7 +679,9 @@ test.describe('Paint tools', () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    // On Windows run 48847045163, cold startup kept the canvas hidden past the 5s default;
+    // allow up to 15s here, then verify the blank document's exact pixels below.
+    await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 15_000 });
     // Wait for the blank document to exist. Every one of the six refuses a bedrock layer, so a
     // test that ran before `BlankImageStarter` fired would be asserting on no layer at all.
     await expectLevel(

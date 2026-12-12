@@ -358,9 +358,9 @@ describe('where the region budget redirects a stroke', () => {
 describe('the region boundary: half-open, touching is outside, one shared pixel is not', () => {
   const LAYER = 64;
   const layerBounds: Pos = { x: 200, y: 200, width: LAYER, height: LAYER };
-  // A 32 px dab has margin 16 + 6 = 22, so the region reaches 22 pixels past the dab on every side. The document
-  // frame is large and around the layer, so the write window never clips the region (layer-local -200 .. 5800).
-  const documentBounds: Pos = { x: 0, y: 0, width: 6000, height: 4000 };
+  // A 32 px dab has margin 16 + 6 = 22, so the region reaches 22 pixels past the dab on every side.
+  // The frame spans 200 layer-local pixels around this layer, so it does not clip these boundary cases.
+  const documentBounds: Pos = { x: 0, y: 0, width: 400, height: 400 };
   const strokeAt = (x: number, y: number) => strokeArgs({ ...framed(layerBounds, documentBounds), points: [{ x, y }] });
 
   type Side = { name: string; touching: [number, number]; overlapping: [number, number] };
@@ -408,7 +408,7 @@ describe('the region boundary: half-open, touching is outside, one shared pixel 
     const args = strokeArgs({
       ...framed(layerBounds, documentBounds),
       points: [
-        { x: 5950, y: 3950 },
+        { x: 150, y: 150 },
         { x: 40, y: 32 },
       ],
     });
