@@ -420,6 +420,53 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expectDocument(page, original.digest, 'undo is exact');
   });
 
+  test('without WebGL2 a photograph is refused with its reason, nothing freezes and nothing is recorded (PEMSG-880)', async ({
+    page,
+  }, testInfo) => {
+    await page.addInitScript(() => {
+      const original = OffscreenCanvas.prototype.getContext as (
+        this: OffscreenCanvas,
+        type: string,
+        ...rest: unknown[]
+      ) => unknown;
+      OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, type: string, ...rest: unknown[]) {
+        return type === 'webgl2' ? null : original.call(this, type, ...rest);
+      } as typeof OffscreenCanvas.prototype.getContext;
+    });
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await openFixture(page, testInfo);
+    const original = await readDocument(page);
+    const before = await settledHistoryCount(page);
+
+    await openGaussianBlur(page);
+    const status = page.getByTestId('filter-dialog-status');
+    await expect(status).toContainText('Gaussian Blur needs WebGL2 on layers over 65,536 pixels');
+    await expect(status).toContainText(`This layer has ${(SIZE.width * SIZE.height).toLocaleString()} pixels.`);
+    await expectDocument(page, original.digest, 'no preview ran: the document is untouched');
+
+    // A change of value is answered at once: the page is not busy with a full-size CPU blur.
+    await setRadius(page, '64');
+    const frameMs = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          const start = performance.now();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)));
+        })
+    );
+    expect(frameMs, 'two frames after a change to radius 64').toBeLessThan(500);
+    await expectDocument(page, original.digest, 'still untouched at radius 64');
+
+    // OK is refused with the same reason, the dialog stays open, and nothing is recorded.
+    await page.getByTestId('filter-dialog-ok').click();
+    await expect(status).toContainText('needs WebGL2');
+    await expect(dialog(page)).toBeVisible();
+    await expect(historyRows(page)).toHaveCount(before);
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toBeHidden();
+    await expectDocument(page, original.digest, 'Cancel leaves the original exactly');
+  });
+
   test('the menu item names its reason on a locked layer', async ({ page }, testInfo) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

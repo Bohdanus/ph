@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { Layer, LayersRecord } from '../../contexts/layer-types.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import {
+  FILTER_DIALOG_CPU_MAX_PIXELS,
   canConvertBackgroundLayer,
+  filterDialogGpuRefusal,
   rasterCommandFailure,
   rasterCommandPixelCount,
   rasterCommandRefusal,
@@ -158,5 +160,31 @@ describe('canConvertBackgroundLayer', () => {
     expect(canConvertBackgroundLayer(background, { bg: background, other: makeLayer('other') })).toBe(false);
     expect(canConvertBackgroundLayer(makeLayer('a'), only(makeLayer('a')))).toBe(false);
     expect(canConvertBackgroundLayer(null, {})).toBe(false);
+  });
+});
+
+describe('filterDialogGpuRefusal', () => {
+  const label = 'Gaussian Blur';
+
+  it('allows any size while WebGL2 can run', () => {
+    expect(filterDialogGpuRefusal({ pixels: 16_000_000, gpuAvailable: true }, label)).toBeNull();
+  });
+
+  it('allows the CPU reference up to the limit, inclusive, without WebGL2', () => {
+    expect(FILTER_DIALOG_CPU_MAX_PIXELS).toBe(65_536);
+    expect(filterDialogGpuRefusal({ pixels: 65_536, gpuAvailable: false }, label)).toBeNull();
+    expect(filterDialogGpuRefusal({ pixels: 1, gpuAvailable: false }, label)).toBeNull();
+  });
+
+  it('refuses one pixel over the limit without WebGL2, naming the reason and the sizes', () => {
+    expect(filterDialogGpuRefusal({ pixels: 65_537, gpuAvailable: false }, label)).toEqual({
+      code: 'needs-gpu',
+      message: `Gaussian Blur needs WebGL2 on layers over ${(65_536).toLocaleString()} pixels, and WebGL2 is not available in this browser right now. This layer has ${(65_537).toLocaleString()} pixels. Nothing was changed.`,
+    });
+  });
+
+  it('takes the limit it is given', () => {
+    expect(filterDialogGpuRefusal({ pixels: 101, gpuAvailable: false }, label, 100)?.code).toBe('needs-gpu');
+    expect(filterDialogGpuRefusal({ pixels: 100, gpuAvailable: false }, label, 100)).toBeNull();
   });
 });

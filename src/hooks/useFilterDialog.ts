@@ -12,11 +12,14 @@ import {
   resolveFilterEdgeMode,
   type FilterStackV2,
 } from '../filters/filter-contract.ts';
+import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
 import { getFilterDefinition, type FilterParams, type RegisteredFilterType } from '../filters/filter-registry.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
+  filterDialogGpuRefusal,
   rasterCommandFailure,
+  rasterCommandPixelCount,
   rasterCommandRefusal,
   type RasterCommandRefusal,
   type RasterCommandResult,
@@ -109,9 +112,28 @@ export type FilterDialogOptions = Readonly<{
   onClose: () => void;
   /** When previews run; the next animation frame unless a test supplies another. */
   schedulePreview?: PreviewScheduler;
+  /** Whether the WebGL2 path can run now; the runner's own answer unless a test supplies another. */
+  gpuAvailable?: () => boolean;
+  /** The largest raster the dialog runs on the CPU reference; `FILTER_DIALOG_CPU_MAX_PIXELS` by default. */
+  cpuMaxPixels?: number;
 }>;
 
-export const useFilterDialog = ({ type, onClose, schedulePreview = animationFrameScheduler }: FilterDialogOptions) => {
+/** A context the runner cannot use, however it fails, is no WebGL2: the probe never throws. */
+const webgl2Available = (): boolean => {
+  try {
+    return getWebGL2FilterRunner() !== null;
+  } catch {
+    return false;
+  }
+};
+
+export const useFilterDialog = ({
+  type,
+  onClose,
+  schedulePreview = animationFrameScheduler,
+  gpuAvailable = webgl2Available,
+  cpuMaxPixels,
+}: FilterDialogOptions) => {
   const [{ previewLayers, getCurrentState }] = useStore();
   const layerCallbacks = useLayers();
   const definition = getFilterDefinition(type);
@@ -121,9 +143,27 @@ export const useFilterDialog = ({ type, onClose, schedulePreview = animationFram
   const [preview, setPreview] = useState(true);
   const [status, setStatus] = useState<RasterCommandRefusal | null>(null);
 
-  const liveRef = useRef({ getCurrentState, layerCallbacks, onClose, schedulePreview, params, preview });
+  const liveRef = useRef({
+    getCurrentState,
+    layerCallbacks,
+    onClose,
+    schedulePreview,
+    params,
+    preview,
+    gpuAvailable,
+    cpuMaxPixels,
+  });
   useLayoutEffect(() => {
-    liveRef.current = { getCurrentState, layerCallbacks, onClose, schedulePreview, params, preview };
+    liveRef.current = {
+      getCurrentState,
+      layerCallbacks,
+      onClose,
+      schedulePreview,
+      params,
+      preview,
+      gpuAvailable,
+      cpuMaxPixels,
+    };
   });
 
   const sessionRef = useRef<FilterDialogSession | null>(null);
@@ -189,6 +229,15 @@ export const useFilterDialog = ({ type, onClose, schedulePreview = animationFram
       if (refused) return { kind: 'refused', refusal: refused };
       // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
       const target = layer!;
+      // Without WebGL2 the processor runs the CPU reference on the main thread: refuse what that
+      // would freeze the page on, here, before anything runs (PEMSG-880). A context lost in the
+      // middle of one run still finishes it on the CPU; the next call sees the runner gone.
+      const needsGpu = filterDialogGpuRefusal(
+        { pixels: rasterCommandPixelCount(target), gpuAvailable: liveRef.current.gpuAvailable() },
+        label,
+        liveRef.current.cpuMaxPixels
+      );
+      if (needsGpu) return { kind: 'refused', refusal: needsGpu };
       const stack = filterDialogStack(type, values, target);
 
       const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);

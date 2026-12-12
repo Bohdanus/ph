@@ -181,6 +181,19 @@ slot.
 - OK runs the processor once more, as the gallery's Apply does, instead of committing the preview
   it shows. A preview at 16 MP takes 106 to 224 ms here; 16 MP has no preview budget.
 
+#### Without WebGL2 (PEMSG-880)
+
+The dialog never runs the full-size CPU reference on the main thread. When WebGL2 is missing or the
+context is lost, `useFilterDialog` refuses a raster over `FILTER_DIALOG_CPU_MAX_PIXELS` (65,536
+pixels; measured CPU Gaussian at radius 64: 0.23 s at 65,536 px, 0.9 s at 262,144 px, 4.0 s at
+1,048,576 px) with a visible reason (`needs-gpu`), before anything runs, for the preview and for OK
+alike; a raster within it still previews on the CPU. Replay of stored history is not affected: it
+keeps the CPU fallback, slowly, because an entry must always replay. A context lost in the middle of
+one run still finishes that run on the CPU; the next preview sees the runner gone and refuses. Chosen
+over a progress-and-Cancel worker because it needs no new threading code; a worker path would lift the
+limit and is a separate card. Covered by `e2e/filter-gaussian-dialog.spec.ts` (WebGL2 off, the 960x640
+photograph) and the hook tests.
+
 ### Peak memory
 
 `ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits

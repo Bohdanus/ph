@@ -66,8 +66,11 @@ type Probe = {
 };
 type Harness = { current: Probe };
 
+/** What a test passes the dialog besides the fixed options: the GPU probe and the CPU size limit. */
+let dialogOptions: { gpuAvailable?: () => boolean; cpuMaxPixels?: number } = {};
+
 function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
-  const dialog = useFilterDialog({ type: 'blur.gaussian', onClose, schedulePreview: scheduler });
+  const dialog = useFilterDialog({ type: 'blur.gaussian', onClose, schedulePreview: scheduler, ...dialogOptions });
   useLayoutEffect(() => {
     probeRef.current.dialog = dialog;
   });
@@ -95,6 +98,7 @@ const runs: ToolArgs[] = [];
 let processorSpies: MockInstance[] = [];
 
 beforeEach(() => {
+  dialogOptions = {};
   produced.length = 0;
   runs.length = 0;
   frames = [];
@@ -435,6 +439,51 @@ describe('the session owns only the preview it installed', () => {
     expect(slot(result, a)).toBeDefined();
     close();
     expect(slot(result, a)).toBeUndefined();
+  });
+
+  it('without WebGL2 a raster over the CPU limit is refused with its reason: nothing runs, OK records nothing', async () => {
+    dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
+    const { result, a } = openDialog();
+    runs.length = 0;
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status?.code).toBe('needs-gpu');
+    const history = actions(result);
+    expect(codeOf(await ok(result))).toBe('needs-gpu');
+    expect(runs).toEqual([]);
+    expect(actions(result)).toEqual(history);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('without WebGL2 a raster within the CPU limit still previews and commits', async () => {
+    dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 64 * 48 };
+    const { result, a } = openDialog();
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    expect(dialog(result).status).toBeNull();
+    act(() => dialog(result).setParam('radius', 4));
+    flushFrame();
+    expect((await ok(result)).ok).toBe(true);
+    expect(actions(result).filter(([name]) => name === TOOL_ACTION)).toHaveLength(1);
+  });
+
+  it('losing WebGL2 while the dialog is open refuses the next preview and removes the stale one', () => {
+    let gpu = true;
+    dialogOptions = { gpuAvailable: () => gpu, cpuMaxPixels: 100 };
+    const { result, a } = openDialog();
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    gpu = false;
+    act(() => dialog(result).setParam('radius', 6));
+    flushFrame();
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status?.code).toBe('needs-gpu');
+    gpu = true;
+    act(() => dialog(result).setParam('radius', 7));
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    expect(dialog(result).status).toBeNull();
   });
 
   it('another layer becoming active ends the session: its preview goes, nothing is recorded', () => {
