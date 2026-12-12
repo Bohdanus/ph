@@ -2,7 +2,14 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEff
 import { useStore } from '../contexts/StoreContext.tsx';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../contexts/document-frame.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from './document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  releaseDocumentOperation,
+  transferDocumentGestureToOperation,
+  type DocumentOperationTicket,
+} from './document-gesture.ts';
 import { usePointerPosition } from './usePointerPosition.ts';
 
 /**
@@ -31,6 +38,27 @@ import { usePointerPosition } from './usePointerPosition.ts';
  * and the history args both speak document space, so the conversion happens
  * here once instead of in each of the five tools.
  */
+/**
+ * What an asynchronous tool returns from `onCommit` in `holdClaimOnCommit` mode: the pending edit
+ * the stroke became. The hook hands it the document claim, in one step (PH-03, `edit-admission.ts`).
+ */
+export type PendingStrokeEdit = Readonly<{
+  /** Cancel the pending edit. Must settle it, and settling must release the ticket. */
+  abort: () => void;
+  /**
+   * Receives the ticket that now holds the document claim. Call `releaseDocumentOperation` with it
+   * when the edit settles, and once more just before its history append: the history writers
+   * refuse to run while a gesture is open.
+   */
+  adopt: (ticket: DocumentOperationTicket) => void;
+}>;
+
+const isPendingStrokeEdit = (value: unknown): value is PendingStrokeEdit =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as PendingStrokeEdit).abort === 'function' &&
+  typeof (value as PendingStrokeEdit).adopt === 'function';
+
 export type PaintStrokeCallbacks = {
   /**
    * Fired once on a valid pointer-down, before any move. `points` holds the
@@ -70,8 +98,12 @@ export type PaintStrokeCallbacks = {
    *
    * `points` is a fresh copy, so the tool may retain it (it becomes tool args
    * that history keeps).
+   *
+   * With `holdClaimOnCommit` the document claim is still held while this runs, and it may return a
+   * `PendingStrokeEdit` to keep it. Without the option (every tool today) the claim is released
+   * first and the return value is ignored, exactly as before.
    */
-  onCommit: (points: Point[]) => void;
+  onCommit: (points: Point[]) => void | PendingStrokeEdit | Promise<unknown>;
   /**
    * Roll back transient layer or overlay previews when an in-flight gesture is abandoned by
    * pointer-leave, pointer-cancel, capture loss, or `cancel()`.
@@ -111,6 +143,20 @@ export type UsePaintStrokeOptions = {
    * later move or release can write against a different resource.
    */
   gestureKey?: unknown;
+  /**
+   * For a tool whose result is computed asynchronously. Keeps the document claim through
+   * `onCommit` and, if it returns a `PendingStrokeEdit`, transfers the claim to that edit instead
+   * of releasing it: there is never a moment after pointer-up when the document is unowned and an
+   * undo or a second gesture could slip in. A tool that returns nothing gets the claim released as
+   * soon as `onCommit` returns or throws.
+   *
+   * The handle must be returned synchronously: the claim is transferred in the same turn as the
+   * pointer-up, and a promise of a handle is treated like any other promise (ignored). The tool
+   * must NOT write history from inside `onCommit` in this mode: the writers refuse while
+   * the claim is held. Start the work, return the handle, and append later through the edit.
+   * Default false: the claim is released before `onCommit`, which a synchronous tool relies on.
+   */
+  holdClaimOnCommit?: boolean;
 };
 
 export type PaintStroke = {
@@ -141,7 +187,7 @@ const IDLE_POINTS: Point[] = [];
  * contract the callbacks are built around.
  */
 export const usePaintStroke = (
-  { imageSize, containerRef, onPreview, enabled = true, gestureKey }: UsePaintStrokeOptions,
+  { imageSize, containerRef, onPreview, enabled = true, gestureKey, holdClaimOnCommit = false }: UsePaintStrokeOptions,
   { onStart, onMove, onCommit, onCancel }: PaintStrokeCallbacks
 ): PaintStroke => {
   const [{ totalSize, documentFrame: currentFrame }] = useStore();
@@ -180,13 +226,19 @@ export const usePaintStroke = (
   const toDocumentPoint = (event: PointerEvent<HTMLElement>): Point =>
     canvasToDocumentPoint(getLocalCoords(event), documentFrame);
 
-  const clearGesture = useCallback(() => {
-    releaseDocumentClaim();
-    isGestureActiveRef.current = false;
-    gesturePointsRef.current = [];
-    setIsMouseDown(false);
-    setPoints(IDLE_POINTS);
-  }, [releaseDocumentClaim]);
+  const clearGesture = useCallback(
+    (options: { keepClaim?: boolean } = {}) => {
+      // `keepClaim` leaves the document claim to the caller, which is about to hand it on. The
+      // pointer id is forgotten either way: nothing here may release it afterwards.
+      if (options.keepClaim) claimedPointerIdRef.current = null;
+      else releaseDocumentClaim();
+      isGestureActiveRef.current = false;
+      gesturePointsRef.current = [];
+      setIsMouseDown(false);
+      setPoints(IDLE_POINTS);
+    },
+    [releaseDocumentClaim]
+  );
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled) return;
@@ -264,8 +316,42 @@ export const usePaintStroke = (
     // the ref is about to be reset under it.
     const committed = [...gesture];
 
-    clearGesture();
-    onCommit(committed);
+    if (!holdClaimOnCommit) {
+      clearGesture();
+      onCommit(committed);
+      return;
+    }
+
+    // The claim stays held across `onCommit` so it can be handed to the pending edit without a gap.
+    const pointerId = claimedPointerIdRef.current;
+    clearGesture({ keepClaim: true });
+    let returned: ReturnType<typeof onCommit>;
+    try {
+      returned = onCommit(committed);
+    } catch (error) {
+      releaseDocumentGesture('paint-stroke', pointerId);
+      throw error;
+    }
+    // A tool that returns a promise (the synchronous tools do) has no pending edit to hand over.
+    const pending = isPendingStrokeEdit(returned) ? returned : null;
+    if (!pending) {
+      releaseDocumentGesture('paint-stroke', pointerId);
+      return;
+    }
+    const ticket = transferDocumentGestureToOperation('paint-stroke', pointerId, { abort: pending.abort });
+    if (ticket === null) {
+      // The claim was reset while `onCommit` ran: nobody holds the document for this edit, so it
+      // must not go on and publish.
+      pending.abort();
+      return;
+    }
+    try {
+      pending.adopt(ticket);
+    } catch (error) {
+      // An edit that cannot take its ticket cannot release it either: do not leave the keyboard held.
+      releaseDocumentOperation(ticket);
+      throw error;
+    }
   };
 
   const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {

@@ -94,6 +94,7 @@ const BUDGETED = [
   'dispose-worktree-salvage-bytes.test.mjs',
   'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
+  'hook-dispatcher.test.mjs',
   'install-hook.test.mjs',
   'entrypoint.test.mjs',
   'free-chat-search-agent.test.mjs',

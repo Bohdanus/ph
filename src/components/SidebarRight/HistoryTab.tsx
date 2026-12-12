@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
-import { isDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { ICON_TOGGLE_BUTTON_VISIBLE, ICON_TOGGLE_BUTTON_HIDDEN } from '../ToolbarsRight/buttonStyles.ts';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
 
@@ -52,7 +52,7 @@ export default function HistoryTab() {
   // after the release. These handlers are the guarantee, and they read the slot at
   // click time.
   const handleRewind = (historyId: string) => {
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     resetHistoryTo({ historyId, documentId: store.documentId, documentRevision: store.documentRevision });
   };
 
@@ -62,7 +62,7 @@ export default function HistoryTab() {
   // click still does not travel to the row.
   const handleToggleDisabled = (event: MouseEvent, itemId: string) => {
     event.stopPropagation();
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     toggleDisabled(itemId);
   };
 

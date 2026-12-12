@@ -6,7 +6,7 @@ migration. The existing two-history model is described once, in
 [`../ARCHITECTURE.md`](../ARCHITECTURE.md#two-history-systems); this file only states what
 new raster work must and must not do against it.
 
-Status: **proposed**. Nothing here is admitted until the current owner of the shared
+Status: **proposed**, except the pending-edit module in the last section (PH-03), which is implemented. Nothing here is admitted until the current owner of the shared
 history files hands over an exact write set and base (see
 [Handoff](#handoff-required-before-integration)).
 
@@ -107,9 +107,44 @@ any application wiring starts:
 
 Isolated mathematics and prototype design may proceed without this handoff.
 
+## Pending edits after pointer-up (PH-03)
+
+A result computed off the main thread is not ready at pointer-up. `src/engine/history/edit-admission.ts`
+owns the edit from then until its one history append; it writes no pixels and no history of its own.
+
+- **States.** `preview`, `prepared` (the result is in memory, not recoverable, not saved),
+  `acknowledging` (being made recoverable), `committing` (the synchronous append, which nothing can
+  interrupt), then `committed` or `aborted`. The outcome reports `durability: 'memory'` or
+  `'recoverable'` and never "saved": persistent checkpointing is PH-10/11's to report.
+- **Identity.** Every publication (each preview, the move to `prepared`, the append) rechecks an
+  `EditIdentity` against the host's live one: document, document and branch revision, history
+  index, layer, layer and selection revision, algorithm version, frozen source revision. A
+  mismatch, or a host refusal such as a locked layer, aborts it and rolls the consumer's preview
+  back through `onAbort`.
+- **One append.** `commit` is idempotent; a duplicate or late reply returns the first outcome. An
+  aborted operation publishes nothing, and an `abort` from inside the append is refused.
+- **Sessions.** One `EditAdmission` per provider; `dispose` aborts only its own operations, and a
+  session has one pending operation (a newer one supersedes it).
+- **Pointer to pending, without a gap.** `usePaintStroke` with `holdClaimOnCommit` keeps the document
+  claim through `onCommit`; if that returns a `PendingStrokeEdit` (`beginPendingStrokeEdit`) the
+  claim is transferred to it (`transferDocumentGestureToOperation`) instead of released. Only the
+  operation's ticket releases it. Every other tool is unchanged: the claim is still released before
+  a synchronous `onCommit`.
+- **Cancel, not queue.** While a pending edit holds the claim, a matching document-mutating
+  shortcut, Undo/Redo, a history rewind or a tool switch cancels it
+  (`refuseWhileDocumentGestureOpen`, `cancelDocumentOperation`). The action itself is dropped, never
+  replayed. A pointer gesture is never cancelled this way.
+- **Writing history.** The history writers refuse while a claim is held, so the consumer releases it
+  inside `commit`'s `append`, just before the append (`PendingStrokeHandle.releaseClaim`).
+
+Not built: any consumer (no tool is asynchronous yet), the worker client's use of it, and the
+recoverable acknowledgment, which needs PH-10/11. Worker identity (`worker-protocol.ts`) and this
+identity are separate: the worker drops replies from a replaced worker, this module drops results for
+a changed document.
+
 ## Not decided here
 
 - The concrete operation name and its serialized shape (PH-02).
-- Asynchronous pointer ownership interfaces (PH-03).
+- A consumer of the pending-edit interface, and the store adapter that builds an `EditIdentity`.
 - A rebase algorithm for disabled upstream rows.
 - Any ADR change; accepted ADRs are preserved as written.
