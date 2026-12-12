@@ -14,6 +14,8 @@ import type { DurableDocument } from '../history-model.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { StoreData } from '../StoreContext.tsx';
 import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 
 const durableStore = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -224,6 +226,7 @@ function save(format: 'image/png' | 'psd', exportFrame = frame) {
 }
 
 afterEach(() => {
+  setExportMemoryPolicy(null);
   durableStore.current = null;
   filesRef.current = null;
   vi.clearAllMocks();
@@ -787,5 +790,129 @@ describe('FileProvider durable export adapter parity', () => {
     expect(await screen.findByText(/document changed while the Save dialog was open/i)).toBeInTheDocument();
     expect(downloadBlob).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledExactlyOnceWith();
+  });
+});
+
+// PEDEC-27 / PEWORK-290: admission is decided BEFORE the durable composition allocates, and held until the
+// encode and download finish. 100 x 80 is 32,000 bytes per document-sized copy.
+describe('FileProvider export memory admission order (PEWORK-290)', () => {
+  const policyFor = (budget: number, extra: Record<string, unknown> = {}) => {
+    const ledger = new WorkspaceMemoryLedger(budget);
+    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1, qualified: true, ...extra });
+    return ledger;
+  };
+
+  it('refuses before the durable composition allocates anything, and leaves the dialog and state alone', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    const ledger = policyFor(50_000); // 3 copies x 32,000 = 96,000 needed
+    renderWithStore(store);
+
+    save('image/png');
+
+    expect(await screen.findByText(/too large to export on this device/i)).toBeInTheDocument();
+    expect(composeDurableDocument).not.toHaveBeenCalled();
+    expect(renderExportCanvas).not.toHaveBeenCalled();
+    expect(saveImageToDisk).not.toHaveBeenCalled();
+    expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: 50_000, openReservations: 0 });
+  });
+
+  it('reserves before composing and holds through the encode, then releases', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    const ledger = policyFor(1_000_000, { compositorCopies: 2 });
+    const seen: Record<string, number> = {};
+    vi.mocked(composeDurableDocument).mockImplementation(async () => {
+      seen.atCompose = ledger.snapshot().openReservations;
+      seen.bytesAtCompose = 1_000_000 - ledger.snapshot().availableBytes;
+      return composite;
+    });
+    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+      seen.atEncode = ledger.snapshot().openReservations;
+    });
+    renderWithStore(store);
+
+    save('image/png');
+
+    await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+    expect(seen.atCompose).toBe(1);
+    // 2 canvases + 1 encoder + 2 compositor copies, 32,000 bytes each.
+    expect(seen.bytesAtCompose).toBe(5 * 32_000);
+    expect(seen.atEncode).toBe(1);
+    expect(ledger.snapshot().availableBytes).toBe(1_000_000);
+  });
+
+  it('releases when the composition itself fails', async () => {
+    const { replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockRejectedValue(new Error('compose failed'));
+    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    const ledger = policyFor(1_000_000);
+    renderWithStore(store);
+
+    save('image/png');
+
+    // Whatever the export does next (fall back or report), the reservation must not outlive it.
+    await waitFor(() => expect(composeDurableDocument).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+    expect(ledger.snapshot().availableBytes).toBe(1_000_000);
+  });
+
+  it('does not admit PSD export (it rasterizes through its own canvases) and says so in the policy coverage', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    vi.mocked(savePsd).mockResolvedValue(new ArrayBuffer(8));
+    const ledger = policyFor(10); // would refuse any raster export
+    renderWithStore(store);
+
+    save('psd');
+
+    await waitFor(() => expect(savePsd).toHaveBeenCalledTimes(1));
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('an unqualified policy is inactive: the export runs as before', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    const ledger = policyFor(10, { qualified: false });
+    renderWithStore(store);
+
+    save('image/png');
+
+    await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: 10, openReservations: 0 });
+  });
+
+  it('a second export while the first is still encoding is refused, not allowed to double the peak', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    let finishFirst!: () => void;
+    vi.mocked(saveImageToDisk).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirst = () => resolve();
+        })
+    );
+    const ledger = policyFor(100_000); // room for one 96,000-byte export, not two
+    renderWithStore(store);
+
+    save('image/png');
+    await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    // A second export asks the same ledger while the first still holds its peak.
+    const { reserveExportMemory } = await import('../export-memory-gate.ts');
+    const { getExportMemoryPolicy } = await import('../export-memory-gate.ts');
+    expect(() => reserveExportMemory(getExportMemoryPolicy()!, 100, 80)).toThrow(/too large to export/);
+
+    await act(async () => finishFirst());
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
   });
 });

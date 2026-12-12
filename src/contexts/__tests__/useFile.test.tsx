@@ -645,7 +645,7 @@ describe('FileProvider save dialog after a failed export', () => {
 
   it('refuses an export that cannot fit the injected memory policy before any encoding, keeps the dialog, and releases nothing it did not take (PEWORK-290)', async () => {
     const ledger = new WorkspaceMemoryLedger(100); // 10 x 10 needs 400 x 3 bytes: refused
-    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1 });
+    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1, qualified: true });
     try {
       vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
       render(
@@ -678,7 +678,7 @@ describe('FileProvider save dialog after a failed export', () => {
 
   it('holds the memory reservation while the export encodes and releases it when it finishes (PEWORK-290)', async () => {
     const ledger = new WorkspaceMemoryLedger(10_000);
-    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1 });
+    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1, qualified: true });
     try {
       let openDuringEncode = -1;
       vi.mocked(saveImageToDisk).mockImplementation(async () => {

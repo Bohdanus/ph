@@ -10,7 +10,13 @@ import React, {
 } from 'react';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
-import { getExportMemoryPolicy, withExportMemory } from './export-memory-gate.ts';
+import {
+  getExportMemoryPolicy,
+  isExportMemoryGateActive,
+  isFormatGated,
+  reserveExportMemory,
+  type ExportMemoryLease,
+} from './export-memory-gate.ts';
 import type { PsdDocument } from './psd-utils.ts';
 import type { LayersRecord } from './layer-types.ts';
 import type { Size } from './general-types.ts';
@@ -450,6 +456,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
     let durableComposite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
+    let exportLease: ExportMemoryLease | undefined;
     try {
       const input = fileInput!;
       const { size, documentFrame } = input;
@@ -470,6 +478,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         current?.layers === openedStoreSnapshot.layers
           ? durableExportCursor(current, { layers, size, documentFrame })
           : null;
+      // PEDEC-27 / PEWORK-290: ask the shared workspace ledger for the export's whole peak BEFORE anything
+      // allocates, the durable composition below included, and hold it until the encode and download are done
+      // (released in `finally`, on every exit). A refusal throws here like any export failure, so the Save dialog
+      // shows its message and keeps the user's format, quality and file name. With no qualified policy, or for a
+      // format this gate does not admit (PSD rasterizes through its own canvases), nothing is reserved.
+      const memoryPolicy = getExportMemoryPolicy();
+      const durableAttempt = Boolean(current?.durableDocument) && durableCursor !== null;
+      if (isExportMemoryGateActive(memoryPolicy) && isFormatGated(memoryPolicy, format)) {
+        const admitted = exportCanvasSize(size, documentFrame);
+        exportLease = reserveExportMemory(memoryPolicy, admitted.width, admitted.height, {
+          format,
+          durable: durableAttempt,
+        });
+      }
       let durableExportSelected = false;
       let durableExportSnapshot: StoreData | null = null;
       let fingerprintBefore: ExportFingerprint | null = null;
@@ -619,12 +641,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       } else {
         // Rendered here rather than handed in, so the encoded pixels are the DOCUMENT at
         // DOCUMENT resolution whatever the display canvas is doing. See export-canvas.ts.
-        // PEWORK-290: with an export memory policy injected, an export that cannot fit is refused here,
-        // before renderExportCanvas creates any canvas; with none (the default) this just runs the work.
-        // The refusal is thrown like any export failure, so the Save dialog shows its message.
-        await withExportMemory(getExportMemoryPolicy(), exportCanvasSize(exportSize, exportFrame), () =>
-          saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality)
-        );
+        // The size actually exported can differ from the admitted one (a durable replay frame); cover it too,
+        // still before renderExportCanvas creates any canvas. Held until saveImageToDisk settles.
+        if (exportLease) {
+          const exported = exportCanvasSize(exportSize, exportFrame);
+          exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
+        }
+        await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
       }
       // Record export marker for diagnostics (per ADR-0002)
       exportMarkerSeq++;
@@ -666,6 +689,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       throw error;
     } finally {
       durableComposite?.release();
+      exportLease?.release();
     }
   }
 
