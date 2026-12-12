@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  applyFilterStackV2,
   applyFilterStackV2Cpu,
   clampFilterParam,
   FilterContractError,
   filterStackForApply,
+  isIdentityFilterStack,
   normalizeFilterStackV2,
   readStoredFilterStack,
   replaceByCoverage,
@@ -13,6 +15,8 @@ import {
 } from '../filter-contract.ts';
 import { applyFilterStackCpu, normalizeFilterStack, type FilterStack } from '../filter-stack.ts';
 import { boxBlur } from '../box-blur.ts';
+import { gaussianBlurRgba8 } from '../gaussian.ts';
+import { getFilterDefinition } from '../filter-registry.ts';
 
 /** PEWORK-241 (FLT-03): filter contract v2, its two readers and the selection's coverage step. */
 
@@ -153,7 +157,16 @@ describe('normalizeFilterStackV2 (lenient: what a panel holds)', () => {
   });
 
   it('snaps to the step without leaving the range', () => {
-    const schema = { key: 'k', type: 'integer', min: 0, max: 10, step: 4, default: 4, unit: 'none' } as const;
+    const schema = {
+      key: 'k',
+      label: 'K',
+      type: 'integer',
+      min: 0,
+      max: 10,
+      step: 4,
+      default: 4,
+      unit: 'none',
+    } as const;
     expect(clampFilterParam(10, schema)).toBe(8);
     expect(clampFilterParam(5, schema)).toBe(4);
     expect(clampFilterParam(-1, schema)).toBe(0);
@@ -277,5 +290,87 @@ describe('applyFilterStackV2Cpu', () => {
     expect(hidden).not.toBe(raster);
     applyFilterStackV2Cpu(raster, 3, 1, stackV2([box(1), invert()]), new Uint8Array([0, 128, 255]));
     expect([...raster]).toEqual([...copy]);
+  });
+});
+
+describe('decimal parameters (PEWORK-245: Gaussian Blur’s radius)', () => {
+  const gaussian = (radius: unknown, id = 'g') =>
+    ({ id, type: 'blur.gaussian', algo: 1, enabled: true, params: { radius } }) as never;
+  const radiusSchema = getFilterDefinition('blur.gaussian').params[0]!;
+
+  it('accepts every tenth from 0.1 to 64, each as the double nearest it', () => {
+    for (let tenths = 1; tenths <= 640; tenths++) {
+      expect(() => readStoredFilterStack(stackV2([gaussian(tenths / 10)])), `${tenths / 10}`).not.toThrow();
+    }
+  });
+
+  it.each([
+    ['below the range', 0],
+    ['above the range', 64.1],
+    ['off the step', 2.35],
+    ['a near-miss of a tenth', 0.1 + 0.2],
+    ['a string', '2.3'],
+    ['not finite', Number.POSITIVE_INFINITY],
+  ])('refuses a radius %s', (_label, radius) => {
+    expect(refusal(stackV2([gaussian(radius)])).code).toBe('bad-param');
+  });
+
+  it('names the type and the grid in the refusal', () => {
+    expect(refusal(stackV2([gaussian(2.35)])).message).toBe(
+      'Filter entry 0 ("g"): "radius" is 2.35; it must be a number with at most 1 decimal from 0.1 to 64 in steps of 0.1.'
+    );
+  });
+
+  it('clamps and snaps to the double the strict reader accepts', () => {
+    expect(clampFilterParam(0.1 + 0.2, radiusSchema)).toBe(0.3);
+    expect(clampFilterParam(2.34, radiusSchema)).toBe(2.3);
+    expect(clampFilterParam(2.36, radiusSchema)).toBe(2.4);
+    expect(clampFilterParam(0, radiusSchema)).toBe(0.1);
+    expect(clampFilterParam(1000, radiusSchema)).toBe(64);
+    expect(clampFilterParam('x', radiusSchema)).toBe(1);
+    for (let tenths = 0; tenths <= 700; tenths += 7) {
+      const value = clampFilterParam(tenths / 10 + 0.04, radiusSchema);
+      expect(() => readStoredFilterStack(stackV2([gaussian(value)])), `${value}`).not.toThrow();
+    }
+  });
+});
+
+describe('identity stacks and the run hook', () => {
+  const gaussian = (radius: number, enabled = true) =>
+    ({ id: `g${radius}`, type: 'blur.gaussian', algo: 1, enabled, params: { radius } }) as const;
+
+  it('calls a stack the identity only when every enabled filter is', () => {
+    expect(isIdentityFilterStack(stackV2([]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.1), gaussian(0.2)]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.1), gaussian(5, false)]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.3)]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([invert()]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([box(1)]))).toBe(false);
+  });
+
+  it('runs Gaussian Blur algo 1 as gaussian.ts does, then the selection once', () => {
+    const raster = new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 10, 20, 30, 0]);
+    const whole = gaussianBlurRgba8(raster, 2, 2, 1.5);
+    expect(applyFilterStackV2Cpu(raster, 2, 2, stackV2([gaussian(1.5)]), null)).toEqual(whole);
+    const masked = applyFilterStackV2Cpu(raster, 2, 2, stackV2([gaussian(1.5)]), new Uint8Array([255, 0, 0, 255]));
+    expect([...masked.slice(0, 4)]).toEqual([...whole.slice(0, 4)]);
+    expect([...masked.slice(4, 12)]).toEqual([...raster.slice(4, 12)]);
+  });
+
+  it('runs every enabled filter through the given run, in order, with the stored edge', () => {
+    const seen: string[] = [];
+    const out = applyFilterStackV2(
+      new Uint8ClampedArray([1, 2, 3, 4]),
+      1,
+      1,
+      stackV2([invert(), gaussian(2, false), gaussian(3)]),
+      null,
+      (algorithm, raster, params, edge) => {
+        seen.push(`${JSON.stringify(params)} ${edge}`);
+        return algorithm.cpu(raster, params, edge);
+      }
+    );
+    expect(seen).toEqual(['{} clamp', '{"radius":3} clamp']);
+    expect([...out]).toEqual([254, 253, 252, 4]);
   });
 });

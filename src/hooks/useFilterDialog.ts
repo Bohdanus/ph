@@ -1,0 +1,368 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useStore } from '../contexts/StoreContext.tsx';
+import { useLayers } from '../contexts/useLayer.ts';
+import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
+import type { Layer, LayerId } from '../contexts/layer-types.ts';
+import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
+import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
+import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
+import {
+  clampFilterParam,
+  isIdentityFilterStack,
+  resolveFilterEdgeMode,
+  type FilterStackV2,
+} from '../filters/filter-contract.ts';
+import { getFilterDefinition, type FilterParams, type RegisteredFilterType } from '../filters/filter-registry.ts';
+import type { FilterToolArgs } from '../tools/filter.ts';
+import {
+  RASTER_COMMAND_OK,
+  rasterCommandFailure,
+  rasterCommandRefusal,
+  type RasterCommandRefusal,
+  type RasterCommandResult,
+} from './raster-command-refusal.ts';
+import {
+  ownsPreviewSlot,
+  registerFilterGalleryDraftOwner,
+  releaseDraftPreview,
+  type FilterPreviewDraft,
+} from './filter-gallery-draft.ts';
+
+/**
+ * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
+ * that follow it. One filter, its parameters from the registry schema, a live preview, OK and Cancel.
+ *
+ * **The session.** Opening the dialog captures the document (id, revision, branch and history
+ * index), the active layer and, once it previews, the exact preview record it installed in that
+ * layer's slot. It is a draft in `filter-gallery-draft.ts`'s sense and registers there, so the tool
+ * switch and the layer commands discard it (the dialog closes, as Cancel would) and export and
+ * autosave leave its preview out, exactly as for a Filter Gallery draft.
+ *
+ * - **Preview** goes through `tempUpdateLayer` and records nothing. It runs on the next animation
+ *   frame after a change, with the values current then: a burst of slider input previews once,
+ *   with the latest value, and a frame still pending when the dialog closes never runs. A preview
+ *   that is refused or fails removes the dialog's own preview, so the canvas never shows a result
+ *   for values the dialog no longer holds. Identity values (`FilterDefinition.isIdentity`) show the
+ *   layer's own pixels without running the filter.
+ * - **Cancel** removes only the preview record the session installed (a newer preview in the slot,
+ *   another tool's or another session's, is left alone) and records nothing.
+ * - **OK** first checks the session against the store as it is now: same document, revision,
+ *   branch and history index, its layer still active, and, if it previewed, its own record still in
+ *   the slot. Otherwise it records nothing and the dialog closes. Then it removes its own preview
+ *   and commits the same args through `updateLayerByTool`: one `TOOL_ACTION`, named for the filter
+ *   in the History panel (`toolArgsHistoryTitle`). Identity values record nothing.
+ *
+ * The args are a version 2 stack of this one filter, with the edge rule resolved now, for this
+ * layer, and the active selection's snapshot, built the way the Filter Gallery builds them: what the
+ * preview shows is what OK commits. Every call reads the live store and the latest layer callbacks.
+ */
+
+/** The session a dialog captured when it opened. */
+export type FilterDialogSession = FilterPreviewDraft & Readonly<{ branchRevision: number; historyIndex: number }>;
+
+/** Schedules `run` once, soon; returns a function that cancels it if it has not run. */
+export type PreviewScheduler = (run: () => void) => () => void;
+
+const animationFrameScheduler: PreviewScheduler = (run) => {
+  const handle = requestAnimationFrame(run);
+  return () => cancelAnimationFrame(handle);
+};
+
+/** Each filter's values from its last OK, for this session of the app only (never stored). */
+const rememberedParams = new Map<RegisteredFilterType, FilterParams>();
+
+/** The values the dialog for `type` opens with: those of its last OK, else the schema defaults. */
+export function initialFilterDialogParams(type: RegisteredFilterType): FilterParams {
+  const definition = getFilterDefinition(type);
+  const remembered = rememberedParams.get(type);
+  return Object.fromEntries(
+    definition.params.map((schema) => [schema.key, clampFilterParam(remembered?.[schema.key], schema)])
+  );
+}
+
+/** For tests: forget every remembered value. */
+export function forgetFilterDialogParamsForTests(): void {
+  rememberedParams.clear();
+}
+
+/** The stored stack for `params` on `layer`: one entry, the current algo, the edge rule resolved now. */
+export function filterDialogStack(
+  type: RegisteredFilterType,
+  params: FilterParams,
+  layer: Pick<Layer, 'isBedrock'>
+): FilterStackV2 {
+  const definition = getFilterDefinition(type);
+  return {
+    version: 2,
+    edge: resolveFilterEdgeMode(layer),
+    filters: [{ id: type, type, algo: definition.algo, enabled: true, params: { ...params } }],
+  };
+}
+
+type BuiltArgs =
+  | Readonly<{ kind: 'args'; layerId: LayerId; stack: FilterStackV2; toolArgs: FilterToolArgs }>
+  | Readonly<{ kind: 'refused'; refusal: RasterCommandRefusal }>;
+
+export type FilterDialogOptions = Readonly<{
+  type: RegisteredFilterType;
+  /** Called once when the dialog's session ends: OK, Cancel, or a discard from outside. */
+  onClose: () => void;
+  /** When previews run; the next animation frame unless a test supplies another. */
+  schedulePreview?: PreviewScheduler;
+}>;
+
+export const useFilterDialog = ({ type, onClose, schedulePreview = animationFrameScheduler }: FilterDialogOptions) => {
+  const [{ previewLayers, getCurrentState }] = useStore();
+  const layerCallbacks = useLayers();
+  const definition = getFilterDefinition(type);
+  const label = definition.label;
+
+  const [params, setParams] = useState<FilterParams>(() => initialFilterDialogParams(type));
+  const [preview, setPreview] = useState(true);
+  const [status, setStatus] = useState<RasterCommandRefusal | null>(null);
+
+  const liveRef = useRef({ getCurrentState, layerCallbacks, onClose, schedulePreview, params, preview });
+  useLayoutEffect(() => {
+    liveRef.current = { getCurrentState, layerCallbacks, onClose, schedulePreview, params, preview };
+  });
+
+  const sessionRef = useRef<FilterDialogSession | null>(null);
+  const closedRef = useRef(false);
+  /** OK's commit is in flight: the history index it moves is the commit's own, not a stale session. */
+  const committingRef = useRef(false);
+  const cancelPendingRef = useRef<(() => void) | null>(null);
+
+  const cancelPending = useCallback(() => {
+    cancelPendingRef.current?.();
+    cancelPendingRef.current = null;
+  }, []);
+
+  /** Removes the session's own preview, if the slot still holds exactly it; records nothing. */
+  const releaseOwnPreview = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session) return;
+    const { getCurrentState: current, layerCallbacks: live } = liveRef.current;
+    releaseDraftPreview(session, current(), previewLayers.current, live.cancelLayerPreview);
+    sessionRef.current = { ...session, entry: null };
+  }, [previewLayers]);
+
+  /** Whether the session still describes the store: see "OK" above. */
+  const isCurrentSession = useCallback(
+    (session: FilterDialogSession): boolean => {
+      const state = liveRef.current.getCurrentState();
+      return (
+        state.documentId === session.documentId &&
+        state.documentRevision === session.documentRevision &&
+        state.branchRevision === session.branchRevision &&
+        state.historyIndex === session.historyIndex &&
+        state.activeLayerId === session.layerId &&
+        Boolean(state.layers[session.layerId]) &&
+        sameLayerMaterializationInputs(session.baseLayer, state.layers[session.layerId]) &&
+        (session.entry === null || previewLayers.current[session.layerId] === session.entry)
+      );
+    },
+    [previewLayers]
+  );
+
+  /** Ends the session: no pending preview, no preview of its own left behind, `onClose` once. */
+  const close = useCallback(() => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    cancelPending();
+    releaseOwnPreview();
+    sessionRef.current = null;
+    liveRef.current.onClose();
+  }, [cancelPending, releaseOwnPreview]);
+
+  /** The args for `values` on the session's layer, from the live store. */
+  const buildArgs = useCallback(
+    (values: FilterParams): BuiltArgs => {
+      const session = sessionRef.current;
+      const state = liveRef.current.getCurrentState();
+      const layer = session ? state.layers[session.layerId] : undefined;
+      const slot = session ? previewLayers.current[session.layerId] : undefined;
+      const refused = rasterCommandRefusal(
+        'filter',
+        { layer, layers: state.layers, foreignPreview: Boolean(slot && slot !== session?.entry) },
+        label
+      );
+      if (refused) return { kind: 'refused', refusal: refused };
+      // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
+      const target = layer!;
+      const stack = filterDialogStack(type, values, target);
+
+      const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
+      let selection: FilterToolArgs['selection'];
+      if (activeSelection) {
+        try {
+          const bitmap = (target.tmpCanvas ?? target.bitmap)!;
+          const staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+          selection = { ...getSelectionProcessorSnapshot(activeSelection, staged.bounds) };
+        } catch (error) {
+          console.error(`${label} cannot stage the active layer ${target.id}`, error);
+          return { kind: 'refused', refusal: rasterCommandFailure('filter', 'stage-failed', label) };
+        }
+      }
+      return {
+        kind: 'args',
+        layerId: target.id,
+        stack,
+        toolArgs: { toolName: 'filter', stack, ...(selection ? { selection } : {}) },
+      };
+    },
+    [label, previewLayers, type]
+  );
+
+  /** One preview, with the values current now. */
+  const runPreview = useCallback(() => {
+    cancelPendingRef.current = null;
+    const session = sessionRef.current;
+    if (closedRef.current || !session) return;
+    if (!isCurrentSession(session)) {
+      close();
+      return;
+    }
+    const { params: values, preview: showPreview, layerCallbacks: live } = liveRef.current;
+    if (!showPreview) {
+      releaseOwnPreview();
+      setStatus(null);
+      return;
+    }
+    const built = buildArgs(values);
+    if (built.kind === 'refused') {
+      releaseOwnPreview();
+      setStatus(built.refusal);
+      return;
+    }
+    if (isIdentityFilterStack(built.stack)) {
+      // The result is the layer's own pixels: show those, without running the filter.
+      releaseOwnPreview();
+      setStatus(null);
+      return;
+    }
+    if (live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs })) {
+      // `tempUpdateLayer` writes a new record on every preview: that record is the session's token.
+      sessionRef.current = { ...session, entry: previewLayers.current[built.layerId] ?? null };
+      setStatus(null);
+    } else {
+      releaseOwnPreview();
+      setStatus(rasterCommandFailure('filter', 'preview-failed', label));
+    }
+  }, [buildArgs, close, isCurrentSession, label, previewLayers, releaseOwnPreview]);
+
+  const requestPreview = useCallback(() => {
+    if (closedRef.current) return;
+    cancelPending();
+    cancelPendingRef.current = liveRef.current.schedulePreview(runPreview);
+  }, [cancelPending, runPreview]);
+
+  // Open: capture the session and register it as a draft owner. Unmount: end it.
+  useLayoutEffect(() => {
+    const state = liveRef.current.getCurrentState();
+    closedRef.current = false;
+    const baseLayer = state.activeLayerId ? state.layers[state.activeLayerId] : undefined;
+    sessionRef.current = baseLayer
+      ? {
+          documentId: state.documentId,
+          documentRevision: state.documentRevision,
+          branchRevision: state.branchRevision,
+          historyIndex: state.historyIndex,
+          layerId: baseLayer.id,
+          baseLayer,
+          entry: null,
+        }
+      : null;
+    if (!sessionRef.current)
+      setStatus(rasterCommandRefusal('filter', { layer: undefined, layers: {}, foreignPreview: false }, label));
+    const unregister = registerFilterGalleryDraftOwner({
+      discard: () => close(),
+      preview: () => {
+        const session = sessionRef.current;
+        if (!session) return null;
+        return ownsPreviewSlot(session, liveRef.current.getCurrentState(), previewLayers.current)
+          ? session.entry
+          : null;
+      },
+    });
+    return () => {
+      unregister();
+      cancelPending();
+      releaseOwnPreview();
+      sessionRef.current = null;
+      closedRef.current = true;
+    };
+  }, [cancelPending, close, label, previewLayers, releaseOwnPreview]);
+
+  // Every change of values or of the Preview box asks for one preview, on the next frame.
+  useEffect(() => {
+    requestPreview();
+  }, [params, preview, requestPreview]);
+
+  // After every render: a session the store has moved past (another document, an undo, its layer
+  // gone or no longer active, its preview replaced) is over; the dialog closes and records nothing.
+  useLayoutEffect(() => {
+    const session = sessionRef.current;
+    if (session && !closedRef.current && !committingRef.current && !isCurrentSession(session)) close();
+  });
+
+  const setParam = useCallback(
+    (key: string, value: number) => {
+      const schema = definition.params.find((candidate) => candidate.key === key);
+      if (!schema) return;
+      setParams((current) => ({ ...current, [key]: clampFilterParam(value, schema) }));
+    },
+    [definition]
+  );
+
+  // While OK's commit is in flight the state is being recorded: Cancel cannot take it back.
+  const cancel = useCallback(() => {
+    if (!committingRef.current) close();
+  }, [close]);
+
+  const ok = useCallback(async (): Promise<RasterCommandResult> => {
+    const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
+    if (closedRef.current) return stale;
+    cancelPending();
+    const session = sessionRef.current;
+    if (!session || !isCurrentSession(session)) {
+      close();
+      return stale;
+    }
+    const values = liveRef.current.params;
+    const built = buildArgs(values);
+    if (built.kind === 'refused') {
+      setStatus(built.refusal);
+      return { ok: false, refusal: built.refusal };
+    }
+    if (isIdentityFilterStack(built.stack)) {
+      rememberedParams.set(type, { ...values });
+      close();
+      return RASTER_COMMAND_OK;
+    }
+    // The commit replaces the preview: remove it (only the session's own) first.
+    releaseOwnPreview();
+    committingRef.current = true;
+    let committed: boolean;
+    try {
+      committed = await liveRef.current.layerCallbacks.updateLayerByTool({
+        id: built.layerId,
+        toolArgs: built.toolArgs,
+      });
+    } finally {
+      committingRef.current = false;
+    }
+    if (!committed) {
+      const refusal = rasterCommandFailure('filter', 'commit-refused', label);
+      setStatus(refusal);
+      requestPreview();
+      return { ok: false, refusal };
+    }
+    rememberedParams.set(type, { ...values });
+    // The commit moved the history index: the session is complete, not stale, and owns no preview.
+    sessionRef.current = null;
+    close();
+    return RASTER_COMMAND_OK;
+  }, [buildArgs, cancelPending, close, isCurrentSession, label, releaseOwnPreview, requestPreview, type]);
+
+  return { definition, params, setParam, preview, setPreview, ok, cancel, status };
+};

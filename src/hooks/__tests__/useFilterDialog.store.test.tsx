@@ -1,0 +1,514 @@
+import { act, render } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+
+import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
+import { useLayers } from '../../contexts/useLayer.ts';
+import { getHistoryItemTitle } from '../../contexts/useHistory.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { LOCK_LAYER_ACTION, NEW_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
+import type { ToolArgs } from '../../contexts/tool-types.ts';
+import {
+  forgetFilterDialogParamsForTests,
+  initialFilterDialogParams,
+  useFilterDialog,
+  type PreviewScheduler,
+} from '../useFilterDialog.ts';
+import {
+  discardFilterGalleryDrafts,
+  discardFilterGalleryDraftsBeforeLayerCommand,
+  filterGalleryDraftPreviews,
+} from '../filter-gallery-draft.ts';
+import type { RasterCommandResult } from '../raster-command-refusal.ts';
+
+/**
+ * PEWORK-245 (FLT-06) through the real store: a filter dialog's session owns only the preview record
+ * it installed, previews the latest values once per frame, records nothing until OK, and is treated
+ * by the tool switch, the layer commands, export and autosave as a Filter Gallery draft is.
+ *
+ * `StoreProvider`, `useLayers` and the history run unmocked; the processors are stubbed (jsdom has
+ * no pixels) and record the args they ran with. Each run returns a fresh canvas, so a raster that is
+ * one of `produced` is a filter run's output. Previews run when the test flushes the frame.
+ */
+
+vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/layer-renderer.ts')>();
+  return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
+});
+
+const SIZE = { width: 64, height: 48 };
+const lift: CurvesAdjustment = {
+  ...IDENTITY_CURVES,
+  rgb: [
+    [0, 0],
+    [0.5, 0.7],
+    [1, 1],
+  ],
+};
+const curves = { toolName: 'curves', curves: lift } as ToolArgs;
+
+/** Previews wait here until `flushFrame`, as they would for the next animation frame. */
+let frames: (() => void)[] = [];
+const scheduler: PreviewScheduler = (run) => {
+  frames.push(run);
+  return () => {
+    frames = frames.filter((pending) => pending !== run);
+  };
+};
+
+const onClose = vi.fn();
+
+type Probe = {
+  store: ReturnType<typeof useStore>[0];
+  layers: ReturnType<typeof useLayers>;
+  dialog: ReturnType<typeof useFilterDialog> | null;
+};
+type Harness = { current: Probe };
+
+function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
+  const dialog = useFilterDialog({ type: 'blur.gaussian', onClose, schedulePreview: scheduler });
+  useLayoutEffect(() => {
+    probeRef.current.dialog = dialog;
+  });
+  useLayoutEffect(
+    () => () => {
+      probeRef.current.dialog = null;
+    },
+    [probeRef]
+  );
+  return null;
+}
+
+function Shell({ open, probeRef }: { open: boolean; probeRef: { current: Probe } }) {
+  const [store] = useStore();
+  const layers = useLayers();
+  useLayoutEffect(() => {
+    probeRef.current.store = store;
+    probeRef.current.layers = layers;
+  });
+  return open ? <Dialog probeRef={probeRef} /> : null;
+}
+
+const produced: OffscreenCanvas[] = [];
+const runs: ToolArgs[] = [];
+let processorSpies: MockInstance[] = [];
+
+beforeEach(() => {
+  produced.length = 0;
+  runs.length = 0;
+  frames = [];
+  onClose.mockClear();
+  forgetFilterDialogParamsForTests();
+  processorSpies = (['filter', 'curves'] as const).map((name) =>
+    vi.spyOn(toolProcessors[name], 'imageProcessor').mockImplementation(() => (args) => {
+      runs.push(args);
+      const canvas = new OffscreenCanvas(SIZE.width, SIZE.height);
+      produced.push(canvas);
+      return [canvas];
+    })
+  );
+});
+
+afterEach(() => {
+  for (const spy of processorSpies) spy.mockRestore();
+});
+
+/**
+ * A white Background with layer A (black) above it, A active (or the Background), and then the
+ * dialog opened, as the menu opens it, on the document that exists by then.
+ */
+function openDialog(options: { lockA?: boolean; activeBackground?: boolean } = {}) {
+  const probeRef = { current: { dialog: null } as unknown as Probe };
+  const view = render(
+    <StoreProvider>
+      <Shell open={false} probeRef={probeRef} />
+    </StoreProvider>
+  );
+  const result: Harness = probeRef;
+  act(() => {
+    result.current.store.canvasRef.current = document.createElement('canvas');
+    result.current.store.toolOverlayRef.current = document.createElement('canvas');
+    result.current.store.previewLayers.current = {};
+  });
+  act(() => {
+    result.current.layers.createBlankLayer({ color: '#ffffff', opacity: 1, isBedrock: true, size: SIZE }, true);
+  });
+  const background = Object.values(result.current.store.layers)[0]!.id;
+  act(() => {
+    result.current.layers.createBlankLayer(
+      { color: '#000000', opacity: 1, pos: { x: 0, y: 0, ...SIZE } },
+      false,
+      background
+    );
+  });
+  const a = Object.keys(result.current.store.layers).find((id) => id !== background)!;
+  act(() => {
+    result.current.layers.setActiveLayer(options.activeBackground ? background : a);
+  });
+  if (options.lockA) {
+    act(() => {
+      result.current.layers.updateLayer(a, { locked: true }, LOCK_LAYER_ACTION);
+    });
+  }
+  const rerender = (open: boolean) =>
+    view.rerender(
+      <StoreProvider>
+        <Shell open={open} probeRef={probeRef} />
+      </StoreProvider>
+    );
+  act(() => rerender(true));
+  const close = () => act(() => rerender(false));
+  return { result, a, background, close, unmount: view.unmount };
+}
+
+/** The open dialog. */
+const dialog = (result: Harness) => {
+  const current = result.current.dialog;
+  if (!current) throw new Error('the dialog is not open');
+  return current;
+};
+
+const actions = (result: Harness) =>
+  result.current.store.history.map((entry) => [entry.actionName, entry.layerId] as const);
+const slot = (result: Harness, id: string) => result.current.store.previewLayers.current[id];
+const isFiltered = (result: Harness, id: string) => {
+  const layer = result.current.store.layers[id]!;
+  return produced.includes((layer.tmpCanvas ?? layer.bitmap) as OffscreenCanvas);
+};
+
+function flushFrame() {
+  const pending = frames;
+  frames = [];
+  act(() => {
+    for (const run of pending) run();
+  });
+}
+
+async function ok(result: Harness): Promise<RasterCommandResult> {
+  const { ok: submit } = dialog(result);
+  let returned!: RasterCommandResult;
+  await act(async () => {
+    returned = await submit();
+  });
+  return returned;
+}
+
+const codeOf = (result: RasterCommandResult) => (result.ok ? null : result.refusal.code);
+const radiusOf = (args: ToolArgs | undefined) =>
+  (args as { stack?: { filters?: { params?: { radius?: number } }[] } } | undefined)?.stack?.filters?.[0]?.params
+    ?.radius;
+
+describe('preview', () => {
+  it('previews the opening values on the next frame, through the filter processor, recording nothing', () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    expect(slot(result, a), 'nothing runs before the frame').toBeUndefined();
+
+    flushFrame();
+
+    expect(runs).toHaveLength(1);
+    expect(slot(result, a)?.toolArgs).toEqual({
+      toolName: 'filter',
+      stack: {
+        version: 2,
+        edge: 'clamp',
+        filters: [{ id: 'blur.gaussian', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 1 } }],
+      },
+    });
+    expect(actions(result), 'a preview is never a history state').toEqual(history);
+  });
+
+  it('previews only the latest of a burst of values, once', () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    runs.length = 0;
+
+    act(() => {
+      dialog(result).setParam('radius', 2);
+      dialog(result).setParam('radius', 3.04);
+      dialog(result).setParam('radius', 4.5);
+    });
+    flushFrame();
+
+    expect(runs.map(radiusOf)).toEqual([4.5]);
+    expect(radiusOf(slot(result, a)?.toolArgs)).toBe(4.5);
+  });
+
+  it('clamps and snaps what it is given to the schema', () => {
+    const { result } = openDialog();
+    act(() => dialog(result).setParam('radius', 3.04));
+    expect(dialog(result).params).toEqual({ radius: 3 });
+    act(() => dialog(result).setParam('radius', 500));
+    expect(dialog(result).params).toEqual({ radius: 64 });
+  });
+
+  it('drops a pending preview when the dialog is cancelled before its frame', () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => dialog(result).setParam('radius', 6));
+    expect(frames, 'a preview is pending').toHaveLength(1);
+    act(() => dialog(result).cancel());
+    expect(frames, 'closing cancels it').toEqual([]);
+    flushFrame();
+
+    expect(runs, 'the stale preview never ran').toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('turning Preview off shows the layer’s own pixels; turning it on previews again', () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    expect(isFiltered(result, a) || slot(result, a) !== undefined).toBe(true);
+
+    act(() => dialog(result).setPreview(false));
+    flushFrame();
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+
+    act(() => dialog(result).setPreview(true));
+    flushFrame();
+    expect(slot(result, a)?.toolArgs?.toolName).toBe('filter');
+  });
+
+  it('shows identity values as the layer’s own pixels without running the filter', () => {
+    const { result, a } = openDialog();
+    act(() => dialog(result).setParam('radius', 0.2));
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+  });
+});
+
+describe('OK and Cancel', () => {
+  it('Cancel removes the preview and records nothing', () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+
+    act(() => dialog(result).cancel());
+
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+    expect(actions(result)).toEqual(history);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('OK records one state on the layer, named for the filter, with the values the dialog holds', async () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => dialog(result).setParam('radius', 2.3));
+    flushFrame();
+
+    expect(await ok(result)).toEqual({ ok: true });
+
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    const entry = result.current.store.history.at(-1)!;
+    expect(radiusOf(entry.args as ToolArgs)).toBe(2.3);
+    expect(getHistoryItemTitle(entry)).toBe('Gaussian Blur');
+    expect(slot(result, a), 'the preview is replaced by the commit').toBeUndefined();
+    expect(runs.map(radiusOf), 'the preview, then the commit').toEqual([2.3, 2.3]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('OK commits the latest values even when their preview has not run yet', async () => {
+    const { result } = openDialog();
+    flushFrame();
+    act(() => dialog(result).setParam('radius', 9));
+
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(9);
+    flushFrame();
+    expect(frames).toEqual([]);
+  });
+
+  it('OK with Preview off still commits', async () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => dialog(result).setPreview(false));
+    flushFrame();
+
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+  });
+
+  it('OK with identity values records nothing and closes', async () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => dialog(result).setParam('radius', 0.1));
+    flushFrame();
+
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual(history);
+    expect(slot(result, a)).toBeUndefined();
+    expect(runs).toEqual([]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('works on the Background, in place', async () => {
+    const { result, background } = openDialog({ activeBackground: true });
+    const history = actions(result);
+    flushFrame();
+    expect(slot(result, background)?.toolArgs?.toolName).toBe('filter');
+
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, background]]);
+    expect(result.current.store.layers[background]!.isBedrock).toBe(true);
+  });
+
+  it('refuses a locked layer with its reason: no preview, and OK records nothing', async () => {
+    const { result, a } = openDialog({ lockA: true });
+    const history = actions(result);
+    flushFrame();
+
+    expect(dialog(result).status?.code).toBe('locked');
+    expect(dialog(result).status?.message).toBe(
+      'Gaussian Blur cannot change a locked layer. Unlock it in the Layers panel first.'
+    );
+    expect(slot(result, a)).toBeUndefined();
+    expect(codeOf(await ok(result))).toBe('locked');
+    expect(actions(result)).toEqual(history);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('remembers the values of the last OK per filter, not of a Cancel', async () => {
+    expect(initialFilterDialogParams('blur.gaussian')).toEqual({ radius: 1 });
+    const first = openDialog();
+    act(() => dialog(first.result).setParam('radius', 5));
+    expect(await ok(first.result)).toEqual({ ok: true });
+    first.unmount();
+    expect(initialFilterDialogParams('blur.gaussian')).toEqual({ radius: 5 });
+
+    const second = openDialog();
+    expect(dialog(second.result).params).toEqual({ radius: 5 });
+    act(() => dialog(second.result).setParam('radius', 7));
+    act(() => dialog(second.result).cancel());
+    expect(initialFilterDialogParams('blur.gaussian')).toEqual({ radius: 5 });
+  });
+});
+
+describe('the session owns only the preview it installed', () => {
+  it.each(['Cancel, then OK', 'OK, then Cancel'] as const)(
+    'a newer preview in the same slot survives the old session’s %s and the unmount; nothing is recorded',
+    async (order) => {
+      const { result, a, close } = openDialog();
+      flushFrame();
+      const installed = slot(result, a);
+      const history = actions(result);
+      const stale = dialog(result);
+
+      // Written through `tempUpdateLayer` exactly as Curves would write it.
+      act(() => {
+        expect(result.current.layers.tempUpdateLayer({ id: a, toolArgs: curves })).toBe(true);
+      });
+      const newer = slot(result, a);
+      expect(newer).not.toBe(installed);
+
+      let applied!: RasterCommandResult;
+      const submit = async () => {
+        await act(async () => {
+          applied = await stale.ok();
+        });
+      };
+      if (order === 'Cancel, then OK') {
+        act(() => stale.cancel());
+        await submit();
+      } else {
+        await submit();
+        act(() => stale.cancel());
+      }
+      close();
+
+      expect(codeOf(applied)).toBe('nothing-to-apply');
+      expect(slot(result, a), 'the newer preview is still there').toBe(newer);
+      expect(actions(result)).toEqual(history);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('control: while the session owns the slot, the unmount removes its preview', () => {
+    const { result, a, close } = openDialog();
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    close();
+    expect(slot(result, a)).toBeUndefined();
+  });
+
+  it('another layer becoming active ends the session: its preview goes, nothing is recorded', () => {
+    const { result, a, background } = openDialog();
+    flushFrame();
+    const history = actions(result);
+    act(() => result.current.layers.setActiveLayer(background));
+    expect(slot(result, a)).toBeUndefined();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(actions(result)).toEqual(history);
+  });
+});
+
+describe('the dialog’s preview is a filter draft to the rest of the app', () => {
+  it('the tool switch’s discard ends the session and removes its preview', () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    const history = actions(result);
+    act(() => discardFilterGalleryDrafts());
+    expect(slot(result, a)).toBeUndefined();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('a layer command discards it first: only the command is recorded', () => {
+    const { result, a, background } = openDialog();
+    flushFrame();
+    const history = actions(result);
+    act(() => {
+      discardFilterGalleryDraftsBeforeLayerCommand();
+      result.current.layers.createBlankLayer({ color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, ...SIZE } }, false, a);
+    });
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+    expect(actions(result)).toEqual([...history, [NEW_LAYER_ACTION, expect.any(String)]]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    void background;
+  });
+
+  it('the export flush leaves it out and keeps it previewing; OK then commits it once', async () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    const installed = slot(result, a);
+    const history = actions(result);
+    expect([...filterGalleryDraftPreviews()]).toEqual([installed]);
+
+    let returned!: ReturnType<Harness['current']['layers']['commitDirtyTool']>;
+    act(() => {
+      returned = result.current.layers.commitDirtyTool();
+    });
+
+    const exported = returned?.[a];
+    expect(produced.includes((exported?.tmpCanvas ?? exported?.bitmap) as OffscreenCanvas)).toBe(false);
+    expect(actions(result), 'export records nothing').toEqual(history);
+    expect(slot(result, a)).toBe(installed);
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+  });
+
+  it('the autosave snapshot leaves it out and keeps it previewing', () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    const installed = slot(result, a);
+    const history = actions(result);
+
+    let snapshot!: ReturnType<Harness['current']['layers']['getLayersForAutosave']>;
+    act(() => {
+      snapshot = result.current.layers.getLayersForAutosave();
+    });
+
+    const saved = snapshot?.[a];
+    expect(produced.includes((saved?.tmpCanvas ?? saved?.bitmap) as OffscreenCanvas)).toBe(false);
+    expect(slot(result, a)).toBe(installed);
+    expect(actions(result)).toEqual(history);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

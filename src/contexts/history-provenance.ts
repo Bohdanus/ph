@@ -4,8 +4,9 @@ import {
   SET_LAYER_OPACITY_ACTION,
   TOOL_ACTION,
 } from '../util/constants.ts';
-import type { DurableEntryProvenance } from './history-model.ts';
+import type { DurableEntryProvenance, DurableOperation } from './history-model.ts';
 import type { HistoryItem } from './history-types.ts';
+import { getFilterDefinition, isRegisteredFilterType } from '../filters/filter-registry.ts';
 
 function readDataProperty(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object') return undefined;
@@ -35,11 +36,37 @@ export function durableEntryProvenance(item: HistoryItem): DurableEntryProvenanc
 }
 
 /**
+ * The History panel's name for a tool's args (PEWORK-245): the filter's label for a version 2
+ * filter stack of exactly one filter, which is what a filter command's dialog applies ("Gaussian
+ * Blur"); otherwise the tool's name, as before, so a Filter Gallery state is still "filter".
+ * Derived from the stored args alone, so the legacy row and the durable entry name it the same.
+ */
+export function toolArgsHistoryTitle(args: unknown): string | undefined {
+  const toolName = readDataProperty(args, 'toolName');
+  if (typeof toolName !== 'string') return undefined;
+  if (toolName !== 'filter') return toolName;
+  const stack = readDataProperty(args, 'stack');
+  const filters = readDataProperty(stack, 'filters');
+  if (readDataProperty(stack, 'version') !== 2 || !Array.isArray(filters) || filters.length !== 1) return toolName;
+  const type = readDataProperty(filters[0], 'type');
+  return isRegisteredFilterType(type) ? getFilterDefinition(type).label : toolName;
+}
+
+/**
  * The durable equivalent of `getHistoryItemTitle`. A bare TOOL_ACTION remains
  * untitled, matching the legacy panel rather than inventing the word "tool".
+ * A raster processor's entry is named from its stored args (`toolArgsHistoryTitle`), as the
+ * legacy row is.
  */
-export function durableEntryTitle(provenance: DurableEntryProvenance): string | undefined {
-  if (provenance.toolName !== undefined) return provenance.toolName;
+export function durableEntryTitle(
+  provenance: DurableEntryProvenance,
+  operation?: DurableOperation
+): string | undefined {
+  if (provenance.toolName !== undefined) {
+    return operation?.kind === 'apply-raster-processor' && provenance.actionName === TOOL_ACTION
+      ? toolArgsHistoryTitle(operation.args)
+      : provenance.toolName;
+  }
   if (provenance.actionName === TOOL_ACTION) return undefined;
   if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
   if (provenance.actionName === SET_LAYER_OPACITY_ACTION) return 'set layer opacity';

@@ -24,6 +24,10 @@ import {
 } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
+import { useIsMobileViewport } from '../../hooks/useMediaQuery.ts';
+import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
+import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
+import FilterDialog from '../FilterDialog/FilterDialog.tsx';
 
 /**
  * One item of a menu host.
@@ -153,8 +157,35 @@ const ADJUSTMENTS_ITEMS: readonly MenuHostItem[] = [
   { label: 'Threshold' },
 ];
 
+/**
+ * `Filter`'s command submenus, from `FILTER_MENU`: one per category (`menuPath`'s middle item), in
+ * the order the first command of each appears, each holding its commands in `FILTER_MENU`'s order.
+ */
+const FILTER_SUBMENUS: readonly Readonly<{ label: string; items: readonly FilterMenuType[] }>[] = FILTER_MENU.reduce<
+  { label: string; items: FilterMenuType[] }[]
+>((submenus, type) => {
+  const label = getFilterDefinition(type).menuPath[1]!;
+  const submenu = submenus.find((candidate) => candidate.label === label);
+  if (submenu) submenu.items.push(type);
+  else submenus.push({ label, items: [type] });
+  return submenus;
+}, []);
+
 const DesktopHeader = () => {
-  const [{ fileName, totalSize, documentFrame, hasImage, selections, viewState, setViewState }] = useStore();
+  const [
+    {
+      fileName,
+      totalSize,
+      documentFrame,
+      hasImage,
+      selections,
+      viewState,
+      setViewState,
+      layers,
+      activeLayerId,
+      previewLayers,
+    },
+  ] = useStore();
   const { commitDirtyTool } = useLayers();
   const { goToTool, setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
@@ -170,6 +201,11 @@ const DesktopHeader = () => {
   // `image` to `edit` cannot leave a stale submenu expanded — and it is deliberately not
   // two booleans, because a single value cannot disagree with itself.
   const [openSubmenu, setOpenSubmenu] = useState<string | null>(null);
+  // The open filter command's dialog. The header stays mounted below 768px (only hidden), so the
+  // phone viewport closes the dialog here: there is no phone layout for it. Unmounting it cancels.
+  const [filterDialog, setFilterDialog] = useState<FilterMenuType | null>(null);
+  const isMobile = useIsMobileViewport();
+  if (isMobile && filterDialog !== null) setFilterDialog(null);
   const fileMenuRef = useRef<HTMLLIElement>(null);
   const imageMenuRef = useRef<HTMLLIElement>(null);
   const editMenuRef = useRef<HTMLLIElement>(null);
@@ -258,6 +294,27 @@ const DesktopHeader = () => {
   // click that silently does nothing. A refusal only known by trying goes to the footer instead.
   const adjustmentCommandRefusals: Record<AdjustmentCommand, string | null> = {
     invert: hasImage ? (invertRefusal?.message ?? null) : null,
+  };
+
+  // A filter command's reason, known before the click, shown the way an adjustment's is. The checks
+  // are `rasterCommandRefusal`'s for `filter`, named for the command; the dialog checks again.
+  const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  const filterCommandRefusal = (type: FilterMenuType): string | null =>
+    hasImage
+      ? (rasterCommandRefusal(
+          'filter',
+          {
+            layer: activeLayer,
+            layers,
+            foreignPreview: Boolean(activeLayer && previewLayers.current[activeLayer.id]),
+          },
+          getFilterDefinition(type).label
+        )?.message ?? null)
+      : null;
+
+  const openFilterDialog = (type: FilterMenuType) => {
+    closeMenus();
+    setFilterDialog(type);
   };
 
   const handleAdjustmentCommand = (command: AdjustmentCommand) => {
@@ -566,9 +623,14 @@ const DesktopHeader = () => {
           )}
         </li>
         {/* Adobe's `Filter` menu opens the Filter Gallery from `Filter ▸ Filter Gallery`
-            (https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html).
-            It is the one item here because it is the one filter surface that works end to end; the
-            individual filter commands Adobe lists under it are not offered until each is verified. */}
+            (https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html),
+            and the filter categories follow it: Gaussian Blur is `Filter ▸ Blur ▸ Gaussian Blur…`
+            (https://helpx.adobe.com/photoshop/using/filter-effects-reference.html,
+            https://helpx.adobe.com/photoshop/desktop/effects-filters/blur-sharpen-filters/overview-of-adding-blur-to-images.html).
+            Those two pages could not be fetched for PEWORK-245 (HTTP 403), so the names are the widely
+            documented ones; see `FILTER_MENU`. Only commands that work end to end are offered, one
+            category submenu each, from `FILTER_MENU`; the commands Adobe lists that are not built yet
+            are not shown until each is verified. */}
         <li className="relative" ref={filterMenuRef}>
           <button
             className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
@@ -596,7 +658,65 @@ const DesktopHeader = () => {
                   Filter Gallery…
                 </button>
               </li>
+              {FILTER_SUBMENUS.map(({ label, items }) => {
+                const slug = slugifyToolLabel(label);
+                const submenuId = `filter-${slug}`;
+                return (
+                  <li className="relative" key={submenuId}>
+                    <button
+                      className={MENU_ITEM_BUTTON}
+                      type="button"
+                      aria-haspopup="true"
+                      aria-expanded={openSubmenu === submenuId}
+                      onClick={() => toggleSubmenu(submenuId)}
+                      data-testid={`filter-menu-${slug}-button`}
+                    >
+                      {label}
+                    </button>
+                    {openSubmenu === submenuId && (
+                      <ul
+                        className="absolute left-full top-0 z-20 m-0 min-w-[200px] list-none rounded border border-gray-300 bg-white py-2 shadow-lg dark:border-gray-600 dark:bg-gray-800"
+                        data-testid={`filter-menu-${slug}`}
+                      >
+                        {items.map((type) => {
+                          const definition = getFilterDefinition(type);
+                          const itemSlug = slugifyToolLabel(definition.label);
+                          const refusal = filterCommandRefusal(type);
+                          const reasonId = `filter-menu-${itemSlug}-reason`;
+                          return (
+                            <li key={type}>
+                              <button
+                                className={MENU_ITEM_BUTTON}
+                                type="button"
+                                disabled={!hasImage || refusal !== null}
+                                title={refusal ?? undefined}
+                                aria-describedby={refusal !== null ? reasonId : undefined}
+                                onClick={() => openFilterDialog(type)}
+                                data-testid={`filter-menu-${itemSlug}-button`}
+                              >
+                                {definition.menuPath.at(-1)}
+                              </button>
+                              {refusal !== null && (
+                                <p
+                                  id={reasonId}
+                                  className="m-0 max-w-[260px] px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                                  data-testid={`filter-menu-${itemSlug}-reason`}
+                                >
+                                  {refusal}
+                                </p>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+          )}
+          {filterDialog !== null && (
+            <FilterDialog key={filterDialog} type={filterDialog} onClose={() => setFilterDialog(null)} />
           )}
         </li>
         <li className="relative" ref={editMenuRef}>

@@ -9,9 +9,12 @@ import {
   FILTER_EDGE_MODES,
   getFilterDefinition,
   isRegisteredFilterType,
+  paramScale,
+  type FilterAlgorithm,
   type FilterEdgeMode,
   type FilterParamSchema,
   type FilterParams,
+  type FilterRaster,
   type RegisteredFilterType,
 } from './filter-registry.ts';
 import type { Layer } from '../contexts/layer-types.ts';
@@ -27,8 +30,9 @@ import type { Layer } from '../contexts/layer-types.ts';
  *
  * Two readers:
  * - `readStoredFilterStack` reads history and saved state. It is strict: an unknown version, type
- *   or algo, a parameter that is missing, unknown, not an integer, off its step or out of range, or
- *   any malformed field throws `FilterContractError` naming the entry. Nothing is dropped, so a
+ *   or algo, a parameter that is missing, unknown, not a value of its type (an integer, or a decimal
+ *   with its number of digits), off its step or out of range, or any malformed field throws
+ *   `FilterContractError` naming the entry. Nothing is dropped, so a
  *   document never reopens with a filter silently not applied.
  * - `normalizeFilterStackV2` reads what a panel holds. It is lenient: it drops what it cannot use,
  *   fills and clamps parameters, and upgrades to the current algorithm, because what it returns is
@@ -100,8 +104,33 @@ const own = (record: Record<string, unknown>, key: string): unknown =>
 const isEntryId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 64;
 
-const isOnGrid = (value: number, schema: FilterParamSchema) =>
-  Number.isSafeInteger(value) && value >= schema.min && value <= schema.max && (value - schema.min) % schema.step === 0;
+/**
+ * `value` in whole units of `schema` (`paramScale`), or null when it is not exactly a value of the
+ * schema's type: an integer for `integer`, the double nearest a decimal with `decimals` digits for
+ * `decimal`. `u / scale` is correctly rounded, so it gives back `value` exactly when `value` is the
+ * nearest double to `u / scale`, in every engine.
+ */
+const toUnits = (value: number, schema: FilterParamSchema): number | null => {
+  const scale = paramScale(schema);
+  const units = Math.round(value * scale);
+  return Number.isSafeInteger(units) && units / scale === value ? units : null;
+};
+
+const isOnGrid = (value: number, schema: FilterParamSchema) => {
+  const units = toUnits(value, schema);
+  const min = toUnits(schema.min, schema);
+  const max = toUnits(schema.max, schema);
+  const step = toUnits(schema.step, schema);
+  return (
+    units !== null &&
+    min !== null &&
+    max !== null &&
+    step !== null &&
+    units >= min &&
+    units <= max &&
+    (units - min) % step === 0
+  );
+};
 
 function readFilters(raw: Record<string, unknown>): unknown[] {
   const filters = own(raw, 'filters');
@@ -165,7 +194,7 @@ function readStoredParams(
     if (typeof value !== 'number' || !isOnGrid(value, schema)) {
       throw new FilterContractError(
         'bad-param',
-        `"${schema.key}" is ${JSON.stringify(value) ?? 'missing'}; it must be an integer from ${schema.min} to ${schema.max} in steps of ${schema.step}.`,
+        `"${schema.key}" is ${JSON.stringify(value) ?? 'missing'}; it must be ${schema.type === 'integer' ? 'an integer' : `a number with at most ${schema.decimals} decimal${schema.decimals === 1 ? '' : 's'}`} from ${schema.min} to ${schema.max} in steps of ${schema.step}.`,
         where
       );
     }
@@ -220,12 +249,20 @@ export function readStoredFilterStack(input: unknown): StoredFilterStack {
   );
 }
 
-/** `value` as a valid setting of `schema`: missing or non-numeric is the default, the rest snaps and clamps. */
+/**
+ * `value` as a valid setting of `schema`: missing or non-numeric is the default, the rest clamps and
+ * snaps to the nearest step, in whole units so a decimal comes back as the double the strict reader
+ * accepts (2.3, not 2.3000000000000003).
+ */
 export function clampFilterParam(value: unknown, schema: FilterParamSchema): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return schema.default;
-  const clamped = Math.min(schema.max, Math.max(schema.min, value));
-  const snapped = schema.min + Math.round((clamped - schema.min) / schema.step) * schema.step;
-  return snapped > schema.max ? snapped - schema.step : snapped;
+  const scale = paramScale(schema);
+  const min = Math.round(schema.min * scale);
+  const max = Math.round(schema.max * scale);
+  const step = Math.round(schema.step * scale);
+  const units = Math.min(max, Math.max(min, Math.round(value * scale)));
+  const snapped = min + Math.round((units - min) / step) * step;
+  return (snapped > max ? snapped - step : snapped) / scale;
 }
 
 const defaultParams = (type: RegisteredFilterType): FilterParams =>
@@ -351,17 +388,33 @@ export function replaceByCoverage(
 }
 
 /**
- * Runs a version 2 stack on the CPU: every enabled filter in order on the WHOLE raster (pixels
- * outside the selection included, so a neighbourhood filter reads them), then the selection once,
- * by `replaceByCoverage`. Returns new pixels; `original` is not touched. The stack must come from
- * `readStoredFilterStack` or `normalizeFilterStackV2`.
+ * Runs one filter's algorithm on a whole raster. The CPU reference is `runFilterCpu`; the filter
+ * processor passes one that tries the algorithm's GPU form first (`tools/filter.ts`). Either way the
+ * bytes are the CPU function's: a GPU form is registered only when it is byte-identical.
  */
-export function applyFilterStackV2Cpu(
+export type FilterAlgorithmRun = (
+  algorithm: FilterAlgorithm,
+  raster: FilterRaster,
+  params: FilterParams,
+  edge: FilterEdgeMode
+) => Uint8ClampedArray;
+
+export const runFilterCpu: FilterAlgorithmRun = (algorithm, raster, params, edge) =>
+  algorithm.cpu(raster, params, edge);
+
+/**
+ * Runs a version 2 stack: every enabled filter in order on the WHOLE raster (pixels outside the
+ * selection included, so a neighbourhood filter reads them), each through `run`, then the selection
+ * once, by `replaceByCoverage`. Returns new pixels; `original` is not touched. The stack must come
+ * from `readStoredFilterStack` or `normalizeFilterStackV2`.
+ */
+export function applyFilterStackV2(
   original: Uint8ClampedArray,
   width: number,
   height: number,
   stack: FilterStackV2,
-  mask: Uint8Array | null
+  mask: Uint8Array | null,
+  run: FilterAlgorithmRun = runFilterCpu
 ): Uint8ClampedArray {
   if (!Number.isInteger(width) || !Number.isInteger(height) || original.length !== width * height * 4) {
     throw new RangeError('The raster size does not match its pixels.');
@@ -376,8 +429,28 @@ export function applyFilterStackV2Cpu(
         id: entry.id,
       });
     }
-    current = algorithm.cpu({ width, height, data: current }, entry.params, stack.edge);
+    current = run(algorithm, { width, height, data: current }, entry.params, stack.edge);
   });
   if (current === original) return original.slice();
   return mask ? replaceByCoverage(original, current, mask) : current;
+}
+
+/** `applyFilterStackV2` on the CPU reference alone. */
+export const applyFilterStackV2Cpu = (
+  original: Uint8ClampedArray,
+  width: number,
+  height: number,
+  stack: FilterStackV2,
+  mask: Uint8Array | null
+): Uint8ClampedArray => applyFilterStackV2(original, width, height, stack, mask, runFilterCpu);
+
+/**
+ * Whether applying `stack` would leave every pixel as it is: each enabled filter's parameters are
+ * its identity (`FilterDefinition.isIdentity`), or none is enabled. Coverage of an unchanged raster
+ * is the raster, so the selection does not matter. Apply records nothing for such a stack.
+ */
+export function isIdentityFilterStack(stack: FilterStackV2): boolean {
+  return stack.filters.every(
+    (entry) => !entry.enabled || getFilterDefinition(entry.type).isIdentity?.(entry.params) === true
+  );
 }

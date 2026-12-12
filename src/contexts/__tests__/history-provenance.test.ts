@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { durableEntryProvenance, durableEntryTitle } from '../history-provenance.ts';
+import { durableEntryProvenance, durableEntryTitle, toolArgsHistoryTitle } from '../history-provenance.ts';
 import {
   freezeDurableDocument,
   cloneDurableDocument,
@@ -521,5 +521,79 @@ describe('missing provenance falls back gracefully', () => {
 
     // Should fall back to legacy because disabled state mismatch
     expect(projection.source).toBe('legacy');
+  });
+});
+
+/**
+ * PEWORK-245. A filter command's state is named for its filter, from the stored args alone, in the
+ * legacy row and the durable entry alike, so the panel keeps its durable projection. A Filter
+ * Gallery state (a version 1 stack, or any stack of more than one filter) is still "filter".
+ */
+describe('filter command titles', () => {
+  const gaussianArgs = {
+    toolName: 'filter',
+    stack: {
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'blur.gaussian', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 2 } }],
+    },
+  };
+  const galleryArgs = {
+    toolName: 'filter',
+    stack: { version: 1, filters: [{ id: 'f1', type: 'adjustment.invert', enabled: true }] },
+  };
+  const twoFilterArgs = {
+    toolName: 'filter',
+    stack: {
+      ...gaussianArgs.stack,
+      filters: [...gaussianArgs.stack.filters, { ...gaussianArgs.stack.filters[0]!, id: 'second' }],
+    },
+  };
+  const unknownTypeArgs = {
+    toolName: 'filter',
+    stack: { ...gaussianArgs.stack, filters: [{ ...gaussianArgs.stack.filters[0]!, type: 'blur.unknown' }] },
+  };
+
+  it.each([
+    ['a version 2 stack of one Gaussian Blur', gaussianArgs, 'Gaussian Blur'],
+    ['a Filter Gallery stack (version 1)', galleryArgs, 'filter'],
+    ['a version 2 stack of two filters', twoFilterArgs, 'filter'],
+    ['a version 2 stack of an unregistered type', unknownTypeArgs, 'filter'],
+    ['another tool', { toolName: 'brush' }, 'brush'],
+  ] as const)('%s is titled "%s" in both projections', (_label, args, title) => {
+    const item = createMockHistoryItem({ id: 'hist-1', args: args as never });
+    expect(toolArgsHistoryTitle(args)).toBe(title);
+    expect(getHistoryItemTitle(item)).toBe(title);
+
+    const entry = createDurableEntry({
+      id: 'hist-1',
+      provenance: durableEntryProvenance(item),
+      operation: {
+        kind: 'apply-raster-processor',
+        layerId: 'layer-1',
+        processorId: args.toolName,
+        version: 1,
+        args: args as never,
+      },
+    });
+    expect(durableEntryTitle(entry.provenance!, entry.operation)).toBe(title);
+
+    const durableDoc = createDurableDocument([entry]);
+    const projection = selectHistoryPanelProjection({
+      history: [item],
+      historyIndex: 0,
+      documentId: durableDoc.documentId,
+      documentRevision: durableDoc.documentRevision,
+      branchRevision: durableDoc.branchRevision,
+      durableStatus: 'current',
+      durableDocument: durableDoc,
+    });
+    expect(projection.source).toBe('durable');
+    expect(projection.rows.map((row) => row.title)).toEqual([title]);
+  });
+
+  it('a durable entry without its operation keeps the tool name', () => {
+    const item = createMockHistoryItem({ args: gaussianArgs as never });
+    expect(durableEntryTitle(durableEntryProvenance(item))).toBe('filter');
   });
 });
