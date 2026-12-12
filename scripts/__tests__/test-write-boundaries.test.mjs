@@ -25,6 +25,11 @@ const REVIEWED = {
     scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
     patterns: `subprocess:execFileSync=1`,
   },
+  'reconcile-report.test.mjs': {
+    scope:
+      'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
+    patterns: ``,
+  },
   'report-unreachable-modules.test.mjs': {
     scope:
       'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
