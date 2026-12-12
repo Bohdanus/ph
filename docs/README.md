@@ -82,6 +82,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                         | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
+| [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                   | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
 | [`implementation/ph-webgpu-f16-fidelity.md`](implementation/ph-webgpu-f16-fidelity.md)                 | rgba16float bit-fidelity probe, measured per adapter, and the runner each text_11 gate needs         |
