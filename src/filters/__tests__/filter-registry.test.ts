@@ -151,6 +151,7 @@ describe('filter registry', () => {
       '../box-blur.ts',
       '../gaussian.ts',
       '../unsharp-mask.ts',
+      '../deterministic-math.ts',
       '../webgl2-filter-runner.ts',
       '../../tools/invert.ts',
       '../../tools/filter.ts',
@@ -161,9 +162,13 @@ describe('filter registry', () => {
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/\/\/.*$/gm, '');
       expect(
-        source.match(/Math\.(exp|expm1|pow|sin|cos|tan|asin|acos|atan2?|log\w*|sqrt|cbrt|hypot|random)\b/g),
+        source.match(
+          /Math\.(exp|expm1|pow|sin|cos|tan|sinh|cosh|tanh|asin|acos|atan2?|asinh|acosh|atanh|log\w*|sqrt|cbrt|hypot|random)\b/g
+        ),
         module
       ).toBeNull();
+      // `**` is a library power in disguise: engines may approximate it too.
+      expect(source.match(/\*\*/g), `${module}: **`).toBeNull();
     }
   });
 });
