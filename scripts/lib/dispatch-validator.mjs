@@ -1,0 +1,441 @@
+/**
+ * PEWORK-273 (ARCH-12-D01): a deterministic, read-only dispatch-eligibility validator for King work items.
+ *
+ * WHY. The King claim RPC checks that a card is Proposed, not that its dependencies are met, and the raw
+ * `dependencies` column mixes real prerequisites with design links, verification links and decision links. A
+ * hard cycle (the 250-256 cluster is one) can therefore never be dispatched, and a card whose "dependency" is a
+ * free-text or foreign id can look ready. This module takes a SNAPSHOT of rows plus an explicit edge
+ * classification and reports, for every row, whether it may be dispatched and exactly why not. It never reads
+ * or writes a database, never mutates a status, an edge or a sequence, and never infers completion from prose.
+ *
+ * INPUT (plain JSON, so it can be produced by one read-only SELECT and replayed from a file):
+ *   {
+ *     version?: string,                 // free label for the snapshot
+ *     now: string,                      // ISO time: the only clock; the module reads none
+ *     phase?: 'dispatch' | 'closure',   // dispatch (default): hard + decision edges gate; closure adds verification
+ *     rows: [{ code, id, state, ownerAgentId?, attempt?, claimedUntil?, evidence?, dependencies: string[] }],
+ *     classification?: { 'FROM>TO': 'hard' | 'related' | 'decision' | 'verification' },   // default hard
+ *     partialReceipts?: [{ code, slice, acceptedBy: string[] }],   // an explicit, slice-matched partial completion
+ *     knownShas?: string[]              // commits known to be on the canonical branch, to spot stale receipts
+ *   }
+ *
+ * RULES (each is a stable reason code on the row):
+ *  - Only `Proposed` rows are ever dispatchable. `Done`, `Review` (Review is NOT Done), claimed, in-progress and
+ *    expired-claim rows are reported with their own lane and reason; an expired claim is never stolen here.
+ *  - A `Proposed` row that already carries landed-looking evidence (a commit id) is the RECONCILIATION lane: it
+ *    is reported, not dispatched. With `knownShas`, a receipt that is not on the canonical branch is also flagged.
+ *    Any 9-40 character hex word counts, an all-digit CI run id included: a false positive only keeps a row out of
+ *    dispatch (fails closed), which is the safe direction.
+ *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
+ *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
+ *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
+ *    that does not exist, a decision id (PEDEC-), a bare number that could be a Notion number or a PEWORK number,
+ *    or a foreign `source:id`. Unknown is never read as satisfied and never guessed by case or whitespace.
+ *  - A hard dependency that is not Done blocks, unless an explicit partial receipt names that dependency, a
+ *    non-empty slice, and this very row in `acceptedBy`.
+ *  - A row in a hard cycle (a strongly connected component of more than one row, or a self-loop) is blocked.
+ *
+ * OUTPUT is fully deterministic: rows sorted by code (prefix, then number), every list sorted, no timestamps of
+ * its own, and a sha256 digest of the canonical input so a result can be tied to the snapshot it came from.
+ * `proposedEdgeDeltas` only PROPOSES a classification that breaks every hard cycle (the back edges by code order,
+ * demoted to `related`) and checks the result is acyclic; applying it needs owner approval and is not done here.
+ */
+import { createHash } from 'node:crypto';
+
+export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verification']);
+export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
+
+const SHA = /\b[0-9a-f]{9,40}\b/g;
+
+/** Order codes by prefix text, then by the number after the last '-' (PEWORK-9 before PEWORK-10). */
+export function compareCodes(a, b) {
+  const split = (code) => {
+    const m = /^(.*?)(\d+)$/.exec(code);
+    return m ? [m[1], Number(m[2])] : [code, -1];
+  };
+  const [pa, na] = split(a);
+  const [pb, nb] = split(b);
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  if (na !== nb) return na - nb;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+
+function fail(message) {
+  throw new TypeError(`dispatch-validator: ${message}`);
+}
+
+function validateShape(snapshot) {
+  if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) fail('snapshot must be an object');
+  if (!isNonEmptyString(snapshot.now) || Number.isNaN(Date.parse(snapshot.now))) fail('now must be an ISO time string');
+  if (!Array.isArray(snapshot.rows)) fail('rows must be an array');
+  if (snapshot.phase !== undefined && snapshot.phase !== 'dispatch' && snapshot.phase !== 'closure')
+    fail('phase must be dispatch or closure');
+  for (const [i, row] of snapshot.rows.entries()) {
+    if (typeof row !== 'object' || row === null) fail(`rows[${i}] must be an object`);
+    if (!Array.isArray(row.dependencies)) fail(`rows[${i}].dependencies must be an array`);
+  }
+}
+
+/** sha256 over the canonical form of everything that can change a result. */
+export function snapshotDigest(snapshot) {
+  const canonical = {
+    version: snapshot.version ?? null,
+    now: snapshot.now,
+    phase: snapshot.phase ?? 'dispatch',
+    rows: [...snapshot.rows]
+      .map((r) => ({
+        code: r.code ?? null,
+        id: r.id ?? null,
+        state: r.state ?? null,
+        ownerAgentId: r.ownerAgentId ?? null,
+        attempt: r.attempt ?? null,
+        claimedUntil: r.claimedUntil ?? null,
+        evidence: r.evidence ?? null,
+        dependencies: [...r.dependencies].map(String).sort(),
+      }))
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id))),
+    classification: Object.fromEntries(
+      Object.entries(snapshot.classification ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
+    ),
+    partialReceipts: [...(snapshot.partialReceipts ?? [])]
+      .map((p) => ({ code: p.code, slice: p.slice, acceptedBy: [...(p.acceptedBy ?? [])].sort() }))
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.slice).localeCompare(String(b.slice))),
+    knownShas: [...(snapshot.knownShas ?? [])].sort(),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+/**
+ * Strongly connected components by an iterative Tarjan (no recursion, so a 100k-long chain cannot overflow the
+ * stack). `nodes` is a sorted array of ids; `edges` maps id -> sorted array of ids. Returns components in
+ * reverse topological order of the condensation (a component's dependencies come first), each sorted.
+ */
+export function stronglyConnectedComponents(nodes, edges) {
+  const index = new Map();
+  const low = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const components = [];
+  let counter = 0;
+  for (const root of nodes) {
+    if (index.has(root)) continue;
+    const work = [[root, 0]];
+    index.set(root, counter);
+    low.set(root, counter);
+    counter += 1;
+    stack.push(root);
+    onStack.add(root);
+    while (work.length > 0) {
+      const frame = work[work.length - 1];
+      const [node, next] = frame;
+      const out = edges.get(node) ?? [];
+      if (next < out.length) {
+        frame[1] += 1;
+        const to = out[next];
+        if (!index.has(to)) {
+          index.set(to, counter);
+          low.set(to, counter);
+          counter += 1;
+          stack.push(to);
+          onStack.add(to);
+          work.push([to, 0]);
+        } else if (onStack.has(to)) {
+          low.set(node, Math.min(low.get(node), index.get(to)));
+        }
+      } else {
+        if (low.get(node) === index.get(node)) {
+          const component = [];
+          let popped;
+          do {
+            popped = stack.pop();
+            onStack.delete(popped);
+            component.push(popped);
+          } while (popped !== node);
+          components.push(component.sort(compareCodes));
+        }
+        work.pop();
+        if (work.length > 0) {
+          const parent = work[work.length - 1][0];
+          low.set(parent, Math.min(low.get(parent), low.get(node)));
+        }
+      }
+    }
+  }
+  return components;
+}
+
+const edgeKey = (from, to) => `${from}>${to}`;
+
+function classifyToken(token) {
+  if (typeof token !== 'string' || token.length === 0) return 'malformed-token';
+  if (token !== token.trim()) return 'malformed-token';
+  if (/^\d+$/.test(token)) return 'ambiguous-number';
+  if (/^PEDEC-\d+$/.test(token)) return 'decision-id';
+  if (token.includes(':')) return 'foreign-namespace';
+  return 'unknown-code';
+}
+
+function cyclicComponents(components, edges) {
+  return components.filter((c) => c.length > 1 || (edges.get(c[0]) ?? []).includes(c[0]));
+}
+
+function graphOf(codes, edgeList, keep) {
+  const edges = new Map(codes.map((c) => [c, []]));
+  for (const e of edgeList) if (keep(e)) edges.get(e.from).push(e.to);
+  for (const list of edges.values()) list.sort(compareCodes);
+  return edges;
+}
+
+/** The typed edge deltas that would make the hard graph acyclic: hard edges that point to a later code, inside a cycle. */
+function proposeDeltas(codes, edgeList, hardCycles) {
+  const inCycle = new Map();
+  hardCycles.forEach((members, i) => members.forEach((m) => inCycle.set(m, i)));
+  const deltas = [];
+  for (const e of edgeList) {
+    if (e.kind !== 'hard' || !inCycle.has(e.from) || inCycle.get(e.from) !== inCycle.get(e.to)) continue;
+    if (e.from === e.to || compareCodes(e.to, e.from) > 0) {
+      deltas.push({
+        from: e.from,
+        to: e.to,
+        was: 'hard',
+        proposed: 'related',
+        basis: e.from === e.to ? 'self-loop' : 'back-edge-by-code-order',
+        needsOwnerApproval: true,
+      });
+    }
+  }
+  deltas.sort((a, b) => compareCodes(a.from, b.from) || compareCodes(a.to, b.to));
+  const demoted = new Set(deltas.map((d) => edgeKey(d.from, d.to)));
+  const after = graphOf(codes, edgeList, (e) => e.kind === 'hard' && !demoted.has(edgeKey(e.from, e.to)));
+  const stillCyclic = cyclicComponents(stronglyConnectedComponents(codes, after), after);
+  return { deltas, hardAcyclicAfterDeltas: stillCyclic.length === 0 };
+}
+
+/** Validate a snapshot; see the file header. Pure: the same input always gives the same output. */
+export function validateDispatch(snapshot) {
+  validateShape(snapshot);
+  const now = Date.parse(snapshot.now);
+  const phase = snapshot.phase ?? 'dispatch';
+  const classification = snapshot.classification ?? {};
+  const receipts = snapshot.partialReceipts ?? [];
+  const knownShas = snapshot.knownShas ? new Set(snapshot.knownShas) : null;
+
+  // Identity: duplicate codes and row ids are reported on every row that shares them; such a row is never usable.
+  const byCode = new Map();
+  const byId = new Map();
+  const rowDefects = new Map();
+  const defect = (row, reason) => {
+    const key = row;
+    if (!rowDefects.has(key)) rowDefects.set(key, new Set());
+    rowDefects.get(key).add(reason);
+  };
+  for (const row of snapshot.rows) {
+    if (!isNonEmptyString(row.code)) defect(row, 'malformed-row:code');
+    else byCode.set(row.code, [...(byCode.get(row.code) ?? []), row]);
+    if (row.id === undefined || row.id === null || row.id === '') defect(row, 'malformed-row:id');
+    else byId.set(String(row.id), [...(byId.get(String(row.id)) ?? []), row]);
+    if (!isNonEmptyString(row.state)) defect(row, 'malformed-row:state');
+  }
+  for (const rows of byCode.values()) if (rows.length > 1) rows.forEach((r) => defect(r, 'duplicate-code'));
+  for (const rows of byId.values()) if (rows.length > 1) rows.forEach((r) => defect(r, 'duplicate-row-id'));
+
+  const usable = [...byCode.entries()].filter(([, rows]) => rows.length === 1).map(([code, rows]) => [code, rows[0]]);
+  const rowOf = new Map(usable);
+  const codes = usable.map(([code]) => code).sort(compareCodes);
+
+  // Edges: every dependency token of every usable row, resolved exactly or reported as unknown.
+  const edgeList = [];
+  const unknownEdges = [];
+  const edgeKindProblems = [];
+  for (const code of codes) {
+    for (const token of [
+      ...new Set(rowOf.get(code).dependencies.map((t) => (typeof t === 'string' ? t : String(t)))),
+    ].sort(compareCodes)) {
+      const rawKind = classification[edgeKey(code, token)];
+      if (rawKind !== undefined && !EDGE_KINDS.includes(rawKind))
+        edgeKindProblems.push({ from: code, to: token, kind: rawKind });
+      const kind = EDGE_KINDS.includes(rawKind) ? rawKind : 'hard'; // an invalid kind fails closed to hard
+      if (rowOf.has(token)) edgeList.push({ from: code, to: token, kind });
+      else unknownEdges.push({ from: code, to: token, kind, why: classifyToken(token) });
+    }
+  }
+  unknownEdges.sort((a, b) => compareCodes(a.from, b.from) || compareCodes(a.to, b.to));
+  edgeKindProblems.sort((a, b) => compareCodes(a.from, b.from) || compareCodes(a.to, b.to));
+
+  const literal = graphOf(codes, edgeList, () => true);
+  const hard = graphOf(codes, edgeList, (e) => e.kind === 'hard');
+  const literalComponents = stronglyConnectedComponents(codes, literal);
+  const hardComponents = stronglyConnectedComponents(codes, hard);
+  const literalCycles = cyclicComponents(literalComponents, literal);
+  const hardCycles = cyclicComponents(hardComponents, hard);
+  const cycleOf = new Map();
+  hardCycles.forEach((members) => members.forEach((m) => cycleOf.set(m, members)));
+  const order = hardComponents.flat();
+
+  const receiptFor = (dep, dependent) =>
+    receipts.find(
+      (p) =>
+        p.code === dep && isNonEmptyString(p.slice) && Array.isArray(p.acceptedBy) && p.acceptedBy.includes(dependent)
+    );
+
+  const rows = codes.map((code) => {
+    const row = rowOf.get(code);
+    const reasons = [...(rowDefects.get(row) ?? [])];
+    const notes = [];
+    let lane;
+    const state = row.state;
+    const claimedUntil = row.claimedUntil ? Date.parse(row.claimedUntil) : null;
+    if (state === 'Done') {
+      lane = 'done';
+      reasons.push('already-done');
+    } else if (state === 'Review') {
+      lane = 'review';
+      reasons.push('review-is-not-done');
+    } else if (state !== 'Proposed') {
+      lane = state === 'Claimed' || state === 'In progress' ? 'claimed' : 'other';
+      reasons.push(`state-${String(state).toLowerCase().replace(/\s+/g, '-')}`);
+    } else if (claimedUntil !== null && Number.isNaN(claimedUntil)) {
+      lane = 'claimed';
+      reasons.push('malformed-claimed-until');
+    } else if (claimedUntil !== null && claimedUntil > now) {
+      lane = 'claimed';
+      reasons.push('claimed-lease-active');
+    } else if (claimedUntil !== null) {
+      lane = 'claimed';
+      reasons.push('claim-expired-do-not-steal');
+    } else if (row.ownerAgentId) {
+      lane = 'claimed';
+      reasons.push('owned-without-lease');
+    } else {
+      lane = 'dispatch';
+    }
+
+    if (state === 'Proposed' && lane === 'dispatch') {
+      const receiptsFound = [...String(row.evidence ?? '').matchAll(SHA)].map((m) => m[0]);
+      if (receiptsFound.length > 0) {
+        lane = 'reconciliation';
+        reasons.push('proposed-with-landed-evidence');
+        if (knownShas) {
+          const unknown = [...new Set(receiptsFound)].filter(
+            (s) => ![...knownShas].some((k) => k.startsWith(s) || s.startsWith(k))
+          );
+          if (unknown.length > 0) reasons.push(`stale-evidence-sha-not-on-canonical:${unknown.sort().join(',')}`);
+        }
+      }
+    }
+
+    if (state === 'Proposed') {
+      for (const u of unknownEdges.filter((e) => e.from === code)) {
+        if (u.kind === 'related') continue;
+        if (u.kind === 'verification' && phase === 'dispatch') continue;
+        reasons.push(`unknown-dependency:${u.to}:${u.why}`);
+      }
+      for (const e of edgeList.filter((x) => x.from === code)) {
+        const dep = rowOf.get(e.to);
+        const done = dep.state === 'Done';
+        if (e.kind === 'related') continue;
+        if (e.kind === 'verification' && phase === 'dispatch') continue;
+        if (done) continue;
+        if (e.kind === 'decision') {
+          reasons.push(`unresolved-decision:${e.to}(${dep.state})`);
+          continue;
+        }
+        if (e.kind === 'verification') {
+          reasons.push(`unverified:${e.to}(${dep.state})`);
+          continue;
+        }
+        const receipt = receiptFor(e.to, code);
+        if (receipt) notes.push(`partial-receipt-accepted:${e.to}:${receipt.slice}`);
+        else reasons.push(`unmet-hard-dependency:${e.to}(${dep.state})`);
+      }
+      if (cycleOf.has(code)) reasons.push(`hard-cycle:${cycleOf.get(code).join(',')}`);
+    }
+
+    const blocking = reasons.filter((r) => !['already-done', 'review-is-not-done'].includes(r));
+    const eligible = state === 'Proposed' && lane === 'dispatch' && blocking.length === 0;
+    if (state === 'Proposed' && lane === 'dispatch' && !eligible) lane = 'blocked';
+    return {
+      code,
+      id: row.id ?? null,
+      state,
+      lane,
+      eligible,
+      reasons: [...new Set(reasons)].sort(),
+      notes: notes.sort(),
+    };
+  });
+
+  // Rows that could not be placed in the graph at all are still reported, so nothing is silently dropped.
+  const unplaced = [];
+  for (const [row, set] of rowDefects) {
+    if (!isNonEmptyString(row.code) || byCode.get(row.code).length > 1) {
+      unplaced.push({
+        code: row.code ?? null,
+        id: row.id ?? null,
+        state: row.state ?? null,
+        lane: 'blocked',
+        eligible: false,
+        reasons: [...set].sort(),
+        notes: [],
+      });
+    }
+  }
+  unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id)));
+
+  const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hardCycles);
+  const manifest = order.filter((c) => rows.find((r) => r.code === c)?.eligible);
+
+  return {
+    digest: snapshotDigest(snapshot),
+    version: snapshot.version ?? null,
+    phase,
+    counts: {
+      rows: snapshot.rows.length,
+      placed: rows.length,
+      eligible: manifest.length,
+      literalEdges: edgeList.length,
+      hardEdges: edgeList.filter((e) => e.kind === 'hard').length,
+      unknownEdges: unknownEdges.length,
+    },
+    literalCycles,
+    hardCycles,
+    unknownEdges,
+    edgeKindProblems,
+    rows: [...rows, ...unplaced],
+    order,
+    manifest,
+    proposedEdgeDeltas: deltas,
+    hardAcyclicAfterDeltas,
+  };
+}
+
+/**
+ * The answer for ONE card: eligible only when exactly one row carries the code and that row is eligible. A code
+ * that is not in the snapshot is never eligible (`not-in-snapshot`, reason `unknown-code`); a duplicated code is
+ * reported through the reasons of its rows. Pure: reads a finished report, nothing else.
+ */
+export function checkCode(report, code) {
+  const matches = report.rows.filter((r) => r.code === code);
+  if (matches.length === 0)
+    return { code, eligible: false, lane: 'not-in-snapshot', reasons: ['unknown-code'], notes: [] };
+  const reasons = [...new Set(matches.flatMap((r) => r.reasons))].sort();
+  const notes = [...new Set(matches.flatMap((r) => r.notes))].sort();
+  const eligible = matches.length === 1 && matches[0].eligible;
+  return { code, eligible, lane: matches[0].lane, reasons, notes };
+}
+
+const csvCell = (value) => {
+  const text = String(value ?? '');
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+/** One line per row: code,id,state,lane,eligible,reasons (joined by ' | '). Deterministic. */
+export function reportToCsv(report) {
+  const lines = ['code,id,state,lane,eligible,reasons'];
+  for (const r of report.rows) {
+    lines.push([r.code, r.id, r.state, r.lane, r.eligible, r.reasons.join(' | ')].map(csvCell).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}

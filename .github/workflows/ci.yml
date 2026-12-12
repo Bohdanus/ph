@@ -261,7 +261,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Unit test the e2e helpers
+      - name: Unit test E2E and benchmark support helpers
         run: npm run test:e2e:unit
 
       - name: Cover the e2e helpers
@@ -340,7 +340,7 @@ jobs:
           PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
 
-      - name: Run E2E helper unit tests on Windows
+      - name: Run E2E and benchmark support unit tests on Windows
         run: npm run test:e2e:unit
 
   # Dependency licence terms are not checked by CI. The `npm audit` job below

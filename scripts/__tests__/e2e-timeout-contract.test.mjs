@@ -201,7 +201,7 @@ describe('E2E timeout contract', () => {
     expect(compareVersions(lockedCoreVersion, minimumWindowsSocketFixVersion)).toBeGreaterThanOrEqual(0);
   });
 
-  it('runs Windows-compatible script and E2E helper tests from the source SHA and requires them for CI', () => {
+  it('runs Windows-compatible script, E2E helper, and benchmark support tests from the source SHA', () => {
     const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
     const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
     const processTreeCleanupTestTitle = 'signals the whole process tree so a dev server cannot outlive the runner';
@@ -228,7 +228,10 @@ describe('E2E timeout contract', () => {
     );
     expect(job).toContain('focused Windows contracts run below');
     expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);
-    expect(e2eVitestConfig).toContain("include: ['e2e/**/__tests__/**/*.unit.test.ts']");
+    expect(e2eVitestConfig).toContain("'e2e/**/__tests__/**/*.unit.test.ts'");
+    expect(e2eVitestConfig).toContain("'scripts/e2e-bench/**/__tests__/**/*.unit.test.ts'");
+    expect(unitVitestConfig).toContain("'scripts/e2e-bench/**'");
+    expect(e2eVitestConfig).toContain("environment: 'node'");
 
     for (const pattern of [WINDOWS_ONLY_SKIP_PATTERN, WINDOWS_EXCLUDED_SKIP_PATTERN]) {
       expect(readConditionalTestSkipCounts(['src'], pattern)).toEqual({});

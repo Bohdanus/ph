@@ -292,16 +292,30 @@ describe('NOT_BUILT', () => {
   it('lists what this version leaves out, so a green run cannot be read as complete', () => {
     const text = NOT_BUILT.join('\n');
     for (const word of [
-      'siemens-star',
-      'macbeth',
-      'night',
-      'hair',
       'chaos injector',
       'OPFS',
       'WebGL2-forced',
       'millisecond',
+      'colorimetric',
+      'no-corner-halo',
+      'application',
     ]) {
       expect(text.toLowerCase()).toContain(word.toLowerCase());
     }
+  });
+
+  it('no longer lists a chart pass 2 built, and names no missing chart by the old "chart:" prefix', () => {
+    expect(NOT_BUILT.filter((entry) => entry.startsWith('chart:'))).toEqual([]);
+    const text = NOT_BUILT.join('\n').toLowerCase();
+    expect(text).not.toContain('five-x-clipped');
+    expect(text).not.toContain('hair-over-cyan-cutout');
+    expect(text).not.toContain('macbeth-and-skin-tone-ramp');
+    expect(text).not.toContain('the cpu reference is built');
+  });
+
+  it('keeps the entries the harness still cannot cover: 8 entries, none empty, none repeated', () => {
+    expect(NOT_BUILT).toHaveLength(8);
+    expect(new Set(NOT_BUILT).size).toBe(NOT_BUILT.length);
+    for (const entry of NOT_BUILT) expect(entry.trim().length).toBeGreaterThan(10);
   });
 });

@@ -27,13 +27,10 @@ export default defineConfig({
     // behaviour, so it is stated here rather than inherited from an unstated version, and it
     // survives a major bump that flips the default back.
     clearMocks: true,
-    // `include` is left at the Vitest default (`**/*.{test,spec}.?(c|m)[jt]s?(x)`),
-    // which also matches the Playwright specs under `e2e/`. Without this exclusion
-    // `npm test` would load the browser-driven specs under `e2e/` into jsdom. The e2e helper unit
-    // tests have the same problem for a different reason: they need Node's `fs`
-    // and `sharp`, not a DOM. Both are run by their own project:
-    // `vitest.e2e.config.ts`, driven by `npm run test:e2e:unit`.
-    exclude: [...configDefaults.exclude, '**/.kilo/**', 'e2e/**'],
+    // The default discovery also sees Playwright specs under e2e/. Keep them out of the app
+    // jsdom project. The dedicated Node project runs E2E helper and benchmark support unit
+    // tests; Playwright specs remain with the Playwright runner.
+    exclude: [...configDefaults.exclude, '**/.kilo/**', 'e2e/**', 'scripts/e2e-bench/**'],
     setupFiles: ['./src/test/setup.ts'],
     globals: true,
     coverage: {

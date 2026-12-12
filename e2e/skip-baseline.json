@@ -179,6 +179,28 @@
       "platforms": ["linux", "windows"]
     },
     {
+      "specId": "7bb08a843b581c9a6a64-96a740cc9ef32fec7f9a",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "colour fixtures on the GPU: Macbeth, skin ramp, night chart and hair composite through an rgba16float store"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-d438b54ab2eed9695462",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "seam torture on the GPU: a WGSL tiled blur matches the CPU monolithic result, a short halo is caught"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
       "specId": "7bb08a843b581c9a6a64-ed1a0a241ca12510a4ba",
       "projectId": "Google Chrome",
       "file": "gpu-verification-harness.spec.ts",

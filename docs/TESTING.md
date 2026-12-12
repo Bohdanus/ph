@@ -348,10 +348,11 @@ contributors with repository write access as trusted workflow authors.
   full commit SHA, then passes that exact SHA to every checkout. Automatic runs
   use the event SHA.
 - `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
-- `e2e-unit`: e2e helper tests and coverage.
-- `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
-  Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
-  run Vitest, so this required job exercises Windows-specific path and process behavior.
+- `e2e-unit`: E2E helper and benchmark support unit tests; coverage for E2E helper modules.
+- `windows-platform-tests`: Windows-compatible script tests plus E2E helper and benchmark
+  support unit tests on a Windows runner. Linux skips Win32-only cases, and the Windows
+  Playwright matrix does not run Vitest, so this required job exercises Windows-specific
+  path and process behavior.
   The script-test step excludes `e2e-run`, `landing-cas`, `main-landing-alert`,
   `main-worktree-guard`, `merge-takeover-guard`, `ownership-orchestration`, `ph-lock`,
   and `task-start` suites because they mix POSIX lock/process-group operations with

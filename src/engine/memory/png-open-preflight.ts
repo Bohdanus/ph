@@ -21,9 +21,11 @@
  *  - `unsupported`  the bytes are not a PNG (a signature byte differs, or the file is empty-and-decided elsewhere).
  *  - `invalid`      a PNG signature followed by a header that cannot be one (see `InvalidReason`).
  *
- * VALIDATION. Mirrors the importer's own private header check in `image-load-save-utils.ts` (signature, first
- * chunk length 13 and type IHDR, CRC-32 over type + data, colour type / bit depth pairs, compression 0, filter 0,
- * interlace 0 or 1) and adds the limits the card asks for: nonzero dimensions at most 2^31 - 1 (the PNG
+ * VALIDATION. This is the importer's header check: `src/contexts/png-header-check.ts` delegates to it, and PEWORK-289
+ * removed the importer's former private copy. In order: signature, first chunk length 13 and type IHDR, CRC-32
+ * over type + data, colour type / bit depth pairs, compression 0, filter 0, interlace 0 or 1, and only then the
+ * size, so a width or height is believed only from a header that verified. It adds the limits the card asks for:
+ * nonzero dimensions at most 2^31 - 1 (the PNG
  * specification's bound) and a checked byte product. Nothing is trusted from the file name, the MIME type, the
  * file's size or a chunk length beyond the one fixed IHDR length; nothing allocates in proportion to a declared
  * dimension or length.
@@ -111,18 +113,19 @@ export function preflightPngHeader(bytes: Uint8Array): PngHeaderOutcome {
   }
   if (have < PNG_HEADER_BYTES) return incomplete;
 
-  const width = u32(bytes, 16);
-  const height = u32(bytes, 20);
-  if (width === 0 || height === 0) return { kind: 'invalid', reason: 'zero-dimension' };
-  if (width > PNG_MAX_DIMENSION || height > PNG_MAX_DIMENSION)
-    return { kind: 'invalid', reason: 'dimension-too-large' };
-
+  // Order matters: a size is only believed from a header whose CRC verifies and whose fields are legal, so a
+  // corrupted header is `crc-mismatch` / `ihdr-fields` and never "too large". This is the importer's own order.
+  if (crc32(bytes, 12, 29) !== u32(bytes, 29)) return { kind: 'invalid', reason: 'crc-mismatch' };
   const bitDepth = bytes[24];
   const colorType = bytes[25];
   if (!bitDepthAllowed(colorType, bitDepth) || bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] > 1) {
     return { kind: 'invalid', reason: 'ihdr-fields' };
   }
-  if (crc32(bytes, 12, 29) !== u32(bytes, 29)) return { kind: 'invalid', reason: 'crc-mismatch' };
+  const width = u32(bytes, 16);
+  const height = u32(bytes, 20);
+  if (width === 0 || height === 0) return { kind: 'invalid', reason: 'zero-dimension' };
+  if (width > PNG_MAX_DIMENSION || height > PNG_MAX_DIMENSION)
+    return { kind: 'invalid', reason: 'dimension-too-large' };
 
   let floor: number;
   try {
