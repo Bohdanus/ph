@@ -149,7 +149,7 @@ file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fix
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
 The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests before pushing instead: `npm run test:staged` or `npx vitest related`.
+Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook; it still runs the full suite on push.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
