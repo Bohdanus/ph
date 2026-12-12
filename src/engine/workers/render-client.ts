@@ -83,6 +83,7 @@ import {
   assertPremultipliedSamples,
   assertTilePayload,
   requireTileStoreBytes,
+  sameIdentity,
   WORKER_PROTOCOL_VERSION,
   type RefusedResponse,
   type StaleResponse,
@@ -640,11 +641,7 @@ export class RenderClient {
       return;
     }
     const current = this.identity();
-    if (
-      msg.sessionId !== current.sessionId ||
-      msg.documentId !== current.documentId ||
-      msg.generation !== current.generation
-    ) {
+    if (!sameIdentity(msg, current)) {
       this.dropped.staleIdentity++;
       return;
     }
