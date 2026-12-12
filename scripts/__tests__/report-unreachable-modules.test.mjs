@@ -2,7 +2,12 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Each test spawns node, which reads and scans every tracked file under src (about a second on the
+// machine this was written on); the guard in suite-budgets.test.mjs wants a floor well above Vitest's
+// 5 s default for a suite that is bounded by spawn cost.
+vi.setConfig({ testTimeout: 15_000 });
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'report-unreachable-modules.mjs');
 const run = (...args) =>
