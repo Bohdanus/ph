@@ -1,5 +1,4 @@
 import { expect, test } from './fixtures/extended-test';
-import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
   documentToCanvasOffset,
   drawLineFromDocument,
@@ -11,9 +10,6 @@ import {
 import { setForegroundColor } from './helpers/color-helpers';
 import { hasNoCommittedAnts, waitForCommittedAnts } from './helpers/selection-ants';
 import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
-
-// The first navigation can spend most of a test budget compiling the cold Vite graph; the visible canvas below is the readiness signal.
-test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
 
 type CanvasBox = { x: number; y: number; width: number; height: number };
 type CanvasPoint = { x: number; y: number };
@@ -80,9 +76,9 @@ async function selectBrushOrPencil(
 
 for (const toolName of ['brush', 'pencil'] as const) {
   test(`${toolName} paints only inside the active selection and remains undoable`, async ({ page }) => {
-    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await page.goto('/');
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -180,9 +176,9 @@ for (const toolName of ['brush', 'pencil'] as const) {
 }
 
 test('Eraser reveals the layer underneath only inside a selection and replays as one stroke', async ({ page }) => {
-  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await page.goto('/');
   const canvas = getWorkspaceCanvas(page);
-  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await expect(canvas).toBeVisible();
   const documentSize = await readWorkspaceDocumentSize(page, 'selection-constrained eraser stroke');
   const drag = async (startX: number, startY: number, endX: number, endY: number) => {
     const box = await canvas.boundingBox();
@@ -292,9 +288,9 @@ test('Eraser reveals the layer underneath only inside a selection and replays as
 
 for (const toolName of ['brush', 'pencil'] as const) {
   test(`${toolName} does not add history for a stroke outside the selection`, async ({ page }) => {
-    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await page.goto('/');
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -324,9 +320,9 @@ for (const toolName of ['brush', 'pencil'] as const) {
   });
 
   test(`${toolName} skips a diagonal stroke that misses a selection inside its bounds`, async ({ page }) => {
-    await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await page.goto('/');
     const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+    await expect(canvas).toBeVisible();
     const box = await canvas.boundingBox();
     if (!box) throw new Error('The workspace canvas has no visible bounds');
 
@@ -359,9 +355,9 @@ for (const toolName of ['brush', 'pencil'] as const) {
 }
 
 test('selection paint preview and commit stay clipped while zoomed in', async ({ page }) => {
-  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await page.goto('/');
   const canvas = getWorkspaceCanvas(page);
-  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await expect(canvas).toBeVisible();
   const initialBox = await canvas.boundingBox();
   if (!initialBox) throw new Error('The workspace canvas has no visible bounds');
 
@@ -422,7 +418,7 @@ test('selection paint preview and commit stay clipped while zoomed in', async ({
 });
 
 test('the selection rasterizer keeps selected pixels at the active backing scale', async ({ page }) => {
-  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await page.goto('/');
   const pixels = await page.evaluate(async () => {
     const loadDrawModule = new Function('return import("/src/tools/draw.ts")') as () => Promise<{
       drawPaintWithSelection: (...args: never[]) => [OffscreenCanvas];
@@ -469,9 +465,9 @@ test('the selection rasterizer keeps selected pixels at the active backing scale
 });
 
 test('feathered selection edges keep matching preview and committed paint coverage', async ({ page }) => {
-  await page.goto('/', { waitUntil: 'commit', timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await page.goto('/');
   const canvas = getWorkspaceCanvas(page);
-  await expect(canvas).toBeVisible({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+  await expect(canvas).toBeVisible();
   const documentSize = await readWorkspaceDocumentSize(page, 'feathered selection paint');
   const workspace = page.getByTestId('workspace-container');
   const documentPoint = async (x: number, y: number) => {
