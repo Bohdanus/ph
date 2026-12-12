@@ -91,6 +91,16 @@ describe('evaluateCheck: failing closed', () => {
     expect(evaluateCheck(spec({ comparator: '<=', tolerance: 1 }), Infinity).passed).toBe(false);
   });
 
+  it('fails negative infinity under every comparator: no metric of the harness can produce it', () => {
+    for (const comparator of ['<', '<=', '>=', '=='] as const) {
+      const result = evaluateCheck(spec({ comparator, tolerance: 100 }), Number.NEGATIVE_INFINITY);
+      expect(result.passed, comparator).toBe(false);
+      expect(result.measured).toBeNull();
+      expect(result.measuredText).toBe('-Infinity');
+      expect(result.reason).toContain('negative infinity');
+    }
+  });
+
   it('refuses a strict tolerance on a GPU output: strict is for CPU references', () => {
     const result = evaluateCheck(spec({ tier: 'strict', ranOn: 'gpu', comparator: '<=', tolerance: 1 }), 0);
     expect(result.passed).toBe(false);

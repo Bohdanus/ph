@@ -100,6 +100,8 @@ describe('textureBytes', () => {
     expect(textureBytes({ size: null, format: 'r8unorm' })).toBeNull();
     expect(textureBytes({ size: '4x4', format: 'r8unorm' })).toBeNull();
     expect(textureBytes({ size: [4, 4], format: 'r8unorm', mipLevelCount: 0 })).toBeNull();
+    expect(textureBytes({ size: [4, 4], format: 'r8unorm', mipLevelCount: 1.5 })).toBeNull();
+    expect(textureBytes({ size: [4, 4], format: 'r8unorm', sampleCount: 1.5 })).toBeNull();
     expect(textureBytes({ size: [4, 4], format: 'r8unorm', sampleCount: 0 })).toBeNull();
     expect(textureBytes({ size: [4, 4], format: 'r8unorm', dimension: '4d' })).toBeNull();
   });
@@ -113,7 +115,7 @@ describe('bufferBytes', () => {
   });
 
   it('is null for a size that is not a non-negative integer', () => {
-    for (const size of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '16', undefined, null]) {
+    for (const size of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '16', undefined, null, { size: 16 }, [16]]) {
       expect(bufferBytes({ size }), String(size)).toBeNull();
     }
   });
@@ -188,8 +190,16 @@ describe('AllocationLedger', () => {
     ledger.allocate('buffer', 5);
     const before = ledger.snapshot();
     ledger.allocate('buffer', 5);
-    expect(before.liveBytes).toBe(5);
-    expect(before.byKind.buffer.liveBytes).toBe(5);
+    ledger.allocate('texture', null);
+    expect(before).toEqual({
+      createdCount: 1,
+      destroyedCount: 0,
+      liveCount: 1,
+      liveBytes: 5,
+      unknownLiveCount: 0,
+      peakLiveBytes: 5,
+      byKind: { texture: { liveCount: 0, liveBytes: 0 }, buffer: { liveCount: 1, liveBytes: 5 } },
+    });
   });
 });
 
@@ -238,6 +248,21 @@ describe('compareSnapshots', () => {
     expect(compareSnapshots(empty, after, { count: 2, bytes: 150 }).leaked).toBe(false);
     expect(compareSnapshots(empty, after, { count: 1, bytes: 150 }).leaked).toBe(true);
     expect(compareSnapshots(empty, after, { count: 2, bytes: 149 }).leaked).toBe(true);
+  });
+
+  it('an allowance that names only one field leaves the other at zero', () => {
+    const after = snapshotOf((l) => {
+      l.allocate('buffer', 100);
+      l.allocate('buffer', 50);
+    });
+    // Only a count allowance: the 150 leaked bytes are still over the default byte allowance of 0.
+    expect(compareSnapshots(empty, after, { count: 2 }).leaked).toBe(true);
+    // Only a byte allowance: the 2 leaked resources are still over the default count allowance of 0.
+    expect(compareSnapshots(empty, after, { bytes: 150 }).leaked).toBe(true);
+    expect(compareSnapshots(empty, after, {}).leaked).toBe(true);
+    // A resource of unknown size leaks no bytes, so a count allowance alone is enough for it.
+    const unknown = snapshotOf((l) => l.allocate('texture', null));
+    expect(compareSnapshots(empty, unknown, { count: 1 }).leaked).toBe(false);
   });
 
   it('is not a leak when the run freed more than it allocated', () => {
@@ -337,6 +362,60 @@ describe('auditOperations', () => {
         5
       )
     ).rejects.toThrow('boom');
+  });
+
+  it('rejects when an asynchronous operation rejects, after the earlier iterations ran', async () => {
+    const ledger = new AllocationLedger();
+    const seen: number[] = [];
+    await expect(
+      auditOperations(
+        ledger,
+        async (i) => {
+          seen.push(i);
+          await Promise.resolve();
+          if (i === 3) throw new Error('late boom');
+        },
+        10
+      )
+    ).rejects.toThrow('late boom');
+    expect(seen).toEqual([0, 1, 2, 3]);
+  });
+
+  it('catches a leak on the very first and on the very last of 200 iterations', async () => {
+    for (const leaking of [0, 199]) {
+      const ledger = new AllocationLedger();
+      const result = await auditOperations(
+        ledger,
+        (i) => {
+          const id = ledger.allocate('buffer', 64);
+          if (i !== leaking) ledger.release(id);
+        },
+        200
+      );
+      expect(result, `iteration ${leaking}`).toMatchObject({ leaked: true, deltaCount: 1, deltaBytes: 64 });
+    }
+  });
+
+  it('reports the peak of THIS run, not of everything the ledger ever held', async () => {
+    const ledger = new AllocationLedger();
+    ledger.release(ledger.allocate('buffer', 1000)); // an earlier, larger peak
+    expect(ledger.snapshot().peakLiveBytes).toBe(1000);
+    const result = await auditOperations(
+      ledger,
+      () => {
+        ledger.release(ledger.allocate('buffer', 10));
+      },
+      3
+    );
+    expect(result.peakLiveBytes).toBe(10);
+    // What was already live when the run began counts toward its peak.
+    const held = new AllocationLedger();
+    held.allocate('buffer', 500);
+    const second = await auditOperations(held, () => void held.release(held.allocate('buffer', 10)), 2);
+    expect(second.peakLiveBytes).toBe(510);
+    // A run that allocates nothing still peaked at what was live when it began.
+    const idle = await auditOperations(held, () => {}, 2);
+    expect(idle.peakLiveBytes).toBe(500);
   });
 
   it('applies an allowance', async () => {

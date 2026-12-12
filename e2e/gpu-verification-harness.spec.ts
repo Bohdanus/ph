@@ -15,6 +15,10 @@
  *  - LEAK AUDIT on the GPU: the wrapped device counts what it creates and destroys; a deliberately
  *    leaked texture is caught, and 200 balanced round trips leak nothing.
  *
+ *  - CHAOS, the one injection built: `device.destroy()` on a working device, then `acquireDevice` for a
+ *    fresh one that round-trips the ramp again. (Mid-stroke destruction, memory.grow, pointercancel and
+ *    quota errors are not built; see the harness document.)
+ *
  * One summary JSON (`gpu-harness-summary.json`, in this project's output directory) is written per
  * run; a failing check names its chart, its tolerance and the number it measured. The two-tier
  * tolerance rule is in docs/implementation/ph-gpu-verification-harness.md.
@@ -275,6 +279,84 @@ async function runLeakAudit(page: Page): Promise<LeakRun> {
     },
     { urls: MODULES, iterations: BALANCED_ITERATIONS }
   );
+}
+
+type RecoveryRun = {
+  firstStatus: string;
+  secondStatus: string;
+  /** `GPUDeviceLostInfo.reason` of the destroyed device, or `none` if `lost` did not settle in 5 s. */
+  lostReason: string;
+  distinctDevices: boolean;
+  beforeStoreBits: number[];
+  afterCopyBits: number[];
+  afterStoreBits: number[];
+  uncaptured: string[];
+};
+
+/** Round-trips the ramp on a device, destroys it, acquires a fresh device, and round-trips the ramp again. */
+async function runDeviceRecovery(page: Page): Promise<RecoveryRun> {
+  return page.evaluate(async (urls) => {
+    const { acquireDevice } = await import(/* @vite-ignore */ urls.device);
+    const { createMicroRampRunner } = await import(/* @vite-ignore */ urls.roundtrip);
+    const gpu = (navigator as Navigator & { gpu: GPU }).gpu;
+    const uncaptured: string[] = [];
+    const watch = (device: GPUDevice) =>
+      device.addEventListener('uncapturederror', (event) => {
+        uncaptured.push(String((event as unknown as { error?: { message?: string } }).error?.message ?? 'unknown'));
+      });
+    const first = await acquireDevice(gpu);
+    if (first.status !== 'ok') {
+      return {
+        firstStatus: first.status,
+        secondStatus: 'not-run',
+        lostReason: 'none',
+        distinctDevices: false,
+        beforeStoreBits: [],
+        afterCopyBits: [],
+        afterStoreBits: [],
+        uncaptured,
+      };
+    }
+    const firstDevice: GPUDevice = first.device;
+    watch(firstDevice);
+    const before = await (await createMicroRampRunner(firstDevice)).run();
+    firstDevice.destroy();
+    const lost = await Promise.race([
+      firstDevice.lost.then((info) => info.reason as string),
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve('none'), 5000);
+      }),
+    ]);
+    // The chaos: the device is gone. Recovery is asking for a fresh adapter and device, as the application does.
+    const second = await acquireDevice(gpu);
+    if (second.status !== 'ok') {
+      return {
+        firstStatus: 'ok',
+        secondStatus: second.status,
+        lostReason: lost,
+        distinctDevices: false,
+        beforeStoreBits: Array.from(before.storeBits as Uint16Array),
+        afterCopyBits: [],
+        afterStoreBits: [],
+        uncaptured,
+      };
+    }
+    const secondDevice: GPUDevice = second.device;
+    watch(secondDevice);
+    const after = await (await createMicroRampRunner(secondDevice)).run();
+    await secondDevice.queue.onSubmittedWorkDone();
+    secondDevice.destroy();
+    return {
+      firstStatus: 'ok',
+      secondStatus: 'ok',
+      lostReason: lost,
+      distinctDevices: firstDevice !== secondDevice,
+      beforeStoreBits: Array.from(before.storeBits as Uint16Array),
+      afterCopyBits: Array.from(after.copyBits as Uint16Array),
+      afterStoreBits: Array.from(after.storeBits as Uint16Array),
+      uncaptured,
+    };
+  }, MODULES);
 }
 
 test.describe('GPU verification harness (PEWORK-213)', () => {
@@ -693,7 +775,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
     check(
       {
         chart: 'leak-auditor',
-        check: `${BALANCED_ITERATIONS} round trips, wall time (software adapter timings are not hardware timings)`,
+        check: `${BALANCED_ITERATIONS} round trips, wall time (advisory: not a timing gate)`,
         tier: 'advisory',
         ranOn: 'gpu',
         metric: 'elapsed',
@@ -702,6 +784,88 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
         unit: 'ms',
       },
       run.balanced.elapsedMs
+    );
+  });
+
+  test('chaos: a destroyed device is replaced by acquireDevice and the ramp round-trips again', async ({
+    page,
+  }, testInfo) => {
+    requireAdapter('chaos: device.destroy then acquireDevice', testInfo);
+    await openPage(page);
+    const run = await runDeviceRecovery(page);
+    const base = { chart: 'chaos-device-destroy', tier: 'tolerant', ranOn: 'gpu' } as const;
+    const flag = (value: boolean) => (value ? 1 : 0);
+    const bitDelta = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+      if (a.length !== b.length || a.length === 0) return Number.NaN;
+      let worst = 0;
+      for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i]! - b[i]!));
+      return worst;
+    };
+    check(
+      { ...base, check: 'both devices were granted', metric: 'devices granted', comparator: '==', tolerance: 2 },
+      flag(run.firstStatus === 'ok') + flag(run.secondStatus === 'ok')
+    );
+    // The destruction is real: the browser reports the first device lost, and says it was destroyed on purpose.
+    check(
+      {
+        ...base,
+        check: 'the first device reports lost with reason "destroyed"',
+        metric: 'reason is destroyed (1 = yes)',
+        comparator: '==',
+        tolerance: 1,
+      },
+      flag(run.lostReason === 'destroyed')
+    );
+    check(
+      {
+        ...base,
+        check: 'recovery gives a different device object',
+        metric: 'devices are distinct (1 = yes)',
+        comparator: '==',
+        tolerance: 1,
+      },
+      flag(run.distinctDevices)
+    );
+    check(
+      {
+        ...base,
+        check: 'no uncaptured GPU error on either device',
+        metric: 'uncaptured errors',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      run.uncaptured.length
+    );
+    // After recovery the same round trip gives the same bytes: the copy route exactly the CPU reference, the store route what it gave before.
+    check(
+      {
+        ...base,
+        check: 'recovered copy route returns the written half bits',
+        metric: 'max bit-pattern delta',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      bitDelta(run.afterCopyBits, RAMP_HALF_BITS)
+    );
+    check(
+      {
+        ...base,
+        check: 'recovered store route matches the store route before the loss',
+        metric: 'max bit-pattern delta',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      bitDelta(run.afterStoreBits, run.beforeStoreBits)
+    );
+    check(
+      {
+        ...base,
+        check: 'recovered store route is within one half step of the CPU reference',
+        metric: 'max bit-pattern delta',
+        comparator: '<=',
+        tolerance: 1,
+      },
+      bitDelta(run.afterStoreBits, RAMP_HALF_BITS)
     );
   });
 

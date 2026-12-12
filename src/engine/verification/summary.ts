@@ -73,6 +73,16 @@ export function evaluateCheck(spec: CheckSpec, measured: number): CheckResult {
   if (Number.isNaN(measured)) {
     return { ...base, passed: false, reason: 'the measurement is NaN (the comparison could not be made)' };
   }
+  // No metric of the harness can be negative infinity (deltas are absolute values, PSNR is infinite
+  // only upward), so a -Infinity is a defect upstream; under `<` or `<=` it would otherwise pass.
+  // Positive infinity is a real answer (the PSNR of identical images) and is left to the comparator.
+  if (measured === Number.NEGATIVE_INFINITY) {
+    return {
+      ...base,
+      passed: false,
+      reason: 'the measurement is negative infinity, which no metric of the harness can produce',
+    };
+  }
   if (!Number.isFinite(spec.tolerance)) {
     return { ...base, passed: false, reason: 'the tolerance is not a finite number' };
   }
@@ -174,7 +184,7 @@ export const NOT_BUILT: readonly string[] = [
   'seam torture on the GPU (the CPU reference is built)',
   'leak audit of OPFS slabs (the repository has no OPFS slab bitmap)',
   'leak audit through 200 strokes and 200 undo/redo (the application has no GPU stroke path)',
-  'chaos injector: device.destroy mid-stroke, WASM memory.grow mid-solve, pointercancel after 4 dabs, QuotaExceededError at 95% arena fill',
+  'chaos injector, all but one case: device.destroy mid-stroke, WASM memory.grow mid-solve, pointercancel after 4 dabs, QuotaExceededError at 95% arena fill (built: device.destroy then acquireDevice recovery)',
   'WebGL2-forced run (the application has no backend switch)',
   'millisecond gates on hardware',
 ];

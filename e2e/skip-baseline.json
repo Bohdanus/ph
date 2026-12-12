@@ -166,6 +166,17 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-810c9c33565274df05f8",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "chaos: a destroyed device is replaced by acquireDevice and the ramp round-trips again"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

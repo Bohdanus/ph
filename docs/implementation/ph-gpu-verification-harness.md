@@ -16,6 +16,7 @@ exactly the checks listed in its summary and nothing else.
 | GPU round trip     | `gpu-roundtrip.ts` (the micro-ramp through an rgba16float texture)                                  |
 | Leak auditor       | `leak-auditor.ts`                                                                                   |
 | Run summary        | `summary.ts`; one JSON file per run                                                                 |
+| Chaos (one case)   | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                  |
 
 Everything except the browser spec is plain TypeScript with unit tests in
 `src/engine/verification/__tests__`. The spec is the only part that needs a browser.
@@ -53,16 +54,17 @@ An adapter is `software` when the browser labels it a fallback adapter, or when 
 architecture, device or description names a known CPU rasterizer. The summary records which of
 those it was (`kindBasis`).
 
-| Gate                                                                 | Software adapter        | Hardware adapter       |
-| -------------------------------------------------------------------- | ----------------------- | ---------------------- |
-| Adapter present, kind recorded                                       | gates                   | gates                  |
-| CPU charts and their negative controls (strict)                      | gates, no adapter used  | gates, no adapter used |
-| Micro-ramp copy route: bits come back unchanged                      | gates                   | gates                  |
-| Micro-ramp store route: within the stated tolerance of the CPU ramp  | gates                   | gates                  |
-| Leak auditor: a deliberate leak is caught, 200 round trips leak none | gates                   | gates                  |
-| Wall time of the 200 round trips                                     | advisory, never fails   | advisory, never fails  |
-| `shader-f16` kernels                                                 | cannot run (no feature) | not built              |
-| Millisecond gates on a real device                                   | not built               | not built              |
+| Gate                                                                                    | Software adapter        | Hardware adapter       |
+| --------------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
+| Adapter present, kind recorded                                                          | gates                   | gates                  |
+| CPU charts and their negative controls (strict)                                         | gates, no adapter used  | gates, no adapter used |
+| Micro-ramp copy route: bits come back unchanged                                         | gates                   | gates                  |
+| Micro-ramp store route: within the stated tolerance of the CPU ramp                     | gates                   | gates                  |
+| Leak auditor: a deliberate leak is caught, 200 round trips leak none                    | gates                   | gates                  |
+| `device.destroy()`, then a fresh device from `acquireDevice` round-trips the ramp again | gates                   | gates                  |
+| Wall time of the 200 round trips                                                        | advisory, never fails   | advisory, never fails  |
+| `shader-f16` kernels                                                                    | cannot run (no feature) | not built              |
+| Millisecond gates on a real device                                                      | not built               | not built              |
 
 The software adapter on the development machine (Chrome 158) offers no `shader-f16`, so any kernel
 that needs half-precision shader arithmetic cannot be exercised on it. The micro-ramp does not
@@ -181,11 +183,11 @@ macOS 27.2.1 on arm64, Chrome 158.0.8127.108, headless, 2026-12-12.
 
 | Profile    | Adapter recorded                                                                    | Checks passed |
 | ---------- | ----------------------------------------------------------------------------------- | ------------- |
-| `software` | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 35 of 35      |
-| `auto`     | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 34 of 34      |
+| `software` | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 41 of 41      |
+| `auto`     | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 41 of 41      |
 
-The `auto` run has one check fewer because the software profile adds the check that the adapter is
-software. The two adapters differ on the store route, which is why that check is tolerant:
+The shared configuration (not strict, `auto`) also passed 41 of 41 here. The two adapters differ on
+the store route, which is why that check is tolerant:
 
 | Store route, micro-ramp         | SwiftShader (software) | Apple Metal 3 (hardware)      |
 | ------------------------------- | ---------------------- | ----------------------------- |
@@ -197,8 +199,9 @@ software. The two adapters differ on the store route, which is why that check is
 
 The hardware value error sits 1.5e-9 under the stated limit of 2^-14. That is the theoretical
 supremum of a conversion that may pick either neighbour, not a sign of drift, but it means the limit
-cannot be tightened for hardware. The copy route was exact on both, and 200 round trips leaked nothing
-on both (about 1.1 s on SwiftShader, about 0.19 s on Metal; advisory only).
+cannot be tightened for hardware. The copy route was exact on both, 200 round trips leaked nothing on
+both (about 1.2 s on SwiftShader, about 0.18 s on Metal; advisory only), and after `device.destroy()`
+a fresh device from `acquireDevice` gave the same bytes as before on both.
 
 ## NOT DONE and NOT VERIFIED
 
@@ -208,9 +211,10 @@ cyan cutout and the Siemens star. Not built is not "passing"; each is listed in 
 Not built or not run:
 
 - the seam torture on the GPU (only the CPU reference and its negative controls exist);
-- the chaos injector: `device.destroy` mid-stroke, `memory.grow` mid-solve, `pointercancel` after four
-  dabs and `QuotaExceededError` at 95 percent arena fill. The device-loss path of
-  `acquireDevice` is covered elsewhere by PEWORK-211;
+- most of the chaos injector. Built: `device.destroy()` on a working device, then `acquireDevice` for a
+  fresh one that round-trips the micro-ramp again. Not built: `device.destroy` mid-stroke (the
+  application has no GPU stroke), `memory.grow` mid-solve, `pointercancel` after four dabs and
+  `QuotaExceededError` at 95 percent arena fill;
 - the OPFS slab audit: the repository has no OPFS slab bitmap to audit;
 - the leak audit through 200 strokes and 200 undo and redo steps: the application has no GPU stroke
   path, so the audit runs the micro-ramp round trip 200 times instead;

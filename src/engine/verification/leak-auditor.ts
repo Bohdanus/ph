@@ -157,7 +157,7 @@ export type LedgerSnapshot = {
   liveBytes: number;
   /** Live resources whose bytes are null: counted in `liveCount`, absent from `liveBytes`. */
   unknownLiveCount: number;
-  /** The largest `liveBytes` seen so far. */
+  /** The largest `liveBytes` seen since the ledger was made or its peak last reset (`auditOperations` resets it). */
   peakLiveBytes: number;
   byKind: Record<ResourceKind, KindTotals>;
 };
@@ -205,6 +205,14 @@ export class AllocationLedger {
     let n = 0;
     for (const id of [...this.live.keys()]) if (this.release(id)) n += 1;
     return n;
+  }
+
+  /**
+   * Starts a new peak window: the peak becomes the bytes live right now. `auditOperations` calls it
+   * so the peak it reports belongs to the audited run, not to everything the ledger has ever held.
+   */
+  resetPeak(): void {
+    this.peak = this.totals.texture.liveBytes + this.totals.buffer.liveBytes;
   }
 
   /** The live resources, in allocation order. */
@@ -274,7 +282,7 @@ export type AuditResult = LeakVerdict & {
   iterations: number;
   before: LedgerSnapshot;
   after: LedgerSnapshot;
-  /** Peak live bytes reached during the run (informational: a high peak is not a leak). */
+  /** Peak live bytes reached during THIS run, counting what was already live (informational: a high peak is not a leak). */
   peakLiveBytes: number;
 };
 
@@ -290,6 +298,7 @@ export async function auditOperations(
   allow: LeakAllowance = {}
 ): Promise<AuditResult> {
   const before = ledger.snapshot();
+  ledger.resetPeak();
   for (let i = 0; i < iterations; i++) await operation(i);
   const after = ledger.snapshot();
   return { ...compareSnapshots(before, after, allow), iterations, before, after, peakLiveBytes: after.peakLiveBytes };
