@@ -162,6 +162,37 @@ describe('peak headroom', () => {
   });
 });
 
+describe('tryReserve answers instead of throwing', () => {
+  it('grants like reserve, and refuses over-budget, invalid and overflowing requests with their numbers', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const granted = ledger.tryReserve(60, 10);
+    expect(granted.ok).toBe(true);
+    expect(ledger.snapshot()).toMatchObject({ unmaterializedBytes: 60, headroomBytes: 10, availableBytes: 30 });
+    expect(ledger.tryReserve(25, 10)).toMatchObject({ ok: false, code: 'over-budget', needed: 35, available: 30 });
+    for (const [bytes, extra, code] of [
+      [-1, 0, 'invalid-size'],
+      [1.5, 0, 'invalid-size'],
+      [NaN, 0, 'invalid-size'],
+      [5, -1, 'invalid-size'],
+      [MAX_LEDGER_BYTES, MAX_LEDGER_BYTES, 'over-budget'],
+    ] as const) {
+      expect(ledger.tryReserve(bytes, extra), `${bytes}+${extra}`).toMatchObject({ ok: false, code });
+    }
+    expect(ledger.snapshot()).toMatchObject({ unmaterializedBytes: 60, headroomBytes: 10, availableBytes: 30 });
+    ledger.assertConsistent();
+  });
+
+  it('a granted reservation is a normal one: materialize, then release returns the bytes', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const result = ledger.tryReserve(40);
+    if (!result.ok) throw new Error('expected a grant');
+    result.reservation.materialize('bitmap');
+    expect(ledger.snapshot().liveBytes).toBe(40);
+    ledger.release('bitmap');
+    expect(ledger.snapshot().availableBytes).toBe(100);
+  });
+});
+
 describe('two simultaneous opens with room for one', () => {
   it('admits the first, refuses the second, and admits it once the first has failed', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
@@ -560,6 +591,7 @@ const interleave = (seed: number, steps: number): string[] => {
     const actual = ledger.snapshot();
     trace.push(`${label} ${JSON.stringify(actual)}`);
     expect(actual, label).toEqual(model.expected());
+    ledger.assertConsistent();
     // The invariants the ticket asks for, stated directly and not only through the model.
     expect(committed(actual), label).toBeLessThanOrEqual(actual.budgetBytes);
     for (const value of [
