@@ -33,7 +33,8 @@ export type RasterCommandRefusalCode =
   | 'nothing-to-apply'
   | 'stage-failed'
   | 'preview-failed'
-  | 'commit-refused';
+  | 'commit-refused'
+  | 'cancelled';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
@@ -70,7 +71,10 @@ function refusal(code: RasterCommandRefusalCode, message: string): RasterCommand
 /** The refusal for a reason only known by trying. */
 export function rasterCommandFailure(
   command: RasterCommand,
-  code: Extract<RasterCommandRefusalCode, 'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused'>,
+  code: Extract<
+    RasterCommandRefusalCode,
+    'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused' | 'cancelled'
+  >,
   label: string = COMMAND_LABELS[command]
 ): RasterCommandRefusal {
   switch (code) {
@@ -82,6 +86,8 @@ export function rasterCommandFailure(
       return refusal(code, `${label} could not preview on this layer.`);
     case 'commit-refused':
       return refusal(code, `${label} could not be applied to this layer. Nothing was changed.`);
+    case 'cancelled':
+      return refusal(code, `${label} was cancelled. Nothing was changed.`);
   }
 }
 

@@ -13,7 +13,8 @@ import type { FilterStack } from '../../filters/filter-stack.ts';
  * shows its own pixels again" is asserted as "A holds no preview".
  */
 
-type Preview = { toolArgs: { toolName: string } };
+/** A preview record as `tempUpdateLayer` writes it, here with no raster, so Apply has nothing to reuse. */
+type Preview = { layer: { tmpCanvas: { width: number; height: number } | null }; toolArgs: { toolName: string } };
 const storeState = vi.hoisted(() => {
   const state = {
     layers: {} as Record<string, unknown>,
@@ -29,9 +30,11 @@ const storeState = vi.hoisted(() => {
   // The hook reads the live store through `getCurrentState`; here that is the same object.
   return Object.assign(state, { getCurrentState: () => state });
 });
+/** The raster `tempUpdateLayer` puts in a preview record; null leaves Apply nothing to reuse. */
+const previewRaster = vi.hoisted(() => ({ current: null as { width: number; height: number } | null }));
 const tempUpdateLayer = vi.hoisted(() =>
   vi.fn(({ id, toolArgs }: { id: string; toolArgs: { toolName: string } }) => {
-    storeState.previewLayers.current[id] = { toolArgs };
+    storeState.previewLayers.current[id] = { layer: { tmpCanvas: previewRaster.current }, toolArgs };
     return true;
   })
 );
@@ -40,7 +43,7 @@ const cancelLayerPreview = vi.hoisted(() =>
     delete storeState.previewLayers.current[id];
   })
 );
-const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
+const updateLayerByTool = vi.hoisted(() => vi.fn(async (_params?: unknown): Promise<boolean> => true));
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({
@@ -85,6 +88,8 @@ const codeOf = (result: RasterCommandResult) => (result.ok ? null : result.refus
 
 beforeEach(() => {
   vi.clearAllMocks();
+  previewRaster.current = null;
+  updateLayerByTool.mockImplementation(async () => true);
   storeState.layers = { a: layer('a'), b: layer('b') };
   storeState.activeLayerId = 'a';
   storeState.selections = [];
@@ -443,5 +448,153 @@ describe('race control: a cleanup removes only the preview its draft installed',
     expect(onDraftDiscarded).toHaveBeenCalledTimes(1);
     expect(codeOf(await apply(hook))).toBe('nothing-to-apply');
     expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * PEWORK-265 at the hook's boundary: what Apply hands the writer. The records here carry a raster
+ * only when a test says so, so every test above this one computes, as before. With one, Apply names
+ * the record and the scope it was installed in, and the writer decides whether to publish it
+ * (`useFilterGallery.apply-reuse.test.tsx` runs the real writer).
+ */
+describe('Apply hands the writer the draft’s exact record', () => {
+  const lastCall = () => updateLayerByTool.mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+
+  it('names the record it installed and the document, layer and history scope it was installed in', async () => {
+    previewRaster.current = { width: 10, height: 10 };
+    const hook = render();
+    preview(hook);
+    const installed = storeState.previewLayers.current.a;
+
+    expect(await apply(hook)).toEqual({ ok: true });
+
+    expect(updateLayerByTool).toHaveBeenCalledTimes(1);
+    expect(lastCall()).toEqual({
+      id: 'a',
+      toolArgs: { toolName: 'filter', stack: invertStack },
+      expectedPreview: {
+        record: installed,
+        layerId: 'a',
+        documentId: 'doc-1',
+        documentRevision: 1,
+        branchRevision: 0,
+        historyIndex: 3,
+      },
+    });
+    expect((lastCall().expectedPreview as { record: unknown }).record).toBe(installed);
+    // The writer publishes the record; Apply itself removes nothing.
+    expect(cancelLayerPreview).not.toHaveBeenCalled();
+  });
+
+  it('names no record when the history cursor moved since the preview: the writer computes', async () => {
+    previewRaster.current = { width: 10, height: 10 };
+    const hook = render();
+    preview(hook);
+    storeState.historyIndex = 4;
+    hook.rerender();
+
+    expect(await apply(hook)).toEqual({ ok: true });
+
+    expect(lastCall()).toEqual({ id: 'a', toolArgs: { toolName: 'filter', stack: invertStack } });
+    expect(cancelLayerPreview, 'the preview it replaces is released first').toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('keeps the draft and its record when the writer refuses a reused one, so Apply can be tried again', async () => {
+    previewRaster.current = { width: 10, height: 10 };
+    const hook = render();
+    preview(hook);
+    const installed = storeState.previewLayers.current.a;
+    updateLayerByTool.mockImplementationOnce(async () => false);
+
+    expect(codeOf(await apply(hook))).toBe('commit-refused');
+
+    expect(storeState.previewLayers.current.a, 'the preview is still showing').toBe(installed);
+    expect(cancelLayerPreview).not.toHaveBeenCalled();
+    expect(onDraftDiscarded).not.toHaveBeenCalled();
+    expect(await apply(hook)).toEqual({ ok: true });
+    expect(updateLayerByTool).toHaveBeenCalledTimes(2);
+    expect((lastCall().expectedPreview as { record: unknown }).record).toBe(installed);
+  });
+
+  it('keeps a draft with no record when the writer refuses a computed Apply, which then computes again', async () => {
+    const hook = render();
+    preview(hook);
+    updateLayerByTool.mockImplementationOnce(async () => false);
+
+    expect(codeOf(await apply(hook))).toBe('commit-refused');
+
+    expect(cancelLayerPreview, 'the preview was released before the writer computed').toHaveBeenCalledExactlyOnceWith(
+      'a'
+    );
+    expect(onDraftDiscarded).not.toHaveBeenCalled();
+    expect(await apply(hook)).toEqual({ ok: true });
+    expect(updateLayerByTool).toHaveBeenCalledTimes(2);
+    expect(lastCall()).toEqual({ id: 'a', toolArgs: { toolName: 'filter', stack: invertStack } });
+  });
+
+  describe.each([
+    ['commits', true],
+    ['is refused', false],
+  ])('an Apply whose writer %s after the draft was closed and replaced', (_outcome, committed) => {
+    it('leaves the replacement draft, its preview and its Apply alone', async () => {
+      previewRaster.current = { width: 10, height: 10 };
+      const hook = render();
+      preview(hook);
+      const old = hook.result.current;
+      let settle!: (committed: boolean) => void;
+      updateLayerByTool.mockImplementationOnce(() => {
+        // The writer consumes the preview it was handed before it answers.
+        delete storeState.previewLayers.current.a;
+        return new Promise<boolean>((resolve) => {
+          settle = resolve;
+        });
+      });
+      let first!: Promise<RasterCommandResult>;
+      await act(async () => {
+        first = old.applyStack(invertStack);
+        old.cancelPreview();
+      });
+      act(() => {
+        expect(hook.result.current.previewStack(invertStack)).toEqual({ ok: true });
+      });
+      const replacement = storeState.previewLayers.current.a;
+      expect(replacement).toBeDefined();
+
+      await act(async () => {
+        settle(committed);
+        await first;
+      });
+
+      expect(storeState.previewLayers.current.a, 'the replacement preview is untouched').toBe(replacement);
+      expect(await apply(hook), 'and its own Apply still commits').toEqual({ ok: true });
+      expect(updateLayerByTool).toHaveBeenCalledTimes(2);
+      expect((lastCall().expectedPreview as { record: unknown }).record).toBe(replacement);
+    });
+  });
+
+  it('a second Apply while the first is still committing is nothing, and the first commits once', async () => {
+    previewRaster.current = { width: 10, height: 10 };
+    const hook = render();
+    preview(hook);
+    let release!: (committed: boolean) => void;
+    updateLayerByTool.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        })
+    );
+    const { applyStack } = hook.result.current;
+
+    let first!: Promise<RasterCommandResult>;
+    let second!: RasterCommandResult;
+    await act(async () => {
+      first = applyStack(invertStack);
+      second = await applyStack(invertStack);
+      release(true);
+      await first;
+    });
+
+    expect(codeOf(second)).toBe('nothing-to-apply');
+    expect(updateLayerByTool).toHaveBeenCalledTimes(1);
   });
 });

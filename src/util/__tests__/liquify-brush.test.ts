@@ -353,9 +353,40 @@ describe('rendered semantics (image level)', () => {
     const once = measure(render(source, field));
     const repeated = measure(generational);
     // Measured peaks: 0.950 single-pass, 0.768 generational (source peak is 1). Same destination.
-    expect(once.peak).toBeGreaterThan(0.9);
-    expect(repeated.peak).toBeLessThan(0.85);
-    expect(Math.abs(once.x - repeated.x)).toBeLessThan(2);
+    // PEWORK-295: this assertion failed ONCE in a mirror gate with `0.7681950330734253`, which is bit-for-bit
+    // the generational peak, not a perturbed single pass (0.9503...). It never reproduced (20 runs under load
+    // average 31, 80 in-process repeats, the v5 source). The messages carry both peaks so a recurrence says
+    // whether the single pass really collapsed to the generational image (a state leak) or not.
+    const peaks = `single-pass peak ${once.peak}, generational peak ${repeated.peak}`;
+    expect(once.peak, peaks).toBeGreaterThan(0.9);
+    expect(repeated.peak, peaks).toBeLessThan(0.85);
+    expect(Math.abs(once.x - repeated.x), peaks).toBeLessThan(2);
+  });
+
+  it('is deterministic: the same stroke twice in one process gives bit-identical displacement fields and images', () => {
+    const stroke = () => {
+      const field = new SparseDisplacementField();
+      for (let k = 1; k <= 30; k++) {
+        applyLiquifyDab(field, {
+          mode: 'push',
+          center: { x: 50 + k * 1.3, y: 100 },
+          previousCenter: { x: 50 + (k - 1) * 1.3, y: 100 },
+          radius: 40,
+          strength: 1,
+        });
+      }
+      return { field, image: render(blob(60, 100, 3), field) };
+    };
+    const first = stroke();
+    const second = stroke();
+    expect(sameTiles(first.field, second.field)).toBe(true);
+    expect(first.field.tileCount).toBeGreaterThan(0);
+    expect(second.image.every((value, index) => Object.is(value, first.image[index]))).toBe(true);
+    // And the other order of work gives the same answer: a stroke after unrelated dabs on another field.
+    const other = new SparseDisplacementField();
+    applyLiquifyDab(other, { mode: 'twirl_cw', center: { x: 100, y: 100 }, radius: 60, radians: 0.05 });
+    const third = stroke();
+    expect(sameTiles(first.field, third.field)).toBe(true);
   });
 
   it('push then reconstruct to an empty field renders the source bit-identically', () => {

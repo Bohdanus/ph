@@ -1,3 +1,4 @@
+import { isEqual } from 'lodash-es';
 import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from '../contexts/layer-types.ts';
 import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { EMPTY_FILTER_STACK, type FilterStack } from '../filters/filter-stack.ts';
@@ -81,6 +82,48 @@ export function ownsPreviewSlot(
     !!layer &&
     sameLayerMaterializationInputs(draft.baseLayer, layer)
   );
+}
+
+/** What the reuse decision reads of the live store, beyond what `ownsPreviewSlot` reads. */
+export type DraftReuseScope = DraftDocument &
+  Readonly<{
+    layers: LayersRecord;
+    activeLayerId: LayerId | null;
+    branchRevision?: number;
+    historyIndex: number;
+  }>;
+
+/**
+ * The preview record Apply may publish as the committed raster instead of computing it again
+ * (PEWORK-265), or `null` when Apply has to compute.
+ *
+ * A record is reusable only when everything that determined its pixels is still what the draft saw
+ * when it installed that record, so publishing it commits the bytes the processor would produce:
+ * - this draft installed it and it is still the record in the layer's slot, in the same document,
+ *   over the same layer inputs (`ownsPreviewSlot`);
+ * - the draft's layer is still the active layer;
+ * - the history scope (branch and cursor) is the one the draft previewed in;
+ * - the args Apply would store, normalized stack, selection snapshot and edge rule included, are
+ *   deeply equal to the args the record was produced from;
+ * - the record still holds a usable raster.
+ *
+ * `null` is not a refusal: a null here with a valid draft means the writer computes the result
+ * once, as it always did. Whether the draft itself is current is decided before this is asked.
+ */
+export function reusableDraftPreview(
+  draft: FilterPreviewDraft & Pick<FilterGalleryDraft, 'branchRevision' | 'historyIndex'>,
+  current: DraftReuseScope,
+  previews: PreviewSlots,
+  args: FilterToolArgs
+): LayerPreviewRecord | null {
+  const entry = draft.entry;
+  if (entry === null || !ownsPreviewSlot(draft, current, previews)) return null;
+  if (current.activeLayerId !== draft.layerId) return null;
+  if ((current.branchRevision ?? 0) !== draft.branchRevision || current.historyIndex !== draft.historyIndex)
+    return null;
+  if (!isEqual(entry.toolArgs, args)) return null;
+  const raster = entry.layer.tmpCanvas;
+  return raster && raster.width > 0 && raster.height > 0 ? entry : null;
 }
 
 /**

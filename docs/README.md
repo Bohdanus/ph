@@ -223,6 +223,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
 | `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -249,6 +251,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
 | `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -274,6 +278,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
 | `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -299,6 +305,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
 | `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |

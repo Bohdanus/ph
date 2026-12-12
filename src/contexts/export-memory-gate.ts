@@ -1,0 +1,204 @@
+/**
+ * PEWORK-290: refuse a raster export that cannot fit, BEFORE any canvas is allocated.
+ *
+ * WHAT IS GATED. The raster export path (`renderExportCanvas` then `saveImageToDisk`) builds the whole
+ * document as one canvas, not strips: `drawLayersToCanvasAttempt` creates a staging canvas of the document
+ * size (layer-renderer.ts) while the target canvas of the same size exists, so two RGBA8 canvases coexist
+ * during composition, and the encoders then hold more (getImageData copies for TIFF/BMP/GIF/AVIF/ICO; the
+ * browser's own encoder buffers for PNG/JPEG/WebP). The strip planner of `export-memory-budget.ts`
+ * (PEWORK-210) models a strip-based exporter that does not exist yet, so it does not apply here; this
+ * module uses the same checked arithmetic (`rgba8Bytes`, `checkedMul`, `checkedAdd`) on whole-canvas bytes.
+ * The PSD path is not gated (it rasterizes layer by layer through its own canvases).
+ *
+ *   peak = width * height * 4 * (canvasCopies + encoderCopies) + fixedOverheadBytes
+ *
+ * THE FIGURE IS A FLOOR, NOT A GUARANTEE. The browser may hold more (compressed output, GPU copies,
+ * deflate state), and a refusal here does not prove the export would have failed. PEWORK-210 step B is the
+ * measurement; nothing here claims out-of-memory safety, and the user-facing text says "estimate".
+ *
+ * DISABLED BY DEFAULT. The budget and the copy counts are the owner's decision (the card records the
+ * request). Until a policy is injected with {@link setExportMemoryPolicy}, `withExportMemory` runs the work
+ * unchanged, so shipping this changes nothing in production.
+ *
+ * ORDER OF REFUSALS: an invalid size, then a browser canvas dimension or area limit (a typed refusal of its
+ * own, so the user never meets a raw browser exception for an oversized canvas), then the memory budget.
+ * The ledger is only asked after the cheap checks pass, and a refusal never changes it.
+ */
+import {
+  LedgerError,
+  checkedAdd,
+  checkedMul,
+  rgba8Bytes,
+  type WorkspaceMemoryLedger,
+} from '../engine/memory/architecture-workspace-memory-ledger.ts';
+
+export type ExportMemoryPolicy = Readonly<{
+  /** One ledger shared by every export (and whatever else reserves against it), so concurrent exports add up. */
+  ledger: WorkspaceMemoryLedger;
+  /** Document-sized RGBA8 canvases alive at once while composing: the target plus the staging canvas is 2 today. */
+  canvasCopies: number;
+  /** Further document-sized copies the encoder makes. 0 or more. */
+  encoderCopies: number;
+  /** Bytes the caller has measured for everything else (ICC profile, deflate state). Default 0. */
+  fixedOverheadBytes?: number;
+  /** The browser's largest canvas side, in pixels. Omit to skip the check. */
+  maxCanvasDimension?: number;
+  /** The browser's largest canvas area, in pixels. Omit to skip the check. */
+  maxCanvasPixels?: number;
+}>;
+
+export type ExportMemoryRefusalReason =
+  'invalid-size' | 'canvas-dimension' | 'canvas-area' | 'overflow' | 'over-budget';
+
+/** Why an export was refused. The message is written for the person who pressed Save. */
+export class ExportMemoryRefusal extends Error {
+  readonly reason: ExportMemoryRefusalReason;
+  readonly needed?: number;
+  readonly available?: number;
+
+  constructor(
+    reason: ExportMemoryRefusalReason,
+    message: string,
+    detail: Readonly<{ needed?: number; available?: number }> = {}
+  ) {
+    super(message);
+    this.name = 'ExportMemoryRefusal';
+    this.reason = reason;
+    if (detail.needed !== undefined) this.needed = detail.needed;
+    if (detail.available !== undefined) this.available = detail.available;
+  }
+}
+
+const isCount = (value: unknown, min: number): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+
+/** Throws a TypeError for a policy that could not produce a meaningful figure. */
+function assertPolicy(policy: ExportMemoryPolicy): void {
+  if (typeof policy !== 'object' || policy === null || typeof policy.ledger?.tryReserve !== 'function') {
+    throw new TypeError('export memory policy needs a WorkspaceMemoryLedger');
+  }
+  if (!isCount(policy.canvasCopies, 1)) throw new TypeError('canvasCopies must be an integer of at least 1');
+  if (!isCount(policy.encoderCopies, 0)) throw new TypeError('encoderCopies must be an integer of at least 0');
+  if (policy.fixedOverheadBytes !== undefined && !isCount(policy.fixedOverheadBytes, 0)) {
+    throw new TypeError('fixedOverheadBytes must be a non-negative safe integer');
+  }
+  for (const key of ['maxCanvasDimension', 'maxCanvasPixels'] as const) {
+    if (policy[key] !== undefined && !isCount(policy[key], 1)) throw new TypeError(`${key} must be a positive integer`);
+  }
+}
+
+const mib = (bytes: number): string => `${Math.ceil(bytes / (1024 * 1024)).toLocaleString('en-US')} MiB`;
+
+function refuseSize(width: number, height: number): never {
+  throw new ExportMemoryRefusal(
+    'invalid-size',
+    `The export size ${String(width)} x ${String(height)} is not a valid image size.`
+  );
+}
+
+/** The estimated peak of exporting a `width x height` document under `policy`. Throws {@link ExportMemoryRefusal}. */
+export function estimateExportPeakBytes(width: number, height: number, policy: ExportMemoryPolicy): number {
+  assertPolicy(policy);
+  if (!isCount(width, 1) || !isCount(height, 1)) refuseSize(width, height);
+  try {
+    const canvasBytes = rgba8Bytes(width, height);
+    const copies = checkedAdd(policy.canvasCopies, policy.encoderCopies);
+    return checkedAdd(checkedMul(canvasBytes, copies), policy.fixedOverheadBytes ?? 0);
+  } catch (error) {
+    if (!(error instanceof LedgerError)) throw error;
+    throw new ExportMemoryRefusal(
+      'overflow',
+      `This image (${width} x ${height}) is too large to export: its size cannot be represented.`
+    );
+  }
+}
+
+export type ExportMemoryLease = Readonly<{
+  /** The bytes held. */
+  bytes: number;
+  /** Give the bytes back. Safe to call more than once. */
+  release(): void;
+}>;
+
+/**
+ * Reserve the peak for one export, or throw {@link ExportMemoryRefusal}. Nothing is allocated and, on refusal,
+ * the ledger is exactly as it was.
+ */
+export function reserveExportMemory(policy: ExportMemoryPolicy, width: number, height: number): ExportMemoryLease {
+  assertPolicy(policy);
+  if (!isCount(width, 1) || !isCount(height, 1)) refuseSize(width, height);
+  const { maxCanvasDimension, maxCanvasPixels } = policy;
+  if (maxCanvasDimension !== undefined && (width > maxCanvasDimension || height > maxCanvasDimension)) {
+    throw new ExportMemoryRefusal(
+      'canvas-dimension',
+      `This image (${width} x ${height}) is wider or taller than this browser can export (${maxCanvasDimension} pixels on a side).`
+    );
+  }
+  // The product may exceed 2^53 here (the byte estimate has not run yet). That is still judged correctly: a
+  // product above 2^53 rounds to a double of at least 2^53, which is above any limit (a safe integer).
+  if (maxCanvasPixels !== undefined && width * height > maxCanvasPixels) {
+    throw new ExportMemoryRefusal(
+      'canvas-area',
+      `This image (${width} x ${height}) has more pixels than this browser can export (${maxCanvasPixels.toLocaleString('en-US')}).`
+    );
+  }
+  const bytes = estimateExportPeakBytes(width, height, policy);
+  const result = policy.ledger.tryReserve(0, bytes);
+  if (!result.ok) {
+    const needed = result.needed ?? bytes;
+    const text =
+      result.code === 'over-budget'
+        ? `This image (${width} x ${height}) is too large to export on this device: saving needs an estimated ${mib(needed)} of memory and ${mib(result.available ?? 0)} is available. This is an estimate and the real need can be higher. Reduce the image size and try again.`
+        : `This image (${width} x ${height}) cannot be exported: its memory need cannot be computed.`;
+    throw new ExportMemoryRefusal(
+      result.code === 'over-budget' ? 'over-budget' : result.code === 'invalid-size' ? 'invalid-size' : 'overflow',
+      text,
+      result.code === 'over-budget'
+        ? { needed, ...(result.available !== undefined ? { available: result.available } : {}) }
+        : {}
+    );
+  }
+  const reservation = result.reservation;
+  let released = false;
+  return Object.freeze({
+    bytes,
+    release() {
+      if (released) return;
+      released = true;
+      // The export allocated nothing the ledger keeps, so the whole reservation is given back at once.
+      reservation.fail();
+    },
+  });
+}
+
+/**
+ * Run `work` holding the reservation for a `size` export, releasing it on every exit (success, a throw, a
+ * rejected promise). With no policy the work just runs: the gate is off. A refusal rejects before `work`
+ * is called.
+ */
+export async function withExportMemory<T>(
+  policy: ExportMemoryPolicy | null | undefined,
+  size: Readonly<{ width: number; height: number }>,
+  work: () => Promise<T> | T
+): Promise<T> {
+  if (!policy) return await work();
+  const lease = reserveExportMemory(policy, size.width, size.height);
+  try {
+    return await work();
+  } finally {
+    lease.release();
+  }
+}
+
+let activePolicy: ExportMemoryPolicy | null = null;
+
+/** The injected policy, or `null` (the default: the gate is off). */
+export function getExportMemoryPolicy(): ExportMemoryPolicy | null {
+  return activePolicy;
+}
+
+/** Inject (or, with `null`, remove) the policy. A policy that cannot give a meaningful figure is refused. */
+export function setExportMemoryPolicy(policy: ExportMemoryPolicy | null): void {
+  if (policy !== null) assertPolicy(policy);
+  activePolicy = policy;
+}

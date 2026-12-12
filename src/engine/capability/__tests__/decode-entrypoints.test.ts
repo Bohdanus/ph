@@ -353,6 +353,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/components/Main/FillToolArea.tsx', 2),
   readback('src/contexts/layer-renderer.ts', 2),
   readback('src/contexts/materialization.ts', 1),
+  readback('src/hooks/filter-layer-raster.ts', 1),
   readback('src/hooks/useRect.ts', 1),
   readback('src/tools/cloneStamp.ts', 2),
   readback('src/tools/color-sampler-readback.ts', 2),

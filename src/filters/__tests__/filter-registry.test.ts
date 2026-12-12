@@ -14,6 +14,16 @@ import { FILTER_CATALOG } from '../filter-stack.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../gaussian.ts';
 import { INVERT_FRAGMENT_SHADER } from '../webgl2-filter-runner.ts';
 import { invertPixels } from '../../tools/invert.ts';
+import {
+  DUST_AND_SCRATCHES_MAX_RADIUS,
+  MEDIAN_MAX_RADIUS,
+  SURFACE_BLUR_MAX_RADIUS,
+  dustAndScratches,
+  medianFilter,
+  studioFilterApron,
+  surfaceBlur,
+} from '../../util/studio-filters.ts';
+import { runSliced } from '../sliced-runner.ts';
 
 /**
  * PEWORK-241 (FLT-03), PEWORK-245 (FLT-06) and PEWORK-246 (FLT-07): what every registry entry
@@ -32,8 +42,14 @@ describe('filter registry', () => {
       'blur.gaussian',
       'sharpen.unsharp-mask',
       'other.high-pass',
+      'noise.median',
+      'blur.surface',
+      'noise.dust-and-scratches',
     ]);
     expect(isRegisteredFilterType('adjustment.invert')).toBe(true);
+    expect(isRegisteredFilterType('noise.median')).toBe(true);
+    expect(isRegisteredFilterType('blur.surface')).toBe(true);
+    expect(isRegisteredFilterType('noise.dust-and-scratches')).toBe(true);
     expect(isRegisteredFilterType('blur.gaussian')).toBe(true);
     expect(isRegisteredFilterType('sharpen.unsharp-mask')).toBe(true);
     expect(isRegisteredFilterType('other.high-pass')).toBe(true);
@@ -42,10 +58,20 @@ describe('filter registry', () => {
   });
 
   it('offers only registered filters in the menu, each under Filter, in Photoshop’s order of categories', () => {
-    expect(FILTER_MENU).toEqual(['blur.gaussian', 'sharpen.unsharp-mask', 'other.high-pass']);
+    expect(FILTER_MENU).toEqual([
+      'blur.gaussian',
+      'blur.surface',
+      'noise.median',
+      'noise.dust-and-scratches',
+      'sharpen.unsharp-mask',
+      'other.high-pass',
+    ]);
     for (const type of FILTER_MENU) expect(isRegisteredFilterType(type)).toBe(true);
     expect(FILTER_MENU.map((type) => getFilterDefinition(type).menuPath)).toEqual([
       ['Filter', 'Blur', 'Gaussian Blur…'],
+      ['Filter', 'Blur', 'Surface Blur…'],
+      ['Filter', 'Noise', 'Median…'],
+      ['Filter', 'Noise', 'Dust & Scratches…'],
       ['Filter', 'Sharpen', 'Unsharp Mask…'],
       ['Filter', 'Other', 'High Pass…'],
     ]);
@@ -147,6 +173,9 @@ describe('filter registry', () => {
     // Every module a registered algorithm or the coverage step runs through.
     const modules = [
       '../filter-registry.ts',
+      '../studio-bands.ts',
+      '../sliced-runner.ts',
+      '../precomputed-filter-result.ts',
       '../filter-contract.ts',
       '../box-blur.ts',
       '../gaussian.ts',
@@ -172,6 +201,262 @@ describe('filter registry', () => {
       // `**` is a library power in disguise: engines may approximate it too.
       expect(source.match(/\*\*/g), `${module}: **`).toBeNull();
     }
+  });
+});
+
+describe('the studio filters run in slices', () => {
+  const STUDIO = ['noise.median', 'blur.surface', 'noise.dust-and-scratches'] as const;
+
+  it('are the only registered filters whose definition says they run in slices', () => {
+    for (const type of registeredFilterTypes()) {
+      const definition = getFilterDefinition(type);
+      const sliced = (STUDIO as readonly string[]).includes(type);
+      expect(definition.execution, type).toBe(sliced ? 'async-cpu-sliced' : undefined);
+      // A sliced form is what `async-cpu-sliced` means; the other filters have none.
+      for (const algorithm of Object.values(definition.algorithms)) {
+        expect(Boolean(algorithm.sliced), type).toBe(sliced);
+        // These three have no GPU form: a sliced run is the only fast way, and the cpu one is replay's.
+        if (sliced) expect(algorithm.gpu, type).toBeUndefined();
+      }
+    }
+  });
+
+  it('states the util’s radius caps as the maxima of their Radius parameter', () => {
+    const maxima = STUDIO.map(
+      (type) => getFilterDefinition(type).params.find((schema) => schema.key === 'radius')!.max
+    );
+    expect(maxima).toEqual([MEDIAN_MAX_RADIUS, SURFACE_BLUR_MAX_RADIUS, DUST_AND_SCRATCHES_MAX_RADIUS]);
+    expect(maxima).toEqual([100, 64, 16]);
+  });
+
+  it('Median: one integer Radius, 1 to 100 px, under Filter > Noise', () => {
+    const definition = getFilterDefinition('noise.median');
+    expect(definition.label).toBe('Median');
+    expect(definition.menuPath).toEqual(['Filter', 'Noise', 'Median…']);
+    expect(definition.kind).toBe('neighbourhood');
+    expect(definition.algo).toBe(1);
+    expect(definition.usesSeed).toBe(false);
+    expect(definition.isIdentity).toBeUndefined();
+    expect(definition.params).toEqual([
+      {
+        key: 'radius',
+        label: 'Radius',
+        type: 'integer',
+        min: 1,
+        max: 100,
+        step: 1,
+        default: 1,
+        unit: 'px',
+        slider: 'log',
+      },
+    ]);
+  });
+
+  it('Surface Blur: Radius 1 to 64 px and Threshold 1 to 255 levels, under Filter > Blur', () => {
+    const definition = getFilterDefinition('blur.surface');
+    expect(definition.label).toBe('Surface Blur');
+    expect(definition.menuPath).toEqual(['Filter', 'Blur', 'Surface Blur…']);
+    expect(definition.kind).toBe('neighbourhood');
+    expect(definition.algo).toBe(1);
+    expect(definition.usesSeed).toBe(false);
+    expect(definition.isIdentity).toBeUndefined();
+    expect(definition.params).toEqual([
+      {
+        key: 'radius',
+        label: 'Radius',
+        type: 'integer',
+        min: 1,
+        max: 64,
+        step: 1,
+        default: 5,
+        unit: 'px',
+        slider: 'log',
+      },
+      {
+        key: 'threshold',
+        label: 'Threshold',
+        type: 'integer',
+        min: 1,
+        max: 255,
+        step: 1,
+        default: 15,
+        unit: 'levels',
+        slider: 'linear',
+      },
+    ]);
+  });
+
+  it('Dust & Scratches: Radius 1 to 16 px and Threshold 0 to 255 levels, under Filter > Noise', () => {
+    const definition = getFilterDefinition('noise.dust-and-scratches');
+    expect(definition.label).toBe('Dust & Scratches');
+    expect(definition.menuPath).toEqual(['Filter', 'Noise', 'Dust & Scratches…']);
+    expect(definition.kind).toBe('neighbourhood');
+    expect(definition.algo).toBe(1);
+    expect(definition.usesSeed).toBe(false);
+    expect(definition.isIdentity).toBeUndefined();
+    expect(definition.params).toEqual([
+      {
+        key: 'radius',
+        label: 'Radius',
+        type: 'integer',
+        min: 1,
+        max: 16,
+        step: 1,
+        default: 1,
+        unit: 'px',
+        slider: 'linear',
+      },
+      {
+        key: 'threshold',
+        label: 'Threshold',
+        type: 'integer',
+        min: 0,
+        max: 255,
+        step: 1,
+        default: 0,
+        unit: 'levels',
+        slider: 'linear',
+      },
+    ]);
+  });
+
+  it('reach as far as the util’s apron, which is the radius', () => {
+    for (const type of STUDIO) {
+      const halo = getFilterDefinition(type).halo;
+      for (const radius of [1, 2, 16]) {
+        expect(halo({ radius, threshold: 10 }), `${type} ${radius}`).toBe(studioFilterApron(radius));
+        expect(halo({ radius, threshold: 10 })).toBe(radius);
+      }
+    }
+  });
+
+  it('replay is strict: a stored radius past the cap or a threshold out of range is refused', () => {
+    const stack = (type: string, params: Record<string, number>) => ({
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'a', type, algo: 1, enabled: true, params }],
+    });
+    for (const [type, cap] of [
+      ['noise.median', 100],
+      ['blur.surface', 64],
+      ['noise.dust-and-scratches', 16],
+    ] as const) {
+      const rest: Record<string, number> = type === 'noise.median' ? {} : { threshold: 20 };
+      expect(() => readStoredFilterStack(stack(type, { radius: cap, ...rest })), type).not.toThrow();
+      expect(() => readStoredFilterStack(stack(type, { radius: cap + 1, ...rest })), type).toThrow();
+      expect(() => readStoredFilterStack(stack(type, { radius: 0, ...rest })), type).toThrow();
+      expect(() => readStoredFilterStack(stack(type, { radius: 2.5, ...rest })), type).toThrow();
+    }
+    expect(() => readStoredFilterStack(stack('blur.surface', { radius: 4, threshold: 0 }))).toThrow();
+    expect(() => readStoredFilterStack(stack('blur.surface', { radius: 4, threshold: 256 }))).toThrow();
+    expect(() => readStoredFilterStack(stack('noise.dust-and-scratches', { radius: 4, threshold: 0 }))).not.toThrow();
+    expect(() => readStoredFilterStack(stack('noise.dust-and-scratches', { radius: 4, threshold: 256 }))).toThrow();
+    // An unknown algo is refused, so a later algorithm cannot be replayed by this one.
+    expect(() =>
+      readStoredFilterStack({
+        version: 2,
+        edge: 'clamp',
+        filters: [{ id: 'a', type: 'noise.median', algo: 2, enabled: true, params: { radius: 3 } }],
+      })
+    ).toThrow();
+  });
+
+  it('cpu is the util’s reference call, byte for byte, with the default alpha mode, on a noisy image', () => {
+    const image = sharpenImage();
+    const view = { width: image.width, height: image.height, data: image.data };
+    const median = getFilterDefinition('noise.median').algorithms[1].cpu(image, { radius: 3 }, 'clamp');
+    expect([...median]).toEqual([...medianFilter(view, { radius: 3 }).data]);
+    const surface = getFilterDefinition('blur.surface').algorithms[1].cpu(image, { radius: 4, threshold: 40 }, 'clamp');
+    expect([...surface]).toEqual([...surfaceBlur(view, { radius: 4, threshold: 40 }).data]);
+    const dust = getFilterDefinition('noise.dust-and-scratches').algorithms[1].cpu(
+      image,
+      { radius: 3, threshold: 25 },
+      'clamp'
+    );
+    expect([...dust]).toEqual([...dustAndScratches(view, { radius: 3, threshold: 25 }).data]);
+    // Each actually changes this image, so the comparison above is not between two copies of it.
+    for (const out of [median, surface, dust]) expect([...out]).not.toEqual([...image.data]);
+  });
+
+  it('the sliced form joins to exactly what cpu returns, whatever the unit size the filter picks', async () => {
+    const image = sharpenImage();
+    const cases = [
+      ['noise.median', { radius: 3 }],
+      ['blur.surface', { radius: 4, threshold: 40 }],
+      ['noise.dust-and-scratches', { radius: 3, threshold: 25 }],
+    ] as const;
+    for (const [type, params] of cases) {
+      const algorithm = getFilterDefinition(type).algorithms[1];
+      const job = algorithm.sliced!.plan(image, params, 'clamp');
+      expect(job.unitCount, type).toBeGreaterThan(0);
+      const outcome = await runSliced(job, { sliceBudgetMs: 0.0001, yieldToEventLoop: () => Promise.resolve() });
+      if (outcome.status !== 'done') throw new Error(`${type} did not finish`);
+      expect([...outcome.value], type).toEqual([...algorithm.cpu(image, params, 'clamp')]);
+    }
+  });
+
+  it('estimates a time that grows with the radius and with the pixel count, and is zero for none', () => {
+    for (const [type, params] of [
+      ['noise.median', (radius: number) => ({ radius })],
+      ['blur.surface', (radius: number) => ({ radius, threshold: 30 })],
+      ['noise.dust-and-scratches', (radius: number) => ({ radius, threshold: 30 })],
+    ] as const) {
+      const sliced = getFilterDefinition(type).algorithms[1].sliced!;
+      expect(sliced.estimateMs(0, params(3)), type).toBe(0);
+      expect(sliced.estimateMs(2_000_000, params(3)), type).toBe(2 * sliced.estimateMs(1_000_000, params(3)));
+      expect(sliced.estimateMs(1_000_000, params(8)), type).toBeGreaterThan(sliced.estimateMs(1_000_000, params(3)));
+    }
+  });
+
+  it('estimates the cost model’s time for a million pixels, from the stored parameters, exactly', () => {
+    const ms = (type: 'noise.median' | 'blur.surface' | 'noise.dust-and-scratches', params: Record<string, number>) =>
+      getFilterDefinition(type).algorithms[1].sliced!.estimateMs(1_000_000, params);
+    // 600 + 22 r ns a pixel for Median and Dust & Scratches; 200 + 16 per window tap for Surface Blur
+    // (81 taps at r = 5), so 1 000 000 pixels cost that many milliseconds.
+    expect(ms('noise.median', { radius: 10 })).toBe(820);
+    expect(ms('noise.dust-and-scratches', { radius: 16, threshold: 20 })).toBe(952);
+    expect(ms('blur.surface', { radius: 5, threshold: 30 })).toBe(1496);
+  });
+
+  it('pins its output: a change to the util’s arithmetic is a new algo', () => {
+    const image = sharpenImage();
+    const run = (type: (typeof STUDIO)[number], params: Record<string, number>) =>
+      digest(getFilterDefinition(type).algorithms[1].cpu(image, params, 'clamp'));
+    expect([
+      run('noise.median', { radius: 1 }),
+      run('noise.median', { radius: 5 }),
+      run('noise.median', { radius: 100 }),
+      run('blur.surface', { radius: 2, threshold: 40 }),
+      run('blur.surface', { radius: 5, threshold: 15 }),
+      run('blur.surface', { radius: 20, threshold: 255 }),
+      run('noise.dust-and-scratches', { radius: 1, threshold: 0 }),
+      run('noise.dust-and-scratches', { radius: 4, threshold: 30 }),
+      run('noise.dust-and-scratches', { radius: 16, threshold: 255 }),
+    ]).toEqual(STUDIO_DIGESTS);
+  });
+
+  it('the util’s only library transcendental is the one square root in Surface Blur’s weight table', () => {
+    // The determinism rule bans library transcendentals in the modules a stored algorithm runs
+    // through, and `util/studio-filters.ts` is one of them. It is not in the scan above because of
+    // this single `Math.sqrt`, which builds the tent weights; ECMAScript lets an engine approximate it,
+    // but every engine this app targets takes the hardware square root, which IEEE 754 rounds
+    // correctly. That is NOT verified on engines other than V8 here, so the exception is pinned: if
+    // anything else appears, or a second square root, this fails and the rule has to be applied.
+    // A variable, not a literal: Vite rewrites `new URL('literal', import.meta.url)` to a dev server URL.
+    const utilPath = '../../util/studio-filters.ts';
+    const source = readFileSync(fileURLToPath(new URL(utilPath, import.meta.url)), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(
+      source.match(
+        /Math\.(exp|expm1|pow|sin|cos|tan|sinh|cosh|tanh|asin|acos|atan2?|asinh|acosh|atanh|log\w*|cbrt|hypot|random)\b/g
+      )
+    ).toBeNull();
+    expect(source.match(/Math\.sqrt\b/g)).toHaveLength(1);
+    expect(source).toContain('1 - Math.sqrt(d2) / (radius + 1)');
+    // `**` appears once, in the memory estimate, never in a pixel's value.
+    expect(source.match(/\*\*/g)).toHaveLength(1);
+    expect(source).toContain('(2 * radius + 1) ** 2 * 16');
   });
 });
 
@@ -410,3 +695,9 @@ const GAUSSIAN_WEIGHTS_2_5 = [16, 52, 147, 354, 727, 1273, 1900, 2415, 2616, 241
 // combines compute the card's formulas is `unsharp-mask.test.ts`'s oracle, not these.
 const UNSHARP_MASK_DIGESTS = [4213414025, 785298085, 2059164122, 4103416180, 1128612605];
 const HIGH_PASS_DIGESTS = [1532782539, 2234950463, 3525005645, 2723399635, 763567036];
+
+// Regression pins of the three studio filters over `sharpenImage()`, taken from the implementation
+// (`util/studio-filters.ts` as of PEWORK-196); their correctness is that util's own oracle tests.
+const STUDIO_DIGESTS = [
+  2273173384, 2904546664, 2522623403, 4237407935, 2112683056, 148777453, 2273173384, 2741142050, 3429705927,
+];

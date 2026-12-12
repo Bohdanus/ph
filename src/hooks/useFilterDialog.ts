@@ -13,7 +13,14 @@ import {
   type FilterStackV2,
 } from '../filters/filter-contract.ts';
 import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
-import { getFilterDefinition, type FilterParams, type RegisteredFilterType } from '../filters/filter-registry.ts';
+import {
+  getFilterDefinition,
+  type FilterParams,
+  type FilterRaster,
+  type RegisteredFilterType,
+} from '../filters/filter-registry.ts';
+import { clearPrecomputedFilterResult, offerPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
+import { runSliced, yieldToEventLoop, type SlicedRunOptions } from '../filters/sliced-runner.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
@@ -30,6 +37,7 @@ import {
   releaseDraftPreview,
   type FilterPreviewDraft,
 } from './filter-gallery-draft.ts';
+import { readLayerFilterRaster } from './filter-layer-raster.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
@@ -58,6 +66,18 @@ import {
  * The args are a version 2 stack of this one filter, with the edge rule resolved now, for this
  * layer, and the active selection's snapshot, built the way the Filter Gallery builds them: what the
  * preview shows is what OK commits. Every call reads the live store and the latest layer callbacks.
+ *
+ * **Filters that run in slices** (PEWORK-248: Median, Surface Blur, Dust and Scratches, whose
+ * definition says `execution: 'async-cpu-sliced'`). They cost seconds to minutes per megapixel on
+ * the CPU, so there is no live preview and nothing is shown on the canvas until OK. OK reads the
+ * layer's raster, runs the filter's `sliced` form cooperatively on the main thread (`runSliced`:
+ * time-sliced, yielding to the event loop, with progress), and only when every slice is done offers
+ * the bytes to the `filter` processor (`precomputed-filter-result.ts`) and commits through the same
+ * `updateLayerByTool` call as any other filter: one `TOOL_ACTION`, replayed by its stored args alone.
+ * Cancel (the button or Escape) while it runs aborts between slices and leaves the dialog open with
+ * the values as they were; nothing is committed, no preview exists to remove, and the run's buffers
+ * are dropped. Cancel when nothing runs closes the dialog as before. A session that ends mid-run
+ * (the tool switch, an undo, an unmount) aborts the run and records nothing.
  */
 
 /** The session a dialog captured when it opened. */
@@ -116,7 +136,17 @@ export type FilterDialogOptions = Readonly<{
   gpuAvailable?: () => boolean;
   /** The largest raster the dialog runs on the CPU reference; `FILTER_DIALOG_CPU_MAX_PIXELS` by default. */
   cpuMaxPixels?: number;
+  /** For tests: the raster a sliced filter reads from the layer; `readLayerFilterRaster` by default. */
+  readRaster?: (layer: Layer) => FilterRaster;
+  /** For tests: the scheduler, clock and slice budget of a sliced run; `runSliced`'s own by default. */
+  slicedRun?: Pick<SlicedRunOptions, 'yieldToEventLoop' | 'now' | 'sliceBudgetMs'>;
 }>;
+
+/** How far a sliced run is: whole percent, and the time left once enough has run to say. */
+export type FilterRunProgress = Readonly<{ percent: number; etaMs: number | null }>;
+
+/** The share of the work that must be done before the time left is estimated from the time taken. */
+const ETA_AFTER_FRACTION = 0.05;
 
 /** A context the runner cannot use, however it fails, is no WebGL2: the probe never throws. */
 const webgl2Available = (): boolean => {
@@ -133,15 +163,19 @@ export const useFilterDialog = ({
   schedulePreview = animationFrameScheduler,
   gpuAvailable = webgl2Available,
   cpuMaxPixels,
+  readRaster,
+  slicedRun,
 }: FilterDialogOptions) => {
-  const [{ previewLayers, getCurrentState }] = useStore();
+  const [{ previewLayers, getCurrentState, layers, activeLayerId }] = useStore();
   const layerCallbacks = useLayers();
   const definition = getFilterDefinition(type);
   const label = definition.label;
+  const sliced = definition.execution === 'async-cpu-sliced';
 
   const [params, setParams] = useState<FilterParams>(() => initialFilterDialogParams(type));
   const [preview, setPreview] = useState(true);
   const [status, setStatus] = useState<RasterCommandRefusal | null>(null);
+  const [progress, setProgress] = useState<FilterRunProgress | null>(null);
 
   const liveRef = useRef({
     getCurrentState,
@@ -152,6 +186,8 @@ export const useFilterDialog = ({
     preview,
     gpuAvailable,
     cpuMaxPixels,
+    readRaster,
+    slicedRun,
   });
   useLayoutEffect(() => {
     liveRef.current = {
@@ -163,11 +199,15 @@ export const useFilterDialog = ({
       preview,
       gpuAvailable,
       cpuMaxPixels,
+      readRaster,
+      slicedRun,
     };
   });
 
   const sessionRef = useRef<FilterDialogSession | null>(null);
   const closedRef = useRef(false);
+  /** The sliced run in flight, if any: aborting it is what Cancel does while it runs. */
+  const abortRef = useRef<AbortController | null>(null);
   /** OK's commit is in flight: the history index it moves is the commit's own, not a stale session. */
   const committingRef = useRef(false);
   const cancelPendingRef = useRef<(() => void) | null>(null);
@@ -208,11 +248,30 @@ export const useFilterDialog = ({
   const close = useCallback(() => {
     if (closedRef.current) return;
     closedRef.current = true;
+    abortRef.current?.abort();
     cancelPending();
     releaseOwnPreview();
     sessionRef.current = null;
     liveRef.current.onClose();
   }, [cancelPending, releaseOwnPreview]);
+
+  /** Why the command cannot run on the session's layer now, or null: `rasterCommandRefusal`'s answer. */
+  const currentRefusal = useCallback((): RasterCommandRefusal | null => {
+    const session = sessionRef.current;
+    const state = liveRef.current.getCurrentState();
+    const layer = session ? state.layers[session.layerId] : undefined;
+    const slot = session ? previewLayers.current[session.layerId] : undefined;
+    return rasterCommandRefusal(
+      'filter',
+      {
+        layer,
+        layers: state.layers,
+        foreignPreview: Boolean(slot && slot !== session?.entry),
+        hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+      },
+      label
+    );
+  }, [label, previewLayers]);
 
   /** The args for `values` on the session's layer, from the live store. */
   const buildArgs = useCallback(
@@ -220,28 +279,21 @@ export const useFilterDialog = ({
       const session = sessionRef.current;
       const state = liveRef.current.getCurrentState();
       const layer = session ? state.layers[session.layerId] : undefined;
-      const slot = session ? previewLayers.current[session.layerId] : undefined;
-      const refused = rasterCommandRefusal(
-        'filter',
-        {
-          layer,
-          layers: state.layers,
-          foreignPreview: Boolean(slot && slot !== session?.entry),
-          hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
-        },
-        label
-      );
+      const refused = currentRefusal();
       if (refused) return { kind: 'refused', refusal: refused };
       // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
       const target = layer!;
       // Without WebGL2 the processor runs the CPU reference on the main thread: refuse what that
       // would freeze the page on, here, before anything runs (PEMSG-880). A context lost in the
-      // middle of one run still finishes it on the CPU; the next call sees the runner gone.
-      const needsGpu = filterDialogGpuRefusal(
-        { pixels: rasterCommandPixelCount(target), gpuAvailable: liveRef.current.gpuAvailable() },
-        label,
-        liveRef.current.cpuMaxPixels
-      );
+      // middle of one run still finishes it on the CPU; the next call sees the runner gone. A
+      // sliced filter has no GPU form and never freezes the page, so the rule does not apply to it.
+      const needsGpu = sliced
+        ? null
+        : filterDialogGpuRefusal(
+            { pixels: rasterCommandPixelCount(target), gpuAvailable: liveRef.current.gpuAvailable() },
+            label,
+            liveRef.current.cpuMaxPixels
+          );
       if (needsGpu) return { kind: 'refused', refusal: needsGpu };
       const stack = filterDialogStack(type, values, target);
 
@@ -264,7 +316,7 @@ export const useFilterDialog = ({
         toolArgs: { toolName: 'filter', stack, ...(selection ? { selection } : {}) },
       };
     },
-    [label, previewLayers, type]
+    [currentRefusal, label, sliced, type]
   );
 
   /** One preview, with the values current now. */
@@ -277,6 +329,12 @@ export const useFilterDialog = ({
       return;
     }
     const { params: values, preview: showPreview, layerCallbacks: live } = liveRef.current;
+    if (sliced) {
+      // No preview, ever: it would run the CPU algorithm on the whole layer in one call. What the
+      // dialog can say before OK is why the command cannot run on this layer, so it says that.
+      setStatus(currentRefusal());
+      return;
+    }
     if (!showPreview) {
       releaseOwnPreview();
       setStatus(null);
@@ -302,7 +360,7 @@ export const useFilterDialog = ({
       releaseOwnPreview();
       setStatus(rasterCommandFailure('filter', 'preview-failed', label));
     }
-  }, [buildArgs, close, isCurrentSession, label, previewLayers, releaseOwnPreview]);
+  }, [buildArgs, close, currentRefusal, isCurrentSession, label, previewLayers, releaseOwnPreview, sliced]);
 
   const requestPreview = useCallback(() => {
     if (closedRef.current) return;
@@ -340,6 +398,7 @@ export const useFilterDialog = ({
     });
     return () => {
       unregister();
+      abortRef.current?.abort();
       cancelPending();
       releaseOwnPreview();
       sessionRef.current = null;
@@ -368,14 +427,96 @@ export const useFilterDialog = ({
     [definition]
   );
 
-  // While OK's commit is in flight the state is being recorded: Cancel cannot take it back.
+  // While OK's commit is in flight the state is being recorded: Cancel cannot take it back. While a
+  // sliced run is in flight, Cancel stops that run and keeps the dialog, with its values, open.
   const cancel = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      return;
+    }
     if (!committingRef.current) close();
   }, [close]);
 
+  /**
+   * Runs the session's sliced filter on the layer's raster and, when every slice is done and the
+   * session is still current, offers the bytes to the processor for OK's commit. Returns null when
+   * the commit can go ahead, or the result OK should give instead (cancelled, failed, stale).
+   */
+  const runSlicedComputation = useCallback(
+    async (
+      session: FilterDialogSession,
+      built: Extract<BuiltArgs, { kind: 'args' }>
+    ): Promise<RasterCommandResult | null> => {
+      const live = liveRef.current;
+      const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
+      const fail = (code: 'stage-failed' | 'commit-refused' | 'cancelled'): RasterCommandResult => {
+        const refusal = rasterCommandFailure('filter', code, label);
+        if (!closedRef.current) setStatus(refusal);
+        return { ok: false, refusal };
+      };
+      const entry = built.stack.filters[0]!;
+      const algorithm = definition.algorithms[entry.algo];
+      const layer = live.getCurrentState().layers[session.layerId];
+      if (!algorithm?.sliced || !layer) return fail('commit-refused');
+
+      let raster: FilterRaster;
+      let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']>;
+      try {
+        raster = (live.readRaster ?? readLayerFilterRaster)(layer);
+        job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
+      } catch (error) {
+        console.error(`${label} cannot read the active layer ${layer.id}`, error);
+        return fail('stage-failed');
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const now = live.slicedRun?.now ?? (() => performance.now());
+      const startedAt = now();
+      let shownPercent = -1;
+      const report = (fraction: number) => {
+        if (closedRef.current) return;
+        const percent = Math.floor(fraction * 100);
+        if (percent === shownPercent) return;
+        shownPercent = percent;
+        const etaMs =
+          fraction >= ETA_AFTER_FRACTION && fraction < 1 ? ((now() - startedAt) * (1 - fraction)) / fraction : null;
+        setProgress({ percent, etaMs });
+      };
+      let outcome: Awaited<ReturnType<typeof runSliced<Uint8ClampedArray>>>;
+      try {
+        try {
+          outcome = await runSliced(job, { ...live.slicedRun, signal: controller.signal, onProgress: report });
+        } finally {
+          // The bar is the run's: it goes away when the run does, before the commit begins.
+          if (!closedRef.current) setProgress(null);
+        }
+        // The last slice and the commit are two tasks, not one: the commit stages, compares and records
+        // a raster of the layer's size, which is as long as the biggest slice and not to be added to it.
+        // Cancel still works across this yield, so the run stays cancellable until the commit starts.
+        if (outcome.status === 'done') await (live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop)();
+      } catch (error) {
+        console.error(`${label} failed while running`, error);
+        return fail('commit-refused');
+      } finally {
+        abortRef.current = null;
+      }
+
+      if (closedRef.current) return stale;
+      if (outcome.status === 'cancelled' || controller.signal.aborted) return fail('cancelled');
+      if (!isCurrentSession(session)) {
+        close();
+        return stale;
+      }
+      offerPrecomputedFilterResult({ algorithm, params: entry.params, input: raster, output: outcome.value });
+      return null;
+    },
+    [close, definition, isCurrentSession, label]
+  );
+
   const ok = useCallback(async (): Promise<RasterCommandResult> => {
     const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
-    if (closedRef.current) return stale;
+    if (closedRef.current || abortRef.current) return stale;
     cancelPending();
     const session = sessionRef.current;
     if (!session || !isCurrentSession(session)) {
@@ -393,6 +534,11 @@ export const useFilterDialog = ({
       close();
       return RASTER_COMMAND_OK;
     }
+    if (sliced) {
+      setStatus(null);
+      const unfinished = await runSlicedComputation(session, built);
+      if (unfinished) return unfinished;
+    }
     // The commit replaces the preview: remove it (only the session's own) first.
     releaseOwnPreview();
     committingRef.current = true;
@@ -404,6 +550,8 @@ export const useFilterDialog = ({
       });
     } finally {
       committingRef.current = false;
+      // The bytes are for this one commit: whether or not it went through, they are not kept.
+      if (sliced) clearPrecomputedFilterResult();
     }
     if (!committed) {
       const refusal = rasterCommandFailure('filter', 'commit-refused', label);
@@ -416,7 +564,42 @@ export const useFilterDialog = ({
     sessionRef.current = null;
     close();
     return RASTER_COMMAND_OK;
-  }, [buildArgs, cancelPending, close, isCurrentSession, label, releaseOwnPreview, requestPreview, type]);
+  }, [
+    buildArgs,
+    cancelPending,
+    close,
+    isCurrentSession,
+    label,
+    releaseOwnPreview,
+    requestPreview,
+    runSlicedComputation,
+    sliced,
+    type,
+  ]);
 
-  return { definition, params, setParam, preview, setPreview, ok, cancel, status };
+  // The layer's raster size, for the estimate: the staging `tempUpdateLayer` would do.
+  const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  const pixelCount =
+    activeLayer && (activeLayer.tmpCanvas ?? activeLayer.bitmap) ? rasterCommandPixelCount(activeLayer) : 0;
+  const slicedForm = definition.algorithms[definition.algo]?.sliced;
+  const estimateMs = sliced && slicedForm && pixelCount > 0 ? slicedForm.estimateMs(pixelCount, params) : null;
+
+  return {
+    definition,
+    params,
+    setParam,
+    preview,
+    setPreview,
+    ok,
+    cancel,
+    status,
+    /** Whether the filter runs in slices: no live preview, a progress bar, Cancel that stops the run. */
+    sliced,
+    /** The sliced run in flight, or null. */
+    progress,
+    /** The active layer's raster size in pixels, 0 when it has none. */
+    pixelCount,
+    /** A guide to the sliced run's duration on this layer with these values, in ms; null if not sliced. */
+    estimateMs,
+  };
 };

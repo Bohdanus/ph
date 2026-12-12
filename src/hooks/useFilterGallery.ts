@@ -1,5 +1,4 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { isEqual } from 'lodash-es';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
 import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
@@ -21,6 +20,7 @@ import {
   ownsPreviewSlot,
   registerFilterGalleryDraftOwner,
   releaseDraftPreview,
+  reusableDraftPreview,
   sameDraftDocument,
   type FilterGalleryDraft,
 } from './filter-gallery-draft.ts';
@@ -345,38 +345,25 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       else {
         const { getCurrentState: current, layerCallbacks: live } = liveRef.current;
         const state = current();
-        const preview = draft.entry;
-        const cachedRaster = preview?.layer?.tmpCanvas;
-        const reusePreview =
-          preview !== null &&
-          preview !== undefined &&
-          ownsPreviewSlot(draft, state, previewLayers.current) &&
-          state.activeLayerId === draft.layerId &&
-          (state.branchRevision ?? 0) === draft.branchRevision &&
-          state.historyIndex === draft.historyIndex &&
-          preview.toolArgs?.toolName === 'filter' &&
-          isEqual(preview.toolArgs, built.toolArgs) &&
-          !!cachedRaster &&
-          cachedRaster.width > 0 &&
-          cachedRaster.height > 0 &&
-          sameLayerMaterializationInputs(draft.baseLayer, state.layers[draft.layerId]);
+        // The one record Apply may publish instead of computing, or null: compute once.
+        const reusable = reusableDraftPreview(draft, state, previewLayers.current, built.toolArgs);
 
         applyingVersionRef.current = draftVersion;
         // Keep a current, empty draft while the writer runs so the post-dispatch render does not
         // mistake the consumed preview for an unrelated stale draft. On refusal, restore the
         // original record; the guarded cache path never clears it on a failed ownership check.
         const committing: FilterGalleryDraft = { ...draft, entry: null };
-        const retryDraft: FilterGalleryDraft = reusePreview ? draft : { ...draft, entry: null };
+        const retryDraft: FilterGalleryDraft = reusable ? draft : { ...draft, entry: null };
         draftRef.current = committing;
         try {
-          if (!reusePreview) releaseDraftPreview(draft, state, previewLayers.current, live.cancelLayerPreview);
+          if (!reusable) releaseDraftPreview(draft, state, previewLayers.current, live.cancelLayerPreview);
           const committed = await live.updateLayerByTool({
             id: built.layerId,
             toolArgs: built.toolArgs,
-            ...(reusePreview && preview
+            ...(reusable
               ? {
                   expectedPreview: {
-                    record: preview,
+                    record: reusable,
                     layerId: draft.layerId,
                     documentId: draft.documentId,
                     documentRevision: draft.documentRevision,
