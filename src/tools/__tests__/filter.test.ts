@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { filter, getLastFilterBackend, validateFilterToolArgs, type FilterToolArgs } from '../filter.ts';
-import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
+import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
+import { getFilterDefinition } from '../../filters/filter-registry.ts';
+import {
+  clearPrecomputedFilterResult,
+  hasPrecomputedFilterResult,
+  offerPrecomputedFilterResult,
+} from '../../filters/precomputed-filter-result.ts';
+import { studioFilterBytes } from '../../filters/studio-bands.ts';
 
 /** Same read-back canvas as `curves.test.ts`; `webgl2` is refused, as on a device without it. */
 class PixelOffscreenCanvas {
@@ -37,6 +44,12 @@ class PixelOffscreenCanvas {
 
 /** The selection's coverage, one byte per pixel, as `createSelectionAlphaMask` would build it. */
 const selectionMask = vi.hoisted(() => ({ value: null as Uint8Array | null }));
+// Transparent wrapper: every test gets the real runner, except where one asks for a fake once.
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  return { ...actual, getWebGL2FilterRunner: vi.fn(actual.getWebGL2FilterRunner) };
+});
+
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
   createSelectionAlphaMask: () => selectionMask.value,
@@ -247,6 +260,115 @@ describe('filter processor', () => {
     expect(error).not.toHaveBeenCalled();
     // The GPU path was not entered at all, so nothing was compiled.
     expect(compiled).not.toHaveBeenCalled();
+  });
+
+  describe('a result computed ahead in slices (PEWORK-248)', () => {
+    const wide = { width: 3, height: 1 };
+    const wideBitmap = createMockImageBitmap(wide.width, wide.height) as unknown as BitmapSource;
+    const seed = () => new Uint8ClampedArray([10, 100, 200, 255, 0, 255, 128, 0, 90, 20, 250, 200]);
+    const medianStack = (radius: number): FilterStackV2 => ({
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'm', type: 'noise.median', algo: 1, enabled: true, params: { radius } }],
+    });
+    const medianAlgorithm = getFilterDefinition('noise.median').algorithms[1];
+    const run = (stack: FilterStackV2, selection?: FilterToolArgs['selection']) => {
+      PixelOffscreenCanvas.seed = seed();
+      PixelOffscreenCanvas.instances = [];
+      const [result] = filter({ size: wide, bitmap: wideBitmap })({
+        toolName: 'filter',
+        stack,
+        selection,
+      } as FilterToolArgs);
+      return bufferOf(result);
+    };
+    const reference = (radius: number) => [...studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius })];
+    const offer = (radius: number, output: Uint8ClampedArray, data = seed()) =>
+      offerPrecomputedFilterResult({
+        algorithm: medianAlgorithm,
+        params: { radius },
+        input: { ...wide, data },
+        output,
+      });
+
+    afterEach(() => {
+      clearPrecomputedFilterResult();
+      selectionMask.value = null;
+    });
+
+    it('computes the reference when nothing was offered, and that is what replay and redo run', () => {
+      expect(run(medianStack(1))).toEqual(reference(1));
+      expect(run(medianStack(1))).not.toEqual([...seed()]);
+      expect(getLastFilterBackend()).toBe('cpu');
+    });
+
+    it('takes an offered result for the same algorithm, parameters and bytes, instead of computing, once', () => {
+      // A marker that is not what the reference would return: only taking the entry can produce it.
+      const marker = new Uint8ClampedArray(12).fill(77);
+      offer(1, marker);
+      expect(run(medianStack(1))).toEqual(Array(12).fill(77));
+      expect(hasPrecomputedFilterResult(), 'the hit consumed the entry').toBe(false);
+      expect(run(medianStack(1)), 'the next run is the reference again').toEqual(reference(1));
+    });
+
+    it('takes the entry only for the exact raster: other pixels, other parameters, other algorithm are misses', () => {
+      const marker = new Uint8ClampedArray(12).fill(77);
+      const other = seed();
+      other[5] = 254;
+      offer(1, marker, other);
+      expect(run(medianStack(1)), 'the layer changed since the run').toEqual(reference(1));
+      expect(hasPrecomputedFilterResult(), 'a miss leaves the entry').toBe(true);
+
+      clearPrecomputedFilterResult();
+      offer(2, marker);
+      expect(run(medianStack(1)), 'other parameters').toEqual(reference(1));
+      expect(hasPrecomputedFilterResult()).toBe(true);
+
+      clearPrecomputedFilterResult();
+      offerPrecomputedFilterResult({
+        algorithm: getFilterDefinition('blur.surface').algorithms[1],
+        params: { radius: 1 },
+        input: { ...wide, data: seed() },
+        output: marker,
+      });
+      expect(run(medianStack(1)), 'another filter').toEqual(reference(1));
+    });
+
+    it('reports the CPU for a stack with a taken result in it, even beside a step that ran on the GPU', () => {
+      const stack: FilterStackV2 = {
+        version: 2,
+        edge: 'clamp',
+        filters: [
+          { id: 'i', type: 'adjustment.invert', algo: 1, enabled: true, params: {} },
+          { id: 'm', type: 'noise.median', algo: 1, enabled: true, params: { radius: 1 } },
+        ],
+      };
+      // A runner that "runs" the Invert shader by returning its input: the next step sees the seed.
+      const fakeRunner = () =>
+        ({ maxTextureSize: 16384, runFragment: (data: Uint8ClampedArray) => data.slice() }) as never;
+
+      // Control: the fake alone reports the GPU, so the next assertion has something to lose.
+      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
+      run({ ...stack, filters: [stack.filters[0]!] });
+      expect(getLastFilterBackend()).toBe('webgl2');
+
+      const marker = new Uint8ClampedArray(12).fill(77);
+      offer(1, marker);
+      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
+      expect(run(stack)).toEqual(Array(12).fill(77));
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(getLastFilterBackend()).toBe('cpu');
+    });
+
+    it('applies the selection to a taken result exactly as it does to a computed one', () => {
+      selectionMask.value = new Uint8Array([0, 128, 255]);
+      const computed = run(medianStack(1), someSelection);
+      offer(1, studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius: 1 }));
+      const taken = run(medianStack(1), someSelection);
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(taken).toEqual(computed);
+      expect(computed).not.toEqual([...seed()]);
+    });
   });
 
   it('falls back to the CPU reference, not the unfiltered input, when the GPU program fails', () => {

@@ -19,6 +19,9 @@ const session = vi.hoisted(() => ({
   cancel: vi.fn(),
   status: null as RasterCommandRefusal | null,
   initial: { radius: 1 } as FilterParams,
+  progress: null as { percent: number; etaMs: number | null } | null,
+  pixelCount: 0,
+  estimateMs: null as number | null,
 }));
 
 vi.mock('../../../hooks/useFilterDialog.ts', () => ({
@@ -39,6 +42,10 @@ vi.mock('../../../hooks/useFilterDialog.ts', () => ({
       ok: session.ok,
       cancel: session.cancel,
       status: session.status,
+      sliced: definition.execution === 'async-cpu-sliced',
+      progress: session.progress,
+      pixelCount: session.pixelCount,
+      estimateMs: session.estimateMs,
     };
   },
 }));
@@ -48,6 +55,9 @@ beforeEach(() => {
   session.cancel.mockReset();
   session.status = null;
   session.initial = { radius: 1 };
+  session.progress = null;
+  session.pixelCount = 0;
+  session.estimateMs = null;
 });
 
 const field = () => screen.getByTestId('filter-dialog-param-radius-input') as HTMLInputElement;
@@ -378,5 +388,167 @@ describe('FilterDialog for High Pass: one decimal radius, as Gaussian Blur', () 
     expect(screen.getByText('Pixels')).toBeInTheDocument();
     expect([slider().min, slider().max]).toEqual(['0', '1000']);
     expect(document.activeElement).toBe(field());
+  });
+});
+
+describe('FilterDialog for the filters that run in slices (PEWORK-248)', () => {
+  const renderSliced = (type: RegisteredFilterType) => render(<FilterDialog type={type} onClose={vi.fn()} />);
+  const text = (id: string) => screen.getByTestId(id).textContent;
+
+  beforeEach(() => {
+    session.initial = { radius: 1 };
+  });
+
+  it('Median: states its radius cap as this app’s, has no Preview box and says there is no live preview', () => {
+    renderSliced('noise.median');
+    expect(screen.getByRole('dialog', { name: 'Median' })).toBeInTheDocument();
+    expect(text('filter-dialog-param-radius-range')).toBe("Radius 1 to 100 px (this app's limit)");
+    expect(screen.queryByRole('checkbox', { name: 'Preview' })).toBeNull();
+    expect(text('filter-dialog-sliced-note')).toContain('No live preview.');
+    expect(text('filter-dialog-sliced-note')).toContain('Nothing changes until it has finished.');
+    expect(screen.getByRole('button', { name: 'OK' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+  });
+
+  it('Surface Blur: Radius 1 to 64 px and Threshold 1 to 255 levels, each with its range and unit', () => {
+    session.initial = { radius: 5, threshold: 15 };
+    renderSliced('blur.surface');
+    expect(text('filter-dialog-param-radius-range')).toBe("Radius 1 to 64 px (this app's limit)");
+    expect(text('filter-dialog-param-threshold-range')).toBe('Threshold 1 to 255 levels');
+    expect(screen.getByTestId('filter-dialog-param-threshold')).toHaveTextContent('Levels');
+    expect(screen.getByLabelText('Threshold:')).toHaveProperty('value', '15');
+  });
+
+  it('Dust & Scratches: Radius 1 to 16 px and Threshold 0 to 255 levels', () => {
+    session.initial = { radius: 1, threshold: 0 };
+    renderSliced('noise.dust-and-scratches');
+    expect(screen.getByRole('dialog', { name: 'Dust & Scratches' })).toBeInTheDocument();
+    expect(text('filter-dialog-param-radius-range')).toBe("Radius 1 to 16 px (this app's limit)");
+    expect(text('filter-dialog-param-threshold-range')).toBe('Threshold 0 to 255 levels');
+  });
+
+  it('refuses what is outside the range: typed values are clamped to the cap and to whole numbers', () => {
+    renderSliced('noise.median');
+    fireEvent.change(field(), { target: { value: '500' } });
+    expect(slider()).toHaveAttribute('aria-valuetext', '100 pixels');
+    fireEvent.blur(field());
+    expect(field().value).toBe('100');
+    fireEvent.change(field(), { target: { value: '0' } });
+    fireEvent.blur(field());
+    expect(field().value).toBe('1');
+    fireEvent.change(field(), { target: { value: '12.6' } });
+    fireEvent.blur(field());
+    expect(field().value, 'a radius is a whole number of pixels').toBe('13');
+    fireEvent.change(field(), { target: { value: 'abc' } });
+    fireEvent.blur(field());
+    expect(field().value, 'text that is not a number changes nothing').toBe('13');
+  });
+
+  it('shows the layer size and the estimated time, and warns when it is long', () => {
+    session.pixelCount = 12_000_000;
+    session.estimateMs = 9_400;
+    const { unmount } = renderSliced('noise.median');
+    expect(text('filter-dialog-estimate')).toContain('This layer has 12.0 megapixels.');
+    expect(text('filter-dialog-estimate')).toContain('takes about 9 s');
+    expect(text('filter-dialog-estimate')).not.toContain('long time');
+    unmount();
+
+    session.estimateMs = 170_000;
+    renderSliced('noise.median');
+    expect(text('filter-dialog-estimate')).toContain('takes about 3 min');
+    expect(text('filter-dialog-estimate')).toContain('That is a long time');
+  });
+
+  it('says "under a second" for a small layer, counting its pixels, and hours for a very long run', () => {
+    session.pixelCount = 1_000;
+    session.estimateMs = 400;
+    const { unmount } = renderSliced('noise.median');
+    expect(text('filter-dialog-estimate')).toContain('This layer has 1,000 pixels.');
+    expect(text('filter-dialog-estimate')).toContain('under a second');
+    unmount();
+    session.pixelCount = 20_000_000;
+    session.estimateMs = 6_000_000;
+    renderSliced('noise.median');
+    expect(text('filter-dialog-estimate')).toContain('This layer has 20.0 megapixels.');
+    expect(text('filter-dialog-estimate')).toContain('1.7 h');
+  });
+
+  it('shows no estimate when the session has none (no pixels)', () => {
+    renderSliced('noise.median');
+    expect(screen.queryByTestId('filter-dialog-estimate')).toBeNull();
+    expect(screen.queryByTestId('filter-dialog-progress-block')).toBeNull();
+  });
+
+  it('while it runs: a progress bar, OK and the fields disabled, Cancel and Escape working', async () => {
+    let resolve!: (result: RasterCommandResult) => void;
+    session.ok.mockReturnValue(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    const view = renderSliced('noise.median');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    });
+    expect(screen.getByRole('button', { name: 'OK' })).toBeDisabled();
+    expect(field()).toBeDisabled();
+    expect(slider()).toBeDisabled();
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel, 'Cancel stays enabled so the run can be stopped').not.toBeDisabled();
+    expect(document.activeElement, 'and holds the focus').toBe(cancel);
+
+    session.progress = { percent: 42, etaMs: 12_000 };
+    view.rerender(<FilterDialog type="noise.median" onClose={vi.fn()} />);
+    const bar = screen.getByRole('progressbar', { name: 'Median progress' });
+    expect(bar).toHaveAttribute('aria-valuenow', '42');
+    expect(bar).toHaveAttribute('aria-valuemin', '0');
+    expect(bar).toHaveAttribute('aria-valuemax', '100');
+    expect(text('filter-dialog-progress-text')).toContain('Applying… 42 %, about 12 s left.');
+    expect(text('filter-dialog-progress-text')).toContain('Cancel or Escape stops it.');
+
+    fireEvent.click(cancel);
+    expect(session.cancel).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(session.cancel).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Enter' });
+    });
+    expect(session.ok, 'Enter does not start a second run').toHaveBeenCalledTimes(1);
+    await act(async () => resolve({ ok: false, refusal: { code: 'cancelled', message: 'x' } }));
+    expect(
+      screen.getByRole('button', { name: 'OK' }),
+      'after a cancelled run OK is available again'
+    ).not.toBeDisabled();
+    expect(field()).not.toBeDisabled();
+  });
+
+  it('shows no time left before the session has one', () => {
+    session.progress = { percent: 3, etaMs: null };
+    renderSliced('blur.surface');
+    expect(text('filter-dialog-progress-text')).toContain('Applying… 3 %.');
+    expect(text('filter-dialog-progress-text')).not.toContain('left');
+  });
+
+  it('shows the cancelled notice in neutral colours, and a failure in the error colour', () => {
+    session.status = { code: 'cancelled', message: 'Median was cancelled. Nothing was changed.' };
+    const { unmount } = renderSliced('noise.median');
+    const notice = screen.getByTestId('filter-dialog-status');
+    expect(notice).toHaveTextContent('Median was cancelled. Nothing was changed.');
+    expect(notice.className).not.toContain('red');
+    unmount();
+    session.status = {
+      code: 'commit-refused',
+      message: 'Median could not be applied to this layer. Nothing was changed.',
+    };
+    renderSliced('noise.median');
+    expect(screen.getByTestId('filter-dialog-status').className).toContain('red');
+  });
+
+  it('the filters with a live preview have no range hints, no note and no progress', () => {
+    renderDialog();
+    expect(screen.queryByTestId('filter-dialog-param-radius-range')).toBeNull();
+    expect(screen.queryByTestId('filter-dialog-sliced-note')).toBeNull();
+    expect(screen.queryByTestId('filter-dialog-progress-block')).toBeNull();
   });
 });

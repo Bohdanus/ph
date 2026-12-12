@@ -6,6 +6,7 @@ import {
   type FilterAlgorithmRun,
   type StoredFilterStack,
 } from '../filters/filter-contract.ts';
+import { takePrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
 import { FilterShaderError, getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { PositionedRasterSelectionMask, SelectionPointPaths } from '../contexts/general-types.ts';
@@ -94,7 +95,9 @@ export const runFilterOnGpuOrCpu = (
  * Version 2 runs each filter's registered GPU form where WebGL2 runs (`runFilterOnGpuOrCpu`) and its
  * CPU reference otherwise, the two byte-identical; the whole raster is filtered and the selection is
  * applied once, as premultiplied masked replacement. `lastBackend` is `webgl2` only when every
- * enabled filter ran on the GPU.
+ * enabled filter ran on the GPU. A filter whose dialog already ran it in slices (Median, Surface
+ * Blur, Dust and Scratches) hands its bytes over once through `precomputed-filter-result.ts`, which
+ * checks them against this exact raster; replay and redo have no such entry and run the reference.
  */
 export const filter =
   (params: ProcessorToolParams | CreatorToolParams) =>
@@ -116,8 +119,15 @@ export const filter =
 
     if (stack.version === 2) {
       const backends = new Set<FilterBackend>();
-      const run: FilterAlgorithmRun = (...filterRun) => {
-        const { pixels, backend } = runFilterOnGpuOrCpu(...filterRun);
+      const run: FilterAlgorithmRun = (algorithm, raster, filterParams, edge) => {
+        // A result the filter's dialog computed ahead, in slices, for exactly this algorithm,
+        // these parameters and these bytes (PEWORK-248); anything else is a miss and runs below.
+        const precomputed = takePrecomputedFilterResult(algorithm, raster, filterParams);
+        if (precomputed) {
+          backends.add('cpu');
+          return precomputed;
+        }
+        const { pixels, backend } = runFilterOnGpuOrCpu(algorithm, raster, filterParams, edge);
         backends.add(backend);
         return pixels;
       };
