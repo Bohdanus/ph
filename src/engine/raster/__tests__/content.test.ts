@@ -16,7 +16,7 @@ import {
   serializeContent,
   validatePayload,
 } from '../content';
-import { Sha256, toHex } from '../sha256';
+import { Sha256, toHex } from '../../../util/sha256';
 import { COLOR, meta, randomPixels } from './helpers';
 
 const codeOf = (fn: () => unknown): RasterStoreErrorCode | 'no-error' => {
