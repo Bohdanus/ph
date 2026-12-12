@@ -189,7 +189,7 @@ function graphOf(codes, edgeList, keep) {
 }
 
 /** The typed edge deltas that would make the hard graph acyclic: hard edges that point to a later code, inside a cycle. */
-function proposeDeltas(codes, edgeList, hardEdges, hardCycles) {
+function proposeDeltas(codes, edgeList, hardCycles) {
   const inCycle = new Map();
   hardCycles.forEach((members, i) => members.forEach((m) => inCycle.set(m, i)));
   const deltas = [];
@@ -384,7 +384,7 @@ export function validateDispatch(snapshot) {
   }
   unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id)));
 
-  const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hard, hardCycles);
+  const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hardCycles);
   const manifest = order.filter((c) => rows.find((r) => r.code === c)?.eligible);
 
   return {
@@ -409,6 +409,21 @@ export function validateDispatch(snapshot) {
     proposedEdgeDeltas: deltas,
     hardAcyclicAfterDeltas,
   };
+}
+
+/**
+ * The answer for ONE card: eligible only when exactly one row carries the code and that row is eligible. A code
+ * that is not in the snapshot is never eligible (`not-in-snapshot`, reason `unknown-code`); a duplicated code is
+ * reported through the reasons of its rows. Pure: reads a finished report, nothing else.
+ */
+export function checkCode(report, code) {
+  const matches = report.rows.filter((r) => r.code === code);
+  if (matches.length === 0)
+    return { code, eligible: false, lane: 'not-in-snapshot', reasons: ['unknown-code'], notes: [] };
+  const reasons = [...new Set(matches.flatMap((r) => r.reasons))].sort();
+  const notes = [...new Set(matches.flatMap((r) => r.notes))].sort();
+  const eligible = matches.length === 1 && matches[0].eligible;
+  return { code, eligible, lane: matches[0].lane, reasons, notes };
 }
 
 const csvCell = (value) => {

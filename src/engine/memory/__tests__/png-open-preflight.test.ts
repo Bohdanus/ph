@@ -66,6 +66,41 @@ function header(
   return Uint8Array.from([...SIGNATURE, ...be32(o.length ?? 13), ...type, ...data, ...be32(crc)]);
 }
 
+describe('reason order (PEWORK-289): a size is believed only from a verified header', () => {
+  const wrongCrc = (h: Uint8Array): number => (nodeCrc32(Buffer.from(h.subarray(12, 29))) ^ 1) >>> 0;
+
+  it('a wrong CRC wins over zero, oversized and overflowing dimensions and over illegal fields', () => {
+    for (const [w, hgt, o] of [
+      [0, 5, {}],
+      [5, 0, {}],
+      [2 ** 31, 4, {}],
+      [2 ** 32 - 1, 2 ** 32 - 1, {}],
+      [2 ** 31 - 1, 2 ** 31 - 1, {}],
+      [10, 10, { depth: 7 }],
+      [10, 10, { interlace: 2 }],
+    ] as const) {
+      const good = header(w, hgt, o);
+      expect(
+        preflightPngHeader(header(w, hgt, { ...o, crc: wrongCrc(good) })),
+        `${w}x${hgt} ${JSON.stringify(o)}`
+      ).toEqual({
+        kind: 'invalid',
+        reason: 'crc-mismatch',
+      });
+    }
+  });
+
+  it('with a valid CRC, illegal fields win over dimensions, and dimensions are then judged', () => {
+    expect(preflightPngHeader(header(0, 5, { depth: 7 }))).toEqual({ kind: 'invalid', reason: 'ihdr-fields' });
+    expect(preflightPngHeader(header(2 ** 31, 5, { interlace: 2 }))).toEqual({
+      kind: 'invalid',
+      reason: 'ihdr-fields',
+    });
+    expect(preflightPngHeader(header(0, 5))).toEqual({ kind: 'invalid', reason: 'zero-dimension' });
+    expect(preflightPngHeader(header(2 ** 31, 5))).toEqual({ kind: 'invalid', reason: 'dimension-too-large' });
+  });
+});
+
 describe('literal fixtures', () => {
   it('the hand-written 1x1 literal agrees with the generated one, so the generator and the CRC are not shared bugs', () => {
     expect(header(1, 1)).toEqual(ONE_BY_ONE);

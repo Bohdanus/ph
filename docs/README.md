@@ -79,6 +79,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Retired Notion handoff context; active coordination is documented in `SUPABASE-WORKFLOW.md`          |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                             | Deterministic compact Supabase context queries and the authenticated-client blocker                  |
+| [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                             | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                         | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
@@ -219,6 +220,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
 | `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
 | `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -242,6 +245,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
 | `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
 | `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -264,6 +269,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
 | `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
 | `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -286,6 +293,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
 | `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
 | `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
