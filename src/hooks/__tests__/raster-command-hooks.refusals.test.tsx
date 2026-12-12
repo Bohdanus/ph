@@ -366,7 +366,7 @@ describe('Filter Gallery specifics', () => {
   /** `tempUpdateLayer` and `cancelLayerPreview` write and clear the slot, as `useLayer.ts` does. */
   const installPreviewRecords = () => {
     tempUpdateLayer.mockImplementation((({ id, toolArgs }: { id: string; toolArgs: unknown }) => {
-      storeState.previewLayers.current[id] = { toolArgs };
+      storeState.previewLayers.current[id] = { layer: { tmpCanvas: null }, toolArgs };
       return true;
     }) as () => boolean);
     cancelLayerPreview.mockImplementation((id: string) => {

@@ -127,6 +127,8 @@ settles. Two complete runs of this flow agreed within their ranges; the table is
 | of which processor calls                                | 186 [182–187] | 568 [552–581] | 759 [747–776] |
 | Redo to 10 filter steps, undo timer                     | 209 [205–225] | 606 [592–623] | 836 [800–837] |
 
+The two Gallery Apply rows were measured before PEWORK-265, when Apply ran the processor again.
+
 Processor calls per undo, every run:
 
 | Filter steps on the timeline | Calls per undo | Calls per redo | Caller                          |
@@ -148,8 +150,10 @@ What this shows:
   publication, is within 10 ms of the replay's processor time. The harness cannot tell whether the
   durable path hit its cache or the navigation took the legacy fallback; on a cold durable cache
   `materialization.ts` does call processors, so the risk stands but was not reproduced.
-- **Apply computes again.** The gallery's Apply runs the processor once more (38 to 137 ms here)
-  instead of committing the preview it already shows. Ctrl+I has no separate preview and runs once.
+- **Apply computed again, when this was measured.** The gallery's Apply ran the processor once more
+  (38 to 137 ms here) instead of committing the preview it already shows. PEWORK-265 removed that:
+  see "Filter Gallery Apply commits the preview it shows" below. Ctrl+I has no separate preview and
+  runs once.
 - **Undo memory grows with the replay.** Peak RSS of the browser rose by 198 / 639 / 733 MiB
   (4 / 12 / 16 MP, median) during one undo after 10 steps, because each replayed step allocates
   its own canvases before collection.
@@ -178,8 +182,9 @@ slot.
   Later previews reuse them.
 - An earlier run that overlapped a commit gate (`tsc` and a production build) gave 4 MP previews
   of 56 to 86 ms median with one sample at 107 ms (r = 64), and 16 MP applies of 159 to 243 ms.
-- OK runs the processor once more, as the gallery's Apply does, instead of committing the preview
-  it shows. A preview at 16 MP takes 106 to 224 ms here; 16 MP has no preview budget.
+- OK runs the processor once more, as the gallery's Apply did when this was measured (it no longer
+  does, PEWORK-265), instead of committing the preview it shows. A preview at 16 MP takes 106 to
+  224 ms here; 16 MP has no preview budget.
 
 #### Without WebGL2 (PEMSG-880)
 
@@ -332,6 +337,70 @@ Not measured: another machine, another browser engine (the one `Math.sqrt` in Su
 table is pinned by a test but not verified outside V8), the undo and redo of a 12 MP run (the replay
 runs the reference; expect about its time in the table), a quiet machine, the production build, and a
 Surface Blur at the radii above 5 in the app at 12 MP.
+
+### Filter Gallery Apply commits the preview it shows (PEWORK-265)
+
+Apply used to run the `filter` processor a second time on the layer the preview had already filtered
+(38, 109 and 137 ms for Invert at 4, 12 and 16 MP in the first table above, and a whole Gaussian on the
+CPU fallback). It now publishes the preview's own raster, with the same args in history.
+
+How it works:
+
+- **One record, one token.** The draft keeps the exact `LayerPreviewRecord` that `tempUpdateLayer`
+  wrote into the layer's preview slot. Apply hands that record to `updateLayerByTool` with an ownership
+  token (`expectedPreview`: the record, the layer id, the document id and revision, the history branch
+  and cursor). The writer then skips `tempUpdateLayer`, and `commitDirtyTool` takes the raster from the
+  slot as it takes any staged preview: one `TOOL_ACTION` state, the same args, no new writer and no new
+  store field.
+- **When a record is reusable.** `reusableDraftPreview` (`src/hooks/filter-gallery-draft.ts`) returns
+  it only if the draft installed it and it is still the object in the slot (`ownsPreviewSlot`: same
+  document id and revision, same layer inputs), the draft's layer is still active, the history branch
+  and cursor are the ones the draft previewed in, the args Apply would store (stack, selection snapshot,
+  and the edge rule, which sits inside the stack) are deeply equal to the args the record was made
+  from, and the raster is not empty. The writer checks every token field again against the live store
+  and compares the record's base layer with the current layer, because the caller's check ran earlier.
+- **A stale Apply is refused, never recomputed.** Apply from a closed or replaced draft, another
+  document or layer, or a slot that now holds a newer or foreign preview is `nothing-to-apply` before
+  the writer is reached (PEWORK-240's fence is unchanged). A token that goes stale after the caller's
+  check makes the writer return false without cancelling the slot, so the newer preview survives and
+  no pixel or history state changes.
+- **Fallback.** A valid, current Apply whose preview cannot be reused (a selection appeared after
+  the preview, the history cursor moved, the args differ) releases its own preview and the writer
+  computes once, as before. A refused reused Apply keeps its draft and record, so Apply can be retried.
+- **Not the PEWORK-248 hand-over.** `precomputed-filter-result.ts` offers bytes computed outside the
+  processor to the processor, which still runs and compares every input byte with the raster first.
+  Using it here would keep one processor call and add a full-raster comparison; the ownership token
+  needs neither.
+
+Measured with `e2e/filter-gallery-apply-reuse.spec.ts` (`PH_APPLY_REUSE_SIZES=4,12,16`), through the real
+UI on the machine and browser above: a photo opened with File > Open (so it is the Background), one
+Invert added to the gallery, Apply clicked. "Input to paint" runs from the pointerdown to the second
+animation frame after the draft's entry has left the panel. "Before" is the same build with
+`reusableDraftPreview` forced to return `null` (the spec fails at its zero-call assertion and prints the
+time), three runs of one Apply per size; "after" is four Applies in one run (the last three after an undo). The
+machine was busy with another agent's push gate in both, so the spread is wide.
+
+| Step                                       | 4 MP (2400 x 1700) | 12 MP (4000 x 3000) | 16 MP (4000 x 4000) |
+| ------------------------------------------ | ------------------ | ------------------- | ------------------- |
+| Apply, processor run again, ms             | 77 [76-78]         | 161 [128-176]       | 221 [179-336]       |
+| Apply, preview committed, ms               | 45 [44-46]         | 45 [39-60]          | 45 [43-62]          |
+| Processor calls at Apply, before and after | 1 and 0            | 1 and 0             | 1 and 0             |
+
+The 45 ms that remain include the two animation frames the timer waits for; they did not grow with the photo in these runs. The spec also
+exports the document as a PNG at its own size after Apply, after undo and after redo, and compares each
+with the photo and its inversion computed in the spec from the bytes it generated: Apply equals the
+inversion, undo equals the photo, redo (one processor call: the replay) equals the inversion again, and
+History gains one state. A second test makes an Apply whose preview is no longer what it would store (a
+selection appears after the preview): the processor runs once at Apply and History still gains one state.
+`useFilterGallery.apply-reuse.test.tsx` and `filter-gallery-draft.reuse.test.ts` run the real writer and
+the real processor with a call counter: 0 calls and bytes equal to the computed result, delayed old
+Applies from every stale scope against a current control, the writer's token refusals, one recompute on a
+cache miss, and byte-identical undo, redo and replay with and without reuse over several arg sets and a
+selection.
+
+Not measured: the CPU fallback (the gallery writes only Invert today, so a Gaussian commit through it was
+not exercised, and the 65 s figure is the kernel measurement above); a quiet machine; another browser or
+GPU; photos above 16 MP.
 
 ### Peak memory
 
@@ -503,8 +572,10 @@ process tree's RSS); a second machine; peak memory with a selection (it refuses 
 
 - PEWORK-244 can build on the prototype's passes: it already matches the reference, and it should
   read back bytes (RGBA8 UNORM, `value / 255`) rather than `Uint32`.
-- The Filter Gallery's Apply should commit the preview it shows rather than run the processor
-  again; that saves the 38 to 137 ms re-run per Apply measured here (4 to 16 MP), and a whole Gaussian on the CPU path.
+- The Filter Gallery's Apply commits the preview it shows rather than running the processor again
+  (PEWORK-265, done): that saved the 38 to 137 ms re-run per Apply measured here (4 to 16 MP) and
+  would save a whole Gaussian on the CPU path. The Gaussian dialog's OK still runs the processor once
+  more; it was not changed.
 - A checkpoint cache card is needed in the integration/history lane, through the PH-01 handoff.
 - The CPU fallback stays a main-thread cost until (b) is built. Until then the fallback should
   preview downscaled and refuse radii it cannot apply within the budget.
