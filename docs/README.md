@@ -85,6 +85,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                         | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
 | [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                   | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
 | [`implementation/ph-gpu-verification-harness.md`](implementation/ph-gpu-verification-harness.md)       | Headless GPU harness (PEWORK-213): launch profiles, tolerance tiers, charts, leak audit, gaps        |
+| [`implementation/ph-budget-profiles.md`](implementation/ph-budget-profiles.md)                         | Configured memory budgets, bounded residency, reservations and work scheduling (first slice, no GPU) |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
 | [`implementation/ph-raster-content-store.md`](implementation/ph-raster-content-store.md)               | Immutable tile content store: identity, budget, revisions, read sets, codec note                     |
