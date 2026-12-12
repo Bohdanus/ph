@@ -1,4 +1,5 @@
-import type { LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from '../contexts/layer-types.ts';
+import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { EMPTY_FILTER_STACK, type FilterStack } from '../filters/filter-stack.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import { saveLastSettings } from '../util/settings.ts';
@@ -29,6 +30,13 @@ export type DraftDocument = Readonly<{ documentId: string; documentRevision: num
 export type FilterGalleryDraft = DraftDocument &
   Readonly<{
     layerId: LayerId;
+    /** The committed layer inputs this draft is authorized to filter. */
+    baseLayer: Layer;
+    /** History scope at the last preview; any mismatch makes the cached raster ineligible for reuse. */
+    branchRevision: number;
+    historyIndex: number;
+    /** Monotonic owner token; delayed callbacks may act only on the draft they captured. */
+    generation: number;
     /** The stack last previewed (or refused) for this layer; Apply commits only this stack. */
     stack: FilterStack;
     /**
@@ -52,8 +60,19 @@ export const sameDraftDocument = (draft: DraftDocument, current: DraftDocument):
  * Whether the draft's preview is still exactly the record it installed, in the same document. A
  * draft that installed nothing owns nothing.
  */
-export function ownsPreviewSlot(draft: FilterGalleryDraft, current: DraftDocument, previews: PreviewSlots): boolean {
-  return draft.entry !== null && sameDraftDocument(draft, current) && previews[draft.layerId] === draft.entry;
+export function ownsPreviewSlot(
+  draft: FilterGalleryDraft,
+  current: DraftDocument & Readonly<{ layers: LayersRecord }>,
+  previews: PreviewSlots
+): boolean {
+  const layer = current.layers[draft.layerId];
+  return (
+    draft.entry !== null &&
+    sameDraftDocument(draft, current) &&
+    previews[draft.layerId] === draft.entry &&
+    !!layer &&
+    sameLayerMaterializationInputs(draft.baseLayer, layer)
+  );
 }
 
 /**
@@ -62,7 +81,7 @@ export function ownsPreviewSlot(draft: FilterGalleryDraft, current: DraftDocumen
  */
 export function releaseDraftPreview(
   draft: FilterGalleryDraft,
-  current: DraftDocument,
+  current: DraftDocument & Readonly<{ layers: LayersRecord }>,
   previews: PreviewSlots,
   cancelLayerPreview: (layerId: LayerId) => void
 ): boolean {

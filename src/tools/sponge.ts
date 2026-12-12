@@ -122,8 +122,8 @@ export type SpongeToolArgs = {
   toolName: 'sponge';
   /**
    * Run the stroke through the hue-locked scene-linear model in `src/util/scene-linear-tonal.ts`
-   * instead of scaling encoded sRGB channels about a luma pivot. In that model Saturate with
-   * Vibrance on becomes the skin-safe vibrance curve, and lightness and hue are held.
+   * instead of scaling encoded sRGB channels about a luma pivot. In that model lightness and hue
+   * are held, and Vibrance still means "minimize clipping": Saturate stops at the gamut edge.
    *
    * OPTIONAL on purpose: every history entry recorded before this field existed has no value, and
    * `undefined` must keep meaning the original arithmetic, byte for byte, so replaying an old
@@ -358,9 +358,11 @@ const scalePaintedChroma = (
  * The scene-linear stroke: the same coverage field, run through `scene-linear-tonal.ts`.
  *
  * Flow is the model's strength (`flow / 100`, clamped like the legacy path) and the tip's coverage is
- * its per-pixel weight, so the product is the same `spongeAmount` the legacy path uses. Vibrance only
- * ever meant something for Saturate (it was a headroom cap on the amplifying branch), so it selects
- * the model's skin-safe `vibrance` mode only there; Desaturate ignores it, as before.
+ * its per-pixel weight, so the product is the same `spongeAmount` the legacy path uses. Vibrance keeps
+ * the meaning Adobe gives it and the legacy path implements: a guard against clipping, not a second
+ * intensity control. With it on, Saturate stops where the colour would leave the gamut (nothing is
+ * clamped, hue and lightness stay exact); with it off Saturate may clamp a channel, as in Photoshop.
+ * Desaturate cannot clip, so it ignores Vibrance, as before.
  */
 const scalePaintedChromaLinear = (
   data: Uint8ClampedArray,
@@ -372,7 +374,8 @@ const scalePaintedChromaLinear = (
   if (!(strength > 0)) return;
   applyToneToRgba8(data, size, coverage, {
     kind: 'sponge',
-    mode: args.mode === 'saturate' ? (args.vibrance ? 'vibrance' : 'saturate') : 'desaturate',
+    mode: args.mode === 'saturate' ? 'saturate' : 'desaturate',
+    avoidClipping: args.mode === 'saturate' && args.vibrance,
     strength,
   });
 };

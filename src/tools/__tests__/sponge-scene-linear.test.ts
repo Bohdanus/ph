@@ -138,22 +138,35 @@ describe('sponge sceneLinear: on', () => {
     expect(Math.abs(lab(down).L - before.L)).toBeLessThan(0.01);
   });
 
-  it('vibrance mode backs off in the skin window but not on a blue of the same chroma band', () => {
-    const skinGain =
-      chroma(pixelAt(render(fill(skin), on({ vibrance: true, flow: 100 })), 8, 8)) /
-      chroma({ r: skin[0], g: skin[1], b: skin[2], a: 255 });
-    const blue: [number, number, number] = [96, 120, 168];
-    const blueGain =
-      chroma(pixelAt(render(fill(blue), on({ vibrance: true, flow: 100 })), 8, 8)) /
-      chroma({ r: blue[0], g: blue[1], b: blue[2], a: 255 });
-    expect(skinGain).toBeGreaterThan(1);
-    expect(blueGain).toBeGreaterThan(skinGain);
+  it('Vibrance is the no-clipping guard: it is not a skin curve and never adds chroma over plain Saturate', () => {
+    // Adobe: "Select the Vibrance option to minimize clipping for fully saturated or desaturated
+    // colors". A colour close to a rail is where plain Saturate clamps a channel and Vibrance stops.
+    const darkBlue: [number, number, number] = [2, 32, 96];
+    const near = { r: darkBlue[0], g: darkBlue[1], b: darkBlue[2], a: 255 };
+    const plain = pixelAt(render(fill(darkBlue), on({ vibrance: false, flow: 100 })), 8, 8);
+    const guarded = pixelAt(render(fill(darkBlue), on({ vibrance: true, flow: 100 })), 8, 8);
+    expect(chroma(plain)).toBeGreaterThan(chroma(near) * 1.25);
+    expect(chroma(guarded)).toBeLessThan(chroma(near) * 1.1);
+    expect(chroma(guarded)).toBeLessThanOrEqual(chroma(plain));
+
+    // Away from a rail the guard does not bind, so the two agree byte for byte.
+    const midBlue: [number, number, number] = [96, 120, 168];
+    expect(Array.from(render(fill(midBlue), on({ vibrance: true, flow: 40 })))).toEqual(
+      Array.from(render(fill(midBlue), on({ vibrance: false, flow: 40 })))
+    );
   });
 
   it('vibrance only changes Saturate: Desaturate with it on or off is byte-identical', () => {
     const a = render(fill(skin), on({ mode: 'desaturate', vibrance: true, flow: 70 }));
     const b = render(fill(skin), on({ mode: 'desaturate', vibrance: false, flow: 70 }));
     expect(Array.from(a)).toEqual(Array.from(b));
+
+    // The blue primary at a mild Flow is where Desaturate can brush the gamut edge.
+    for (const flow of [5, 12, 30]) {
+      const withGuard = render(fill([0, 0, 255]), on({ mode: 'desaturate', vibrance: true, flow }));
+      const without = render(fill([0, 0, 255]), on({ mode: 'desaturate', vibrance: false, flow }));
+      expect(Array.from(withGuard), `flow ${flow}`).toEqual(Array.from(without));
+    }
   });
 
   it('never writes alpha and leaves transparent and untouched pixels byte-identical', () => {
@@ -181,6 +194,26 @@ describe('sponge sceneLinear: on', () => {
     expect(Array.from(render(fill(skin), on({ flow: NaN })))).toEqual(
       Array.from(render(fill(skin), on({ flow: SPONGE_FLOW_DEFAULT })))
     );
+  });
+
+  it('Flow never makes a dark, near-rail colour LESS saturated, and shadows keep their hue', () => {
+    // A fixed linear-light clip tolerance used to turn this into a cliff: Flow 40 saturated the
+    // dark blue and Flow 45 handed most of it back, and the dark brown's hue rotated by 28 degrees.
+    const darkBlue: [number, number, number] = [2, 32, 96];
+    const darkBrown: [number, number, number] = [16, 8, 0];
+    for (const mode of [false, true]) {
+      let prev = chroma({ r: darkBlue[0], g: darkBlue[1], b: darkBlue[2], a: 255 });
+      for (let flow = 5; flow <= 100; flow += 5) {
+        const out = pixelAt(render(fill(darkBlue), on({ flow, vibrance: mode })), 8, 8);
+        expect(chroma(out), `vibrance ${mode} flow ${flow}`).toBeGreaterThanOrEqual(prev - 2e-3);
+        prev = chroma(out);
+      }
+    }
+    const before = oklabToOklch(lab({ r: darkBrown[0], g: darkBrown[1], b: darkBrown[2], a: 255 }));
+    const after = oklabToOklch(lab(pixelAt(render(fill(darkBrown), on({ flow: 100 })), 8, 8)));
+    const drift = Math.abs(((after.h - before.h + 540) % 360) - 180);
+    // 8-bit rounding of a pixel this dark is itself a few degrees, so the bound is the clip's plus that.
+    expect(drift).toBeLessThan(12);
   });
 
   it('is continuous in the stroke coverage at gamut corners: no jumps, direction preserved', () => {

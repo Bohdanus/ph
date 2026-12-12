@@ -1,6 +1,8 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { isEqual } from 'lodash-es';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
+import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
@@ -59,8 +61,9 @@ export type FilterGalleryOptions = Readonly<{
  *
  * - **Preview** goes through `tempUpdateLayer`, the path Brightness/Contrast previews through, so
  *   nothing reaches history while the user edits the stack.
- * - **Apply** discards that preview and records the same args through `updateLayerByTool`: one
- *   `TOOL_ACTION`, one raster history state, exactly as `useApplyCurves` commits.
+ * - **Apply** commits the exact owned preview through `updateLayerByTool` when its document,
+ *   layer, history scope and normalized args still match. An authorized cache miss recomputes
+ *   through the same writer; either path records one `TOOL_ACTION` and one raster history state.
  * - **Cancel** discards the preview and records nothing.
  *
  * Preview and Apply build their args in one place, so what the user sees is what Apply commits,
@@ -103,7 +106,17 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   const { failure, record } = useScopedCommandFailure(scope);
 
   const draftRef = useRef<FilterGalleryDraft | null>(null);
+  const draftVersionRef = useRef(0);
+  const [draftVersion, setDraftVersion] = useState(0);
+  const mountedRef = useRef(false);
+  const applyingVersionRef = useRef<number | null>(null);
   const liveRef = useRef({ getCurrentState, layerCallbacks, onDraftDiscarded });
+  const advanceDraftVersion = useCallback(() => {
+    const next = draftVersionRef.current + 1;
+    draftVersionRef.current = next;
+    if (mountedRef.current) setDraftVersion(next);
+    return next;
+  }, []);
   useLayoutEffect(() => {
     liveRef.current = { getCurrentState, layerCallbacks, onDraftDiscarded };
   });
@@ -112,10 +125,14 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   const isCurrentDraft = useCallback(
     (draft: FilterGalleryDraft): boolean => {
       const state = liveRef.current.getCurrentState();
+      if (draft.generation !== draftVersionRef.current) return false;
       if (!sameDraftDocument(draft, state)) return false;
-      if (state.activeLayerId !== draft.layerId || !state.layers[draft.layerId]) return false;
+      const layer = state.layers[draft.layerId];
+      if (state.activeLayerId !== draft.layerId || !layer || !sameLayerMaterializationInputs(draft.baseLayer, layer))
+        return false;
       // A draft that installed a preview must still find exactly that record in the slot: an undo
-      // clears it, and a newer preview replaces it.
+      // clears it, and a newer preview replaces it. The base-layer check above also fences a
+      // same-id layer replacement before Apply can recompute against the new layer.
       return draft.entry === null || previewLayers.current[draft.layerId] === draft.entry;
     },
     [previewLayers]
@@ -127,12 +144,13 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       const draft = draftRef.current;
       if (!draft) return false;
       draftRef.current = null;
+      advanceDraftVersion();
       const { getCurrentState: current, layerCallbacks: live, onDraftDiscarded: discarded } = liveRef.current;
       releaseDraftPreview(draft, current(), previewLayers.current, live.cancelLayerPreview);
       if (notify) discarded?.();
       return true;
     },
-    [previewLayers]
+    [advanceDraftVersion, previewLayers]
   );
 
   /** Discards the draft if it is no longer current, and says whether it did. */
@@ -152,6 +170,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   // reason must not leave this draft's preview behind for a later commit to record. Export and
   // autosave read the draft's record instead, to leave it out (`filterGalleryDraftPreviews`).
   useLayoutEffect(() => {
+    mountedRef.current = true;
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
       preview: () => {
@@ -161,6 +180,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       },
     });
     return () => {
+      mountedRef.current = false;
       unregister();
       discardDraft(false);
     };
@@ -217,18 +237,29 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
    * Binds `stack` to the active layer as this draft, keeping the layer it is already bound to.
    * `entry` is the preview record now in the slot on this draft's behalf, or `null` for none.
    */
-  const bindDraft = useCallback((stack: FilterStack, entry: LayerPreviewRecord | null) => {
-    const state = liveRef.current.getCurrentState();
-    const layerId = draftRef.current?.layerId ?? state.activeLayerId;
-    if (!layerId) return;
-    draftRef.current = {
-      documentId: state.documentId,
-      documentRevision: state.documentRevision,
-      layerId,
-      stack: normalizeFilterStack(stack),
-      entry,
-    };
-  }, []);
+  const bindDraft = useCallback(
+    (stack: FilterStack, entry: LayerPreviewRecord | null) => {
+      const state = liveRef.current.getCurrentState();
+      const previous = draftRef.current;
+      const layerId = previous?.layerId ?? state.activeLayerId;
+      if (!layerId) return;
+      const baseLayer = previous?.baseLayer ?? entry?.baseLayer ?? state.layers[layerId];
+      if (!baseLayer) return;
+      const generation = advanceDraftVersion();
+      draftRef.current = {
+        documentId: state.documentId,
+        documentRevision: state.documentRevision,
+        layerId,
+        baseLayer,
+        branchRevision: state.branchRevision ?? 0,
+        historyIndex: state.historyIndex,
+        generation,
+        stack: normalizeFilterStack(stack),
+        entry,
+      };
+    },
+    [advanceDraftVersion]
+  );
 
   /**
    * Shows `stack` on the canvas without recording anything. A stack with no visible filter, or one
@@ -236,6 +267,8 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
    */
   const previewStack = useCallback(
     (stack: FilterStack): RasterCommandResult => {
+      // A callback retained by an older render cannot create a preview in a replacement draft.
+      if (draftVersion !== draftVersionRef.current) return RASTER_COMMAND_OK;
       // The stack was composed for a layer that is no longer active: it has been emptied, and
       // nothing of it may preview on the layer that is.
       if (discardStaleDraft()) {
@@ -272,7 +305,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       record(result, scope);
       return result;
     },
-    [bindDraft, buildArgs, discardStaleDraft, previewLayers, record, scope]
+    [bindDraft, buildArgs, discardStaleDraft, draftVersion, previewLayers, record, scope]
   );
 
   /**
@@ -284,6 +317,10 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   const applyStack = useCallback(
     async (stack: FilterStack): Promise<RasterCommandResult> => {
       const nothing = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply') } as const;
+      // This must precede reading draftRef: a delayed callback may carry an identical stack but
+      // belong to a closed/replaced draft on the same document and layer.
+      if (draftVersion !== draftVersionRef.current) return nothing;
+      if (applyingVersionRef.current === draftVersion) return nothing;
       const stale = discardStaleDraft();
       const draft = draftRef.current;
       // The reason the active layer refuses comes first, as it does for the other commands; then a
@@ -296,34 +333,80 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         built.kind === 'empty' ||
         stale ||
         !draft ||
+        draft.generation !== draftVersion ||
         built.layerId !== draft.layerId ||
         !sameStack(draft.stack, stack)
       )
         result = nothing;
       else {
         const { getCurrentState: current, layerCallbacks: live } = liveRef.current;
-        // The commit replaces the preview: remove it (only this draft's own) and keep the draft,
-        // now showing nothing, so a refused commit can be retried.
-        releaseDraftPreview(draft, current(), previewLayers.current, live.cancelLayerPreview);
+        const state = current();
+        const preview = draft.entry;
+        const cachedRaster = preview?.layer?.tmpCanvas;
+        const reusePreview =
+          preview !== null &&
+          preview !== undefined &&
+          ownsPreviewSlot(draft, state, previewLayers.current) &&
+          state.activeLayerId === draft.layerId &&
+          (state.branchRevision ?? 0) === draft.branchRevision &&
+          state.historyIndex === draft.historyIndex &&
+          preview.toolArgs?.toolName === 'filter' &&
+          isEqual(preview.toolArgs, built.toolArgs) &&
+          !!cachedRaster &&
+          cachedRaster.width > 0 &&
+          cachedRaster.height > 0 &&
+          sameLayerMaterializationInputs(draft.baseLayer, state.layers[draft.layerId]);
+
+        applyingVersionRef.current = draftVersion;
+        // Keep a current, empty draft while the writer runs so the post-dispatch render does not
+        // mistake the consumed preview for an unrelated stale draft. On refusal, restore the
+        // original record; the guarded cache path never clears it on a failed ownership check.
         const committing: FilterGalleryDraft = { ...draft, entry: null };
+        const retryDraft: FilterGalleryDraft = reusePreview ? draft : { ...draft, entry: null };
         draftRef.current = committing;
-        const committed = await live.updateLayerByTool({ id: built.layerId, toolArgs: built.toolArgs });
-        if (committed && draftRef.current === committing) draftRef.current = null;
-        result = committed
-          ? RASTER_COMMAND_OK
-          : { ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') };
+        try {
+          if (!reusePreview) releaseDraftPreview(draft, state, previewLayers.current, live.cancelLayerPreview);
+          const committed = await live.updateLayerByTool({
+            id: built.layerId,
+            toolArgs: built.toolArgs,
+            ...(reusePreview && preview
+              ? {
+                  expectedPreview: {
+                    record: preview,
+                    layerId: draft.layerId,
+                    documentId: draft.documentId,
+                    documentRevision: draft.documentRevision,
+                    branchRevision: draft.branchRevision,
+                    historyIndex: draft.historyIndex,
+                  },
+                }
+              : {}),
+          });
+          if (committed && draftRef.current === committing) {
+            draftRef.current = null;
+            advanceDraftVersion();
+          } else if (draftRef.current === committing) {
+            draftRef.current = retryDraft;
+          }
+          result = committed
+            ? RASTER_COMMAND_OK
+            : { ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') };
+        } finally {
+          if (applyingVersionRef.current === draftVersion) applyingVersionRef.current = null;
+        }
       }
       record(result, scope);
       return result;
     },
-    [buildArgs, discardStaleDraft, previewLayers, record, scope]
+    [advanceDraftVersion, buildArgs, discardStaleDraft, draftVersion, previewLayers, record, scope]
   );
 
   /** Discards the draft's own preview, on the layer it belongs to. Records nothing. */
   const cancelPreview = useCallback((): void => {
+    if (draftVersion !== draftVersionRef.current) return;
     discardDraft(false);
     record(RASTER_COMMAND_OK, scope);
-  }, [discardDraft, record, scope]);
+  }, [discardDraft, draftVersion, record, scope]);
 
   return { previewStack, applyStack, cancelPreview, refusal, status: refusal ?? failure };
 };
