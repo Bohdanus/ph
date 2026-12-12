@@ -382,7 +382,7 @@ export const useHistory = () => {
             if (!bitmap) return layer;
             // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so the layer is
             // left exactly as it was rather than replaced with an empty canvas.
-            const processor = findToolProcessor(args.toolName);
+            const processor = context.processor ?? findToolProcessor(args.toolName);
             if (!processor) return layer;
             // The presented raster, not the raw one: a layer carrying a retained affine or filter
             // is staged at its evaluated extent first, so a stroke commits against the geometry

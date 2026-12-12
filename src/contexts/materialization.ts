@@ -3,7 +3,8 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
 import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
 import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
-import { toolProcessors } from '../tools/toolProcessors.ts';
+import { toolProcessors, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
+import { ProcessorVersionError, resolveToolProcessorVersion } from '../tools/processorVersions.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { MAX_AFFINE_PIXELS } from './affine-transform.ts';
@@ -128,6 +129,26 @@ function isAbortError(error: unknown): boolean {
   }
 }
 
+/**
+ * The implementation a durable operation was recorded with: the registry's entry when the recorded
+ * version is the registry's, a retired implementation otherwise. A version nobody implements is
+ * refused, never answered with the newest algorithm. The messages are the long-standing ones; the
+ * typed cause rides along on `cause`.
+ */
+function resolveRecordedProcessor(
+  kind: 'filter' | 'raster processor',
+  toolName: string,
+  version: number
+): ToolProcessorDefinition {
+  try {
+    return resolveToolProcessorVersion(toolName, version);
+  } catch (error) {
+    if (!(error instanceof ProcessorVersionError)) throw error;
+    const unknown = kind === 'raster processor' && error.code === 'unknown-processor';
+    throw new Error(`${unknown ? 'Unknown' : 'Unsupported'} ${kind} ${toolName} v${version}`, { cause: error });
+  }
+}
+
 function presentationOperations(operations: readonly DurableOperation[]): PresentationOperation[] {
   const normalized: PresentationOperation[] = [];
   for (const operation of operations) {
@@ -137,10 +158,7 @@ function presentationOperations(operations: readonly DurableOperation[]): Presen
     }
     if (operation.kind !== 'apply-filter') continue;
 
-    const processor = toolProcessors[operation.filter.toolName];
-    if (!processor || processor.replay.version !== operation.filter.version) {
-      throw new Error(`Unsupported filter ${operation.filter.toolName} v${operation.filter.version}`);
-    }
+    const processor = resolveRecordedProcessor('filter', operation.filter.toolName, operation.filter.version);
     // Version gating remains durable-record-specific. The shared evaluator only
     // receives the normalized, versionless filter needed to render it.
     if (processor.requiresCanvasFilter) requireCanvasFilter(operation.filter.toolName);
@@ -165,11 +183,7 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
     const operation = layer.operations[processorIndex];
     if (!operation || operation.kind !== 'apply-raster-processor') continue;
 
-    const processor = toolProcessors[operation.processorId as keyof typeof toolProcessors];
-    if (!processor) throw new Error(`Unknown raster processor ${operation.processorId} v${operation.version}`);
-    if (processor.replay.version !== operation.version) {
-      throw new Error(`Unsupported raster processor ${operation.processorId} v${operation.version}`);
-    }
+    const processor = resolveRecordedProcessor('raster processor', operation.processorId, operation.version);
     if (isNoOpColorReplacement(operation)) continue;
     if (processor.maxStagingPixelCount === undefined) return;
 
@@ -522,11 +536,7 @@ export async function materializeLayer(
 
           // A raster processor consumes the exact presentation produced by all
           // preceding retained operations. It cannot be moved before them.
-          const processor = toolProcessors[operation.processorId as keyof typeof toolProcessors];
-          if (!processor) throw new Error(`Unknown raster processor ${operation.processorId} v${operation.version}`);
-          if (processor.replay.version !== operation.version) {
-            throw new Error(`Unsupported raster processor ${operation.processorId} v${operation.version}`);
-          }
+          const processor = resolveRecordedProcessor('raster processor', operation.processorId, operation.version);
           // A zero-opacity Color Replacement is an identity operation. Validate
           // its durable processor/version first, then skip full-frame staging.
           if (isNoOpColorReplacement(operation)) continue;

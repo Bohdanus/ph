@@ -391,16 +391,17 @@ fullscreen, keeping the in-window hide when the browser refuses.
 **Status:** `partial`
 
 **Gap:** Flick panning, animated zoom preferences, the Rotate View compass,
-multi-window sync, canvas rulers, guides, snap and the grid overlay remain absent.
-View exposes Zoom In, Zoom Out, Fit on Screen and 100%. Zoom In/Out follow the existing
+multi-window sync, canvas rulers, guides, snap and the general Canvas Grid remain absent.
+The Zoom tool has a separate Pixel Grid for document-pixel boundaries above 500% physical
+magnification. View exposes Zoom In, Zoom Out, Fit on Screen and 100%. Zoom In/Out follow the existing
 1.25/0.8 relative step; Photoshop's Zoom tool uses preset percentage steps
 ([Zoom images in Photoshop](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/zoom-images.html)),
 so exact step parity remains open. Hand, Zoom and Rotate View surfaces support wheel pan and
 Ctrl/Meta+wheel zoom while a View tool is active; those wheel gestures do not apply
 while another tool is selected. Two-finger touch pans and pinches the canvas while a
 single touch remains with the active tool. Shift constrains Rotate View to 15-degree
-increments. The implementation deliberately caps the options-bar zoom control at
-1600% pending a product-specific desktop maximum.
+increments. The Zoom tool options bar provides presets and a slider up to 3200% (32x). The
+Hand bar's Zoom In and Zoom Out buttons share the same upper bound.
 
 `absent`, not `platform`. Every one of these is a browser's ordinary business.
 
