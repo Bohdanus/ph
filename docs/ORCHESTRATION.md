@@ -582,8 +582,8 @@ reset/abort an operation whose owner or state is unclear.
   failure is silent in a way that is worse than a lost entry: `git stash push` on
   a CLEAN tree prints nothing, exits 0, and creates **no entry at all**, so the
   `pop` that follows takes `stash@{0}`, which is whoever pushed last. Use a
-  worktree or a branch; if work must be set aside, `HUSKY=0 git commit` on a
-  throwaway branch holds nothing but your own files.
+  worktree or a branch; work set aside on its own throwaway branch holds nothing but
+  your own files.
 - **Stage only your own paths, everywhere.** The main worktree is not stable
   while you work — other sessions commit into it concurrently. Re-read `git
 status` and `git diff` before staging.
@@ -655,15 +655,14 @@ status` and `git diff` before staging.
 
   `git merge -s ours <ref>` is the standard git idiom for recording that a branch was merged
   without taking any of its content. It is legitimate and deliberate, and it is refused here
-  like any other silent discard; `git merge --no-verify <ref>` is how an operator says they
-  meant it.
+  like any other silent discard.
 
   **Its limits, because a gate that claims more than it has is the failure it replaces:**
   git runs no **gating** hook for a **fast-forward**, so that landing shape is uncovered — safe
   by construction, since the branch tip contains main as an ancestor, but uncovered. The
   non-blocking `post-merge` hook still runs and releases only eligible merged worktrees;
-  dirty worktrees remain held and are reported. `--no-verify` bypasses the gating hooks,
-  but not `post-merge`.
+  dirty worktrees remain held and are reported. A hook can be skipped by whoever is
+  committing, so these gates guard against mistakes, not against intent.
 
   **Seven original shapes it used to pass, found by adversarial review and measured, not
   reasoned about.** Each was reproduced against the guard as it stood: a real merge in a
@@ -686,7 +685,7 @@ status` and `git diff` before staging.
   Two of these are worth reading twice, because they are different in kind. The crash is the
   worst _failure mode_ in the file: the most common conflict resolution in git produced a stack
   trace and an exit 1 with no verdict, which is precisely the pressure that ends in
-  `--no-verify`. And the batch buffer is the worst _silently passing_ one, in a repository
+  skipping the gate. And the batch buffer is the worst _silently passing_ one, in a repository
   whose subject matter is images — an unread blob measures as no loss, so the largest possible
   silent pass was also the most likely one. Both now refuse, and the second raises rather than
   returning an empty map: an unread blob must never be a zero.
@@ -724,8 +723,8 @@ repo:state` is what reports an operation in progress, and it separates the two s
   are not held here. What it enforces, in three lines:
 
   - a path changed after a **clean** merge is **reported** with the count of lines git's merged
-    result had and the staged result does not. Refusing those would train every agent to reach
-    for `--no-verify`, which is how the three whole-file shapes above were nearly lost once.
+    result had and the staged result does not. Refusing those would train every agent to skip
+    the gate, which is how the three whole-file shapes above were nearly lost once.
   - a **test** file that git's merge produced and the result does not contain is **refused**,
     UNLESS a side's own commit had already deleted it, which includes every `modify/delete`
     conflict — deleting the file there is git's own recommendation and was reviewed where it was
@@ -804,8 +803,8 @@ MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   Re-install with `npm install` (the `prepare` script).
 - **A worktree on an older commit blocks with a specific message, not a mystery
   one.** Its `.husky/pre-commit` still sources husky's generated preamble, which
-  only an install in _that_ worktree ever created. Bring the worktree up to date,
-  or `git config --unset core.hooksPath`. It blocks rather than skipping on
+  only an install in _that_ worktree ever created. Bring the worktree up to date
+  (merge or rebase onto main, then `npm install`). It blocks rather than skipping on
   purpose: a gate that cannot run must not let a commit through.
 - **`node_modules` is empty or missing in most worktrees.** Node walks up to the
   parent checkout, so `tsc` and `vitest` mostly work anyway — which is exactly
@@ -890,7 +889,7 @@ worktree, so it scales with the fleet — measured in seconds on a fleet of this
 repository's size. That is right for a command a person runs and wrong for a hook, and the
 decisive reason is behavioural: a hook would block every push in the repository
 because _some other_ worktree is mid-merge, and a gate that punishes the whole swarm
-for one session's state gets `--no-verify`'d, after which it protects nothing.
+for one session's state gets skipped, after which it protects nothing.
 
 **It reports Git operation markers and unresolved paths, but never WHOSE they are.**
 Git does not record that, so `WORKTREES.json` carries a chat-recency signal for them.
