@@ -1,50 +1,44 @@
 /**
- * PEWORK-277 (ARCH-12-H01): what legacy history navigation does when a second Undo starts before the first
- * one has been accepted, and the draw of the second one fails.
+ * PEWORK-277 (diagnostic) and PEWORK-297 (H-I1 repair): what legacy history navigation does when a second Undo
+ * starts before the first one has been accepted, and the draw of the second one fails.
  *
  * THE SEQUENCE. `useHistory` navigates by dispatching `APPLY_HISTORY_REPLAY` (the cursor moves at once), then
- * painting, and only then accepting. Its rollback target, `previousReplay`, is captured from the store's
- * CURRENT state when the navigation starts. Two Undo calls in the same turn from cursor 3 (state C):
- *   1. Undo #1 moves the cursor to 2 (state B) and is superseded before it paints;
- *   2. Undo #2 starts with `current` = B, so its rollback target is B, moves the cursor to 1 (state A), and
- *      its draw fails.
- * Rollback therefore restores B, a state that was never painted. The canvas still shows C, the last state the
- * user saw, so the cursor and the layer opacity describe pixels that are not on screen.
+ * awaiting the presentation publish, painting, and only then accepting. Its rollback target, `previousReplay`, was
+ * captured from the store's CURRENT state when the navigation started. Two Undo calls in the same turn from cursor 3
+ * (state C): Undo #1 moves to B and is superseded before it paints; Undo #2 starts with `current` = B, moves to A and
+ * its draw fails. Rolling back to B restored a state that was never painted: the canvas still shows C.
  *
- * Same shape as `architecture-history-identity.test.tsx` (PEWORK-275):
- *   - CONTROL: schedules that must keep working whatever happens to the defect.
- *   - BASELINE: what the code does today, asserted exactly, including the consequence for the next Undo.
- *   - DESIRED: the contract (roll back to the last ACCEPTED state, C), written as `it.fails` so it turns red the
- *     day the behaviour arrives and whoever changes it removes the marker. Nothing here picks the fix: the
- *     candidate on Drive (`01-anchor.patch` in PH-Hardening-v6, sha256 386aeda0...858e, a `replayAnchor` ref in
- *     `StoreContext.tsx` and `useHistory.ts`) was only compared in a disposable worktree and is not applied.
+ * THE REPAIR (PEWORK-297, from the Drive candidate `01-anchor.patch` of PH-Hardening-v6, sha256 386aeda0...858e,
+ * adapted): the provider keeps a `replayAnchor` ref holding the rollback payload of the oldest navigation that has
+ * not been accepted. A newer navigation that starts while the store still equals that attempt's target reuses the
+ * anchor's rollback payload, so a refused draw restores the last ACCEPTED state. The anchor is dropped when its
+ * attempt is accepted, cancelled, finalized or superseded by a replaced document, and a stale attempt is fenced
+ * before it can paint or roll back.
  *
- * EVIDENCE BEHIND THIS FILE (12 Dec 2026, base fc4a4dc77 with `StoreContext.tsx` blob d4208feb and
- * `useHistory.ts` blob 61519bfa, the blobs the Drive review `39-PEWORK-277` names for public head 65cbc1626):
- * the kit's unchanged `replay-overlap.test.tsx` (sha256 64bff589...f71b9f9e) gives 5 failed and 2 passed; the
- * two overlapping-Undo cases (`false`, `throw`) fail with `[2, 2, 0.8]` where `[3, 3, 0.7]` is required, and the
- * candidate patch applies cleanly and turns exactly those two green. The other three failures are the duplicate
- * row-ID group, which is `architecture-history-identity.test.tsx`.
+ * Groups:
+ *   - CONTROL: schedules that must keep working (serial Undos, accepted overlap, a single refused Undo).
+ *   - CONTRACT: the repaired behaviour, including the three cases that were `it.fails` markers under PEWORK-277
+ *     (rollback to C for a refused and a thrown draw, and the next Undo going from C to B).
+ *   - SCHEDULES: held publication (the navigation is parked at its publish step with an explicit gate, never a
+ *     sleep), so a late completion of an older attempt arrives after a newer one has finished.
  *
- * REACHABILITY. This file calls `undo()` twice in one turn on two `useHistory` consumers of one provider, with an
- * injected draw failure. That is a reachable API schedule, not a measured user frequency, and a draw refusal
- * (`drawLayersToCanvas` returning false or throwing) is the injected fault, not a captured production event.
+ * ORACLE KEPT. The pre-repair outcome (cursor 2, opacity 0.8, never painted) is the negative control: with the
+ * anchor reuse removed (mutation in the card evidence) the CONTRACT cases fail with `[2, 2, 0.8]`.
  *
- * NOT COVERED, and why (each needs something a jsdom unit harness does not have):
- *   - Real pixels. `drawLayersToCanvas` is mocked, so no canvas bytes, exported pixels or Info value are
- *     observed. The kit's earlier Chromium run (browser-before.log, base 0d7d215a) recorded cursor 2, opacity 0.8
- *     and visible alpha 179 (0.7); a browser test is the place for that.
- *   - The durable presentation gate (`publishDurableNavigationPresentation`), late completion of an awaited
- *     publish, replacement of the document mid-navigation and a cleanup callback that throws after an accepted
- *     draw. The legacy path used here resolves its publish step immediately.
- *   - A normal edit after the failure: it would append at the rolled-back cursor and drop the accepted state C
- *     from the redo suffix. Driving an edit needs a tool, which this harness does not mount.
+ * NOT COVERED (each needs something a jsdom unit harness does not have):
+ *   - Real pixels. `drawLayersToCanvas` is mocked, so no canvas bytes, exported pixels or Info value are observed.
+ *     The kit's earlier Chromium run (browser-before.log, base 0d7d215a) recorded cursor 2, opacity 0.8 and visible
+ *     alpha 179 (0.7); a browser spec with a pinned pixel fixture is the place for that and is not part of this file.
+ *   - The durable composition path itself (`publishDurableNavigationPresentation` is replaced by a gate or left on its
+ *     legacy fallback). A held publish is the hook's `await`, not the compositor.
+ *   - A normal edit after the failure, and the downstream consumers (autosave: PEWORK-281 checkpoint 4).
  */
 import { act, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as renderer from '../layer-renderer.ts';
+import * as storeModule from '../StoreContext.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -75,13 +69,50 @@ const baseLayer = (): Layer => ({
   source: { kind: 'blank', color: '#ffffff', opacity: 1, size, isBedrock: true },
 });
 
-/** Rows O, A, B, C with unique IDs; row `i` sets the layer opacity to `1 - i / 10`; the cursor starts at C. */
-function mount() {
+const IDS = ['O', 'A', 'B', 'C'];
+
+/** Loads a document of rows O, A, B, C (row `i` sets the layer opacity to `1 - i / 10`) with the cursor at C. */
+function loadDocument(api: { dispatch: (action: never) => void }, documentId: string, opacityOffset = 0) {
   const layer = baseLayer();
-  const ids = ['O', 'A', 'B', 'C'];
+  const history: HistoryItem[] = [
+    {
+      id: IDS[0] + documentId,
+      layerId: 'L',
+      actionName: OPEN_DOCUMENT_ACTION,
+      documentSource: { layers: { L: layer }, size, frame },
+    },
+  ];
+  for (let i = 1; i < IDS.length; i++) {
+    history.push({
+      id: IDS[i] + documentId,
+      layerId: 'L',
+      actionName: SET_LAYER_OPACITY_ACTION,
+      args: { opacity: 1 - i / 10 - opacityOffset },
+    });
+  }
+  act(() =>
+    api.dispatch({
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId,
+        history,
+        historyIndex: 3,
+        updates: {
+          layers: { L: { ...layer, opacity: 0.7 - opacityOffset } },
+          totalSize: size,
+          documentFrame: frame,
+          activeLayerId: 'L',
+        },
+      },
+    } as never)
+  );
+}
+
+/** Mounts the provider with three `useHistory` consumers on it and loads document D at C (cursor 3, opacity 0.7). */
+function mount() {
   function useProbe() {
     const [store, dispatch] = useStore();
-    return { store, dispatch, a: useHistory(), b: useHistory() };
+    return { store, dispatch, a: useHistory(), b: useHistory(), c: useHistory() };
   }
   let api!: ReturnType<typeof useProbe>;
   function Probe() {
@@ -96,34 +127,10 @@ function mount() {
       <Probe />
     </StoreProvider>
   );
-  const history: HistoryItem[] = [
-    {
-      id: ids[0],
-      layerId: 'L',
-      actionName: OPEN_DOCUMENT_ACTION,
-      documentSource: { layers: { L: layer }, size, frame },
-    },
-  ];
-  for (let i = 1; i < ids.length; i++) {
-    history.push({ id: ids[i], layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 1 - i / 10 } });
-  }
-  act(() =>
-    api.dispatch({
-      type: 'REPLACE_DOCUMENT',
-      payload: {
-        documentId: 'D',
-        history,
-        historyIndex: 3,
-        updates: {
-          layers: { L: { ...layer, opacity: 0.7 } },
-          totalSize: size,
-          documentFrame: frame,
-          activeLayerId: 'L',
-        },
-      },
-    })
-  );
-  return () => api;
+  loadDocument(api, 'D');
+  return Object.assign(() => api, {
+    load: (documentId: string, opacityOffset = 0) => loadDocument(api, documentId, opacityOffset),
+  });
 }
 
 type Probe = ReturnType<typeof mount>;
@@ -199,20 +206,18 @@ describe('control: schedules that must keep working', () => {
   });
 });
 
-describe('overlapping Undo with a refused draw: BASELINE (what the code does today)', () => {
-  it.each(['false', 'throw'] as const)(
-    'draw %s: rolls back to B, a state that was never painted (cursor 2, opacity 0.8)',
-    async (mode) => {
-      const p = mount();
-      vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const r = await overlappingUndos(p, mode);
-      expect(r.cursorAfterCall).toEqual([2, 1]);
-      expect(r.draws).toBe(1); // only the second Undo reached the canvas, and it was refused
-      expect(view(p)).toEqual([2, 2, 0.8]); // the store says B; the canvas was never painted past C (0.7), which a mocked draw cannot show
-    }
-  );
+describe('overlapping Undo with a refused draw: CONTRACT (was it.fails under PEWORK-277)', () => {
+  it.each(['false', 'throw'] as const)('draw %s: rolls back to C, the last accepted state', async (mode) => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const r = await overlappingUndos(p, mode);
+    expect(r.cursorAfterCall).toEqual([2, 1]);
+    expect(r.draws).toBe(1); // only the second Undo reached the canvas, and it was refused
+    // Oracle kept from the pre-repair behaviour: [2, 2, 0.8] was the unpainted B.
+    expect(view(p)).toEqual([3, 3, 0.7]);
+  });
 
-  it('the next Undo then goes from B to A: two states away from the last one the user saw (C), skipping B', async () => {
+  it('after the refused overlap the next Undo goes from C to B, one step from what the user last saw', async () => {
     const p = mount();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await overlappingUndos(p, 'false');
@@ -220,24 +225,290 @@ describe('overlapping Undo with a refused draw: BASELINE (what the code does tod
     await act(async () => {
       await p().a.undo();
     });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+
+  it('three rapid Undos with the last draw refused still roll back to C', async () => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('false');
+    const trace: number[] = [];
+    await act(async () => {
+      const calls = [p().a.undo(), p().b.undo(), p().c.undo()];
+      trace.push(p().store.getCurrentState().historyIndex);
+      await Promise.all(calls);
+    });
+    expect(trace).toEqual([0]); // all three moved the cursor before any paint
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(view(p)).toEqual([3, 3, 0.7]);
+  });
+
+  it('a refused navigation holds the durable consumers (status unavailable) instead of claiming the rollback is verified', async () => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await overlappingUndos(p, 'false');
+    expect(p().store.getCurrentState().durableStatus).toBe('unavailable');
+  });
+});
+
+type Held = { release: () => void; attempt: number | undefined };
+
+/**
+ * Parks the next `count` navigations at their publish step (the `await` in `useHistory`) until released,
+ * in call order. Everything else about the provider is real: the gate wraps the provider's own publish function.
+ */
+function holdPublishes(count: number) {
+  const realUseStore = storeModule.useStore;
+  const held: Held[] = [];
+  let remaining = count;
+  vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
+    const [state, dispatch] = realUseStore();
+    return [
+      {
+        ...state,
+        publishDurableNavigationPresentation: (attemptId?: number) => {
+          if (remaining <= 0) return state.publishDurableNavigationPresentation(attemptId);
+          remaining -= 1;
+          return new Promise((resolve) => {
+            held.push({
+              attempt: attemptId,
+              release: () => resolve(state.publishDurableNavigationPresentation(attemptId)),
+            });
+          });
+        },
+      },
+      dispatch,
+    ];
+  });
+  return held;
+}
+
+describe('held publication: an older attempt completes after a newer one', () => {
+  it('B parked before paint, A refused, then B completes late: the store stays at C and B paints nothing', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('false');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B, parked
+      await p().b.undo(); // A, refused and rolled back
+    });
+    expect(held).toHaveLength(1);
+    expect(view(p)).toEqual([3, 3, 0.7]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(view(p)).toEqual([3, 3, 0.7]);
+    expect(spy).toHaveBeenCalledTimes(1); // only A ever reached the canvas
+    // The late B left nothing behind: the next Undo starts from C.
+    draw('ok');
+    await act(async () => {
+      await p().c.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+
+  it('B parked before paint, A accepted, then B completes late: A stays and B paints nothing', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    const spy = draw('ok');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo();
+      await p().b.undo();
+    });
+    expect(view(p)).toEqual([1, 1, 0.9]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(view(p)).toEqual([1, 1, 0.9]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('B accepted before A starts: a refused A then rolls back to B, not to the older C', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('ok');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo();
+      held[0]?.release();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]); // B painted and accepted
+    spy.mockImplementation(() => false);
+    await act(async () => {
+      await p().b.undo(); // A, refused
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+
+  it('a document replaced while B is parked: B completes late and touches nothing of the new document', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('ok');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B on document D, parked
+    });
+    p.load('D2', 0.05); // a different document: its own rows and layers, cursor 3
+    const replaced = p().store.getCurrentState();
+    expect([replaced.documentId, replaced.historyIndex]).toEqual(['D2', 3]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    const after = p().store.getCurrentState();
+    expect([after.documentId, after.historyIndex, after.layers.L.opacity]).toEqual([
+      'D2',
+      3,
+      replaced.layers.L.opacity,
+    ]);
+    expect(spy).not.toHaveBeenCalled();
+    // The new document rolls back to ITS OWN state: the old document's anchor is not reused.
+    draw('false');
+    await act(async () => {
+      await p().b.undo();
+    });
+    const rolledBack = p().store.getCurrentState();
+    expect([rolledBack.documentId, rolledBack.historyIndex]).toEqual(['D2', 3]);
+    expect(rolledBack.layers.L.opacity).toBeCloseTo(0.65, 10);
+  });
+});
+
+describe('the anchor is only reused while the world still matches the attempt it came from', () => {
+  it('an edit committed while B is parked: a later refused Undo rolls back to the edited state, not to the old C', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    draw('false');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B, parked; the anchor names C
+    });
+    const layers = p().store.getCurrentState().layers;
+    await act(async () => {
+      p().dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: { L: { ...layers.L, opacity: 0.4 } } },
+          historyItem: {
+            id: 'E',
+            layerId: 'L',
+            actionName: SET_LAYER_OPACITY_ACTION,
+            args: { opacity: 0.4 },
+          },
+        },
+      });
+    });
+    const edited = p().store.getCurrentState();
+    expect(edited.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD', 'E']);
+    await act(async () => {
+      await p().b.undo(); // refused: must restore the edited state
+    });
+    const after = p().store.getCurrentState();
+    expect(after.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD', 'E']);
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([edited.historyIndex, 0.4]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(
+      p()
+        .store.getCurrentState()
+        .history.map((h) => h.id)
+    ).toEqual(['OD', 'AD', 'BD', 'E']);
+  });
+
+  it('a document replaced under the same id with the same history items: a refused Undo restores the replacement', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    draw('false');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B on document D, parked
+    });
+    const parked = p().store.getCurrentState();
+    await act(async () => {
+      p().dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: parked.documentId,
+          history: parked.history, // the very same row objects, at the same cursor
+          historyIndex: parked.historyIndex,
+          updates: {
+            layers: { L: { ...parked.layers.L, opacity: 0.55 } },
+            totalSize: size,
+            documentFrame: frame,
+            activeLayerId: 'L',
+          },
+        },
+      });
+    });
+    expect(p().store.getCurrentState().layers.L.opacity).toBe(0.55);
+    await act(async () => {
+      await p().b.undo(); // refused: must restore the replacement, not the old C
+    });
+    const after = p().store.getCurrentState();
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([parked.historyIndex, 0.55]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(p().store.getCurrentState().layers.L.opacity).toBe(0.55);
+  });
+
+  it('a navigation started from inside the refused draw of another: the inner one is not rolled back by the outer one', async () => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let inner: Promise<void> | null = null;
+    let calls = 0;
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        inner = p().b.undo(); // re-entrant: begins while the outer attempt is still inside its draw
+        return false; // the outer draw is refused
+      }
+      return true;
+    });
+    await act(async () => {
+      await p().a.undo();
+      await inner;
+    });
+    // The inner navigation (to A) was accepted; the refused outer one must not roll it back to C.
     expect(view(p)).toEqual([1, 1, 0.9]);
   });
 });
 
-describe('overlapping Undo with a refused draw: DESIRED (contract, red today)', () => {
-  it.fails.each(['false', 'throw'] as const)('draw %s: rolls back to C, the last accepted state', async (mode) => {
-    const p = mount();
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await overlappingUndos(p, mode);
-    expect(view(p)).toEqual([3, 3, 0.7]);
-  });
-
-  it.fails(
-    'after the refused overlap the next Undo goes from C to B, one step from what the user last saw',
-    async () => {
-      const p = mount();
+describe('cleanup after an accepted paint cannot undo the accepted result', () => {
+  it.each(['finalizeHistoryReplayPresentation', 'clearPreviewLayers'] as const)(
+    '%s throws after the draw was accepted: the navigation stays at A',
+    async (name) => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      await overlappingUndos(p, 'false');
+      const realUseStore = storeModule.useStore;
+      vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
+        const [state, dispatch] = realUseStore();
+        return [
+          {
+            ...state,
+            [name]: () => {
+              throw new Error('cleanup failed');
+            },
+          },
+          dispatch,
+        ];
+      });
+      const p = mount();
       draw('ok');
       await act(async () => {
         await p().a.undo();
