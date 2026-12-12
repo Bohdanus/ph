@@ -9,7 +9,8 @@ import React, {
   type PropsWithChildren,
 } from 'react';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
-import { renderExportCanvas } from './export-canvas.ts';
+import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
+import { getExportMemoryPolicy, withExportMemory } from './export-memory-gate.ts';
 import type { PsdDocument } from './psd-utils.ts';
 import type { LayersRecord } from './layer-types.ts';
 import type { Size } from './general-types.ts';
@@ -618,7 +619,12 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       } else {
         // Rendered here rather than handed in, so the encoded pixels are the DOCUMENT at
         // DOCUMENT resolution whatever the display canvas is doing. See export-canvas.ts.
-        await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
+        // PEWORK-290: with an export memory policy injected, an export that cannot fit is refused here,
+        // before renderExportCanvas creates any canvas; with none (the default) this just runs the work.
+        // The refusal is thrown like any export failure, so the Save dialog shows its message.
+        await withExportMemory(getExportMemoryPolicy(), exportCanvasSize(exportSize, exportFrame), () =>
+          saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality)
+        );
       }
       // Record export marker for diagnostics (per ADR-0002)
       exportMarkerSeq++;
