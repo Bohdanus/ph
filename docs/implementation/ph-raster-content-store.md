@@ -13,7 +13,7 @@ format, the whole colour descriptor (primaries, transfer, premultiplication, zer
 tile's own width and height, and the payload length. The same bytes under a different type,
 profile or shape therefore never share an id, and deduplication cannot merge them. The byte layout
 is in the header comment of `content.ts` and is pinned by a test against a value computed outside
-this code base. A tile's position is not part of identity: the same pixels at two coordinates are
+this code base. The synchronous SHA-256 is `src/util/sha256.ts` (checked against `node:crypto`). A tile's position is not part of identity: the same pixels at two coordinates are
 one content.
 
 Float formats refuse non-finite samples and alpha outside [0, 1] at every entry (`put`,
