@@ -4,6 +4,7 @@ import walkCss from 'css-tree/walker';
 import type { ImageUploadResponse } from './useFile.tsx';
 import { resolveImageFormat, withFileExtension } from '../constants/imageFormats.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
+import { checkPngHeader } from './png-header-check.ts';
 import { MAX_SVG_SOURCE_BYTES } from './svg-utils.ts';
 
 const TIFF_MIME_TYPES = new Set(['image/tif', 'image/tiff', 'image/x-tiff']);
@@ -1789,35 +1790,6 @@ function svgRootSizing(root: Element): { width: number; height: number } {
   return { width: SVG_DEFAULT_WIDTH, height: SVG_DEFAULT_HEIGHT };
 }
 
-function pngCrc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of data) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc & 1) === 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngHeaderDimensions(header: Uint8Array): { width: number; height: number } | undefined {
-  if (header.byteLength < 33 || !PNG_SIGNATURE.every((byte, index) => header[index] === byte)) return undefined;
-
-  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-  if (view.getUint32(8, false) !== 13 || asciiAt(header, 12, 4) !== 'IHDR') return undefined;
-  if (pngCrc32(header.subarray(12, 29)) !== view.getUint32(29, false)) return undefined;
-  const bitDepth = header[24];
-  const colorType = header[25];
-  const validBitDepth =
-    (colorType === 0 && [1, 2, 4, 8, 16].includes(bitDepth)) ||
-    (colorType === 2 && [8, 16].includes(bitDepth)) ||
-    (colorType === 3 && [1, 2, 4, 8].includes(bitDepth)) ||
-    ((colorType === 4 || colorType === 6) && [8, 16].includes(bitDepth));
-  if (!validBitDepth || header[26] !== 0 || header[27] !== 0 || header[28] > 1) return undefined;
-
-  const width = view.getUint32(16, false);
-  const height = view.getUint32(20, false);
-  return width > 0 && height > 0 ? { width, height } : undefined;
-}
-
 function isCompleteStaticPng(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 8 || !PNG_SIGNATURE.every((byte, index) => bytes[index] === byte)) return false;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1908,10 +1880,10 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
   }
   if (headerBinary.length !== 33) return undefined;
   const header = Uint8Array.from(headerBinary, (character) => character.charCodeAt(0));
-  const pngDimensions = pngHeaderDimensions(header);
-  if (!pngDimensions) return undefined;
-  const { width: pngWidth, height: pngHeight } = pngDimensions;
-  if (pngWidth * pngHeight > MAX_CREATABLE_DOCUMENT_PIXELS) {
+  const pngHeader = checkPngHeader(header);
+  if (pngHeader.kind === 'invalid') return undefined;
+  const { width: pngWidth, height: pngHeight } = pngHeader;
+  if (pngHeader.kind === 'too-large') {
     throw new Error(
       `SVG embedded PNG is too large to open (${pngWidth}×${pngHeight}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
     );
@@ -1935,10 +1907,10 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
 
 async function rejectOversizedPng(file: File, existingHeader?: Uint8Array): Promise<void> {
   const header = existingHeader ?? new Uint8Array(await file.slice(0, 33).arrayBuffer());
-  const dimensions = pngHeaderDimensions(header);
-  if (!dimensions) throw new Error('PNG image has an invalid IHDR');
-  const { width, height } = dimensions;
-  if (width * height > MAX_CREATABLE_DOCUMENT_PIXELS) {
+  const pngHeader = checkPngHeader(header);
+  if (pngHeader.kind === 'invalid') throw new Error('PNG image has an invalid IHDR');
+  const { width, height } = pngHeader;
+  if (pngHeader.kind === 'too-large') {
     throw new Error(
       `PNG image is too large to open (${width}×${height}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
     );
