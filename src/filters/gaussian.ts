@@ -9,8 +9,9 @@
  * un-premultiply divisor D = (A + 128) >> 8 is 0. While D > 0 the colour is computed, even when the
  * output alpha (A + 2^21) >> 22 rounds to 0, so at r = 1 the 2x1 image [0,255,0,0, 255,0,0,1]
  * becomes [255,0,0,0, 255,0,0,1]. Every intermediate sum stays below 2^31, so `>>` is exact. The
- * WebGL2 passes in `webgl2-filter-runner.ts` (PEWORK-244) are byte-identical to this function. Not
- * wired to any UI yet.
+ * WebGL2 passes in `webgl2-filter-runner.ts` (PEWORK-244) are byte-identical to this function. It
+ * is the filter registry's `blur.gaussian` algo 1 (PEWORK-245), so its weights are pinned by test:
+ * any change to them is a new algo.
  */
 
 export const GAUSSIAN_MAX_RADIUS = 64;

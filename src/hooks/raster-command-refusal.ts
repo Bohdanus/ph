@@ -4,8 +4,10 @@ import { findToolProcessor } from '../tools/toolProcessors.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 
 /**
- * Why `Image ▸ Adjustments ▸ Invert`, `Image ▸ Adjustments ▸ Curves` and `Filter ▸ Filter Gallery`
- * cannot change the active layer, as a code the tests assert and a sentence the user reads.
+ * Why `Image ▸ Adjustments ▸ Invert`, `Image ▸ Adjustments ▸ Curves`, `Filter ▸ Filter Gallery` and
+ * the filter commands (`Filter ▸ Blur ▸ Gaussian Blur…`, which run the `filter` processor and name
+ * themselves with `label`) cannot change the active layer, as a code the tests assert and a sentence
+ * the user reads.
  *
  * The three commands share one write path (`updateLayerByTool`) and one set of refusals, so the
  * reasons live here once instead of three times. `rasterCommandRefusal` answers before anything
@@ -67,9 +69,9 @@ function refusal(code: RasterCommandRefusalCode, message: string): RasterCommand
 /** The refusal for a reason only known by trying. */
 export function rasterCommandFailure(
   command: RasterCommand,
-  code: Extract<RasterCommandRefusalCode, 'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused'>
+  code: Extract<RasterCommandRefusalCode, 'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused'>,
+  label: string = COMMAND_LABELS[command]
 ): RasterCommandRefusal {
-  const label = COMMAND_LABELS[command];
   switch (code) {
     case 'nothing-to-apply':
       return refusal(code, `${label} has nothing to apply yet.`);
@@ -107,9 +109,9 @@ export type RasterCommandTarget = Readonly<{
  */
 export function rasterCommandRefusal(
   command: RasterCommand,
-  { layer, foreignPreview, hasSelection = false }: RasterCommandTarget
+  { layer, foreignPreview, hasSelection = false }: RasterCommandTarget,
+  label: string = COMMAND_LABELS[command]
 ): RasterCommandRefusal | null {
-  const label = COMMAND_LABELS[command];
   if (!layer) return refusal('no-layer', `${label} needs an active layer. Select one in the Layers panel.`);
   if (!(layer.tmpCanvas ?? layer.bitmap)) return refusal('no-pixels', `${label} cannot run: this layer has no pixels.`);
 

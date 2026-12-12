@@ -154,6 +154,33 @@ What this shows:
   (4 / 12 / 16 MP, median) during one undo after 10 steps, because each replayed step allocates
   its own canvases before collection.
 
+### The Gaussian Blur dialog (PEWORK-245)
+
+`Filter ▸ Blur ▸ Gaussian Blur…` through the real UI, on the machine and browser above, with a
+generated photo opened as the Background. The preview and the commit both run the registry's GPU
+form (`runner.gaussianBlur`; the backend the app reports is `webgl2`). "Input to paint" runs from
+the last keydown (typing a radius, or Enter for OK) to the second animation frame after the
+processor call it caused. Median of 5 with the range in brackets, in ms; the processor's own time
+is the `filter` processor call alone. Measured on 2026-12-11 with nothing else holding the heavy
+slot.
+
+| Radius | Preview at 4 MP, input to paint | of which the processor | Apply (OK) at 16 MP, Enter to paint | of which the processor |
+| ------ | ------------------------------- | ---------------------- | ----------------------------------- | ---------------------- |
+| 1      | 53 [36–56]                      | 30 [25–38]             | 149 [130–205]                       | 105 [95–155]           |
+| 4      | 53 [38–59]                      | 33 [25–35]             | 142 [136–211]                       | 106 [103–179]          |
+| 16     | 52 [50–55]                      | 36 [29–46]             | 155 [149–267]                       | 122 [115–188]          |
+| 64     | 84 [69–87]                      | 66 [60–69]             | 244 [241–252]                       | 212 [210–221]          |
+
+- **Both budgets are met at every radius**, including the slowest sample: preview at most 87 ms
+  against 100 ms at 4 MP, apply at most 267 ms against 1 s at 16 MP.
+- **The first preview, on opening the dialog, is slower**: 114 ms from the click on the menu item,
+  and 415 ms in an earlier run in a fresh browser, because it compiles the Gaussian programs.
+  Later previews reuse them.
+- An earlier run that overlapped a commit gate (`tsc` and a production build) gave 4 MP previews
+  of 56 to 86 ms median with one sample at 107 ms (r = 64), and 16 MP applies of 159 to 243 ms.
+- OK runs the processor once more, as the gallery's Apply does, instead of committing the preview
+  it shows. A preview at 16 MP takes 106 to 224 ms here; 16 MP has no preview budget.
+
 ### Peak memory
 
 `ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits
@@ -353,10 +380,18 @@ the machine above, 15 of them the CPU Gaussian at r = 64. Every sample is writte
 `test-results/bench/filter-cost-<timestamp>.json` (not committed) and medians are printed as
 `[bench]` lines. Test photos are generated in the page and cached in `test-results/bench-fixtures/`.
 
-| File                                     | Role                                                                |
-| ---------------------------------------- | ------------------------------------------------------------------- |
-| `e2e/bench/filter-cost.bench.ts`         | Runner: launches Chrome, drives the UI, samples RSS, writes results |
-| `e2e/bench/filter-cost-page.ts`          | In-page kernels, processor counter, round trips, paint waiters      |
-| `e2e/bench/webgl2-gaussian-prototype.ts` | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
-| `e2e/bench/process-memory.ts`            | `ps` sampler for the browser's process tree                         |
-| `e2e/bench/playwright.bench.config.ts`   | Separate config: dev server and the "Google Chrome" project         |
+The Gaussian Blur dialog's budgets (PEWORK-245) are measured alone by naming its file; it takes
+about a minute and writes `test-results/bench/filter-gaussian-dialog-<timestamp>.json`:
+
+```sh
+PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-gaussian-dialog
+```
+
+| File                                        | Role                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------- |
+| `e2e/bench/filter-cost.bench.ts`            | Runner: launches Chrome, drives the UI, samples RSS, writes results |
+| `e2e/bench/filter-cost-page.ts`             | In-page kernels, processor counter, round trips, paint waiters      |
+| `e2e/bench/webgl2-gaussian-prototype.ts`    | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
+| `e2e/bench/process-memory.ts`               | `ps` sampler for the browser's process tree                         |
+| `e2e/bench/playwright.bench.config.ts`      | Separate config: dev server and the "Google Chrome" project         |
+| `e2e/bench/filter-gaussian-dialog.bench.ts` | The Gaussian Blur dialog's preview and apply, against the budgets   |
