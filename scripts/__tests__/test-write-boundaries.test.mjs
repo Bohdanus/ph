@@ -30,6 +30,11 @@ const REVIEWED = {
       'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
     patterns: ``,
   },
+  'nightly-hardening.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test, removed after each test; the module under test writes its receipts and run lock only under that directory (every call passes it as the receipt root and as cwd), and every command is an injected fake, so nothing is spawned. One test also writes a malformed receipt file there through a dynamic import, which the scanner does not see.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+  },
   'report-unreachable-modules.test.mjs': {
     scope:
       'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
