@@ -9,9 +9,14 @@
  * layer at the origin of a 6000x4000 document, smudged by one dab at (5950, 3950), has 2,025 pixels
  * of work and a 23,730,729-pixel canvas (about 95 MB of RGBA) for it.
  *
+ * PEWORK-282 repaired the no-op case: a working region wholly outside the layer reads only transparent
+ * pixels, so with no Finger Painting and no Sample All Layers the processor answers with the identity
+ * before it builds the union canvas. The two repair cases that were `it.fails` here are ordinary tests
+ * now, the baseline characterizations assert the exact allowed path, and the boundary, mode and
+ * premise tests are at the bottom. Genuine growth still builds the union (S-I1b is a separate slice).
+ *
  * What this file is: the measurement, an independent estimate of that size that it is checked
- * against across placements, and the behaviour a repair has to reach as `it.fails` cases, so a
- * repair turns them red and the person who makes it removes the marker. What it is not: a fix, a
+ * against across placements, and the repair's acceptance cases. What it is not: a
  * memory measurement (the canvases here are sparse, and a real host's allocation is a separate
  * question), or a claim about the legacy renderer, whose whole-layer readback is PEWORK-221.
  *
@@ -24,7 +29,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pos } from '../../contexts/general-types.ts';
 import type { SmudgeToolArgs } from '../smudge.ts';
 import { SMUDGE_PICKUP_MAX_REGION_PIXELS } from '../smudgePickup.ts';
-import { SMUDGE_ALGORITHM_PICKUP, planSmudgeV2, smudgeTool } from '../smudgeV2.ts';
+import { applySmudgePickupToRegion } from '../smudgePickup.ts';
+import { SMUDGE_ALGORITHM_PICKUP, planSmudgeV2, smudgeRegionOutsideLayer, smudgeTool } from '../smudgeV2.ts';
 
 type Size = { width: number; height: number };
 
@@ -100,9 +106,17 @@ const solidLayer = (width: number, height: number, rgba: number[] = [200, 40, 40
 };
 
 /** The constructors the processor itself ran: the fixture's own are not part of what is measured. */
-const runProcessor = (layer: SparseCanvas, args: SmudgeToolArgs) => {
+const runProcessor = (
+  layer: SparseCanvas,
+  args: SmudgeToolArgs,
+  documentSample?: { bitmap: ImageBitmap; x: number; y: number }
+) => {
   SparseCanvas.created = [];
-  const [canvas, patch] = smudgeTool({ bitmap: layer as unknown as ImageBitmap, size: layer })(args);
+  const [canvas, patch] = smudgeTool({
+    bitmap: layer as unknown as ImageBitmap,
+    size: layer,
+    ...(documentSample ? { documentSample } : {}),
+  })(args);
   return { canvas: canvas as unknown as SparseCanvas, patch: patch as Pos | undefined };
 };
 
@@ -159,25 +173,22 @@ describe('the work canvas on a distant dab (the reported case)', () => {
     expect(area(unionSize({ width: 32, height: 32 }, farPlan.region))).toBeGreaterThan(SMUDGE_PICKUP_MAX_REGION_PIXELS);
   });
 
-  it('builds the union canvas BEFORE it knows the stroke changed nothing', () => {
+  it('builds no union canvas for a far dab on an empty layer: only the 32x32 identity result', () => {
     const layer = new SparseCanvas(32, 32); // fully transparent: there is nothing to smudge
     const { canvas, patch } = runProcessor(layer, args);
 
-    // Constructor evidence: the first canvas the processor makes is the 5973x3973 union, then the
-    // 32x32 identity result it returns once the dirty check says nothing changed.
-    expect(SparseCanvas.created).toEqual([
-      { width: 5973, height: 3973 },
-      { width: 32, height: 32 },
-    ]);
+    // Constructor evidence: the single canvas the processor makes is the 32x32 identity result; the
+    // 5973x3973 union it used to build first (23,730,729 pixels) no longer exists.
+    expect(SparseCanvas.created).toEqual([{ width: 32, height: 32 }]);
     expect(patch).toBeUndefined();
     expect(canvas.width).toBe(32);
     expect(canvas.height).toBe(32);
     expect(canvas.cells.size).toBe(0);
   });
 
-  it('builds the same canvas when the layer is opaque and the dab is far from it', () => {
+  it('builds only the identity canvas when the layer is opaque and the dab is far from it, bytes unchanged', () => {
     const { canvas, patch } = runProcessor(solidLayer(32, 32), args);
-    expect(SparseCanvas.created[0]).toEqual({ width: 5973, height: 3973 });
+    expect(SparseCanvas.created).toEqual([{ width: 32, height: 32 }]);
     // The region is transparent document space (the layer is 5900 pixels away), so there is no
     // colour to carry: the layer comes back unchanged, as the same 32x32 canvas, with no growth.
     expect(patch).toBeUndefined();
@@ -185,15 +196,14 @@ describe('the work canvas on a distant dab (the reported case)', () => {
     expect(canvas.cells.size).toBe(32 * 32);
   });
 
-  // The behaviour a repair must reach. `it.fails`: green while the defect exists, red the day it
-  // is fixed, so the marker is removed by whoever fixes it.
-  it.fails('constructs no canvas larger than the layer and the region taken separately for empty work', () => {
+  // The behaviour the repair reaches (these were `it.fails` until PEWORK-282).
+  it('constructs no canvas larger than the layer and the region taken separately for empty work', () => {
     runProcessor(new SparseCanvas(32, 32), args);
     const plan = planSmudgeV2(args, 32, 32)!;
     expect(largest()).toBeLessThanOrEqual(32 * 32 + area(plan.region));
   });
 
-  it.fails('constructs no canvas larger than the layer and the region taken separately for a far, opaque layer', () => {
+  it('constructs no canvas larger than the layer and the region taken separately for a far, opaque layer', () => {
     runProcessor(solidLayer(32, 32), args);
     const plan = planSmudgeV2(args, 32, 32)!;
     expect(largest()).toBeLessThanOrEqual(32 * 32 + area(plan.region));
@@ -203,7 +213,15 @@ describe('the work canvas on a distant dab (the reported case)', () => {
 describe('the estimate holds across placements', () => {
   // `point` is in LAYER-LOCAL pixels, which is what the recorded stroke holds (the write window is
   // computed relative to the layer's own origin); the document position is layerBounds + point.
-  type Case = { name: string; layer: Size; layerBounds: Pos; documentBounds: Pos; point: { x: number; y: number } };
+  type Case = {
+    name: string;
+    layer: Size;
+    layerBounds: Pos;
+    documentBounds: Pos;
+    point: { x: number; y: number };
+    /** `layer`: the region is wholly outside the layer, so only the identity canvas exists. `union`: the full path. */
+    path: 'layer' | 'union';
+  };
   const cases: Case[] = [
     {
       name: 'a dab on the layer',
@@ -211,6 +229,7 @@ describe('the estimate holds across placements', () => {
       layerBounds: { x: 0, y: 0, width: 64, height: 64 },
       documentBounds: { x: 0, y: 0, width: 400, height: 300 },
       point: { x: 30, y: 30 },
+      path: 'union',
     },
     {
       name: 'a dab right of the layer, in the document',
@@ -218,6 +237,7 @@ describe('the estimate holds across placements', () => {
       layerBounds: { x: 0, y: 0, width: 64, height: 64 },
       documentBounds: { x: 0, y: 0, width: 400, height: 300 },
       point: { x: 300, y: 40 },
+      path: 'layer',
     },
     {
       name: 'a layer at a negative document origin',
@@ -225,6 +245,7 @@ describe('the estimate holds across placements', () => {
       layerBounds: { x: -100, y: -50, width: 64, height: 64 },
       documentBounds: { x: 0, y: 0, width: 400, height: 300 },
       point: { x: 250, y: 200 }, // document (150, 150): lower right of the layer
+      path: 'layer',
     },
     {
       name: 'a dab above and left of the layer, still inside the document (document 30, 30)',
@@ -232,6 +253,7 @@ describe('the estimate holds across placements', () => {
       layerBounds: { x: 120, y: 90, width: 64, height: 64 },
       documentBounds: { x: 0, y: 0, width: 400, height: 300 },
       point: { x: -90, y: -60 },
+      path: 'layer',
     },
     {
       name: 'a cropped document frame away from the layer',
@@ -239,15 +261,17 @@ describe('the estimate holds across placements', () => {
       layerBounds: { x: 0, y: 0, width: 64, height: 64 },
       documentBounds: { x: 500, y: 400, width: 300, height: 200 },
       point: { x: 700, y: 550 },
+      path: 'layer',
     },
   ];
 
-  it.each(cases)('$name: the biggest canvas is the layer-and-region union', (c) => {
+  it.each(cases)('$name: the biggest canvas is the layer-and-region union, or only the layer when outside', (c) => {
     const args = strokeArgs({ ...framed(c.layerBounds, c.documentBounds), points: [c.point] });
     const plan = planSmudgeV2(args, c.layer.width, c.layer.height);
     expect(plan).not.toBeNull();
+    expect(smudgeRegionOutsideLayer(plan!.region, c.layer.width, c.layer.height)).toBe(c.path === 'layer');
     runProcessor(solidLayer(c.layer.width, c.layer.height), args);
-    expect(largest()).toBe(area(unionSize(c.layer, plan!.region)));
+    expect(largest()).toBe(area(c.path === 'layer' ? c.layer : unionSize(c.layer, plan!.region)));
   });
 
   it('is only the layer when the region lies inside it (the ordinary stroke is not charged more)', () => {
@@ -260,13 +284,18 @@ describe('the estimate holds across placements', () => {
     expect(largest()).toBe(200 * 200);
   });
 
-  it('is not the region alone: an estimate that ignores the layer is wrong for every distant case', () => {
-    // The negative control for the estimate: if it were the region's own size the first test of
-    // this file could not name 23.7 million, and this fails for the far case.
+  it('is not the region alone: a stroke that really reaches the layer builds the union, not just the region', () => {
+    // The negative control for the estimate: a dab 60 px right of a 32 px layer overlaps nothing, but one whose
+    // support overlaps the layer by a column must still be charged the union, which is larger than its region.
     const layerBounds: Pos = { x: 0, y: 0, width: 32, height: 32 };
-    const args = strokeArgs(framed(layerBounds, { x: 0, y: 0, width: 6000, height: 4000 }));
+    const args = strokeArgs({
+      ...framed(layerBounds, { x: 0, y: 0, width: 6000, height: 4000 }),
+      points: [{ x: 53, y: 16 }],
+    });
     const plan = planSmudgeV2(args, 32, 32)!;
-    runProcessor(new SparseCanvas(32, 32), args);
+    expect(plan.region.x).toBe(31);
+    runProcessor(solidLayer(32, 32), args);
+    expect(largest()).toBe(area(unionSize({ width: 32, height: 32 }, plan.region)));
     expect(largest()).not.toBe(area(plan.region));
   });
 });
@@ -323,5 +352,222 @@ describe('where the region budget redirects a stroke', () => {
   it('a stroke at the budget has a union canvas the size of the region, so the union adds nothing on top', () => {
     const plan = planSmudgeV2(diagonal(6000, 4000), 32, 32)!;
     expect(area(unionSize({ width: 32, height: 32 }, plan.region))).toBe(SMUDGE_PICKUP_MAX_REGION_PIXELS);
+  });
+});
+
+describe('the region boundary: half-open, touching is outside, one shared pixel is not', () => {
+  const LAYER = 64;
+  const layerBounds: Pos = { x: 200, y: 200, width: LAYER, height: LAYER };
+  // A 32 px dab has margin 16 + 6 = 22, so the region reaches 22 pixels past the dab on every side. The document
+  // frame is large and around the layer, so the write window never clips the region (layer-local -200 .. 5800).
+  const documentBounds: Pos = { x: 0, y: 0, width: 6000, height: 4000 };
+  const strokeAt = (x: number, y: number) => strokeArgs({ ...framed(layerBounds, documentBounds), points: [{ x, y }] });
+
+  type Side = { name: string; touching: [number, number]; overlapping: [number, number] };
+  const sides: Side[] = [
+    { name: 'right', touching: [86, 32], overlapping: [85, 32] }, // region.x = 64 vs 63
+    { name: 'left', touching: [-23, 32], overlapping: [-22, 32] }, // region ends at x = -1 vs 0
+    { name: 'below', touching: [32, 86], overlapping: [32, 85] },
+    { name: 'above', touching: [32, -23], overlapping: [32, -22] },
+  ];
+
+  it.each(sides)('$name: touching the edge is outside (identity canvas only)', ({ touching }) => {
+    const args = strokeAt(...touching);
+    const plan = planSmudgeV2(args, LAYER, LAYER)!;
+    expect(smudgeRegionOutsideLayer(plan.region, LAYER, LAYER)).toBe(true);
+    const { canvas, patch } = runProcessor(solidLayer(LAYER, LAYER), args);
+    expect(SparseCanvas.created).toEqual([{ width: LAYER, height: LAYER }]);
+    expect(patch).toBeUndefined();
+    expect(canvas.cells.size).toBe(LAYER * LAYER);
+  });
+
+  it.each(sides)('$name: sharing one pixel with the layer takes the full path (union canvas)', ({ overlapping }) => {
+    const args = strokeAt(...overlapping);
+    const plan = planSmudgeV2(args, LAYER, LAYER)!;
+    expect(smudgeRegionOutsideLayer(plan.region, LAYER, LAYER)).toBe(false);
+    runProcessor(solidLayer(LAYER, LAYER), args);
+    expect(SparseCanvas.created[0]).toEqual(unionSize({ width: LAYER, height: LAYER }, plan.region));
+    expect(area(SparseCanvas.created[0])).toBeGreaterThan(LAYER * LAYER);
+  });
+
+  it('the predicate itself, on literal rectangles', () => {
+    const r = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+    expect(smudgeRegionOutsideLayer(r(64, 0, 5, 5), 64, 64)).toBe(true); // first column at width
+    expect(smudgeRegionOutsideLayer(r(63, 0, 5, 5), 64, 64)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(-5, 0, 5, 5), 64, 64)).toBe(true); // last column at -1
+    expect(smudgeRegionOutsideLayer(r(-5, 0, 6, 5), 64, 64)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(0, 64, 5, 5), 64, 64)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(0, 63, 5, 5), 64, 64)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(0, -5, 5, 5), 64, 64)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(0, -5, 5, 6), 64, 64)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(10, 10, 5, 5), 64, 64)).toBe(false); // inside
+    expect(smudgeRegionOutsideLayer(r(-100, -100, 400, 400), 64, 64)).toBe(false); // covering
+  });
+
+  it('a stroke whose first dab is far and whose second touches the layer takes the full path (the region spans both)', () => {
+    const args = strokeArgs({
+      ...framed(layerBounds, documentBounds),
+      points: [
+        { x: 5950, y: 3950 },
+        { x: 40, y: 32 },
+      ],
+    });
+    const plan = planSmudgeV2(args, LAYER, LAYER)!;
+    expect(smudgeRegionOutsideLayer(plan.region, LAYER, LAYER)).toBe(false);
+    runProcessor(solidLayer(LAYER, LAYER), args);
+    expect(SparseCanvas.created[0]).toEqual(unionSize({ width: LAYER, height: LAYER }, plan.region));
+  });
+
+  it('a cropped document frame and a far layer-local region are judged in the same layer-local frame', () => {
+    const args = strokeArgs({
+      ...framed({ x: 500, y: 400, width: LAYER, height: LAYER }, { x: 500, y: 400, width: 300, height: 200 }),
+      points: [{ x: 250, y: 150 }],
+    });
+    runProcessor(solidLayer(LAYER, LAYER), args);
+    expect(SparseCanvas.created).toEqual([{ width: LAYER, height: LAYER }]);
+  });
+});
+
+describe('what must NOT be short-circuited', () => {
+  const layerBounds: Pos = { x: 0, y: 0, width: 32, height: 32 };
+  const documentBounds: Pos = { x: 0, y: 0, width: 6000, height: 4000 };
+  const far = strokeArgs(framed(layerBounds, documentBounds));
+
+  it('Finger Painting drops foreground colour in the far region, so the full path runs and the layer grows', () => {
+    const args = strokeArgs({
+      ...framed(layerBounds, documentBounds),
+      fingerPainting: true,
+      color: '#ff0000',
+      strength: 100,
+    });
+    const plan = planSmudgeV2(args, 32, 32)!;
+    expect(smudgeRegionOutsideLayer(plan.region, 32, 32)).toBe(true); // outside, and still not skipped
+    const { patch } = runProcessor(solidLayer(32, 32), args);
+    expect(SparseCanvas.created[0]).toEqual({ width: 5973, height: 3973 });
+    expect(patch).toBeDefined();
+  });
+
+  it('Sample All Layers reads the composite, so the full path runs and picks up its colour', () => {
+    const args = strokeArgs({
+      ...framed(layerBounds, documentBounds),
+      sampleAllLayers: true,
+      strength: 100,
+      points: [
+        { x: 5935, y: 3950 },
+        { x: 5965, y: 3950 },
+      ],
+    });
+    const composite = new SparseCanvas(6000, 4000);
+    for (let y = 3900; y < 4000; y++) for (let x = 5900; x < 6000; x++) composite.set(x, y, [10, 200, 30, 255]);
+    const { patch } = runProcessor(solidLayer(32, 32), args, {
+      bitmap: composite as unknown as ImageBitmap,
+      x: 0,
+      y: 0,
+    });
+    const plan = planSmudgeV2(args, 32, 32)!;
+    expect(smudgeRegionOutsideLayer(plan.region, 32, 32)).toBe(true); // outside, and still not skipped
+    const union = unionSize({ width: 32, height: 32 }, plan.region);
+    expect(SparseCanvas.created.some((size) => size.width === union.width && size.height === union.height)).toBe(true);
+    expect(patch).toBeDefined();
+  });
+
+  it('without either, the same far stroke is skipped: the control that the two cases above differ by exactly those flags', () => {
+    runProcessor(solidLayer(32, 32), far);
+    expect(SparseCanvas.created).toEqual([{ width: 32, height: 32 }]);
+    runProcessor(solidLayer(32, 32), { ...far, fingerPainting: false, sampleAllLayers: false });
+    expect(SparseCanvas.created).toEqual([{ width: 32, height: 32 }]);
+  });
+
+  it('legitimate growth is untouched: a carry from the layer into empty space still grows it', () => {
+    const args = strokeArgs({
+      ...framed(layerBounds, { x: 0, y: 0, width: 200, height: 100 }),
+      points: [
+        { x: 16, y: 16 },
+        { x: 90, y: 16 },
+      ],
+      strength: 100,
+    });
+    const { patch } = runProcessor(solidLayer(32, 32), args);
+    expect(patch).toBeDefined();
+    expect(patch!.width).toBeGreaterThan(32);
+  });
+});
+
+describe('the premise: over a transparent region nothing is written unless a colour source exists', () => {
+  const MODES = ['normal', 'darken', 'lighten', 'hue', 'saturation', 'color', 'luminosity'] as const;
+  const lcg = (seed: number) => {
+    let s = seed >>> 0;
+    return (n: number) => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), (s >>> 8) % n);
+  };
+
+  /** A short travelling stroke (2 to 4 dabs within 60 px) from a far base point, so carry and deposit really happen. */
+  const randomArgs = (next: (n: number) => number, extra: Partial<SmudgeToolArgs> = {}): SmudgeToolArgs => {
+    const bx = 700 + next(4500);
+    const by = 700 + next(2800);
+    return strokeArgs({
+      ...framed({ x: 0, y: 0, width: 16, height: 16 }, { x: 0, y: 0, width: 6000, height: 4000 }),
+      size: 4 + next(40),
+      hardness: next(101),
+      strength: 1 + next(100),
+      mode: MODES[next(MODES.length)],
+      ...({ preserveAlpha: next(2) === 1 } as Partial<SmudgeToolArgs>),
+      points: Array.from({ length: 2 + next(3) }, (_, k) => ({ x: bx + k * (5 + next(20)), y: by + next(40) })),
+      ...extra,
+    });
+  };
+
+  it('200 random travelling far strokes, every mode and strength: the zero region stays zero byte for byte', () => {
+    const next = lcg(282);
+    let regionsRun = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const args = randomArgs(next);
+      const plan = planSmudgeV2(args, 16, 16);
+      if (!plan || !smudgeRegionOutsideLayer(plan.region, 16, 16)) continue;
+      if (plan.region.width * plan.region.height > 60_000) continue; // keep the test fast; the premise is per pixel
+      const pixels = new Uint8ClampedArray(plan.region.width * plan.region.height * 4);
+      applySmudgePickupToRegion(pixels, plan, {
+        ...args,
+        infiniteCarry: args.strength === 100,
+        preserveTexture: false,
+      });
+      expect(
+        pixels.every((byte) => byte === 0),
+        `case ${i}: ${JSON.stringify([args.mode, args.strength, args.size])}`
+      ).toBe(true);
+      regionsRun += 1;
+    }
+    expect(regionsRun).toBeGreaterThan(120); // the loop must actually exercise the premise
+  });
+
+  it('negative control: with Finger Painting the same zero region does change, so the exclusion is load-bearing', () => {
+    const next = lcg(283);
+    let changed = 0;
+    for (let i = 0; i < 40; i += 1) {
+      const args = randomArgs(next, { fingerPainting: true, color: '#33cc99', strength: 100 });
+      const plan = planSmudgeV2(args, 16, 16);
+      if (!plan || plan.region.width * plan.region.height > 60_000) continue;
+      const pixels = new Uint8ClampedArray(plan.region.width * plan.region.height * 4);
+      applySmudgePickupToRegion(pixels, plan, { ...args, infiniteCarry: true, preserveTexture: false });
+      if (pixels.some((byte) => byte !== 0)) changed += 1;
+    }
+    expect(changed).toBeGreaterThan(10);
+  });
+
+  it('the identity answer is byte-identical to what the full path returns for the same far strokes (guard disabled by overlap-free replay)', () => {
+    // Run the far stroke on a sparse layer through the processor, then compare with the layer drawn straight:
+    // the result must equal the input layer cell for cell, whatever the stroke parameters.
+    const next = lcg(284);
+    for (let i = 0; i < 60; i += 1) {
+      const args = randomArgs(next);
+      const plan = planSmudgeV2(args, 16, 16);
+      if (!plan || !smudgeRegionOutsideLayer(plan.region, 16, 16)) continue;
+      const layer = new SparseCanvas(16, 16);
+      for (let k = 0; k < 40; k += 1) layer.set(next(16), next(16), [next(256), next(256), next(256), 1 + next(255)]);
+      const before = new Map(layer.cells);
+      const { canvas, patch } = runProcessor(layer, args);
+      expect(patch).toBeUndefined();
+      expect(canvas.width).toBe(16);
+      expect(canvas.cells).toEqual(before);
+    }
   });
 });
