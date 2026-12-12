@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderExportCanvas } from '../export-canvas.ts';
+import { exportCanvasSize, renderExportCanvas } from '../export-canvas.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
 
@@ -52,6 +52,43 @@ afterEach(() => {
   // passes or fails for the wrong reason. Because this mock wraps the real implementation,
   // `mockReset` is also what restores it.
   drawLayersToCanvasMock.mockReset();
+});
+
+describe('exportCanvasSize', () => {
+  it('names exactly the pixel size renderExportCanvas produces, for a frame, a fractional frame, an omitted frame and a malformed one', () => {
+    // PEWORK-290 gates on this number BEFORE the canvas exists, so it must never disagree with the canvas.
+    const cases: Array<
+      [{ width: number; height: number }, never | { x: number; y: number; width: number; height: number } | undefined]
+    > = [
+      [
+        { width: 800, height: 600 },
+        { x: 0, y: 0, width: 640, height: 480 },
+      ],
+      [
+        { width: 800, height: 600 },
+        { x: 0, y: 0, width: 640.2, height: 479.1 },
+      ],
+      [{ width: 320, height: 240 }, undefined],
+      [
+        { width: 320, height: 240 },
+        { x: 0, y: 0, width: 0, height: Number.NaN },
+      ],
+    ];
+    for (const [size, frame] of cases) {
+      const canvas = renderExportCanvas(record(blankLayer()), size, frame);
+      expect(exportCanvasSize(size, frame), JSON.stringify([size, frame])).toEqual({
+        width: canvas.width,
+        height: canvas.height,
+      });
+    }
+  });
+
+  it('creates no canvas', () => {
+    const create = vi.spyOn(document, 'createElement');
+    exportCanvasSize({ width: 100, height: 100 });
+    expect(create).not.toHaveBeenCalled();
+    create.mockRestore();
+  });
 });
 
 describe('renderExportCanvas', () => {

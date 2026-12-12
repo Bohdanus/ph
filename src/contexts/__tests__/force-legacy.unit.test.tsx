@@ -26,6 +26,10 @@ vi.mock('../export-canvas.ts', () => ({
     canvas.height = frame?.height ?? size.height;
     return canvas;
   }),
+  exportCanvasSize: vi.fn((size: any, frame?: any) => ({
+    width: frame?.width ?? size.width,
+    height: frame?.height ?? size.height,
+  })),
   durableExportRecords: vi.fn(),
 }));
 
