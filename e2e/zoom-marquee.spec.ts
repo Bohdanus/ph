@@ -61,6 +61,15 @@ test.describe('Zoom marquee', () => {
     await page.getByRole('button', { name: '100%', exact: true }).click();
     await expect.poll(() => actualMagnification(page)).toBeCloseTo(1, 2);
     const startingMagnification = await actualMagnification(page);
+    const workspaceContainer = page.getByTestId('workspace-container');
+    const readViewTransform = () =>
+      workspaceContainer.evaluate((element) => ({
+        panX: element.getAttribute('data-view-pan-x'),
+        panY: element.getAttribute('data-view-pan-y'),
+        scale: element.getAttribute('data-view-effective-zoom'),
+        rotation: element.getAttribute('data-view-rotation'),
+      }));
+    const viewBeforeMarquee = await readViewTransform();
 
     const scrubbyZoom = page.getByRole('checkbox', { name: 'Scrubby Zoom' });
     await scrubbyZoom.uncheck();
@@ -84,6 +93,7 @@ test.describe('Zoom marquee', () => {
     const marquee = page.getByTestId('zoom-marquee');
     await expect(marquee).toBeVisible();
     await expect.poll(() => actualMagnification(page)).toBeCloseTo(1, 2);
+    await expect.poll(readViewTransform).toEqual(viewBeforeMarquee);
 
     const beforeSpace = await marquee.boundingBox();
     expect(beforeSpace, 'the active Zoom marquee must be measurable').not.toBeNull();
@@ -108,6 +118,7 @@ test.describe('Zoom marquee', () => {
     expect(Math.abs(duringSpace.y - beforeSpace.y - spaceMoveY)).toBeLessThan(2);
     expect(Math.abs(duringSpace.width - beforeSpace.width)).toBeLessThan(2);
     expect(Math.abs(duringSpace.height - beforeSpace.height)).toBeLessThan(2);
+    await expect.poll(readViewTransform).toEqual(viewBeforeMarquee);
 
     const resizeX = Math.round(Math.min(45, availableWidth * 0.18));
     const resizeY = Math.round(Math.min(35, availableHeight * 0.18));
@@ -128,8 +139,11 @@ test.describe('Zoom marquee', () => {
     expect(Math.abs(finalMarquee.x - duringSpace.x)).toBeLessThan(2);
     expect(Math.abs(finalMarquee.y - duringSpace.y)).toBeLessThan(2);
     expect(Math.abs(finalMarquee.height - duringSpace.height - resizeY)).toBeLessThan(2);
+    await expect.poll(readViewTransform).toEqual(viewBeforeMarquee);
+    expect(await workspacePixelSnapshot(page), 'a live zoom marquee must not mutate document pixels').toEqual(
+      committedStrokePixels
+    );
 
-    const workspaceContainer = page.getByTestId('workspace-container');
     const beforeView = await workspaceContainer.evaluate((element) => ({
       panX: Number(element.getAttribute('data-view-pan-x')),
       panY: Number(element.getAttribute('data-view-pan-y')),
@@ -231,13 +245,6 @@ test.describe('Zoom marquee', () => {
     await expect(overlay).toBeVisible();
     expect(await workspacePixelSnapshot(page)).toEqual(committedStrokePixels);
 
-    const readViewTransform = () =>
-      workspaceContainer.evaluate((element) => ({
-        panX: element.getAttribute('data-view-pan-x'),
-        panY: element.getAttribute('data-view-pan-y'),
-        scale: element.getAttribute('data-view-effective-zoom'),
-        rotation: element.getAttribute('data-view-rotation'),
-      }));
     const viewBeforeHistory = await readViewTransform();
     await page.getByTestId('undo-button').click();
     await expect(page.getByTestId('redo-button')).toBeEnabled();
@@ -297,7 +304,7 @@ test.describe('Zoom marquee', () => {
 
     await expect(page.getByTestId('zoom-marquee')).toHaveCount(0);
     await expect.poll(() => actualMagnification(page)).toBeCloseTo(0.15625, 3);
-    await expect(page.locator('label[for="view-zoom-slider"]')).toHaveText('Zoom 15.63%');
+    await expect(page.locator('label[for="view-zoom-slider"]')).toHaveText('Zoom 16%');
     const afterView = await workspaceContainer.evaluate((element) => ({
       panX: Number(element.getAttribute('data-view-pan-x')),
       panY: Number(element.getAttribute('data-view-pan-y')),

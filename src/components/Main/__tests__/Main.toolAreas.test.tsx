@@ -646,10 +646,16 @@ describe('Main tool-area routing', () => {
     rerender(<GuardedMain />);
     expect(overlay.style.display).toBe('none');
 
+    const zoomJustAbove500 = 2.778;
+    const fitScaleCompensation = 1.2;
+    const physicalMagnification =
+      zoomJustAbove500 * fitScaleHarness.value * fitScaleCompensation * devicePixelRatioHarness.value;
+    expect(physicalMagnification).toBeGreaterThan(5);
+    expect(physicalMagnification).toBeLessThan(5.01);
     storeState.viewState = {
       ...(storeState.viewState as object),
-      zoom: 3.125,
-      fitScaleCompensation: 1.2,
+      zoom: zoomJustAbove500,
+      fitScaleCompensation,
       panX: 20,
       panY: -10,
       rotation: 90,
@@ -663,8 +669,13 @@ describe('Main tool-area routing', () => {
     expect(overlay.style.backgroundSize).toBe('0.75px 0.75px');
     const lineWidth = /transparent\s+([0-9.]+)px/.exec(overlay.style.backgroundImage)?.[1];
     expect(lineWidth).toBeDefined();
-    expect(Number(lineWidth)).toBeCloseTo(1 / (3.125 * 1.2 * devicePixelRatioHarness.value), 3);
-    expect(overlay.parentElement?.style.transform).toBe('translate(20px, -10px) scale(3.75) rotate(90deg)');
+    expect(Number(lineWidth)).toBeCloseTo(
+      1 / (zoomJustAbove500 * fitScaleCompensation * devicePixelRatioHarness.value),
+      3
+    );
+    expect(overlay.parentElement?.style.transform).toBe(
+      `translate(20px, -10px) scale(${zoomJustAbove500 * fitScaleCompensation}) rotate(90deg)`
+    );
 
     storeState.viewState = { ...(storeState.viewState as object), showPixelGrid: false };
     syncViewStateRef();
