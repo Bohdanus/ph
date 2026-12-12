@@ -525,7 +525,7 @@ describe('missing provenance falls back gracefully', () => {
 });
 
 /**
- * PEWORK-245. A filter command's state is named for its filter, from the stored args alone, in the
+ * PEWORK-245, PEWORK-246. A filter command's state is named for its filter, from the stored args alone, in the
  * legacy row and the durable entry alike, so the panel keeps its durable projection. A Filter
  * Gallery state (a version 1 stack, or any stack of more than one filter) is still "filter".
  */
@@ -536,6 +536,30 @@ describe('filter command titles', () => {
       version: 2,
       edge: 'clamp',
       filters: [{ id: 'blur.gaussian', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 2 } }],
+    },
+  };
+  const unsharpArgs = {
+    toolName: 'filter',
+    stack: {
+      version: 2,
+      edge: 'clamp',
+      filters: [
+        {
+          id: 'sharpen.unsharp-mask',
+          type: 'sharpen.unsharp-mask',
+          algo: 1,
+          enabled: true,
+          params: { amount: 100, radius: 2, threshold: 0 },
+        },
+      ],
+    },
+  };
+  const highPassArgs = {
+    toolName: 'filter',
+    stack: {
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'other.high-pass', type: 'other.high-pass', algo: 1, enabled: true, params: { radius: 2 } }],
     },
   };
   const galleryArgs = {
@@ -556,6 +580,8 @@ describe('filter command titles', () => {
 
   it.each([
     ['a version 2 stack of one Gaussian Blur', gaussianArgs, 'Gaussian Blur'],
+    ['a version 2 stack of one Unsharp Mask', unsharpArgs, 'Unsharp Mask'],
+    ['a version 2 stack of one High Pass', highPassArgs, 'High Pass'],
     ['a Filter Gallery stack (version 1)', galleryArgs, 'filter'],
     ['a version 2 stack of two filters', twoFilterArgs, 'filter'],
     ['a version 2 stack of an unregistered type', unknownTypeArgs, 'filter'],

@@ -21,9 +21,10 @@ import {
   filterGalleryDraftPreviews,
 } from '../filter-gallery-draft.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
+import type { RegisteredFilterType } from '../../filters/filter-registry.ts';
 
 /**
- * PEWORK-245 (FLT-06) through the real store: a filter dialog's session owns only the preview record
+ * PEWORK-245 (FLT-06) and PEWORK-246 (FLT-07) through the real store: a filter dialog's session owns only the preview record
  * it installed, previews the latest values once per frame, records nothing until OK, and is treated
  * by the tool switch, the layer commands, export and autosave as a Filter Gallery draft is.
  *
@@ -69,9 +70,11 @@ type Harness = { current: Probe };
 
 /** What a test passes the dialog besides the fixed options: the GPU probe and the CPU size limit. */
 let dialogOptions: { gpuAvailable?: () => boolean; cpuMaxPixels?: number } = {};
+/** The filter the dialog opens for: Gaussian Blur unless a test names another. */
+let dialogType: RegisteredFilterType = 'blur.gaussian';
 
 function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
-  const dialog = useFilterDialog({ type: 'blur.gaussian', onClose, schedulePreview: scheduler, ...dialogOptions });
+  const dialog = useFilterDialog({ type: dialogType, onClose, schedulePreview: scheduler, ...dialogOptions });
   useLayoutEffect(() => {
     probeRef.current.dialog = dialog;
   });
@@ -101,6 +104,7 @@ let processorSpies: MockInstance[] = [];
 
 beforeEach(() => {
   dialogOptions = {};
+  dialogType = 'blur.gaussian';
   produced.length = 0;
   runs.length = 0;
   frames = [];
@@ -616,5 +620,176 @@ describe('the dialog’s preview is a filter draft to the rest of the app', () =
     expect(slot(result, a)).toBe(installed);
     expect(actions(result)).toEqual(history);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('Unsharp Mask and High Pass through the same session', () => {
+  /** The stored params of the one filter in a run's or a state's args. */
+  const paramsOf = (args: ToolArgs | undefined) =>
+    (args as { stack?: { filters?: { params?: Record<string, number> }[] } } | undefined)?.stack?.filters?.[0]?.params;
+
+  describe('Unsharp Mask', () => {
+    beforeEach(() => {
+      dialogType = 'sharpen.unsharp-mask';
+    });
+
+    it('opens on Amount 100, Radius 1 and Threshold 0 and previews them as one version 2 entry', () => {
+      const { result, a } = openDialog();
+      expect(dialog(result).params).toEqual({ amount: 100, radius: 1, threshold: 0 });
+      flushFrame();
+      expect(slot(result, a)?.toolArgs).toEqual({
+        toolName: 'filter',
+        stack: {
+          version: 2,
+          edge: 'clamp',
+          filters: [
+            {
+              id: 'sharpen.unsharp-mask',
+              type: 'sharpen.unsharp-mask',
+              algo: 1,
+              enabled: true,
+              params: { amount: 100, radius: 1, threshold: 0 },
+            },
+          ],
+        },
+      });
+    });
+
+    it('clamps and snaps each value to its own schema: whole percents and levels, tenths of a pixel', () => {
+      const { result } = openDialog();
+      act(() => {
+        dialog(result).setParam('amount', 600);
+        dialog(result).setParam('threshold', 300);
+        dialog(result).setParam('radius', 3.04);
+      });
+      expect(dialog(result).params).toEqual({ amount: 500, radius: 3, threshold: 255 });
+      act(() => {
+        dialog(result).setParam('amount', 12.7);
+        dialog(result).setParam('threshold', -4);
+        dialog(result).setParam('radius', 0);
+      });
+      expect(dialog(result).params).toEqual({ amount: 13, radius: 0.1, threshold: 0 });
+      act(() => dialog(result).setParam('amount', 0));
+      expect(dialog(result).params.amount).toBe(1);
+    });
+
+    it('previews again when only the Threshold or only the Amount changes', () => {
+      const { result } = openDialog();
+      flushFrame();
+      runs.length = 0;
+      act(() => dialog(result).setParam('threshold', 7));
+      flushFrame();
+      act(() => dialog(result).setParam('amount', 250));
+      flushFrame();
+      expect(runs.map(paramsOf)).toEqual([
+        { amount: 100, radius: 1, threshold: 7 },
+        { amount: 250, radius: 1, threshold: 7 },
+      ]);
+    });
+
+    it('OK records one state named Unsharp Mask with all three values, and remembers them for the session', async () => {
+      const { result, a } = openDialog();
+      const history = actions(result);
+      act(() => {
+        dialog(result).setParam('amount', 250);
+        dialog(result).setParam('radius', 2.5);
+        dialog(result).setParam('threshold', 4);
+      });
+      flushFrame();
+
+      expect(await ok(result)).toEqual({ ok: true });
+
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+      const entry = result.current.store.history.at(-1)!;
+      expect(paramsOf(entry.args as ToolArgs)).toEqual({ amount: 250, radius: 2.5, threshold: 4 });
+      expect(getHistoryItemTitle(entry)).toBe('Unsharp Mask');
+      expect(initialFilterDialogParams('sharpen.unsharp-mask')).toEqual({ amount: 250, radius: 2.5, threshold: 4 });
+      expect(initialFilterDialogParams('blur.gaussian'), 'another filter’s values are its own').toEqual({ radius: 1 });
+      expect(initialFilterDialogParams('other.high-pass')).toEqual({ radius: 1 });
+    });
+
+    it.each([0.1, 0.2])(
+      'at Radius %s the Gaussian is the identity: nothing previews and OK records nothing',
+      async (radius) => {
+        const { result, a } = openDialog();
+        const history = actions(result);
+        act(() => {
+          dialog(result).setParam('amount', 500);
+          dialog(result).setParam('radius', radius);
+        });
+        flushFrame();
+        expect(runs).toEqual([]);
+        expect(slot(result, a)).toBeUndefined();
+
+        expect(await ok(result)).toEqual({ ok: true });
+        expect(actions(result)).toEqual(history);
+        expect(runs).toEqual([]);
+        expect(onClose).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('is refused without WebGL2 on a layer over the CPU limit, in its own name', async () => {
+      dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
+      const { result, a } = openDialog();
+      runs.length = 0;
+      flushFrame();
+      expect(runs).toEqual([]);
+      expect(slot(result, a)).toBeUndefined();
+      expect(dialog(result).status).toMatchObject({ code: 'needs-gpu' });
+      expect(dialog(result).status?.message).toContain('Unsharp Mask needs WebGL2 on layers over 100 pixels');
+      const history = actions(result);
+      expect(codeOf(await ok(result))).toBe('needs-gpu');
+      expect(actions(result)).toEqual(history);
+    });
+  });
+
+  describe('High Pass', () => {
+    beforeEach(() => {
+      dialogType = 'other.high-pass';
+    });
+
+    it('opens on Radius 1 and previews it as one version 2 entry', () => {
+      const { result, a } = openDialog();
+      expect(dialog(result).params).toEqual({ radius: 1 });
+      flushFrame();
+      expect(slot(result, a)?.toolArgs).toEqual({
+        toolName: 'filter',
+        stack: {
+          version: 2,
+          edge: 'clamp',
+          filters: [{ id: 'other.high-pass', type: 'other.high-pass', algo: 1, enabled: true, params: { radius: 1 } }],
+        },
+      });
+    });
+
+    it.each([0.1, 0.2])(
+      'at Radius %s it still previews and commits: its result is 128 grey, never the layer’s own',
+      async (radius) => {
+        const { result, a } = openDialog();
+        const history = actions(result);
+        act(() => dialog(result).setParam('radius', radius));
+        flushFrame();
+        expect(runs.map(paramsOf)).toEqual([{ radius }]);
+        expect(slot(result, a)?.toolArgs?.toolName).toBe('filter');
+
+        expect(await ok(result)).toEqual({ ok: true });
+        expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+        const entry = result.current.store.history.at(-1)!;
+        expect(paramsOf(entry.args as ToolArgs)).toEqual({ radius });
+        expect(getHistoryItemTitle(entry)).toBe('High Pass');
+      }
+    );
+
+    it('is refused without WebGL2 on a layer over the CPU limit, in its own name', async () => {
+      dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
+      const { result } = openDialog();
+      runs.length = 0;
+      flushFrame();
+      expect(runs).toEqual([]);
+      expect(dialog(result).status?.message).toContain('High Pass needs WebGL2 on layers over 100 pixels');
+      const history = actions(result);
+      expect(codeOf(await ok(result))).toBe('needs-gpu');
+      expect(actions(result)).toEqual(history);
+    });
   });
 });

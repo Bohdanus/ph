@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import FilterDialog from '../FilterDialog.tsx';
 import { clampFilterParam } from '../../../filters/filter-contract.ts';
-import { getFilterDefinition, type FilterParams } from '../../../filters/filter-registry.ts';
+import { getFilterDefinition, type FilterParams, type RegisteredFilterType } from '../../../filters/filter-registry.ts';
 import type { RasterCommandRefusal, RasterCommandResult } from '../../../hooks/raster-command-refusal.ts';
 
 /**
- * The dialog as a form generated from the schema: its controls, its keyboard (Enter is OK, Escape is
+ * The dialog as a form generated from the schema: its controls (Gaussian Blur's one Radius, Unsharp
+ * Mask's Amount, Radius and Threshold, High Pass's Radius), its keyboard (Enter is OK, Escape is
  * Cancel) and its focus. The session behind it is stubbed here with the hook's own clamping; what
  * OK, Cancel and the preview do to the document is `useFilterDialog.store.test.tsx`'s.
  */
@@ -21,7 +22,7 @@ const session = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../hooks/useFilterDialog.ts', () => ({
-  useFilterDialog: ({ type }: { type: 'blur.gaussian' }) => {
+  useFilterDialog: ({ type }: { type: RegisteredFilterType }) => {
     const definition = getFilterDefinition(type);
     const [params, setParams] = useState<FilterParams>(session.initial);
     const [preview, setPreview] = useState(true);
@@ -225,5 +226,157 @@ describe('FilterDialog', () => {
     });
     expect(session.ok).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ ok: true }));
+  });
+});
+
+describe('FilterDialog for Unsharp Mask: an integer percent, a decimal radius and an integer level', () => {
+  const amount = () => screen.getByTestId('filter-dialog-param-amount-input') as HTMLInputElement;
+  const amountSlider = () => screen.getByTestId('filter-dialog-param-amount-slider') as HTMLInputElement;
+  const threshold = () => screen.getByTestId('filter-dialog-param-threshold-input') as HTMLInputElement;
+  const thresholdSlider = () => screen.getByTestId('filter-dialog-param-threshold-slider') as HTMLInputElement;
+
+  beforeEach(() => {
+    session.initial = { amount: 100, radius: 1, threshold: 0 };
+  });
+
+  const renderUnsharp = () => render(<FilterDialog type="sharpen.unsharp-mask" onClose={vi.fn()} />);
+
+  it('is titled Unsharp Mask, with Amount, Radius and Threshold in that order, then Preview, OK and Cancel', () => {
+    renderUnsharp();
+    expect(screen.getByRole('dialog', { name: 'Unsharp Mask' })).toBeInTheDocument();
+    const form = screen.getByTestId('filter-dialog-form');
+    expect(
+      Array.from(
+        form.querySelectorAll(
+          '[data-testid^="filter-dialog-param-"]:not([data-testid$="-input"]):not([data-testid$="-slider"])'
+        )
+      ).map((node) => node.getAttribute('data-testid'))
+    ).toEqual(['filter-dialog-param-amount', 'filter-dialog-param-radius', 'filter-dialog-param-threshold']);
+    expect(screen.getByLabelText('Amount:')).toBe(amount());
+    expect(screen.getByLabelText('Radius:')).toBe(field());
+    expect(screen.getByLabelText('Threshold:')).toBe(threshold());
+    expect(screen.getByRole('checkbox', { name: 'Preview' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'OK' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+  });
+
+  it('shows each value as its type formats it, and each unit Photoshop shows beside it', () => {
+    renderUnsharp();
+    expect(amount().value).toBe('100');
+    expect(field().value).toBe('1.0');
+    expect(threshold().value).toBe('0');
+    expect(screen.getByTestId('filter-dialog-param-amount')).toHaveTextContent('%');
+    expect(screen.getByTestId('filter-dialog-param-radius')).toHaveTextContent('Pixels');
+    expect(screen.getByTestId('filter-dialog-param-threshold').textContent).toBe('Threshold:');
+    expect(amountSlider()).toHaveAttribute('aria-valuetext', '100 %');
+    expect(slider()).toHaveAttribute('aria-valuetext', '1.0 pixels');
+    expect(thresholdSlider()).toHaveAttribute('aria-valuetext', '0');
+    expect(amountSlider()).toHaveAccessibleName('Amount');
+    expect(thresholdSlider()).toHaveAccessibleName('Threshold');
+    expect(amount()).toHaveAttribute('inputmode', 'numeric');
+    expect(field()).toHaveAttribute('inputmode', 'decimal');
+    expect(threshold()).toHaveAttribute('inputmode', 'numeric');
+  });
+
+  it('starts with focus in the Amount field', () => {
+    renderUnsharp();
+    expect(document.activeElement).toBe(amount());
+  });
+
+  it('maps Amount and Threshold linearly over their ranges and Radius logarithmically', () => {
+    renderUnsharp();
+    expect([amountSlider().min, amountSlider().max, amountSlider().step]).toEqual(['1', '500', '1']);
+    expect([thresholdSlider().min, thresholdSlider().max, thresholdSlider().step]).toEqual(['0', '255', '1']);
+    expect([slider().min, slider().max, slider().step]).toEqual(['0', '1000', '1']);
+
+    fireEvent.change(amountSlider(), { target: { value: '250' } });
+    expect(amount().value).toBe('250');
+    expect(amountSlider().value).toBe('250');
+    fireEvent.change(thresholdSlider(), { target: { value: '255' } });
+    expect(threshold().value).toBe('255');
+    fireEvent.change(slider(), { target: { value: '500' } });
+    expect(field().value, 'sqrt(0.1 * 64) = 2.53, on the 0.1 grid').toBe('2.5');
+  });
+
+  it('clamps a typed Amount to 1..500 and a typed Threshold to 0..255, whole numbers, shown on blur', () => {
+    renderUnsharp();
+    fireEvent.change(amount(), { target: { value: '600' } });
+    expect(amountSlider()).toHaveAttribute('aria-valuetext', '500 %');
+    fireEvent.blur(amount());
+    expect(amount().value).toBe('500');
+
+    fireEvent.change(amount(), { target: { value: '0' } });
+    fireEvent.blur(amount());
+    expect(amount().value).toBe('1');
+
+    fireEvent.change(amount(), { target: { value: '12.7' } });
+    fireEvent.blur(amount());
+    expect(amount().value, 'a fraction is rounded to a whole percent').toBe('13');
+
+    fireEvent.change(threshold(), { target: { value: '999' } });
+    fireEvent.blur(threshold());
+    expect(threshold().value).toBe('255');
+    fireEvent.change(threshold(), { target: { value: '-5' } });
+    fireEvent.blur(threshold());
+    expect(threshold().value).toBe('0');
+
+    fireEvent.change(amount(), { target: { value: 'abc' } });
+    fireEvent.blur(amount());
+    expect(amount().value, 'text that is not a number changes nothing').toBe('13');
+  });
+
+  it('steps Amount and Threshold by one, ten with Page keys, and to their ends with Home and End', () => {
+    renderUnsharp();
+    fireEvent.keyDown(amountSlider(), { key: 'ArrowRight' });
+    expect(amount().value).toBe('101');
+    fireEvent.keyDown(amountSlider(), { key: 'PageUp' });
+    expect(amount().value).toBe('111');
+    fireEvent.keyDown(amountSlider(), { key: 'ArrowLeft' });
+    fireEvent.keyDown(amountSlider(), { key: 'PageDown' });
+    expect(amount().value).toBe('100');
+    fireEvent.keyDown(amountSlider(), { key: 'End' });
+    expect(amount().value).toBe('500');
+    fireEvent.keyDown(amountSlider(), { key: 'ArrowUp' });
+    expect(amount().value, 'one step past the end stays at the end').toBe('500');
+    fireEvent.keyDown(amountSlider(), { key: 'Home' });
+    expect(amount().value).toBe('1');
+    fireEvent.keyDown(amountSlider(), { key: 'ArrowDown' });
+    expect(amount().value, 'one step before the start stays at the start').toBe('1');
+
+    fireEvent.keyDown(thresholdSlider(), { key: 'ArrowUp' });
+    fireEvent.keyDown(thresholdSlider(), { key: 'PageUp' });
+    expect(threshold().value).toBe('11');
+    fireEvent.keyDown(thresholdSlider(), { key: 'End' });
+    expect(threshold().value).toBe('255');
+    fireEvent.keyDown(thresholdSlider(), { key: 'Home' });
+    expect(threshold().value).toBe('0');
+  });
+
+  it.each([
+    ['the Amount field', () => amount()],
+    ['the Radius field', () => field()],
+    ['the Threshold field', () => threshold()],
+    ['the Threshold slider', () => thresholdSlider()],
+  ])('Enter in %s is OK', async (_name, target) => {
+    renderUnsharp();
+    await act(async () => {
+      fireEvent.keyDown(target(), { key: 'Enter' });
+    });
+    expect(session.ok).toHaveBeenCalledTimes(1);
+    expect(session.cancel).not.toHaveBeenCalled();
+  });
+});
+
+describe('FilterDialog for High Pass: one decimal radius, as Gaussian Blur', () => {
+  it('is titled High Pass with only a Radius in pixels, logarithmic, 1.0 to start', () => {
+    session.initial = { radius: 1 };
+    render(<FilterDialog type="other.high-pass" onClose={vi.fn()} />);
+    expect(screen.getByRole('dialog', { name: 'High Pass' })).toBeInTheDocument();
+    expect(screen.getByTestId('filter-dialog-form').querySelectorAll('input[type="range"]')).toHaveLength(1);
+    expect(screen.getByLabelText('Radius:')).toBe(field());
+    expect(field().value).toBe('1.0');
+    expect(screen.getByText('Pixels')).toBeInTheDocument();
+    expect([slider().min, slider().max]).toEqual(['0', '1000']);
+    expect(document.activeElement).toBe(field());
   });
 });

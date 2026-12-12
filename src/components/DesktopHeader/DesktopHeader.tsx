@@ -628,12 +628,14 @@ const DesktopHeader = () => {
         {/* Adobe's `Filter` menu opens the Filter Gallery from `Filter ▸ Filter Gallery`
             (https://helpx.adobe.com/photoshop/desktop/effects-filters/get-started-with-filters/apply-filters-from-the-filter-gallery.html),
             and the filter categories follow it: Gaussian Blur is `Filter ▸ Blur ▸ Gaussian Blur…`
-            (https://helpx.adobe.com/photoshop/using/filter-effects-reference.html,
-            https://helpx.adobe.com/photoshop/desktop/effects-filters/blur-sharpen-filters/overview-of-adding-blur-to-images.html).
-            Those two pages could not be fetched for PEWORK-245 (HTTP 403), so the names are the widely
-            documented ones; see `FILTER_MENU`. Only commands that work end to end are offered, one
-            category submenu each, from `FILTER_MENU`; the commands Adobe lists that are not built yet
-            are not shown until each is verified. */}
+            (https://helpx.adobe.com/photoshop/desktop/effects-filters/blur-sharpen-filters/overview-of-adding-blur-to-images.html)
+            and Unsharp Mask is `Filter ▸ Sharpen ▸ Unsharp Mask…`
+            (https://helpx.adobe.com/photoshop/desktop/effects-filters/smart-filters/sharpen-images-with-unsharp-mask.html).
+            Those two pages were read for PEWORK-246 by its coordinator in the built-in browser; the
+            fetch tool is refused by that site (HTTP 403). `Filter ▸ Other ▸ High Pass…` is the widely
+            documented name and no Adobe page that has been read confirms it; see `FILTER_MENU`. Only
+            commands that work end to end are offered, one category submenu each, from `FILTER_MENU`;
+            the commands Adobe lists that are not built yet are not shown until each is verified. */}
         <li className="relative" ref={filterMenuRef}>
           <button
             className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
