@@ -1,0 +1,329 @@
+/**
+ * PEWORK-274: a pure memory ledger for a RAM-only workspace, so that opening a photo is admitted or
+ * refused BEFORE its pixels are decoded, and never over a budget the caller supplied.
+ *
+ * WHAT IT IS. A counting model with no allocation in it: it never touches a canvas, a bitmap or a
+ * worker. A caller (the future workspace opener) asks it for room, does its decode, and tells it what
+ * happened. It answers "is there room" from four counters that always add up:
+ *
+ *   committed = live + unmaterialized + headroom      and      committed <= budget      always.
+ *
+ *   - `live`: bytes of allocations that exist, counted ONCE per identity however many layers,
+ *     sessions or history entries share it (identity is the caller's: a string, a bitmap object).
+ *   - `unmaterialized`: the final bytes promised to a decode that has not finished.
+ *   - `headroom`: the extra a decode needs while it runs (an encoded copy beside the pixels, a
+ *     second buffer) and gives back when it finishes. Reserved at the start, so the PEAK fits.
+ *
+ * THE LIFE OF ONE OPEN.
+ *   reserve(final, peakExtra)  -> a `Reservation` (or a typed refusal that changed nothing)
+ *   reservation.materialize(identity)   decode finished: `unmaterialized` becomes `live` under an
+ *                                       identity; `headroom` is given back; an identity already live
+ *                                       is SHARED and costs nothing more
+ *   reservation.fail()                  decode failed: nothing was allocated, all bytes come back now
+ *   reservation.cancel()                the user closed it: the bytes are KEPT, because a decode that
+ *                                       is already running still holds the memory
+ *   reservation.drain()                 the decode has actually stopped: now the bytes come back
+ * A completion that arrives AFTER cancel is `materialize` on a cancelled reservation: refused with
+ * `cancelled`, nothing changes, and the caller drops its result and drains.
+ *
+ * WHAT IT IS NOT. No device budget (the caller supplies one: a fixed number here would be a guess),
+ * no disk swap, no eviction policy, no queue (a refusal is a refusal; whether to wait or to ask the
+ * user to close something is the caller's), no integration with any existing module. It does not
+ * measure real memory: a host's allocation, GPU copies and the browser's own overhead are separate
+ * questions, and bytes here are the RGBA8 product the caller states.
+ *
+ * REUSE VERDICT (PEWORK-274 asked to inventory first). `src/engine/raster/content-store.ts` has a
+ * budget, but over content-addressed immutable tiles with pins and eviction to a backing store: a
+ * different thing. `src/engine/backends/webgpu/atlas-allocator.ts` and `composite-cache.ts` account
+ * GPU atlas slots. Neither counts a decoded bitmap by identity or reserves peak headroom, and there
+ * was no checked-arithmetic helper to reuse, so these are new.
+ */
+
+/** The largest byte count this model will represent: counters stay exact safe integers. */
+export const MAX_LEDGER_BYTES = Number.MAX_SAFE_INTEGER;
+
+export type LedgerErrorCode =
+  | 'invalid-size'
+  | 'invalid-budget'
+  | 'overflow'
+  | 'over-budget'
+  | 'cancelled'
+  | 'settled'
+  | 'not-cancelled'
+  | 'size-mismatch'
+  | 'unknown-identity';
+
+export class LedgerError extends Error {
+  readonly code: LedgerErrorCode;
+  /** For `over-budget`: what was asked for and what was left. Otherwise absent. */
+  readonly needed?: number;
+  readonly available?: number;
+
+  constructor(code: LedgerErrorCode, message: string, extra: { needed?: number; available?: number } = {}) {
+    super(message);
+    this.name = 'LedgerError';
+    this.code = code;
+    if (extra.needed !== undefined) this.needed = extra.needed;
+    if (extra.available !== undefined) this.available = extra.available;
+  }
+}
+
+const isByteCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/** A byte count: a non-negative safe integer, or `invalid-size`. */
+export const checkedBytes = (value: unknown, label = 'bytes'): number => {
+  if (!isByteCount(value)) {
+    throw new LedgerError('invalid-size', `${label} must be a non-negative safe integer, got ${String(value)}`);
+  }
+  return value;
+};
+
+/** `a + b`, exactly, or `overflow` when the sum is not a safe integer. */
+export const checkedAdd = (a: number, b: number): number => {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) throw new LedgerError('overflow', `${a} + ${b} is not a safe integer`);
+  return sum;
+};
+
+/** `a * b`, exactly, or `overflow` when the product is not a safe integer. */
+export const checkedMul = (a: number, b: number): number => {
+  const product = a * b;
+  if (!Number.isSafeInteger(product)) throw new LedgerError('overflow', `${a} * ${b} is not a safe integer`);
+  return product;
+};
+
+/**
+ * The RGBA8 size of a `width` x `height` raster: both positive safe integers, and the product
+ * `width * height * 4` a safe integer. Every step is checked, because `width * height` can be safe
+ * while the bytes are not (2^26 x 2^26 is 2^52 pixels and 2^54 bytes).
+ */
+export const rgba8Bytes = (width: number, height: number): number => {
+  if (!Number.isSafeInteger(width) || width < 1) {
+    throw new LedgerError('invalid-size', `width must be a positive safe integer, got ${String(width)}`);
+  }
+  if (!Number.isSafeInteger(height) || height < 1) {
+    throw new LedgerError('invalid-size', `height must be a positive safe integer, got ${String(height)}`);
+  }
+  return checkedMul(checkedMul(width, height), 4);
+};
+
+/** An allocation's identity: any value two holders can agree is the same memory. */
+export type AllocationIdentity = string | object;
+
+export type LedgerSnapshot = Readonly<{
+  budgetBytes: number;
+  liveBytes: number;
+  /** Final bytes of decodes not yet materialized, cancelled-but-undrained ones included. */
+  unmaterializedBytes: number;
+  /** Peak extra bytes of those same decodes. */
+  headroomBytes: number;
+  /** What `reserve` can still grant: budget - (live + unmaterialized + headroom). */
+  availableBytes: number;
+  /** The part of `unmaterialized + headroom` held by cancelled, undrained reservations. */
+  cancelledBytes: number;
+  liveAllocations: number;
+  openReservations: number;
+}>;
+
+type ReservationState = 'pending' | 'materialized' | 'failed' | 'cancelled' | 'drained';
+
+export class Reservation {
+  readonly finalBytes: number;
+  readonly peakExtraBytes: number;
+  #state: ReservationState = 'pending';
+  readonly #ledger: WorkspaceMemoryLedger;
+
+  /** @internal use `WorkspaceMemoryLedger.reserve`. */
+  constructor(ledger: WorkspaceMemoryLedger, finalBytes: number, peakExtraBytes: number) {
+    this.#ledger = ledger;
+    this.finalBytes = finalBytes;
+    this.peakExtraBytes = peakExtraBytes;
+  }
+
+  get state(): ReservationState {
+    return this.#state;
+  }
+
+  /**
+   * The decode finished. Refused with `cancelled` after `cancel` (nothing changes: the caller drops
+   * its result and drains) and with `settled` once the reservation has ended another way.
+   */
+  materialize(identity: AllocationIdentity): void {
+    if (this.#state === 'cancelled') {
+      throw new LedgerError('cancelled', 'the reservation was cancelled; discard the result and drain it');
+    }
+    if (this.#state !== 'pending') throw new LedgerError('settled', `the reservation is already ${this.#state}`);
+    this.#ledger.materializeReservation(this, identity);
+    this.#state = 'materialized';
+  }
+
+  /** The decode failed: nothing exists, so everything is given back at once. Also ends a cancelled one. */
+  fail(): void {
+    if (this.#state !== 'pending' && this.#state !== 'cancelled') {
+      throw new LedgerError('settled', `the reservation is already ${this.#state}`);
+    }
+    this.#ledger.releaseReservation(this);
+    this.#state = 'failed';
+  }
+
+  /** Stop wanting the result. The bytes stay reserved until {@link drain}. Idempotent. */
+  cancel(): void {
+    if (this.#state === 'cancelled') return;
+    if (this.#state !== 'pending') throw new LedgerError('settled', `the reservation is already ${this.#state}`);
+    this.#ledger.markCancelled(this);
+    this.#state = 'cancelled';
+  }
+
+  /** The cancelled decode has stopped and holds nothing: give the bytes back. Idempotent once drained. */
+  drain(): void {
+    if (this.#state === 'drained') return;
+    if (this.#state !== 'cancelled')
+      throw new LedgerError('not-cancelled', 'only a cancelled reservation can be drained');
+    this.#ledger.releaseReservation(this);
+    this.#state = 'drained';
+  }
+}
+
+type LiveEntry = { bytes: number; holders: number };
+
+export class WorkspaceMemoryLedger {
+  readonly budgetBytes: number;
+  #live = 0;
+  #unmaterialized = 0;
+  #headroom = 0;
+  #cancelled = 0;
+  readonly #allocations = new Map<AllocationIdentity, LiveEntry>();
+  readonly #open = new Set<Reservation>();
+  readonly #cancelledReservations = new Set<Reservation>();
+
+  /** `budgetBytes`: a safe integer the caller chose; this model has no opinion about the device. */
+  constructor(budgetBytes: number) {
+    if (!isByteCount(budgetBytes)) {
+      throw new LedgerError(
+        'invalid-budget',
+        `the budget must be a non-negative safe integer, got ${String(budgetBytes)}`
+      );
+    }
+    this.budgetBytes = budgetBytes;
+  }
+
+  snapshot(): LedgerSnapshot {
+    const committed = this.#live + this.#unmaterialized + this.#headroom;
+    return Object.freeze({
+      budgetBytes: this.budgetBytes,
+      liveBytes: this.#live,
+      unmaterializedBytes: this.#unmaterialized,
+      headroomBytes: this.#headroom,
+      availableBytes: this.budgetBytes - committed,
+      cancelledBytes: this.#cancelled,
+      liveAllocations: this.#allocations.size,
+      openReservations: this.#open.size,
+    });
+  }
+
+  /** Room for `finalBytes` that stays and `peakExtraBytes` that is needed only while decoding. */
+  reserve(finalBytes: number, peakExtraBytes = 0): Reservation {
+    checkedBytes(finalBytes, 'finalBytes');
+    checkedBytes(peakExtraBytes, 'peakExtraBytes');
+    const available = this.budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
+    // Both operands are safe integers, so their sum is exact below 2^53 and, above it, rounds to a
+    // value no smaller than 2^53 - which is larger than any budget (itself a safe integer). The one
+    // comparison is therefore correct for every input and no separate overflow check is needed.
+    const needed = finalBytes + peakExtraBytes;
+    if (needed > available) {
+      throw new LedgerError('over-budget', `needs ${needed} bytes, ${available} available`, {
+        needed,
+        available,
+      });
+    }
+    const reservation = new Reservation(this, finalBytes, peakExtraBytes);
+    this.#unmaterialized += finalBytes;
+    this.#headroom += peakExtraBytes;
+    this.#open.add(reservation);
+    return reservation;
+  }
+
+  /**
+   * Allocations that already exist (an open session being brought under the ledger). Subject to the
+   * same budget: a refusal changes nothing. A known identity is shared and costs nothing.
+   */
+  adopt(identity: AllocationIdentity, bytes: number): void {
+    checkedBytes(bytes, 'bytes');
+    const known = this.#allocations.get(identity);
+    if (known) {
+      if (known.bytes !== bytes) {
+        throw new LedgerError('size-mismatch', `the allocation is ${known.bytes} bytes, not ${bytes}`);
+      }
+      known.holders += 1;
+      return;
+    }
+    const available = this.budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
+    if (bytes > available) {
+      throw new LedgerError('over-budget', `needs ${bytes} bytes, ${available} available`, {
+        needed: bytes,
+        available,
+      });
+    }
+    this.#allocations.set(identity, { bytes, holders: 1 });
+    this.#live += bytes;
+  }
+
+  /** One holder lets go of an identity; the bytes come back when the last holder has. */
+  release(identity: AllocationIdentity): void {
+    const entry = this.#allocations.get(identity);
+    if (!entry) throw new LedgerError('unknown-identity', 'no live allocation has that identity');
+    entry.holders -= 1;
+    if (entry.holders === 0) {
+      this.#allocations.delete(identity);
+      this.#live -= entry.bytes;
+    }
+  }
+
+  /** A reservation this ledger granted and has not yet ended; anything else would corrupt the counters. */
+  #requireOpen(reservation: Reservation): void {
+    if (!this.#open.has(reservation)) {
+      throw new LedgerError('settled', 'this reservation was not granted by this ledger, or has already ended');
+    }
+  }
+
+  /** @internal */
+  materializeReservation(reservation: Reservation, identity: AllocationIdentity): void {
+    this.#requireOpen(reservation);
+    const known = this.#allocations.get(identity);
+    if (known && known.bytes !== reservation.finalBytes) {
+      // Checked before anything moves, so the reservation stays pending and can still be failed.
+      throw new LedgerError(
+        'size-mismatch',
+        `the identity is ${known.bytes} bytes live, the reservation was for ${reservation.finalBytes}`
+      );
+    }
+    this.#open.delete(reservation);
+    this.#unmaterialized -= reservation.finalBytes;
+    this.#headroom -= reservation.peakExtraBytes;
+    if (known) {
+      known.holders += 1; // shared: the memory already exists and is already counted
+      return;
+    }
+    this.#allocations.set(identity, { bytes: reservation.finalBytes, holders: 1 });
+    this.#live += reservation.finalBytes;
+  }
+
+  /** @internal */
+  releaseReservation(reservation: Reservation): void {
+    this.#requireOpen(reservation);
+    this.#open.delete(reservation);
+    this.#unmaterialized -= reservation.finalBytes;
+    this.#headroom -= reservation.peakExtraBytes;
+    if (this.#cancelledReservations.delete(reservation)) {
+      this.#cancelled -= reservation.finalBytes + reservation.peakExtraBytes;
+    }
+  }
+
+  /** @internal */
+  markCancelled(reservation: Reservation): void {
+    this.#requireOpen(reservation);
+    this.#cancelledReservations.add(reservation);
+    this.#cancelled += reservation.finalBytes + reservation.peakExtraBytes;
+  }
+}
