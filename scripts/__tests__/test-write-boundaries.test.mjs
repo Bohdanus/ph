@@ -11,6 +11,16 @@ const REVIEWED = {
       'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
     patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
   },
+  'module-reachability.test.mjs': {
+    scope:
+      'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'report-unreachable-modules.test.mjs': {
+    scope:
+      'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
@@ -168,6 +178,11 @@ const REVIEWED = {
   'mirror-e2e.test.mjs': {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
+  },
+  'hook-dispatcher.test.mjs': {
+    scope:
+      'The dispatcher and a stand-in tracked hook are written into a unique temporary repository that is removed afterwards.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=2`,
   },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',

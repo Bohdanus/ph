@@ -194,6 +194,42 @@ over a progress-and-Cancel worker because it needs no new threading code; a work
 limit and is a separate card. Covered by `e2e/filter-gaussian-dialog.spec.ts` (WebGL2 off, the 960x640
 photograph) and the hook tests.
 
+### Unsharp Mask and High Pass (PEWORK-246)
+
+`Filter ▸ Sharpen ▸ Unsharp Mask…` and `Filter ▸ Other ▸ High Pass…` are Gaussian Blur plus one
+integer pass over the bytes in JavaScript (`src/filters/unsharp-mask.ts`). Their registry GPU form
+blurs on the GPU (`runner.gaussianBlur`, byte-identical to the CPU blur) and runs that same
+combine, so CPU and GPU cannot differ, and the card's golden vectors are exact through both
+(`e2e/filter-sharpen-dialog.spec.ts`, the processor in Chrome).
+
+The `filter` processor alone (`drawImage`, `getImageData`, blur, combine, `putImageData`) on a
+generated opaque image, system Chrome 158 on the GPU path, median of 5 after a warm-up, in ms,
+measured on 2026-12-12 with another gate holding the heavy slot (so the figures are an upper
+bound), by `e2e/bench/filter-sharpen-processor.bench.ts`:
+
+| Call                        | 4 MP | 16 MP |
+| --------------------------- | ---- | ----- |
+| Gaussian Blur, r = 2.5      | 34   | 115   |
+| Gaussian Blur, r = 64       | 60   | 245   |
+| Unsharp Mask 100 %, r = 2.5 | 48   | 194   |
+| Unsharp Mask 300 %, r = 2.5 | 49   | 206   |
+| Unsharp Mask 100 %, r = 64  | 79   | 285   |
+| High Pass, r = 2.5          | 50   | 153   |
+| High Pass, r = 64           | 72   | 283   |
+
+- **Both budgets are met** with room: preview at most 89 ms against 100 ms at 4 MP (the worst
+  sample, Unsharp Mask at r = 64), apply at most 322 ms against 1 s at 16 MP.
+- **The combine alone**, on 16 MP of bytes in Node (V8) with a synthetic blur: Unsharp Mask 181 ms
+  and High Pass 102 ms (median of 9). It first ran the formula per channel and took 555 ms
+  (750 ms with a threshold that applies to some channels); looking each channel's difference up
+  in a 511-entry table of the formula's results is 3 times faster and gives the same bytes
+  (tested over every source and blur byte). In Chrome it adds about 40 to 90 ms to the blur at
+  16 MP, as the table above shows.
+- Unsharp Mask's radius stops at 64 where Adobe's goes to 250: the limit is Gaussian Blur's, and
+  `gaussian.ts`'s weights are pinned over 0.1 to 64 only.
+- The no-WebGL2 refusal of a raster over 65,536 pixels (above) applies to both, since they go
+  through the same dialog session.
+
 ### Peak memory
 
 `ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits
@@ -400,11 +436,20 @@ about a minute and writes `test-results/bench/filter-gaussian-dialog-<timestamp>
 PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-gaussian-dialog
 ```
 
-| File                                        | Role                                                                |
-| ------------------------------------------- | ------------------------------------------------------------------- |
-| `e2e/bench/filter-cost.bench.ts`            | Runner: launches Chrome, drives the UI, samples RSS, writes results |
-| `e2e/bench/filter-cost-page.ts`             | In-page kernels, processor counter, round trips, paint waiters      |
-| `e2e/bench/webgl2-gaussian-prototype.ts`    | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
-| `e2e/bench/process-memory.ts`               | `ps` sampler for the browser's process tree                         |
-| `e2e/bench/playwright.bench.config.ts`      | Separate config: dev server and the "Google Chrome" project         |
-| `e2e/bench/filter-gaussian-dialog.bench.ts` | The Gaussian Blur dialog's preview and apply, against the budgets   |
+The processor cost of Unsharp Mask and High Pass beside Gaussian Blur (PEWORK-246) is measured by
+`e2e/bench/filter-sharpen-processor.bench.ts` (about 20 seconds, writes
+`test-results/bench/filter-sharpen-processor-<timestamp>.json`):
+
+```sh
+PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-sharpen-processor
+```
+
+| File                                          | Role                                                                |
+| --------------------------------------------- | ------------------------------------------------------------------- |
+| `e2e/bench/filter-cost.bench.ts`              | Runner: launches Chrome, drives the UI, samples RSS, writes results |
+| `e2e/bench/filter-cost-page.ts`               | In-page kernels, processor counter, round trips, paint waiters      |
+| `e2e/bench/webgl2-gaussian-prototype.ts`      | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
+| `e2e/bench/process-memory.ts`                 | `ps` sampler for the browser's process tree                         |
+| `e2e/bench/playwright.bench.config.ts`        | Separate config: dev server and the "Google Chrome" project         |
+| `e2e/bench/filter-gaussian-dialog.bench.ts`   | The Gaussian Blur dialog's preview and apply, against the budgets   |
+| `e2e/bench/filter-sharpen-processor.bench.ts` | The processor for Gaussian Blur, Unsharp Mask and High Pass         |

@@ -414,7 +414,7 @@ describe('DesktopHeader', () => {
       fireEvent.click(screen.getByTestId('filter-menu-blur-button'));
     }
 
-    it('follows Filter Gallery… as the Blur submenu, holding only Gaussian Blur…', () => {
+    it('follows Filter Gallery… with the Blur, Sharpen and Other submenus, Blur holding only Gaussian Blur…', () => {
       renderHeader();
       fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
       const menu = screen.getByTestId('header-filter-menu');
@@ -422,7 +422,7 @@ describe('DesktopHeader', () => {
         within(menu)
           .getAllByRole('button')
           .map((button) => button.textContent)
-      ).toEqual(['Filter Gallery…', 'Blur']);
+      ).toEqual(['Filter Gallery…', 'Blur', 'Sharpen', 'Other']);
 
       const blur = screen.getByTestId('filter-menu-blur-button');
       expect(blur).toHaveAttribute('aria-expanded', 'false');
@@ -520,6 +520,106 @@ describe('DesktopHeader', () => {
       expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
       act(() => setViewportWidth(1024));
       expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
+    });
+  });
+
+  describe.each([
+    {
+      category: 'Sharpen',
+      categoryTestId: 'filter-menu-sharpen',
+      label: 'Unsharp Mask',
+      text: 'Unsharp Mask…',
+      itemId: 'filter-menu-unsharp-mask',
+      type: 'sharpen.unsharp-mask',
+    },
+    {
+      category: 'Other',
+      categoryTestId: 'filter-menu-other',
+      label: 'High Pass',
+      text: 'High Pass…',
+      itemId: 'filter-menu-high-pass',
+      type: 'other.high-pass',
+    },
+  ])('Filter ▸ $category ▸ $text', ({ category, categoryTestId, label, text, itemId, type }) => {
+    const paintedLayer = (overrides = {}) =>
+      createMockLayer({ id: 'a', bitmap: {} as ImageBitmap, ...overrides }) as unknown as Record<string, unknown>;
+
+    beforeEach(() => {
+      storeState.layers = { a: paintedLayer() };
+      storeState.activeLayerId = 'a';
+    });
+
+    function openCategory() {
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      fireEvent.click(screen.getByTestId(`${categoryTestId}-button`));
+    }
+
+    it('is the only command of its submenu, named as Photoshop names it', () => {
+      renderHeader();
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      const submenu = screen.getByTestId(`${categoryTestId}-button`);
+      expect(submenu).toHaveTextContent(category);
+      expect(submenu).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(submenu);
+      expect(submenu).toHaveAttribute('aria-expanded', 'true');
+      expect(
+        within(screen.getByTestId(categoryTestId))
+          .getAllByRole('button')
+          .map((button) => button.textContent)
+      ).toEqual([text]);
+    });
+
+    it('opens its own dialog, closes the menu, and closes the dialog when it ends', () => {
+      renderHeader();
+      openCategory();
+      const item = screen.getByTestId(`${itemId}-button`);
+      expect(item).not.toBeDisabled();
+      expect(screen.queryByTestId(`${itemId}-reason`)).toBeNull();
+
+      fireEvent.click(item);
+
+      expect(screen.getByTestId('filter-dialog-stub')).toHaveAttribute('data-type', type);
+      expect(screen.queryByTestId('header-filter-menu')).toBeNull();
+      expect(app.goToTool, 'a filter command is not a tool switch').not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'close stub' }));
+      expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
+    });
+
+    it.each([
+      ['locked', { locked: true }, `${label} cannot change a locked layer. Unlock it in the Layers panel first.`],
+      ['empty', { bitmap: null }, `${label} cannot run: this layer has no pixels.`],
+    ] as const)('is disabled with its reason on a %s layer', (_state, overrides, message) => {
+      storeState.layers = { a: paintedLayer(overrides) };
+      renderHeader();
+      openCategory();
+
+      const item = screen.getByTestId(`${itemId}-button`);
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      const reason = screen.getByTestId(`${itemId}-reason`);
+      expect(reason).toHaveTextContent(message);
+      expect(item).toHaveAttribute('aria-describedby', reason.id);
+      fireEvent.click(item);
+      expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
+    });
+
+    it('is disabled with its reason while another tool’s preview is on the layer', () => {
+      storeState.previewLayers = { current: { a: {} } };
+      renderHeader();
+      openCategory();
+      expect(screen.getByTestId(`${itemId}-button`)).toBeDisabled();
+      expect(screen.getByTestId(`${itemId}-reason`)).toHaveTextContent(
+        `Another tool's change to this layer is not applied yet. Switch tools to apply it, then use ${label}.`
+      );
+    });
+
+    it('is disabled without a reason when there is no image', () => {
+      storeState.hasImage = false;
+      renderHeader();
+      openCategory();
+      expect(screen.getByTestId(`${itemId}-button`)).toBeDisabled();
+      expect(screen.queryByTestId(`${itemId}-reason`)).toBeNull();
     });
   });
 
