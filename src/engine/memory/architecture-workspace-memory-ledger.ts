@@ -126,6 +126,11 @@ export type LedgerSnapshot = Readonly<{
   openReservations: number;
 }>;
 
+/** What `tryReserve` answers: a reservation, or the refusal with its numbers. Never throws for a bad request. */
+export type TryReserveResult =
+  | Readonly<{ ok: true; reservation: Reservation }>
+  | Readonly<{ ok: false; code: LedgerErrorCode; message: string; needed?: number; available?: number }>;
+
 type ReservationState = 'pending' | 'materialized' | 'failed' | 'cancelled' | 'drained';
 
 export class Reservation {
@@ -242,6 +247,59 @@ export class WorkspaceMemoryLedger {
     this.#headroom += peakExtraBytes;
     this.#open.add(reservation);
     return reservation;
+  }
+
+  /**
+   * `reserve` for a caller that asks "may I open this?" and wants an answer, not an exception: the same
+   * grant, or `{ ok: false, code, needed, available }` for over-budget, invalid-size and overflow alike.
+   * Nothing else is swallowed: a defect in the ledger itself still throws.
+   */
+  tryReserve(finalBytes: number, peakExtraBytes = 0): TryReserveResult {
+    try {
+      return { ok: true, reservation: this.reserve(finalBytes, peakExtraBytes) };
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+      return {
+        ok: false,
+        code: error.code,
+        message: error.message,
+        ...(error.needed !== undefined ? { needed: error.needed } : {}),
+        ...(error.available !== undefined ? { available: error.available } : {}),
+      };
+    }
+  }
+
+  /**
+   * Recompute every counter from the structures that own the facts (the allocation map, the open and
+   * cancelled reservation sets) and throw if one disagrees or the budget is exceeded. For tests and for
+   * a host that wants a cheap tripwire; `snapshot()` stays a plain read of the counters.
+   */
+  assertConsistent(): void {
+    let live = 0;
+    for (const entry of this.#allocations.values()) {
+      if (entry.holders < 1) throw new Error('ledger: a live allocation has no holder');
+      live += entry.bytes;
+    }
+    let unmaterialized = 0;
+    let headroom = 0;
+    for (const r of this.#open) {
+      unmaterialized += r.finalBytes;
+      headroom += r.peakExtraBytes;
+    }
+    let cancelled = 0;
+    for (const r of this.#cancelledReservations) {
+      if (!this.#open.has(r)) throw new Error('ledger: a cancelled reservation is not open');
+      cancelled += r.finalBytes + r.peakExtraBytes;
+    }
+    const mismatch = (name: string, counter: number, actual: number) => {
+      if (counter !== actual) throw new Error(`ledger: ${name} counter ${counter} != recomputed ${actual}`);
+    };
+    mismatch('live', this.#live, live);
+    mismatch('unmaterialized', this.#unmaterialized, unmaterialized);
+    mismatch('headroom', this.#headroom, headroom);
+    mismatch('cancelled', this.#cancelled, cancelled);
+    if (live + unmaterialized + headroom > this.budgetBytes)
+      throw new Error('ledger: committed bytes exceed the budget');
   }
 
   /**
