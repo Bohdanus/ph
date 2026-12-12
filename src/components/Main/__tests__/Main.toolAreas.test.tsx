@@ -629,30 +629,45 @@ describe('Main tool-area routing', () => {
 
   it('shows the pixel grid only above 500% physical magnification and scales its lines for HiDPI', () => {
     devicePixelRatioHarness.value = 2;
-    fitScaleHarness.value = 0.5;
-    storeState.viewState = { ...(storeState.viewState as object), zoom: 5, showPixelGrid: true };
+    const viewStateRef = storeState.viewStateRef as { current: ViewState };
+    const syncViewStateRef = () => {
+      viewStateRef.current = { ...(storeState.viewState as ViewState) };
+    };
+    fitScaleHarness.value = 0.75;
+    storeState.viewState = { ...(storeState.viewState as object), zoom: 3.3, showPixelGrid: true };
+    syncViewStateRef();
     const { container, rerender } = render(<GuardedMain />);
     const overlay = container.querySelector('[data-testid="pixel-grid-overlay"]') as HTMLDivElement;
 
     expect(overlay.style.display).toBe('none');
 
+    storeState.viewState = { ...(storeState.viewState as object), zoom: 10 / 3 };
+    syncViewStateRef();
+    rerender(<GuardedMain />);
+    expect(overlay.style.display).toBe('none');
+
     storeState.viewState = {
       ...(storeState.viewState as object),
-      zoom: 5.1,
+      zoom: 3.125,
+      fitScaleCompensation: 1.2,
       panX: 20,
       panY: -10,
       rotation: 90,
       showPixelGrid: true,
     };
+    syncViewStateRef();
     rerender(<GuardedMain />);
     expect(overlay.style.display).toBe('block');
-    expect(overlay.style.width).toBe('320px');
-    expect(overlay.style.height).toBe('240px');
-    expect(overlay.style.backgroundSize).toBe('0.5px 0.5px');
-    expect(overlay.style.backgroundImage).toContain('0.09803921568627452px');
-    expect(overlay.parentElement?.style.transform).toBe('translate(20px, -10px) scale(5.1) rotate(90deg)');
+    expect(overlay.style.width).toBe('480px');
+    expect(overlay.style.height).toBe('360px');
+    expect(overlay.style.backgroundSize).toBe('0.75px 0.75px');
+    const lineWidth = /transparent\s+([0-9.]+)px/.exec(overlay.style.backgroundImage)?.[1];
+    expect(lineWidth).toBeDefined();
+    expect(Number(lineWidth)).toBeCloseTo(1 / (3.125 * 1.2 * devicePixelRatioHarness.value), 3);
+    expect(overlay.parentElement?.style.transform).toBe('translate(20px, -10px) scale(3.75) rotate(90deg)');
 
     storeState.viewState = { ...(storeState.viewState as object), showPixelGrid: false };
+    syncViewStateRef();
     rerender(<GuardedMain />);
     expect(overlay.style.display).toBe('none');
   });
