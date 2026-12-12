@@ -52,6 +52,7 @@ export function availableGpu(fixture: GpuFixture = {}): GpuSnapshot {
 export type SnapshotFixture = {
   deviceMemoryGiB?: number | null;
   hardwareConcurrency?: number | null;
+  maxTouchPoints?: number | null;
   quotaBytes?: number | null;
   usageBytes?: number | null;
   jsHeapLimitBytes?: number | null;
@@ -60,7 +61,7 @@ export type SnapshotFixture = {
   gpu?: GpuSnapshot;
 };
 
-/** A strong desktop by default: 8 GiB, 8 cores, a hardware adapter, a 10 GiB (headless-style) quota. */
+/** A strong desktop by default: 8 GiB, 8 cores, no touch screen, a hardware adapter, a 10 GiB (headless-style) quota. */
 export function makeSnapshot(fixture: SnapshotFixture = {}): CapabilitySnapshot {
   const pick = <K extends keyof SnapshotFixture>(key: K, fallback: NonNullable<SnapshotFixture[K]> | null) =>
     (key in fixture ? fixture[key] : fallback) as never;
@@ -69,6 +70,7 @@ export function makeSnapshot(fixture: SnapshotFixture = {}): CapabilitySnapshot 
     environment: 'window',
     deviceMemoryGiB: pick('deviceMemoryGiB', 8),
     hardwareConcurrency: pick('hardwareConcurrency', 8),
+    maxTouchPoints: pick('maxTouchPoints', 0),
     offscreenCanvasAvailable: true,
     crossOriginIsolated: pick('crossOriginIsolated', false),
     sharedArrayBufferAvailable: pick('sharedArrayBufferAvailable', false),

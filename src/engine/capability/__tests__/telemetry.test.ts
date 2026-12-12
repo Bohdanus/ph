@@ -10,7 +10,7 @@ import {
   type CanvasLike,
   type TelemetryEvent,
 } from '../telemetry.ts';
-import { storageWatermarks, telemetryTier } from '../tiers.ts';
+import { chooseTier, storageWatermarks, telemetryTier } from '../tiers.ts';
 import { CI_LIKE_ADAPTER, FakeDevice, FakeGpu } from './fake-gpu.ts';
 import { availableGpu, GIB, makeSnapshot } from './fixtures.ts';
 
@@ -532,17 +532,24 @@ describe('privacy', () => {
     '8589934592',
     // The JS heap limit the snapshot records from performance.memory.
     '3760193536',
+    // The touch input and the tier reason it can give: the tier is the only thing an event may say.
+    'maxTouchPoints',
+    'touch-device',
   ];
 
   it('puts none of the adapter identity or exact figures in any event', async () => {
+    // No memory hint and 7 touch points: the touch rule, not memory, is what makes this machine mobile.
     const snapshot = makeSnapshot({
-      deviceMemoryGiB: 8,
+      deviceMemoryGiB: null,
       quotaBytes: 8589934592,
       usageBytes: 12345,
       jsHeapLimitBytes: 3760193536,
+      maxTouchPoints: 7,
       gpu: availableGpu({ vendor: 'zz-vendor', architecture: 'zz-architecture', description: 'zz-description' }),
     });
     const tier = telemetryTier(snapshot);
+    expect(tier).toBe('mobile');
+    expect(chooseTier(snapshot).reasons).toEqual(['touch-device-without-memory-hint']);
     const { events, sink } = collect();
     const telemetry = createTelemetry(sink, { tier: () => tier });
     const d = device();

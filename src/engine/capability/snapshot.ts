@@ -15,6 +15,11 @@
  * What each field is, and is not (measured in headless Chromium 158 for the card):
  *  - `deviceMemoryGiB` is `navigator.deviceMemory`: non-standard, secure-context only, rounded to a
  *    power of two and clamped. A hint, never the only tier signal. Safari and Firefox are unverified.
+ *  - `maxTouchPoints` is `navigator.maxTouchPoints`, a non-negative whole number (0 on a desktop with
+ *    no touch screen, 5 on an iPhone or iPad, 10 on many touch laptops). It is how a tablet is told
+ *    from a desktop when `deviceMemory` is missing (iPadOS Safari reports a Macintosh user agent, no
+ *    `deviceMemory`, 8 or more cores). It is only on `navigator` in a window: a worker has no
+ *    `maxTouchPoints`, so a snapshot taken in a worker holds null here. Take the snapshot in the window.
  *  - `crossOriginIsolated` was false on a plain localhost server. SharedArrayBuffer and threaded WASM
  *    are therefore OFF unless COOP and COEP are deployed AND the page reports isolation at startup.
  *  - `gpu.adapterFeatures` lists what the adapter offers; `gpu.enabledFeatures` what a probe device
@@ -86,6 +91,8 @@ export type CapabilitySnapshot = {
   environment: 'worker' | 'window' | 'other' | null;
   deviceMemoryGiB: number | null;
   hardwareConcurrency: number | null;
+  /** `navigator.maxTouchPoints`: 0 or more, null when unknown (a worker, or an engine without it). */
+  maxTouchPoints: number | null;
   offscreenCanvasAvailable: boolean | null;
   crossOriginIsolated: boolean | null;
   sharedArrayBufferAvailable: boolean | null;
@@ -110,6 +117,7 @@ export type SnapshotInputs = {
   storageQuotaBytes: unknown;
   storageUsageBytes: unknown;
   jsHeapLimitBytes?: unknown;
+  maxTouchPoints?: unknown;
 };
 
 function positiveNumber(value: unknown): number | null {
@@ -122,6 +130,11 @@ function nonNegativeNumber(value: unknown): number | null {
 
 function positiveInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null;
+}
+
+/** A whole number of zero or more. Zero is a real answer ("no touch screen"), not unknown. */
+function nonNegativeInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 function boolOrNull(value: unknown): boolean | null {
@@ -143,6 +156,7 @@ export function emptyCapabilitySnapshot(): CapabilitySnapshot {
     environment: null,
     deviceMemoryGiB: null,
     hardwareConcurrency: null,
+    maxTouchPoints: null,
     offscreenCanvasAvailable: null,
     crossOriginIsolated: null,
     sharedArrayBufferAvailable: null,
@@ -193,6 +207,7 @@ export function buildCapabilitySnapshot(inputs: SnapshotInputs): CapabilitySnaps
     environment: environment === 'worker' || environment === 'window' || environment === 'other' ? environment : null,
     deviceMemoryGiB: positiveNumber(inputs.deviceMemory),
     hardwareConcurrency: positiveInteger(inputs.hardwareConcurrency),
+    maxTouchPoints: nonNegativeInteger(inputs.maxTouchPoints),
     offscreenCanvasAvailable: boolOrNull(report?.offscreenCanvas),
     crossOriginIsolated: boolOrNull(inputs.crossOriginIsolated),
     sharedArrayBufferAvailable: boolOrNull(inputs.sharedArrayBufferAvailable),
@@ -221,6 +236,7 @@ function isNullable<T>(value: unknown, check: (v: unknown) => v is T): value is 
 const isFiniteNonNegative = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isFinitePositive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1;
+const isNonNegativeInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString);
@@ -307,6 +323,7 @@ export function parseCapabilitySnapshot(value: unknown): CapabilitySnapshot | nu
       (environment === null || environment === 'worker' || environment === 'window' || environment === 'other') &&
       isNullable(value.deviceMemoryGiB, isFinitePositive) &&
       isNullable(value.hardwareConcurrency, isPositiveInt) &&
+      isNullable(value.maxTouchPoints, isNonNegativeInt) &&
       isNullable(value.offscreenCanvasAvailable, isBool) &&
       isNullable(value.crossOriginIsolated, isBool) &&
       isNullable(value.sharedArrayBufferAvailable, isBool) &&
@@ -359,6 +376,8 @@ export type SnapshotEnvironment = {
   locks: unknown;
   /** `performance.memory`, the Chromium-only object. Optional: an environment without it reads null. */
   performanceMemory?: unknown;
+  /** `navigator.maxTouchPoints`. Optional: a worker, or an engine without it, reads null. */
+  maxTouchPoints?: unknown;
 };
 
 export type TakeSnapshotOptions = {
@@ -392,6 +411,7 @@ export function currentSnapshotEnvironment(): SnapshotEnvironment {
     storage: get(nav, 'storage'),
     locks: get(nav, 'locks'),
     performanceMemory: get(get(scope, 'performance'), 'memory'),
+    maxTouchPoints: get(nav, 'maxTouchPoints'),
   };
 }
 
@@ -466,6 +486,7 @@ export async function takeCapabilitySnapshot(
       storageQuotaBytes: quota,
       storageUsageBytes: usage,
       jsHeapLimitBytes: get(env.performanceMemory, 'jsHeapSizeLimit'),
+      maxTouchPoints: env.maxTouchPoints,
     });
   } catch {
     return emptyCapabilitySnapshot();
