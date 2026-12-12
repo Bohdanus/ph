@@ -817,8 +817,15 @@ export class WorkScheduler {
     } else if (error !== null) {
       this.#fail(job, 'execute-failed', messageOf(error));
     } else {
-      for (const write of job.writes) this.#table.finishWrite(write.key, job.id, job.epoch);
-      if (job.writes.length === 0) {
+      const unpublished: string[] = [];
+      for (const write of job.writes) {
+        if (!this.#table.finishWrite(write.key, job.id, job.epoch)) unpublished.push(write.key);
+      }
+      if (unpublished.length > 0) {
+        // Nothing in the scheduler's own flow voids a claim, but a job must never be reported done
+        // while an output it was meant to publish is not in the table.
+        this.#fail(job, 'execute-failed', `the claim on ${unpublished.join(', ')} was void, so it was not published`);
+      } else if (job.writes.length === 0) {
         this.#finish(job);
       } else {
         job.state = 'retiring';

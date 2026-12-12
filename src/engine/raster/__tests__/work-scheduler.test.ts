@@ -1052,6 +1052,24 @@ describe('failures never lose the sole copy of an edit', () => {
     expect(JSON.stringify([h.table.tiles(), h.budget.snapshot()])).toBe(before);
   });
 
+  it('a job whose output claim was voided while it ran fails instead of reporting done, and keeps the outputs it did publish', async () => {
+    const h = harness();
+    const job = submit(h, { wants: [write('w', 1), write('v', 1)], extra: { 'gpu-scratch': 30 } });
+    expect(job.state).toBe('executing');
+    // Something outside the scheduler voids one claim (nothing in the scheduler's own flow does).
+    expect(h.table.abortWrite('w', job.id)).toBe(true);
+    await h.finishExec(job.id);
+    expect(job.state).toBe('failed');
+    expect(job.failure).toMatchObject({ code: 'execute-failed' });
+    expect(job.failure?.message).toContain('w');
+    expect(job.failure?.message).not.toContain('v,');
+    expect(h.table.stateOf('w')).toBe('absent');
+    // The output that was published stays resident, dirty and non-evictable: it is not lost by the failure.
+    expect(h.table.describe('v')).toMatchObject({ state: 'resident-dirty', revision: 1, pins: [] });
+    expect(h.table.evictCandidates()).toEqual([]);
+    expectQuiescent(h, TILE);
+  });
+
   it('two writers of one tile do not run together: the second waits for the first to finish', async () => {
     const h = harness();
     const first = submit(h, { wants: [write('t', 1)] });
@@ -1217,6 +1235,31 @@ describe('reconciliation', () => {
     await h.finishExec(first.id);
     expect(first.state).toBe('done');
     expectQuiescent(h, 2 * TILE);
+  });
+
+  it('a queued job that needs an edit lost with the device fails typed when its page-in cannot be served', async () => {
+    const h = harness({ maxPreparedJobs: 1 });
+    const writer = submit(h, { wants: [write('t', 4)] });
+    await h.finishExec(writer.id);
+    await h.finishRetire(writer.id); // t is dirty at revision 4 and no backing owner holds it
+    const blocker = submit(h, { wants: [read('x')] }); // takes the one preparation slot
+    const reader = submit(h, { wants: [read('t', 4)] });
+    expect(reader.state).toBe('queued');
+    const report = h.scheduler.deviceLost();
+    expect(report.tiles.lost.map((tile) => [tile.key, tile.revision, tile.recoverableRevision])).toEqual([
+      ['t', 4, null],
+    ]);
+    expect(blocker.failure).toMatchObject({ code: 'device-lost' });
+    // The queued job survives the loss and is admitted in the new epoch: it has to page the tile in
+    // from the backing owner, which is asked for revision 4.
+    expect(reader.state).toBe('preparing');
+    expect(h.load('t').request).toMatchObject({ key: 't', revision: 4 });
+    await h.failLoad('t', new Error('the backing owner holds no revision 4'));
+    expect(reader.state).toBe('failed');
+    expect(reader.failure).toMatchObject({ code: 'load-failed' });
+    expect(reader.failure?.message).toContain('revision 4');
+    await settleStale(h.load('x'));
+    expectQuiescent(h, 0);
   });
 
   it('a page-in that had not started when the device was lost is dropped, not started later against a dead tile', async () => {
