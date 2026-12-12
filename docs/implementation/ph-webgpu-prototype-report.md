@@ -600,6 +600,42 @@ are composited in turn, on the GPU and with WebGPU hidden:
 Both paths gave the same counts. Removing the store's budget, the client's resend, or the worker's
 use of the `initialize` budget each fails the e2e.
 
+## Bank sizing and the mobile budget table (PEWORK-251)
+
+`src/engine/backends/webgpu/atlas-budget.ts` is arithmetic over the allocator's own types, with
+nothing importing it yet. It gives the atlas implementation numbers to check. Every figure is pinned
+in `src/engine/backends/__tests__/atlas-budget.test.ts`.
+
+- **Bank size follows the cap.** The spec's `S = min(256, maxTextureArrayLayers)` makes a bank of
+  256-texel RGBA16F tiles 128 MiB, which is 32 MiB over the 96 MiB mobile cap, and a bank is one whole
+  texture, so eviction inside it cannot honour the cap. The rule is
+  `S_bank = min(maxSlicesPerBank (256), maxTextureArrayLayers, allocated slices)`: one 192-slice
+  bank at the mobile cap and two 256-slice banks at the desktop cap, exactly the tier bytes.
+- **The zero tile counts inside the cap by default**: 192 slices, 191 usable tiles. `outside-cap`
+  allocates one more slice. The allocator needs no change either way: the zero tile is its first
+  allocation, held for good.
+- **A tail bank** holds the remainder when the allocated slices are not a multiple of `S_bank`, so a
+  plan never exceeds the cap. The allocator takes one `slicesPerBank`, so `toAtlasConfig` refuses a
+  plan with a tail bank instead of exceeding the cap. That is a gap for the allocator to close when
+  a cap that is not a multiple appears.
+- **Lowering the cap frees whole banks** and costs eviction. `planCapLowering` keeps the longest
+  identical prefix of banks, frees the rest, then opens the replacements; the atlas is a cache (dirty
+  tiles go back through the download ring first), so the transition never holds old plus new. At the
+  spec's 85 percent step (192 to 163 tiles) one 192-slice bank evicts everything, and three 64-slice banks
+  evict a third. `maxSlicesPerBank` is a parameter for that reason. Which to choose for the mobile
+  profile is a decision for the atlas owner; this module only prices it.
+- **The mobile table.** Atlas 96 MiB, write scratch 16 MiB (256 x 256 x 32 layers of rgba16float),
+  download ring 4 MiB, a 64 KiB page-table allowance (782 tiles a 50 MP layer at 4 bytes is 3,128
+  bytes; the allowance covers 20 layers) and a scratch pool of whatever the 160 MiB gate leaves:
+  44 MiB less the allowance. The card's two readings do not meet the gate: 180 MiB with a 64 MiB pool
+  beside the write scratch, 164 MiB with the scratch counted inside it. The pool size is derived from
+  the gate, not a measured need. The tracked part of the table is what the allocator holds, and a test
+  fills every slot and reservation and checks that one more byte is refused.
+
+Not done: a desktop gate (neither the card nor the repository states one), readback staging and
+canvas back-buffer figures, and the real-device checks (allocation grants, Safari Jetsam accounting,
+out-of-memory error scope on a 2d-array texture, whether the 160 MiB gate includes browser copies).
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
