@@ -1,4 +1,4 @@
-# Headless GPU verification harness: first slices (PEWORK-213)
+# Headless GPU verification harness (PEWORK-213)
 
 Card: PEWORK-213 (PH-38-S01). This page says what the harness is, how to run it, which gates run on
 a software adapter and which need hardware, the rule for tolerances, what was measured on the
@@ -7,16 +7,16 @@ exactly the checks listed in its summary and nothing else.
 
 ## What is built
 
-| Part               | Where                                                                                               |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| Launch profile     | `src/engine/verification/launch-profile.ts`, `gpu-playwright-config.ts`, `playwright.gpu.config.ts` |
-| Adapter smoke test | `src/engine/verification/adapter-record.ts`, first test of `e2e/gpu-verification-harness.spec.ts`   |
-| Numeric metrics    | `src/engine/verification/metrics.ts`                                                                |
-| Charts             | `chart-micro-ramp.ts`, `chart-slanted-edge.ts`, `chart-seam-torture.ts`, with `kernels.ts`          |
-| GPU round trip     | `gpu-roundtrip.ts` (the micro-ramp through an rgba16float texture)                                  |
-| Leak auditor       | `leak-auditor.ts`                                                                                   |
-| Run summary        | `summary.ts`; one JSON file per run                                                                 |
-| Chaos (one case)   | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                  |
+| Part               | Where                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Launch profile     | `src/engine/verification/launch-profile.ts`, `gpu-playwright-config.ts`, `playwright.gpu.config.ts`                                                                                          |
+| Adapter smoke test | `src/engine/verification/adapter-record.ts`, first test of `e2e/gpu-verification-harness.spec.ts`                                                                                            |
+| Numeric metrics    | `src/engine/verification/metrics.ts`                                                                                                                                                         |
+| Charts             | `chart-micro-ramp.ts`, `chart-slanted-edge.ts`, `chart-seam-torture.ts`, `chart-siemens-star.ts`, `chart-macbeth.ts`, `chart-night-clipped.ts`, `chart-hair-over-cyan.ts`, with `kernels.ts` |
+| GPU round trips    | `gpu-roundtrip.ts` (the micro-ramp), `gpu-rgba16-store.ts` (any float32 RGBA image into rgba16float), `gpu-seam.ts` (a WGSL tiled blur), `gpu-common.ts`                                     |
+| Leak auditor       | `leak-auditor.ts`                                                                                                                                                                            |
+| Run summary        | `summary.ts`; one JSON file per run                                                                                                                                                          |
+| Chaos (one case)   | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                                                                                                           |
 
 Everything except the browser spec is plain TypeScript with unit tests in
 `src/engine/verification/__tests__`. The spec is the only part that needs a browser.
@@ -57,9 +57,11 @@ those it was (`kindBasis`).
 | Gate                                                                                    | Software adapter        | Hardware adapter       |
 | --------------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
 | Adapter present, kind recorded                                                          | gates                   | gates                  |
-| CPU charts and their negative controls (strict)                                         | gates, no adapter used  | gates, no adapter used |
+| CPU charts and their negative controls (strict), the five new ones included             | gates, no adapter used  | gates, no adapter used |
 | Micro-ramp copy route: bits come back unchanged                                         | gates                   | gates                  |
 | Micro-ramp store route: within the stated tolerance of the CPU ramp                     | gates                   | gates                  |
+| Colour fixtures through an rgba16float store: delta E_OK, codes, matte error            | gates                   | gates                  |
+| Seam torture on the GPU: correct halo under the gate, a short halo over it              | gates                   | gates                  |
 | Leak auditor: a deliberate leak is caught, 200 round trips leak none                    | gates                   | gates                  |
 | `device.destroy()`, then a fresh device from `acquireDevice` round-trips the ramp again | gates                   | gates                  |
 | Wall time of the 200 round trips                                                        | advisory, never fails   | advisory, never fails  |
@@ -96,6 +98,33 @@ The tolerances of the GPU micro-ramp, and why:
 | store route, max value error        | at most 2^-14  | one half step in this binade, 6.1035e-5; the error is below one step             |
 | store route, PSNR                   | at least 80 dB | measured 89 to 95 dB; 80 leaves room and still fails a 10-bit loss (about 71 dB) |
 | store route, max delta E_OK         | at most 5e-4   | one half step is about 1e-4 in Oklab lightness at this grey                      |
+
+The tolerances of the GPU colour fixtures and why. Each is the CPU's own figure (round to nearest
+binary16) with the room the WebGPU specification gives a conversion that may return either neighbour:
+
+| Check                                       | Tolerance      | Reason                                                                                                      |
+| ------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| Macbeth, skin ramp: delta E_OK              | at most 5e-4   | round to nearest costs 9.4e-5 (white); one step off on every channel costs 3.0e-4                           |
+| Macbeth: pixels whose 8-bit code changed    | 0              | a patch is an 8-bit code, at least 0.47 percent from a rounding threshold; a step is 0.1                    |
+| skin ramp: largest 8-bit code change        | at most 1      | a ramp colour is not a code and may sit at a threshold, but a code spacing is 0.9 percent                   |
+| Macbeth, skin ramp: alpha change            | 0              | alpha is 1.0, representable, so no rounding may touch it; delta E_OK does not see alpha                     |
+| skin ramp: smallest lightness step          | at least 0.005 | the smallest designed step is 0.00527; a reversed step would be negative                                    |
+| night chart: dark region relative error     | at most 2^-10  | one binary16 step, relative; round to nearest is half of it (measured 4.87e-4)                              |
+| night chart: plateau pixels not exactly 1.0 | 0              | 1.0 is representable, so any rounding keeps it                                                              |
+| night chart: plateau pixel count            | exactly 8,512  | the clip line must not move                                                                                 |
+| night chart: abs(value / 5 - scene)         | at most 1e-4   | one step at the top of the dark range, 2^-11, divided by the gain 5 is 9.8e-5                               |
+| hair over cyan: matte error                 | at most 1.1e-3 | worst case with every channel one step off is 1.004e-3 (sum of abs(d) * max(hair, cyan) * 2^-10 / abs(d)^2) |
+| hair over cyan: edge colour contamination   | at most 1e-2   | the error divided by alpha, at least 1/8; 3.3e-3 for round to nearest, doubled for the GPU                  |
+
+And of the GPU seam torture, whose arithmetic is float32 in storage buffers (the half-precision
+texture of the micro-ramp would put 3.7e-4 of quantisation under a gate of 5e-4):
+
+| Check                                                         | Tolerance     | Reason                                                                    |
+| ------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------- |
+| halo 8: max boundary discontinuity                            | under 5e-4    | the card's gate, the same as the CPU's                                    |
+| halo 8: max abs delta and corner delta against the CPU result | at most 1e-5  | float32 sums against the CPU's float64: 34 additions, 2.0e-6 at the worst |
+| halo 4 and halo 0: max boundary discontinuity (controls)      | at least 5e-4 | must be caught: the CPU gives 2.1e-3 and 0.78                             |
+| halo 4 and halo 0 against the CPU tiling of the same halo     | at most 1e-5  | the shader implements the same halo rule                                  |
 
 ## The charts
 
@@ -135,6 +164,77 @@ The gate catches a halo that is missing, half the radius or less, or missing at 
 not catch a halo one to three pixels short, because the missing pixels are replaced by their
 neighbour from the same side of the step and only the noise differs. A gate of 5e-4 does not promise
 otherwise.
+
+**Siemens star.** 256 by 256, 48 bright spokes alternating with 48 dark ones (96 sectors of 3.75
+degrees), centred on the pixel corner (128, 128) and drawn to the border, dark 0.125 and bright 0.875.
+A sample is bright where Im((x + iy)^48) > 0, which needs only additions and multiplications, so the
+chart is the same on every engine; each pixel holds the area coverage of a 4 by 4 sample grid placed
+so that no sample lies on a spoke boundary. The measure is **modulation versus radius**: on each
+integer ring r, the amplitude of the 48th angular harmonic divided by that of an ideal hard-edged star
+of the same contrast, so 1 means fully resolved and 0 means no detail. The **cutoff radius** is where
+that falls under 0.5, scanning from ring 112 inward (16 px clear of the border) and interpolating
+between rings; it is NaN, which fails, when it is not located. A blur reads a larger radius:
+
+| Chart                       | Cutoff radius | Isotropic Gaussian estimate |
+| --------------------------- | ------------- | --------------------------- |
+| sharp                       | 13.48 px      | not applicable              |
+| binomial order 4, sigma 1   | 43.94 px      | 40.77 px                    |
+| binomial order 8, sigma 1.4 | 61.08 px      | 57.65 px                    |
+| binomial order 16, sigma 2  | 84.21 px      | 81.53 px                    |
+
+The estimate, N * sigma / sqrt(2 ln 2), is a cross-check of scale only (the measured values lie 3 to 8
+percent outside it, because it leaves out the chart's own coverage filter and the anisotropy of a
+separable blur); the pinned values come from the independent implementation. The sharp star's 13.48 px
+is a limit of the chart and its pixel grid, not of any filter. The check is on the CPU, strict tier.
+
+**Macbeth fixture and skin-tone ramp.** The 24 sRGB 8-bit triples are **commonly published
+approximations of the ColorChecker Classic patches whose source could not be verified**: they were
+transcribed from a recalled table, no measurement or standard was available to check them, and
+**nothing here claims colorimetric accuracy**. The chart uses them as a deterministic fixture only,
+24 well-spread named colours that can be round-tripped against themselves; a wrong digit would still be
+a fixed input. The repository already held one of them, light skin #c29682, in
+`src/util/__tests__/scene-linear-tonal.test.ts`; it agrees. The chart is 6 by 4 patches of 16 px
+(96 by 64), each pixel the patch as linear light (the repository's table-driven `srgbDecode8`). The
+measure is a **round trip through binary16** (rgba16float): the largest delta E_OK, tolerance 5e-4, and
+the 8-bit sRGB codes after it. The skin-tone ramp has 33 steps from patch 0 (dark skin, 115, 82, 68) to
+patch 1 (light skin, 194, 150, 130), a straight blend **in linear light**, colour k = dark +
+(light - dark) * k / 32, so it is the same skin lit more brightly; the ends are the patches exactly. In
+Oklab it rises in lightness from 0.470 to 0.709, each step 0.0053 to 0.0116, 0.239 in all. A patch is
+an 8-bit code and keeps it through binary16 on both adapters; a ramp colour is not a code, so on Apple's
+Metal one of the 33 moved by one code, and the gate for the ramp is "no code moves by more than one".
+
+**5x clipped night chart.** The card says only "5x clipped night chart"; this is the simplest reading
+that is useful. A 256 by 128 scene (4x + y) / 4096 in linear light, 0 to 0.28, is multiplied by 5 and
+clipped at 1.0: 8,512 of 32,768 pixels (26 percent) sit on the plateau and 24,256 are below it; 821
+distinct values. What must be **preserved**, with its metric: the dark region to the relative error
+binary16 is entitled to (at most 2^-11 for round to nearest, 2^-10 for any conversion; measured
+4.87e-4), the plateau exactly (no plateau pixel not 1.0, and exactly 8,512 plateau pixels, so the clip
+line does not move), and the exposure recovery (value / 5 against the scene, at most 9.8e-5). What is
+not preserved is the clipped 26 percent, by construction. An 8-bit store loses the darkest pixels
+outright (relative error 1), and a soft clip at 0.95 moves the whole plateau; both are controls.
+
+**Hair over cyan.** A 128 by 96 matte of six thin strands (horizontal widths 0.5 to 2 px, leaning
+3.6 to 6.3 degrees either way) over cyan (0, 0.75, 0.875) with hair colour (0.0625, 0.03125, 0.015625),
+both linear. Each pixel's alpha is the coverage of a 16 by 16 sample grid, k / 256, in integer arithmetic;
+1,258 pixels are touched, 1,102 of them partly. The composite is the analytic alpha * hair + (1 -
+alpha) * cyan, exact in float32. The cutout under test is judged by two numbers: the **matte error**,
+the largest |alpha_hat - alpha|, and the **edge colour contamination**, the largest delta E_OK between
+the recovered straight hair colour and the true one over the edge pixels the cutout keeps (true alpha
+under 1, estimate at least 1/8). The **difference matte**, exact for a two-colour composite, scores 0
+and 0 on the exact composite; the **hard key** at 0.5, the usual cut-it-out-at-the-threshold, scores
+0.5 and 0.363 and is the control. Through binary16 the difference matte scores 2.2e-4 and 3.3e-3
+(round to nearest). The application's own matting is not run through these numbers (see NOT DONE).
+
+**Seam torture on the GPU.** The same canvas, selection, kernel and halo rule as the CPU reference, as
+two WGSL compute passes over float32 storage buffers (`gpu-seam.ts`): rows over every tile's
+272 by 272 working buffer, then columns for the tile's own pixels inside the selection. The tier is
+**tolerant**: GPU float32 sums are not the CPU's float64 sums. Against the CPU monolithic result the
+correct halo measures a discontinuity of 2.1e-7 (the gate is 5e-4) and a largest difference of
+2.4e-7. The negative control, a halo of 4 of 8 pixels, measures 2.14e-3 on the GPU, and no halo
+0.78; each also matches the CPU tiling of the same halo to 2.4e-7, which is what shows the shader
+implements the same halo rule and not just some blur. Only halos 8, 4 and 0 are run on the GPU. Halos
+1 to 3 and 5 to 7 are not run there (on the CPU, 5 to 7 stay under the gate, see the table above;
+nothing here shows what the GPU does with them).
 
 ## Metrics
 
@@ -183,10 +283,10 @@ macOS 27.2.1 on arm64, Chrome 158.0.8127.108, headless, 2026-12-12.
 
 | Profile    | Adapter recorded                                                                    | Checks passed |
 | ---------- | ----------------------------------------------------------------------------------- | ------------- |
-| `software` | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 41 of 41      |
-| `auto`     | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 41 of 41      |
+| `software` | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 87 of 87      |
+| `auto`     | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 87 of 87      |
 
-The shared configuration (not strict, `auto`) also passed 41 of 41 here. The two adapters differ on
+The shared configuration (not strict, `auto`) also passed 87 of 87 here. The two adapters differ on
 the store route, which is why that check is tolerant:
 
 | Store route, micro-ramp         | SwiftShader (software) | Apple Metal 3 (hardware)      |
@@ -203,14 +303,50 @@ cannot be tightened for hardware. The copy route was exact on both, 200 round tr
 both (about 1.2 s on SwiftShader, about 0.18 s on Metal; advisory only), and after `device.destroy()`
 a fresh device from `acquireDevice` gave the same bytes as before on both.
 
+The pass-2 GPU checks, measured on both adapters (limits in the tolerance tables above):
+
+| Check                                     | SwiftShader (software) | Apple Metal 3 (hardware) |
+| ----------------------------------------- | ---------------------- | ------------------------ |
+| Macbeth store round trip, max delta E_OK  | 9.4e-5                 | 2.1e-4                   |
+| Macbeth, pixels whose 8-bit code changed  | 0                      | 0                        |
+| skin ramp, max delta E_OK                 | 7.7e-5                 | 1.5e-4                   |
+| skin ramp, largest 8-bit code change      | 0                      | 1 (one of 33 steps)      |
+| Macbeth and skin ramp, alpha change       | 0                      | 0                        |
+| skin ramp, smallest lightness step        | 0.00528                | 0.00531                  |
+| night chart, dark region relative error   | 4.87e-4                | 4.87e-4                  |
+| night chart, plateau pixels moved         | 0                      | 0                        |
+| hair composite, matte error               | 2.2e-4                 | 5.0e-4                   |
+| hair composite, edge colour contamination | 3.3e-3                 | 2.3e-3                   |
+| seam, halo 8, max boundary discontinuity  | 2.1e-7                 | 2.1e-7                   |
+| seam, halo 8, max abs delta               | 2.4e-7                 | 2.4e-7                   |
+| seam, halo 4, max boundary discontinuity  | 2.14e-3                | 2.14e-3                  |
+| seam, no halo, max boundary discontinuity | 0.780                  | 0.780                    |
+
+The hardware errors lie between round to nearest and one step off on every channel (9.4e-5 and 3.0e-4
+for the Macbeth chart), which is consistent with the micro-ramp's finding that the hardware conversion
+is a step off on part of the data; all stay inside the limits written beside the checks.
+
 ## NOT DONE and NOT VERIFIED
 
-Charts not built: the Macbeth chart, the skin-tone ramp, the 5x-clipped night chart, the hair over
-cyan cutout and the Siemens star. Not built is not "passing"; each is listed in every summary.
+Pass 2 built the Siemens star, the Macbeth fixture and skin ramp, the 5x clipped night chart, the hair
+over cyan and the seam torture on the GPU; they are no longer listed as missing. What is still missing
+about them, and the rest, is listed in every summary under `notBuilt`:
 
-Not built or not run:
-
-- the seam torture on the GPU (only the CPU reference and its negative controls exist);
+- **the new charts through the application.** The Siemens star and the seam torture are judged on a
+  harness blur, the Macbeth, night and hair fixtures on a plain rgba16float store. None has been run
+  through the application's own filters, compositing or export, so none says anything yet about how
+  those behave. The hair chart has the metrics and two cutouts (an exact one and a control) but not
+  the application's matting;
+- **the Macbeth values are not colorimetry.** The table is an unverified approximation used as a
+  fixture; no claim of colorimetric accuracy is made or supported;
+- **the seam torture on the GPU is one kernel and one halo rule.** Built: the binomial blur of order
+  16 with a halo that is missing or short (halo 8, 4 and 0 are run). Not built on the GPU: the CPU's
+  no-corner-halo variant, and any other kernel;
+- **the GPU seam torture runs one source image and one selection.** The selection (773 by 519 at (61,
+  53)) never touches the canvas border, so the shader's clamp to the canvas edge is not exercised on
+  the GPU or on the CPU; halos 1 to 3 and 5 to 7 are not run on the GPU;
+- **the night chart is a gradient, not a night photograph.** It has no noise, no tone curve and no
+  colour; its clip line is known exactly, which is what makes it a chart;
 - most of the chaos injector. Built: `device.destroy()` on a working device, then `acquireDevice` for a
   fresh one that round-trips the micro-ramp again. Not built: `device.destroy` mid-stroke (the
   application has no GPU stroke), `memory.grow` mid-solve, `pointercancel` after four dabs and

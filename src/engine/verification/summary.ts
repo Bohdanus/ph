@@ -175,16 +175,18 @@ export function buildRunSummary(input: RunSummaryInput): RunSummary {
   };
 }
 
-/** What this version of the harness does not cover. Listed in every summary so a green run is not read as complete. */
+/**
+ * What this version of the harness does not cover. Listed in every summary so a green run is not read as complete.
+ * Pass 2 built the Siemens star, the Macbeth fixture and skin ramp, the 5x clipped night chart, the hair over cyan and
+ * the seam torture on the GPU, and so they are no longer listed as missing; what is still missing about them is.
+ */
 export const NOT_BUILT: readonly string[] = [
-  'chart: siemens-star',
-  'chart: macbeth-and-skin-tone-ramp',
-  'chart: five-x-clipped-night-chart',
-  'chart: hair-over-cyan-cutout',
-  'seam torture on the GPU (the CPU reference is built)',
   'leak audit of OPFS slabs (the repository has no OPFS slab bitmap)',
   'leak audit through 200 strokes and 200 undo/redo (the application has no GPU stroke path)',
   'chaos injector, all but one case: device.destroy mid-stroke, WASM memory.grow mid-solve, pointercancel after 4 dabs, QuotaExceededError at 95% arena fill (built: device.destroy then acquireDevice recovery)',
   'WebGL2-forced run (the application has no backend switch)',
   'millisecond gates on hardware',
+  "the new charts through the application's own filters, composite or export: the Siemens star and the seam torture use a harness blur, the Macbeth, night and hair fixtures a plain rgba16float store",
+  'colorimetric validation of the Macbeth patch values (the table is an unverified approximation, used only as a fixture)',
+  'seam torture on the GPU for the no-corner-halo variant, and for any kernel but the binomial blur of order 16',
 ];
