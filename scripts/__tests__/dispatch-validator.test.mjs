@@ -541,6 +541,112 @@ describe('the command line', () => {
     expect(run(['--help'], c.io)).toBe(0);
     expect(c.err.join('')).toContain('Usage');
   });
+  describe('the single-card check (--code)', () => {
+    const rows = [
+      row(P(1), []),
+      row(P(2), [P(3)]),
+      row(P(3), []),
+      row(P(4), [], 'Proposed', { ownerAgentId: 'x', claimedUntil: '2026-12-12T18:00:00.000Z' }),
+      row(P(5), []),
+      { ...row(P(5), []), id: 9005 },
+      row(P(6), ['PEWORK-404']),
+      row(P(7), [], 'Review'),
+      row(P(8), [], 'Proposed', { evidence: 'landed in 2c44eb8bc' }),
+    ];
+    const text = JSON.stringify(snap(rows));
+    const check = (argv) => {
+      files = { 'snapshot.json': text };
+      const c = capture();
+      const rc = run(['snapshot.json', ...argv], c.io);
+      return { rc, out: c.out.join(''), err: c.err.join('') };
+    };
+
+    it('exits 0 with one line on stdout for an eligible card, and prints nothing to stderr', () => {
+      expect(check(['--code', P(1)])).toEqual({ rc: 0, out: 'PEWORK-1 eligible\n', err: '' });
+    });
+
+    it('exits 1 for every kind of ineligible card, with the lane and each reason on stderr and nothing on stdout', () => {
+      const cases = {
+        [P(2)]: ['blocked', 'unmet-hard-dependency:PEWORK-3(Proposed)'],
+        [P(4)]: ['claimed', 'claimed-lease-active'],
+        [P(6)]: ['blocked', 'unknown-dependency:PEWORK-404:unknown-code'],
+        [P(7)]: ['review', 'review-is-not-done'],
+        [P(8)]: ['reconciliation', 'proposed-with-landed-evidence'],
+      };
+      for (const [code, [lane, reason]] of Object.entries(cases)) {
+        const r = check(['--code', code]);
+        expect(r.rc, code).toBe(1);
+        expect(r.out, code).toBe('');
+        expect(r.err, code).toContain(`${code} not eligible (${lane})`);
+        expect(r.err, code).toContain(`- ${reason}`);
+      }
+    });
+
+    it('a code that is not in the snapshot is exit 1 with reason unknown-code, never exit 0', () => {
+      const r = check(['--code', 'PEWORK-999']);
+      expect(r).toEqual({ rc: 1, out: '', err: 'PEWORK-999 not eligible (not-in-snapshot)\n  - unknown-code\n' });
+    });
+
+    it('a duplicated code is exit 1 and names the duplicate, even though one of its rows looks fine', () => {
+      const r = check(['--code', P(5)]);
+      expect(r.rc).toBe(1);
+      expect(r.err).toContain('- duplicate-code');
+    });
+
+    it('the answer matches the full report for every row of the fixture', () => {
+      const report = validateDispatch(snap(rows));
+      for (const code of [...new Set(rows.map((r) => r.code))]) {
+        const expected = report.rows.filter((r) => r.code === code).every((r) => r.eligible) ? 0 : 1;
+        expect(check(['--code', code]).rc, code).toBe(expected);
+      }
+    });
+
+    it('is a usage error (exit 2, nothing on stdout) when the code is missing, empty or combined with another output mode', () => {
+      for (const argv of [
+        ['--code'],
+        ['--code', ''],
+        ['--code', P(1), '--csv'],
+        ['--code', P(1), '--manifest'],
+        ['--csv', '--code', P(1)],
+        ['--code', P(1), '--code', P(2)],
+        ['--code', P(1), 'extra'],
+      ]) {
+        const r = check(argv);
+        expect(r.rc, JSON.stringify(argv)).toBe(2);
+        expect(r.out, JSON.stringify(argv)).toBe('');
+        expect(r.err, JSON.stringify(argv)).toContain('Usage');
+      }
+    });
+
+    it('an eligible card that depends on a partial receipt says so on stdout, one note line per receipt', () => {
+      const receipts = [{ code: P(89), slice: 'resolver-interface', acceptedBy: [P(10)] }];
+      files = {
+        'snapshot.json': JSON.stringify(
+          snap([row(P(10), [P(89)]), row(P(89), [], 'Review')], { partialReceipts: receipts })
+        ),
+      };
+      const c = capture();
+      expect(run(['snapshot.json', '--code', P(10)], c.io)).toBe(0);
+      expect(c.out.join('')).toBe(
+        'PEWORK-10 eligible\n  note: partial-receipt-accepted:PEWORK-89:resolver-interface\n'
+      );
+      expect(c.err).toEqual([]);
+    });
+
+    it('keeps every earlier mode working: bare report, --csv, --manifest, --help', () => {
+      expect(check([]).rc).toBe(0);
+      expect(check(['--csv']).out.startsWith('code,id,state,lane,eligible,reasons')).toBe(true);
+      expect(check(['--manifest']).out).toBe('PEWORK-1\nPEWORK-3\n');
+      expect(check(['--help']).rc).toBe(2); // --help after the path is not the first argument: unchanged usage error
+    });
+
+    it('a malformed or missing snapshot is still exit 2 in this mode', () => {
+      files = { 'snapshot.json': '{broken' };
+      const c = capture();
+      expect(run(['snapshot.json', '--code', P(1)], c.io)).toBe(2);
+      expect(c.out).toEqual([]);
+    });
+  });
 });
 
 describe('read-only guarantee', () => {
