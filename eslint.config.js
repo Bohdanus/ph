@@ -144,7 +144,7 @@ export default defineConfig([
     // is correctness-under-a-future-flag rather than a current diagnostic.
     // `vite.config.ts` and `vitest.config.ts` are Node-side too and would belong here
     // as well; they are left out to keep this change scoped to what it added.
-    files: ['playwright.config.ts', 'vitest.e2e.config.ts'],
+    files: ['playwright.config.ts', 'playwright.gpu.config.ts', 'vitest.e2e.config.ts'],
     languageOptions: {
       globals: { ...globals.node },
     },

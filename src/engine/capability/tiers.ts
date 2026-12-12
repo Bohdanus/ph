@@ -19,6 +19,12 @@
  *  3. `deviceMemory` is not known to be 4 GiB or less (unknown is allowed, see 4);
  *  4. `hardwareConcurrency` is known and at least 4 when `deviceMemory` is known, and at least 8 when
  *     it is not. Memory alone never selects desktop, and without a memory hint more cores must vouch.
+ *  5. the machine is not a touch tablet: when `deviceMemory` is UNKNOWN and `maxTouchPoints` is 2 or
+ *     more, the result is mobile. iPadOS Safari reports a Macintosh user agent, no `deviceMemory`, 8 or
+ *     more cores and `maxTouchPoints` 5, so rules 1 to 4 alone would pass an iPad as a desktop. A KNOWN
+ *     `deviceMemory` switches this rule off: a touch laptop on Chrome reports its memory, and stays
+ *     desktop-capable. A `maxTouchPoints` of 0 or 1, or an unknown one, changes nothing (a Mac reports
+ *     0, and 1 is not evidence of a multi-touch screen).
  *
  * `performance.memory.jsHeapSizeLimit` (Chromium only, non-standard) is recorded in the snapshot and in
  * the result's inputs, and takes no part in any rule: no tier choice depends on it, alone or with
@@ -48,6 +54,8 @@ export const TIER_RULES = Object.freeze({
   minCoresWithMemoryHint: 4,
   /** Fewest logical cores for desktop when `deviceMemory` is unknown. */
   minCoresWithoutMemoryHint: 8,
+  /** With no `deviceMemory`, this many touch points or more mean a touch tablet: mobile. */
+  minTouchPointsForTablet: 2,
 });
 
 export const QUOTA_RULES = Object.freeze({
@@ -115,7 +123,8 @@ export type TierReason =
   | 'device-memory-low'
   | 'cores-unknown'
   | 'cores-low'
-  | 'cores-low-for-unknown-memory';
+  | 'cores-low-for-unknown-memory'
+  | 'touch-device-without-memory-hint';
 
 export type TierChoice = {
   tier: TierName;
@@ -142,6 +151,12 @@ export type TierChoice = {
       value: number | null;
       minimum: number;
       use: 'unknown-forces-mobile' | 'below-minimum-forces-mobile' | 'meets-minimum';
+    };
+    maxTouchPoints: {
+      value: number | null;
+      /** The count at which a machine with no `deviceMemory` is judged a touch tablet. */
+      tabletMinimum: number;
+      use: 'unknown' | 'memory-known-not-applied' | 'below-tablet-minimum' | 'touch-tablet-forces-mobile';
     };
     fallbackAdapter: {
       labelled: boolean | null;
@@ -180,6 +195,10 @@ function positiveFinite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function nonNegativeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
 function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : null;
 }
@@ -192,6 +211,7 @@ function positiveInt(value: unknown): number | null {
 export function chooseTier(snapshot: CapabilitySnapshot | null | undefined, override?: unknown): TierChoice {
   const memory = positiveFinite(snapshot?.deviceMemoryGiB);
   const cores = positiveInt(snapshot?.hardwareConcurrency);
+  const touchPoints = nonNegativeInt(snapshot?.maxTouchPoints);
   const gpu = snapshot?.gpu;
   const available = gpu?.status === 'available' ? gpu : null;
   const reasons: TierReason[] = [];
@@ -248,6 +268,17 @@ export function chooseTier(snapshot: CapabilitySnapshot | null | undefined, over
     reasons.push(memory === null ? 'cores-low-for-unknown-memory' : 'cores-low');
   }
 
+  // Rule 5: with no memory hint, a multi-touch screen means a tablet. A known memory figure ends this rule.
+  let touchUse: TierChoice['inputs']['maxTouchPoints']['use'] = 'below-tablet-minimum';
+  if (touchPoints === null) {
+    touchUse = 'unknown';
+  } else if (memory !== null) {
+    touchUse = 'memory-known-not-applied';
+  } else if (touchPoints >= TIER_RULES.minTouchPointsForTablet) {
+    touchUse = 'touch-tablet-forces-mobile';
+    reasons.push('touch-device-without-memory-hint');
+  }
+
   const autoTier: TierName = reasons.length === 0 ? 'desktop' : 'mobile';
   const overrideUse =
     override === undefined || override === null ? 'none' : isTierName(override) ? 'applied' : 'invalid-ignored';
@@ -277,6 +308,7 @@ export function chooseTier(snapshot: CapabilitySnapshot | null | undefined, over
       override: overrideUse,
       deviceMemory: { valueGiB: memory, use: memoryUse },
       hardwareConcurrency: { value: cores, minimum: minCores, use: coresUse },
+      maxTouchPoints: { value: touchPoints, tabletMinimum: TIER_RULES.minTouchPointsForTablet, use: touchUse },
       fallbackAdapter: {
         labelled,
         nameMatchesSoftware,
