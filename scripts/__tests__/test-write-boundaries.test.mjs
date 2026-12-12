@@ -11,6 +11,16 @@ const REVIEWED = {
       'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
     patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
   },
+  'module-reachability.test.mjs': {
+    scope:
+      'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'report-unreachable-modules.test.mjs': {
+    scope:
+      'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
@@ -169,6 +179,11 @@ const REVIEWED = {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
+  'hook-dispatcher.test.mjs': {
+    scope:
+      'The dispatcher and a stand-in tracked hook are written into a unique temporary repository that is removed afterwards.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=2`,
+  },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
@@ -296,8 +311,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=3 filesystem-write:writeFileSync=6 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -358,7 +373,7 @@ const REVIEWED = {
   'task-start.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:writeFileSync=6 filesystem-write:rmSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=13`,
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'ph-lock.test.mjs': {
     scope:

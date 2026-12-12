@@ -96,10 +96,7 @@ contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
 The pre-push hook runs the full suite by default. On Windows this will hang.
-Options:
-
-1. Skip locally with `HUSKY=0 git push` and rely on CI
-2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+Run focused tests before pushing instead: `npm run test:staged` or `npx vitest related`.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.

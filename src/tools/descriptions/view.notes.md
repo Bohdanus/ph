@@ -11,16 +11,18 @@
 
 ## Scope implemented here
 
-- Hand drag updates transient `panX` and `panY`; double-click resets the view.
-- The longer logarithmic slider maps physical display magnification to the fit-relative transform. Zoom click and horizontal scrubby drag use the same absolute bounds while preserving the pointer anchor.
-- Rotate View horizontal drag and its options-bar slider update transient `rotation`; Escape, Reset View, and double-click reset it.
+- Hand drag updates transient `panX` and `panY`; double-click resets the view. Fit On Screen resets pan, zoom, and rotation while preserving the Scrubby Zoom and Pixel Grid preferences.
+- The longer logarithmic slider maps physical display magnification to the fit-relative transform. Zoom click and horizontal Scrubby Zoom drag share absolute bounds and preserve the pointer anchor. Turning Scrubby Zoom off enables marquee-to-fit; Space repositions the active marquee before release.
+- Common Zoom presets and the Pixel Grid toggle are available in the Zoom options bar; the grid shows document-pixel boundaries above 500% physical magnification.
+- Scrubby Zoom and Pixel Grid preferences live in view state and persist when switching between Zoom and Hand tools.
+- Rotate View horizontal drag and its options-bar numeric angle field update transient `rotation`; Shift snaps to 15 degrees, and Escape, Reset View, and double-click reset it.
 - The canvas presentation and overlay canvases share the same CSS transform.
 - A StoreProvider observer preserves magnification across workspace resize, document-frame change, and display-density change.
 - `usePointerPosition` applies the inverse transform before returning document-space coordinates, so existing pixel tools continue to paint and select the intended document point after zoom.
 
 ## Unverified or deferred
 
-- Flick panning momentum, Pan All Windows, Overscroll preferences, animated zoom, wheel-zoom preferences, the compass overlay, graphics-processor gating, Shift angle snapping, and Rotate All Windows are not implemented.
+- Flick panning momentum, Pan All Windows, Overscroll preferences, animated zoom, wheel-zoom preferences, the compass overlay, graphics-processor gating, and Rotate All Windows are not implemented.
 - The app derives a lower zoom bound from the document's shorter edge so that edge is one physical display pixel. Adobe documents the one-pixel minimum but does not specify an aspect-ratio formula; this mapping is an implementation inference.
 
 ## Sources

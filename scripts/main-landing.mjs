@@ -233,6 +233,7 @@ export function resolvePaths(cwd = process.cwd()) {
     commonDir,
     mainGitDir,
     mainPath,
+    mainIdentity: registeredIdentity,
     lockDir: join(commonDir, LOCK_DIR),
     archiveDir: join(commonDir, 'main-landing-archive'),
   };

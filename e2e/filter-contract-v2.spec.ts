@@ -22,6 +22,7 @@ test.describe('Filter contract v2 in the browser', () => {
         filter: '/src/tools/filter.ts',
         contract: '/src/filters/filter-contract.ts',
         boxBlur: '/src/filters/box-blur.ts',
+        gaussian: '/src/filters/gaussian.ts',
         invert: '/src/tools/invert.ts',
         selection: '/src/util/selection.ts',
         mask: '/src/util/selection-mask.ts',
@@ -35,6 +36,9 @@ test.describe('Filter contract v2 in the browser', () => {
       const { boxBlur } = (await import(
         /* @vite-ignore */ urls.boxBlur
       )) as typeof import('../src/filters/box-blur.ts');
+      const { gaussianBlurRgba8 } = (await import(
+        /* @vite-ignore */ urls.gaussian
+      )) as typeof import('../src/filters/gaussian.ts');
       const { invertPixels } = (await import(
         /* @vite-ignore */ urls.invert
       )) as typeof import('../src/tools/invert.ts');
@@ -84,6 +88,26 @@ test.describe('Filter contract v2 in the browser', () => {
       const v1 = run({ toolName: 'filter', stack: invertV1 });
       const v2 = run({ toolName: 'filter', stack: invertV2 });
       const blurred = run({ toolName: 'filter', stack: boxV2 });
+
+      // PEWORK-245: Gaussian Blur through the processor, on the GPU, against its CPU reference, at
+      // radii from the identity end of the range to a halo wider than the raster.
+      const gaussian = [0.1, 0.3, 1, 2.5, 7.9].map((radius) => {
+        const ran = run({
+          toolName: 'filter',
+          stack: {
+            version: 2,
+            edge: 'clamp',
+            filters: [{ id: 'g', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius } }],
+          },
+        });
+        const reference = [...gaussianBlurRgba8(original, width, height, radius)];
+        return {
+          radius,
+          backend: ran.backend,
+          equal: ran.pixels.length === reference.length && ran.pixels.every((value, i) => value === reference[i]),
+          reference,
+        };
+      });
 
       // A stored selection of the middle three columns, hard-edged: coverage 0 or 255 per pixel.
       const selected = new Uint8Array(width * height);
@@ -135,6 +159,8 @@ test.describe('Filter contract v2 in the browser', () => {
         v1,
         v2,
         blurred: blurred.pixels,
+        blurredBackend: blurred.backend,
+        gaussian,
         boxReference: [...boxBlur({ width, height, data: original }, 2).data],
         original: [...original],
         coverage: [...coverage],
@@ -144,14 +170,24 @@ test.describe('Filter contract v2 in the browser', () => {
       };
     });
 
-    // Invert: version 1 on the GPU, version 2 on the CPU, the same bytes.
+    // Invert: versions 1 and 2 both on the GPU (version 2 through the registry's fragment form since
+    // PEWORK-245), the same bytes as the CPU reference.
     expect(result.v1.backend, 'version 1 ran on the WebGL2 runner').toBe('webgl2');
-    expect(result.v2.backend).toBe('cpu');
+    expect(result.v2.backend, 'version 2 ran on the WebGL2 runner').toBe('webgl2');
     expect(result.v1.pixels).toEqual(result.inverted);
     expect(result.v2.pixels).toEqual(result.inverted);
 
-    // Box Blur through the processor equals the util on the same pixels.
+    // Box Blur through the processor equals the util on the same pixels. It has no GPU form.
+    expect(result.blurredBackend).toBe('cpu');
     expect(result.blurred).toEqual(result.boxReference);
+
+    // Gaussian Blur on the GPU, byte for byte its CPU reference; 0.1 is identity.
+    for (const { radius, backend, equal } of result.gaussian) {
+      expect(backend, `radius ${radius} ran on the WebGL2 runner`).toBe('webgl2');
+      expect(equal, `radius ${radius} equals gaussianBlurRgba8`).toBe(true);
+    }
+    expect(result.gaussian[0]!.reference).toEqual(result.original);
+    expect(result.gaussian[3]!.reference).not.toEqual(result.original);
     expect(result.blurred).not.toEqual(result.original);
 
     // The selection: the whole layer is blurred first, then replaced where covered.

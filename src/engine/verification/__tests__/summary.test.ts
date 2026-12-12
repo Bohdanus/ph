@@ -1,0 +1,307 @@
+import { describe, expect, it } from 'vitest';
+
+import type { AdapterRecord } from '../adapter-record.ts';
+import {
+  buildRunSummary,
+  describeCheck,
+  evaluateCheck,
+  GPU_HARNESS_SUMMARY_SCHEMA,
+  GPU_HARNESS_SUMMARY_VERSION,
+  NOT_BUILT,
+  type CheckSpec,
+  type RunSummaryInput,
+} from '../summary.ts';
+
+const spec = (overrides: Partial<CheckSpec> = {}): CheckSpec => ({
+  chart: 'seam-torture',
+  check: 'max boundary discontinuity',
+  tier: 'strict',
+  ranOn: 'cpu',
+  metric: 'discontinuity',
+  comparator: '<',
+  tolerance: 5e-4,
+  ...overrides,
+});
+
+const ADAPTER: AdapterRecord = {
+  status: 'available',
+  kind: 'software',
+  kindBasis: 'fallback-flag',
+  isFallbackAdapter: true,
+  vendor: 'google',
+  architecture: 'swiftshader',
+  description: '',
+  features: ['subgroups', 'timestamp-query'],
+  shaderF16: false,
+  maxTextureDimension2D: 8192,
+  maxComputeWorkgroupStorageSize: 32768,
+};
+
+const input = (checks: RunSummaryInput['checks'], extra: Partial<RunSummaryInput> = {}): RunSummaryInput => ({
+  generatedAt: '2026-12-12T12:00:00.000Z',
+  profile: 'software',
+  strictAdapter: true,
+  adapter: ADAPTER,
+  checks,
+  ...extra,
+});
+
+describe('evaluateCheck: the four comparators at their boundaries', () => {
+  it('"<" passes below the tolerance and FAILS at it', () => {
+    expect(evaluateCheck(spec({ comparator: '<', tolerance: 5e-4 }), 4.99e-4).passed).toBe(true);
+    expect(evaluateCheck(spec({ comparator: '<', tolerance: 5e-4 }), 5e-4).passed).toBe(false);
+    expect(evaluateCheck(spec({ comparator: '<', tolerance: 5e-4 }), 6e-4).passed).toBe(false);
+  });
+
+  it('"<=" passes at the tolerance and fails above it', () => {
+    expect(evaluateCheck(spec({ comparator: '<=', tolerance: 0.1 }), 0.1).passed).toBe(true);
+    expect(evaluateCheck(spec({ comparator: '<=', tolerance: 0.1 }), 0.1000001).passed).toBe(false);
+    expect(evaluateCheck(spec({ comparator: '<=', tolerance: 0.1 }), 0).passed).toBe(true);
+  });
+
+  it('">=" passes at the tolerance and fails below it', () => {
+    expect(evaluateCheck(spec({ comparator: '>=', tolerance: 329 }), 329).passed).toBe(true);
+    expect(evaluateCheck(spec({ comparator: '>=', tolerance: 329 }), 328).passed).toBe(false);
+    expect(evaluateCheck(spec({ comparator: '>=', tolerance: 329 }), 1311).passed).toBe(true);
+  });
+
+  it('"==" passes only on equality', () => {
+    expect(evaluateCheck(spec({ comparator: '==', tolerance: 1311 }), 1311).passed).toBe(true);
+    expect(evaluateCheck(spec({ comparator: '==', tolerance: 1311 }), 1310).passed).toBe(false);
+    expect(evaluateCheck(spec({ comparator: '==', tolerance: 1311 }), 1312).passed).toBe(false);
+  });
+});
+
+describe('evaluateCheck: failing closed', () => {
+  it('fails a NaN measurement under every comparator', () => {
+    for (const comparator of ['<', '<=', '>=', '=='] as const) {
+      const result = evaluateCheck(spec({ comparator }), Number.NaN);
+      expect(result.passed, comparator).toBe(false);
+      expect(result.measured).toBeNull();
+      expect(result.measuredText).toBe('NaN');
+      expect(result.reason).toContain('NaN');
+    }
+  });
+
+  it('lets Infinity satisfy ">=" (a PSNR of identical images) and fail "<="', () => {
+    const psnr = evaluateCheck(spec({ metric: 'psnr', comparator: '>=', tolerance: 60, unit: 'dB' }), Infinity);
+    expect(psnr.passed).toBe(true);
+    expect(psnr.measured).toBeNull(); // JSON cannot carry Infinity
+    expect(psnr.measuredText).toBe('Infinity');
+    expect(evaluateCheck(spec({ comparator: '<=', tolerance: 1 }), Infinity).passed).toBe(false);
+  });
+
+  it('fails negative infinity under every comparator: no metric of the harness can produce it', () => {
+    for (const comparator of ['<', '<=', '>=', '=='] as const) {
+      const result = evaluateCheck(spec({ comparator, tolerance: 100 }), Number.NEGATIVE_INFINITY);
+      expect(result.passed, comparator).toBe(false);
+      expect(result.measured).toBeNull();
+      expect(result.measuredText).toBe('-Infinity');
+      expect(result.reason).toContain('negative infinity');
+    }
+  });
+
+  it('refuses a strict tolerance on a GPU output: strict is for CPU references', () => {
+    const result = evaluateCheck(spec({ tier: 'strict', ranOn: 'gpu', comparator: '<=', tolerance: 1 }), 0);
+    expect(result.passed).toBe(false);
+    expect(result.reason).toContain('CPU references only');
+    // The same measurement as a tolerant GPU check passes.
+    expect(evaluateCheck(spec({ tier: 'tolerant', ranOn: 'gpu', comparator: '<=', tolerance: 1 }), 0).passed).toBe(
+      true
+    );
+    // And a tolerant check on the CPU is allowed.
+    expect(evaluateCheck(spec({ tier: 'tolerant', ranOn: 'cpu', comparator: '<=', tolerance: 1 }), 0).passed).toBe(
+      true
+    );
+  });
+
+  it('refuses a tolerance that is not a finite number', () => {
+    for (const tolerance of [Number.NaN, Infinity, -Infinity]) {
+      const result = evaluateCheck(spec({ comparator: '<=', tolerance }), 0);
+      expect(result.passed).toBe(false);
+      expect(result.reason).toContain('tolerance');
+    }
+  });
+
+  it('keeps the spec fields on the result and records no reason for a plain pass or fail', () => {
+    const result = evaluateCheck(spec({ unit: 'px' }), 0.25);
+    expect(result).toMatchObject({ chart: 'seam-torture', tier: 'strict', ranOn: 'cpu', unit: 'px', measured: 0.25 });
+    expect(result.reason).toBeNull();
+  });
+});
+
+describe('describeCheck', () => {
+  it('names the chart, the check, the tier, the metric, the measured value and the tolerance', () => {
+    const line = describeCheck(evaluateCheck(spec({ unit: 'px' }), 0.0123));
+    expect(line).toBe(
+      'seam-torture / max boundary discontinuity [strict, cpu]: discontinuity measured 0.0123 px, required < 0.0005 px'
+    );
+  });
+
+  it('appends the reason when there is one', () => {
+    const line = describeCheck(evaluateCheck(spec(), Number.NaN));
+    expect(line).toContain('measured NaN');
+    expect(line).toContain('(the measurement is NaN');
+  });
+});
+
+describe('buildRunSummary', () => {
+  const passing = evaluateCheck(spec(), 0);
+  const failing = evaluateCheck(
+    spec({
+      chart: 'micro-ramp',
+      check: 'distinct unorm16 codes',
+      metric: 'distinct codes',
+      comparator: '==',
+      tolerance: 1311,
+    }),
+    6
+  );
+  const advisoryMiss = evaluateCheck(
+    spec({
+      chart: 'timing',
+      check: 'seam dispatch',
+      tier: 'advisory',
+      ranOn: 'gpu',
+      metric: 'ms',
+      comparator: '<=',
+      tolerance: 4,
+      unit: 'ms',
+    }),
+    90
+  );
+
+  it('passes a run whose checks all passed, with the schema, the version and the totals', () => {
+    const summary = buildRunSummary(input([passing]));
+    expect(summary.schema).toBe('ph-gpu-harness-summary');
+    expect(summary.version).toBe(1);
+    expect(GPU_HARNESS_SUMMARY_SCHEMA).toBe('ph-gpu-harness-summary');
+    expect(GPU_HARNESS_SUMMARY_VERSION).toBe(1);
+    expect(summary.passed).toBe(true);
+    expect(summary.failures).toEqual([]);
+    expect(summary.totals).toEqual({ checks: 1, passed: 1, failed: 0, advisoryMissed: 0, skipped: 0 });
+  });
+
+  it('fails a run with a failing check and names its chart, its tolerance and the measured value', () => {
+    const summary = buildRunSummary(input([passing, failing]));
+    expect(summary.passed).toBe(false);
+    expect(summary.failures).toHaveLength(1);
+    const line = summary.failures[0]!;
+    expect(line).toContain('micro-ramp');
+    expect(line).toContain('distinct unorm16 codes');
+    expect(line).toContain('measured 6');
+    expect(line).toContain('required == 1311');
+    expect(summary.totals).toMatchObject({ checks: 2, passed: 1, failed: 1 });
+  });
+
+  it('lists every failure, in the order of the checks', () => {
+    const second = evaluateCheck(
+      spec({ chart: 'slanted-edge', check: 'rise', comparator: '<=', tolerance: 0.05 }),
+      0.4
+    );
+    const summary = buildRunSummary(input([failing, passing, second]));
+    expect(summary.failures).toHaveLength(2);
+    expect(summary.failures[0]).toContain('micro-ramp');
+    expect(summary.failures[1]).toContain('slanted-edge');
+  });
+
+  it('keeps an advisory miss out of the failures: it is listed apart and never fails the run', () => {
+    const summary = buildRunSummary(input([passing, advisoryMiss]));
+    expect(summary.passed).toBe(true);
+    expect(summary.failures).toEqual([]);
+    expect(summary.advisoryMisses).toHaveLength(1);
+    expect(summary.advisoryMisses[0]).toContain('timing / seam dispatch');
+    expect(summary.advisoryMisses[0]).toContain('measured 90 ms');
+    expect(summary.totals).toMatchObject({ checks: 2, passed: 1, failed: 0, advisoryMissed: 1 });
+  });
+
+  it('does not pass a run with no checks: nothing was verified', () => {
+    const summary = buildRunSummary(input([]));
+    expect(summary.passed).toBe(false);
+    expect(summary.failures).toEqual(['no checks were recorded: nothing was verified']);
+    expect(summary.totals.checks).toBe(0);
+  });
+
+  it('a run of only advisory checks that all passed is still a run with a check', () => {
+    const fine = evaluateCheck(spec({ tier: 'advisory', ranOn: 'gpu', comparator: '<=', tolerance: 4 }), 2);
+    expect(buildRunSummary(input([fine])).passed).toBe(true);
+  });
+
+  it('records the adapter, the profile, the strictness, the skips, the not-built list and the environment', () => {
+    const summary = buildRunSummary(
+      input([passing], {
+        skipped: [{ name: 'webgl2 forced run', reason: 'the application has no backend switch' }],
+        notBuilt: ['chart: siemens-star'],
+        environment: { userAgent: 'HeadlessChrome/158' },
+      })
+    );
+    expect(summary.adapter).toEqual(ADAPTER);
+    expect(summary.profile).toBe('software');
+    expect(summary.strictAdapter).toBe(true);
+    expect(summary.generatedAt).toBe('2026-12-12T12:00:00.000Z');
+    expect(summary.skipped).toEqual([{ name: 'webgl2 forced run', reason: 'the application has no backend switch' }]);
+    expect(summary.notBuilt).toEqual(['chart: siemens-star']);
+    expect(summary.environment).toEqual({ userAgent: 'HeadlessChrome/158' });
+    expect(summary.totals.skipped).toBe(1);
+  });
+
+  it('is pure and deterministic: the same input gives the same document, and the input is not changed', () => {
+    const checks = [passing, failing];
+    const snapshot = JSON.stringify(checks);
+    const a = buildRunSummary(input(checks));
+    const b = buildRunSummary(input(checks));
+    expect(a).toEqual(b);
+    expect(JSON.stringify(checks)).toBe(snapshot);
+    a.checks[0]!.chart = 'mutated';
+    a.notBuilt.push('x');
+    expect(checks[0]!.chart).toBe('seam-torture');
+    expect(buildRunSummary(input(checks)).notBuilt).toEqual([]);
+  });
+
+  it('survives a JSON round trip unchanged: nothing in it is NaN, Infinity or undefined', () => {
+    const infinite = evaluateCheck(spec({ metric: 'psnr', comparator: '>=', tolerance: 60 }), Infinity);
+    const nan = evaluateCheck(spec(), Number.NaN);
+    const summary = buildRunSummary(
+      input([passing, failing, advisoryMiss, infinite, nan], { skipped: [{ name: 'a', reason: 'b' }] })
+    );
+    expect(JSON.parse(JSON.stringify(summary))).toEqual(summary);
+  });
+
+  it('records a run with no adapter and a failed adapter check as a failed run', () => {
+    const none: AdapterRecord = { status: 'none', reason: 'no-adapter' };
+    const adapterCheck = evaluateCheck(
+      {
+        chart: 'harness',
+        check: 'adapter present',
+        tier: 'strict',
+        ranOn: 'cpu',
+        metric: 'adapters',
+        comparator: '>=',
+        tolerance: 1,
+      },
+      0
+    );
+    const summary = buildRunSummary(input([adapterCheck], { adapter: none }));
+    expect(summary.passed).toBe(false);
+    expect(summary.adapter).toEqual(none);
+    expect(summary.failures[0]).toContain('harness / adapter present');
+  });
+});
+
+describe('NOT_BUILT', () => {
+  it('lists what this version leaves out, so a green run cannot be read as complete', () => {
+    const text = NOT_BUILT.join('\n');
+    for (const word of [
+      'siemens-star',
+      'macbeth',
+      'night',
+      'hair',
+      'chaos injector',
+      'OPFS',
+      'WebGL2-forced',
+      'millisecond',
+    ]) {
+      expect(text.toLowerCase()).toContain(word.toLowerCase());
+    }
+  });
+});

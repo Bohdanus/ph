@@ -823,4 +823,48 @@ test.describe('Smudge acceptance (PEMSG-830)', () => {
     await page.waitForTimeout(500);
     await expectDocument(page, base, 'a 0% stroke changes no pixel');
   });
+
+  test('Sample All Layers smudges the visible picture from an empty layer, and plain Smudge cannot', async ({
+    page,
+  }) => {
+    await openBlankDocument(page);
+    const base = await pasteRaster(page, textureRgba(PATCH.width, PATCH.height, 11), PATCH, PATCH);
+    // The paint goes on a NEW, empty layer above the pasted texture.
+    await page.getByTestId('layers-new-layer-button').click();
+    await selectSmudge(page, { size: GROWTH_SIZE, hardness: 100, strength: 100 });
+    const sampleAllLayers = page.getByRole('checkbox', { name: 'Sample All Layers' });
+    await expect(sampleAllLayers, 'Sample All Layers starts off').not.toBeChecked();
+
+    const across = [
+      { x: PATCH.left + 14, y: PATCH.top + 16 },
+      { x: PATCH.left + 86, y: PATCH.top + 16 },
+    ];
+    const reach = strokeBox(across, GROWTH_SIZE);
+
+    // Off: the empty layer has nothing to pick up, so the stroke changes no pixel.
+    await pressAndDrag(page, across, 20);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    await expectDocument(page, base, 'smudging an empty layer without Sample All Layers changes nothing');
+
+    // On: the colour under the brush comes from the layers below and lands on this one, past the
+    // pasted texture's edge too.
+    await sampleAllLayers.check();
+    const painted = await stroke(page, across, 20);
+    const texture = rectOf(PATCH);
+    expect(difference(painted, base, reach).count, 'the stroke painted the picture it sampled').toBeGreaterThan(0);
+    for (let x = texture.right + 10; x <= texture.right + 40; x += 1) {
+      expect(
+        distance(pixel(painted, x, PATCH.top + 16), WHITE),
+        `the sampled colour reached document x ${x}, beyond the texture`
+      ).toBeGreaterThan(WRITTEN_FROM_WHITE);
+    }
+    expect(difference(painted, base, reach, true).count, 'nothing outside the stroke changed').toBe(0);
+
+    // One undoable step, and redo returns exactly the same pixels.
+    await undo(page);
+    await expectDocument(page, base, 'undo takes back the whole Sample All Layers stroke');
+    await redo(page);
+    await expectDocument(page, painted, 'redo replays the stroke to the same pixels');
+  });
 });

@@ -417,7 +417,7 @@ describe('decideDurableAppend: a wrong retained tool operation is still refused'
       'on a stale processor version',
       { toolName: 'blur', radius: 4 },
       (operation) => ({ ...operation, filter: { ...operation.filter, version: 99 } }),
-      'the durable filter version does not match the registered processor',
+      'the durable filter version does not match the version the legacy entry recorded',
     ],
     [
       'with rewritten arguments',
@@ -492,7 +492,7 @@ describe('decideDurableAppend: a wrong retained tool operation is still refused'
       'on a stale version',
       { toolName: 'transform', trapezoid: 20 },
       (operation) => ({ ...operation, version: 7 }),
-      'the durable processor version does not match the registered processor',
+      'the durable processor version does not match the version the legacy entry recorded',
     ],
     [
       'with rewritten arguments',

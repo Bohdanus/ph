@@ -13,7 +13,7 @@ import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
-import { isDocumentGestureOpen } from './document-gesture.ts';
+import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
 
 export interface UseAppType {
@@ -236,6 +236,10 @@ export const useApp = (): UseAppType => {
       discardFilterGalleryDrafts();
     }
 
+    // A pending asynchronous edit (PH-03) holds the claim after pointer-up. Switching tool cancels
+    // it, so it does not outlive the tool that started it; a pointer gesture is left to its owner.
+    // Choosing the tool already active is not a switch.
+    if (getCurrentState().toolName !== nextToolName) cancelDocumentOperation();
     const hasOpenDocumentGesture = isDocumentGestureOpen();
     // A live document gesture can have only a transient preview: its owner owns
     // whether that preview commits or rolls back. Committing here runs before

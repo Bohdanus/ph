@@ -778,7 +778,10 @@ describe('the guard is actually installed', () => {
 
   it('checks the final prepared landing message and installs the commit-msg gate', () => {
     const hook = readFileSync(join(REPO_ROOT, '.husky', 'commit-msg'), 'utf8');
-    const installer = readFileSync(join(REPO_ROOT, 'scripts', 'install-git-hooks.js'), 'utf8');
+    // The installer holds the HOOKS list; the dispatcher text it writes moved to lib/hook-dispatcher.mjs.
+    const installer =
+      readFileSync(join(REPO_ROOT, 'scripts', 'install-git-hooks.js'), 'utf8') +
+      readFileSync(join(REPO_ROOT, 'scripts', 'lib', 'hook-dispatcher.mjs'), 'utf8');
 
     expect(hook).toContain('commit-reviewed-landing-message-guard.mjs "$1"');
     expect(installer).toMatch(/const HOOKS = \[[^\]]*'commit-msg'/);

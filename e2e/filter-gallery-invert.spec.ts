@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
-import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { getWorkspaceCanvas, loadImageData } from './helpers/canvas-helpers';
 import { sampleDocumentPoint } from './helpers/document-sampling';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
@@ -34,6 +34,27 @@ async function expectDocumentLevel(page: Page, level: number, message: string) {
       { message }
     )
     .toEqual([level, level, level]);
+}
+
+/** The workspace canvas backing bytes, used to compare preview, Apply and redo exactly. */
+async function readWorkspaceRaster(page: Page) {
+  const dataUrl = await getWorkspaceCanvas(page).evaluate((node) => (node as HTMLCanvasElement).toDataURL('image/png'));
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match) throw new Error('The workspace canvas did not return a base64 PNG');
+  return loadImageData(Buffer.from(match[1]!, 'base64'));
+}
+
+const sameRaster = (
+  a: Awaited<ReturnType<typeof readWorkspaceRaster>>,
+  b: Awaited<ReturnType<typeof readWorkspaceRaster>>
+) => a.width === b.width && a.height === b.height && Buffer.compare(Buffer.from(a.data), Buffer.from(b.data)) === 0;
+
+async function expectWorkspaceRaster(
+  page: Page,
+  expected: Awaited<ReturnType<typeof readWorkspaceRaster>>,
+  message: string
+) {
+  await expect.poll(async () => sameRaster(await readWorkspaceRaster(page), expected), { message }).toBe(true);
 }
 
 async function storedHistoryIndex(page: Page): Promise<number> {
@@ -245,9 +266,12 @@ test.describe('Filter Gallery: Invert end to end', () => {
     // Apply: exactly one history state.
     await page.getByTestId('filter-gallery-add-adjustment.invert').click();
     await expectDocumentLevel(page, 0, 'the preview is back');
+    const previewRaster = await readWorkspaceRaster(page);
     await page.getByTestId('filter-gallery-apply').click();
     await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(0);
     await expectDocumentLevel(page, 0, 'Apply commits the inverted pixels');
+    await expectWorkspaceRaster(page, previewRaster, 'Apply commits byte-identical preview pixels');
+    const appliedRaster = await readWorkspaceRaster(page);
     await expect(historyRows(page), 'Apply records exactly one history state').toHaveCount(before + 1);
     await expect(historyRows(page).first(), 'and that state is the filter').toContainText('filter');
 
@@ -255,6 +279,7 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await expectDocumentLevel(page, 255, 'one undo removes the whole Apply');
     await getRedoButton(page).click();
     await expectDocumentLevel(page, 0, 'redo replays the stored filter args');
+    await expectWorkspaceRaster(page, appliedRaster, 'redo restores byte-identical committed pixels');
     await expect(historyRows(page), 'undo and redo add no states').toHaveCount(before + 1);
     // The newest state, the filter, is at history index `before` (the boot document is index 0).
     await expect

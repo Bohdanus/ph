@@ -179,6 +179,43 @@ function installDependencies(worktreePath, mode) {
   if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'npm ci failed').trim());
 }
 
+/** What identifies the designated main checkout: the clone, the checkout and its private identity marker. */
+function designationOf(paths) {
+  // Fail closed: without a generation identity two designations cannot be told apart.
+  if (typeof paths.mainIdentity !== 'string' || paths.mainIdentity === '') {
+    throw staleDesignation('the designated main has no identity marker; no task worktree was created.');
+  }
+  return {
+    commonDir: paths.commonDir,
+    mainGitDir: paths.mainGitDir,
+    mainPath: paths.mainPath,
+    mainIdentity: paths.mainIdentity,
+  };
+}
+
+function staleDesignation(message) {
+  const error = new Error(`ERR_STALE_DESIGNATION: ${message} Re-run task:start.`);
+  error.code = 'ERR_STALE_DESIGNATION';
+  return error;
+}
+
+function sameDesignation(left, right) {
+  return (
+    left.commonDir === right.commonDir &&
+    left.mainGitDir === right.mainGitDir &&
+    left.mainIdentity === right.mainIdentity &&
+    (left.mainPath === right.mainPath || sameExistingPath(left.mainPath, right.mainPath))
+  );
+}
+
+function assertDesignationUnchanged(resolveDesignation, repoRoot, expected) {
+  if (!sameDesignation(designationOf(resolveDesignation(repoRoot)), expected)) {
+    throw staleDesignation(
+      'the designated main checkout changed while task:start held the land lock; no task worktree was created.'
+    );
+  }
+}
+
 export async function provisionTask({
   cwd = process.cwd(),
   slug = null,
@@ -191,6 +228,7 @@ export async function provisionTask({
   install = installHooks,
   installDeps = installDependencies,
   acquireLock = acquirePhLock,
+  resolveDesignation = resolvePaths,
 } = {}) {
   assertSupportedPlatform({ commandName: 'task:start' });
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
@@ -213,7 +251,13 @@ export async function provisionTask({
     // Recovery may replace the registered main checkout while this task:start
     // invocation waits for the land lane. Resolve its path only after the lock
     // is ours, so provisioning cannot continue with a stale checkout path.
-    const paths = resolvePaths(repoRoot);
+    if (!existsSync(repoRoot)) {
+      throw new Error(
+        'task:start was started from a checkout that no longer exists (the designated main may have rotated while it waited for the land lock). Re-run task:start from a live worktree.'
+      );
+    }
+    const paths = resolveDesignation(repoRoot);
+    const designation = designationOf(paths);
     // In a bare clone, every checkout is a linked worktree, so none has its
     // git-dir equal to the common dir. Anchor new task worktrees to the
     // registered main mirror instead of nesting them under the caller.
@@ -229,6 +273,8 @@ export async function provisionTask({
         ensureTaskWorktreeContainer(worktreeRoot);
       },
     });
+    // ensureMainReady and the container setup above run git; confirm the designation is still the one we resolved before creating anything.
+    assertDesignationUnchanged(resolveDesignation, repoRoot, designation);
     const baseSha = resolveBaseSha(repoRoot, base, mainSha);
     const records = currentWorktrees(repoRoot);
     let worktreePath;

@@ -154,6 +154,82 @@ What this shows:
   (4 / 12 / 16 MP, median) during one undo after 10 steps, because each replayed step allocates
   its own canvases before collection.
 
+### The Gaussian Blur dialog (PEWORK-245)
+
+`Filter ▸ Blur ▸ Gaussian Blur…` through the real UI, on the machine and browser above, with a
+generated photo opened as the Background. The preview and the commit both run the registry's GPU
+form (`runner.gaussianBlur`; the backend the app reports is `webgl2`). "Input to paint" runs from
+the last keydown (typing a radius, or Enter for OK) to the second animation frame after the
+processor call it caused. Median of 5 with the range in brackets, in ms; the processor's own time
+is the `filter` processor call alone. Measured on 2026-12-11 with nothing else holding the heavy
+slot.
+
+| Radius | Preview at 4 MP, input to paint | of which the processor | Apply (OK) at 16 MP, Enter to paint | of which the processor |
+| ------ | ------------------------------- | ---------------------- | ----------------------------------- | ---------------------- |
+| 1      | 53 [36–56]                      | 30 [25–38]             | 149 [130–205]                       | 105 [95–155]           |
+| 4      | 53 [38–59]                      | 33 [25–35]             | 142 [136–211]                       | 106 [103–179]          |
+| 16     | 52 [50–55]                      | 36 [29–46]             | 155 [149–267]                       | 122 [115–188]          |
+| 64     | 84 [69–87]                      | 66 [60–69]             | 244 [241–252]                       | 212 [210–221]          |
+
+- **Both budgets are met at every radius**, including the slowest sample: preview at most 87 ms
+  against 100 ms at 4 MP, apply at most 267 ms against 1 s at 16 MP.
+- **The first preview, on opening the dialog, is slower**: 114 ms from the click on the menu item,
+  and 415 ms in an earlier run in a fresh browser, because it compiles the Gaussian programs.
+  Later previews reuse them.
+- An earlier run that overlapped a commit gate (`tsc` and a production build) gave 4 MP previews
+  of 56 to 86 ms median with one sample at 107 ms (r = 64), and 16 MP applies of 159 to 243 ms.
+- OK runs the processor once more, as the gallery's Apply does, instead of committing the preview
+  it shows. A preview at 16 MP takes 106 to 224 ms here; 16 MP has no preview budget.
+
+#### Without WebGL2 (PEMSG-880)
+
+The dialog never runs the full-size CPU reference on the main thread. When WebGL2 is missing or the
+context is lost, `useFilterDialog` refuses a raster over `FILTER_DIALOG_CPU_MAX_PIXELS` (65,536
+pixels; measured CPU Gaussian at radius 64: 0.23 s at 65,536 px, 0.9 s at 262,144 px, 4.0 s at
+1,048,576 px) with a visible reason (`needs-gpu`), before anything runs, for the preview and for OK
+alike; a raster within it still previews on the CPU. Replay of stored history is not affected: it
+keeps the CPU fallback, slowly, because an entry must always replay. A context lost in the middle of
+one run still finishes that run on the CPU; the next preview sees the runner gone and refuses. Chosen
+over a progress-and-Cancel worker because it needs no new threading code; a worker path would lift the
+limit and is a separate card. Covered by `e2e/filter-gaussian-dialog.spec.ts` (WebGL2 off, the 960x640
+photograph) and the hook tests.
+
+### Unsharp Mask and High Pass (PEWORK-246)
+
+`Filter ▸ Sharpen ▸ Unsharp Mask…` and `Filter ▸ Other ▸ High Pass…` are Gaussian Blur plus one
+integer pass over the bytes in JavaScript (`src/filters/unsharp-mask.ts`). Their registry GPU form
+blurs on the GPU (`runner.gaussianBlur`, byte-identical to the CPU blur) and runs that same
+combine, so CPU and GPU cannot differ, and the card's golden vectors are exact through both
+(`e2e/filter-sharpen-dialog.spec.ts`, the processor in Chrome).
+
+The `filter` processor alone (`drawImage`, `getImageData`, blur, combine, `putImageData`) on a
+generated opaque image, system Chrome 158 on the GPU path, median of 5 after a warm-up, in ms,
+measured on 2026-12-12 with another gate holding the heavy slot (so the figures are an upper
+bound), by `scripts/e2e-bench/filter-sharpen-processor.bench.ts`:
+
+| Call                        | 4 MP | 16 MP |
+| --------------------------- | ---- | ----- |
+| Gaussian Blur, r = 2.5      | 34   | 115   |
+| Gaussian Blur, r = 64       | 60   | 245   |
+| Unsharp Mask 100 %, r = 2.5 | 48   | 194   |
+| Unsharp Mask 300 %, r = 2.5 | 49   | 206   |
+| Unsharp Mask 100 %, r = 64  | 79   | 285   |
+| High Pass, r = 2.5          | 50   | 153   |
+| High Pass, r = 64           | 72   | 283   |
+
+- **Both budgets are met** with room: preview at most 89 ms against 100 ms at 4 MP (the worst
+  sample, Unsharp Mask at r = 64), apply at most 322 ms against 1 s at 16 MP.
+- **The combine alone**, on 16 MP of bytes in Node (V8) with a synthetic blur: Unsharp Mask 181 ms
+  and High Pass 102 ms (median of 9). It first ran the formula per channel and took 555 ms
+  (750 ms with a threshold that applies to some channels); looking each channel's difference up
+  in a 511-entry table of the formula's results is 3 times faster and gives the same bytes
+  (tested over every source and blur byte). In Chrome it adds about 40 to 90 ms to the blur at
+  16 MP, as the table above shows.
+- Unsharp Mask's radius stops at 64 where Adobe's goes to 250: the limit is Gaussian Blur's, and
+  `gaussian.ts`'s weights are pinned over 0.1 to 64 only.
+- The no-WebGL2 refusal of a raster over 65,536 pixels (above) applies to both, since they go
+  through the same dialog session.
+
 ### Peak memory
 
 `ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits
@@ -249,21 +325,56 @@ retirement rules `StoreContext.tsx` applies to presentation bitmaps.
 
 ## Pixel cap
 
-`MAX_RASTER_SELECTION_PIXELS` (16 777 216) is a selection-mask bound, and Invert, Curves and the
-Filter Gallery reuse it as `maxStagingPixelCount`. Measured, the 24 MP photo opens (+412 and +586 MiB peak in two runs)
-and both commands refuse it with "works on layers up to 16,777,216 pixels. This layer has
-24,000,000 pixels." No processor is called.
+**Decided 11 Dec 2026 (PEDEC-22) and built in PEWORK-264:** Invert, Curves and the Filter Gallery take
+a whole layer of up to **25,000,000 pixels, inclusive** (`MAX_RASTER_FILTER_PIXELS`,
+`src/util/raster-filter-limit.ts`, registered as `maxStagingPixelCount` in `toolProcessors.ts`). It
+covers 24 MP cameras (6000 x 4000, 6016 x 4016 = 24.2 M). A layer of 25,000,001 pixels is refused
+before any buffer is allocated, with "works on layers up to 25,000,000 pixels. This layer has N
+pixels."
 
-At 24 MP the kernels themselves run: Invert's processor in 129 ms, the runner in 190 ms, the
-WebGL2 Gaussian in 142 to 386 ms, inside the 16 384 texture-size limit. Peak RSS stayed under
-2.2 GiB in every 24 MP kernel run.
+`MAX_RASTER_SELECTION_PIXELS` (16 777 216) is not raised. It bounds the selection mask, which is built
+beside the raster and kept in history, so a command that runs inside a selection still refuses a layer
+above it, with its own code (`selection-over-pixel-limit`) and a message that says to deselect. The
+whole-layer limit is reported first when both apply. Above 25 M the work needs tiling (separate work).
 
-Recommendation: give the three commands their own `MAX_RASTER_FILTER_PIXELS = 25_000_000`, which
-covers 24 MP cameras (6000 × 4000, 6016 × 4016 = 24.2 M), and keep 16 777 216 only where a
-selection mask is built. That is, a filtered selection above 16.8 M pixels still refuses, until the
-mask bound itself is revisited. Above 25 M the work needs tiling (MAX_TEXTURE_SIZE is 16 384 per
-side, and memory scales as in the table above). Measured to 24.0 M; the step to 25 M is
-extrapolated by 4 %. Undo at 24 MP was not measured, because the commands refuse.
+The GPU limits each texture side (16 384 here), not the pixel count. A layer wider or taller than the
+GPU accepts goes straight to the CPU reference, which gives the same bytes, without logging an error.
+That path is unit-tested; no layer that wide was measured in the app (New Image stops at 10 000 a
+side, and the 10 000 x 2 500 strip below is inside the limit).
+
+### Measured in the app (PEWORK-264)
+
+`scripts/e2e-bench/filter-cost.bench.ts`, app part only, 3 runs, one Apple M3 Pro, Chrome 158 with hardware
+WebGL2 (ANGLE Metal), dev build, 1600 x 1000 viewport. "Peak" is the browser's whole process tree
+sampled with `ps`, so it includes the app's baseline of about 1.0 to 2.2 GiB; "delta" is the rise
+during the step. No console error at any size.
+
+| Step (median)                              | 16 MP      | 24 MP      | 25 MP (5000 x 5000) | 25 MP wide (10000 x 2500) |
+| ------------------------------------------ | ---------- | ---------- | ------------------- | ------------------------- |
+| Open the photo, peak MiB (delta)           | 1312 (331) | 1660 (412) | 1692 (403)          | 1712 (398)                |
+| Ctrl+I, input to paint, ms                 | 116        | 153        | 167                 | 181                       |
+| Ctrl+I, the Invert processor, ms           | 82         | 114        | 127                 | 129                       |
+| Ctrl+I, peak MiB (delta)                   | 1495 (62)  | 1622 (94)  | 2124 (96)           | 1916 (96)                 |
+| Filter Gallery preview, input to paint, ms | 122        | 342        | 119                 | 123                       |
+| Filter Gallery Apply, input to paint, ms   | 41         | 62         | 46                  | 44                        |
+| Undo after 1 step, ms                      | 9          | 9          | 9                   | 9                         |
+| Undo after 5 steps, ms                     | 445        | 434        | 489                 | 500                       |
+| Undo after 10 steps, ms                    | 861        | 1086       | 1208                | 1218                      |
+| Redo of a filter step, ms                  | 114        | 134        | 116                 | 204                       |
+
+Undo still replays every earlier raster step (the checkpoint cache above is not built), so it grows
+with the step count and with the layer: ten steps at 25 MP take 1.2 s. The "Undo after 1 step" row is
+the case the cap change alone governs, and it is flat.
+
+`e2e/filter-pixel-cap.spec.ts` runs the commands through the real UI at 24 MP (Ctrl+I, Curves,
+Filter Gallery), at exactly 25 MP (Ctrl+I), and on the 10 000 x 2 500 strip (Filter Gallery), reading a
+5 x 5 grid of the composite that reaches all four corners before, after, after undo and after redo. It
+also pins the refusals: 25,005,000 pixels names the new limit, and a selection on a 24 MP layer keeps
+the 16,777,216 message and works again once deselected.
+
+Not measured: a software or no-GPU run (the CPU path is unit-tested and byte-identical to the GPU
+path, but its time at 25 MP was not measured here); GPU memory (Metal allocations are not in the
+process tree's RSS); a second machine; peak memory with a selection (it refuses above 16.8 M).
 
 ## What was not measured
 
@@ -312,16 +423,33 @@ dev server on port 5199 and launches system Chrome.
 PH_BENCH=1 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts
 ```
 
-Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24), `PH_BENCH_RUNS=3`,
+Options: `PH_BENCH_SIZES=4,12` (megapixel labels from 4, 12, 16, 24, 25, 25-wide; the last two are the whole-layer cap, square and 10000 x 2500), `PH_BENCH_RUNS=3`,
 `PH_BENCH_PARTS=env,kernels,roundtrip,app`, `PH_BENCH_PORT`. The full run takes about 20 minutes on
 the machine above, 15 of them the CPU Gaussian at r = 64. Every sample is written to
 `test-results/bench/filter-cost-<timestamp>.json` (not committed) and medians are printed as
 `[bench]` lines. Test photos are generated in the page and cached in `test-results/bench-fixtures/`.
 
-| File                                             | Role                                                                |
-| ------------------------------------------------ | ------------------------------------------------------------------- |
-| `scripts/e2e-bench/filter-cost.bench.ts`         | Runner: launches Chrome, drives the UI, samples RSS, writes results |
-| `scripts/e2e-bench/filter-cost-page.ts`          | In-page kernels, processor counter, round trips, paint waiters      |
-| `scripts/e2e-bench/webgl2-gaussian-prototype.ts` | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
-| `scripts/e2e-bench/process-memory.ts`            | `ps` sampler for the browser's process tree                         |
-| `scripts/e2e-bench/playwright.bench.config.ts`   | Separate config: dev server and the "Google Chrome" project         |
+The Gaussian Blur dialog's budgets (PEWORK-245) are measured alone by naming its file; it takes
+about a minute and writes `test-results/bench/filter-gaussian-dialog-<timestamp>.json`:
+
+```sh
+PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts filter-gaussian-dialog
+```
+
+The processor cost of Unsharp Mask and High Pass beside Gaussian Blur (PEWORK-246) is measured by
+`scripts/e2e-bench/filter-sharpen-processor.bench.ts` (about 20 seconds, writes
+`test-results/bench/filter-sharpen-processor-<timestamp>.json`):
+
+```sh
+PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c scripts/e2e-bench/playwright.bench.config.ts filter-sharpen-processor
+```
+
+| File                                                  | Role                                                                |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| `scripts/e2e-bench/filter-cost.bench.ts`              | Runner: launches Chrome, drives the UI, samples RSS, writes results |
+| `scripts/e2e-bench/filter-cost-page.ts`               | In-page kernels, processor counter, round trips, paint waiters      |
+| `scripts/e2e-bench/webgl2-gaussian-prototype.ts`      | The WebGL2 integer Gaussian prototype and the `Uint16` CPU variant  |
+| `scripts/e2e-bench/process-memory.ts`                 | `ps` sampler for the browser's process tree                         |
+| `scripts/e2e-bench/playwright.bench.config.ts`        | Separate config: dev server and the "Google Chrome" project         |
+| `scripts/e2e-bench/filter-gaussian-dialog.bench.ts`   | The Gaussian Blur dialog's preview and apply, against the budgets   |
+| `scripts/e2e-bench/filter-sharpen-processor.bench.ts` | The processor for Gaussian Blur, Unsharp Mask and High Pass         |

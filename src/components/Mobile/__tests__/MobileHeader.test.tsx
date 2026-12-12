@@ -3,7 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileHeader } from '../MobileHeader.tsx';
-import { claimDocumentGesture, isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentOperation,
+  resetDocumentGestures,
+  transferDocumentGestureToOperation,
+} from '../../../hooks/document-gesture.ts';
 
 const undoMock = vi.hoisted(() => vi.fn());
 const redoMock = vi.hoisted(() => vi.fn());
@@ -267,6 +273,20 @@ describe('MobileHeader', () => {
 
       expect(screen.getByRole('button', { name: 'Redo' })).not.toBeDisabled();
       expect(redoMock).not.toHaveBeenCalled();
+    });
+
+    it('undo while a pending edit holds the claim cancels the edit and does not undo anything else', () => {
+      renderHeader();
+      claimDocumentGesture('paint-stroke', 1);
+      let ticket: symbol | null = null;
+      const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+      ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(undoMock).not.toHaveBeenCalled();
     });
 
     it('undoes again once resetDocumentGestures drops the claim, so the gate is a window and not a latch', () => {

@@ -1,5 +1,18 @@
 import { invertPixels } from '../tools/invert.ts';
 import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
+import { GAUSSIAN_MAX_RADIUS, gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
+import {
+  highPass,
+  highPassFromBlur,
+  SHARPEN_MAX_RADIUS,
+  SHARPEN_MIN_RADIUS,
+  UNSHARP_MAX_AMOUNT,
+  UNSHARP_MAX_THRESHOLD,
+  UNSHARP_MIN_AMOUNT,
+  unsharpMask,
+  unsharpMaskFromBlur,
+} from './unsharp-mask.ts';
+import { INVERT_FRAGMENT_SHADER, type WebGL2FilterRunner } from './webgl2-filter-runner.ts';
 
 /**
  * The filter registry of filter contract v2 (PEWORK-241, FLT-03): one entry per filter, and the
@@ -10,20 +23,26 @@ import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
  * Rules every entry keeps:
  * - **algo** is bumped whenever the arithmetic changes, and the old algorithm stays registered, so
  *   history written with it keeps replaying byte for byte. `algo` is what Apply writes today.
- * - **Integer arithmetic only** in anything that decides stored pixels: no `Math.exp`, `Math.pow`,
- *   `Math.sin` and the like, whose last bits differ between engines. A random filter stores its
- *   seed as a parameter (`usesSeed`), so replay draws the same numbers.
+ * - **No library transcendentals; IEEE basic operations only** in anything that decides stored
+ *   pixels. `+ - * /` and comparisons on doubles are correctly rounded, so every engine computes
+ *   the same bits; `Math.exp`, `Math.pow`, `Math.sin`, `Math.log` and the like are not, so they are
+ *   banned (a source scan enforces it). Gaussian's weights come from `gaussian.ts`'s own `expApprox`,
+ *   a range reduction and Taylor series in basic operations, and are pinned by test, so a change to
+ *   them is an algo change. A random filter stores its seed as a parameter (`usesSeed`), so replay
+ *   draws the same numbers.
  * - **Neighbourhood filters average premultiplied colour** (colour weighted by alpha); averaging
  *   straight colour lets the colour of transparent pixels bleed in, which is a defect.
  * - **The CPU function is the definition.** It reads straight-alpha RGBA8, returns new straight-alpha
  *   RGBA8 of the same size, and never mutates its input. An optional GPU pass must match it byte for
- *   byte; none is registered for v2 yet, so v2 runs on the CPU reference.
+ *   byte, so replay may run either; the processor uses the GPU where WebGL2 runs and falls back to
+ *   the CPU for anything the GPU refuses (`FilterShaderError`).
  * - **Selection coverage is not the filter's business.** The CPU function filters the whole raster;
  *   `filter-contract.ts` applies the selection once, after the whole stack, as masked replacement.
  *   So the optional `mask` argument of the PEWORK-247 utils (a straight-RGBA blend) is never passed.
  *
- * Registered: Invert (point, with v1 semantics) and Box Blur (neighbourhood). The other PEWORK-247
- * and FLT-05 utils are not registered yet; see the PEWORK-241 report for why each waits.
+ * Registered: Invert (point, with v1 semantics), Box Blur, Gaussian Blur, Unsharp Mask and High Pass
+ * (neighbourhood). The other PEWORK-247 utils are not registered yet; see the PEWORK-241 report for
+ * why each waits.
  */
 
 export type FilterKind = 'point' | 'neighbourhood' | 'geometric' | 'generator';
@@ -43,38 +62,76 @@ export const FILTER_EDGE_MODES: readonly FilterEdgeMode[] = ['clamp'];
 
 export type FilterParamUnit = 'px' | 'percent' | 'none';
 
-/** One parameter. Every parameter is an integer on the grid `min + n * step`, `min <= v <= max`. */
-export type FilterParamSchema = Readonly<{
-  key: string;
-  type: 'integer';
-  min: number;
-  max: number;
-  step: number;
-  default: number;
-  unit: FilterParamUnit;
-}>;
+/**
+ * One parameter, on the grid `min + n * step` with `min <= v <= max`.
+ *
+ * An `integer` parameter is a safe integer. A `decimal` one has `decimals` digits after the point
+ * and is stored as the double nearest that decimal (a radius of 2.3 is stored as `2.3`), so stored
+ * args read as the user typed them. It is checked exactly in whole units of `10^-decimals`:
+ * `u = Math.round(v * scale)` must give back `u / scale === v`, and the grid test is on `u`. Both
+ * are basic IEEE operations, so every engine agrees on which values are valid.
+ */
+export type FilterParamSchema = Readonly<
+  {
+    key: string;
+    /** The dialog's name for it, in Photoshop's words where Photoshop has the control ("Radius"). */
+    label: string;
+    min: number;
+    max: number;
+    step: number;
+    default: number;
+    unit: FilterParamUnit;
+    /** How the dialog's slider maps to the value; UI only, never part of the arithmetic. */
+    slider?: 'linear' | 'log';
+  } & ({ type: 'integer' } | { type: 'decimal'; decimals: 1 | 2 })
+>;
+
+/** Whole units per 1 of `schema`'s value: 1 for an integer, 10 or 100 for a decimal. */
+export const paramScale = (schema: FilterParamSchema): number =>
+  schema.type === 'integer' ? 1 : schema.decimals === 1 ? 10 : 100;
 
 export type FilterParams = Readonly<Record<string, number>>;
 
 export type FilterRaster = Readonly<{ width: number; height: number; data: Uint8ClampedArray }>;
 
+/**
+ * A GPU implementation of an algorithm, byte-identical to its `cpu`. Two forms:
+ * - `{ fragmentShader }`: one RGBA8UI pass that reads `u_source` at its own pixel, run by
+ *   `WebGL2FilterRunner.runFragment` (Invert);
+ * - `{ run }`: any number of passes, described by a runner method (Gaussian Blur's two passes and
+ *   RGBA16UI intermediate, `WebGL2FilterRunner.gaussianBlur`).
+ * Either throws `FilterShaderError` for anything the GPU cannot do, and the caller runs `cpu`.
+ */
+export type FilterGpuPass = Readonly<
+  | { fragmentShader: string }
+  | { run: (runner: WebGL2FilterRunner, raster: FilterRaster, params: FilterParams) => Uint8ClampedArray }
+>;
+
 export type FilterAlgorithm = Readonly<{
   /** Straight-alpha RGBA8 in, new straight-alpha RGBA8 of the same size out. Never mutates `raster`. */
   cpu: (raster: FilterRaster, params: FilterParams, edge: FilterEdgeMode) => Uint8ClampedArray;
-  /** An optional GPU pass, byte-identical to `cpu`. None is registered yet. */
-  gpu?: Readonly<{ fragmentShader: string }>;
+  /** An optional GPU implementation, byte-identical to `cpu`. Only `clamp` edges exist, so it takes none. */
+  gpu?: FilterGpuPass;
 }>;
 
 export type FilterDefinition = Readonly<{
   /** The id stored in history. Never renamed. */
   type: string;
   label: string;
-  /** Where the filter will sit in the menu, outermost first. Not wired to any menu yet (FLT-06). */
+  /**
+   * Where the filter sits in the menu, outermost first, its last item the command as the menu shows
+   * it. Only the filters `FILTER_MENU` lists are offered in the menu (PEWORK-245).
+   */
   menuPath: readonly string[];
   kind: FilterKind;
   params: readonly FilterParamSchema[];
   /** How far, in pixels, one output pixel reads from its own position. 0 for a point filter. */
   halo: (params: FilterParams) => number;
+  /**
+   * Whether `params` leave every pixel exactly as it was, so applying them records nothing. Absent:
+   * no setting is the identity.
+   */
+  isIdentity?: (params: FilterParams) => boolean;
   usesSeed: boolean;
   /** The algorithm Apply writes now. */
   algo: number;
@@ -100,6 +157,9 @@ const invertDefinition = {
         invertPixels(out, null);
         return out;
       },
+      // The runner's version 1 Invert shader with no mask: the whole raster, byte-identical to
+      // `invertPixels` (tested in `webgl2-filter-runner.test.ts` and in Chrome).
+      gpu: { fragmentShader: INVERT_FRAGMENT_SHADER },
     },
   },
 } as const satisfies FilterDefinition;
@@ -110,7 +170,18 @@ const boxBlurDefinition = {
   menuPath: ['Filter', 'Blur', 'Box Blur…'],
   kind: 'neighbourhood',
   // 1..100 is what `box-blur.ts` supports; Photoshop's own range is still to be confirmed (FLT-06).
-  params: [{ key: 'radius', type: 'integer', min: 1, max: BOX_BLUR_MAX_RADIUS, step: 1, default: 1, unit: 'px' }],
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'integer',
+      min: 1,
+      max: BOX_BLUR_MAX_RADIUS,
+      step: 1,
+      default: 1,
+      unit: 'px',
+    },
+  ],
   halo: (params) => params.radius,
   usesSeed: false,
   algo: 1,
@@ -120,10 +191,208 @@ const boxBlurDefinition = {
   },
 } as const satisfies FilterDefinition;
 
+/** The kernel's half-width in pixels, ceil(3 * radius), exactly as `gaussianWeights` computes it. */
+const gaussianHalo = (radius: number) => (gaussianWeights(radius).length - 1) >> 1;
+
+/** Only the centre tap has any weight: the blur reads nothing but the pixel itself. */
+const isGaussianIdentity = (radius: number) => gaussianWeights(radius).filter((weight) => weight !== 0).length === 1;
+
+const gaussianBlurDefinition = {
+  type: 'blur.gaussian',
+  label: 'Gaussian Blur',
+  menuPath: ['Filter', 'Blur', 'Gaussian Blur…'],
+  kind: 'neighbourhood',
+  // Radius is the Gaussian's sigma, in pixels, as in `gaussian.ts`; how Photoshop maps its Radius
+  // to sigma is unconfirmed. The range is the card's, 0.1 to 64 (`gaussian.ts`'s limit, so a
+  // stored value always runs), in steps of 0.1 px: one decimal is what `gaussian.ts` was written
+  // for and what Photoshop's Radius field shows, and a tenth of a pixel is below what a blur of
+  // these sizes visibly resolves. The slider is logarithmic: 0.1 to 64 spans almost three decades.
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'decimal',
+      decimals: 1,
+      min: 0.1,
+      max: GAUSSIAN_MAX_RADIUS,
+      step: 0.1,
+      default: 1,
+      unit: 'px',
+      slider: 'log',
+    },
+  ],
+  halo: (params) => gaussianHalo(params.radius),
+  // At 0.1 and 0.2 every tap but the centre quantizes to 0: the integer passes then return each
+  // pixel's own bytes (tested over every alpha), so OK records nothing.
+  isIdentity: (params) => isGaussianIdentity(params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `gaussian.ts` as of PEWORK-243/244: 14-bit weights from `expApprox`, a premultiplied
+    // horizontal pass kept at 16 bits, a vertical pass, one un-premultiply; clamp-to-edge.
+    1: {
+      cpu: ({ data, width, height }, params) => gaussianBlurRgba8(data, width, height, params.radius),
+      gpu: {
+        run: (runner, { data, width, height }, params) => runner.gaussianBlur(data, width, height, params.radius),
+      },
+    },
+  },
+} as const satisfies FilterDefinition;
+
+const unsharpMaskDefinition = {
+  type: 'sharpen.unsharp-mask',
+  label: 'Unsharp Mask',
+  menuPath: ['Filter', 'Sharpen', 'Unsharp Mask…'],
+  kind: 'neighbourhood',
+  // Adobe documents Amount 1 to 500 %, Radius 0.1 to 250 pixels and Threshold 0 to 255
+  // (https://helpx.adobe.com/photoshop/desktop/effects-filters/smart-filters/sharpen-images-with-unsharp-mask.html,
+  // as read by the coordinator in the built-in browser; the fetch tool is refused with HTTP 403). The
+  // Amount and Threshold ranges are Adobe's. DEVIATION: the Radius stops at 64, not 250. It is
+  // Gaussian Blur's range and the limit of `gaussian.ts`, whose weights are pinned over 0.1 to 64
+  // and whose cost, on the CPU and on the GPU, grows with the radius; a stored value therefore
+  // always runs. Radius steps by 0.1 on a logarithmic slider, as Gaussian Blur's does. The
+  // defaults are this app's own: 100 % is the card's golden vector, Radius 1 and Threshold 0 are
+  // the neutral ends. The order of the controls is Adobe's dialog's: Amount, Radius, Threshold.
+  params: [
+    {
+      key: 'amount',
+      label: 'Amount',
+      type: 'integer',
+      min: UNSHARP_MIN_AMOUNT,
+      max: UNSHARP_MAX_AMOUNT,
+      step: 1,
+      default: 100,
+      unit: 'percent',
+      slider: 'linear',
+    },
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'decimal',
+      decimals: 1,
+      min: SHARPEN_MIN_RADIUS,
+      max: SHARPEN_MAX_RADIUS,
+      step: 0.1,
+      default: 1,
+      unit: 'px',
+      slider: 'log',
+    },
+    {
+      key: 'threshold',
+      label: 'Threshold',
+      type: 'integer',
+      min: 0,
+      max: UNSHARP_MAX_THRESHOLD,
+      step: 1,
+      default: 0,
+      unit: 'none',
+      slider: 'linear',
+    },
+  ],
+  halo: (params) => gaussianHalo(params.radius),
+  // Where the Gaussian is the identity (0.1 and 0.2) the blur is the source, every difference is
+  // 0 and nothing moves, whatever Amount and Threshold are, so OK records nothing.
+  isIdentity: (params) => isGaussianIdentity(params.radius),
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `unsharp-mask.ts` as of PEWORK-246: the Gaussian of `gaussian.ts` algo 1 and an integer
+    // per-channel combine, alpha kept. The GPU form blurs on the GPU (byte-identical to the CPU
+    // blur) and runs the same combine over the bytes, so the two forms differ in nothing.
+    1: {
+      cpu: (raster, params) => unsharpMask(raster, params.amount, params.radius, params.threshold).data,
+      gpu: {
+        run: (runner, { data, width, height }, params) =>
+          unsharpMaskFromBlur(
+            data,
+            runner.gaussianBlur(data, width, height, params.radius),
+            params.amount,
+            params.threshold
+          ),
+      },
+    },
+  },
+} as const satisfies FilterDefinition;
+
+const highPassDefinition = {
+  type: 'other.high-pass',
+  label: 'High Pass',
+  menuPath: ['Filter', 'Other', 'High Pass…'],
+  kind: 'neighbourhood',
+  // Filter > Other > High Pass: Adobe's filter effects reference (last updated 4 Oct 2026, read on
+  // 12 Dec 2026 in the built-in browser; the fetch tool is refused with HTTP 403) lists High Pass
+  // under "Other filters" as retaining edge detail in a specified radius where sharp colour
+  // transitions occur and suppressing the rest. That confirms the name, the category and that it is
+  // a radius filter; it states no Radius range and no default, so those are this app's: Gaussian
+  // Blur's 0.1 to 64 in tenths, logarithmic slider, the same default. A dedicated High Pass page
+  // was not found.
+  params: [
+    {
+      key: 'radius',
+      label: 'Radius',
+      type: 'decimal',
+      decimals: 1,
+      min: SHARPEN_MIN_RADIUS,
+      max: SHARPEN_MAX_RADIUS,
+      step: 0.1,
+      default: 1,
+      unit: 'px',
+      slider: 'log',
+    },
+  ],
+  halo: (params) => gaussianHalo(params.radius),
+  // No setting is the identity: at 0.1 and 0.2 the blur is the source, and the result is 128 grey.
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `unsharp-mask.ts` as of PEWORK-246: the Gaussian of `gaussian.ts` algo 1, then
+    // `s - b + 128` per colour channel, alpha kept; the GPU form as for Unsharp Mask.
+    1: {
+      cpu: (raster, params) => highPass(raster, params.radius).data,
+      gpu: {
+        run: (runner, { data, width, height }, params) =>
+          highPassFromBlur(data, runner.gaussianBlur(data, width, height, params.radius)),
+      },
+    },
+  },
+} as const satisfies FilterDefinition;
+
 export const FILTER_REGISTRY = {
   [invertDefinition.type]: invertDefinition,
   [boxBlurDefinition.type]: boxBlurDefinition,
+  [gaussianBlurDefinition.type]: gaussianBlurDefinition,
+  [unsharpMaskDefinition.type]: unsharpMaskDefinition,
+  [highPassDefinition.type]: highPassDefinition,
 } as const satisfies Readonly<Record<string, FilterDefinition>>;
+
+/**
+ * The filters `Filter` offers as commands with a dialog, in menu order (PEWORK-245, FLT-06;
+ * PEWORK-246, FLT-07). Each sits at its definition's `menuPath`, and the header groups them by its
+ * middle item, in order of first appearance: Blur, Sharpen, Other. Box Blur is registered but not
+ * offered yet: its range is still to be confirmed against Photoshop's.
+ *
+ * Names, from Adobe's pages as read on 12 December 2026 by PEWORK-246's coordinator in the built-in
+ * browser (the fetch tool is refused by helpx.adobe.com with HTTP 403, so the implementer did not
+ * read them and relies on that reading):
+ * - `Filter ▸ Sharpen ▸ Unsharp Mask`, a dialog with Amount 1 to 500 %, Radius 0.1 to 250 pixels
+ *   and Threshold 0 to 255, applied with OK (last updated 23 February 2026):
+ *   https://helpx.adobe.com/photoshop/desktop/effects-filters/smart-filters/sharpen-images-with-unsharp-mask.html
+ *   Our Radius stops at 64 (see `unsharpMaskDefinition`).
+ * - `Filter ▸ Blur ▸ Gaussian Blur`, with a Radius control:
+ *   https://helpx.adobe.com/photoshop/desktop/effects-filters/blur-sharpen-filters/overview-of-adding-blur-to-images.html
+ *   (and https://helpx.adobe.com/photoshop/using/filter-effects-reference.html, not read).
+ * - `Filter ▸ Other ▸ High Pass`: listed under "Other filters" in Adobe's filter effects reference
+ *   (last updated 4 October 2026, read on 12 December 2026 in the built-in browser), "Retains edge
+ *   detail in specified radius where sharp color transitions occur, suppressing the rest":
+ *   https://helpx.adobe.com/photoshop/using/filter-effects-reference.html
+ *   The page gives no Radius range or default, so the app's own range stands.
+ */
+export const FILTER_MENU = [
+  'blur.gaussian',
+  'sharpen.unsharp-mask',
+  'other.high-pass',
+] as const satisfies readonly RegisteredFilterType[];
+export type FilterMenuType = (typeof FILTER_MENU)[number];
 
 export type RegisteredFilterType = keyof typeof FILTER_REGISTRY;
 

@@ -62,8 +62,16 @@ const Sponge: React.FC<{}> = () => {
   const active = toolName === 'sponge';
   const args = active ? (getToolArgs('sponge') as SpongeToolArgs | null) : null;
 
-  const pendingRef = useRef<SpongeToolArgs | null>(null);
+  // The slider values not yet written, and the newest args the store has published. A write is
+  // always `newest args + pending changes + this change`, never a copy of the args from the
+  // render a handler was created in, so no control can overwrite another's newer value.
+  const pendingRef = useRef<Partial<SpongeToolArgs> | null>(null);
+  const argsRef = useRef<SpongeToolArgs | null>(args);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    argsRef.current = args;
+  }, [args]);
 
   useEffect(() => {
     return () => {
@@ -79,55 +87,69 @@ const Sponge: React.FC<{}> = () => {
    *
    * A drag emits a `change` per step and each one is a `setToolArgs`, which calls
    * `saveLastSettings` — so an unthrottled slider persists settings on every frame of a
-   * drag. The pending payload is replaced wholesale rather than merged, so a value the user
-   * never moved cannot survive in the frame that flushes. This is `Tonal.tsx:88-98`,
-   * copied rather than shared because the two bars carry different args types and a shared
-   * helper would have to be generic over both to save one file.
+   * drag. Only the fields the user moved are kept as pending (a later move of the same field
+   * wins) and they are laid over the newest published args when the frame lands, so a value the
+   * user never moved is never written back from a stale render. The shape follows
+   * `publishSlider` in `Tonal.tsx`, copied rather than shared because the two bars carry different args
+   * types and a shared helper would have to be generic over both to save one file.
    *
-   * The `Mode` `<select>` and the `Vibrance` checkbox are NOT routed through here. They
-   * fire once per interaction rather than once per frame, and a dropdown or a switch whose
-   * state lags a frame reads as broken.
+   * The `Mode` `<select>` and the checkboxes are NOT routed through here. They fire once per
+   * interaction rather than once per frame, and a dropdown or a switch whose state lags a
+   * frame reads as broken. They write at once through `patch`, which carries any slider change
+   * still waiting for its frame, so neither kind of control can undo the other.
    */
-  const publishSlider = (next: SpongeToolArgs) => {
-    pendingRef.current = next;
+  const publishSlider = (changed: Partial<SpongeToolArgs>) => {
+    pendingRef.current = { ...pendingRef.current, ...changed };
 
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
-        if (pendingRef.current !== null) setToolArgs(pendingRef.current);
-        pendingRef.current = null;
         rafIdRef.current = null;
+        const pending = pendingRef.current;
+        pendingRef.current = null;
+        if (pending !== null && argsRef.current !== null) {
+          setToolArgs({ ...argsRef.current, ...pending, toolName: 'sponge' });
+        }
       });
     }
   };
 
   if (!args) return null;
 
-  const patch = (next: SpongeToolArgs) => setToolArgs({ ...next, toolName: 'sponge' });
+  /** A one-shot control writes at once, carrying any slider change still waiting for its frame. */
+  const patch = (changed: Partial<SpongeToolArgs>) => {
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    setToolArgs({ ...(argsRef.current ?? args), ...pending, ...changed, toolName: 'sponge' });
+  };
 
   const handleModeChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value;
     if (!isSpongeMode(value)) return;
-    patch({ ...args, mode: value });
+    patch({ mode: value });
   };
 
   const handleVibranceChange = (event: ChangeEvent<HTMLInputElement>) => {
-    patch({ ...args, vibrance: event.target.checked });
+    patch({ vibrance: event.target.checked });
   };
 
   const handleSceneLinearChange = (event: ChangeEvent<HTMLInputElement>) => {
-    patch({ ...args, sceneLinear: event.target.checked });
+    patch({ sceneLinear: event.target.checked });
   };
 
   const handleFlowChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, flow: Number(event.target.value) });
+    publishSlider({ flow: Number(event.target.value) });
   };
 
   const handleSizeChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, size: Number(event.target.value) });
+    publishSlider({ size: Number(event.target.value) });
   };
 
   const handleHardnessChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, hardness: Number(event.target.value) });
+    publishSlider({ hardness: Number(event.target.value) });
   };
 
   return (

@@ -55,11 +55,15 @@ non-destructive case as its default behavior.
   resized bounds during the drag and after release. The grid geometry and pixels, plus the crop
   outline pixels, must repaint within two animation frames after a pointer update. Re-entering Crop
   uses the same rendering path and visual treatment as the first selection.
-- Applying the crop changes the document frame without resampling the layer pixels or changing the
-  current apparent workspace zoom, within the app's existing effective zoom range of 10%–1600%. If
-  preserving apparent scale would cross a zoom limit, the limit takes precedence. It must not
-  automatically fit the document to the screen. This is an app contract; the Adobe pages above do
-  not specify post-apply viewport zoom behavior.
+- At zero degrees, applying the crop changes the document frame without resampling layer pixels;
+  at nonzero rotation, crop commit also applies an affine transform to each layer. For ordinary
+  manual zoom, the app bounds apparent magnification from a document-size-dependent minimum (the
+  shorter document edge spans one physical display pixel) through a maximum of 3200%. A view that
+  was Fit On Screen, already carried a minimum-zoom override, or was already below the ordinary
+  minimum keeps its apparent scale through the crop. For other views, a zoom limit takes precedence
+  if preserving the scale would cross it. Cropping must not automatically fit the document to the
+  screen. This is an app contract; the Adobe pages above do not specify post-apply viewport zoom
+  behavior.
 - In the axis-aligned flow, widening the crop back to earlier source bounds and applying it must
   recover the unchanged original pixels exactly, provided the requested frame is within the app's
   crop commit limit. Pixels beyond all retained source bounds remain transparent, per

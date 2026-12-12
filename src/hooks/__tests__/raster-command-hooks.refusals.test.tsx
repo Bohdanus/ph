@@ -104,6 +104,25 @@ const renderAndRun = async <T,>(
   };
 };
 
+const renderFilterGalleryAndApply = async () => {
+  const { result } = renderHook(() => useFilterGallery());
+  // Preview and Apply are separate user events. Flush the preview's draft-version render before
+  // asking Apply to use the current callback; combining both calls in one act exercises a stale
+  // render rather than the panel's real interaction.
+  act(() => {
+    result.current.previewStack(invertStack);
+  });
+  let returned!: RasterCommandResult;
+  await act(async () => {
+    returned = await result.current.applyStack(invertStack);
+  });
+  return {
+    result: returned,
+    shown: result.current.status,
+    known: result.current.refusal,
+  };
+};
+
 const footerReason = (footer: ReturnType<typeof useCommandStatus>) => {
   if (!footer) return null;
   // The footer shows a reason only in the scope it was reported for, which is the current one here.
@@ -140,18 +159,7 @@ const SUBJECTS: readonly Subject[] = [
   },
   {
     name: 'Filter Gallery Apply',
-    run: () =>
-      renderAndRun(
-        useFilterGallery,
-        // Apply commits the stack previewed on the active layer (PEWORK-240), so it previews first,
-        // as the panel always has.
-        (hook) => {
-          hook.previewStack(invertStack);
-          return hook.applyStack(invertStack);
-        },
-        (hook) => hook.status,
-        (hook) => hook.refusal
-      ),
+    run: renderFilterGalleryAndApply,
     writes: () => updateLayerByTool.mock.calls.length,
     target: updateTarget,
     failedCode: 'commit-refused',
@@ -176,7 +184,15 @@ const PRECHECKED: readonly [RasterCommandRefusalCode, () => void][] = [
   ['no-pixels', () => (storeState.layers = { a: layer('a', { bitmap: null }) })],
   [
     'over-pixel-limit',
-    () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4100, height: 4100 } }) }),
+    () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 5001, height: 5000 } }) }),
+  ],
+  [
+    'selection-over-pixel-limit',
+    () => {
+      storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+      storeState.selections = [selection];
+      storeState.activeSelectionId = 'sel-1';
+    },
   ],
   ['locked', () => (storeState.layers = { a: layer('a', { locked: true }) })],
   ['pending-preview', () => (storeState.previewLayers.current = { a: { toolArgs: { toolName: 'levels' } } })],
@@ -255,6 +271,27 @@ describe.each(SUBJECTS)('$name', (subject) => {
       expect(subject.writes()).toBe(0);
     }
   );
+
+  it('runs on a 24 megapixel layer taken whole, with one write and no reason', async () => {
+    storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+    const { result, shown, known } = await subject.run();
+    expect(result).toEqual({ ok: true });
+    expect(shown).toBeNull();
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
+
+  it('runs inside a selection on a layer at the selection limit, with one write and no reason', async () => {
+    storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4096, height: 4096 } }) };
+    // The snapshot reads the selection's placement, which the refusal-only fixture leaves out.
+    storeState.selections = [{ ...selection, pos: { x: 0, y: 0, width: 4096, height: 4096 } }];
+    storeState.activeSelectionId = 'sel-1';
+    const { result, shown, known } = await subject.run();
+    expect(result).toEqual({ ok: true });
+    expect(shown).toBeNull();
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
 
   it('refuses with stage-failed when the layer cannot be staged for the selection', async () => {
     storeState.selections = [selection];
@@ -347,9 +384,13 @@ describe('Filter Gallery specifics', () => {
     const { result } = renderHook(() => useFilterGallery());
     expect(result.current.refusal).toBeNull();
     let applied!: RasterCommandResult;
-    await act(async () => {
+    act(() => {
       expect(result.current.previewStack(invertStack)).toEqual({ ok: true });
+    });
+    act(() => {
       expect(result.current.previewStack(invertStack), 'its own preview is not a refusal').toEqual({ ok: true });
+    });
+    await act(async () => {
       applied = await result.current.applyStack(invertStack);
     });
     expect(applied).toEqual({ ok: true });

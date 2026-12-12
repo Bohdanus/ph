@@ -25,6 +25,7 @@ import {
   legacyLayerSourceFromItem,
   layerPropertyKeyFor,
   operationForTool,
+  resolveItemProcessor,
   sourceToRuntimeLayer,
   convertLayer,
   UnsupportedHistoryFeatureError,
@@ -1473,6 +1474,20 @@ function hasCanonicalKeys(operation: object, expected: readonly string[]): boole
   return keys.length === expected.length && expected.every((key) => keys.includes(key));
 }
 
+/**
+ * The version the legacy entry recorded for `toolName` (absent is 1), or the reason it cannot be
+ * honoured. The durable operation must carry exactly this: a plan is graded against the entry's own
+ * record, never against whatever the registry has moved on to.
+ */
+function recordedProcessorVersion(entry: HistoryItem, toolName: string): number | string {
+  try {
+    return resolveItemProcessor(entry, toolName).version;
+  } catch (error) {
+    if (error instanceof UnsupportedHistoryFeatureError) return error.message;
+    throw error;
+  }
+}
+
 function retainedToolOperationProblem(
   operation: DurableOperation,
   entry: HistoryItem,
@@ -1495,10 +1510,13 @@ function retainedToolOperationProblem(
     if (filter.toolName !== legacyArgs.toolName) {
       return 'the durable filter tool name does not match the legacy entry';
     }
-    const processor = findToolProcessor(filter.toolName);
-    if (!processor) return 'the durable filter names a tool the processor table does not register';
-    if (filter.version !== processor.replay.version) {
-      return 'the durable filter version does not match the registered processor';
+    if (!findToolProcessor(filter.toolName)) {
+      return 'the durable filter names a tool the processor table does not register';
+    }
+    const expected = recordedProcessorVersion(entry, filter.toolName);
+    if (typeof expected === 'string') return expected;
+    if (filter.version !== expected) {
+      return 'the durable filter version does not match the version the legacy entry recorded';
     }
     return sameJsonValue(filter.args, legacyArgs) ? null : 'the durable filter arguments do not match the legacy entry';
   }
@@ -1535,10 +1553,13 @@ function retainedToolOperationProblem(
     if (operation.processorId !== legacyArgs.toolName) {
       return 'the durable processor id does not match the legacy entry';
     }
-    const processor = findToolProcessor(operation.processorId as ToolName);
-    if (!processor) return 'the durable processor id is not a registered tool';
-    if (operation.version !== processor.replay.version) {
-      return 'the durable processor version does not match the registered processor';
+    if (!findToolProcessor(operation.processorId as ToolName)) {
+      return 'the durable processor id is not a registered tool';
+    }
+    const expected = recordedProcessorVersion(entry, operation.processorId);
+    if (typeof expected === 'string') return expected;
+    if (operation.version !== expected) {
+      return 'the durable processor version does not match the version the legacy entry recorded';
     }
     return sameJsonValue(operation.args, legacyArgs)
       ? null

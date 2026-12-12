@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  applyFilterStackV2,
   applyFilterStackV2Cpu,
   clampFilterParam,
   FilterContractError,
   filterStackForApply,
+  isIdentityFilterStack,
   normalizeFilterStackV2,
   readStoredFilterStack,
   replaceByCoverage,
@@ -13,6 +15,9 @@ import {
 } from '../filter-contract.ts';
 import { applyFilterStackCpu, normalizeFilterStack, type FilterStack } from '../filter-stack.ts';
 import { boxBlur } from '../box-blur.ts';
+import { gaussianBlurRgba8 } from '../gaussian.ts';
+import { highPass, unsharpMask } from '../unsharp-mask.ts';
+import { getFilterDefinition } from '../filter-registry.ts';
 
 /** PEWORK-241 (FLT-03): filter contract v2, its two readers and the selection's coverage step. */
 
@@ -153,7 +158,16 @@ describe('normalizeFilterStackV2 (lenient: what a panel holds)', () => {
   });
 
   it('snaps to the step without leaving the range', () => {
-    const schema = { key: 'k', type: 'integer', min: 0, max: 10, step: 4, default: 4, unit: 'none' } as const;
+    const schema = {
+      key: 'k',
+      label: 'K',
+      type: 'integer',
+      min: 0,
+      max: 10,
+      step: 4,
+      default: 4,
+      unit: 'none',
+    } as const;
     expect(clampFilterParam(10, schema)).toBe(8);
     expect(clampFilterParam(5, schema)).toBe(4);
     expect(clampFilterParam(-1, schema)).toBe(0);
@@ -277,5 +291,181 @@ describe('applyFilterStackV2Cpu', () => {
     expect(hidden).not.toBe(raster);
     applyFilterStackV2Cpu(raster, 3, 1, stackV2([box(1), invert()]), new Uint8Array([0, 128, 255]));
     expect([...raster]).toEqual([...copy]);
+  });
+});
+
+describe('decimal parameters (PEWORK-245: Gaussian Blur’s radius)', () => {
+  const gaussian = (radius: unknown, id = 'g') =>
+    ({ id, type: 'blur.gaussian', algo: 1, enabled: true, params: { radius } }) as never;
+  const radiusSchema = getFilterDefinition('blur.gaussian').params[0]!;
+
+  it('accepts every tenth from 0.1 to 64, each as the double nearest it', () => {
+    for (let tenths = 1; tenths <= 640; tenths++) {
+      expect(() => readStoredFilterStack(stackV2([gaussian(tenths / 10)])), `${tenths / 10}`).not.toThrow();
+    }
+  });
+
+  it.each([
+    ['below the range', 0],
+    ['above the range', 64.1],
+    ['off the step', 2.35],
+    ['a near-miss of a tenth', 0.1 + 0.2],
+    ['a string', '2.3'],
+    ['not finite', Number.POSITIVE_INFINITY],
+  ])('refuses a radius %s', (_label, radius) => {
+    expect(refusal(stackV2([gaussian(radius)])).code).toBe('bad-param');
+  });
+
+  it('names the type and the grid in the refusal', () => {
+    expect(refusal(stackV2([gaussian(2.35)])).message).toBe(
+      'Filter entry 0 ("g"): "radius" is 2.35; it must be a number with at most 1 decimal from 0.1 to 64 in steps of 0.1.'
+    );
+  });
+
+  it('clamps and snaps to the double the strict reader accepts', () => {
+    expect(clampFilterParam(0.1 + 0.2, radiusSchema)).toBe(0.3);
+    expect(clampFilterParam(2.34, radiusSchema)).toBe(2.3);
+    expect(clampFilterParam(2.36, radiusSchema)).toBe(2.4);
+    expect(clampFilterParam(0, radiusSchema)).toBe(0.1);
+    expect(clampFilterParam(1000, radiusSchema)).toBe(64);
+    expect(clampFilterParam('x', radiusSchema)).toBe(1);
+    for (let tenths = 0; tenths <= 700; tenths += 7) {
+      const value = clampFilterParam(tenths / 10 + 0.04, radiusSchema);
+      expect(() => readStoredFilterStack(stackV2([gaussian(value)])), `${value}`).not.toThrow();
+    }
+  });
+});
+
+describe('identity stacks and the run hook', () => {
+  const gaussian = (radius: number, enabled = true) =>
+    ({ id: `g${radius}`, type: 'blur.gaussian', algo: 1, enabled, params: { radius } }) as const;
+
+  it('calls a stack the identity only when every enabled filter is', () => {
+    expect(isIdentityFilterStack(stackV2([]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.1), gaussian(0.2)]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.1), gaussian(5, false)]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([gaussian(0.3)]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([invert()]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([box(1)]))).toBe(false);
+  });
+
+  it('runs Gaussian Blur algo 1 as gaussian.ts does, then the selection once', () => {
+    const raster = new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 10, 20, 30, 0]);
+    const whole = gaussianBlurRgba8(raster, 2, 2, 1.5);
+    expect(applyFilterStackV2Cpu(raster, 2, 2, stackV2([gaussian(1.5)]), null)).toEqual(whole);
+    const masked = applyFilterStackV2Cpu(raster, 2, 2, stackV2([gaussian(1.5)]), new Uint8Array([255, 0, 0, 255]));
+    expect([...masked.slice(0, 4)]).toEqual([...whole.slice(0, 4)]);
+    expect([...masked.slice(4, 12)]).toEqual([...raster.slice(4, 12)]);
+  });
+
+  it('runs every enabled filter through the given run, in order, with the stored edge', () => {
+    const seen: string[] = [];
+    const out = applyFilterStackV2(
+      new Uint8ClampedArray([1, 2, 3, 4]),
+      1,
+      1,
+      stackV2([invert(), gaussian(2, false), gaussian(3)]),
+      null,
+      (algorithm, raster, params, edge) => {
+        seen.push(`${JSON.stringify(params)} ${edge}`);
+        return algorithm.cpu(raster, params, edge);
+      }
+    );
+    expect(seen).toEqual(['{} clamp', '{"radius":3} clamp']);
+    expect([...out]).toEqual([254, 253, 252, 4]);
+  });
+});
+
+describe('integer parameters and the sharpening filters (PEWORK-246)', () => {
+  const unsharp = (params: Record<string, unknown>, id = 'u') =>
+    ({ id, type: 'sharpen.unsharp-mask', algo: 1, enabled: true, params }) as never;
+  const highPassEntry = (radius: unknown, id = 'h') =>
+    ({ id, type: 'other.high-pass', algo: 1, enabled: true, params: { radius } }) as never;
+  const good = { amount: 100, radius: 1, threshold: 0 };
+  const unsharpSchemas = getFilterDefinition('sharpen.unsharp-mask').params;
+  const amountSchema = unsharpSchemas[0]!;
+  const thresholdSchema = unsharpSchemas[2]!;
+
+  it('reads both ends of every Unsharp Mask range, and High Pass’s radius', () => {
+    for (const params of [
+      { amount: 1, radius: 0.1, threshold: 0 },
+      { amount: 500, radius: 64, threshold: 255 },
+      { amount: 250, radius: 2.5, threshold: 17 },
+    ]) {
+      expect(readStoredFilterStack(stackV2([unsharp(params)]))).toEqual(stackV2([unsharp(params)]));
+    }
+    expect(() => readStoredFilterStack(stackV2([highPassEntry(0.1)]))).not.toThrow();
+    expect(() => readStoredFilterStack(stackV2([highPassEntry(64)]))).not.toThrow();
+  });
+
+  it.each([
+    ['an Amount of 0', { ...good, amount: 0 }],
+    ['an Amount of 501', { ...good, amount: 501 }],
+    ['a fractional Amount', { ...good, amount: 100.5 }],
+    ['a string Amount', { ...good, amount: '100' }],
+    ['a Threshold of -1', { ...good, threshold: -1 }],
+    ['a Threshold of 256', { ...good, threshold: 256 }],
+    ['a fractional Threshold', { ...good, threshold: 0.5 }],
+    ['a Radius of 0.05', { ...good, radius: 0.05 }],
+    ['a Radius of 64.1', { ...good, radius: 64.1 }],
+    ['a Radius off the tenth', { ...good, radius: 2.35 }],
+    ['a missing Threshold', { amount: 100, radius: 1 }],
+    ['a missing Amount', { radius: 1, threshold: 0 }],
+    ['an extra parameter', { ...good, gamma: 1 }],
+  ])('refuses %s as a bad parameter', (_label, params) => {
+    expect(refusal(stackV2([unsharp(params)])).code).toBe('bad-param');
+  });
+
+  it('refuses a High Pass with an Amount it does not have, and a radius outside its range', () => {
+    const withAmount = { id: 'h', type: 'other.high-pass', algo: 1, enabled: true, params: { amount: 100, radius: 1 } };
+    expect(refusal(stackV2([withAmount as never])).code).toBe('bad-param');
+    expect(refusal(stackV2([highPassEntry(0)])).code).toBe('bad-param');
+    expect(refusal(stackV2([highPassEntry(65)])).code).toBe('bad-param');
+  });
+
+  it('names an integer parameter and its range in the refusal', () => {
+    expect(refusal(stackV2([unsharp({ ...good, amount: 501 })])).message).toBe(
+      'Filter entry 0 ("u"): "amount" is 501; it must be an integer from 1 to 500 in steps of 1.'
+    );
+  });
+
+  it('clamps and snaps a value to a whole number inside the range', () => {
+    expect(clampFilterParam(12.7, amountSchema)).toBe(13);
+    expect(clampFilterParam(600, amountSchema)).toBe(500);
+    expect(clampFilterParam(-3, amountSchema)).toBe(1);
+    expect(clampFilterParam('x', amountSchema)).toBe(100);
+    expect(clampFilterParam(300, thresholdSchema)).toBe(255);
+    expect(clampFilterParam(-3, thresholdSchema)).toBe(0);
+    expect(clampFilterParam(4.4, thresholdSchema)).toBe(4);
+    expect(clampFilterParam(undefined, thresholdSchema)).toBe(0);
+  });
+
+  it('calls Unsharp Mask the identity only where its Gaussian is, and High Pass never', () => {
+    expect(isIdentityFilterStack(stackV2([unsharp({ amount: 500, radius: 0.1, threshold: 0 })]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([unsharp({ amount: 1, radius: 0.2, threshold: 255 })]))).toBe(true);
+    expect(isIdentityFilterStack(stackV2([unsharp({ ...good, radius: 0.3 })]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([unsharp({ ...good, threshold: 255 })]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([highPassEntry(0.1)]))).toBe(false);
+    expect(isIdentityFilterStack(stackV2([highPassEntry(0.2)]))).toBe(false);
+    expect(
+      isIdentityFilterStack(stackV2([unsharp({ amount: 500, radius: 0.1, threshold: 0 }), highPassEntry(1)]))
+    ).toBe(false);
+  });
+
+  it('runs both algo 1 as unsharp-mask.ts does, then the selection once', () => {
+    const raster = new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 10, 20, 30, 0]);
+    const image = { width: 2, height: 2, data: raster };
+    const covered = new Uint8Array([255, 0, 0, 255]);
+    const cases = [
+      [unsharp({ amount: 300, radius: 1.5, threshold: 10 }), unsharpMask(image, 300, 1.5, 10).data],
+      [highPassEntry(1.5), highPass(image, 1.5).data],
+    ] as const;
+    for (const [entry, whole] of cases) {
+      expect(applyFilterStackV2Cpu(raster, 2, 2, stackV2([entry]), null)).toEqual(whole);
+      const masked = applyFilterStackV2Cpu(raster, 2, 2, stackV2([entry]), covered);
+      expect([...masked.slice(0, 4)]).toEqual([...whole.slice(0, 4)]);
+      expect([...masked.slice(4, 12)]).toEqual([...raster.slice(4, 12)]);
+      expect([...masked.slice(12, 16)]).toEqual([...whole.slice(12, 16)]);
+    }
   });
 });

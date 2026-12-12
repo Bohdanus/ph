@@ -40,6 +40,9 @@ import * as ts from 'typescript';
 const E2E_DIR = fileURLToPath(new URL('../../', import.meta.url));
 /** `<repo>`, with a trailing separator; every set below is keyed by a slice of it. */
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+/** Benchmark helpers live outside the E2E TypeScript project. */
+const BENCH_DIR = join(REPO_ROOT, 'scripts', 'e2e-bench');
+const LEGACY_BENCH_DIR = join(E2E_DIR, 'bench');
 /** The e2e TypeScript project: an input this gate does not own and did not write. */
 const E2E_TSCONFIG = join(REPO_ROOT, 'tsconfig.e2e.json');
 
@@ -56,9 +59,63 @@ const E2E_TSCONFIG = join(REPO_ROOT, 'tsconfig.e2e.json');
  */
 const TEST_SUPPORT_DIRECTORIES = new Set(['__tests__']);
 
-const isSuiteFile = (name: string): boolean => name.endsWith('.spec.ts') || name.endsWith('.test.ts');
+/**
+ * Files that are ENTRY POINTS of a test runner, not modules a unit test could import.
+ *
+ * `*.spec.ts` and `*.test.ts` are Playwright specs and Vitest tests: loading one registers tests,
+ * so they are the thing that runs, never a dependency of something else that runs.
+ *
+ * `*.bench.ts` is the same kind of file. The benchmarks in `scripts/e2e-bench/` import `test` from
+ * `@playwright/test` and call `test()` or `test.describe()` at module scope; only
+ * `scripts/e2e-bench/playwright.bench.config.ts` collects them (its `testMatch` is the glob for every
+ * `.bench.ts` file under it). Under Vitest, importing one throws "Playwright Test did not expect
+ * test() to be called here", which is why no unit test can reach it and why requiring it would
+ * make this gate unsatisfiable rather than strict. They are named by suffix, not listed, so a
+ * benchmark added tomorrow is covered by the same rule, and `callsPlaywrightTestAtModuleScope`
+ * below refuses a `.bench.ts` that does not actually behave like an entry point, so the suffix
+ * cannot be used to hide an ordinary module.
+ *
+ * The E2E helper universe remains under `e2e/`; the separate benchmark module universe is
+ * enumerated from `scripts/e2e-bench/` below. Its plain modules stay reachable from their unit tests.
+ */
+const isSuiteFile = (name: string): boolean =>
+  name.endsWith('.spec.ts') || name.endsWith('.test.ts') || name.endsWith('.bench.ts');
 const isModuleFile = (name: string): boolean => name.endsWith('.ts') && !isSuiteFile(name);
 const isUnitTestFile = (name: string): boolean => name.endsWith('.unit.test.ts');
+
+/**
+ * Whether `source` imports `test` from `@playwright/test` and calls it (`test(...)`,
+ * `test.describe(...)`, `test.skip(...)`) as a top-level statement. That is the property that makes
+ * a file impossible to import from Vitest, and so the only thing that justifies `isSuiteFile`
+ * excluding a `.bench.ts` from the module universe. Read through the TypeScript parser for the
+ * same reason `relativeImportsOf` is: a comment that says `test()` must not count.
+ */
+function callsPlaywrightTestAtModuleScope(source: string): boolean {
+  const file = ts.createSourceFile('entry.ts', source, ts.ScriptTarget.Latest, true);
+  const importsTest = file.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) return false;
+    if (statement.moduleSpecifier.text !== '@playwright/test') return false;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) return false;
+    return clause.namedBindings.elements.some(
+      (element) =>
+        !element.isTypeOnly && element.name.text === 'test' && (element.propertyName ?? element.name).text === 'test'
+    );
+  });
+  if (!importsTest) return false;
+
+  // `test.describe.configure({...})` is a call on a property access on a property access on `test`.
+  const rootOf = (expression: ts.Expression): ts.Expression => {
+    let current = expression;
+    while (ts.isCallExpression(current) || ts.isPropertyAccessExpression(current)) current = current.expression;
+    return current;
+  };
+  return file.statements.some((statement) => {
+    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
+    const root = rootOf(statement.expression);
+    return ts.isIdentifier(root) && root.text === 'test';
+  });
+}
 
 /** The basename of a repo-relative path. */
 const basename = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -208,6 +265,15 @@ function closeOverDisk(roots: readonly string[]): Set<string> {
 // ENUMERATION ONE: the directory walk. This is the input the gate decides on.
 const WALKED_MODULES = walkTypeScript(E2E_DIR, TEST_SUPPORT_DIRECTORIES, isModuleFile);
 const WALKED_UNIT_TESTS = walkTypeScript(E2E_DIR, new Set<string>(), isUnitTestFile);
+const WALKED_BENCH_MODULES = walkTypeScript(BENCH_DIR, TEST_SUPPORT_DIRECTORIES, isModuleFile);
+const WALKED_BENCH_UNIT_TESTS = walkTypeScript(BENCH_DIR, new Set<string>(), isUnitTestFile);
+const BENCH_MODULES_REACHABLE_FROM_TESTS = closeOverDisk(WALKED_BENCH_UNIT_TESTS);
+const BENCH_MODULES_UNREACHABLE_FROM_TESTS = WALKED_BENCH_MODULES.filter(
+  (module) => !BENCH_MODULES_REACHABLE_FROM_TESTS.has(module)
+);
+const LEGACY_BENCHMARKS = existsSync(LEGACY_BENCH_DIR)
+  ? walkTypeScript(LEGACY_BENCH_DIR, new Set<string>(), (name) => name.endsWith('.bench.ts'))
+  : [];
 
 // ENUMERATION TWO: the e2e TypeScript project. Nothing above shares code with this.
 const PROJECT_FILES = e2eProjectFiles();
@@ -349,6 +415,106 @@ describe('the reachability walk', () => {
     );
     expect(reachedOnlyTransitively.length, 'no module is reached only transitively any more').toBeGreaterThan(0);
     expect(reachedOnlyTransitively).toContain('e2e/global-setup/lock-warning.ts');
+  });
+});
+
+describe('the suite-file rule', () => {
+  it.each([
+    // Positive controls: runner entry points are suites, not modules.
+    ['canvas-helpers.spec.ts', true],
+    ['screenshot-scale.unit.test.ts', true],
+    ['filter-cost.bench.ts', true],
+    ['x.bench.ts', true],
+    // Negative controls: neighbours in scripts/e2e-bench/ that are ordinary modules, and near misses.
+    ['process-memory.ts', false],
+    ['filter-cost-page.ts', false],
+    ['webgl2-gaussian-prototype.ts', false],
+    ['playwright.bench.config.ts', false],
+    ['bench.ts', false],
+    ['workbench.ts', false],
+    ['my.benchmark.ts', false],
+    ['x.bench.ts.bak', false],
+    ['x.bench.tsx', false],
+    ['bench.config.ts', false],
+  ])('classifies %s as a suite file: %s', (name, expected) => {
+    expect(isSuiteFile(name)).toBe(expected);
+  });
+
+  it('keeps a benchmark out of the module universe and its neighbours in it', () => {
+    expect(isModuleFile('filter-cost.bench.ts')).toBe(false);
+    expect(isModuleFile('process-memory.ts')).toBe(true);
+    expect(isModuleFile('playwright.bench.config.ts')).toBe(true);
+    // Not TypeScript at all, so never a module whatever its name contains.
+    expect(isModuleFile('x.bench.ts.bak')).toBe(false);
+  });
+
+  it('leaves no benchmark entry point in the enumerated universe, and no ordinary module out of it', () => {
+    expect(WALKED_MODULES.filter((module) => module.endsWith('.bench.ts'))).toEqual([]);
+    expect(WALKED_BENCH_MODULES.filter((module) => module.endsWith('.bench.ts'))).toEqual([]);
+    expect(WALKED_BENCH_MODULES).toContain('scripts/e2e-bench/process-memory.ts');
+    expect(WALKED_BENCH_MODULES).toContain('scripts/e2e-bench/playwright.bench.config.ts');
+    expect(BENCH_MODULES_UNREACHABLE_FROM_TESTS).toEqual([]);
+    expect(LEGACY_BENCHMARKS).toEqual([]);
+  });
+
+  it('accepts only a .bench.ts that really calls Playwright test() at module scope', () => {
+    // Every benchmark on disk must be an entry point, so the suffix cannot hide a module.
+    const benchmarks = walkTypeScript(BENCH_DIR, new Set<string>(), (name) => name.endsWith('.bench.ts'));
+    for (const benchmark of benchmarks) {
+      expect(
+        callsPlaywrightTestAtModuleScope(readFileSync(join(REPO_ROOT, benchmark), 'utf8')),
+        `${benchmark} does not call Playwright test() at module scope, so it is importable and must be reachable`
+      ).toBe(true);
+    }
+  });
+
+  describe('callsPlaywrightTestAtModuleScope', () => {
+    const IMPORT = "import { test } from '@playwright/test';\n";
+
+    it('says yes for test(), test.describe() and a chained configure call at the top level', () => {
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}test('a', async () => {});`)).toBe(true);
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}test.describe('a', () => {});`)).toBe(true);
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}test.describe.configure({ mode: 'serial' });`)).toBe(true);
+      expect(
+        callsPlaywrightTestAtModuleScope("import { chromium, expect, test } from '@playwright/test';\ntest.skip(true);")
+      ).toBe(true);
+    });
+
+    it('says no for a module that never calls test', () => {
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}export const x = 1;`)).toBe(false);
+      expect(callsPlaywrightTestAtModuleScope('export const run = () => 1;')).toBe(false);
+    });
+
+    it('says no when the top-level calls are to something other than test', () => {
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}console.log('x');\nsetup();`)).toBe(false);
+    });
+
+    it('says no when the call is only inside a function, so importing the module is harmless', () => {
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}export function later() { test('a', () => {}); }`)).toBe(false);
+    });
+
+    it('says no when `test` is not Playwright’s: not imported, imported as a type, or from elsewhere', () => {
+      expect(callsPlaywrightTestAtModuleScope("test('a', () => {});")).toBe(false);
+      expect(
+        callsPlaywrightTestAtModuleScope("import { type test } from '@playwright/test';\ntest('a', () => {});")
+      ).toBe(false);
+      expect(
+        callsPlaywrightTestAtModuleScope("import type { test } from '@playwright/test';\ntest('a', () => {});")
+      ).toBe(false);
+      expect(
+        callsPlaywrightTestAtModuleScope("import { other as test } from '@playwright/test';\ntest('a', () => {});")
+      ).toBe(false);
+      expect(callsPlaywrightTestAtModuleScope("import { test } from 'vitest';\ntest('a', () => {});")).toBe(false);
+      expect(
+        callsPlaywrightTestAtModuleScope("import { test as base } from '@playwright/test';\nbase('a', () => {});")
+      ).toBe(false);
+    });
+
+    it('is not fooled by a call that only appears in a comment or a string', () => {
+      expect(callsPlaywrightTestAtModuleScope(`${IMPORT}// test('a', () => {});\nexport const s = "test('a')";`)).toBe(
+        false
+      );
+    });
   });
 });
 

@@ -6,7 +6,7 @@ migration. The existing two-history model is described once, in
 [`../ARCHITECTURE.md`](../ARCHITECTURE.md#two-history-systems); this file only states what
 new raster work must and must not do against it.
 
-Status: **proposed**. Nothing here is admitted until the current owner of the shared
+Status: **proposed**, except the pending-edit module in the last section (PH-03), which is implemented. Nothing here is admitted until the current owner of the shared
 history files hands over an exact write set and base (see
 [Handoff](#handoff-required-before-integration)).
 
@@ -107,9 +107,79 @@ any application wiring starts:
 
 Isolated mathematics and prototype design may proceed without this handoff.
 
+## Pending edits after pointer-up (PH-03)
+
+A result computed off the main thread is not ready at pointer-up. `src/engine/history/edit-admission.ts`
+owns the edit from then until its one history append; it writes no pixels and no history of its own.
+
+- **States.** `preview`, `prepared` (the result is in memory, not recoverable, not saved),
+  `acknowledging` (being made recoverable), `committing` (the synchronous append, which nothing can
+  interrupt), then `committed` or `aborted`. The outcome reports `durability: 'memory'` or
+  `'recoverable'` and never "saved": persistent checkpointing is PH-10/11's to report.
+- **Identity.** Every publication (each preview, the move to `prepared`, the append) rechecks an
+  `EditIdentity` against the host's live one: document, document and branch revision, history
+  index, layer, layer and selection revision, algorithm version, frozen source revision. A
+  mismatch, or a host refusal such as a locked layer, aborts it and rolls the consumer's preview
+  back through `onAbort`.
+- **One append.** `commit` is idempotent; a duplicate or late reply returns the first outcome. An
+  aborted operation publishes nothing, and an `abort` from inside the append is refused.
+- **Sessions.** One `EditAdmission` per provider; `dispose` aborts only its own operations, and a
+  session has one pending operation (a newer one supersedes it).
+- **Pointer to pending, without a gap.** `usePaintStroke` with `holdClaimOnCommit` keeps the document
+  claim through `onCommit`; if that returns a `PendingStrokeEdit` (`beginPendingStrokeEdit`) the
+  claim is transferred to it (`transferDocumentGestureToOperation`) instead of released. Only the
+  operation's ticket releases it. Every other tool is unchanged: the claim is still released before
+  a synchronous `onCommit`.
+- **Cancel, not queue.** While a pending edit holds the claim, a matching document-mutating
+  shortcut, Undo/Redo, a history rewind or a tool switch cancels it
+  (`refuseWhileDocumentGestureOpen`, `cancelDocumentOperation`). The action itself is dropped, never
+  replayed. A pointer gesture is never cancelled this way.
+- **Writing history.** The history writers refuse while a claim is held, so the consumer releases it
+  inside `commit`'s `append`, just before the append (`PendingStrokeHandle.releaseClaim`).
+
+Not built: any consumer (no tool is asynchronous yet), the worker client's use of it, and the
+recoverable acknowledgment, which needs PH-10/11. Worker identity (`worker-protocol.ts`) and this
+identity are separate: the worker drops replies from a replaced worker, this module drops results for
+a changed document.
+
+## Active stroke journal (PEWORK-254)
+
+`src/engine/history/active-stroke-journal.ts` is the contract for replaying a stroke interrupted by
+device loss, as a pure model with nothing importing it. It proves the contract, not that a real GPU is
+deterministic across a device recreation (untested). Every figure is pinned in
+`src/engine/history/__tests__/active-stroke-journal.test.ts`.
+
+- **Format.** A 36-byte header ("ASJ1", version, tool, flags and state, base revision, RNG seed, sample
+  count, checkpoint reference, frozen-input digest, first-sample index, checksum) and 24-byte samples
+  (x, y, pressure, azimuth, altitude, dt as f32). Decoding is strict: magic, version, tool, flags,
+  length, checkpoint flag, checksum and bound.
+- **Bound.** 16 KiB for the whole journal: 681 samples, which is 2.84 s at 240 Hz and 0.68 s at
+  1000 Hz. A live stroke must use the f32 sample `append` returns, or it differs from its own replay.
+- **Overflow.** A tool that declares itself resample-safe is compacted (every second sample dropped,
+  dt folded) and the journal is flagged, so its replay is no longer exact. Any other tool is
+  checkpointed: the caller flushes the in-progress tiles and the tool's carried state (smudge pickup,
+  clone offset, generator state) to a snapshot and the journal keeps only the tail and the absolute
+  index of its first sample. A replay from tiles alone, or with the index restarted, diverges.
+- **Frozen inputs.** A journal cannot begin without every input its tool class reads (parameters, the
+  pre-stroke snapshot, selection and mask, document transform, plus seed and dynamics for brush tools
+  and a source layer for samplers). Their references are digested and a replay handed others is
+  refused. Which keys a tool needs is a proposal for each tool's owner to confirm.
+- **A loss at each moment.** Recording on the base revision: restore the pre-stroke tiles and replay.
+  Base moved: abort and restore. After the commit began: an advanced revision means the stroke is in
+  the document (discard); otherwise restore first, because tiles may be half written, then replay.
+  Never replay onto unknown current tiles.
+- **No pointer stream** (filter apply, Content-Aware Fill, Develop apply): abort and restore the
+  pre-operation snapshot with a message.
+- **Equality.** Exact for the same adapter, backend and an uncompacted replay; perceptual otherwise.
+  f16 spacing is 2^(e-10), above 1e-4 for every value at or above 0.125, so the old 1e-4 tolerance
+  means bit-identical there.
+
+Not built: the wiring into the device-loss state machine and edit admission, a journal for any real
+tool, the perceptual bound's value, and a measurement on real GPUs.
+
 ## Not decided here
 
 - The concrete operation name and its serialized shape (PH-02).
-- Asynchronous pointer ownership interfaces (PH-03).
+- A consumer of the pending-edit interface, and the store adapter that builds an `EditIdentity`.
 - A rebase algorithm for disabled upstream rows.
 - Any ADR change; accepted ADRs are preserved as written.

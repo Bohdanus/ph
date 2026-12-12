@@ -18,7 +18,13 @@ import {
   HIDE_LAYER_ACTION,
 } from '@/util/constants.ts';
 import { createMockHistoryItem } from '@/__tests__/fixtures/history.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentOperation,
+  resetDocumentGestures,
+  transferDocumentGestureToOperation,
+} from '../../../hooks/document-gesture.ts';
 
 vi.mock('../../Icons/EyeIcon.tsx', () => ({
   EyeIcon: ({ open }: { open: boolean }) => <span data-testid="eye-icon" data-open={open} />,
@@ -466,6 +472,15 @@ describe('HistoryTab row behaviour', () => {
  * disabled after the release. The "is still enabled" assertions are there so a
  * `disabled` solution cannot pass these cases.
  */
+/** The claim moved from a pointer to a pending edit, which records its own abort. */
+const holdPendingEdit = () => {
+  claimDocumentGesture('paint-stroke', 1);
+  let ticket: symbol | null = null;
+  const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+  ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+  return abort;
+};
+
 describe('HistoryTab document gesture gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -487,6 +502,19 @@ describe('HistoryTab document gesture gate', () => {
 
     fireEvent.click(getItemByTitle(hideTitle));
 
+    expect(resetHistoryTo).not.toHaveBeenCalled();
+  });
+
+  it('rewinding while a pending edit holds the claim cancels the edit and does not rewind', () => {
+    const resetHistoryTo = vi.fn();
+    useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
+    render(<HistoryTab />);
+    const abort = holdPendingEdit();
+
+    fireEvent.click(getItemByTitle(hideTitle));
+
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
     expect(resetHistoryTo).not.toHaveBeenCalled();
   });
 
