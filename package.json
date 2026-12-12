@@ -45,6 +45,7 @@
     "free:models": "node scripts/free-model-pool.mjs",
     "king:context": "node scripts/king-context.mjs",
     "king:dispatch-validate": "node scripts/king-dispatch-validator.mjs",
+    "king:reconcile-report": "node scripts/king-reconcile-report.mjs",
     "free:quarantine": "node scripts/free-model-quarantine.mjs",
     "free:review-batch": "node scripts/free-review-batch.mjs",
     "free:research": "node scripts/free-research.mjs",
