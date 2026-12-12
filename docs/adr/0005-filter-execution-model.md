@@ -230,6 +230,109 @@ bound), by `e2e/bench/filter-sharpen-processor.bench.ts`:
 - The no-WebGL2 refusal of a raster over 65,536 pixels (above) applies to both, since they go
   through the same dialog session.
 
+### Median, Surface Blur and Dust and Scratches (PEWORK-248)
+
+`Filter ▸ Noise ▸ Median…`, `Filter ▸ Noise ▸ Dust & Scratches…` and `Filter ▸ Blur ▸ Surface Blur…`
+run the CPU reference in `src/util/studio-filters.ts` (kept as the oracle, not rewritten) under this
+ADR's option (a): on the main thread, in slices, with progress and Cancel. They have no GPU form and
+no live preview, because one preview call would be the whole reference on the whole layer.
+
+How it works:
+
+- **Units.** `src/filters/studio-bands.ts` cuts the raster into row bands (narrower rectangles where a
+  row is dear) sized by a cost model to about 3 ms each. A unit is the util's own public call on a crop
+  grown by the filter's apron (`studioFilterApron`, the radius), clamp-replicated at the raster's edge,
+  with a mask that is 255 over the unit and 0 over the apron; only the unit's interior is copied back.
+  `studio-bands.test.ts` proves the joined units byte-identical to the whole-raster call and to the util's
+  own tiled mode, over odd sizes, one-pixel units, windows larger than the raster and every alpha mode.
+- **Slices.** `src/filters/sliced-runner.ts` runs units until 10 ms have passed (so a slice is at most
+  10 ms plus one unit), reports progress, and yields to the event loop (a `MessageChannel` macrotask)
+  between slices. Clock and scheduler are injectable; Cancel is an `AbortSignal` read between units.
+  The result is only handed over when every unit has run.
+- **Commit.** The dialog reads the layer's raster, runs the slices, and only then offers the bytes to the
+  `filter` processor (`precomputed-filter-result.ts`), which takes them after comparing the algorithm,
+  the parameters, the size and every input byte with the raster it is about to filter, and otherwise
+  computes as before. The commit is the existing `updateLayerByTool`: one `TOOL_ACTION` history state.
+  Cancel, the dialog closing and a store change mid-run leave no state and no preview.
+- **Replay.** The stored step is the typed, versioned parameters only. Undo, redo and reopening run the
+  algorithm's `cpu` function (the same util call) synchronously: **that freezes the page for the length of
+  the reference** (see the figures below) until the checkpoint cache card lands (see Consequences).
+  This is a known cost of this card, not one it removes.
+- **Caps** are this app's, the util's own: Median radius 1 to 100, Surface Blur radius 1 to 64 and
+  threshold 1 to 255, Dust & Scratches radius 1 to 16 and threshold 0 to 255. The dialog states them as
+  "this app's limit". Adobe's filter effects reference lists Median and Dust & Scratches under Noise and
+  Surface Blur under Blur; this implementation could not re-read it (the fetch tool is refused with HTTP 403) and relies on the card's reading. Neither the page's radius ranges nor Photoshop's kernels are
+  claimed: the kernels are the util's.
+
+The reference's cost on one thread, Node 24.15 on the machine above, a noisy generated photograph,
+one run each, with other agents holding the machine (load average 7 to 16, so a quiet machine may be
+faster):
+
+| Call                        | 1 MP (1152 x 864) | 4 MP (2304 x 1728) |
+| --------------------------- | ----------------- | ------------------ |
+| Median r = 2                | 0.57 s            |                    |
+| Median r = 10               | 0.63 s            | 0.78 s             |
+| Median r = 100              | 2.2 s             | 3.7 s              |
+| Dust & Scratches r = 1      | 0.52 s            |                    |
+| Dust & Scratches r = 16     | 0.73 s            | 0.91 s             |
+| Surface Blur r = 5, thr 30  | 1.15 s            |                    |
+| Surface Blur r = 16, thr 30 | 10.7 s            | 13.8 s             |
+
+Those are seconds **per megapixel**. The card's figures (about 1 s for Median r = 10 and about 16 s for
+Surface Blur r = 16 per megapixel) are the same order; this machine, loaded as it was, measured
+somewhat under them. The cost model that sizes units and the dialog's estimate (600 + 22 r ns per pixel
+for Median and Dust & Scratches; 200 ns plus 16 ns per window tap for Surface Blur) gives 0.82, 2.8, 0.95
+and 13.0 s per megapixel for the four anchors above, within about 25 % either way; Surface Blur at
+radius 64 (about 200 s per megapixel) is the model's, not measured.
+
+The banded run against the whole call on 1 MP in Node, same raster, bytes compared (identical in every
+case), with the longest single unit:
+
+| Call                        | Whole    | Banded   | Units | Longest unit |
+| --------------------------- | -------- | -------- | ----- | ------------ |
+| Median r = 10               | 672 ms   | 658 ms   | 288   | 4.6 ms       |
+| Dust & Scratches r = 16     | 739 ms   | 825 ms   | 432   | 5.4 ms       |
+| Surface Blur r = 5, thr 30  | 1112 ms  | 1082 ms  | 864   | 2.7 ms       |
+| Surface Blur r = 16, thr 30 | 10129 ms | 10398 ms | 4320  | 7.1 ms       |
+
+The banding costs between about -3 % and +12 % in that run (noise on a loaded machine is of that size).
+Both node tables were taken with throwaway scripts that are not in the repository; the in-app figures
+below are the spec's.
+
+In the app (`e2e/filter-studio-dialog.spec.ts`, system Chrome 158, dev server, headless, 1x), a
+4000 x 3000 photograph built in the page, a `longtask` observer and a `requestAnimationFrame` gap probe
+from the OK press to the dialog going away. Two runs in the final configuration; three in the one
+before it (where the commit block was part of the last slice's task) give the same ranges for the commit:
+
+| Run                        | End to end   | While the slices run                                   | The commit after them    |
+| -------------------------- | ------------ | ------------------------------------------------------ | ------------------------ |
+| Median r = 10              | 7.8 to 7.9 s | no task over 50 ms; frames at most 100 and 17 ms apart | one task of 89 to 117 ms |
+| Surface Blur r = 3, thr 25 | 4.9 s        | no task over 50 ms; frames at most 17 ms apart         | one task of 58 to 147 ms |
+
+**The slices meet the card's 200 ms**; the page keeps drawing about 60 frames a second while they run
+(468 frames in 7.8 s), and the progress bar and Cancel respond. **The commit is one block of about 60 to
+150 ms** that is not sliced: it stages, compares and records a 12 MP raster through the ordinary commit
+path, as every filter's commit does. Before the dialog yielded between the last slice and the commit,
+that block was added to the last slice's and reached 238 ms once; it is now a task of its own, and the
+spec holds it to 400 ms and the slices to 200 ms. One more block of 261 to 272 ms was seen and is not
+the filter's: the app's autosave loads its PSD writer (`contexts/psd-utils.ts`, a dynamic import, in the
+dev server) a few seconds after the first commit, so the spec starts its second run when the autosave
+has finished.
+
+**Surface Blur was not made faster.** The card allowed an exact and simple improvement only. At 10.7
+to 13.8 s per megapixel the reference is two orders of magnitude from "1 s at 16 MP" (about 0.06 s per
+megapixel); a separable or box approximation would not be byte-exact, and an exact speed-up of the
+bilateral kernel would duplicate the reference's arithmetic in a second place for at most about a factor
+of two (an estimate, not built). The reference stays as written, the time is stated in the dialog
+(an estimate, and a warning when it exceeds a minute), and 12 MP at radius 16 is about two to three
+minutes: the
+card's budget is NOT MET for Surface Blur, and is not claimed.
+
+Not measured: another machine, another browser engine (the one `Math.sqrt` in Surface Blur's weight
+table is pinned by a test but not verified outside V8), the undo and redo of a 12 MP run (the replay
+runs the reference; expect about its time in the table), a quiet machine, the production build, and a
+Surface Blur at the radii above 5 in the app at 12 MP.
+
 ### Peak memory
 
 `ps` RSS of the whole browser process tree was sampled every 25 ms during each step. Two limits
@@ -442,6 +545,13 @@ The processor cost of Unsharp Mask and High Pass beside Gaussian Blur (PEWORK-24
 
 ```sh
 PH_BENCH=1 PH_BENCH_RUNS=5 node scripts/ph-heavy.mjs bench -- npx playwright test -c e2e/bench/playwright.bench.config.ts filter-sharpen-processor
+```
+
+The 12 MP responsiveness of Median, Surface Blur and Dust & Scratches (PEWORK-248) is asserted by an
+ordinary spec, which prints its figures as test annotations and in its failure messages:
+
+```sh
+PLAYWRIGHT_CHANNEL=chrome npm run --silent test:e2e -- e2e/filter-studio-dialog.spec.ts
 ```
 
 | File                                          | Role                                                                |
