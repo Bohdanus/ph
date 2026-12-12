@@ -58,6 +58,21 @@ export type DocumentGesture = {
 };
 
 /**
+ * Proof that the open claim now belongs to a pending operation (PH-03, `edit-admission.ts`), not to
+ * a pointer. It is the only key that releases such a claim: `releaseDocumentGesture` ignores it,
+ * so a stale surface, an old provider or a late duplicate cannot free a claim they do not own.
+ */
+export type DocumentOperationTicket = symbol;
+
+/** What a pending operation lends the claim: the way to cancel it. */
+export type DocumentOperationHold = Readonly<{
+  /** Cancel the operation. It must settle, and settling must release its ticket. */
+  abort: () => void;
+}>;
+
+type OpenGesture = DocumentGesture & { operation?: { ticket: DocumentOperationTicket; hold: DocumentOperationHold } };
+
+/**
  * The one open claim, or `null`. A single slot rather than a set because the
  * document has one owner at a time, and that is enforced PER SURFACE rather than
  * here: every tool area routes its press through
@@ -70,7 +85,7 @@ export type DocumentGesture = {
  * document-committing gestures cannot exist, and a set would only hide a
  * double-claim behind a success return nobody checks.
  */
-let openGesture: DocumentGesture | null = null;
+let openGesture: OpenGesture | null = null;
 const documentGestureListeners = new Set<() => void>();
 let notificationQueued = false;
 
@@ -122,10 +137,89 @@ export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: numbe
  */
 export function releaseDocumentGesture(kind: DocumentGestureKind, pointerId: number | null): void {
   if (openGesture === null) return;
+  // A claim a pending operation holds is released by its ticket and nothing else, even by a
+  // release whose kind and pointer match (a synthetic pointer id is `null` for everyone).
+  if (openGesture.operation) return;
   if (openGesture.kind !== kind || openGesture.pointerId !== pointerId) return;
 
   openGesture = null;
   notifyDocumentGestureListeners();
+}
+
+/**
+ * Hand the open claim from the pointer to a pending operation, in one step.
+ *
+ * The claim is never released and re-taken, so no keystroke or second gesture can slip in between
+ * pointer-up and the operation's own end: the document stays held. Returns the ticket that
+ * releases it, or `null` when the open claim is not this kind and pointer, or already belongs to an
+ * operation (the caller then owns nothing and must cancel its operation).
+ *
+ * While an operation holds the claim, `isDocumentGestureOpen` stays true, so every refusal that
+ * guards a gesture guards the operation too. An undo, redo or keyboard shortcut does not wait for
+ * it: `cancelDocumentOperation` aborts it, and the shortcut itself is still dropped, not replayed.
+ */
+export function transferDocumentGestureToOperation(
+  kind: DocumentGestureKind,
+  pointerId: number | null,
+  hold: DocumentOperationHold
+): DocumentOperationTicket | null {
+  if (openGesture === null || openGesture.operation) return null;
+  if (openGesture.kind !== kind || openGesture.pointerId !== pointerId) return null;
+
+  const ticket: DocumentOperationTicket = Symbol(`document-operation:${kind}`);
+  openGesture = { kind, pointerId, operation: { ticket, hold } };
+  notifyDocumentGestureListeners();
+
+  return ticket;
+}
+
+/**
+ * Release the claim a pending operation holds. A ticket that is not the open claim's is ignored,
+ * so an operation that already settled, or one from a replaced provider, cannot free the claim of
+ * a newer one. Call it from the operation's `onSettled`, and again just before its append, which
+ * the history writers refuse while a gesture is open.
+ */
+export function releaseDocumentOperation(ticket: DocumentOperationTicket): void {
+  if (openGesture?.operation?.ticket !== ticket) return;
+
+  openGesture = null;
+  notifyDocumentGestureListeners();
+}
+
+/**
+ * Cancel the pending operation that holds the claim, if one does. Returns whether there was one.
+ *
+ * The claim is released whether or not the operation's own cleanup does it: a pending edit that
+ * mishandled its settlement must not leave the keyboard dead for the rest of the session.
+ */
+export function cancelDocumentOperation(): boolean {
+  const held = openGesture?.operation;
+  if (!held) return false;
+
+  try {
+    held.hold.abort();
+  } finally {
+    releaseDocumentOperation(held.ticket);
+  }
+  return true;
+}
+
+/**
+ * The question every input path that mutates the document asks: is a gesture open, so this action
+ * must be refused? Answers yes while any claim is open, and when the claim belongs to a pending
+ * operation it also cancels that operation. A user who presses undo, rewinds, or switches tool
+ * while a stroke is still being computed means "not that stroke", and waiting for a worker would
+ * freeze the control. The action itself is still dropped, never queued or replayed.
+ */
+export function refuseWhileDocumentGestureOpen(): boolean {
+  if (openGesture === null) return false;
+  cancelDocumentOperation();
+  return true;
+}
+
+/** Whether the open claim belongs to a pending operation rather than to a pointer. */
+export function isDocumentOperationHeld(): boolean {
+  return openGesture?.operation !== undefined;
 }
 
 /** Whether a document-committing gesture is open. This is the keyboard gate's whole question. */
@@ -135,7 +229,7 @@ export function isDocumentGestureOpen(): boolean {
 
 /** The open claim, for a caller that needs to name it. Never a stored reference to a live object. */
 export function readDocumentGesture(): DocumentGesture | null {
-  return openGesture === null ? null : { ...openGesture };
+  return openGesture === null ? null : { kind: openGesture.kind, pointerId: openGesture.pointerId };
 }
 
 /**
@@ -150,6 +244,14 @@ export function readDocumentGesture(): DocumentGesture | null {
  */
 export function resetDocumentGestures(): void {
   if (openGesture === null) return;
+  const held = openGesture.operation;
   openGesture = null;
   notifyDocumentGestureListeners();
+  // The claim is already gone, so an operation that was holding it must not go on to publish.
+  // Best effort: a reset happens at teardown, and a failing rollback must not stop it.
+  try {
+    held?.hold.abort();
+  } catch {
+    // Nothing to do: the claim is released and the operation's own session will dispose it.
+  }
 }
