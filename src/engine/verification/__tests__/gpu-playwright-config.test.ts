@@ -1,8 +1,21 @@
-import { ReadableStream, TransformStream, WritableStream } from 'node:stream/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GPU_HARNESS_ENV, GPU_PROFILE_ENV, SOFTWARE_ADAPTER_ARGS } from '../launch-profile.ts';
 import { GPU_HARNESS_SPEC_GLOB, gpuHarnessConfig } from '../gpu-playwright-config.ts';
+
+/**
+ * The real configurations are loaded below, and both only call `defineConfig` (which returns its
+ * argument) and read `devices` from `@playwright/test`. The real package refuses to be loaded a second
+ * time in one Node process ("Requiring @playwright/test second time"), and the `vmThreads` pool reuses a
+ * worker for several files, so this file must not load it when `src/__tests__/harness-integrity.test.ts`
+ * has, whichever worker each lands in. Stubbing the package here keeps both the configurations real and
+ * this file independent of how the pool schedules it. `devices` answers every device name with an empty
+ * descriptor: nothing asserted here depends on a device's own settings.
+ */
+vi.mock('@playwright/test', () => ({
+  defineConfig: <T>(config: T): T => config,
+  devices: new Proxy({}, { get: () => ({}) }),
+}));
 
 const base = () => ({
   testDir: './e2e',
@@ -101,18 +114,6 @@ describe('gpuHarnessConfig', () => {
   });
 });
 
-/**
- * Playwright's own modules need three stream globals the jsdom project does not define; the same
- * three `src/__tests__/harness-integrity.test.ts` installs before it imports `playwright.config.ts`.
- * They are set with `??=` and only matter to this file, because Vitest gives each file its own global.
- */
-const installStreamGlobals = () => {
-  const globals = globalThis as unknown as Record<string, unknown>;
-  globals.TransformStream ??= TransformStream;
-  globals.WritableStream ??= WritableStream;
-  globals.ReadableStream ??= ReadableStream;
-};
-
 describe('playwright.gpu.config.ts, the real file', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -122,7 +123,6 @@ describe('playwright.gpu.config.ts, the real file', () => {
   });
 
   it('derives from the real shared configuration: its guards intact, the software flags added', async () => {
-    installStreamGlobals();
     vi.stubEnv(GPU_PROFILE_ENV, 'software');
     const shared = (await import('../../../../playwright.config.ts')).default;
     const gpu = (await import('../../../../playwright.gpu.config.ts')).default;
@@ -139,7 +139,6 @@ describe('playwright.gpu.config.ts, the real file', () => {
   });
 
   it('refuses to load for a profile it does not know', async () => {
-    installStreamGlobals();
     vi.stubEnv(GPU_PROFILE_ENV, 'hardware');
     await expect(import('../../../../playwright.gpu.config.ts')).rejects.toThrow(/"hardware"/);
   });
