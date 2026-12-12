@@ -875,6 +875,43 @@ describe('FileProvider export memory admission order (PEWORK-290)', () => {
     expect(ledger.snapshot().openReservations).toBe(0);
   });
 
+  it('PSD with a durable document still admits the durable composition before it allocates', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+    const ledger = policyFor(10, { compositorCopies: 2 });
+    renderWithStore(store);
+
+    save('psd');
+
+    expect(await screen.findByText(/too large to export on this device/i)).toBeInTheDocument();
+    expect(composeDurableDocument).not.toHaveBeenCalled();
+    expect(savePsd).not.toHaveBeenCalled();
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('a raster format the profile omits admits only the composition, and releases it', async () => {
+    const { composite, replay, store } = durableFixture();
+    vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    const ledger = policyFor(1_000_000, {
+      compositorCopies: 2,
+      formats: { 'image/jpeg': { canvasCopies: 1, encoderCopies: 0 } },
+    });
+    let bytesAtCompose = -1;
+    vi.mocked(composeDurableDocument).mockImplementation(async () => {
+      bytesAtCompose = 1_000_000 - ledger.snapshot().availableBytes;
+      return composite;
+    });
+    renderWithStore(store);
+
+    save('image/png');
+
+    await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+    expect(bytesAtCompose).toBe(2 * 32_000);
+  });
+
   it('an unqualified policy is inactive: the export runs as before', async () => {
     const { composite, replay, store } = durableFixture();
     vi.mocked(replayDurableAtCursor).mockReturnValue(replay);

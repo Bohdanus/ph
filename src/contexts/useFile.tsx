@@ -485,12 +485,18 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       // format this gate does not admit (PSD rasterizes through its own canvases), nothing is reserved.
       const memoryPolicy = getExportMemoryPolicy();
       const durableAttempt = Boolean(current?.durableDocument) && durableCursor !== null;
-      if (isExportMemoryGateActive(memoryPolicy) && isFormatGated(memoryPolicy, format)) {
+      if (isExportMemoryGateActive(memoryPolicy)) {
         const admitted = exportCanvasSize(size, documentFrame);
-        exportLease = reserveExportMemory(memoryPolicy, admitted.width, admitted.height, {
-          format,
-          durable: durableAttempt,
-        });
+        const gated = isFormatGated(memoryPolicy, format);
+        // A format this gate does not admit as a whole (PSD, a raster format the profile omits) still has its
+        // durable composition allocate here first, so that part alone is admitted.
+        if (gated || (durableAttempt && (memoryPolicy.compositorCopies ?? 0) > 0)) {
+          exportLease = reserveExportMemory(memoryPolicy, admitted.width, admitted.height, {
+            format,
+            durable: durableAttempt,
+            composeOnly: !gated,
+          });
+        }
       }
       let durableExportSelected = false;
       let durableExportSnapshot: StoreData | null = null;
