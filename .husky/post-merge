@@ -21,6 +21,5 @@
 # exits 0, and this file deliberately does not use `set -e` for the same reason: a gate that
 # can block a landing is a gate that will eventually stop one.
 #
-# `HUSKY=0` is handled by the dispatcher in scripts/install-git-hooks.js, which also skips
-# this file when the worktree predates it.
+# The dispatcher in scripts/lib/hook-dispatcher.mjs skips this file when the worktree predates it.
 node scripts/merge-release.mjs || echo "merge-release: could not run; claims stay held, run it by hand" >&2

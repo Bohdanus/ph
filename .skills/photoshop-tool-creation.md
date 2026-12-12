@@ -270,7 +270,7 @@ repository.
   `pre-commit` (a conflicted merge being committed) and `pre-merge-commit` (a clean merge
   that commits itself), and **refuses** the merge. `docs/ORCHESTRATION.md` is the one home for
   the mechanism, both loss shapes, and the limits — a fast-forward fires no **blocking** hook
-  (`post-merge` runs, and cannot block), and `--no-verify` bypasses this. The old `comm -13`
+  (`post-merge` runs, and cannot block), and a committer can skip the hook. The old `comm -13`
   recipe is retired: it fired hundreds of false positives when run before the merge and missed the
   very incident it was written for.
 
@@ -3725,8 +3725,8 @@ doc or a hook comment in this repo has gone stale. Decide from what each gate an
 The commit gate runs **no app unit test and no e2e helper test**, and the absence of the second is
 new: `test:e2e:unit` was moved to CI, where the separate blocking `e2e-unit` job already ran it.
 The pre-push hook does not repeat `gate:commit` either: a push can follow a
-`git commit --no-verify`, a rebase, or a cherry-pick, and re-running deterministic checks at
-push is how a gate gets `--no-verify`'d along with everything else.
+commit made without the hook, a rebase, or a cherry-pick, and re-running deterministic checks at
+push is how a gate gets skipped along with everything else.
 
 `core.hooksPath` points at a generated dispatcher in the common git dir;
 `scripts/install-git-hooks.js` installs it from the `prepare` script. If a hook is not firing,
