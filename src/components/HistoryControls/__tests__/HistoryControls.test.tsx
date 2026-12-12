@@ -1,7 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import HistoryControls from '../HistoryControls.tsx';
-import { claimDocumentGesture, isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentOperation,
+  resetDocumentGestures,
+  transferDocumentGestureToOperation,
+} from '../../../hooks/document-gesture.ts';
 
 const history = vi.hoisted(() => ({
   canUndo: vi.fn(() => false),
@@ -175,6 +181,14 @@ describe('HistoryControls redo dispatch', () => {
  * render, and `disabled` is read at render time, so a render-time read could not
  * see the claim at all.
  */
+const holdPendingEdit = () => {
+  claimDocumentGesture('paint-stroke', 1);
+  let ticket: symbol | null = null;
+  const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+  ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+  return abort;
+};
+
 describe('HistoryControls document gesture gate', () => {
   it('refuses undo while a document gesture is open, because the release-time commit would truncate the redo tail', () => {
     history.canUndo.mockReturnValue(true);
@@ -197,6 +211,29 @@ describe('HistoryControls document gesture gate', () => {
     fireEvent.click(redoButton());
 
     expect(redoButton().disabled).toBe(false);
+    expect(history.redo).not.toHaveBeenCalled();
+  });
+
+  it('undo while a pending edit holds the claim cancels the edit and does not undo anything else', () => {
+    history.canUndo.mockReturnValue(true);
+    render(<HistoryControls />);
+    const abort = holdPendingEdit();
+
+    fireEvent.click(undoButton());
+
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(history.undo).not.toHaveBeenCalled();
+  });
+
+  it('redo while a pending edit holds the claim cancels the edit and does not redo', () => {
+    history.canRedo.mockReturnValue(true);
+    render(<HistoryControls />);
+    const abort = holdPendingEdit();
+
+    fireEvent.click(redoButton());
+
+    expect(abort).toHaveBeenCalledTimes(1);
     expect(history.redo).not.toHaveBeenCalled();
   });
 

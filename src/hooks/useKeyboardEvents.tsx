@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { isDocumentGestureOpen, resetDocumentGestures } from './document-gesture.ts';
+import { cancelDocumentOperation, isDocumentGestureOpen, resetDocumentGestures } from './document-gesture.ts';
 
 export type KeyboardShortcut = {
   key: string;
@@ -105,6 +105,9 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const shortcuts = keyDownShortcutsRef.current;
+      // Read once per key press: cancelling a pending edit below frees the claim, and a lower
+      // priority registration for the same key must still be refused on this press, not run.
+      const gestureOpenAtKeyDown = isDocumentGestureOpen();
 
       for (let i = shortcuts.length - 1; i >= 0; i--) {
         const shortcut = shortcuts[i]();
@@ -131,7 +134,20 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
         // lower-priority registration. This is the same rule
         // `usePointerPosition.isPointerDownValid` already applies to a second
         // pointer, applied to the keyboard channel where it was missing.
-        if (shortcut.mutatesDocument !== false && isDocumentGestureOpen()) continue;
+        if (shortcut.mutatesDocument !== false && gestureOpenAtKeyDown) {
+          // A pending asynchronous edit (PH-03) holds the claim after pointer-up. A shortcut that
+          // would have mutated the document means "not that edit": cancel it now rather than make
+          // the key wait on a worker. The key itself is still refused, never queued or replayed,
+          // for the reason above: the right undo target is not decided until the edit is gone.
+          if (
+            !event.repeat &&
+            (shortcut.allowInInput || !isEditableTarget(event.target)) &&
+            matchesShortcut(event, shortcut)
+          ) {
+            cancelDocumentOperation();
+          }
+          continue;
+        }
 
         if (!shortcut.allowInInput && isEditableTarget(event.target)) continue;
 
