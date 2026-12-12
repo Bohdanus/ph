@@ -16,6 +16,11 @@ const REVIEWED = {
       'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'dispatch-validator.test.mjs': {
+    scope:
+      'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
+    patterns: ``,
+  },
   'report-unreachable-modules.test.mjs': {
     scope:
       'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',

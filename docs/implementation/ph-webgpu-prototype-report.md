@@ -636,6 +636,53 @@ Not done: a desktop gate (neither the card nor the repository states one), readb
 canvas back-buffer figures, and the real-device checks (allocation grants, Safari Jetsam accounting,
 out-of-memory error scope on a 2d-array texture, whether the 160 MiB gate includes browser copies).
 
+## Page-table residency contract (PEWORK-252)
+
+`src/engine/backends/webgpu/page-table-residency.ts` models what a tile read means, in what order
+the table and the atlas change, and how a whole-layer operation fits under the cap. It runs on the
+real `AtlasAllocator` with a stand-in for the atlas texels, nothing imports it yet, and
+`src/engine/backends/__tests__/page-table-residency.test.ts` pins every rule below.
+
+- **Miss behavior: guaranteed resident.** A tile is `empty` (no content, logical zero, no slot),
+  `resident` or `swapped` (content that is not in the atlas). A dispatch that needs a swapped tile is
+  refused before anything is pinned or an epoch is spent, and the caller restores the tile first. That
+  is what `planTiles` already does with `'nonresident'`, so the shader needs no flag branch and a hole
+  never hides a missing tile. The missing-flag branch (zero or a lower mip) stays an unmeasured
+  alternative; this is the card's rollback option made the rule.
+- **An out-of-range entry is not a safety net.** `resolveEntry` models the probe: slice 200 on a
+  4-layer bank reads the bank's last layer on a clamping adapter (another tile's pixels) and a hole on
+  a zeroing one. Both are flagged stale; correctness comes from the update order, from `validate` on
+  the CPU, and from the debug generation check.
+- **Update order.** Becoming resident: write the slot, then publish the entry (`publish` refuses a
+  slot that was not written, or is stale). Evicting: clear the entry, then release the slot; the
+  allocator keeps a slot an unretired submission reads out of circulation, and a dispatch records the
+  table words it was submitted with, so an eviction (and a new tile in that slot after retirement)
+  never changes what the in-flight dispatch reads. Table writes must reach the GPU in queue order
+  (`queue.writeBuffer` or a copy in command order), never through a mapped buffer while a submission
+  is in flight; that part is reasoned and not verified on a real adapter.
+- **Batches.** `planLayerBatches` splits a layer into rectangular blocks of core tiles. Each batch
+  carries its pin set (the core grown by the halo, clipped to the layer, so an apron is pinned with the
+  tiles it reads) and, when asked, one output slot per core tile; the slots never exceed the cap. A
+  50 MP layer is 34 x 23 = 782 tiles: at a cap of 192 that is 5 batches (the card's ceil(782 / 192)),
+  and a 64 px apron costs a sixth. 257 px or more of apron is a second ring of tiles, and a cap that
+  cannot hold one core tile with its apron (and its output) is refused with the number it needs.
+  The shape is the fewest batches among blocks, not an optimal partition. `runLayerBatches` runs the
+  plan on the allocator with one submission in flight at a time; pipelining two needs half the cap.
+- **Binding layout.** The compositor binds one storage buffer of `vec2<i32>` plus four bank textures
+  (4 sampled textures and 1 storage buffer). One `r32uint` texture array of page tables is 5 sampled
+  textures at any layer count. One table texture per layer is 12 at eight layers, past the target of
+  6, and 13 layers plus 4 banks (17) is over the default limit of 16 sampled textures. Both single-binding layouts meet the target;
+  which one the engine keeps is the atlas owner's call. Unused bank slots bind one shared dummy
+  texture.
+- **Debug generation check.** `packEntry` puts slice (10 bits), bank (2), flags (4) and the low 16
+  bits of the slot generation in one u32. `GenerationBuffer.check` catches a stale entry, a bad bank
+  or slice and a corrupted generation. Known limit: a slot handed out an exact multiple of 65536
+  times since reads as current.
+
+Not done: any shader or WGSL change, a real-adapter check of clamping, the cost of a flag branch,
+queue ordering of table writes, pipelined batches, a partition better than block tiles, and the
+owners' acknowledgement (PEWORK-88, PEWORK-90, PEWORK-209).
+
 ## Not done yet
 
 The remaining PH-08 steps are open:
