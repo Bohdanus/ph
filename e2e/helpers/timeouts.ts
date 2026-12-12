@@ -102,3 +102,11 @@ export const RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS = 600_000;
 
 /** WebGPU cache residency, eviction, and CPU-reference comparisons. */
 export const WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * The GPU verification harness (PEWORK-213): a page load, an adapter and device request, a 200-run
+ * texture round-trip loop for the leak audit, and the seam-torture CPU reference, which blurs a
+ * 1024 x 768 canvas twice (about 1.5 s of CPU). On the software adapter each round trip is a few
+ * milliseconds; the budget leaves an order of magnitude over what was measured.
+ */
+export const GPU_HARNESS_TEST_TIMEOUT_MS = 120_000;

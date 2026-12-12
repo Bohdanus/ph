@@ -133,6 +133,50 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-b3459efc2555fa5d690d",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "smoke: the page gets a WebGPU adapter and records whether it is software or hardware"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-2d6b427bdb3172239f6b",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "micro-ramp on the GPU: a copy and a compute store through rgba16float, read back against the CPU reference"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-ed1a0a241ca12510a4ba",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "leak audit on the GPU: a deliberately leaked texture is caught, 200 balanced round trips leak nothing"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-810c9c33565274df05f8",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "chaos: a destroyed device is replaced by acquireDevice and the ramp round-trips again"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }
