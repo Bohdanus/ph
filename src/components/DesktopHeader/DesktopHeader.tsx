@@ -632,8 +632,9 @@ const DesktopHeader = () => {
             and Unsharp Mask is `Filter ▸ Sharpen ▸ Unsharp Mask…`
             (https://helpx.adobe.com/photoshop/desktop/effects-filters/smart-filters/sharpen-images-with-unsharp-mask.html).
             Those two pages were read for PEWORK-246 by its coordinator in the built-in browser; the
-            fetch tool is refused by that site (HTTP 403). `Filter ▸ Other ▸ High Pass…` is the widely
-            documented name and no Adobe page that has been read confirms it; see `FILTER_MENU`. Only
+            fetch tool is refused by that site (HTTP 403). `Filter ▸ Other ▸ High Pass…` is listed under
+            "Other filters" in Adobe's filter effects reference, which gives no Radius range; see
+            `FILTER_MENU`. Only
             commands that work end to end are offered, one category submenu each, from `FILTER_MENU`;
             the commands Adobe lists that are not built yet are not shown until each is verified. */}
         <li className="relative" ref={filterMenuRef}>
