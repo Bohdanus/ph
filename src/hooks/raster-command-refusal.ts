@@ -26,6 +26,7 @@ export type RasterCommandRefusalCode =
   | 'no-layer'
   | 'no-pixels'
   | 'over-pixel-limit'
+  | 'needs-gpu'
   | 'selection-over-pixel-limit'
   | 'locked'
   | 'pending-preview'
@@ -82,6 +83,30 @@ export function rasterCommandFailure(
     case 'commit-refused':
       return refusal(code, `${label} could not be applied to this layer. Nothing was changed.`);
   }
+}
+
+/**
+ * The most pixels a filter dialog will run on the CPU reference, on the main thread, when WebGL2 is
+ * missing or lost. Gaussian Blur at radius 64 costs about 0.23 s at this size and about 4 s per
+ * megapixel above it (PEWORK-242/244 measured 16 s at 4 MP): a preview would freeze the page on
+ * every change. Beyond it the dialog says why it cannot run, instead of freezing.
+ */
+export const FILTER_DIALOG_CPU_MAX_PIXELS = 65_536;
+
+/**
+ * The refusal for a filter dialog that would run the CPU reference on a raster too large for it:
+ * null while the GPU path can run, or the raster is small enough to do without it.
+ */
+export function filterDialogGpuRefusal(
+  { pixels, gpuAvailable }: Readonly<{ pixels: number; gpuAvailable: boolean }>,
+  label: string,
+  cpuMaxPixels: number = FILTER_DIALOG_CPU_MAX_PIXELS
+): RasterCommandRefusal | null {
+  if (gpuAvailable || pixels <= cpuMaxPixels) return null;
+  return refusal(
+    'needs-gpu',
+    `${label} needs WebGL2 on layers over ${cpuMaxPixels.toLocaleString()} pixels, and WebGL2 is not available in this browser right now. This layer has ${pixels.toLocaleString()} pixels. Nothing was changed.`
+  );
 }
 
 export type RasterCommandTarget = Readonly<{
