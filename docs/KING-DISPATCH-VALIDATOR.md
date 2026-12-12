@@ -16,7 +16,7 @@ npm run king:dispatch-validate -- snapshot.json --code PEWORK-n
 
 ## Making the snapshot
 
-One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. One commit-like word per row is enough for the reconciliation lane.
+One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. One commit-like word per row is enough for the reconciliation lane; whole UUIDs (chat ids) are removed first so they are not mistaken for commits.
 
 ```sql
 with recursive closure(code) as (
@@ -30,7 +30,7 @@ select json_build_object(
   'rows', json_agg(json_build_object(
     'code', w.code, 'id', w.id, 'state', w.state, 'ownerAgentId', w.owner_agent_id,
     'attempt', w.attempt, 'claimedUntil', w.claimed_until,
-    'evidence', (regexp_match(coalesce(w.evidence, ''), '\m([0-9a-f]{9,40})\M'))[1],
+    'evidence', (regexp_match(regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi'), '\m([0-9a-f]{9,40})\M'))[1],
     'dependencies', w.dependencies) order by w.id)
 ) as snapshot
 from work_items w where w.code in (select code from closure);
@@ -59,3 +59,28 @@ The key is `FROM>TO` and the value one of `hard` (default), `related` (never gat
 - It does not read git: a SHA in evidence is only recognised by its shape. Resolving SHAs against history is a separate read-only tool (PEWORK-293).
 - It cannot tell whether a card's own work is correct; it only says whether the board allows it to start.
 - Changing `dependencies`, states or the claim function is outside this tool and needs the owner.
+
+## Which stale `Proposed` rows are really in git? (PEWORK-293)
+
+The validator only notices commit-like words. `scripts/king-reconcile-report.mjs` resolves them against this repository's git, read-only (`rev-parse`, `cat-file`, `merge-base`, `log`; never fetch or write), and prints one verdict per row:
+
+```sh
+node scripts/king-reconcile-report.mjs evidence.json          # JSON report
+node scripts/king-reconcile-report.mjs evidence.json --csv    # one line per row
+```
+
+Input is `{ "rows": [ { "code": "PEWORK-n", "state": "Proposed", "evidenceWords": ["abc123def", ...] } ] }`. One read-only query makes it (the words are every distinct 9 to 40 character hex word in the evidence, with whole UUIDs removed):
+
+```sql
+select json_build_object('rows', json_agg(json_build_object(
+  'code', w.code, 'state', w.state,
+  'evidenceWords', (select coalesce(json_agg(distinct m[1]), '[]'::json) from regexp_matches(
+      regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi'),
+      '\m([0-9a-f]{9,40})\M', 'g') m)
+) order by w.id)) as snapshot
+from work_items w where w.state = 'Proposed' and w.code ~ '^PEWORK-';
+```
+
+Per word: `landed` (an ancestor of `origin/main`; the first merge on the way in is named), `landed-mirror-only` (on `mirror/main` only: a divergence to fix), `on-branch-only`, `not-found`, `not-a-commit`, `ambiguous` (two commits share the abbreviation; never resolved), `not-a-sha` (ten or more digits that no object has: a CI run id), `inconclusive` (git failed, a ref is missing, or the repository is shallow). Per row: `landed`, `mirror-only`, `inconclusive`, `possibly-landed` (no word landed, but a commit on `origin/main` names the card code in its subject, as rebased or squashed work would), `not-landed`, `no-candidates`. The two signals, SHA ancestry and card code in a subject, are reported separately and never merged. The report is evidence for a human; it never moves a card.
+
+Run it where `origin/main` and `mirror/main` exist and the history is complete; in a shallow clone every answer git could give is `inconclusive`.
