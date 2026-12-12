@@ -21,6 +21,7 @@ import {
   verifyGrantedLimits,
   type LimitMismatch,
   type LimitSet,
+  type LoweredRequest,
   type UnmetNeed,
 } from './device-limits.ts';
 
@@ -41,6 +42,8 @@ export type AcquisitionRecord = {
   /** `device.limits` after the request. Null when no device was granted. */
   grantedLimits: LimitSet | null;
   unmetNeeds: UnmetNeed[];
+  /** Requests lowered to the adapter's limit, each with the value asked and the offer. */
+  loweredRequests: LoweredRequest[];
   limitMismatches: LimitMismatch[];
   requestedFeatures: string[];
   unavailableFeatures: string[];
@@ -60,6 +63,7 @@ function emptyRecord(): AcquisitionRecord {
     requestedLimits: null,
     grantedLimits: null,
     unmetNeeds: [],
+    loweredRequests: [],
     limitMismatches: [],
     requestedFeatures: [],
     unavailableFeatures: [],
@@ -111,8 +115,9 @@ export async function acquireDevice(gpu: GPU | null | undefined, options: Acquir
 
   const offered = read(() => adapter.limits);
   record.adapterLimits = readLimits(offered);
-  const { requiredLimits, unmet } = requiredLimitsFor(offered, options.needs ?? {});
+  const { requiredLimits, unmet, lowered } = requiredLimitsFor(offered, options.needs ?? {});
   record.unmetNeeds = unmet;
+  record.loweredRequests = lowered;
   record.requestedLimits = requiredLimits;
 
   const wanted = [...new Set(options.requiredFeatures ?? [])];

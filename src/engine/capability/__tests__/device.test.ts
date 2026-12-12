@@ -29,12 +29,107 @@ describe('the fake WebGPU models what the card found', () => {
     expect(asked?.limits.maxComputeWorkgroupStorageSize).toBe(32768);
   });
 
-  it('rejects a request above what the adapter offers', async () => {
+  it('rejects a request above what the adapter offers, with an OperationError like the real adapter', async () => {
     const gpu = new FakeGpu(CI_LIKE_ADAPTER);
     const adapter = await gpu.requestAdapter();
-    await expect(adapter?.requestDevice({ requiredLimits: { maxComputeWorkgroupStorageSize: 65536 } })).rejects.toThrow(
-      /not supported/
-    );
+    await expect(
+      adapter?.requestDevice({ requiredLimits: { maxComputeWorkgroupStorageSize: 65536 } })
+    ).rejects.toMatchObject({ name: 'OperationError' });
+    expect(adapter?.overLimitRejections).toBe(1);
+  });
+
+  it('accepts a request exactly at the offer, and one above it is rejected (boundary)', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const exact = await (
+      await gpu.requestAdapter()
+    )?.requestDevice({ requiredLimits: { maxTextureDimension2D: 16384 } });
+    expect(exact?.limits.maxTextureDimension2D).toBe(16384);
+    const above = await gpu.requestAdapter();
+    await expect(above?.requestDevice({ requiredLimits: { maxTextureDimension2D: 16385 } })).rejects.toMatchObject({
+      name: 'OperationError',
+    });
+  });
+});
+
+describe('acquireDevice against an adapter that rejects over-limit requests', () => {
+  // CI_LIKE_ADAPTER offers maxTextureDimension2D 16384 against a default of 8192.
+  it('lowers a need above the offer, succeeds, and records the need, the value asked and the offer', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const result = await acquireDevice(asGpu(gpu), { needs: { maxTextureDimension2D: 20000 } });
+    expect(result.status).toBe('ok');
+    expect(gpu.adapters[0].overLimitRejections).toBe(0);
+    expect(gpu.adapters[0].lastDescriptor).toEqual({ requiredLimits: { maxTextureDimension2D: 16384 } });
+    expect(result.record.requestedLimits).toEqual({ maxTextureDimension2D: 16384 });
+    expect(result.record.loweredRequests).toEqual([
+      { name: 'maxTextureDimension2D', needed: 20000, asked: 16384, adapterLimit: 16384 },
+    ]);
+    expect(result.record.unmetNeeds).toEqual([{ name: 'maxTextureDimension2D', needed: 20000, offered: 16384 }]);
+    expect(result.record.grantedLimits?.maxTextureDimension2D).toBe(16384);
+    expect(result.record.limitMismatches).toEqual([]);
+  });
+
+  it('would have failed without the lowering: the same need passed straight through is rejected', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const adapter = await gpu.requestAdapter();
+    await expect(adapter?.requestDevice({ requiredLimits: { maxTextureDimension2D: 20000 } })).rejects.toMatchObject({
+      name: 'OperationError',
+    });
+  });
+
+  it('asks for nothing, and says so, when the offer is no better than the default', async () => {
+    const gpu = new FakeGpu({ ...CI_LIKE_ADAPTER, limits: {} });
+    const result = await acquireDevice(asGpu(gpu), { needs: { maxTextureDimension2D: 20000 } });
+    expect(result.status).toBe('ok');
+    expect(gpu.adapters[0].lastDescriptor).toEqual({});
+    expect(result.record.requestedLimits).toEqual({});
+    expect(result.record.loweredRequests).toEqual([
+      { name: 'maxTextureDimension2D', needed: 20000, asked: null, adapterLimit: 8192 },
+    ]);
+  });
+
+  it('records no lowering for a need the adapter meets, and none for one the defaults cover', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const result = await acquireDevice(asGpu(gpu), {
+      needs: { maxTextureDimension2D: 16384, maxBufferSize: 268435456, maxComputeWorkgroupStorageSize: 32768 },
+    });
+    expect(result.status).toBe('ok');
+    expect(result.record.loweredRequests).toEqual([]);
+    expect(gpu.adapters[0].overLimitRejections).toBe(0);
+  });
+
+  it('lowers several needs at once and lists them in LIMIT_NAMES order', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const result = await acquireDevice(asGpu(gpu), {
+      needs: { maxBufferSize: 8589934592, maxTextureDimension2D: 32768, maxComputeWorkgroupStorageSize: 65536 },
+    });
+    expect(result.status).toBe('ok');
+    expect(result.record.loweredRequests).toEqual([
+      { name: 'maxTextureDimension2D', needed: 32768, asked: 16384, adapterLimit: 16384 },
+      { name: 'maxBufferSize', needed: 8589934592, asked: 4294967296, adapterLimit: 4294967296 },
+      { name: 'maxComputeWorkgroupStorageSize', needed: 65536, asked: 32768, adapterLimit: 32768 },
+    ]);
+    for (const lowered of result.record.loweredRequests) {
+      expect(lowered.asked === null || lowered.asked <= lowered.adapterLimit).toBe(true);
+    }
+  });
+
+  it('never asks the adapter for more than it offers, whatever the needs (seeded sweep)', async () => {
+    let seed = 12345;
+    const next = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const names = Object.keys(CI_LIKE_ADAPTER.limits ?? {});
+    for (let i = 0; i < 100; i++) {
+      const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+      const needs: Record<string, number> = {};
+      for (const name of [...names, 'maxStorageBuffersPerShaderStage', 'maxTextureArrayLayers']) {
+        if (next() < 0.7) needs[name] = Math.floor(next() * 2 ** 33);
+      }
+      const result = await acquireDevice(asGpu(gpu), { needs });
+      expect(result.status, JSON.stringify(needs)).toBe('ok');
+      expect(gpu.adapters[0].overLimitRejections, JSON.stringify(needs)).toBe(0);
+    }
   });
 });
 

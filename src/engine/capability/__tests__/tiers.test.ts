@@ -615,6 +615,7 @@ describe('chooseTier: how each input was used', () => {
         use: 'holds-desktop-atlas',
       },
       quota: { quotaBytes: 10737418240, basis: 'measured-capped', lowersBudget: false },
+      jsHeapLimit: { bytes: 3760193536, use: 'recorded-only' },
     });
   });
 
@@ -635,7 +636,43 @@ describe('chooseTier: how each input was used', () => {
         use: 'not-applicable',
       },
       quota: { quotaBytes: null, basis: 'unknown-floor', lowersBudget: false },
+      jsHeapLimit: { bytes: 3760193536, use: 'recorded-only' },
     });
+  });
+
+  it('takes no part in the choice: the JS heap limit changes nothing but its own record', () => {
+    // Chromium reports 3586 MiB on the CI machine; Firefox and Safari report nothing. Neither may decide.
+    const heaps: (number | null)[] = [null, 1, 64 * MIB, 512 * MIB, 3586 * MIB, 64 * GIB, Number.MAX_SAFE_INTEGER];
+    const machines = [
+      makeSnapshot(),
+      makeSnapshot({ deviceMemoryGiB: 4 }),
+      makeSnapshot({ deviceMemoryGiB: null, hardwareConcurrency: 8 }),
+      makeSnapshot({ hardwareConcurrency: 2 }),
+      makeSnapshot({ gpu: { status: 'absent' } }),
+      makeSnapshot({ gpu: availableGpu({ isFallbackAdapter: true }) }),
+      makeSnapshot({ quotaBytes: 100 * MIB }),
+    ];
+    for (const machine of machines) {
+      const reference = chooseTier({ ...machine, jsHeapLimitBytes: null });
+      for (const heap of heaps) {
+        const choice = chooseTier({ ...machine, jsHeapLimitBytes: heap });
+        const { jsHeapLimit, ...rest } = choice.inputs;
+        const { jsHeapLimit: referenceHeap, ...referenceRest } = reference.inputs;
+        expect(choice.tier, String(heap)).toBe(reference.tier);
+        expect(choice.reasons, String(heap)).toEqual(reference.reasons);
+        expect(choice.tileBudget, String(heap)).toBe(reference.tileBudget);
+        expect(rest, String(heap)).toEqual(referenceRest);
+        expect(referenceHeap).toEqual({ bytes: null, use: 'recorded-only' });
+        expect(jsHeapLimit).toEqual({ bytes: heap, use: 'recorded-only' });
+      }
+    }
+  });
+
+  it('records an unusable JS heap limit as unknown', () => {
+    for (const heap of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '3586' as never, undefined as never]) {
+      const choice = chooseTier({ ...makeSnapshot(), jsHeapLimitBytes: heap });
+      expect(choice.inputs.jsHeapLimit, String(heap)).toEqual({ bytes: null, use: 'recorded-only' });
+    }
   });
 
   it('records a low memory hint, a software adapter and a limits mismatch as the inputs that forced mobile', () => {

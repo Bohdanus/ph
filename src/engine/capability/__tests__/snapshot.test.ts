@@ -61,6 +61,7 @@ const acquisition: AcquisitionRecord = {
   requestedLimits: { maxStorageBufferBindingSize: 268435456 },
   grantedLimits: { maxBufferSize: 268435456, maxStorageBufferBindingSize: 268435456 },
   unmetNeeds: [],
+  loweredRequests: [],
   limitMismatches: [],
   requestedFeatures: [],
   unavailableFeatures: [],
@@ -79,6 +80,7 @@ function inputs(overrides: Partial<SnapshotInputs> = {}): SnapshotInputs {
     webLocksAvailable: true,
     storageQuotaBytes: 10 * GIB,
     storageUsageBytes: 5 * MIB,
+    jsHeapLimitBytes: 3760193536,
     ...overrides,
   };
 }
@@ -96,6 +98,7 @@ describe('buildCapabilitySnapshot', () => {
       opfsAvailable: true,
       webLocksAvailable: true,
       storage: { quotaBytes: 10737418240, usageBytes: 5242880 },
+      jsHeapLimitBytes: 3760193536,
       gpu: {
         status: 'available',
         isFallbackAdapter: false,
@@ -107,6 +110,7 @@ describe('buildCapabilitySnapshot', () => {
           requestedLimits: { maxStorageBufferBindingSize: 268435456 },
           grantedLimits: { maxBufferSize: 268435456, maxStorageBufferBindingSize: 268435456 },
           unmetNeeds: [],
+          loweredRequests: [],
           limitMismatches: [],
         },
       },
@@ -143,8 +147,49 @@ describe('buildCapabilitySnapshot', () => {
       opfsAvailable: null,
       webLocksAvailable: null,
       storage: { quotaBytes: null, usageBytes: null },
+      jsHeapLimitBytes: null,
       gpu: { status: 'unknown' },
     });
+  });
+
+  it('copies the acquisition record: changing the snapshot later never changes the record, and the reverse', () => {
+    const record: AcquisitionRecord = {
+      ...acquisition,
+      adapterLimits: { ...acquisition.adapterLimits },
+      requestedLimits: { maxBufferSize: 536870912 },
+      grantedLimits: { maxBufferSize: 536870912 },
+      unmetNeeds: [{ name: 'maxTextureDimension2D', needed: 20000, offered: 16384 }],
+      loweredRequests: [{ name: 'maxTextureDimension2D', needed: 20000, asked: 16384, adapterLimit: 16384 }],
+      limitMismatches: [{ name: 'maxBufferSize', requested: 536870912, granted: 268435456 }],
+    };
+    const before = JSON.stringify(record);
+    const snapshot = buildCapabilitySnapshot(inputs({ acquisition: record }));
+    if (snapshot.gpu.status !== 'available' || !snapshot.gpu.limits) throw new Error('expected limits');
+    const limits = snapshot.gpu.limits;
+    expect(JSON.stringify(limits.loweredRequests)).toBe(JSON.stringify(record.loweredRequests));
+
+    // The snapshot is written to after it is built (a consumer tidying it up, say): the record stays as it was.
+    limits.loweredRequests[0].asked = 1;
+    limits.loweredRequests.push({ name: 'maxBufferSize', needed: 9, asked: null, adapterLimit: 3 });
+    limits.unmetNeeds[0].needed = 1;
+    limits.unmetNeeds.push({ name: 'maxBufferSize', needed: 9, offered: 3 });
+    limits.limitMismatches[0].granted = 1;
+    limits.limitMismatches.push({ name: 'maxBufferSize', requested: 9, granted: 3 });
+    if (limits.adapterLimits) limits.adapterLimits.maxBufferSize = 1;
+    if (limits.requestedLimits) limits.requestedLimits.maxBufferSize = 1;
+    if (limits.grantedLimits) limits.grantedLimits.maxBufferSize = 1;
+    expect(JSON.stringify(record)).toBe(before);
+
+    // And the record is written to after the snapshot is built: the snapshot stays as it was.
+    const fresh = buildCapabilitySnapshot(inputs({ acquisition: record }));
+    const frozen = JSON.stringify(fresh);
+    record.loweredRequests[0].needed = 1;
+    record.loweredRequests.push({ name: 'maxBufferSize', needed: 9, asked: null, adapterLimit: 3 });
+    record.unmetNeeds[0].offered = 1;
+    record.unmetNeeds.push({ name: 'maxBufferSize', needed: 9, offered: 3 });
+    record.limitMismatches[0].requested = 1;
+    record.limitMismatches.push({ name: 'maxBufferSize', requested: 9, granted: 3 });
+    expect(JSON.stringify(fresh)).toBe(frozen);
   });
 
   describe('normalises each input', () => {
@@ -155,6 +200,18 @@ describe('buildCapabilitySnapshot', () => {
       for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '8', null, undefined, {}]) {
         expect(buildCapabilitySnapshot(inputs({ deviceMemory: bad })).deviceMemoryGiB).toBeNull();
       }
+    });
+
+    it('jsHeapLimitBytes is a positive finite number, and anything else is unknown', () => {
+      for (const good of [1, 3760193536, 2 ** 40]) {
+        expect(buildCapabilitySnapshot(inputs({ jsHeapLimitBytes: good })).jsHeapLimitBytes).toBe(good);
+      }
+      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '3586', null, undefined, {}]) {
+        expect(buildCapabilitySnapshot(inputs({ jsHeapLimitBytes: bad })).jsHeapLimitBytes).toBeNull();
+      }
+      const absent = inputs();
+      delete absent.jsHeapLimitBytes;
+      expect(buildCapabilitySnapshot(absent).jsHeapLimitBytes).toBeNull();
     });
 
     it('hardwareConcurrency is a positive integer', () => {
@@ -365,6 +422,10 @@ describe('parseCapabilitySnapshot', () => {
       ['sharedArrayBufferAvailable', (s) => (s.sharedArrayBufferAvailable = 0)],
       ['opfsAvailable', (s) => (s.opfsAvailable = 'yes')],
       ['webLocksAvailable', (s) => (s.webLocksAvailable = {})],
+      ['jsHeapLimitBytes missing', (s) => delete s.jsHeapLimitBytes],
+      ['jsHeapLimitBytes string', (s) => (s.jsHeapLimitBytes = '3586')],
+      ['jsHeapLimitBytes zero', (s) => (s.jsHeapLimitBytes = 0)],
+      ['jsHeapLimitBytes negative', (s) => (s.jsHeapLimitBytes = -5)],
       ['storage missing', (s) => delete s.storage],
       ['storage not an object', (s) => (s.storage = 5)],
       ['storage.quotaBytes negative', (s) => (s.storage = { quotaBytes: -1, usageBytes: 0 })],
@@ -417,6 +478,36 @@ describe('parseCapabilitySnapshot', () => {
         (g) => (g.limits.limitMismatches = [{ name: 'maxBufferSize', requested: -1, granted: 1 }]),
       ],
       ['limits mismatches not an array', (g) => (g.limits.limitMismatches = 'none')],
+      ['limits loweredRequests missing', (g) => delete g.limits.loweredRequests],
+      ['limits loweredRequests not an array', (g) => (g.limits.loweredRequests = {})],
+      [
+        'limits loweredRequests bad name',
+        (g) => (g.limits.loweredRequests = [{ name: 'nope', needed: 5, asked: 3, adapterLimit: 3 }]),
+      ],
+      [
+        'limits loweredRequests needed a string',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: '5', asked: 3, adapterLimit: 3 }]),
+      ],
+      [
+        'limits loweredRequests asked a string',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: 5, asked: '3', adapterLimit: 3 }]),
+      ],
+      [
+        'limits loweredRequests asked negative',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: 5, asked: -3, adapterLimit: 3 }]),
+      ],
+      [
+        'limits loweredRequests adapterLimit negative',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: 5, asked: null, adapterLimit: -3 }]),
+      ],
+      [
+        'limits loweredRequests adapterLimit missing',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: 5, asked: null }]),
+      ],
+      [
+        'limits loweredRequests asked above the adapter limit (what must never happen)',
+        (g) => (g.limits.loweredRequests = [{ name: 'maxBufferSize', needed: 9, asked: 4, adapterLimit: 3 }]),
+      ],
     ];
     for (const [name, mutate] of wrongGpu) {
       it(`gpu ${name}`, () => {
@@ -425,6 +516,15 @@ describe('parseCapabilitySnapshot', () => {
         expect(parseCapabilitySnapshot(snapshot)).toBeNull();
       });
     }
+  });
+
+  it('accepts a well-formed lowered request, asked at the offer or not asked at all', () => {
+    const snapshot = JSON.parse(JSON.stringify(full()));
+    snapshot.gpu.limits.loweredRequests = [
+      { name: 'maxBufferSize', needed: 9, asked: 3, adapterLimit: 3 },
+      { name: 'maxTextureDimension2D', needed: 9, asked: null, adapterLimit: 8192 },
+    ];
+    expect(parseCapabilitySnapshot(snapshot)).toEqual(snapshot);
   });
 
   it('accepts a well-formed unmet need and a well-formed mismatch', () => {
@@ -488,6 +588,7 @@ function environment(gpu: FakeGpu | undefined, extra: Partial<SnapshotEnvironmen
     sharedArrayBuffer: function SharedArrayBuffer() {},
     storage,
     locks: { request: async () => undefined },
+    performanceMemory: { jsHeapSizeLimit: 3760193536, totalJSHeapSize: 1, usedJSHeapSize: 1 },
     ...extra,
   };
 }
@@ -507,6 +608,7 @@ describe('takeCapabilitySnapshot', () => {
       opfsAvailable: true,
       webLocksAvailable: true,
       storage: { quotaBytes: 10737418240, usageBytes: 5242880 },
+      jsHeapLimitBytes: 3760193536,
       gpu: {
         status: 'available',
         isFallbackAdapter: false,
@@ -536,6 +638,7 @@ describe('takeCapabilitySnapshot', () => {
             maxStorageBuffersPerShaderStage: 8,
           },
           unmetNeeds: [],
+          loweredRequests: [],
           limitMismatches: [],
         },
       },
@@ -580,6 +683,26 @@ describe('takeCapabilitySnapshot', () => {
       expect(device.destroyCalls).toBe(1);
       expect((await device.lost).reason).toBe('destroyed');
     }
+  });
+
+  it('lowers a need above the adapter limit, records the lowering, and the snapshot survives a round trip', async () => {
+    const gpu = new FakeGpu(CI_LIKE_ADAPTER);
+    const snapshot = await takeCapabilitySnapshot(environment(gpu), { needs: { maxTextureDimension2D: 20000 } });
+    if (snapshot.gpu.status !== 'available' || !snapshot.gpu.limits) throw new Error('expected limits');
+    expect(gpu.adapters[1].overLimitRejections).toBe(0);
+    expect(snapshot.gpu.limits.requestedLimits).toEqual({ maxTextureDimension2D: 16384 });
+    expect(snapshot.gpu.limits.loweredRequests).toEqual([
+      { name: 'maxTextureDimension2D', needed: 20000, asked: 16384, adapterLimit: 16384 },
+    ]);
+    expect(snapshot.gpu.limits.grantedLimits?.maxTextureDimension2D).toBe(16384);
+    expect(snapshot.gpu.limits.limitMismatches).toEqual([]);
+    expect(parseCapabilitySnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot);
+  });
+
+  it('records no lowering for the default desktop needs on the CI-like adapter', async () => {
+    const snapshot = await takeCapabilitySnapshot(environment(new FakeGpu(CI_LIKE_ADAPTER)));
+    if (snapshot.gpu.status !== 'available' || !snapshot.gpu.limits) throw new Error('expected limits');
+    expect(snapshot.gpu.limits.loweredRequests).toEqual([]);
   });
 
   it('records an unmet need and still returns a snapshot', async () => {
@@ -642,6 +765,7 @@ describe('takeCapabilitySnapshot', () => {
       opfsAvailable: true,
       webLocksAvailable: true,
       storage: { quotaBytes: 10737418240, usageBytes: 5242880 },
+      jsHeapLimitBytes: 3760193536,
     });
   });
 
@@ -723,6 +847,49 @@ describe('takeCapabilitySnapshot', () => {
     });
   });
 
+  describe('engines that expose less (Firefox- and WebKit-shaped: no deviceMemory, no performance.memory)', () => {
+    it('hold every missing input as null, with or without WebGPU, and stay valid', async () => {
+      const hardwareAdapter = new FakeGpu({ ...CI_LIKE_ADAPTER, isFallbackAdapter: undefined });
+      for (const gpu of [undefined, hardwareAdapter]) {
+        const env = environment(gpu as FakeGpu | undefined, {
+          deviceMemory: undefined,
+          performanceMemory: undefined,
+          sharedArrayBuffer: undefined,
+          crossOriginIsolated: false,
+        });
+        const out = await takeCapabilitySnapshot(env);
+        expect(out.deviceMemoryGiB).toBeNull();
+        expect(out.jsHeapLimitBytes).toBeNull();
+        expect(out.hardwareConcurrency).toBe(8);
+        expect(out.sharedArrayBufferAvailable).toBe(false);
+        if (out.gpu.status === 'available') expect(out.gpu.isFallbackAdapter).toBeNull();
+        expect(parseCapabilitySnapshot(JSON.parse(JSON.stringify(out)))).toEqual(out);
+      }
+    });
+
+    it('reads a performance.memory that is hostile or the wrong shape as unknown, without throwing', async () => {
+      const hostile = new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('boom');
+          },
+        }
+      );
+      const throwing = {
+        get jsHeapSizeLimit(): number {
+          throw new Error('boom');
+        },
+      };
+      const shapes = [hostile, throwing, 5, 'x', null, [], { jsHeapSizeLimit: '3586' }, { jsHeapSizeLimit: -1 }];
+      for (const [index, memory] of shapes.entries()) {
+        const out = await takeCapabilitySnapshot(environment(undefined, { performanceMemory: memory }));
+        expect(out.jsHeapLimitBytes, `shape ${index}`).toBeNull();
+        expect(out.deviceMemoryGiB).toBe(8);
+      }
+    });
+  });
+
   describe('never throws', () => {
     it('resolves for an environment where every read is missing', async () => {
       const bare = {
@@ -746,6 +913,7 @@ describe('takeCapabilitySnapshot', () => {
         opfsAvailable: false,
         webLocksAvailable: false,
         storage: { quotaBytes: null, usageBytes: null },
+        jsHeapLimitBytes: null,
         gpu: { status: 'absent' },
       });
     });
@@ -793,6 +961,30 @@ describe('currentSnapshotEnvironment', () => {
     expect(parseCapabilitySnapshot(out)).toEqual(out);
     expect(out.gpu).toEqual({ status: 'absent' });
     expect(out.crossOriginIsolated).toBeNull();
+  });
+
+  it('reads performance.memory.jsHeapSizeLimit when the scope has it, and null when it does not', async () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const real = g.performance;
+    try {
+      // Chromium: the object exists.
+      Object.defineProperty(g, 'performance', {
+        value: { memory: { jsHeapSizeLimit: 3760193536 } },
+        configurable: true,
+        writable: true,
+      });
+      expect(currentSnapshotEnvironment().performanceMemory).toEqual({ jsHeapSizeLimit: 3760193536 });
+      expect((await takeCapabilitySnapshot()).jsHeapLimitBytes).toBe(3760193536);
+      // Firefox and WebKit: it does not.
+      Object.defineProperty(g, 'performance', { value: {}, configurable: true, writable: true });
+      expect(currentSnapshotEnvironment().performanceMemory).toBeUndefined();
+      expect((await takeCapabilitySnapshot()).jsHeapLimitBytes).toBeNull();
+      // A scope with no performance object at all.
+      Object.defineProperty(g, 'performance', { value: undefined, configurable: true, writable: true });
+      expect(currentSnapshotEnvironment().performanceMemory).toBeUndefined();
+    } finally {
+      Object.defineProperty(g, 'performance', { value: real, configurable: true, writable: true });
+    }
   });
 
   it('reads the values from navigator and globalThis, nowhere else', () => {

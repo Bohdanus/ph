@@ -1,4 +1,4 @@
-import type { LimitMismatch, LimitSet } from '../device-limits.ts';
+import type { LimitMismatch, LimitSet, LoweredRequest } from '../device-limits.ts';
 import type { CapabilitySnapshot, GpuSnapshot } from '../snapshot.ts';
 
 export const GIB = 1024 ** 3;
@@ -17,6 +17,7 @@ export type GpuFixture = {
     requestedLimits?: LimitSet | null;
     grantedLimits?: LimitSet | null;
     limitMismatches?: LimitMismatch[];
+    loweredRequests?: LoweredRequest[];
   };
 };
 
@@ -30,6 +31,7 @@ export function availableGpu(fixture: GpuFixture = {}): GpuSnapshot {
           requestedLimits: { maxStorageBufferBindingSize: 256 * MIB },
           grantedLimits: { maxBufferSize: 256 * MIB, maxStorageBufferBindingSize: 256 * MIB },
           unmetNeeds: [],
+          loweredRequests: [],
           limitMismatches: [],
           ...fixture.limits,
         };
@@ -52,6 +54,7 @@ export type SnapshotFixture = {
   hardwareConcurrency?: number | null;
   quotaBytes?: number | null;
   usageBytes?: number | null;
+  jsHeapLimitBytes?: number | null;
   crossOriginIsolated?: boolean | null;
   sharedArrayBufferAvailable?: boolean | null;
   gpu?: GpuSnapshot;
@@ -72,6 +75,7 @@ export function makeSnapshot(fixture: SnapshotFixture = {}): CapabilitySnapshot 
     opfsAvailable: true,
     webLocksAvailable: true,
     storage: { quotaBytes: pick('quotaBytes', 10 * GIB), usageBytes: pick('usageBytes', 1 * MIB) },
+    jsHeapLimitBytes: pick('jsHeapLimitBytes', 3586 * MIB),
     gpu: fixture.gpu ?? availableGpu(),
   };
 }

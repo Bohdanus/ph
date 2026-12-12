@@ -102,13 +102,14 @@ describe('requiredLimitsFor', () => {
     expect(result).toEqual({
       requiredLimits: { maxComputeWorkgroupStorageSize: 32768 },
       unmet: [],
+      lowered: [],
       metByDefault: [],
     });
   });
 
   it('requests nothing for a need the defaults already cover, and says so', () => {
     const result = requiredLimitsFor(offered({ maxBufferSize: 4294967296 }), { maxBufferSize: 268435456 });
-    expect(result).toEqual({ requiredLimits: {}, unmet: [], metByDefault: ['maxBufferSize'] });
+    expect(result).toEqual({ requiredLimits: {}, unmet: [], lowered: [], metByDefault: ['maxBufferSize'] });
   });
 
   it('treats the default itself as covered and one above it as a request (boundary)', () => {
@@ -150,6 +151,109 @@ describe('requiredLimitsFor', () => {
     expect(result.metByDefault).toEqual([]);
   });
 
+  describe('lowering a request to the adapter limit', () => {
+    it('lowers a need above the offer and records the need, the value asked and the offer', () => {
+      const result = requiredLimitsFor(offered({ maxTextureDimension2D: 16384 }), { maxTextureDimension2D: 20000 });
+      expect(result.requiredLimits).toEqual({ maxTextureDimension2D: 16384 });
+      expect(result.lowered).toEqual([
+        { name: 'maxTextureDimension2D', needed: 20000, asked: 16384, adapterLimit: 16384 },
+      ]);
+      expect(result.unmet).toEqual([{ name: 'maxTextureDimension2D', needed: 20000, offered: 16384 }]);
+    });
+
+    it('records nothing for a need equal to the offer, and lowers one a single unit above it (boundary)', () => {
+      const adapter = offered({ maxTextureDimension2D: 16384 });
+      const exact = requiredLimitsFor(adapter, { maxTextureDimension2D: 16384 });
+      expect(exact.lowered).toEqual([]);
+      expect(exact.requiredLimits).toEqual({ maxTextureDimension2D: 16384 });
+      const above = requiredLimitsFor(adapter, { maxTextureDimension2D: 16385 });
+      expect(above.lowered).toEqual([
+        { name: 'maxTextureDimension2D', needed: 16385, asked: 16384, adapterLimit: 16384 },
+      ]);
+    });
+
+    it('records asked as null when the offer is no better than the default, so nothing was asked', () => {
+      const result = requiredLimitsFor(offered({}), { maxTextureDimension2D: 10000 });
+      expect(result.requiredLimits).toEqual({});
+      expect(result.lowered).toEqual([
+        { name: 'maxTextureDimension2D', needed: 10000, asked: null, adapterLimit: 8192 },
+      ]);
+    });
+
+    it('records nothing for a need the defaults cover', () => {
+      const result = requiredLimitsFor(offered({}), { maxTextureDimension2D: 8192 });
+      expect(result.lowered).toEqual([]);
+    });
+
+    it('records nothing for an invalid need or an unreadable offer, which are only unmet', () => {
+      const invalid = requiredLimitsFor(offered({}), { maxBufferSize: Number.NaN });
+      expect(invalid.lowered).toEqual([]);
+      expect(invalid.unmet).toHaveLength(1);
+      const unreadable = requiredLimitsFor({}, { maxTextureDimension2D: 20000 });
+      expect(unreadable.lowered).toEqual([]);
+      expect(unreadable.unmet).toEqual([{ name: 'maxTextureDimension2D', needed: 20000, offered: null }]);
+    });
+
+    it('lists every lowering in LIMIT_NAMES order, whatever order the needs were written in', () => {
+      const adapter = offered({ maxBufferSize: 4294967296, maxTextureDimension2D: 16384 });
+      const result = requiredLimitsFor(adapter, { maxBufferSize: 8589934592, maxTextureDimension2D: 32768 });
+      expect(result.lowered.map((l) => l.name)).toEqual(['maxTextureDimension2D', 'maxBufferSize']);
+    });
+
+    it('never returns a request above the adapter limit, nor a lowering that contradicts it (seeded sweep)', () => {
+      let seed = 987654321;
+      const next = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 2 ** 32;
+      };
+      const pick = () => {
+        const roll = next();
+        if (roll < 0.1) return undefined;
+        if (roll < 0.15) return Number.NaN;
+        if (roll < 0.2) return -1;
+        // Around the defaults, and well above them.
+        return Math.floor(next() * 2 ** (10 + Math.floor(next() * 24)));
+      };
+      let lowerings = 0;
+      for (let i = 0; i < 2000; i++) {
+        const offeredValues: Record<string, number> = {};
+        const needs: Record<string, unknown> = {};
+        for (const name of LIMIT_NAMES) {
+          const o = pick();
+          if (o !== undefined) offeredValues[name] = o;
+          const n = pick();
+          if (n !== undefined) needs[name] = n;
+        }
+        // A plain object, so a limit left out is unreadable rather than filled in with its default.
+        const result = requiredLimitsFor(offeredValues, needs);
+        const label = JSON.stringify({ offeredValues, needs });
+        for (const [name, value] of Object.entries(result.requiredLimits) as [
+          keyof typeof WEBGPU_DEFAULT_LIMITS,
+          number,
+        ][]) {
+          const offer = offeredValues[name];
+          expect(Number.isFinite(offer) && offer >= 0, label).toBe(true);
+          expect(value, label).toBeLessThanOrEqual(offer);
+          expect(value, label).toBeGreaterThan(WEBGPU_DEFAULT_LIMITS[name]);
+          expect(value, label).toBeLessThanOrEqual(needs[name] as number);
+        }
+        for (const entry of result.lowered) {
+          lowerings++;
+          expect(entry.adapterLimit, label).toBe(offeredValues[entry.name]);
+          expect(entry.needed, label).toBeGreaterThan(entry.adapterLimit);
+          expect(entry.asked === null || entry.asked <= entry.adapterLimit, label).toBe(true);
+          expect(entry.asked, label).toBe(result.requiredLimits[entry.name] ?? null);
+          expect(
+            result.unmet.some((u) => u.name === entry.name),
+            label
+          ).toBe(true);
+        }
+      }
+      // The sweep reaches the case it is about, so it cannot pass by never lowering anything.
+      expect(lowerings).toBeGreaterThan(300);
+    });
+  });
+
   it('leaves a need unmet, and requests nothing, when the offer cannot be read', () => {
     for (const unreadable of [null, undefined, {}, 'x']) {
       const result = requiredLimitsFor(unreadable, { maxBufferSize: 536870912 });
@@ -178,7 +282,7 @@ describe('requiredLimitsFor', () => {
       somethingElse: 1,
       maxBufferSize: undefined,
     });
-    expect(result).toEqual({ requiredLimits: {}, unmet: [], metByDefault: [] });
+    expect(result).toEqual({ requiredLimits: {}, unmet: [], lowered: [], metByDefault: [] });
   });
 
   it('returns nothing for empty, null or non-object needs', () => {
@@ -186,6 +290,7 @@ describe('requiredLimitsFor', () => {
       expect(requiredLimitsFor(offered({ maxBufferSize: 4294967296 }), needs)).toEqual({
         requiredLimits: {},
         unmet: [],
+        lowered: [],
         metByDefault: [],
       });
     }
@@ -215,7 +320,12 @@ describe('requiredLimitsFor', () => {
         },
       }
     );
-    expect(requiredLimitsFor(offered({}), hostile)).toEqual({ requiredLimits: {}, unmet: [], metByDefault: [] });
+    expect(requiredLimitsFor(offered({}), hostile)).toEqual({
+      requiredLimits: {},
+      unmet: [],
+      lowered: [],
+      metByDefault: [],
+    });
   });
 });
 

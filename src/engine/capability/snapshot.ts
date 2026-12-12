@@ -20,7 +20,15 @@
  *  - `gpu.adapterFeatures` lists what the adapter offers; `gpu.enabledFeatures` what a probe device
  *    was actually created with. The CI adapter offers subgroups, timestamp-query and float32-filterable
  *    but not shader-f16, so a feature is checked per device with `gpuFeature`, never assumed.
- *  - `gpu.limits` keeps offered, requested and granted limits apart. See device-limits.ts.
+ *  - `gpu.limits` keeps offered, requested and granted limits apart, and lists every request that was
+ *    lowered to the adapter's limit (`loweredRequests`: need, value asked, adapter limit). A real
+ *    adapter rejects a device request above its own limits, so the request is never above them. See
+ *    device-limits.ts.
+ *  - `jsHeapLimitBytes` is `performance.memory.jsHeapSizeLimit`: Chromium only and non-standard
+ *    (3586 MiB on the CI machine). It is RECORDED and never used to choose a tier. Firefox and Safari
+ *    do not expose it, and `performance.measureUserAgentSpecificMemory` is undefined without
+ *    cross-origin isolation, so neither is read. A browser that offers none of the optional inputs
+ *    (Firefox, WebKit) yields a snapshot whose unknown fields are all null.
  *  - `storage.quotaBytes` is `navigator.storage.estimate().quota`, which read 10 GiB in headless
  *    Chromium and is not representative; tiers.ts derives watermarks from it with a floor.
  *  - `opfsAvailable` and `webLocksAvailable` mean the entry point exists (`getDirectory` and
@@ -36,7 +44,13 @@ import {
   type ProbeEnvironment,
 } from '../backends/capabilities.ts';
 import { acquireDevice, type AcquisitionRecord } from './device.ts';
-import { LIMIT_NAMES, type LimitMismatch, type LimitSet, type UnmetNeed } from './device-limits.ts';
+import {
+  LIMIT_NAMES,
+  type LimitMismatch,
+  type LimitSet,
+  type LoweredRequest,
+  type UnmetNeed,
+} from './device-limits.ts';
 import { pipelineNeedsForTier } from './tier-table.ts';
 
 export const CAPABILITY_SNAPSHOT_VERSION = 1 as const;
@@ -49,6 +63,8 @@ export type GpuLimitsSnapshot = {
   /** `device.limits` of the device created with `requestedLimits`. */
   grantedLimits: LimitSet | null;
   unmetNeeds: UnmetNeed[];
+  /** Requests lowered to `adapterLimits`: the need, the value passed to `requestDevice`, the offer. */
+  loweredRequests: LoweredRequest[];
   limitMismatches: LimitMismatch[];
 };
 
@@ -76,6 +92,8 @@ export type CapabilitySnapshot = {
   opfsAvailable: boolean | null;
   webLocksAvailable: boolean | null;
   storage: { quotaBytes: number | null; usageBytes: number | null };
+  /** `performance.memory.jsHeapSizeLimit`. Recorded only: no tier rule reads it. */
+  jsHeapLimitBytes: number | null;
   gpu: GpuSnapshot;
 };
 
@@ -91,6 +109,7 @@ export type SnapshotInputs = {
   webLocksAvailable: unknown;
   storageQuotaBytes: unknown;
   storageUsageBytes: unknown;
+  jsHeapLimitBytes?: unknown;
 };
 
 function positiveNumber(value: unknown): number | null {
@@ -130,6 +149,7 @@ export function emptyCapabilitySnapshot(): CapabilitySnapshot {
     opfsAvailable: null,
     webLocksAvailable: null,
     storage: { quotaBytes: null, usageBytes: null },
+    jsHeapLimitBytes: null,
     gpu: { status: 'unknown' },
   };
 }
@@ -141,6 +161,7 @@ function limitsSnapshot(record: AcquisitionRecord | null): GpuLimitsSnapshot | n
     requestedLimits: record.requestedLimits ? { ...record.requestedLimits } : null,
     grantedLimits: record.grantedLimits ? { ...record.grantedLimits } : null,
     unmetNeeds: record.unmetNeeds.map((u) => ({ ...u })),
+    loweredRequests: record.loweredRequests.map((l) => ({ ...l })),
     limitMismatches: record.limitMismatches.map((m) => ({ ...m })),
   };
 }
@@ -181,6 +202,7 @@ export function buildCapabilitySnapshot(inputs: SnapshotInputs): CapabilitySnaps
       quotaBytes: nonNegativeNumber(inputs.storageQuotaBytes),
       usageBytes: nonNegativeNumber(inputs.storageUsageBytes),
     },
+    jsHeapLimitBytes: positiveNumber(inputs.jsHeapLimitBytes),
     gpu: gpuSnapshot(report, inputs.acquisition),
   };
 }
@@ -221,6 +243,17 @@ function isLimitsSnapshot(value: unknown): value is GpuLimitsSnapshot {
     value.unmetNeeds.every(
       (u) =>
         isRecord(u) && limitName(u.name) && typeof u.needed === 'number' && isNullable(u.offered, isFiniteNonNegative)
+    ) &&
+    Array.isArray(value.loweredRequests) &&
+    value.loweredRequests.every(
+      (l) =>
+        isRecord(l) &&
+        limitName(l.name) &&
+        isFiniteNonNegative(l.needed) &&
+        isFiniteNonNegative(l.adapterLimit) &&
+        isNullable(l.asked, isFiniteNonNegative) &&
+        // The guarantee this record exists to show: nothing was asked above the adapter's limit.
+        (l.asked === null || l.asked <= l.adapterLimit)
     ) &&
     Array.isArray(value.limitMismatches) &&
     value.limitMismatches.every(
@@ -281,6 +314,7 @@ export function parseCapabilitySnapshot(value: unknown): CapabilitySnapshot | nu
       isNullable(value.webLocksAvailable, isBool) &&
       isNullable(storage.quotaBytes, isFiniteNonNegative) &&
       isNullable(storage.usageBytes, isFiniteNonNegative) &&
+      isNullable(value.jsHeapLimitBytes, isFinitePositive) &&
       isGpuSnapshot(value.gpu);
     return ok ? (value as CapabilitySnapshot) : null;
   } catch {
@@ -323,6 +357,8 @@ export type SnapshotEnvironment = {
   storage: unknown;
   /** `navigator.locks`. */
   locks: unknown;
+  /** `performance.memory`, the Chromium-only object. Optional: an environment without it reads null. */
+  performanceMemory?: unknown;
 };
 
 export type TakeSnapshotOptions = {
@@ -355,6 +391,7 @@ export function currentSnapshotEnvironment(): SnapshotEnvironment {
     sharedArrayBuffer: get(scope, 'SharedArrayBuffer'),
     storage: get(nav, 'storage'),
     locks: get(nav, 'locks'),
+    performanceMemory: get(get(scope, 'performance'), 'memory'),
   };
 }
 
@@ -428,6 +465,7 @@ export async function takeCapabilitySnapshot(
       webLocksAvailable: isFunction(env.locks, 'request'),
       storageQuotaBytes: quota,
       storageUsageBytes: usage,
+      jsHeapLimitBytes: get(env.performanceMemory, 'jsHeapSizeLimit'),
     });
   } catch {
     return emptyCapabilitySnapshot();

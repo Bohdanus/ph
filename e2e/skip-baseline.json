@@ -122,6 +122,17 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-0f40e8cbfe2f21b64f58",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a request above the real adapter limit is rejected with an OperationError, and acquireDevice lowers it instead"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

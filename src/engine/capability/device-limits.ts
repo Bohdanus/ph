@@ -54,11 +54,23 @@ export const WEBGPU_DEFAULT_LIMITS: Readonly<Record<LimitName, number>> = Object
 /** A need the adapter cannot meet: `offered` is null when the adapter's value could not be read. */
 export type UnmetNeed = { name: LimitName; needed: number; offered: number | null };
 
+/**
+ * A need that was asked for at less than it required, because the adapter offers less. A real adapter
+ * rejects `requestDevice` with an OperationError when a required limit exceeds `adapter.limits`, so the
+ * request is lowered to the offer and the lowering is recorded here instead of being lost.
+ *
+ * `asked` is the value that went into `requiredLimits` for this limit, or null when nothing did (the
+ * offer is no better than the default, so the device gets the default).
+ */
+export type LoweredRequest = { name: LimitName; needed: number; asked: number | null; adapterLimit: number };
+
 export type RequiredLimits = {
   /** Pass as `requiredLimits` to `requestDevice`. Empty when the defaults already cover every need. */
   requiredLimits: LimitSet;
   /** Needs the adapter cannot meet, in `LIMIT_NAMES` order. */
   unmet: UnmetNeed[];
+  /** The part of `unmet` the adapter could be asked for at less: each with what was asked and the offer. */
+  lowered: LoweredRequest[];
   /** Needs the defaults already cover, so nothing is requested for them. */
   metByDefault: LimitName[];
 };
@@ -95,8 +107,9 @@ export function readLimits(source: unknown): LimitSet {
  * For each need, in `LIMIT_NAMES` order:
  *  - a need the defaults already cover (`needed <= default`) requests nothing: the spec raises any
  *    request below the default to the default, so asking would be noise;
- *  - a need above the default requests `min(needed, offered)`, and is listed as unmet when
- *    `needed > offered`, so the caller still gets the most the adapter will give;
+ *  - a need above the default requests `min(needed, offered)`, so the request never exceeds the
+ *    adapter's limit (a real adapter rejects `requestDevice` outright if it does). When
+ *    `needed > offered` it is listed as unmet AND as lowered, with the value asked and the offer;
  *  - an offered value that cannot be read leaves the need unmet and requests nothing, because
  *    requesting an unverified value can make `requestDevice` reject outright;
  *  - a need that is not a finite non-negative number is unmet (it can never be satisfied).
@@ -109,6 +122,7 @@ export function requiredLimitsFor(adapterLimits: unknown, needs: unknown): Requi
       : {};
   const requiredLimits: LimitSet = {};
   const unmet: UnmetNeed[] = [];
+  const lowered: LoweredRequest[] = [];
   const metByDefault: LimitName[] = [];
   for (const name of LIMIT_NAMES) {
     let needed: unknown;
@@ -131,11 +145,15 @@ export function requiredLimitsFor(adapterLimits: unknown, needs: unknown): Requi
       unmet.push({ name, needed, offered: null });
       continue;
     }
-    if (needed > offeredValue) unmet.push({ name, needed, offered: offeredValue });
     const clamped = Math.min(needed, offeredValue);
-    if (clamped > WEBGPU_DEFAULT_LIMITS[name]) requiredLimits[name] = clamped;
+    const asked = clamped > WEBGPU_DEFAULT_LIMITS[name] ? clamped : null;
+    if (asked !== null) requiredLimits[name] = asked;
+    if (needed > offeredValue) {
+      unmet.push({ name, needed, offered: offeredValue });
+      lowered.push({ name, needed, asked, adapterLimit: offeredValue });
+    }
   }
-  return { requiredLimits, unmet, metByDefault };
+  return { requiredLimits, unmet, lowered, metByDefault };
 }
 
 /**

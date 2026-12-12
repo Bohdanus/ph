@@ -20,6 +20,10 @@
  *  4. `hardwareConcurrency` is known and at least 4 when `deviceMemory` is known, and at least 8 when
  *     it is not. Memory alone never selects desktop, and without a memory hint more cores must vouch.
  *
+ * `performance.memory.jsHeapSizeLimit` (Chromium only, non-standard) is recorded in the snapshot and in
+ * the result's inputs, and takes no part in any rule: no tier choice depends on it, alone or with
+ * anything else.
+ *
  * A page with no WebGPU at all skips rules 1 and 2 (there is no atlas to hold) and is decided by
  * rules 3 and 4.
  *
@@ -157,6 +161,8 @@ export type TierChoice = {
         | 'holds-desktop-atlas';
     };
     quota: { quotaBytes: number | null; basis: StorageWatermarks['basis']; lowersBudget: boolean };
+    /** `performance.memory.jsHeapSizeLimit`: Chromium-only and non-standard, so it is shown here and never decides. */
+    jsHeapLimit: { bytes: number | null; use: 'recorded-only' };
   };
 };
 
@@ -292,6 +298,7 @@ export function chooseTier(snapshot: CapabilitySnapshot | null | undefined, over
         basis: storage.basis,
         lowersBudget: lowered,
       },
+      jsHeapLimit: { bytes: positiveFinite(snapshot?.jsHeapLimitBytes), use: 'recorded-only' },
     },
   };
 }

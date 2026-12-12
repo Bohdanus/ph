@@ -523,13 +523,23 @@ describe('every event', () => {
 });
 
 describe('privacy', () => {
-  const FORBIDDEN = ['zz-vendor', 'zz-architecture', 'zz-description', 'zz-driver-text', '12345', '8589934592'];
+  const FORBIDDEN = [
+    'zz-vendor',
+    'zz-architecture',
+    'zz-description',
+    'zz-driver-text',
+    '12345',
+    '8589934592',
+    // The JS heap limit the snapshot records from performance.memory.
+    '3760193536',
+  ];
 
   it('puts none of the adapter identity or exact figures in any event', async () => {
     const snapshot = makeSnapshot({
       deviceMemoryGiB: 8,
       quotaBytes: 8589934592,
       usageBytes: 12345,
+      jsHeapLimitBytes: 3760193536,
       gpu: availableGpu({ vendor: 'zz-vendor', architecture: 'zz-architecture', description: 'zz-description' }),
     });
     const tier = telemetryTier(snapshot);

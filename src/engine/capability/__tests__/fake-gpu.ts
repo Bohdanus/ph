@@ -81,6 +81,17 @@ export class FakeDevice {
   }
 }
 
+/**
+ * What a real adapter rejects `requestDevice` with when a required limit exceeds `adapter.limits`
+ * (verified in Chromium: a DOMException named OperationError).
+ */
+export class OperationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OperationError';
+  }
+}
+
 export type FakeAdapterOptions = {
   limits?: LimitSet;
   features?: string[];
@@ -100,6 +111,8 @@ export class FakeAdapter {
   readonly isFallbackAdapter: boolean | undefined;
   readonly info: { vendor: string; architecture: string; description: string };
   consumed = false;
+  /** How many `requestDevice` calls were rejected because a required limit exceeded the offer. */
+  overLimitRejections = 0;
   devices: FakeDevice[] = [];
   lastDescriptor: { requiredLimits?: Record<string, number>; requiredFeatures?: string[] } | undefined;
   readonly #options: FakeAdapterOptions;
@@ -120,7 +133,10 @@ export class FakeAdapter {
     if (this.consumed) throw new Error('adapter is consumed');
     for (const [name, value] of Object.entries(descriptor?.requiredLimits ?? {})) {
       const offered = (this.limits as unknown as Record<string, number>)[name];
-      if (typeof offered !== 'number' || value > offered) throw new Error(`required limit ${name} not supported`);
+      if (typeof offered !== 'number' || value > offered) {
+        this.overLimitRejections++;
+        throw new OperationError(`required limit ${name} (${value}) exceeds the adapter limit`);
+      }
     }
     for (const feature of descriptor?.requiredFeatures ?? []) {
       if (!this.features.has(feature)) throw new Error(`feature ${feature} not supported`);

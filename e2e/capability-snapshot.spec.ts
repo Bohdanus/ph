@@ -46,6 +46,7 @@ const SNAPSHOT_KEYS = [
   'environment',
   'gpu',
   'hardwareConcurrency',
+  'jsHeapLimitBytes',
   'offscreenCanvasAvailable',
   'opfsAvailable',
   'sharedArrayBufferAvailable',
@@ -62,6 +63,8 @@ type Truth = {
   sharedArrayBuffer: boolean;
   hardwareConcurrency: number;
   deviceMemory: number | null;
+  /** `performance.memory.jsHeapSizeLimit`, Chromium only. */
+  jsHeapLimit: number | null;
   hasGpuObject: boolean;
   offscreenCanvas: boolean;
   opfs: boolean;
@@ -76,6 +79,8 @@ async function browserTruth(page: Page): Promise<Truth> {
       sharedArrayBuffer: typeof SharedArrayBuffer === 'function',
       hardwareConcurrency: nav.hardwareConcurrency,
       deviceMemory: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
+      jsHeapLimit:
+        (performance as Performance & { memory?: { jsHeapSizeLimit?: number } }).memory?.jsHeapSizeLimit ?? null,
       hasGpuObject: !!nav.gpu,
       offscreenCanvas: typeof OffscreenCanvas === 'function',
       opfs: typeof nav.storage?.getDirectory === 'function',
@@ -120,6 +125,7 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
     expect(snapshot.environment).toBe('window');
     expect(snapshot.hardwareConcurrency).toBe(truth.hardwareConcurrency);
     expect(snapshot.deviceMemoryGiB).toBe(truth.deviceMemory);
+    expect(snapshot.jsHeapLimitBytes).toBe(truth.jsHeapLimit);
     expect(snapshot.crossOriginIsolated).toBe(truth.crossOriginIsolated);
     expect(snapshot.sharedArrayBufferAvailable).toBe(truth.sharedArrayBuffer);
     expect(snapshot.offscreenCanvasAvailable).toBe(truth.offscreenCanvas);
@@ -130,6 +136,15 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
       expect(value === null || (typeof value === 'number' && value >= 0)).toBe(true);
     }
     expect(result.roundTrips).toBe(true);
+    if (snapshot.gpu.status === 'available' && snapshot.gpu.limits) {
+      // No request in the snapshot is ever above the adapter limit it records alongside it.
+      for (const lowered of snapshot.gpu.limits.loweredRequests) {
+        expect(lowered.asked === null || lowered.asked <= lowered.adapterLimit).toBe(true);
+      }
+      for (const [name, asked] of Object.entries(snapshot.gpu.limits.requestedLimits as Record<string, number>)) {
+        expect(asked, name).toBeLessThanOrEqual(snapshot.gpu.limits.adapterLimits[name]);
+      }
+    }
 
     if (!truth.hasGpuObject) {
       expect(snapshot.gpu).toEqual({ status: 'absent' });
@@ -336,6 +351,51 @@ test.describe('capability snapshot, tier, isolation and telemetry (PEWORK-211)',
       expect(record.requestedLimits).toEqual({ maxStorageBufferBindingSize: 268_435_456 });
       expect(record.unmetNeeds).toEqual([]);
     }
+  });
+
+  test('a request above the real adapter limit is rejected with an OperationError, and acquireDevice lowers it instead', async ({
+    page,
+  }, testInfo) => {
+    await requireAdapter(page, testInfo);
+    const result = await page.evaluate(async (urls) => {
+      const { acquireDevice } = await import(/* @vite-ignore */ urls.device);
+      const gpu = (navigator as Navigator & { gpu: GPU }).gpu;
+      const limit = (await gpu.requestAdapter())!.limits.maxTextureDimension2D;
+      // What the real adapter does with a request one above its own limit.
+      let direct: string;
+      try {
+        const device = await (await gpu.requestAdapter())!.requestDevice({
+          requiredLimits: { maxTextureDimension2D: limit + 1 },
+        });
+        device.destroy();
+        direct = 'accepted';
+      } catch (error) {
+        direct = (error as { name?: string })?.name ?? 'unnamed';
+      }
+      const acquired = await acquireDevice(gpu, { needs: { maxTextureDimension2D: limit + 1 } });
+      const out = {
+        limit,
+        direct,
+        status: acquired.status,
+        record: acquired.record,
+        granted: acquired.device ? acquired.device.limits.maxTextureDimension2D : null,
+      };
+      acquired.device?.destroy();
+      return out;
+    }, MODULES);
+
+    // The browser's own behaviour first: this is why the request must be lowered.
+    expect(result.direct).toBe('OperationError');
+    // WebGPU defaults maxTextureDimension2D to 8192, and an adapter offers at least that.
+    expect(result.limit).toBeGreaterThanOrEqual(8192);
+    const asked = result.limit > 8192 ? result.limit : null;
+    expect(result.status).toBe('ok');
+    expect(result.record.loweredRequests).toEqual([
+      { name: 'maxTextureDimension2D', needed: result.limit + 1, asked, adapterLimit: result.limit },
+    ]);
+    expect(result.record.requestedLimits).toEqual(asked === null ? {} : { maxTextureDimension2D: asked });
+    expect(result.granted).toBe(asked ?? 8192);
+    expect(result.record.limitMismatches).toEqual([]);
   });
 
   test('a real device.destroy() is a deliberate teardown, not a crash', async ({ page }, testInfo) => {
