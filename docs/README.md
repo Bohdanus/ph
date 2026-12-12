@@ -84,6 +84,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                         | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
+| [`implementation/ph-fade.md`](implementation/ph-fade.md)                                               | Fade arithmetic (PEWORK-249a): blend-then-mask utility, mode list, rounding, what is not built       |
 | [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                   | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
 | [`implementation/ph-gpu-verification-harness.md`](implementation/ph-gpu-verification-harness.md)       | Headless GPU harness (PEWORK-213): launch profiles, tolerance tiers, charts, leak audit, gaps        |
 | [`implementation/ph-budget-profiles.md`](implementation/ph-budget-profiles.md)                         | Configured memory budgets, bounded residency, reservations and work scheduling (first slice, no GPU) |
@@ -225,6 +226,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
@@ -254,6 +256,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
@@ -282,6 +285,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
@@ -310,6 +314,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
