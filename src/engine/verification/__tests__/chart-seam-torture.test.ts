@@ -5,6 +5,7 @@ import {
   CORNER_WINDOW,
   HALO,
   measureSeam,
+  measureSeamOutput,
   monolithicOperation,
   NAMED_CORNERS,
   SEAM_BOUNDARIES,
@@ -275,5 +276,66 @@ describe('seam torture: negative controls, the seams the gate must catch', () =>
     ] as const) {
       expect(measure(variant).maxDelta).toBeGreaterThan(SEAM_GATE);
     }
+  });
+});
+
+describe('seam torture: measuring a result that did not come from the CPU tiling (the GPU run does)', () => {
+  const source = seamSource();
+  const reference = monolithicOperation(source);
+
+  it('names the result by the label it is given and finds no seam in the reference itself', () => {
+    expect(measureSeamOutput('gpu, halo 8', Float32Array.from(reference), reference)).toEqual({
+      variant: 'gpu, halo 8',
+      discontinuity: 0,
+      maxDelta: 0,
+      cornerDelta: 0,
+    });
+  });
+
+  it('is what measureSeam reports: the same numbers for the same tiled array', () => {
+    const tiled = tiledOperation(source, { kind: 'short-halo', halo: 4 });
+    expect(measureSeamOutput('short-halo', tiled, reference)).toEqual(
+      measureSeam({ kind: 'short-halo', halo: 4 }, source, reference)
+    );
+  });
+
+  it('reads a step added at one tile boundary inside the selection as exactly that step', () => {
+    const tiled = Float32Array.from(reference);
+    // Pixel (256, 100) lies on the boundary x = 256, inside the selection, far from every corner window.
+    tiled[100 * W + 256] += 0.0625;
+    const report = measureSeamOutput('step', tiled, reference);
+    expect(report.discontinuity).toBeCloseTo(0.0625, 6);
+    expect(report.maxDelta).toBeCloseTo(0.0625, 6);
+    expect(report.cornerDelta).toBe(0);
+  });
+
+  it('does not score an error outside the selection as a seam, though the max delta sees it', () => {
+    const tiled = Float32Array.from(reference);
+    tiled[20 * W + 256] += 0.0625; // row 20 is above the selection (which starts at row 53)
+    const report = measureSeamOutput('outside', tiled, reference);
+    expect(report.discontinuity).toBe(0);
+    expect(report.maxDelta).toBeCloseTo(0.0625, 6);
+  });
+
+  it('sees an error in a corner window in the corner delta', () => {
+    const tiled = Float32Array.from(reference);
+    tiled[258 * W + 258] += 0.125; // two pixels inside the corner (256, 256)
+    const report = measureSeamOutput('corner', tiled, reference);
+    expect(report.cornerDelta).toBeCloseTo(0.125, 6);
+  });
+
+  it('is NaN in every field for an image that is not the canvas', () => {
+    const report = measureSeamOutput('short', new Float32Array(10), reference);
+    expect(report.variant).toBe('short');
+    expect(report.discontinuity).toBeNaN();
+    expect(report.maxDelta).toBeNaN();
+    expect(report.cornerDelta).toBeNaN();
+  });
+
+  it('is NaN when the result holds a NaN at a place it examines', () => {
+    const tiled = Float32Array.from(reference);
+    tiled[100 * W + 256] = Number.NaN;
+    expect(measureSeamOutput('nan', tiled, reference).discontinuity).toBeNaN();
+    expect(measureSeamOutput('nan', tiled, reference).maxDelta).toBeNaN();
   });
 });

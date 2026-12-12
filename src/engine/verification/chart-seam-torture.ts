@@ -225,7 +225,8 @@ export function tiledOperation(source: Float32Array, variant: SeamVariant): Floa
 }
 
 export type SeamReport = {
-  variant: SeamVariant['kind'];
+  /** The variant's kind for a CPU tiling, or the label a caller gives an output from elsewhere (the GPU). */
+  variant: string;
   /** Max over the tile boundaries inside the selection of |jump(tiled) - jump(reference)|. */
   discontinuity: number;
   /** Largest |tiled - reference| anywhere. */
@@ -253,15 +254,14 @@ export function cornerWindowDelta(a: Float32Array, b: Float32Array): number {
   return worst;
 }
 
-/** Runs one variant against the monolithic reference and measures it. */
-export function measureSeam(
-  variant: SeamVariant,
-  source = seamSource(),
-  reference = monolithicOperation(source)
-): SeamReport {
-  const tiled = tiledOperation(source, variant);
+/**
+ * Measures a tiled result, from any implementation, against the monolithic reference: the seam metric,
+ * the largest difference anywhere, and the largest difference in the named corner windows. `label`
+ * only names the result in the report. NaN fields when the images do not match the canvas.
+ */
+export function measureSeamOutput(label: string, tiled: Float32Array, reference: Float32Array): SeamReport {
   return {
-    variant: variant.kind,
+    variant: label,
     discontinuity: maxBoundaryDiscontinuity(
       tiled,
       reference,
@@ -273,4 +273,13 @@ export function measureSeam(
     maxDelta: maxAbsDelta(tiled, reference),
     cornerDelta: cornerWindowDelta(tiled, reference),
   };
+}
+
+/** Runs one variant against the monolithic reference and measures it. */
+export function measureSeam(
+  variant: SeamVariant,
+  source = seamSource(),
+  reference = monolithicOperation(source)
+): SeamReport {
+  return measureSeamOutput(variant.kind, tiledOperation(source, variant), reference);
 }
