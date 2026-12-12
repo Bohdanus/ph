@@ -12,9 +12,15 @@ import { runFilterOnGpuOrCpu } from '../filter.ts';
  */
 
 const runnerState: { runner: Partial<WebGL2FilterRunner> | null } = { runner: null };
+/** The texture side limit of the stub runner: far above every raster here, as on a real GPU. */
+const MAX_TEXTURE_SIZE = 16_384;
 vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
-  return { ...actual, getWebGL2FilterRunner: () => runnerState.runner };
+  return {
+    ...actual,
+    getWebGL2FilterRunner: () =>
+      runnerState.runner ? { maxTextureSize: MAX_TEXTURE_SIZE, ...runnerState.runner } : null,
+  };
 });
 
 const WIDTH = 5;
