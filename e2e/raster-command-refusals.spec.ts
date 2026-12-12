@@ -568,17 +568,17 @@ test.describe('Raster command refusals say why', () => {
     await page.getByTestId('header-file-new-button').click();
     await expectNoDiscardPrompt(page);
     await expect(page.getByTestId('new-image-dialog')).toBeVisible();
-    await page.getByTestId('new-image-width-input').fill('4100');
-    await page.getByTestId('new-image-height-input').fill('4100');
+    await page.getByTestId('new-image-width-input').fill('5001');
+    await page.getByTestId('new-image-height-input').fill('5000');
     await page.getByTestId('new-image-dialog-submit-button').click();
     await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
-    await expect(page.getByTestId('footer-dimensions')).toContainText('4100 × 4100 px');
+    await expect(page.getByTestId('footer-dimensions')).toContainText('5001 × 5000 px');
     await openFilterGallery(page);
     const before = await settledHistoryCount(page);
 
     // The limit and the size, formatted with the page's own grouping separator. The limit applies
     // to the Background as to any layer.
-    const limitText = /works on layers up to 16\D?777\D?216 pixels\. This layer has 16\D?810\D?000 pixels\./;
+    const limitText = /works on layers up to 25\D?000\D?000 pixels\. This layer has 25\D?005\D?000 pixels\./;
     await page.keyboard.press(`${MOD}+i`);
     await expect(footerStatus(page)).toHaveAttribute('data-code', 'over-pixel-limit');
     await expect(footerStatus(page)).toHaveText(new RegExp(`^Invert ${limitText.source}$`));

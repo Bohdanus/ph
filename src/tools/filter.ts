@@ -87,7 +87,11 @@ export const filter =
 
     let result: Uint8ClampedArray | null = null;
     const runner = getWebGL2FilterRunner();
-    if (runner) {
+    // The GPU limits each side of a texture, not the pixel count, so a wide or tall layer well
+    // inside the whole-layer budget (25000 x 1000 is 25 million pixels) can still be one the GPU
+    // cannot take. That is expected, not a fault: it goes straight to the CPU reference, which
+    // produces the same bytes, without reporting an error for what is an ordinary layer.
+    if (runner && size.width <= runner.maxTextureSize && size.height <= runner.maxTextureSize) {
       try {
         result = runner.run(imageData.data, size.width, size.height, stack, selectionMask);
         lastBackend = 'webgl2';

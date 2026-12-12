@@ -32,6 +32,7 @@ import { smudgeTool } from './smudgeV2.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
+import { MAX_RASTER_FILTER_PIXELS } from '../util/raster-filter-limit.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 
 export type ProcessorToolParams = {
@@ -318,13 +319,13 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     imageProcessor: gradient,
   },
   invert: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
     replay: replay('raster-processor', true),
     imageProcessor: invert,
   },
   curves: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
     replay: replay('raster-processor', true),
     imageProcessor: curves,
@@ -332,7 +333,7 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   // Deterministic: the WebGL2 path and the CPU reference produce identical bytes (see
   // `src/filters/webgl2-filter-runner.ts`), so replay on any device restores the committed pixels.
   filter: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
     validateStoredArgs: validateFilterToolArgs,
     replay: replay('raster-processor', true),
