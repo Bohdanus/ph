@@ -195,6 +195,18 @@ describe('view toolbar', () => {
     );
   });
 
+  it('caps Hand zoom steps at the 3200% maximum', () => {
+    viewHarness.fitScale = 1;
+    store.documentFrame = { width: 100, height: 100 };
+    store.viewState = { zoom: 30, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0 };
+    render(<Hand />);
+
+    fireEvent.click(screen.getByTestId('hand-zoom-in'));
+
+    const requested = store.setViewState.mock.calls[0][0] as { zoom: number };
+    expect(requested.zoom).toBe(relativeViewZoomForMagnification(32, 1, 1, 1));
+  });
+
   it('sets a preset magnification while honoring the dynamic minimum and maximum', () => {
     store.documentFrame = { width: 100, height: 100 };
     render(<Zoom />);

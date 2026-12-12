@@ -3,6 +3,8 @@ import { v4 as uuidv4 } from 'uuid';
 import type { HistoryItem, NewHistoryItem } from './history-types.ts';
 import type { Layer, LayerSource, LayersRecord } from './layer-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
+import { TOOL_ACTION } from '../util/constants.ts';
+import { currentProcessorVersion } from '../tools/processorVersions.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object') return false;
@@ -83,7 +85,23 @@ function freezePlainData(value: unknown, skipped: ReadonlySet<object>): void {
   Object.freeze(value);
 }
 
+/**
+ * The version a NEW tool action records. Only a version above 1 is written: absent already means 1,
+ * so a document made while every processor is at version 1 is byte-for-byte what it always was.
+ */
+function snapshotProcessorVersion(input: NewHistoryItem): number | undefined {
+  if (input.processorVersion !== undefined) return input.processorVersion;
+  if (input.actionName !== TOOL_ACTION || !input.args || typeof input.args !== 'object') return undefined;
+  const candidate = input.args as { toolName?: unknown; args?: unknown };
+  const toolArgs =
+    candidate.args && typeof candidate.args === 'object' ? (candidate.args as { toolName?: unknown }) : candidate;
+  if (typeof toolArgs.toolName !== 'string') return undefined;
+  const version = currentProcessorVersion(toolArgs.toolName);
+  return version !== undefined && version > 1 ? version : undefined;
+}
+
 export function createHistoryItem(input: NewHistoryItem, id = uuidv4()): HistoryItem {
+  const processorVersion = snapshotProcessorVersion(input);
   const layerSource = input.layerSource ? cloneLayerSource(input.layerSource) : undefined;
   const documentSource = input.documentSource
     ? {
@@ -100,6 +118,7 @@ export function createHistoryItem(input: NewHistoryItem, id = uuidv4()): History
     ...(input.insertAfterLayerId !== undefined ? { insertAfterLayerId: input.insertAfterLayerId } : {}),
     ...(documentSource ? { documentSource } : {}),
     ...(input.args ? { args: cloneArgs(input.args) } : {}),
+    ...(processorVersion !== undefined ? { processorVersion } : {}),
   };
 
   if (import.meta.env.DEV) {
