@@ -84,6 +84,22 @@ risk buy nothing until a worker lifts the limit. Halo for the registry is `reach
 D8. **Parked, not decided.** GPU form (fixed-point Oklab), a smooth replacement for the `sumW > 1e-9` cliff, the
 Adobe-confirmed name and placement, and simplifying the hue window to a dot product, which would be algo 2.
 
+## Measured cost (node 24, Apple arm64, single thread, 12 Dec 2026)
+
+`reduceColorFringing` over 8-bit images, microseconds per pixel:
+
+| scene                                                   | width 1, reach 4 | width 3, reach 8 | width 0, reach 1 |
+| ------------------------------------------------------- | ---------------- | ---------------- | ---------------- |
+| photo-like (blobs with rims, about 3 % gated)           | 0.9              |                  |                  |
+| pathological (1-pixel white/purple checker, 50 % gated) | 3.6              | 10.7             | 1.3              |
+
+So 1 MP takes about 1 s typical, about 4 s pathological at the defaults and about 11 s pathological at the
+maximum parameters; 4 MP typical took 3.7 s and 25 MP would take about 22 s. A synchronous preview must stay
+near one second, which at the worst case (10.7 microseconds per pixel) is about 0.1 MP, close to the existing
+65,536-pixel CPU cap. A limit at that size makes the filter unusable on photographs, which is why the
+exposure decision below is the real blocker, not the code. Browser timings (Chrome) are still to be taken in
+slice 4.
+
 ## Parameters
 
 | key            | label         | type    | range  | step | default | unit    |
@@ -99,13 +115,14 @@ replaying it. A bug found in algo 1's maths is fixed only by a new algo, never b
 
 ## Slices
 
-| #   | Slice                                                                             | Lands                                     |
-| --- | --------------------------------------------------------------------------------- | ----------------------------------------- |
-| 1   | `deterministic-math.ts` with error-bound and digest tests; scan gains it and `**` | alone, new files only                     |
-| 2a  | `util/defringe.ts` on it, validation, scan gains it; old test green; golden bytes | alone                                     |
-| 3a  | `maxPixels` hook with a synthetic definition and tests, no behaviour change       | after the filters-lane owner agrees       |
-| 3b  | adapter, registry entry, menu, and the exact test edits that entry forces         | only after the owner decision on exposure |
-| 4   | e2e on a photo, timing, ADR 0005 section, `ph-baseline.md` row, docs              | last                                      |
+| #   | Slice                                                                                   | Lands                                     |
+| --- | --------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 1   | `deterministic-math.ts` with error-bound and digest tests; scan gains it and `**`       | alone, new files only                     |
+| 2a  | `util/defringe.ts` on it, validation, scan gains it; old test green; golden bytes       | alone                                     |
+| 3a  | `maxPixels` hook with a synthetic definition and tests, no behaviour change             | after the filters-lane owner agrees       |
+| 2c  | `reduce-color-fringing.ts` adapter: pure function, parameter checks, `clamp` only, halo | alone, new files only                     |
+| 3b  | registry entry, menu, and the exact test edits that entry forces                        | only after the owner decision on exposure |
+| 4   | e2e on a photo, timing, ADR 0005 section, `ph-baseline.md` row, docs                    | last                                      |
 
 Slice 3b also edits, in the same commit: the exact type list in `filter-registry.test.ts`, the exact menu lists
 there, the `Other` submenu test in `DesktopHeader.test.tsx` (it asserts exactly `High Pass…`), the registry header
@@ -140,6 +157,6 @@ with a different question: numerical correctness, then contract and replay, then
 
 1. **Whether to expose it in the menu before a worker or GPU form exists.** A CPU-only filter with a size limit is
    safe to create, but every stored step adds its full CPU time to later undo and reopen, and at about 1 microsecond
-   per pixel the limit is far below a 24 MP photo. Slices 1 to 3a stand on their own either way and make the maths
+   per pixel typical and up to 11 microseconds pathological, the limit is about 0.1 MP, far below a 24 MP photo. Slices 1 to 3a stand on their own either way and make the maths
    safe and the limit hook reusable (Box Blur is CPU-only too); 3b waits for this answer.
 2. Name and menu placement, with the Adobe primary pages for the Camera Raw controls still unread.
