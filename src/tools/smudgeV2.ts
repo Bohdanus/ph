@@ -250,6 +250,15 @@ export const smudgeGrowth = (
   return right < left ? null : { left, top, right, bottom };
 };
 
+/**
+ * Whether a planned working region lies wholly outside the layer rectangle `[0, width) x [0, height)`, in the
+ * same layer-local frame the plan uses. Half-open on both sides, so a region that merely touches the layer's edge
+ * (its last column at `-1`, or its first at `width`) is outside, and one that shares even a single pixel is not.
+ * The region already contains the dab radius and the sampling pad, so nothing the pickup reads lies beyond it.
+ */
+export const smudgeRegionOutsideLayer = (region: PixelRect, width: number, height: number): boolean =>
+  region.x + region.width <= 0 || region.x >= width || region.y + region.height <= 0 || region.y >= height;
+
 /** A fresh canvas holding `bitmap` at `offset`, or `null` without a usable 2D context. */
 const canvasWith = (width: number, height: number, bitmap: CanvasImageSource, x: number, y: number) => {
   const canvas = new OffscreenCanvas(width, height);
@@ -316,6 +325,15 @@ export const smudgeV2 =
       return [canvas];
     };
     if (!plan) return identity();
+
+    // A region wholly outside the layer reads only transparent pixels. With no foreground drop (Finger Painting) and
+    // no composite pickup (Sample All Layers) there is no colour to carry, so every output byte equals the layer and
+    // no growth is possible: answer with the identity BEFORE building a canvas that spans the layer and the region
+    // (a 32x32 layer and a far dab on a 6000x4000 document otherwise costs a 23.7-million-pixel canvas for 2,025
+    // pixels of work). Anything uncertain, including any overlap at all, keeps the full path below.
+    if (!sampleAllLayers && args.fingerPainting !== true && smudgeRegionOutsideLayer(plan.region, width, height)) {
+      return identity();
+    }
 
     // Work on a canvas covering the layer AND the region, so region pixels outside the layer read as
     // transparent and every write has somewhere to land.
