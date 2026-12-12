@@ -976,6 +976,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one IndexedDB connection; per-session autosave slots are not decided here',
   ],
+  'src/contexts/export-memory-gate.ts activePolicy': [
+    'app-global',
+    'the one injected export-memory policy; off (null) by default and set by the owner, not per session',
+  ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts latestSummary': ['app-global', 'telemetry'],
@@ -1114,7 +1118,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(20);
+    expect(lets.length).toBe(21);
   });
 
   it('exactly one module-level counter must become per-session, and two are gated by the open gesture', () => {
