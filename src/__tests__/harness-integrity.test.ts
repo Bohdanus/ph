@@ -427,11 +427,12 @@ describe('shared data fixtures', () => {
  * 2. a `globalSetup` on EITHER project — a second setup file that does not run
  *    through the chain the first check can see. The e2e project is included
  *    because the hazard is identical on the Node side;
- * 3. `e2e/**` entering the root project's collection, through `exclude`;
+ * 3. Playwright specs under e2e/** and benchmark support tests under
+ *    scripts/e2e-bench/** entering root Vitest;
  * 4. the root project's `exclude` dropping the `configDefaults` spread, which
  *    puts `node_modules/**` and `.git/**` back into the collection while the
  *    pinned "additions" array stays byte-identical;
- * 5. a `*.unit.test.ts` under `e2e/` leaving the e2e project's `include`;
+ * 5. an E2E helper or benchmark support unit test leaving the Node project include;
  * 6. one leaving it again through the e2e project's `exclude` — the same loss
  *    through the OTHER of the two keys that decide collection, and the one
  *    `passWithNoTests` cannot see because it only trips on an empty collection;
@@ -962,6 +963,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
 
   let e2eSpecFiles: string[] = [];
   let e2eUnitTestFiles: string[] = [];
+  let e2eBenchUnitTestFiles: string[] = [];
   let e2eNonSpecTsFiles: string[] = [];
   let scriptTestFiles: string[] = [];
   let vitestConfigFiles: string[] = [];
@@ -971,6 +973,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   beforeAll(async () => {
     e2eSpecFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.spec\.ts$/);
     e2eUnitTestFiles = walkTestFiles(join(REPO_ROOT, 'e2e'), /\.unit\.test\.ts$/);
+    e2eBenchUnitTestFiles = walkTestFiles(join(REPO_ROOT, 'scripts/e2e-bench'), /\.unit\.test\.ts$/);
     scriptTestFiles = walkTestFiles(join(REPO_ROOT, 'scripts'), /\.test\.mjs$/);
     playwrightConfig = await loadPlaywrightConfig();
     // The `string[]` reading is the config's own shape here — `playwright.config.ts`
@@ -1045,7 +1048,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     ).toBe(true);
   });
 
-  it('keeps every file under e2e/ out of the root project', () => {
+  it('keeps Playwright specs and benchmark support tests out of the root project', () => {
     expect(
       excludeKeepsTheDefaults(rootExclude),
       "the root project's `exclude` no longer begins with `configDefaults.exclude`, so the defaults it used to inherit — `**/node_modules/**` and `**/.git/**` — are back in the collection"
@@ -1053,16 +1056,32 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     expect(
       rootExcludeAdditions(rootTest?.exclude),
       "the root project's exclusion set changed: anything added here stops running under `npm run test` without any test noticing, and anything removed starts running there"
-    ).toEqual(['**/.kilo/**', 'e2e/**']);
+    ).toEqual(['**/.kilo/**', 'e2e/**', 'scripts/e2e-bench/**']);
     expect(
       e2eSpecFiles.length,
       'THIS RUN FOUND NO `*.spec.ts` UNDER `e2e/`, so the exclusion above is unproven rather than satisfied. Nothing in the configs is wrong: either the specs moved out of `e2e/`, or the walk pattern `\\.spec\\.ts$` in this file is stale. Re-derive it before trusting this file.'
     ).toBeGreaterThan(0);
+    expect(
+      e2eBenchUnitTestFiles.length,
+      'THIS RUN FOUND NO benchmark support unit tests under scripts/e2e-bench/, so their root-project exclusion is unproven'
+    ).toBeGreaterThan(0);
+    expect(
+      e2eBenchUnitTestFiles.every((file) => rootInclude.some((pattern) => matchesGlob(pattern, file))),
+      'benchmark support paths must match root discovery so the exclusion is the boundary protecting the jsdom project'
+    ).toBe(true);
+    expect(
+      e2eBenchUnitTestFiles.every((file) => rootExclude.some((pattern) => matchesGlob(pattern, file))),
+      'a benchmark support unit test is no longer excluded from the root project'
+    ).toBe(true);
   });
 
-  it('runs the e2e helper tests in a separate Node project scoped to e2e/**/__tests__/**/*.unit.test.ts', () => {
+  it('runs E2E helper and benchmark support unit tests in the separate Node project', () => {
+    const nodeTestFiles = [...e2eUnitTestFiles, ...e2eBenchUnitTestFiles];
     expect(
-      hasExactEntries(e2eTest?.include, ['e2e/**/__tests__/**/*.unit.test.ts']),
+      hasExactEntries(e2eTest?.include, [
+        'e2e/**/__tests__/**/*.unit.test.ts',
+        'scripts/e2e-bench/**/__tests__/**/*.unit.test.ts',
+      ]),
       'the e2e project include changed: a `**`-scoped pattern also swallows a `*.unit.test.ts` added under src/ and runs it in Node with no DOM and no setup file'
     ).toBe(true);
     expect(
@@ -1074,10 +1093,10 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       'the e2e project root moved, so its `e2e/**`-relative patterns resolve against a different tree'
     ).toBe(REPO_ROOT);
     expect(
-      e2eUnitTestsRunInTheNodeProject(e2eUnitTestFiles, e2eInclude, e2eExclude),
-      `an e2e helper test is no longer collected by the e2e project, so no project runs it. Outside include: ${e2eUnitTestFiles
+      e2eUnitTestsRunInTheNodeProject(nodeTestFiles, e2eInclude, e2eExclude),
+      `an E2E helper or benchmark support test is no longer collected by the Node project. Outside include: ${nodeTestFiles
         .filter((file) => !e2eInclude.some((pattern) => matchesGlob(pattern, file)))
-        .join(', ')}. Excluded: ${e2eUnitTestFiles
+        .join(', ')}. Excluded: ${nodeTestFiles
         .filter((file) => e2eExclude.some((pattern) => matchesGlob(pattern, file)))
         .join(', ')}`
     ).toBe(true);
@@ -1089,6 +1108,10 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     expect(
       e2eUnitTestFiles.length,
       'THIS RUN FOUND NO `*.unit.test.ts` UNDER `e2e/`, so the assertions above are unproven rather than satisfied. Nothing in the configs is wrong: either the helper tests moved out of `e2e/`, or the walk pattern `\\.unit\\.test\\.ts$` in this file is stale. Re-derive it before trusting this file.'
+    ).toBeGreaterThan(0);
+    expect(
+      e2eBenchUnitTestFiles.length,
+      'THIS RUN FOUND NO benchmark support unit tests under scripts/e2e-bench/, so their Node-project collection is unproven'
     ).toBeGreaterThan(0);
   });
 
@@ -1381,7 +1404,8 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     // against them is only as good as the positive next to it, and those
     // positives belong with the guards they justify, not here.
     const realShaped = ['e2e/helpers/__tests__/canvas-helpers.unit.test.ts'];
-    const realInclude = ['e2e/**/__tests__/**/*.unit.test.ts'];
+    const realBenchShaped = ['scripts/e2e-bench/__tests__/playwright-bench-config.unit.test.ts'];
+    const realInclude = ['e2e/**/__tests__/**/*.unit.test.ts', 'scripts/e2e-bench/**/__tests__/**/*.unit.test.ts'];
     // The two files the e2e project really collects, one under each directory the
     // escaping mutation narrows, so the negative below is falsifiable.
     const realExported = 'e2e/export/__tests__/helpers.unit.test.ts';
@@ -1427,24 +1451,35 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     );
     expect(noGlobalSetup(undefined, './e2e/global-setup.ts'), "and the e2e project's bare-string form too").toBe(false);
     expect(noGlobalSetup(undefined, []), 'an empty e2e globalSetup array is the same as none').toBe(true);
-    expect(excludeKeepsTheDefaults([...configDefaults.exclude, '**/.kilo/**', 'e2e/**']), 'the real shape').toBe(true);
+    expect(
+      excludeKeepsTheDefaults([...configDefaults.exclude, '**/.kilo/**', 'e2e/**', 'scripts/e2e-bench/**']),
+      'the real shape'
+    ).toBe(true);
     expect(
       excludeKeepsTheDefaults(['**/.kilo/**', 'e2e/**']),
       'dropping the `configDefaults` spread yields the same pinned additions, so the spread itself is what is pinned'
     ).toBe(false);
     expect(excludeKeepsTheDefaults(undefined), 'no exclude at all is not a spread').toBe(false);
     expect(
-      rootExcludeAdditions(['**/node_modules/**', '**/.git/**', '**/.kilo/**']),
+      rootExcludeAdditions(['**/node_modules/**', '**/.git/**', '**/.kilo/**', 'e2e/**']),
       'e2e/** deleted from exclude'
-    ).toEqual(['**/.kilo/**']);
+    ).toEqual(['**/.kilo/**', 'e2e/**']);
     expect(
-      rootExcludeAdditions([...configDefaults.exclude, '**/.kilo/**', 'e2e/**', 'scripts/**']),
+      rootExcludeAdditions([...configDefaults.exclude, '**/.kilo/**', 'e2e/**']),
+      'scripts/e2e-bench/** deleted from exclude'
+    ).toEqual(['**/.kilo/**', 'e2e/**']);
+    expect(
+      rootExcludeAdditions([...configDefaults.exclude, '**/.kilo/**', 'e2e/**', 'scripts/e2e-bench/**', 'scripts/**']),
       'scripts/** added'
-    ).toEqual(['**/.kilo/**', 'e2e/**', 'scripts/**']);
+    ).toEqual(['**/.kilo/**', 'e2e/**', 'scripts/e2e-bench/**', 'scripts/**']);
     expect(
-      e2eUnitTestsRunInTheNodeProject(realShaped, realInclude, []),
-      'the real-layout positive, so the negatives below are not vacuous'
+      e2eUnitTestsRunInTheNodeProject([...realShaped, ...realBenchShaped], realInclude, []),
+      'the real E2E and benchmark layouts are both collected by the Node project'
     ).toBe(true);
+    expect(
+      e2eUnitTestsRunInTheNodeProject([...realShaped, ...realBenchShaped], [realInclude[0]], []),
+      'dropping the benchmark include leaves its support test uncollected'
+    ).toBe(false);
     expect(
       e2eUnitTestsRunInTheNodeProject([realShaped[0], realExported], realInclude, ['e2e/export/**']),
       'the e2e-unit escaping mutation: an exclude that removes ONE helper file while the collection stays non-empty, so `passWithNoTests` never trips'
