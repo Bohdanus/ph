@@ -78,6 +78,61 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-849042f8ce61a4a7e19f",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "the default-limits table matches a device made with no requested limits"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-b84ed7eedd786ff73532",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "acquireDevice gives a working device from a fresh adapter every time, with the limits it asked for"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-85e87a39ebb9b64e92ac",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a real device.destroy() is a deliberate teardown, not a crash"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-ecb3dea525b5c0d3c4d0",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a real GPUValidationError is classified by kind, and an uncaptured one is reported without its message"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-0f40e8cbfe2f21b64f58",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a request above the real adapter limit is rejected with an OperationError, and acquireDevice lowers it instead"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }
