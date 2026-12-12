@@ -7,11 +7,17 @@
  *    `playwright.gpu.config.ts` (strict) NO ADAPTER FAILS the run, so a machine where only WebGL2
  *    works cannot pass; under the shared configuration it is skipped with the reason recorded.
  *    Under the `software` profile a hardware adapter FAILS too (the launch flags did not take).
- *  - CHARTS on the CPU (strict tier): the 16-bit micro-ramp, the slanted edge, and the seam torture
- *    with its negative controls. These need no adapter and always run.
+ *  - CHARTS on the CPU (strict tier): the 16-bit micro-ramp, the slanted edge, the seam torture with
+ *    its negative controls, the Siemens star, and the colour fixtures (Macbeth patches and skin ramp,
+ *    the 5x clipped night chart, the hair over cyan). These need no adapter and always run.
  *  - MICRO-RAMP on the GPU (tolerant tier): the ramp through an rgba16float texture, by a copy and by
  *    a compute-shader store, read back and compared with the CPU reference. The tolerance of each
  *    check is written beside it.
+ *  - COLOUR FIXTURES on the GPU (tolerant tier): the Macbeth chart, the skin ramp, the night chart and
+ *    the hair composite through the same compute-shader store, judged by delta E_OK, 8-bit codes,
+ *    relative error and matte error.
+ *  - SEAM TORTURE on the GPU (tolerant tier): a WGSL tiled blur with the CPU reference's halo rule,
+ *    against the CPU monolithic result; a halo that is too small must be caught on the GPU too.
  *  - LEAK AUDIT on the GPU: the wrapped device counts what it creates and destroys; a deliberately
  *    leaked texture is caught, and 200 balanced round trips leak nothing.
  *
@@ -39,7 +45,49 @@ import {
   slantedEdgeAngleDegrees,
   slantedEdgeImage,
 } from '../src/engine/verification/chart-slanted-edge.ts';
-import { CORNER_WINDOW, measureSeam, SEAM_GATE } from '../src/engine/verification/chart-seam-torture.ts';
+import {
+  CORNER_WINDOW,
+  measureSeam,
+  measureSeamOutput,
+  monolithicOperation,
+  SEAM_GATE,
+  seamSource,
+  tiledOperation,
+} from '../src/engine/verification/chart-seam-torture.ts';
+import {
+  blurredSiemensStar,
+  gaussianCutoffEstimate,
+  siemensCutoffRadius,
+  siemensStarImage,
+} from '../src/engine/verification/chart-siemens-star.ts';
+import {
+  colourRoundTrip,
+  COLOUR_ROUND_TRIP_TOLERANCE,
+  MACBETH_HEIGHT,
+  MACBETH_PATCHES,
+  MACBETH_WIDTH,
+  macbethLinearRgba,
+  macbethPatchLinear,
+  rampShape,
+  SKIN_RAMP_STEPS,
+  skinRampLinearRgba,
+  viaHalf,
+} from '../src/engine/verification/chart-macbeth.ts';
+import {
+  greyToRgba,
+  NIGHT_HEIGHT,
+  NIGHT_WIDTH,
+  nightClipped,
+  nightPreservation,
+  rgbaChannel,
+} from '../src/engine/verification/chart-night-clipped.ts';
+import {
+  differenceMatteReport,
+  HAIR_HEIGHT,
+  HAIR_WIDTH,
+  hairComposite,
+  hardKeyReport,
+} from '../src/engine/verification/chart-hair-over-cyan.ts';
 import {
   distinctCount,
   microRampHalfBits,
@@ -70,6 +118,8 @@ const MODULES = {
   snapshot: '/src/engine/capability/snapshot.ts',
   device: '/src/engine/capability/device.ts',
   roundtrip: '/src/engine/verification/gpu-roundtrip.ts',
+  store: '/src/engine/verification/gpu-rgba16-store.ts',
+  seam: '/src/engine/verification/gpu-seam.ts',
   leak: '/src/engine/verification/leak-auditor.ts',
 };
 
@@ -178,6 +228,114 @@ async function runRampOnGpu(page: Page): Promise<RampRun> {
       uncaptured,
     };
   }, MODULES);
+}
+
+/** Bytes of a typed array as base64: `page.evaluate` carries JSON, not typed arrays. */
+function toBase64(view: ArrayBufferView): string {
+  return Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('base64');
+}
+
+function float32FromBase64(text: string): Float32Array {
+  const bytes = Uint8Array.from(Buffer.from(text, 'base64'));
+  return new Float32Array(bytes.buffer, 0, bytes.byteLength / 4);
+}
+
+function uint16FromBase64(text: string): Uint16Array {
+  const bytes = Uint8Array.from(Buffer.from(text, 'base64'));
+  return new Uint16Array(bytes.buffer, 0, bytes.byteLength / 2);
+}
+
+type StoreFixture = { name: string; width: number; height: number; data: string };
+
+type StoreRun = {
+  status: string;
+  compilationErrors: number;
+  uncaptured: string[];
+  /** Fixture name to the base64 of the binary16 bit patterns read back, four per texel. */
+  bits: Record<string, string>;
+};
+
+/** Stores each fixture (float32 RGBA) into an rgba16float texture with a compute shader and reads it back. */
+async function runStoreOnGpu(page: Page, fixtures: StoreFixture[]): Promise<StoreRun> {
+  return page.evaluate(
+    async ({ urls, items }) => {
+      const { acquireDevice } = await import(/* @vite-ignore */ urls.device);
+      const { createRgba16StoreRunner } = await import(/* @vite-ignore */ urls.store);
+      const acquired = await acquireDevice((navigator as Navigator & { gpu: GPU }).gpu);
+      const bits: Record<string, string> = {};
+      const uncaptured: string[] = [];
+      if (acquired.status !== 'ok')
+        return { status: acquired.status as string, compilationErrors: -1, uncaptured, bits };
+      const device: GPUDevice = acquired.device;
+      device.addEventListener('uncapturederror', (event) => {
+        uncaptured.push(String((event as unknown as { error?: { message?: string } }).error?.message ?? 'unknown'));
+      });
+      const decode = (text: string): Float32Array => {
+        const raw = atob(text);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        return new Float32Array(bytes.buffer, 0, bytes.byteLength / 4);
+      };
+      const encode = (view: Uint16Array): string => {
+        const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return btoa(text);
+      };
+      const runner = await createRgba16StoreRunner(device);
+      for (const item of items) {
+        bits[item.name] = encode(await runner.run(decode(item.data), item.width, item.height));
+      }
+      await device.queue.onSubmittedWorkDone();
+      device.destroy();
+      return { status: 'ok', compilationErrors: runner.compilationErrors as number, uncaptured, bits };
+    },
+    { urls: MODULES, items: fixtures }
+  );
+}
+
+type SeamRun = {
+  status: string;
+  compilationErrors: number;
+  uncaptured: string[];
+  /** Halo to the base64 of the 1024 x 768 float32 result. */
+  outputs: Record<string, string>;
+};
+
+/** Runs the WGSL tiled blur on `source` once for each halo. */
+async function runSeamOnGpu(page: Page, source: Float32Array, halos: number[]): Promise<SeamRun> {
+  return page.evaluate(
+    async ({ urls, data, list }) => {
+      const { acquireDevice } = await import(/* @vite-ignore */ urls.device);
+      const { createGpuSeamRunner } = await import(/* @vite-ignore */ urls.seam);
+      const acquired = await acquireDevice((navigator as Navigator & { gpu: GPU }).gpu);
+      const outputs: Record<string, string> = {};
+      const uncaptured: string[] = [];
+      if (acquired.status !== 'ok') {
+        return { status: acquired.status as string, compilationErrors: -1, uncaptured, outputs };
+      }
+      const device: GPUDevice = acquired.device;
+      device.addEventListener('uncapturederror', (event) => {
+        uncaptured.push(String((event as unknown as { error?: { message?: string } }).error?.message ?? 'unknown'));
+      });
+      const raw = atob(data);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const canvas = new Float32Array(bytes.buffer, 0, bytes.byteLength / 4);
+      const runner = await createGpuSeamRunner(device);
+      for (const halo of list) {
+        const result: Float32Array = await runner.run(canvas, halo);
+        const view = new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
+        let text = '';
+        for (let i = 0; i < view.length; i += 0x8000) text += String.fromCharCode(...view.subarray(i, i + 0x8000));
+        outputs[String(halo)] = btoa(text);
+      }
+      await device.queue.onSubmittedWorkDone();
+      device.destroy();
+      return { status: 'ok', compilationErrors: runner.compilationErrors as number, uncaptured, outputs };
+    },
+    { urls: MODULES, data: toBase64(source), list: halos }
+  );
 }
 
 type LeakRun = {
@@ -526,6 +684,297 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
     );
   });
 
+  test('siemens star on the CPU: 48 spokes, a blur moves the half-contrast cutoff radius outward', () => {
+    const base = { chart: 'siemens-star', tier: 'strict', ranOn: 'cpu' } as const;
+    const sharp = siemensCutoffRadius(siemensStarImage());
+    const order4 = siemensCutoffRadius(blurredSiemensStar(4));
+    const order16 = siemensCutoffRadius(blurredSiemensStar(16));
+    // The independent implementation gave 13.4779 px for the sharp star and 84.2100 px for sigma 2 (order 16).
+    check(
+      {
+        ...base,
+        check: 'sharp star cutoff radius matches the independent implementation',
+        metric: 'abs(r_c - 13.477942936644022)',
+        comparator: '<=',
+        tolerance: 1e-6,
+        unit: 'px',
+      },
+      Math.abs(sharp - 13.477942936644022)
+    );
+    check(
+      {
+        ...base,
+        check: 'sigma 2 (order 16) cutoff radius matches the independent implementation',
+        metric: 'abs(r_c - 84.21003668973722)',
+        comparator: '<=',
+        tolerance: 1e-6,
+        unit: 'px',
+      },
+      Math.abs(order16 - 84.21003668973722)
+    );
+    // Negative controls: a blur must read a LARGER cutoff radius, and a larger blur a larger one still.
+    check(
+      {
+        ...base,
+        check: 'a blur of sigma 1 (order 4) reads a larger cutoff radius than the sharp star (negative control)',
+        metric: 'r_c(blurred) - r_c(sharp)',
+        comparator: '>=',
+        tolerance: 25,
+        unit: 'px',
+      },
+      order4 - sharp
+    );
+    check(
+      {
+        ...base,
+        check: 'sigma 2 reads a larger cutoff radius than sigma 1 (negative control)',
+        metric: 'r_c(order 16) - r_c(order 4)',
+        comparator: '>=',
+        tolerance: 30,
+        unit: 'px',
+      },
+      order16 - order4
+    );
+    // Scale cross-check: the isotropic Gaussian estimate N * sigma / sqrt(2 ln 2) = 81.5 px for sigma 2.
+    check(
+      {
+        ...base,
+        check: 'sigma 2 cutoff radius is within 10 percent of the Gaussian estimate',
+        metric: 'abs(r_c / estimate - 1)',
+        comparator: '<=',
+        tolerance: 0.1,
+      },
+      Math.abs(order16 / gaussianCutoffEstimate(2) - 1)
+    );
+  });
+
+  test('colour fixtures on the CPU: Macbeth patches and skin ramp, 5x clipped night chart, hair-over-cyan cutout', () => {
+    const tolerance = COLOUR_ROUND_TRIP_TOLERANCE;
+    const eightBit = (rgba: Float32Array) =>
+      Float32Array.from(rgba, (v, i) => (i % 4 === 3 ? v : Math.round(v * 255) / 255));
+
+    // MACBETH: 24 approximate patches as a fixture; a half-precision round trip must not move a colour.
+    const macbeth = macbethLinearRgba();
+    const macbethBase = { chart: 'macbeth', tier: 'strict', ranOn: 'cpu' } as const;
+    const macbethHalf = colourRoundTrip(macbeth, viaHalf(macbeth));
+    check(
+      { ...macbethBase, check: 'patch count', metric: 'patches', comparator: '==', tolerance: 24 },
+      MACBETH_PATCHES.length
+    );
+    check(
+      {
+        ...macbethBase,
+        check: 'binary16 round trip colour error (worst patch: white, 9.4e-5 in the independent run)',
+        metric: 'max delta E_OK',
+        comparator: '<=',
+        tolerance,
+      },
+      macbethHalf.maxDeltaE
+    );
+    check(
+      {
+        ...macbethBase,
+        check: 'binary16 round trip keeps every 8-bit sRGB code',
+        metric: 'pixels whose code changed',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      macbethHalf.codeMismatches
+    );
+    check(
+      {
+        ...macbethBase,
+        check: 'negative control: linear light stored in 8 bits is far outside the tolerance',
+        metric: 'max delta E_OK',
+        comparator: '>=',
+        tolerance: 4 * tolerance,
+      },
+      colourRoundTrip(macbeth, eightBit(macbeth)).maxDeltaE
+    );
+
+    // SKIN RAMP: 33 steps, dark skin to light skin in linear light.
+    const ramp = skinRampLinearRgba();
+    const rampBase = { chart: 'skin-ramp', tier: 'strict', ranOn: 'cpu' } as const;
+    check(
+      { ...rampBase, check: 'step count', metric: 'steps', comparator: '==', tolerance: 33 },
+      ramp.length / 4 === SKIN_RAMP_STEPS ? SKIN_RAMP_STEPS : ramp.length / 4
+    );
+    check(
+      {
+        ...rampBase,
+        check: 'step 0 is the dark skin patch, exactly',
+        metric: 'max abs delta',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      maxAbsDelta(ramp.subarray(0, 3), macbethPatchLinear(0).map(Math.fround))
+    );
+    check(
+      {
+        ...rampBase,
+        check: 'the last step is the light skin patch, exactly',
+        metric: 'max abs delta',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      maxAbsDelta(ramp.subarray(32 * 4, 32 * 4 + 3), macbethPatchLinear(1).map(Math.fround))
+    );
+    check(
+      {
+        ...rampBase,
+        check: 'every step rises in Oklab lightness (smallest designed step 0.00527)',
+        metric: 'smallest lightness step',
+        comparator: '>=',
+        tolerance: 0.005,
+      },
+      rampShape(ramp).minLightnessStep
+    );
+    const rampHalf = colourRoundTrip(ramp, viaHalf(ramp));
+    check(
+      {
+        ...rampBase,
+        check: 'binary16 round trip colour error',
+        metric: 'max delta E_OK',
+        comparator: '<=',
+        tolerance,
+      },
+      rampHalf.maxDeltaE
+    );
+    check(
+      {
+        ...rampBase,
+        check: 'binary16 round trip (to nearest) keeps all 33 8-bit sRGB codes (the independent run)',
+        metric: 'pixels whose code changed',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      rampHalf.codeMismatches
+    );
+
+    // NIGHT: a dark gradient times 5, clipped at 1; the dark region keeps half precision, the plateau is exact.
+    const night = nightClipped();
+    const nightBase = { chart: 'night-clipped', tier: 'strict', ranOn: 'cpu' } as const;
+    const nightHalf = nightPreservation(rgbaChannel(viaHalf(greyToRgba(night)), 0));
+    check(
+      {
+        ...nightBase,
+        check: 'binary16 keeps the dark region to 2^-11 relative error (round to nearest)',
+        metric: 'max relative error',
+        comparator: '<=',
+        tolerance: 2 ** -11,
+      },
+      nightHalf.darkMaxRelativeError
+    );
+    check(
+      {
+        ...nightBase,
+        check: 'the plateau stays exactly 1.0',
+        metric: 'plateau pixels that moved',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      nightHalf.plateauMisses
+    );
+    check(
+      {
+        ...nightBase,
+        check: 'the clip line has not moved',
+        metric: 'plateau pixels',
+        comparator: '==',
+        tolerance: 8512,
+      },
+      nightHalf.plateauPixels
+    );
+    check(
+      {
+        ...nightBase,
+        check: 'negative control: an 8-bit store loses the darkest pixels outright',
+        metric: 'max relative error',
+        comparator: '>=',
+        tolerance: 0.5,
+      },
+      nightPreservation(Float32Array.from(night, (v) => Math.round(v * 255) / 255)).darkMaxRelativeError
+    );
+    check(
+      {
+        ...nightBase,
+        check: 'negative control: a soft clip at 0.95 moves the plateau',
+        metric: 'plateau pixels that moved',
+        comparator: '>=',
+        tolerance: 1,
+      },
+      nightPreservation(Float32Array.from(night, (v) => Math.min(v, 0.95))).plateauMisses
+    );
+
+    // HAIR over cyan: a cutout judged against the analytic composite.
+    const composite = hairComposite();
+    const hairBase = { chart: 'hair-over-cyan', tier: 'strict', ranOn: 'cpu' } as const;
+    const exact = differenceMatteReport(composite);
+    const hard = hardKeyReport(composite);
+    const half = differenceMatteReport(viaHalf(composite));
+    check(
+      {
+        ...hairBase,
+        check: 'difference-matte cutout of the exact composite recovers the matte',
+        metric: 'matte error',
+        comparator: '<=',
+        tolerance: 1e-12,
+      },
+      exact.matteError
+    );
+    check(
+      {
+        ...hairBase,
+        check: 'difference-matte cutout recovers the hair colour on the edge pixels',
+        metric: 'edge colour contamination (delta E_OK)',
+        comparator: '<=',
+        tolerance: 1e-12,
+      },
+      exact.edgeContamination
+    );
+    check(
+      {
+        ...hairBase,
+        check: 'negative control: a hard key at 0.5 has a matte error of half',
+        metric: 'matte error',
+        comparator: '>=',
+        tolerance: 0.4,
+      },
+      hard.matteError
+    );
+    check(
+      {
+        ...hairBase,
+        check: 'negative control: a hard key leaves cyan in the fringe',
+        metric: 'edge colour contamination (delta E_OK)',
+        comparator: '>=',
+        tolerance: 0.1,
+      },
+      hard.edgeContamination
+    );
+    // Round to nearest binary16 moves a composite channel by at most 2^-11 relative: matte error at most 5.02e-4.
+    check(
+      {
+        ...hairBase,
+        check: 'binary16 composite still cuts out: matte error',
+        metric: 'matte error',
+        comparator: '<=',
+        tolerance: 5.1e-4,
+      },
+      half.matteError
+    );
+    check(
+      {
+        ...hairBase,
+        check: 'binary16 composite still cuts out: edge colour contamination (3.3e-3 in the independent run)',
+        metric: 'edge colour contamination (delta E_OK)',
+        comparator: '<=',
+        tolerance: 5e-3,
+      },
+      half.edgeContamination
+    );
+  });
+
   test('micro-ramp on the GPU: a copy and a compute store through rgba16float, read back against the CPU reference', async ({
     page,
   }, testInfo) => {
@@ -653,6 +1102,281 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
         tolerance: HALF_STEP * 8,
       },
       maxAbsDelta(RAMP, quantised)
+    );
+  });
+
+  test('colour fixtures on the GPU: Macbeth, skin ramp, night chart and hair composite through an rgba16float store', async ({
+    page,
+  }, testInfo) => {
+    requireAdapter('colour fixtures on the GPU', testInfo);
+    await openPage(page);
+    const macbeth = macbethLinearRgba();
+    const ramp = skinRampLinearRgba();
+    const night = greyToRgba(nightClipped());
+    const composite = hairComposite();
+    const run = await runStoreOnGpu(page, [
+      { name: 'macbeth', width: MACBETH_WIDTH, height: MACBETH_HEIGHT, data: toBase64(macbeth) },
+      { name: 'ramp', width: SKIN_RAMP_STEPS, height: 1, data: toBase64(ramp) },
+      { name: 'night', width: NIGHT_WIDTH, height: NIGHT_HEIGHT, data: toBase64(night) },
+      { name: 'hair', width: HAIR_WIDTH, height: HAIR_HEIGHT, data: toBase64(composite) },
+    ]);
+    expect(run.status).toBe('ok');
+    expect(run.compilationErrors).toBe(0);
+    expect(run.uncaptured).toEqual([]);
+    const decode = (name: string) => Float32Array.from(uint16FromBase64(run.bits[name]!), halfBitsToFloat);
+    const base = { tier: 'tolerant', ranOn: 'gpu' } as const;
+    // One half-precision step is a relative 2^-10; round to nearest is half of that, and the WebGPU
+    // specification lets the GPU return either neighbour, so the GPU may be a whole step from the CPU's value.
+    const tolerance = COLOUR_ROUND_TRIP_TOLERANCE;
+
+    const gpuMacbeth = decode('macbeth');
+    expect(gpuMacbeth).toHaveLength(macbeth.length);
+    const macbethReport = colourRoundTrip(macbeth, gpuMacbeth);
+    check(
+      {
+        ...base,
+        chart: 'macbeth',
+        check: 'GPU store round trip colour error (3.0e-4 if every conversion is one step high)',
+        metric: 'max delta E_OK',
+        comparator: '<=',
+        tolerance,
+      },
+      macbethReport.maxDeltaE
+    );
+    check(
+      {
+        ...base,
+        chart: 'macbeth',
+        check: 'GPU store round trip keeps every 8-bit sRGB code (the nearest threshold is 0.47 percent away)',
+        metric: 'pixels whose code changed',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      macbethReport.codeMismatches
+    );
+    check(
+      {
+        ...base,
+        chart: 'macbeth',
+        check: 'GPU store round trip keeps alpha exactly (1.0 is representable, so no rounding may touch it)',
+        metric: 'max alpha change',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      macbethReport.maxAlphaDelta
+    );
+
+    const gpuRamp = decode('ramp');
+    expect(gpuRamp).toHaveLength(ramp.length);
+    const rampReport = colourRoundTrip(ramp, gpuRamp);
+    check(
+      {
+        ...base,
+        chart: 'skin-ramp',
+        check: 'GPU store round trip colour error',
+        metric: 'max delta E_OK',
+        comparator: '<=',
+        tolerance,
+      },
+      rampReport.maxDeltaE
+    );
+    // A ramp colour is not an 8-bit code, so it may sit next to a rounding threshold and a conversion that is
+    // one half-precision step off may land it on the other side (Apple's Metal does for one of the 33). A code
+    // spacing is at least 0.9 percent in linear light and a step 0.1 percent, so it cannot move by two.
+    check(
+      {
+        ...base,
+        chart: 'skin-ramp',
+        check: 'GPU store round trip moves no 8-bit sRGB code by more than one',
+        metric: 'largest code change',
+        comparator: '<=',
+        tolerance: 1,
+      },
+      rampReport.maxCodeDelta
+    );
+    check(
+      {
+        ...base,
+        chart: 'skin-ramp',
+        check: 'GPU store round trip keeps alpha exactly',
+        metric: 'max alpha change',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      rampReport.maxAlphaDelta
+    );
+    check(
+      {
+        ...base,
+        chart: 'skin-ramp',
+        check: 'the ramp still rises at every step after the GPU store',
+        metric: 'smallest lightness step',
+        comparator: '>=',
+        tolerance: 0.005,
+      },
+      rampShape(gpuRamp).minLightnessStep
+    );
+
+    const nightReport = nightPreservation(rgbaChannel(decode('night'), 0));
+    check(
+      {
+        ...base,
+        chart: 'night-clipped',
+        check: 'dark region keeps one half-precision step of relative error',
+        metric: 'max relative error',
+        comparator: '<=',
+        tolerance: 2 ** -10,
+      },
+      nightReport.darkMaxRelativeError
+    );
+    check(
+      {
+        ...base,
+        chart: 'night-clipped',
+        check: 'the plateau stays exactly 1.0 (1.0 is representable, any rounding keeps it)',
+        metric: 'plateau pixels that moved',
+        comparator: '<=',
+        tolerance: 0,
+      },
+      nightReport.plateauMisses
+    );
+    check(
+      {
+        ...base,
+        chart: 'night-clipped',
+        check: 'the clip line has not moved',
+        metric: 'plateau pixels',
+        comparator: '==',
+        tolerance: 8512,
+      },
+      nightReport.plateauPixels
+    );
+    // value / 5 against the scene: one step at the top of the dark range is 2^-11, over the gain 5 is 9.8e-5.
+    check(
+      {
+        ...base,
+        chart: 'night-clipped',
+        check: 'dividing the gain back out recovers the scene to one half-precision step',
+        metric: 'max abs(value / 5 - scene)',
+        comparator: '<=',
+        tolerance: 1e-4,
+      },
+      nightReport.recoveryMaxError
+    );
+
+    // The matte error bound for one half-precision step on every channel is 1.004e-3; the tolerance rounds it up.
+    const hairReport = differenceMatteReport(decode('hair'));
+    check(
+      {
+        ...base,
+        chart: 'hair-over-cyan',
+        check: 'GPU store composite still cuts out: matte error (one-step bound 1.004e-3)',
+        metric: 'matte error',
+        comparator: '<=',
+        tolerance: 1.1e-3,
+      },
+      hairReport.matteError
+    );
+    // Contamination divides the error by the edge alpha (at least 1/8); 3.3e-3 for round to nearest, doubled for the GPU.
+    check(
+      {
+        ...base,
+        chart: 'hair-over-cyan',
+        check: 'GPU store composite still cuts out: edge colour contamination',
+        metric: 'edge colour contamination (delta E_OK)',
+        comparator: '<=',
+        tolerance: 1e-2,
+      },
+      hairReport.edgeContamination
+    );
+  });
+
+  test('seam torture on the GPU: a WGSL tiled blur matches the CPU monolithic result, a short halo is caught', async ({
+    page,
+  }, testInfo) => {
+    requireAdapter('seam torture on the GPU', testInfo);
+    await openPage(page);
+    const source = seamSource();
+    const reference = monolithicOperation(source);
+    const run = await runSeamOnGpu(page, source, [8, 4, 0]);
+    expect(run.status).toBe('ok');
+    expect(run.compilationErrors).toBe(0);
+    expect(run.uncaptured).toEqual([]);
+    const gpu = (halo: number) => float32FromBase64(run.outputs[String(halo)]!);
+    const base = { chart: 'seam-torture-gpu', tier: 'tolerant', ranOn: 'gpu' } as const;
+
+    // GPU float32 arithmetic is not the CPU's float64 sums: 34 additions of one rounding each is 2.0e-6; 1e-5 leaves a margin.
+    const correct = measureSeamOutput('gpu, halo 8', gpu(8), reference);
+    check(
+      {
+        ...base,
+        check: 'WGSL tiled blur, halo 8 of 8, 773x519 selection at (61, 53), against the CPU monolithic result',
+        metric: 'max boundary discontinuity',
+        comparator: '<',
+        tolerance: SEAM_GATE,
+      },
+      correct.discontinuity
+    );
+    check(
+      {
+        ...base,
+        check: 'WGSL tiled blur differs from the CPU monolithic result by float32 arithmetic only',
+        metric: 'max abs delta',
+        comparator: '<=',
+        tolerance: 1e-5,
+      },
+      correct.maxDelta
+    );
+    check(
+      {
+        ...base,
+        check: `WGSL tiled blur agrees with the CPU monolithic result inside the ${CORNER_WINDOW}-pixel corner windows`,
+        metric: 'max abs delta at tile corners',
+        comparator: '<=',
+        tolerance: 1e-5,
+      },
+      correct.cornerDelta
+    );
+
+    // Negative controls: a halo that is too small MUST show a seam on the GPU as well.
+    const control = { ...base, comparator: '>=', tolerance: SEAM_GATE } as const;
+    check(
+      {
+        ...control,
+        check: 'negative control: halo of 4 of 8 pixels leaves a seam on the GPU',
+        metric: 'max boundary discontinuity',
+      },
+      measureSeamOutput('gpu, halo 4', gpu(4), reference).discontinuity
+    );
+    check(
+      {
+        ...control,
+        check: 'negative control: no halo leaves a seam on the GPU',
+        metric: 'max boundary discontinuity',
+      },
+      measureSeamOutput('gpu, halo 0', gpu(0), reference).discontinuity
+    );
+
+    // The shader implements the CPU reference's halo rule: the same halo gives the same pixels, seam included.
+    check(
+      {
+        ...base,
+        check: 'WGSL halo 4 reproduces the CPU tiling with halo 4',
+        metric: 'max abs delta',
+        comparator: '<=',
+        tolerance: 1e-5,
+      },
+      maxAbsDelta(gpu(4), tiledOperation(source, { kind: 'short-halo', halo: 4 }))
+    );
+    check(
+      {
+        ...base,
+        check: 'WGSL halo 0 reproduces the CPU tiling of independent tiles',
+        metric: 'max abs delta',
+        comparator: '<=',
+        tolerance: 1e-5,
+      },
+      maxAbsDelta(gpu(0), tiledOperation(source, { kind: 'independent' }))
     );
   });
 
