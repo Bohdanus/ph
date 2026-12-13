@@ -15,12 +15,14 @@ import { LEAK_AUDIT_ENV, LEAK_AUDIT_SPEC_GLOB, optInSpecIgnores } from '../../gl
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const SPEC = 'gpu-harness-leak-audit.spec.ts';
 
-/** Every `.spec.ts` under `e2e/`, repo-relative. */
+/** Every `.spec.ts` under `e2e/`, repo-relative, always with `/` separators (the Windows runner joins with `\`). */
 function specFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return specFiles(path);
-    return entry.isFile() && entry.name.endsWith('.spec.ts') ? [path.slice(REPO_ROOT.length)] : [];
+    return entry.isFile() && entry.name.endsWith('.spec.ts')
+      ? [path.slice(REPO_ROOT.length).replaceAll('\\', '/')]
+      : [];
   });
 }
 
