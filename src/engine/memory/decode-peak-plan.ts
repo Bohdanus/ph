@@ -120,6 +120,23 @@ export type DecodePlanOutcome = DecodePlan | DecodePlanRefusal;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const isName = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
+/** Own enumerable keys that are array indexes, counted without visiting the holes of a sparse list. */
+const elementCount = (list: readonly unknown[]): number => {
+  let count = 0;
+  for (const key of Object.keys(list)) {
+    if (/^(?:0|[1-9]\d*)$/.test(key) && Number(key) < list.length) count += 1;
+  }
+  return count;
+};
+
+/**
+ * A list with an element at every index. `Array.prototype.every` and `.map` skip holes, so a sparse list would pass
+ * an element check and still read `undefined` at a hole; counting the elements first costs time in the number of
+ * elements, not in `length`, so a huge sparse list is refused before anything is allocated for it.
+ */
+const isDenseNameList = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.length >= 1 && elementCount(value) === value.length && value.every(isName);
+
 const refuse = (kind: DecodePlanRefusal['kind'], detail: string): DecodePlanRefusal => ({ kind, detail });
 
 const isCount = (value: unknown): value is number =>
@@ -173,8 +190,8 @@ export function planDecodePeak(request: DecodeRequest, profile: DecodeProfile): 
     );
   }
 
-  if (!Array.isArray(profile.phases) || profile.phases.length < 1 || !profile.phases.every(isName)) {
-    return refuse('invalid-profile', 'phases must be a non-empty array of non-empty names');
+  if (!isDenseNameList(profile.phases)) {
+    return refuse('invalid-profile', 'phases must be a non-empty array of non-empty names, with no holes');
   }
   if (!Array.isArray(profile.terms) || profile.terms.length < 1) {
     return refuse('invalid-profile', 'a profile needs at least one term');
