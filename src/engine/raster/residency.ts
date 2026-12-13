@@ -486,7 +486,7 @@ export class ResidencyTable {
     for (const [name, bytes] of Object.entries(request.extra ?? {})) {
       footprint[name as AllocationClass] = (footprint[name as AllocationClass] ?? 0) + (bytes as number);
     }
-    const permanent = this.#budget.exceedsCaps(footprint);
+    const permanent = this.#budget.exceedsRetainedCaps(footprint);
     if (permanent) {
       return {
         ok: false,
@@ -494,7 +494,7 @@ export class ResidencyTable {
         key: null,
         budget: permanent,
         evictableBytes: 0,
-        detail: `${permanent.limit} cannot hold ${permanent.requestedBytes} bytes even when empty`,
+        detail: `${permanent.limit} cannot hold ${permanent.requestedBytes} bytes beside the retained pools`,
       };
     }
 

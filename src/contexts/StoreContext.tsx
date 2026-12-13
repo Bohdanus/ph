@@ -90,6 +90,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
   closePresentationBitmap,
   DocumentPresentationScope,
@@ -247,6 +248,8 @@ export type StoreData = {
   containerRef: RefObject<HTMLDivElement | null>;
 
   currentArgs: React.RefObject<ToolArgs>;
+  currentArgsForCommit: React.RefObject<ToolArgs>;
+  transientToolPreview: React.RefObject<boolean>;
   clearPreviewLayers: () => void;
   /**
    * Promotion of a disposable presentation cache. The bitmaps are materialized
@@ -553,6 +556,8 @@ const initialState: StoreData = {
   setViewState: () => undefined,
 
   currentArgs: { current: {} as ToolArgs },
+  currentArgsForCommit: { current: {} as ToolArgs },
+  transientToolPreview: { current: false },
   clearPreviewLayers: () => undefined,
   promoteLayerPresentation: () => undefined,
   publishRuntimePresentation: () => undefined,
@@ -1433,13 +1438,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   const currentArgsRef = useRef<ToolArgs>({} as ToolArgs);
+  const currentArgsForCommitRef = useRef<ToolArgs>({} as ToolArgs);
+  const transientToolPreviewRef = useRef(false);
   const previewLayersRef = useRef<Record<LayerId, LayerPreviewRecord>>({});
   const clearPreviewLayers = () => {
     previewLayersRef.current = {};
   };
 
   // Keep live DOM refs out of the reducer initializer; expose them after state updates.
-  const [storeState, rawDispatch] = useReducer(reducer, initialState);
+  const [storeState, rawDispatch] = useReducer(reducer, initialState, (state) => {
+    // Load the tool preference snapshot synchronously before CurrentToolProvider's
+    // lazy initializer clones `lastSavedSettings` from the singleton.
+    hydrateToolSettingsFromStorage();
+    return state;
+  });
   const previousPresentedFrameRef = useRef({
     documentId: storeState.documentId,
     documentRevision: storeState.documentRevision,
@@ -2460,6 +2472,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     rectOverlayRef,
     containerRef,
     currentArgs: currentArgsRef,
+    currentArgsForCommit: currentArgsForCommitRef,
+    transientToolPreview: transientToolPreviewRef,
     clearPreviewLayers,
     promoteLayerPresentation,
     publishRuntimePresentation,

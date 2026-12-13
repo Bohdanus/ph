@@ -76,7 +76,9 @@ describe('saveLastSettings for the four new tools', () => {
     // `indexOf` returning -1 would make `slice` return a one-character string and the assertion
     // below would pass on an empty match — a green test that checked nothing. Fail loudly instead.
     expect(anchor, 'saveLastSettings is not where this test looks for it').toBeGreaterThan(-1);
-    const chain = settingsSource.slice(anchor);
+    const chainEnd = settingsSource.indexOf('\n/**\n * Persist only the option fields a user changed', anchor);
+    expect(chainEnd, 'saveLastSettings has no following function boundary').toBeGreaterThan(anchor);
+    const chain = settingsSource.slice(anchor, chainEnd);
 
     // Tool names as they are compared in the chain: `toolName === 'brush'`, or an element of an
     // `||` list, which this file also spells that way. Each must be the FIRST match for that tool,
