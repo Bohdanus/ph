@@ -23,8 +23,16 @@
  *
  * REUSE. There is no PNG encoder in the repo to reuse (`canvasToPngBlob` needs a canvas). The header layout and the
  * outcomes of malformed controls are those of `preflightPngHeader` (PEWORK-284/289); the planner that will later consume
- * the receipts is `planDecodePeak` (PEWORK-299). This file imports neither: the tests check the controls against them.
+ * the receipts is `planDecodePeak` (PEWORK-299). This file imports neither: the tests check the controls against them. It
+ * does import the ledger's checked arithmetic (PEWORK-274), a pure module, so every size product below is exact or refused.
+ *
+ * GEOMETRY BOUNDS (PEWORK-333). A spec is refused, before any buffer is allocated and before the caller's compressor is
+ * called, when it cannot be a PNG at all (a side above 2^31 - 1, the format's limit) or when a size it implies is not a
+ * safe integer or does not fit the byte envelope (`options.maxBytes`, by default the largest a spec within `maxPixels`
+ * can need). A caller whose compressor returns more than the envelope is refused after the fact: the bytes it allocated
+ * cannot be un-allocated, so the envelope bounds what THIS file builds, not what an external compressor does.
  */
+import { LedgerError, checkedAdd, checkedMul } from './architecture-workspace-memory-ledger.ts';
 
 export type FixturePattern = 'flat' | 'gradient' | 'noise';
 
@@ -45,6 +53,11 @@ export type FixtureOptions = Readonly<{
   compressorId?: string;
   /** Refuse a spec with more pixels than this. Default 1 048 576. */
   maxPixels?: number;
+  /**
+   * The most bytes any one buffer this builds may have (the scanlines, a stored stream, the finished PNG; and what a
+   * `compress` callback may return). Default: the most a spec within `maxPixels` can need, so default behaviour is unchanged.
+   */
+  maxBytes?: number;
 }>;
 
 export type SyntheticPng = Readonly<{
@@ -61,6 +74,9 @@ export type SyntheticPng = Readonly<{
 }>;
 
 export const DEFAULT_MAX_FIXTURE_PIXELS = 1_048_576;
+
+/** The PNG format's largest width, height and chunk length: 2^31 - 1. */
+export const PNG_MAX_DIMENSION = 2_147_483_647;
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const MAX_STORED_BLOCK = 65_535;
@@ -193,6 +209,55 @@ export const fixtureIdOf = (spec: FixtureSpec, compressorId?: string): string =>
     (spec.packing ?? 'stored') === 'compressed' ? `(${compressorId ?? '?'})` : ''
   }`;
 
+/** Run exact arithmetic and turn its overflow into the `RangeError` this module's callers expect. */
+function exact<T>(what: string, compute: () => T): T {
+  try {
+    return compute();
+  } catch (error) {
+    if (error instanceof LedgerError) throw new RangeError(`${what}: ${error.message}`, { cause: error });
+    throw error;
+  }
+}
+
+/** The PNG side limit and the caller's pixel cap, in the order the generator has always reported them. */
+function checkSize(spec: FixtureSpec, maxPixels: number): void {
+  if (spec.width > PNG_MAX_DIMENSION || spec.height > PNG_MAX_DIMENSION) {
+    throw new RangeError(`a PNG side is at most ${PNG_MAX_DIMENSION}, got ${spec.width}x${spec.height}`);
+  }
+  const pixels = exact('pixel count', () => checkedMul(spec.width, spec.height));
+  if (pixels > maxPixels) {
+    throw new RangeError(`${spec.width}x${spec.height} exceeds the fixture cap of ${maxPixels} pixels`);
+  }
+}
+
+/** Every size a (size-checked) spec implies, exact, before anything is allocated. */
+function geometryOf(spec: FixtureSpec, maxPixels: number, maxBytes: number | undefined) {
+  const stride = exact('scanline length', () => checkedAdd(checkedMul(spec.width, 4), 1));
+  const rawBytes = exact('scanline bytes', () => checkedMul(stride, spec.height));
+  const storedBlocks = Math.max(1, Math.ceil(rawBytes / MAX_STORED_BLOCK));
+  const storedBytes = exact('stored stream bytes', () =>
+    checkedAdd(checkedAdd(rawBytes, checkedMul(storedBlocks, 5)), 6)
+  );
+  const pngOverhead = 8 + 25 + 12 + 12; // signature, IHDR chunk, IDAT framing, IEND chunk
+  const pngBytes = exact('PNG bytes', () => checkedAdd(storedBytes, pngOverhead));
+  // The envelope: by default the largest a spec within `maxPixels` can need (a one-pixel-wide image has the longest
+  // scanlines per pixel: 5 raw bytes per pixel), so the default never refuses a spec the pixel cap admits.
+  // Only the stored size and the scanlines are held to it by default; a compressor's output is held to it only when the
+  // caller states `maxBytes` (a compressor may legitimately expand data past the stored size, e.g. level 0 or Z_FIXED).
+  let envelope = maxBytes;
+  if (envelope === undefined) {
+    try {
+      const raw = checkedMul(maxPixels, 5);
+      const blocks = Math.max(1, Math.ceil(raw / MAX_STORED_BLOCK));
+      envelope = checkedAdd(checkedAdd(checkedAdd(raw, checkedMul(blocks, 5)), 6), pngOverhead);
+    } catch (error) {
+      if (!(error instanceof LedgerError)) throw error;
+      envelope = Number.MAX_SAFE_INTEGER; // a pixel cap too large to express: only the exact-arithmetic checks bound it
+    }
+  }
+  return { rawBytes, storedBytes, pngBytes, envelope };
+}
+
 /** Build one fixture. Throws `RangeError` for a spec that is not buildable (a defect of the caller, never of the bytes). */
 export function makeSyntheticPng(spec: FixtureSpec, options: FixtureOptions = {}): SyntheticPng {
   const maxPixels = options.maxPixels ?? DEFAULT_MAX_FIXTURE_PIXELS;
@@ -200,8 +265,9 @@ export function makeSyntheticPng(spec: FixtureSpec, options: FixtureOptions = {}
   if (!isSize(spec.width) || !isSize(spec.height)) {
     throw new RangeError('width and height must be positive safe integers');
   }
-  if (spec.width * spec.height > maxPixels) {
-    throw new RangeError(`${spec.width}x${spec.height} exceeds the fixture cap of ${maxPixels} pixels`);
+  checkSize(spec, maxPixels);
+  if (options.maxBytes !== undefined && !isSize(options.maxBytes)) {
+    throw new RangeError('maxBytes must be a positive safe integer');
   }
   if (spec.pattern !== 'flat' && spec.pattern !== 'gradient' && spec.pattern !== 'noise') {
     throw new RangeError(`unknown pattern ${String(spec.pattern)}`);
@@ -215,6 +281,21 @@ export function makeSyntheticPng(spec: FixtureSpec, options: FixtureOptions = {}
   if (!Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) {
     throw new RangeError('seed must be an integer from 0 to 4294967295');
   }
+  // Geometry last among the argument checks and first of the work: nothing below allocates or calls out until it passes.
+  const geometry = geometryOf(spec, maxPixels, options.maxBytes);
+  if (geometry.rawBytes > geometry.envelope) {
+    throw new RangeError(
+      `the scanlines need ${geometry.rawBytes} bytes, more than the ${geometry.envelope} byte envelope`
+    );
+  }
+  if (packing === 'stored' && geometry.pngBytes > geometry.envelope) {
+    throw new RangeError(
+      `the stored PNG needs ${geometry.pngBytes} bytes, more than the ${geometry.envelope} byte envelope`
+    );
+  }
+  if (geometry.storedBytes > PNG_MAX_DIMENSION && packing === 'stored') {
+    throw new RangeError('the stored stream does not fit one PNG chunk (2^31 - 1 bytes)');
+  }
   const raw = rawScanlines(spec.width, spec.height, spec.pattern, seed);
   const stream = packing === 'stored' ? zlibStored(raw) : options.compress!(raw);
   if (
@@ -224,6 +305,11 @@ export function makeSyntheticPng(spec: FixtureSpec, options: FixtureOptions = {}
     (stream[0]! * 256 + stream[1]!) % 31 !== 0
   ) {
     throw new RangeError('compress must return a complete zlib stream (header 0x78xx, at least 6 bytes)');
+  }
+  if (stream.length > PNG_MAX_DIMENSION) throw new RangeError('compress returned more than one PNG chunk can hold');
+  if (options.maxBytes !== undefined && stream.length + 8 + 25 + 12 + 12 > options.maxBytes) {
+    // Only a caller-supplied compressor can reach this: the allocation already happened outside this file.
+    throw new RangeError(`compress returned ${stream.length} bytes, more than the ${options.maxBytes} byte envelope`);
   }
   const parts = [
     Uint8Array.from(SIGNATURE),

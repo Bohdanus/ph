@@ -166,6 +166,25 @@ describe('the final look keeps the loop checks: cancellation, release and a chan
     expect(store.stats().pins).toBe(0);
   });
 
+  it('content that is resident but whose last reference was dropped (still pinned by someone else) is refused, not pinned', async () => {
+    const { store, id } = evicted();
+    let borrowed: ReturnType<ContentStore['tryAcquire']> = null;
+    const rival = competitor(store, id, (n) => {
+      if (n === 4) {
+        borrowed = store.tryAcquire(id, 'other'); // pins it, so dropping the last reference does not free it
+        store.release(id);
+      }
+      return n <= 3;
+    });
+    expect(await codeOf(() => store.acquire(id, 'reader'))).toBe('unavailable');
+    rival.stop();
+    expect(store.refsOf(id)).toBe(0);
+    expect(store.stats().pins).toBe(1); // only the other holder's pin: the refused acquire pinned nothing
+    expect([...store.pinsByOwner()]).toEqual([['other', 1]]);
+    borrowed!.release();
+    expect(store.has(id)).toBe(false);
+  });
+
   it('concurrent acquires of the same evicted content still share each restore request', async () => {
     const { backing, store, id } = evicted();
     const reads = [store.acquire(id, 'a'), store.acquire(id, 'b'), store.acquire(id, 'c')];

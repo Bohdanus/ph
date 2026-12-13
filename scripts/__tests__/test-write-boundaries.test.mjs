@@ -105,6 +105,11 @@ const REVIEWED = {
       'Throwaway git repositories and TypeScript file lists are written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the helper script under test.',
     patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=4 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=5 subprocess:spawnSync=2`,
   },
+  'check-export-helper-preflight.test.mjs': {
+    scope:
+      'Disposable fixture repositories (a vitest.e2e.config.ts, one export helper test file and a node_modules link to the installed packages) are written only inside unique OS temporary directories that are removed afterwards, which removes the link and not its target; the child processes are the preflight command line under test and, through it, the installed Vitest.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=3 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=3 filesystem-write:mkdirSync=1 subprocess:spawnSync=1`,
+  },
   'ci-bisect-hardening.test.mjs': {
     scope:
       'Throwaway git repositories and a bisect wrapper script are written only inside unique OS temporary directories created by the shared fixture and removed afterwards; spawned children are the bisect CLI with fixed arguments and bash running that temporary wrapper.',
@@ -409,6 +414,11 @@ const REVIEWED = {
   },
   'abandoned-preview.test.mjs': {
     scope: 'Unit tests with mocked functions; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'e2e-helper-coverage-receipt.test.mjs': {
+    scope:
+      'Read-only: parses this repository ci.yml and in-memory copies of it; the test performs no filesystem writes, subprocesses or network access.',
     patterns: '',
   },
   'e2e-timeout-contract.test.mjs': {
