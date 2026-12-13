@@ -418,6 +418,11 @@ const REVIEWED = {
       'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
     patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
+  'tool-cache.test.mjs': {
+    scope:
+      'Throwaway checkout and toolchain directories (one fake install per case, plus a private symlink farm of the real packages without the three cache directories) are created only inside unique OS temporary directories and removed afterwards; the two spawned children are vitest runs rooted in those directories, so a cache write lands in the farm and never in the real node_modules.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=3 filesystem-write:symlinkSync=2 subprocess:spawnSync=1`,
+  },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
     patterns: '',

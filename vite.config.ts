@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { type Plugin } from 'vite';
 import path from 'path';
 import { execSync } from 'child_process';
+import { toolCachePaths } from './scripts/lib/tool-cache.mjs';
 
 const DEFAULT_GTM_ID = 'GTM-WBWSB9XS';
 const GTM_ID_PATTERN = /^GTM-[A-Z0-9]{4,}$/;
@@ -48,6 +49,9 @@ function gtmPlugin(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
+  // In this checkout, never in a `node_modules` that a symlink may share with another worktree; see
+  // `scripts/lib/tool-cache.mjs`. The dev server's watcher already ignores whatever `cacheDir` is.
+  cacheDir: toolCachePaths(import.meta.dirname).vite,
   plugins: [
     react({
       // @ts-expect-error Plugin runtime supports Babel options, but the installed Vite 8 plugin types omit this key.

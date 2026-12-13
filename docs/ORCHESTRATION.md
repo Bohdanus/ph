@@ -817,6 +817,18 @@ MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   such a link with an install, remove the link itself; do not let an installer
   mutate the target. Tests that write through resolved dependency paths must
   compare physical ownership and must not edit an ancestor checkout's `node_modules`.
+  The tools' own caches used to be the common case: vite's `cacheDir` (vitest's results
+  cache sits under it), vitest's module cache and the three tsconfigs' buildinfo all
+  defaulted to `node_modules/.vite`, `.vitest-cache` and `.tmp`, so every test run or
+  `npm run tsc` in any linked worktree wrote into the one tree that belongs to another
+  checkout (the shared module cache alone had grown past a gigabyte). They now live in
+  the checkout's own gitignored `.vite/`, named by `scripts/lib/tool-cache.mjs` and pinned
+  by `scripts/__tests__/tool-cache.test.mjs`; the vite and module caches sit under a
+  fingerprint of `node_modules/.package-lock.json`, so a reinstall starts them fresh.
+  The cost is one cold run per checkout and its own cache until the worktree is disposed
+  (`.vite` is on the disposal allowlist). A new tool that caches by default must be told
+  where to put it in the same way: this fix is the configs, not the `ph-heavy` wrapper,
+  which only sees the npm scripts and not a bare `npx vitest`.
 - **Every worktree's dev server wants :5173, and that used to be the reason e2e lied.** A bare
   `npx playwright test` in a worktree attached to whichever server got to :5173 first — another
   checkout — and passed for the wrong reason; `TEST-FLAKES.md` §10 is a mutation campaign that
