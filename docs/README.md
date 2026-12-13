@@ -108,6 +108,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`FREE-COMPUTE-OPERATIONS.md`](FREE-COMPUTE-OPERATIONS.md)                                                 | Current free-runner setup, safe credential discovery, and provider-specific checks                   |
 | [`NIGHTLY-HARDENING.md`](NIGHTLY-HARDENING.md)                                                             | Bounded manual nightly hardening runner: sentinels, rotating theme, receipts, debt, no-push rules    |
 | [`REVIEW-QUEUE-PROPOSAL.md`](REVIEW-QUEUE-PROPOSAL.md)                                                     | Proposal, not applied: review leases, automatic ticket locks, backpressure, reviewer pool            |
+| [`REVIEW-CONTROLLER.md`](REVIEW-CONTROLLER.md)                                                             | Parallel free-reviewer controller (no schema): packets, journal, receipts                            |
 | [`PUBLICATION-GUARD.md`](PUBLICATION-GUARD.md)                                                             | CI-aware main publication guard: outcomes, lease, anonymous CI reads, protected heavy gate           |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)                 | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/plans/archived-branches-recovery-index.md`](../.kilo/plans/archived-branches-recovery-index.md) | Archived branches with unreviewed patches: what to recover                                           |

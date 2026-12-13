@@ -6,6 +6,31 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'review-cli.test.mjs': {
+    scope:
+      'CLI command tests over unique OS temporary directories removed after each test: spec files and a material file are written there, one test rewrites a packet file there to prove an identical re-enqueue leaves it alone, and the journal is created there; no model, King or network is reached (publish only prints statements).',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4`,
+  },
+  'review-controller.test.mjs': {
+    scope:
+      'Controller tests with a fake reviewer and a fake spawned pool process over journals in unique OS temporary directories removed after each test; two tests overwrite a packet file inside that directory to prove a corrupted or substituted packet is parked.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2`,
+  },
+  'review-journal.test.mjs': {
+    scope:
+      'Journal tests in unique OS temporary directories removed after each test; tests write stale, competing or guard lock files (one backdates the timestamps of a stale guard), a corrupt journal and torn or unterminated journal tails there to prove lock takeover and torn-tail recovery.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=8 filesystem-write:appendFileSync=2 filesystem-write:utimesSync=1`,
+  },
+  'review-packet.test.mjs': {
+    scope:
+      'Pure string and hash tests of packet building, prompts and verdict parsing; nothing touches the filesystem, network or environment.',
+    patterns: ``,
+  },
+  'review-publisher.test.mjs': {
+    scope:
+      'Receipt, SQL-rendering and metrics tests over journals in unique OS temporary directories removed after each test; King is a fake in-memory object, so nothing reaches a database or the network.',
+    patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=1`,
+  },
   'review-queue.test.mjs': {
     scope:
       'Pure in-memory board and planner tests with an injected clock and timers; the CLI tests pass a fake reader and writer, so nothing touches the filesystem or the environment.',
