@@ -181,7 +181,7 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
 
 const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
 
-function quarantineReason(run, { repo, workflowId, events }) {
+export function quarantineReason(run, { repo, workflowId, events }) {
   if (run.workflow_id != null && Number(run.workflow_id) !== Number(workflowId)) return 'other-workflow';
   if (run.event != null && !events.includes(run.event)) return `event-not-authoritative:${run.event}`;
   if (run.repository_full_name != null && run.repository_full_name !== repo) return 'other-repository';
