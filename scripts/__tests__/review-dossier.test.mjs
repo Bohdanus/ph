@@ -379,6 +379,137 @@ describe('reading raw and numstat records by position', () => {
     expect(() => parseNumstat(nul('1\t2\t', 'only-old'))).toThrow(/missing a path/);
   });
 
+  describe('PEWORK-338: a truncated or malformed stream is refused, never read as complete', () => {
+    const rawRecord = `:100644 100644 ${oidA} ${oidB} M`;
+
+    it('refuses a non-empty stream whose last token has no terminating NUL, in either stream and in both', () => {
+      const truncatedRaw = Buffer.concat([nul(rawRecord), Buffer.from('src/a.ts')]);
+      const truncatedNumstat = Buffer.concat([nul('1\t2\tsrc/a.ts'), Buffer.from('3\t4\tsrc/b.ts')]);
+      expect(() => parseRaw(truncatedRaw)).toThrow(/NUL-terminated/);
+      expect(() => parseNumstat(truncatedNumstat)).toThrow(/NUL-terminated/);
+      // The same cut applied to both streams gives equal paths; it must still not join.
+      const rawBoth = Buffer.concat([Buffer.from(`${rawRecord}\0src/a.ts`)]);
+      const numstatBoth = Buffer.from('1\t2\tsrc/a.ts');
+      expect(() => joinInventory(rawBoth, numstatBoth)).toThrow(/NUL-terminated/);
+      expect(() => joinInventory(nul(rawRecord, 'src/a.ts'), numstatBoth)).toThrow(/NUL-terminated/);
+      expect(() => joinInventory(rawBoth, nul('1\t2\tsrc/a.ts'))).toThrow(/NUL-terminated/);
+    });
+
+    it('still reads the empty stream as no entries, and a terminated stream as before', () => {
+      expect(parseRaw(Buffer.alloc(0))).toEqual([]);
+      expect(parseNumstat(Buffer.alloc(0))).toEqual([]);
+      expect(joinInventory(Buffer.alloc(0), Buffer.alloc(0))).toEqual([]);
+      expect(parseRaw(nul(rawRecord, 'src/a.ts'))).toHaveLength(1);
+    });
+
+    it('refuses an empty path, in a plain record and in either half of a rename', () => {
+      expect(() => parseRaw(nul(rawRecord, ''))).toThrow(/empty path/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} R100`, '', 'new'))).toThrow(/empty path/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} R100`, 'old', ''))).toThrow(/empty path/);
+      expect(() => parseNumstat(nul('1\t2\t', '', 'new'))).toThrow(/empty path/);
+      expect(() => parseNumstat(nul('1\t2\t', 'old', ''))).toThrow(/empty path/);
+    });
+
+    it('refuses an object id that is not exactly a SHA-1 or a SHA-256 id, or whose two ids differ in length', () => {
+      const sha256 = 'c'.repeat(64);
+      for (const [oldOid, newOid] of [
+        ['a'.repeat(41), 'b'.repeat(41)],
+        ['a'.repeat(63), 'b'.repeat(63)],
+        ['a'.repeat(65), 'b'.repeat(65)],
+        ['a'.repeat(50), 'b'.repeat(50)],
+        [oidA, sha256],
+        [sha256, oidB],
+      ]) {
+        expect(
+          () => parseRaw(nul(`:100644 100644 ${oldOid} ${newOid} M`, 'p')),
+          `${oldOid.length}/${newOid.length}`
+        ).toThrow(/unexpected raw record/);
+      }
+      expect(parseRaw(nul(`:100644 100644 ${sha256} ${sha256} M`, 'p'))).toHaveLength(1);
+    });
+
+    it('refuses a status git does not print, and a rename or copy without a score or with one above 100', () => {
+      for (const status of ['Z', 'B', 'a', 'RR']) {
+        expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} ${status}`, 'p'))).toThrow(/unexpected raw record/);
+      }
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} R`, 'a', 'b'))).toThrow(/score/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} C`, 'a', 'b'))).toThrow(/score/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} R101`, 'a', 'b'))).toThrow(/score/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} C999`, 'a', 'b'))).toThrow(/score/);
+      for (const status of ['A', 'C', 'D', 'M', 'R', 'T', 'U', 'X']) {
+        const paired = status === 'R' || status === 'C';
+        const record = paired
+          ? nul(`:100644 100644 ${oidA} ${oidB} ${status}050`, 'a', 'b')
+          : nul(`:100644 100644 ${oidA} ${oidB} ${status}`, 'a');
+        expect(parseRaw(record), status).toHaveLength(1);
+      }
+    });
+
+    it('refuses a count that is not a safe integer, and accepts the largest that is', () => {
+      const unsafe = String(Number.MAX_SAFE_INTEGER) + '0';
+      expect(() => parseNumstat(nul(`${unsafe}\t1\tp`))).toThrow(/safe integer/);
+      expect(() => parseNumstat(nul(`1\t${unsafe}\tp`))).toThrow(/safe integer/);
+      expect(() => parseNumstat(nul(`9007199254740992\t0\tp`))).toThrow(/safe integer/);
+      expect(parseNumstat(nul(`${Number.MAX_SAFE_INTEGER}\t0\tp`))[0].added).toBe(Number.MAX_SAFE_INTEGER);
+    });
+
+    it.each(['sha1', 'sha256'])(
+      'reads real git output for add, edit, delete, binary, rename and copy unchanged (%s)',
+      (format) => {
+        const repo = bareRepository(format);
+        const text = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n';
+        const binary = Buffer.from([0, 1, 2, 3, 0, 255, 0]);
+        const base = commit(repo, [
+          { path: 'edit.txt', content: 'a\nb\n' },
+          { path: 'gone.txt', content: 'bye\n' },
+          { path: 'move-me.txt', content: text },
+          { path: 'src.txt', content: text.replace('one', 'uno') },
+          { path: 'bin.dat', content: binary },
+        ]);
+        const candidate = commit(
+          repo,
+          [
+            { path: 'edit.txt', content: 'a\nb\nc\n' },
+            { path: 'new.txt', content: 'hello\n' },
+            { path: 'moved.txt', content: text },
+            { path: 'src.txt', content: text.replace('one', 'uno') },
+            { path: 'src-copy.txt', content: text.replace('one', 'uno') },
+            { path: 'bin.dat', content: Buffer.from([0, 9, 9, 9, 0]) },
+          ],
+          [base]
+        );
+        const common = [
+          'diff-tree',
+          '--no-ext-diff',
+          '--no-textconv',
+          '-r',
+          '-z',
+          '-M50%',
+          '-C50%',
+          '--find-copies-harder',
+        ];
+        const raw = git(repo, [...common, '--no-abbrev', '--raw', base, candidate, '--']);
+        const numstat = git(repo, [...common, '--numstat', base, candidate, '--']);
+        const entries = joinInventory(raw, numstat);
+        const byPath = Object.fromEntries(entries.map((entry) => [entry.path, entry.status]));
+        expect(byPath).toMatchObject({
+          'edit.txt': 'M',
+          'new.txt': 'A',
+          'gone.txt': 'D',
+          'moved.txt': 'R',
+          'src-copy.txt': 'C',
+          'bin.dat': 'M',
+        });
+        expect(entries.find((entry) => entry.path === 'bin.dat').binary).toBe(true);
+        expect(entries.find((entry) => entry.path === 'new.txt').oldOid).toBe('0'.repeat(format === 'sha1' ? 40 : 64));
+        // Cutting the final NUL off both real streams must not read as a complete inventory.
+        expect(() => joinInventory(raw.subarray(0, raw.length - 1), numstat.subarray(0, numstat.length - 1))).toThrow(
+          /NUL-terminated/
+        );
+      }
+    );
+  });
+
   it('keeps UTF-8 as text and anything else as base64 that gives the same bytes back', () => {
     expect(describePath(Buffer.from('ünï\t'))).toEqual({ path: 'ünï\t', enc: 'utf8' });
     const described = describePath(INVALID_UTF8_NAME);
