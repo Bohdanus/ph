@@ -101,11 +101,13 @@ export default defineConfig({
   // out, and that is the whole reason this number is not 1800 or more.
   //
   // The macOS two-way shard reached the 20-minute limit after 280 tests, leaving
-  // 11 assigned tests unrun. Give macOS 30 minutes while preserving 10 minutes
-  // before its 40-minute job timeout for report upload. Linux and Windows keep
-  // 20 minutes because this run had no timeout there (jobs 35/40 minutes).
+  // 11 assigned tests unrun. It was then given 30 minutes, and on 13 Dec (CI 355 to 362) both
+  // macOS shards ran out of that too with 13 to 17 tests unrun. The owner chose a LONGER
+  // budget over more shards (macOS runner memory is the constraint, so fewer, longer runs
+  // rather than bursts): 45 minutes, keeping 10 minutes before its 55-minute job timeout for
+  // report upload. Linux and Windows keep 20 minutes (jobs 35/40 minutes).
   // Local diagnostics retain the longer limit, and --debug disables it.
-  globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,
+  globalTimeout: ci ? (process.platform === 'darwin' ? 45 : 20) * 60_000 : 45 * 60_000,
   // CI uses the default CPU-percentage parallelism except on Windows; local runs stay
   // sequential so failures are easier to read and the machine is not oversubscribed.
   workers: playwrightWorkerCount(ci, process.platform),

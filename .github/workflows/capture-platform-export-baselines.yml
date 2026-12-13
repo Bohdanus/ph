@@ -65,7 +65,7 @@ jobs:
   capture:
     needs: validate
     runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-latest' || matrix.platform == 'windows' && 'windows-latest' || 'macos-latest' }}
-    timeout-minutes: 80
+    timeout-minutes: 105
     env:
       PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
     permissions:
