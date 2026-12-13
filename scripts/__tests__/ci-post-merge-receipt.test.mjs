@@ -78,6 +78,7 @@ const batch = (over = {}) => ({
   originMainSha: SHA,
   mirrorMainSha: SHA,
   changedPaths: ['src/tools/brush.ts', 'e2e/brush.spec.ts'],
+  reverted: false,
   ...over,
 });
 
@@ -281,19 +282,133 @@ describe('planReceipt: descendant runs', () => {
 
   it('a descendant run verifies only when everything it added is known and outside the required invariants', () => {
     const touching = plan({
-      batch: batch({ changedSince: ['src/tools/other.ts'] }),
+      batch: batch({ changedSinceByHead: { [NEXT]: ['src/tools/other.ts'] } }),
       observations: [descRun],
       isAncestor,
     });
     expect(touching.current).toMatchObject({ verdict: 'incomplete', reasons: ['descendant-touches-invariant-paths'] });
-    const unknown = plan({ batch: batch({ changedSince: ['LICENSE'] }), observations: [descRun], isAncestor });
+    const unknown = plan({
+      batch: batch({ changedSinceByHead: { [NEXT]: ['LICENSE'] } }),
+      observations: [descRun],
+      isAncestor,
+    });
     expect(unknown.current).toMatchObject({ verdict: 'incomplete', reasons: ['descendant-adds-unmapped-path'] });
-    const docs = plan({ batch: batch({ changedSince: ['docs/x.md'] }), observations: [descRun], isAncestor });
+    const docs = plan({
+      batch: batch({ changedSinceByHead: { [NEXT]: ['docs/x.md'] } }),
+      observations: [descRun],
+      isAncestor,
+    });
     expect(docs.current).toMatchObject({ verdict: 'verified', flags: ['verified-on-descendant'] });
   });
 
   it('a descendant with unknown added changes cannot verify', () => {
     const r = plan({ observations: [descRun], isAncestor });
     expect(r.current.reasons).toContain('descendant-changes-unknown');
+  });
+});
+
+// Findings from the independent review of 63d957a29. Each case failed on that commit.
+describe('planReceipt: fail-closed hardening', () => {
+  const j = (name, conclusion = 'success') => ({ name, conclusion, status: 'completed', labels: [] });
+  const tinyRules = [{ id: 'x', match: ['src/'], requires: [{ kind: 'ci checks', count: 1 }] }];
+  const tiny = (jobList, over = {}) =>
+    plan({ rules: tinyRules, batch: batch({ changedPaths: ['src/a.ts'] }), observations: [obs({ jobList })], ...over });
+
+  it('a failed duplicate of a required job name can never be hidden by listing order', () => {
+    const a = tiny([j('CI checks', 'failure'), j('CI checks', 'success')]);
+    const b = tiny([j('CI checks', 'success'), j('CI checks', 'failure')]);
+    expect(a.current.verdict).not.toBe('verified');
+    expect(b.current.verdict).not.toBe('verified');
+    expect(a.receipts[0].invariants).toEqual(b.receipts[0].invariants);
+    expect(tiny([j('CI checks'), j('CI checks')]).current.verdict).toBe('verified');
+  });
+
+  it('without an injected check, publication needs exact equality and revert state must be explicit', () => {
+    const unrelated = 'c'.repeat(40);
+    const unprovable = plan({ batch: batch({ originMainSha: unrelated, mirrorMainSha: unrelated }) });
+    expect(unprovable.current.reasons).toContain('publication-unverifiable');
+    const noRevertInfo = plan({ batch: batch({ reverted: undefined }) });
+    expect(noRevertInfo.current.reasons).toContain('revert-status-unknown');
+    expect(plan({ batch: batch({ reverted: true }) }).current.verdict).toBe('superseded');
+    expect(plan().current.verdict).toBe('verified'); // exact equality + explicit revert flag is enough
+  });
+
+  it('descendant changes are keyed per head: one head vouching cannot cover another', () => {
+    const headB = 'd'.repeat(40);
+    const isAncestor = (x, y) => x === y || x === SHA;
+    const r = plan({
+      batch: batch({ changedSinceByHead: { [headB]: ['docs/x.md'] } }),
+      observations: [obs({ id: 3000, sha: NEXT })],
+      isAncestor,
+    });
+    expect(r.current.reasons).toContain('descendant-changes-unknown');
+    const ok = plan({
+      batch: batch({ changedSinceByHead: { [NEXT]: ['docs/x.md'] } }),
+      observations: [obs({ id: 3000, sha: NEXT })],
+      isAncestor,
+    });
+    expect(ok.current.verdict).toBe('verified');
+  });
+
+  it('an invariant with no requirements, or a requirement without a count, never passes vacuously', () => {
+    const empty = [{ id: 'x', match: ['src/'], requires: [] }];
+    const r = plan({ rules: empty, batch: batch({ changedPaths: ['src/a.ts'] }) });
+    expect(r.current.verdict).toBe('incomplete');
+    expect(r.current.reasons).toContain('invalid-rule:x');
+    const noCount = [{ id: 'y', match: ['src/'], requires: [{ kind: 'ci checks' }] }];
+    expect(plan({ rules: noCount, batch: batch({ changedPaths: ['src/a.ts'] }) }).current.verdict).toBe('incomplete');
+    const noMatch = [{ id: 'z', requires: [{ kind: 'ci checks', count: 1 }] }, ...tinyRules];
+    expect(() => plan({ rules: noMatch, batch: batch({ changedPaths: ['src/a.ts'] }) })).not.toThrow();
+    expect(plan({ rules: noMatch, batch: batch({ changedPaths: ['src/a.ts'] }) }).current.reasons).toContain(
+      'invalid-rule:z'
+    );
+  });
+
+  it('a run with identity fields missing, or on another branch, cannot verify', () => {
+    for (const drop of [
+      'workflow_id',
+      'event',
+      'repository_full_name',
+      'head_repository_full_name',
+      'head_branch',
+      'head_sha',
+    ]) {
+      const o = obs();
+      delete o.run[drop];
+      const r = plan({ observations: [o] });
+      expect(r.current.verdict, drop).not.toBe('verified');
+    }
+    const noId = obs();
+    delete noId.run.id;
+    expect(plan({ observations: [noId] }).current.verdict).not.toBe('verified');
+    const feature = plan({ observations: [obs({ head_branch: 'feature/x' })] });
+    expect(feature.current.verdict).not.toBe('verified');
+    expect(feature.receipts[0].reasons).toContain('quarantined:branch:feature/x');
+  });
+
+  it('duplicate observations that differ in completeness or job totals conflict, in any arrival order', () => {
+    const complete = obs();
+    const partial = obs({ complete: false });
+    const a = plan({ observations: [complete, partial] });
+    const b = plan({ observations: [partial, complete] });
+    expect(a).toEqual(b);
+    expect(a.findings[0].type).toBe('conflicting-duplicate');
+    expect(a.current.verdict).toBe('incomplete');
+    const c1 = obs({ conclusion: 'failure' });
+    const c2 = obs();
+    expect(plan({ observations: [c1, c2] })).toEqual(plan({ observations: [c2, c1] }));
+  });
+
+  it('malformed input fails closed instead of throwing', () => {
+    expect(() => plan({ observations: [obs({ jobList: [null, j('CI checks')] })] })).not.toThrow();
+    expect(plan({ observations: [obs({ jobList: [null, j('CI checks')] })] }).current.verdict).not.toBe('verified');
+    expect(plan({ observations: [{ jobs: [] }, null] }).current.verdict).toBe('incomplete');
+    expect(planReceipt({ repo: REPO, workflowId: WF, rules, observations: [] }).current.reasons).toEqual([
+      'batch-missing',
+    ]);
+    expect(plan({ batch: batch({ changedPaths: 'src/a.ts' }) }).current.reasons).toContain('changed-paths-invalid');
+    const noTotal = obs();
+    delete noTotal.jobsTotal;
+    expect(plan({ observations: [noTotal] }).current.reasons).toContain('attempt-job-total-missing');
   });
 });
