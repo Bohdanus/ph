@@ -1116,6 +1116,24 @@ describe('buildKnnSoftAnchors: edge cases', () => {
     }
   });
 
+  it('a stored weight never exceeds the documented bound gamma, even after the Float32 rounding of the store', () => {
+    // PEWORK-325 (review of PEWORK-296): gamma 0.002 is not a Float32 value; the nearest one is 0.0020000000949949026,
+    // which is above gamma. An unknown pixel the same colour as its only anchor has kernel weight 1, so its stiffness is
+    // exactly gamma and, unclamped, was stored just over it.
+    const width = 2;
+    const height = 1;
+    const rgb = new Float32Array([0.4, 0.5, 0.6, 0.4, 0.5, 0.6]);
+    const trimap = new Uint8Array([F, U]);
+    for (const gamma of [0.002, 0.1, 0.3, 1 / 3]) {
+      const result = buildKnnSoftAnchors({ width, height, rgb, trimap }, { positionWeight: 0, k: 1, gamma });
+      const { weight } = softOf(result);
+      expect(weight.length).toBe(1);
+      expect(weight[0], `gamma ${gamma}`).toBeLessThanOrEqual(gamma);
+      expect(weight[0], `gamma ${gamma} must still be within one Float32 step of it`).toBeGreaterThan(
+        gamma * (1 - 1e-6)
+      );
+    }
+  });
   it('gamma 0 gives all-zero weights', () => {
     const result = buildKnnSoftAnchors(ringScene(SKY, 0), { gamma: 0 });
     expect(Array.from(softOf(result).weight).every((w) => w === 0)).toBe(true);

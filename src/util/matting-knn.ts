@@ -388,6 +388,21 @@ const integerOption = (value: number, name: string, min: number, max: number): n
 
 const isDefinite = (label: number): boolean => label === TRIMAP_BACKGROUND || label === TRIMAP_FOREGROUND;
 
+const float32Scratch = new Float32Array(1);
+const float32Bits = new Uint32Array(float32Scratch.buffer);
+
+/**
+ * The largest Float32 that is not above `value` (finite, >= 0). A plain store rounds to nearest, which can land
+ * just over the documented bound: Math.fround(0.002) is 0.0020000000949949026. Used as the cap of the stored
+ * stiffness, it keeps every weight in [0, gamma] as the type says, and leaves every weight below the cap exactly as
+ * it was (the pinned output bytes do not move).
+ */
+const float32AtMost = (value: number): number => {
+  float32Scratch[0] = value;
+  if (float32Scratch[0] > value) float32Bits[0] -= 1;
+  return float32Scratch[0];
+};
+
 /**
  * Per-unknown-pixel soft anchors for `solveMatting` from the definite pixels that border the unknown
  * band. See the file header for the model. Returns `status: 'cancelled'` and no anchors if `signal`
@@ -488,6 +503,8 @@ export const buildKnnSoftAnchors = (input: MattingInput, options: MattingKnnOpti
 
   const weight = new Float32Array(unknownCount);
   const target = new Float32Array(unknownCount);
+  // The stored stiffness is a Float32; the documented bound is gamma itself, so cap at the largest Float32 not above it.
+  const weightCap = float32AtMost(gamma);
   let anchoredCount = 0;
   if (anchorCount > 0 && unknownCount > 0) {
     const effectiveK = Math.min(k, anchorCount);
@@ -511,7 +528,7 @@ export const buildKnnSoftAnchors = (input: MattingInput, options: MattingKnnOpti
         }
       }
       if (sum > 0) {
-        weight[u] = (gamma * sum) / effectiveK;
+        weight[u] = Math.min(Math.fround((gamma * sum) / effectiveK), weightCap);
         target[u] = sumTarget / sum;
         if (weight[u] > 0) anchoredCount++;
       }

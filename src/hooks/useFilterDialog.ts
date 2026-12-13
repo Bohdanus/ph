@@ -25,6 +25,7 @@ import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
   filterDialogGpuRefusal,
+  rasterCommandSize,
   rasterCommandFailure,
   rasterCommandPixelCount,
   rasterCommandRefusal,
@@ -134,6 +135,8 @@ export type FilterDialogOptions = Readonly<{
   schedulePreview?: PreviewScheduler;
   /** Whether the WebGL2 path can run now; the runner's own answer unless a test supplies another. */
   gpuAvailable?: () => boolean;
+  /** The longest raster side the GPU path takes; the runner's own answer unless a test supplies another. */
+  gpuMaxSide?: () => number | null;
   /** The largest raster the dialog runs on the CPU reference; `FILTER_DIALOG_CPU_MAX_PIXELS` by default. */
   cpuMaxPixels?: number;
   /** For tests: the raster a sliced filter reads from the layer; `readLayerFilterRaster` by default. */
@@ -157,11 +160,21 @@ const webgl2Available = (): boolean => {
   }
 };
 
+/** The runner's texture limit per side, or null with no usable runner. */
+const webgl2MaxSide = (): number | null => {
+  try {
+    return getWebGL2FilterRunner()?.maxTextureSize ?? null;
+  } catch {
+    return null;
+  }
+};
+
 export const useFilterDialog = ({
   type,
   onClose,
   schedulePreview = animationFrameScheduler,
   gpuAvailable = webgl2Available,
+  gpuMaxSide = webgl2MaxSide,
   cpuMaxPixels,
   readRaster,
   slicedRun,
@@ -185,6 +198,7 @@ export const useFilterDialog = ({
     params,
     preview,
     gpuAvailable,
+    gpuMaxSide,
     cpuMaxPixels,
     readRaster,
     slicedRun,
@@ -198,6 +212,7 @@ export const useFilterDialog = ({
       params,
       preview,
       gpuAvailable,
+      gpuMaxSide,
       cpuMaxPixels,
       readRaster,
       slicedRun,
@@ -290,7 +305,12 @@ export const useFilterDialog = ({
       const needsGpu = sliced
         ? null
         : filterDialogGpuRefusal(
-            { pixels: rasterCommandPixelCount(target), gpuAvailable: liveRef.current.gpuAvailable() },
+            {
+              pixels: rasterCommandPixelCount(target),
+              gpuAvailable: liveRef.current.gpuAvailable(),
+              ...rasterCommandSize(target),
+              gpuMaxSide: liveRef.current.gpuMaxSide(),
+            },
             label,
             liveRef.current.cpuMaxPixels
           );
