@@ -199,6 +199,16 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-953f565debd445c1770e",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "webgl2: a context exists on the launched browser, its renderer matches the profile, and an RGBA8 texture round-trips bit-exact"
+      ],
+      "projectName": "Google Chrome"
     }
   ]
 }

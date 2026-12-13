@@ -224,6 +224,49 @@ describe('judgeAdapter', () => {
     expect(judgeAdapter(hardware, { profile: 'software', strict: false }).verdict).toBe('fail');
   });
 
+  describe('the webgl2 profile asks for NO adapter', () => {
+    it('passes a run whose adapter is absent or answered null, strict or not, and says it is what the profile requires', () => {
+      for (const reason of ['no-adapter', 'absent']) {
+        for (const strict of [true, false]) {
+          const verdict = judgeAdapter({ status: 'none', reason }, { profile: 'webgl2', strict });
+          expect(verdict.verdict, `${reason} strict=${strict}`).toBe('pass');
+          expect(verdict.detail).toContain(reason);
+          expect(verdict.detail).toContain('webgl2 profile requires');
+        }
+      }
+    });
+
+    it('FAILS a run that has a WebGPU adapter, hardware or software: the flags did not take effect', () => {
+      for (const adapter of [hardware, software]) {
+        for (const strict of [true, false]) {
+          const verdict = judgeAdapter(adapter, { profile: 'webgl2', strict });
+          expect(verdict.verdict).toBe('fail');
+          expect(verdict.detail).toContain('profile webgl2');
+          expect(verdict.detail).toContain('did not take effect');
+        }
+      }
+      expect(judgeAdapter(hardware, { profile: 'webgl2', strict: true }).detail).toContain('apple / metal-3, hardware');
+      expect(judgeAdapter(software, { profile: 'webgl2', strict: true }).detail).toContain(
+        'google / swiftshader, software'
+      );
+    });
+
+    it('FAILS a probe that did not finish: device-failed, unknown and no-snapshot do not show WebGPU is off', () => {
+      for (const reason of ['device-failed', 'unknown', 'no-snapshot', 'not-probed', '']) {
+        const verdict = judgeAdapter({ status: 'none', reason }, { profile: 'webgl2', strict: true });
+        expect(verdict.verdict, reason).toBe('fail');
+        expect(verdict.detail).toContain('failed probe');
+      }
+    });
+
+    it('does not change what the other profiles decide about the same record', () => {
+      expect(judgeAdapter(none, { profile: 'auto', strict: true }).verdict).toBe('fail');
+      expect(judgeAdapter(none, { profile: 'software', strict: true }).verdict).toBe('fail');
+      expect(judgeAdapter(none, { profile: 'auto', strict: false }).verdict).toBe('skip');
+      expect(judgeAdapter(hardware, { profile: 'auto', strict: true }).verdict).toBe('pass');
+    });
+  });
+
   it('names an adapter with no vendor or architecture without printing "undefined"', () => {
     const blank = describeAdapter(
       snapshotWith(availableGpu({ isFallbackAdapter: false, vendor: '', architecture: '', description: '' }))
