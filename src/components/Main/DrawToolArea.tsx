@@ -8,7 +8,7 @@ import {
   type PaintSelectionSnapshot,
   setupDrawCtx,
 } from '../../tools/draw.ts';
-import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -102,6 +102,8 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     usePointerPosition({
       ref: containerRef,
       imageSize: totalSize,
+      // The stroke ends here as well when the pointerup never reaches this element (see `finishLostStroke`).
+      onPointerLost: (outcome) => finishLostStroke(outcome),
     });
 
   const appendSpraySample = (point: Point, time: number) => {
@@ -296,6 +298,14 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
 
+    commitStroke(getLocalCoords(event));
+  };
+
+  /**
+   * The stroke's one commit, run from the release and from `finishLostStroke`. `coords` is where the
+   * pointer was at the end; it is appended when it differs from the last point, as the release always did.
+   */
+  function commitStroke(coords: Point) {
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
     // in the commit path below.
@@ -312,7 +322,6 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       frameRequested.current = null;
     }
 
-    const coords = getLocalCoords(event);
     currentPointRef.current = coords;
     const lastPoint = pointsRef.current[pointsRef.current.length - 1];
     if (wasSpray) {
@@ -379,13 +388,18 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     strokeSelectionRef.current = null;
     selectionMaskTilesRef.current.clear();
     if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
-  };
+  }
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
     // Cancellation belongs to one pointer stream. A second pointer can cancel while this stroke
     // still owns the document, so only the pointer that opened this claim may abort its preview.
     if (claimedPointerIdRef.current !== event.pointerId) return;
 
+    abortStroke();
+  };
+
+  /** Drop the stroke without committing: no layer, no history state, no preview. */
+  function abortStroke() {
     releasePointer();
     releaseDocumentClaim();
     sprayStrokeActiveRef.current = false;
@@ -400,7 +414,29 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     strokeSelectionRef.current = null;
     selectionMaskTilesRef.current.clear();
     if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
-  };
+  }
+
+  /**
+   * The stroke's pointer is gone and its `pointerup` never reached `handlePointerUp` (PEWORK-213:
+   * a release swallowed or delivered to another element, a capture that was lost, or the same pointer
+   * pressing again). `usePointerPosition` has already dropped the pointer.
+   *
+   * `'ended'` commits the stroke the way the release would, because that is what the user did: a mouse
+   * released outside the canvas or the window after drawing is a finished stroke, as in any raster
+   * editor. It commits the path that was previewed (the last point seen), and adds no point of its own:
+   * a lost release has no reliable position. `'cancelled'` is the browser killing the pointer, and takes
+   * the app's pointercancel convention: abort, commit nothing.
+   *
+   * Window `blur` deliberately does not reach here: it neither ends nor cancels a pointer's stream.
+   */
+  function finishLostStroke(outcome: PointerLossOutcome) {
+    // No stroke of this component's own is open: the press was refused (claim lost), or already ended.
+    if (claimedPointerIdRef.current === null) return;
+
+    const lastPoint = currentPointRef.current;
+    if (outcome === 'ended' && lastPoint) commitStroke(lastPoint);
+    else abortStroke();
+  }
 
   useEffect(() => {
     // Captured in the BODY, not read in the cleanup: React detaches refs in the mutation phase,

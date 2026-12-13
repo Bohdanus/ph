@@ -11,6 +11,8 @@ const createLayerFromToolMock = vi.hoisted(() => vi.fn());
 const pointerState = vi.hoisted(() => ({
   isMouseDown: { current: false },
   activePointer: null as number | null | undefined,
+  /** The `onPointerLost` option the tool area handed the hook on its latest render. */
+  onPointerLost: undefined as ((outcome: 'ended' | 'cancelled') => void) | undefined,
 }));
 const storeState = vi.hoisted(
   (): {
@@ -77,29 +79,32 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
  * as ignored a guard for behaviour the product did not have; the hook was made symmetric instead.
  */
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
-  usePointerPosition: () => ({
-    isPointerDownValid: vi.fn((event: PointerEvent) => {
-      if (event.button !== 0) return false;
-      if (pointerState.activePointer !== null) return false;
-      pointerState.isMouseDown.current = true;
-      pointerState.activePointer = event.pointerId;
-      return true;
-    }),
-    isPointerMoveValid: vi.fn(() => pointerState.isMouseDown.current),
-    isPointerUpValid: vi.fn((event: PointerEvent) => {
-      if (event.button !== 0) return false;
-      if (pointerState.activePointer !== event.pointerId) return false;
-      pointerState.activePointer = null;
-      pointerState.isMouseDown.current = false;
-      return true;
-    }),
-    releasePointer: vi.fn(() => {
-      pointerState.activePointer = null;
-      pointerState.isMouseDown.current = false;
-    }),
-    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
-    isMouseDown: pointerState.isMouseDown,
-  }),
+  usePointerPosition: (options: { onPointerLost?: (outcome: 'ended' | 'cancelled') => void }) => {
+    pointerState.onPointerLost = options.onPointerLost;
+    return {
+      isPointerDownValid: vi.fn((event: PointerEvent) => {
+        if (event.button !== 0) return false;
+        if (pointerState.activePointer !== null) return false;
+        pointerState.isMouseDown.current = true;
+        pointerState.activePointer = event.pointerId;
+        return true;
+      }),
+      isPointerMoveValid: vi.fn(() => pointerState.isMouseDown.current),
+      isPointerUpValid: vi.fn((event: PointerEvent) => {
+        if (event.button !== 0) return false;
+        if (pointerState.activePointer !== event.pointerId) return false;
+        pointerState.activePointer = null;
+        pointerState.isMouseDown.current = false;
+        return true;
+      }),
+      releasePointer: vi.fn(() => {
+        pointerState.activePointer = null;
+        pointerState.isMouseDown.current = false;
+      }),
+      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      isMouseDown: pointerState.isMouseDown,
+    };
+  },
 }));
 
 vi.mock('../../../util/draw.ts', async () => {
@@ -785,6 +790,18 @@ describe('DrawToolArea', () => {
 
       view.unmount();
 
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('does nothing when the hook reports a lost pointer and no stroke of its own is open', () => {
+      const { overlayCtx } = renderArea();
+      vi.mocked(overlayCtx.clearRect).mockClear();
+
+      pointerState.onPointerLost?.('ended');
+      pointerState.onPointerLost?.('cancelled');
+
+      expect(createLayerFromToolMock).not.toHaveBeenCalled();
+      expect(overlayCtx.clearRect).not.toHaveBeenCalled();
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
