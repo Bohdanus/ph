@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -19,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import viteConfig from '../../vite.config.ts';
 import vitestConfig from '../../vitest.config.ts';
 import vitestE2eConfig from '../../vitest.e2e.config.ts';
-import { installFingerprint, NO_INSTALL_FINGERPRINT, TOOL_CACHE_DIRNAME, toolCachePaths } from '../lib/tool-cache.mjs';
+import { TOOL_CACHE_DIRNAME, toolCachePaths } from '../lib/tool-cache.mjs';
 
 // The last describe starts two real vitest processes; everything else is in-process and instant.
 vi.setConfig({ testTimeout: 60_000 });
@@ -45,78 +46,48 @@ const isInside = (child, parent) => {
 };
 const hasNodeModulesSegment = (file) => file.split(/[\\/]/).includes('node_modules');
 
-function installed(root, lockText) {
-  mkdirSync(path.join(root, 'node_modules'), { recursive: true });
-  writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), lockText);
-}
-
 describe('where a checkout keeps its tool caches', () => {
-  it('keeps every path inside the checkout and none of them inside a node_modules', () => {
+  it('keeps every path inside the checkout, none inside a node_modules, and all of them under vite’s cacheDir', () => {
     const root = temporary('tool-cache-paths-');
-    const paths = toolCachePaths(root, { fingerprint: 'abc123' });
+    const paths = toolCachePaths(root);
     for (const key of ['base', 'vite', 'vitestModules', 'tsc']) {
       expect(path.isAbsolute(paths[key]), key).toBe(true);
-      expect(isInside(paths[key], root), `${key} is inside the checkout`).toBe(true);
       expect(hasNodeModulesSegment(paths[key]), `${key} avoids node_modules`).toBe(false);
     }
     expect(path.basename(paths.base)).toBe(TOOL_CACHE_DIRNAME);
-    // The two fingerprinted caches share one directory per install; tsc validates its own file.
-    expect(paths.vite).toBe(path.join(paths.base, 'abc123', 'vite'));
-    expect(paths.vitestModules).toBe(path.join(paths.base, 'abc123', 'vitest-modules'));
-    expect(paths.tsc).toBe(path.join(paths.base, 'tsc'));
+    expect(paths.vite).toBe(paths.base);
+    expect(isInside(paths.vite, root)).toBe(true);
+    // Vite's dev server ignores `<cacheDir>/**`, so the other two caches must sit beneath it to stay out of its watcher.
+    expect(isInside(paths.vitestModules, paths.vite)).toBe(true);
+    expect(isInside(paths.tsc, paths.vite)).toBe(true);
+    expect(paths.vitestModules).not.toBe(paths.tsc);
   });
 
-  it('keys the vite and module caches on the installed tree, so a reinstall selects fresh ones', () => {
-    const root = temporary('tool-cache-fingerprint-');
-    installed(root, '{"packages":{"a":"1.0.0"}}');
-    const first = installFingerprint(root);
-    expect(first).toMatch(/^[0-9a-f]{12}$/);
-    expect(installFingerprint(root), 'stable for an unchanged install').toBe(first);
-
-    installed(root, '{"packages":{"a":"1.0.1"}}');
-    const second = installFingerprint(root);
-    expect(second).toMatch(/^[0-9a-f]{12}$/);
-    expect(second, 'a changed install is a different fingerprint').not.toBe(first);
-    expect(toolCachePaths(root).vite).not.toBe(toolCachePaths(root, { fingerprint: first }).vite);
-    expect(toolCachePaths(root).tsc).toBe(toolCachePaths(root, { fingerprint: first }).tsc);
-  });
-
-  it('finds the installed tree the way Node finds node_modules: here, then each ancestor', () => {
-    const outer = temporary('tool-cache-ancestor-');
-    installed(outer, '{"packages":{"shared":"1"}}');
-    const nested = path.join(outer, '.kilo', 'worktrees', 'task');
-    mkdirSync(nested, { recursive: true });
-    expect(installFingerprint(nested), 'a checkout with no node_modules uses its ancestor’s').toBe(
-      installFingerprint(outer)
-    );
-    // A node_modules that holds only caches (no npm record) must not stop the walk.
-    mkdirSync(path.join(nested, 'node_modules', '.vite'), { recursive: true });
-    expect(installFingerprint(nested)).toBe(installFingerprint(outer));
-    // Its own install wins over the ancestor's.
-    installed(nested, '{"packages":{"own":"2"}}');
-    expect(installFingerprint(nested)).not.toBe(installFingerprint(outer));
-  });
-
-  it('has a stated fingerprint when nothing is installed, and does not hide an unreadable record', () => {
-    const empty = temporary('tool-cache-empty-');
-    // `temporary` lives under the OS temp directory, which has no node_modules above it on any supported host.
-    expect(installFingerprint(empty)).toBe(NO_INSTALL_FINGERPRINT);
-
-    const broken = temporary('tool-cache-broken-');
-    // A directory where the file should be: reading it fails with EISDIR, which is not "absent".
-    mkdirSync(path.join(broken, 'node_modules', '.package-lock.json'), { recursive: true });
-    expect(() => installFingerprint(broken)).toThrow(/EISDIR/);
+  it('does not depend on the working directory or on whether the root is given relative', () => {
+    const root = temporary('tool-cache-relative-');
+    expect(toolCachePaths(path.relative(process.cwd(), root))).toEqual(toolCachePaths(root));
   });
 });
 
-describe('the three tsconfigs keep their buildinfo in the checkout', () => {
-  const projects = ['tsconfig.app.json', 'tsconfig.node.json', 'tsconfig.e2e.json'];
+describe('every tsconfig that names a buildinfo keeps it in the checkout', () => {
+  // A new project is a decision to make here, not a default to inherit: its buildinfo would otherwise land in the
+  // repository root, or in a shared node_modules if someone copies an old config.
+  const KNOWN = ['tsconfig.app.json', 'tsconfig.e2e.json', 'tsconfig.node.json'];
+  const tsconfigs = readdirSync(REPO_ROOT).filter((name) => /^tsconfig(\..+)?\.json$/.test(name));
+  const withBuildInfo = tsconfigs.filter((name) => {
+    const read = ts.readConfigFile(path.join(REPO_ROOT, name), ts.sys.readFile);
+    return read.config?.compilerOptions?.tsBuildInfoFile !== undefined;
+  });
 
-  it.each(projects)('%s writes to the agreed directory, outside any node_modules', (name) => {
+  it('is exactly the three known projects, so a fourth cannot slip in unreviewed', () => {
+    expect(withBuildInfo.sort()).toEqual(KNOWN);
+  });
+
+  it.each(tsconfigs)('%s: a named buildinfo is under the agreed directory and outside any node_modules', (name) => {
     const read = ts.readConfigFile(path.join(REPO_ROOT, name), ts.sys.readFile);
     expect(read.error, 'the file parses').toBeUndefined();
-    const buildInfo = read.config.compilerOptions.tsBuildInfoFile;
-    expect(typeof buildInfo).toBe('string');
+    const buildInfo = read.config.compilerOptions?.tsBuildInfoFile;
+    if (buildInfo === undefined) return;
     const resolved = path.resolve(REPO_ROOT, buildInfo);
     expect(hasNodeModulesSegment(resolved), `${buildInfo} avoids node_modules`).toBe(false);
     expect(resolved).toBe(path.join(toolCachePaths(REPO_ROOT).tsc, `${name.replace(/\.json$/, '')}.tsbuildinfo`));
@@ -125,12 +96,19 @@ describe('the three tsconfigs keep their buildinfo in the checkout', () => {
 
 describe('the vite and vitest configs take their caches from the helper', () => {
   const expected = toolCachePaths(REPO_ROOT);
+  // Same reasoning as the tsconfigs: a new config must be listed here, with its cache settings, to be accepted.
+  const CONFIGS = {
+    'vite.config.ts': viteConfig,
+    'vitest.config.ts': vitestConfig,
+    'vitest.e2e.config.ts': vitestE2eConfig,
+  };
 
-  it.each([
-    ['vite.config.ts', viteConfig, undefined],
-    ['vitest.config.ts', vitestConfig, 'test'],
-    ['vitest.e2e.config.ts', vitestE2eConfig, 'test'],
-  ])('%s sets a checkout-local cacheDir', (_name, config) => {
+  it('are exactly the three known config files, so a fourth cannot slip in unreviewed', () => {
+    const discovered = readdirSync(REPO_ROOT).filter((name) => /^vite(st)?(\..+)?\.config\.[cm]?[jt]s$/.test(name));
+    expect(discovered.sort()).toEqual(Object.keys(CONFIGS).sort());
+  });
+
+  it.each(Object.entries(CONFIGS))('%s sets a checkout-local cacheDir', (_name, config) => {
     expect(config.cacheDir).toBe(expected.vite);
     expect(isInside(config.cacheDir, REPO_ROOT)).toBe(true);
     expect(hasNodeModulesSegment(config.cacheDir)).toBe(false);
@@ -139,29 +117,36 @@ describe('the vite and vitest configs take their caches from the helper', () => 
   it.each([
     ['vitest.config.ts', vitestConfig],
     ['vitest.e2e.config.ts', vitestE2eConfig],
-  ])('%s sets a checkout-local module cache', (_name, config) => {
+  ])('%s sets a checkout-local module cache beneath its cacheDir', (_name, config) => {
     expect(config.test.fsModuleCachePath).toBe(expected.vitestModules);
-    expect(isInside(config.test.fsModuleCachePath, REPO_ROOT)).toBe(true);
+    expect(isInside(config.test.fsModuleCachePath, config.cacheDir)).toBe(true);
     expect(hasNodeModulesSegment(config.test.fsModuleCachePath)).toBe(false);
   });
 
   it('is gitignored and ignored by eslint, so a cache is never mistaken for work', () => {
-    const ignored = readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8')
+    const gitignore = readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8')
       .split(/\r?\n/)
       .map((line) => line.trim());
-    expect(ignored).toContain(TOOL_CACHE_DIRNAME);
+    expect(gitignore).toContain(TOOL_CACHE_DIRNAME);
+    // A later negation would un-ignore it, and `.vite` + `.vite-old` style near misses are not the entry.
+    expect(gitignore.filter((line) => line.startsWith('!') && line.includes(TOOL_CACHE_DIRNAME))).toEqual([]);
     // eslint.config.js cannot be imported under vitest (it reads import.meta.url as a file: URL), so its
     // global-ignores entry is read as text: a bare `eslint .` would otherwise lint transformed cache output.
-    const eslintSource = readFileSync(path.join(REPO_ROOT, 'eslint.config.js'), 'utf8');
-    expect(eslintSource).toMatch(new RegExp(`['"]${TOOL_CACHE_DIRNAME.replace('.', '\\.')}['"],`));
+    // The entry is a quoted list item on its own line; a comment that mentions the name does not count.
+    const eslintLines = readFileSync(path.join(REPO_ROOT, 'eslint.config.js'), 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim());
+    expect(eslintLines).toContain(`'${TOOL_CACHE_DIRNAME}',`);
   });
 });
 
 // A real run, because a key that a tool ignores would pass every check above. The "shared toolchain" is a
-// private directory of symlinks to the real packages, without the three cache directories, so a write into it
-// is attributable to this run alone and can never touch the real tree.
+// private directory of symlinks to the real packages, without the cache directories, so a write into it is
+// attributable to this run alone and can never touch the real tree. `--configLoader runner` keeps Vite's config
+// loader from writing its transient bundle into `node_modules/.vite-temp` (see scripts/lib/tool-cache.mjs); that
+// one residual is why the farm is asserted to hold nothing but symlinks rather than only to lack three names.
 describe.skipIf(process.platform === 'win32')('a real vitest run, against a toolchain shared by symlink', () => {
-  const CACHE_NAMES = new Set(['.vite', '.vitest-cache', '.tmp']);
+  const CACHE_NAMES = new Set(['.vite', '.vitest-cache', '.tmp', '.vite-temp']);
   const toolchain = path.dirname(path.dirname(createRequire(import.meta.url).resolve('vitest/package.json')));
   const vitestEntry = path.join(toolchain, 'vitest', 'vitest.mjs');
 
@@ -182,10 +167,17 @@ describe.skipIf(process.platform === 'win32')('a real vitest run, against a tool
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITEST')));
     const run = spawnSync(
       process.execPath,
-      [vitestEntry, '--run', '--root', project, '--config', path.join(project, 'vitest.config.mjs')],
+      [vitestEntry, '--run', '--root', project, '--config', path.join(project, 'vitest.config.mjs')].concat([
+        '--configLoader',
+        'runner',
+      ]),
       { cwd: project, env, encoding: 'utf8' }
     );
-    return { project, shared, run, writtenIntoShared: readdirSync(shared).filter((name) => CACHE_NAMES.has(name)) };
+    // Everything in the shared toolchain that is not a symlink to the real package was written by the run.
+    const written = readdirSync(shared)
+      .filter((name) => !lstatSync(path.join(shared, name)).isSymbolicLink())
+      .sort();
+    return { project, run, written };
   }
 
   const configWith = (body) => `import { defineConfig } from 'vitest/config';
@@ -195,13 +187,13 @@ export default defineConfig(${body});
 `;
 
   it('writes its caches into the checkout and nothing into the shared toolchain', () => {
-    const { project, run, writtenIntoShared } = sandbox(
+    const { project, run, written } = sandbox(
       configWith(
         '{ cacheDir: cache.vite, test: { include: ["sample.test.mjs"], fsModuleCachePath: cache.vitestModules } }'
       )
     );
     expect(run.status, run.stdout + run.stderr).toBe(0);
-    expect(writtenIntoShared, 'nothing was written into the shared toolchain').toEqual([]);
+    expect(written, 'nothing was written into the shared toolchain').toEqual([]);
     const local = toolCachePaths(project);
     expect(readdirSync(local.vitestModules).length, 'the module cache is in the checkout').toBeGreaterThan(0);
     expect(readdirSync(path.join(local.vite, 'vitest')).length, 'the results cache is in the checkout').toBeGreaterThan(
@@ -211,8 +203,8 @@ export default defineConfig(${body});
 
   it('control: the same run without those settings does write into the shared toolchain', () => {
     // Without this, "nothing was written" could mean that the probe cannot see a write.
-    const { run, writtenIntoShared } = sandbox(configWith('{ test: { include: ["sample.test.mjs"] } }'));
+    const { run, written } = sandbox(configWith('{ test: { include: ["sample.test.mjs"] } }'));
     expect(run.status, run.stdout + run.stderr).toBe(0);
-    expect(writtenIntoShared.sort()).toEqual(['.vite', '.vitest-cache']);
+    expect(written).toEqual(['.vite', '.vitest-cache']);
   });
 });

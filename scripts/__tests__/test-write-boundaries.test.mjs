@@ -445,8 +445,8 @@ const REVIEWED = {
   },
   'tool-cache.test.mjs': {
     scope:
-      'Throwaway checkout and toolchain directories (one fake install per case, plus a private symlink farm of the real packages without the three cache directories) are created only inside unique OS temporary directories and removed afterwards; the two spawned children are vitest runs rooted in those directories, so a cache write lands in the farm and never in the real node_modules.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=3 filesystem-write:symlinkSync=2 subprocess:spawnSync=1`,
+      'Throwaway checkout and toolchain directories (a private symlink farm of the real packages without the cache directories, one per case) are created only inside unique OS temporary directories and removed afterwards; the two spawned children are vitest runs rooted in those directories with --configLoader runner, so a cache write lands in the farm and never in the real node_modules.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=2 filesystem-write:symlinkSync=2 subprocess:spawnSync=1`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',

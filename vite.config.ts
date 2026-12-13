@@ -50,7 +50,7 @@ function gtmPlugin(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   // In this checkout, never in a `node_modules` that a symlink may share with another worktree; see
-  // `scripts/lib/tool-cache.mjs`. The dev server's watcher already ignores whatever `cacheDir` is.
+  // `scripts/lib/tool-cache.mjs`. The dev server's watcher ignores `<cacheDir>/**`, which now holds all three caches.
   cacheDir: toolCachePaths(import.meta.dirname).vite,
   plugins: [
     react({

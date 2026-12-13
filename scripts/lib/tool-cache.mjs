@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -13,65 +11,46 @@ import path from 'node:path';
  * concurrent runs raced on the same small files. Nothing in a cache is a dependency, so the cost of
  * moving them is one cold run per checkout.
  *
- * WHERE THEY GO: `<checkout>/.vite/`. That is the directory Vite itself falls back to when it finds no
- * `node_modules`, and it is already gitignored, ignored by ESLint, and on the worktree-disposal
- * allowlist as regenerable, so a new top-level directory would only add three lists to keep in step.
+ * WHERE THEY GO: `<checkout>/.vite/`, as vite's `cacheDir` itself, with the other two beneath it. That is
+ * the directory Vite falls back to when it finds no `node_modules`, and it is already gitignored, ignored by
+ * ESLint and on the worktree-disposal allowlist, so a new top-level directory would only add three lists to
+ * keep in step. Everything being under `cacheDir` matters in one more place: Vite's dev server always ignores
+ * `<cacheDir>/**`, so the module cache and the buildinfo do not feed its file watcher (they used to be under
+ * `node_modules`, which it ignores too).
  *
- * WHAT KEEPS THEM FRESH. Living in `node_modules` made a cache disappear with a reinstall. The vite and
- * module caches therefore sit under a fingerprint of the installed tree: `node_modules/.package-lock.json`,
- * which npm rewrites on every install, found the way Node finds `node_modules` (this directory, then
- * each ancestor). A changed install selects a different directory; the old one is dead weight that
- * disposal removes with the worktree. The tsc buildinfo needs no fingerprint: tsc validates it against
- * the compiler version and the content hash of every file it read.
+ * WHAT KEEPS THEM FRESH. Nothing here. Both tools already invalidate themselves when the installed tree
+ * changes: vitest hashes `node_modules/.package-lock.json` into its module-cache metadata and clears the cache
+ * when it differs, vite folds the same hash into its optimised-dependency cache, and tsc validates its buildinfo
+ * against the compiler version and the content of every file it read. An earlier version keyed the directories
+ * on that hash as well; it was redundant, and it hid the cache from vitest's own pruning and left one directory
+ * per install behind.
+ *
+ * WHAT THIS DOES NOT COVER, ON PURPOSE. Vite's config loader still writes a transient bundled copy of each config
+ * to `node_modules/.vite-temp/` while it loads it (deleted again once loaded, so only the empty directory
+ * remains). No config key moves it; only the `--configLoader runner` flag does, and the npm scripts, hooks and a
+ * bare `npx vitest` do not pass it. It is a short-lived file, not a cache, and is stated here rather than hidden.
+ *
+ * A FROZEN CHECKOUT. The designated main checkout is frozen read-only between landings, and its root cannot gain a
+ * `.vite`. The landing gates run while it is thawed and create the directory, after which it stays writable
+ * (it is untracked), but a `.vite` that has been deleted from a frozen main has to be recreated while it is thawed.
  */
 export const TOOL_CACHE_DIRNAME = '.vite';
 
-/** The fingerprint used when no installed tree can be found at all. */
-export const NO_INSTALL_FINGERPRINT = 'no-install';
-
-const FINGERPRINT_LENGTH = 12;
-
-/** A missing path component is an answer; any other failure to read is not, and must not be hidden. */
-function readIfPresent(file) {
-  try {
-    return readFileSync(file);
-  } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
-    throw error;
-  }
-}
-
 /**
- * Short hash of the npm-written record of what is installed, from the nearest `node_modules` at or
- * above `start`; {@link NO_INSTALL_FINGERPRINT} when there is none.
- */
-export function installFingerprint(start) {
-  let directory = path.resolve(start);
-  for (;;) {
-    const lock = readIfPresent(path.join(directory, 'node_modules', '.package-lock.json'));
-    if (lock !== null) return createHash('sha256').update(lock).digest('hex').slice(0, FINGERPRINT_LENGTH);
-    const parent = path.dirname(directory);
-    if (parent === directory) return NO_INSTALL_FINGERPRINT;
-    directory = parent;
-  }
-}
-
-/**
- * Absolute cache locations for the checkout rooted at `root`. Every one is inside `root`, none is
- * inside a `node_modules`.
+ * Absolute cache locations for the checkout rooted at `root`. Every one is inside `root`, none is inside a
+ * `node_modules`, and all are inside `vite`.
  *
  * - `vite`: Vite's `cacheDir` (vitest's results cache lives in its `vitest` subdirectory).
  * - `vitestModules`: vitest's `fsModuleCachePath`.
- * - `tsc`: the directory the three tsconfigs name for their buildinfo; it is a literal in the JSON,
- *   and `tool-cache.test.mjs` fails when they stop agreeing.
+ * - `tsc`: the directory the tsconfigs name for their buildinfo; it is a literal in the JSON, and
+ *   `tool-cache.test.mjs` fails when they stop agreeing.
  */
-export function toolCachePaths(root, { fingerprint = installFingerprint(root) } = {}) {
+export function toolCachePaths(root) {
   const base = path.join(path.resolve(root), TOOL_CACHE_DIRNAME);
   return {
     base,
-    fingerprint,
-    vite: path.join(base, fingerprint, 'vite'),
-    vitestModules: path.join(base, fingerprint, 'vitest-modules'),
+    vite: base,
+    vitestModules: path.join(base, 'vitest-modules'),
     tsc: path.join(base, 'tsc'),
   };
 }
