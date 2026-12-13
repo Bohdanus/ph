@@ -549,7 +549,7 @@ describe('tool settings persistence', () => {
 
     act(() => snapshots.at(-1)!.tool.patchToolArgs('dodge', { protectTones: false }));
     act(() => snapshots.at(-1)!.tool.patchToolArgs('burn', { protectTones: false }));
-    act(() => snapshots.at(-1)!.tool.patchToolArgs('sponge', { sceneLinear: true }));
+    act(() => snapshots.at(-1)!.tool.patchToolArgs('sponge', { sceneLinear: true, protectSkin: true }));
     act(() =>
       snapshots.at(-1)!.tool.patchToolArgs('smudge', {
         mode: 'hue',
@@ -563,6 +563,7 @@ describe('tool settings persistence', () => {
     expect(payload.tools.dodge.protectTones).toBe(false);
     expect(payload.tools.burn.protectTones).toBe(false);
     expect(payload.tools.sponge.sceneLinear).toBe(true);
+    expect(payload.tools.sponge.protectSkin).toBe(true);
     expect(payload.tools.smudge).toMatchObject({
       mode: 'hue',
       fingerPainting: true,
@@ -575,6 +576,7 @@ describe('tool settings persistence', () => {
     expect(lastSavedSettings.dodge.protectTones).toBe(false);
     expect(lastSavedSettings.burn.protectTones).toBe(false);
     expect(lastSavedSettings.sponge.sceneLinear).toBe(true);
+    expect(lastSavedSettings.sponge.protectSkin).toBe(true);
     expect(lastSavedSettings.smudge).toMatchObject({
       mode: 'hue',
       fingerPainting: true,
