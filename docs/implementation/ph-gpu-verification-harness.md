@@ -18,7 +18,7 @@ exactly the checks listed in its summary and nothing else.
 | Run summary        | `summary.ts`; one JSON file per run                                                                                                                                                          |
 | Chaos (device)     | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                                                                                                           |
 | WebGL2 profile     | `PH_GPU_PROFILE=webgl2` in `launch-profile.ts` and `adapter-record.ts`; a WebGL2 round trip in `e2e/gpu-verification-harness.spec.ts`                                                        |
-| Pointer chaos      | `e2e/gpu-harness-chaos-app.spec.ts`: nine cases on the real application's brush                                                                                                              |
+| Pointer chaos      | `e2e/gpu-harness-chaos-app.spec.ts`: ten cases on the real application's brush                                                                                                               |
 | 200-stroke leak    | `e2e/gpu-harness-leak-audit.spec.ts` and its pure model, oracle and judges `e2e/helpers/leak-audit.ts`                                                                                       |
 
 Everything except the browser specs is plain TypeScript with unit tests, in
@@ -320,7 +320,7 @@ WebGL2 path: the application has no backend switch (see NOT DONE).
 
 ## Pointer chaos on the real application
 
-`e2e/gpu-harness-chaos-app.spec.ts`: nine tests on the Draw tool (a CPU 2D-canvas stroke committed as a
+`e2e/gpu-harness-chaos-app.spec.ts`: ten tests on the Draw tool (a CPU 2D-canvas stroke committed as a
 new layer on `pointerup`; the repository has no GPU stroke path). Each uses real mouse events from
 `page.mouse` (the one exception is noted) on the default document with a solid 4 px red brush, so a
 stroke's middle is exactly (255, 0, 0, 255). Every test also asserts: no console error (the shared
@@ -337,6 +337,7 @@ then comes back, and the history returns to the same state).
 | a second pointer (touch over CDP `Input.dispatchTouchEvent`, ended and cancelled) during a mouse stroke                                                                                         | the first pointer wins: one state, no touch ink, the view does not pan or zoom                                                     |
 | a `pointercancel` of another pointer id mid-stroke                                                                                                                                              | ignored: the stroke is not cancelled                                                                                               |
 | a stroke whose `pointerup` never reaches the app: swallowed; capture dropped with the button held and released over the sidebar; neither the `pointerup` nor the `lostpointercapture` delivered | see "App finding A (fixed)" below: one committed state, no ghost preview, Undo works, the next stroke is its own state             |
+| a text selection spanning the canvas (select all), then a press held 200 ms and dragged                                                                                                         | see "App finding C (fixed)" below: the stroke commits as one state; Chrome's `dragstart` is cancelled by the application           |
 
 The cancel semantics come from `DrawToolArea.tsx` `handlePointerCancel` (releases the pointer and the
 document gesture, cancels the frame, clears the points and the overlay, does not commit) and
@@ -376,6 +377,32 @@ that the events they claim to remove were removed. Callers that do not pass `onP
 Not covered: a stale pointer of a different id (a pen that never released, then a mouse press) is still
 refused until the stale one is heard from, and a stroke that is genuinely live still refuses Undo and
 Redo by design (the document gesture claim), so an Undo click during one stays a no-op.
+
+**App finding C (fixed; found by running the pointer chaos on Linux and Windows CI).** The capture-dropped
+variant of finding A passed on macOS and failed on Linux and Windows CI (the next stroke was lost: 3
+states where 4 were expected). The cause is not the stroke recovery but what the abandoned stroke leaves
+behind. A drag that has no pointer capture and crosses the sidebar extends a **text selection** from the
+draw surface into the sidebar, and that Range selection outlives the stroke (the CI screenshot shows the
+collapse button highlighted at the end; locally the selection is a Range whose text is a newline, `«`,
+newline). The next press then lands **inside a selection**, which makes it a text-drag candidate in Blink.
+Chrome on macOS starts such a drag only after a 150 ms hold, so a quick press-and-drag only restarts the
+selection and draws. Linux and Windows are inferred to start it at once (this is inferred from the CI
+traces and screenshot, not measured on those systems): Chrome fires `dragstart`, then `pointercancel` for
+the mouse pointer, then `dragend`, and the draw area's abort convention for `pointercancel` drops the stroke
+(no preview, no commit, the selection stays highlighted). It is an application defect, not only a test
+race: a user who selects text across the canvas and sidebar (or presses Select All) and then draws loses
+the stroke the same way (on macOS once the press is held for 150 ms, on Linux and Windows at once).
+
+Reproduced on macOS by holding the press before the first move: 100 ms draws, 160 ms and 200 ms lose
+the stroke (the same 4 expected, 3 received), and a Select All followed by a 200 ms hold loses it too.
+The fix is in `DrawToolArea.tsx`: the surface cancels `dragstart` (`onDragStart` calls `preventDefault`),
+so Chrome starts no text drag, sends no `pointercancel`, and the stroke commits. A `select-none` on the
+surface was tried and fixed only the leftover case, not Select All, so it was not chosen. The chaos spec
+now holds the next press for `PRESS_HOLD_MS` (200 ms, past the macOS delay) so the same path runs on every
+platform, records every `dragstart` with its `defaultPrevented` value, asserts the capture-dropped variant
+saw exactly one cancelled `dragstart`, and has its own test for the Select All case. Not covered: the
+Eraser and Shape tool areas use the same surface class and are probably exposed the same way; they were not
+changed. The highlight left in the sidebar by a capture-less drag is a cosmetic glitch that nothing removes.
 
 ## The 200-stroke leak audit
 
@@ -688,8 +715,10 @@ about them, and the rest, is listed in every summary under `notBuilt`:
 - the window-blur case of the pointer chaos is synthetic: dispatched events, not a real loss of focus;
 - millisecond gates on hardware: only an advisory wall time exists;
 - Linux and Windows hosted runners: the launch flags (all three profiles) were measured on macOS only, the
-  leak audit and the pointer chaos have only run on macOS, and the checks that need an adapter are listed in
-  `e2e/skip-baseline.json` as skipped there;
+  leak audit has only run on macOS (on Linux CI it exceeded its 10 minute test timeout and took its shard to
+  the 20 minute limit), the pointer chaos has run on all three (Linux and Windows CI found "App finding C",
+  which was reproduced on macOS only, by emulating the hold; the fix was not run on Linux or Windows), and
+  the checks that need an adapter are listed in `e2e/skip-baseline.json` as skipped there;
 - adapters other than Apple Metal 3 and SwiftShader;
 - Chromium builds other than 158.
 
