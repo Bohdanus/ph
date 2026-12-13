@@ -32,6 +32,12 @@ import { SMUDGE_PICKUP_MAX_REGION_PIXELS } from '../smudgePickup.ts';
 import { applySmudgePickupToRegion } from '../smudgePickup.ts';
 import { SMUDGE_ALGORITHM_PICKUP, planSmudgeV2, smudgeRegionOutsideLayer, smudgeTool } from '../smudgeV2.ts';
 
+/**
+ * CPU-bound tests that take 15 s on an idle machine under `--coverage` and 30 s or more on a hosted runner, which is
+ * the default 30 s ceiling (CI 353, 354, 356 and 357 failed on exactly this). A hang is still caught.
+ */
+const COVERAGE_RUN_TIMEOUT_MS = 120_000;
+
 type Size = { width: number; height: number };
 
 /**
@@ -404,19 +410,23 @@ describe('the region boundary: half-open, touching is outside, one shared pixel 
     expect(smudgeRegionOutsideLayer(r(-100, -100, 400, 400), 64, 64)).toBe(false); // covering
   });
 
-  it('a stroke whose first dab is far and whose second touches the layer takes the full path (the region spans both)', () => {
-    const args = strokeArgs({
-      ...framed(layerBounds, documentBounds),
-      points: [
-        { x: 5950, y: 3950 },
-        { x: 40, y: 32 },
-      ],
-    });
-    const plan = planSmudgeV2(args, LAYER, LAYER)!;
-    expect(smudgeRegionOutsideLayer(plan.region, LAYER, LAYER)).toBe(false);
-    runProcessor(solidLayer(LAYER, LAYER), args);
-    expect(SparseCanvas.created[0]).toEqual(unionSize({ width: LAYER, height: LAYER }, plan.region));
-  });
+  it(
+    'a stroke whose first dab is far and whose second touches the layer takes the full path (the region spans both)',
+    () => {
+      const args = strokeArgs({
+        ...framed(layerBounds, documentBounds),
+        points: [
+          { x: 5950, y: 3950 },
+          { x: 40, y: 32 },
+        ],
+      });
+      const plan = planSmudgeV2(args, LAYER, LAYER)!;
+      expect(smudgeRegionOutsideLayer(plan.region, LAYER, LAYER)).toBe(false);
+      runProcessor(solidLayer(LAYER, LAYER), args);
+      expect(SparseCanvas.created[0]).toEqual(unionSize({ width: LAYER, height: LAYER }, plan.region));
+    },
+    COVERAGE_RUN_TIMEOUT_MS
+  );
 
   it('a cropped document frame and a far layer-local region are judged in the same layer-local frame', () => {
     const args = strokeArgs({
