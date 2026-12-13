@@ -13,7 +13,9 @@
  *     expectedPriorDigest  `snapshotDigest(prior)` as the caller recorded it when it selected the card
  *     prior, fresh         snapshots in the dispatch-validator input shape (rows, now, classification, partialReceipts)
  *     recheck?             an optional SECOND fresh read; any relevant difference between `fresh` and `recheck` means
- *                          the world moved during preflight and the answer is `unknown`
+ *                          the world moved during preflight and the answer is `unknown`: any row field change in the union
+ *                          closure, a different phase, eligibility or target, a read older than `fresh`, and the same soundness
+ *                          checks as `fresh` judged at the recheck's own clock (so a lease that expired in between is caught)
  *   Delta {
  *     code, verdict: 'unchanged' | 'changed' | 'unknown', authority: 'none',
  *     unknownReasons: string[],          // why the verdict is unknown (sorted); empty otherwise
@@ -27,6 +29,9 @@
  *   Change = { field, before, after }  or  { field: 'dependencies', added: string[], removed: string[] } (entries are
  *            `token(kind)`, so an edge-kind change shows as one removed and one added), or a presence change.
  *
+ * CLOSURE: the target plus everything reachable over gating edges, NOT through a Done row (the validator reads only a Done
+ * dependency's state, so its own prerequisites cannot affect dispatching its dependent).
+ *
  * WHAT COUNTS AS A CHANGE (the relevant closure only: the target plus everything reachable over gating edges, taken as
  * the UNION of the prior and fresh closures so a dropped or added prerequisite is seen). Compared per row, normalized:
  * row id, state, owner, attempt, lease (as an instant, not a string), evidence text (CRLF-normalized; reported as a
@@ -35,7 +40,8 @@
  * rows reachable only over `related` edges, and `verification` edges outside the closure phase.
  *
  * FAIL CLOSED to `unknown` (never to `unchanged`) for: a malformed or undigestible snapshot, a digest that does not match
- * `expectedPriorDigest`, a fresh snapshot older than the prior, a target code absent or duplicated in either snapshot, a
+ * `expectedPriorDigest`, a fresh snapshot older than the prior, a clock or lease that is not a strict ISO instant with a zone,
+ * a phase that differs between prior and fresh (closures under different phases are not comparable), a target code absent or duplicated in either snapshot, a
  * duplicated or malformed row in the fresh closure, a gating dependency token that is not exactly one row's code (unknown,
  * ambiguous number, decision id, foreign namespace), a closure row in the fresh snapshot with an expired or malformed
  * lease, and any relevant change between `fresh` and `recheck`. `changed` is reported only when the inputs are sound.
@@ -85,6 +91,8 @@ function closureOf(snapshot, index, code) {
     }
     if (rows.length === 0) continue;
     members.add(current);
+    // A Done row's own prerequisites cannot affect dispatching a dependent (the validator reads only its state).
+    if (rows[0].state === 'Done') continue;
     for (const token of new Set(rows[0].dependencies.map(String))) {
       const kind = kindOf(snapshot, current, token);
       if (!gating(kind, phase)) continue;
@@ -96,14 +104,39 @@ function closureOf(snapshot, index, code) {
   return { members, duplicates, unresolved };
 }
 
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * A strict instant: ISO-8601 date-time WITH a zone designator and a real calendar date, as epoch milliseconds, or NaN.
+ * `Date.parse` alone is lenient (a zone-less string is read in the process time zone; 2026-02-31 rolls over), so it is
+ * not trusted for a lease or a clock.
+ */
+export function strictInstant(value) {
+  if (typeof value !== 'string') return Number.NaN;
+  const m = ISO_INSTANT.exec(value);
+  if (!m) return Number.NaN;
+  const [, y, mo, d, h, mi, sec] = m.map((x, i) => (i >= 1 && i <= 6 && x !== undefined ? Number(x) : x));
+  const probe = new Date(Date.UTC(y, mo - 1, d, h, mi, sec ?? 0));
+  const real =
+    probe.getUTCFullYear() === y &&
+    probe.getUTCMonth() === mo - 1 &&
+    probe.getUTCDate() === d &&
+    h < 24 &&
+    mi < 60 &&
+    (sec ?? 0) < 60;
+  return real ? Date.parse(value) : Number.NaN;
+}
+
+/** Same falsiness as the validator: a falsy lease is "no lease"; anything else must be a strict instant. */
 const instant = (value) => {
-  if (value === null || value === undefined || value === '') return null;
-  const t = Date.parse(value);
+  if (!value) return null;
+  const t = strictInstant(value);
   return Number.isNaN(t) ? `invalid:${String(value)}` : new Date(t).toISOString();
 };
 
 const evidenceOf = (value) => {
-  const text = String(value ?? '').replace(/\r\n/g, '\n');
+  const raw = value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
+  const text = raw.replace(/\r\n/g, '\n');
   return text === '' ? null : { sha256: createHash('sha256').update(text).digest('hex'), length: text.length };
 };
 
@@ -112,7 +145,7 @@ function normalizedRow(snapshot, row) {
     id: row.id === undefined || row.id === null ? null : String(row.id),
     state: row.state ?? null,
     owner: row.ownerAgentId ?? null,
-    attempt: row.attempt ?? null,
+    attempt: Number.isNaN(row.attempt) ? 'NaN' : (row.attempt ?? null),
     lease: instant(row.claimedUntil),
     evidence: evidenceOf(row.evidence),
     dependencies: sorted(
@@ -188,6 +221,29 @@ function safeValidate(snapshot) {
 
 const touches = (cycle, members) => cycle.some((c) => members.has(c));
 
+/** The fail-closed checks on one snapshot's closure, judged at that snapshot's own clock. */
+function soundness(snapshot, index, closure, prefix = '') {
+  const reasons = [];
+  const now = strictInstant(snapshot.now);
+  if (Number.isNaN(now)) reasons.push(`${prefix}malformed-now`);
+  for (const dup of closure.duplicates) reasons.push(`${prefix}duplicate-row:${dup}`);
+  for (const u of closure.unresolved) reasons.push(`${prefix}unknown-dependency:${u.from}>${u.token}`);
+  for (const member of closure.members) {
+    if (closure.duplicates.has(member)) continue;
+    const row = index.get(member)[0];
+    if (!isString(row.state) || row.id === undefined || row.id === null || row.id === '') {
+      reasons.push(`${prefix}malformed-row:${member}`);
+    }
+    if (row.state === 'Done' || row.state === 'Review') continue;
+    const lease = instant(row.claimedUntil);
+    if (lease !== null && lease.startsWith('invalid:')) reasons.push(`${prefix}malformed-lease:${member}`);
+    else if (lease !== null && !Number.isNaN(now) && Date.parse(lease) <= now) {
+      reasons.push(`${prefix}attempt-expired:${member}`);
+    }
+  }
+  return reasons;
+}
+
 /** See the file header. Never throws for a bad input; a bad input is `unknown`. */
 export function compareDispatchSnapshots(input) {
   const code = input?.code;
@@ -206,7 +262,12 @@ export function compareDispatchSnapshots(input) {
   const priorDigest = safeDigest(prior);
   const freshDigest = safeDigest(fresh);
   if (priorDigest !== expectedPriorDigest) reasons.push('prior-digest-mismatch');
-  if (Date.parse(fresh.now) < Date.parse(prior.now)) reasons.push('fresh-older-than-prior');
+  const priorNow = strictInstant(prior.now);
+  const freshNowMs = strictInstant(fresh.now);
+  if (Number.isNaN(priorNow)) reasons.push('malformed-now:prior');
+  if (Number.isNaN(freshNowMs)) reasons.push('malformed-now:fresh');
+  if (freshNowMs < priorNow) reasons.push('fresh-older-than-prior');
+  if ((prior.phase ?? 'dispatch') !== (fresh.phase ?? 'dispatch')) reasons.push('phase-mismatch');
 
   const priorIdx = indexRows(prior);
   const freshIdx = indexRows(fresh);
@@ -222,20 +283,7 @@ export function compareDispatchSnapshots(input) {
 
   const priorClosure = closureOf(prior, priorIdx, code);
   const freshClosure = closureOf(fresh, freshIdx, code);
-  const freshNow = Date.parse(fresh.now);
-  for (const dup of freshClosure.duplicates) reasons.push(`duplicate-row:${dup}`);
-  for (const u of freshClosure.unresolved) reasons.push(`unknown-dependency:${u.from}>${u.token}`);
-  for (const member of freshClosure.members) {
-    if (freshClosure.duplicates.has(member)) continue;
-    const row = freshIdx.get(member)[0];
-    if (!isString(row.state) || row.id === undefined || row.id === null || row.id === '') {
-      reasons.push(`malformed-row:${member}`);
-    }
-    if (row.state === 'Done' || row.state === 'Review') continue;
-    const lease = instant(row.claimedUntil);
-    if (lease !== null && lease.startsWith('invalid:')) reasons.push(`malformed-lease:${member}`);
-    else if (lease !== null && Date.parse(lease) <= freshNow) reasons.push(`attempt-expired:${member}`);
-  }
+  reasons.push(...soundness(fresh, freshIdx, freshClosure));
 
   const allCodes = new Set([...priorClosure.members, ...freshClosure.members]);
   const rows = rowsDelta(prior, priorIdx, fresh, freshIdx, allCodes, code);
@@ -243,12 +291,20 @@ export function compareDispatchSnapshots(input) {
   if (recheck !== undefined) {
     const recheckIdx = indexRows(recheck);
     const recheckClosure = closureOf(recheck, recheckIdx, code);
+    const recheckNow = strictInstant(recheck.now);
+    if (!Number.isNaN(recheckNow) && recheckNow < freshNowMs) reasons.push('recheck-older-than-fresh');
+    if ((recheck.phase ?? 'dispatch') !== (fresh.phase ?? 'dispatch')) reasons.push('changed-during-preflight:phase');
+    if ((recheckIdx.get(code)?.length ?? 0) !== 1) reasons.push('changed-during-preflight:target');
+    reasons.push(...soundness(recheck, recheckIdx, recheckClosure, 'recheck:'));
     const scope = new Set([...freshClosure.members, ...recheckClosure.members]);
-    const moved = rowsDelta(fresh, freshIdx, recheck, recheckIdx, scope, code);
-    for (const m of moved) reasons.push(`changed-during-preflight:${m.code}`);
+    for (const m of rowsDelta(fresh, freshIdx, recheck, recheckIdx, scope, code)) {
+      reasons.push(`changed-during-preflight:${m.code}`);
+    }
+    const recheckCheck = checkCode(safeValidate(recheck), code);
+    const freshCheck0 = checkCode(freshReport, code);
+    if (!same(freshCheck0, recheckCheck)) reasons.push('changed-during-preflight:eligibility');
   }
 
-  const phaseChanged = (prior.phase ?? 'dispatch') !== (fresh.phase ?? 'dispatch');
   const priorCycles = new Set(priorReport.hardCycles.map((c) => c.join(',')));
   const newHardCycles = freshReport.hardCycles.filter(
     (c) => touches(c, freshClosure.members) && !priorCycles.has(c.join(','))
@@ -274,7 +330,7 @@ export function compareDispatchSnapshots(input) {
   if (reasons.length > 0) {
     return unknown(code, reasons, { priorDigest, freshDigest, rows, newHardCycles, closure, eligibility });
   }
-  const changed = rows.length > 0 || newHardCycles.length > 0 || eligibility.changed || phaseChanged;
+  const changed = rows.length > 0 || newHardCycles.length > 0 || eligibility.changed;
   return {
     code,
     verdict: changed ? 'changed' : 'unchanged',
@@ -290,7 +346,12 @@ export function compareDispatchSnapshots(input) {
   };
 }
 
-const show = (v) => (v && typeof v === 'object' ? `${v.sha256.slice(0, 8)}/${v.length}` : String(v));
+const show = (v) =>
+  v && typeof v === 'object'
+    ? typeof v.sha256 === 'string'
+      ? `${v.sha256.slice(0, 8)}/${v.length}`
+      : JSON.stringify(v)
+    : String(v);
 
 /** One compact line per changed row, for a log or a King note. Deterministic. */
 export function summarizeDelta(delta) {

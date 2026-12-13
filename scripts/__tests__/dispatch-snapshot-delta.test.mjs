@@ -155,7 +155,11 @@ describe('changed', () => {
   });
 
   it('a transitive prerequisite is in the closure: a grandparent regressing is seen', () => {
-    const p = snap([row('PEWORK-1', ['PEWORK-2']), row('PEWORK-2', ['PEWORK-3'], 'Done'), row('PEWORK-3', [], 'Done')]);
+    const p = snap([
+      row('PEWORK-1', ['PEWORK-2']),
+      row('PEWORK-2', ['PEWORK-3'], 'Review'),
+      row('PEWORK-3', [], 'Done'),
+    ]);
     const f = clone(p);
     f.now = LATER;
     f.rows[2].state = 'Review';
@@ -272,13 +276,18 @@ describe('changed', () => {
     expect(d.verdict).toBe('changed');
   });
 
-  it('a phase change is a change', () => {
-    expect(
-      compare(
-        base(),
-        fresh(() => {}, { phase: 'closure' })
-      ).verdict
-    ).toBe('changed');
+  it('a Done dependency is a leaf: its own prerequisites (even foreign ids) are outside the closure', () => {
+    const p = snap([
+      row('PEWORK-1', ['PEWORK-2']),
+      row('PEWORK-2', ['notion:legacy', 'PEWORK-3'], 'Done'),
+      row('PEWORK-3', [], 'Done'),
+    ]);
+    const f = clone(p);
+    f.now = LATER;
+    f.rows[2].state = 'Proposed';
+    const d = compare(p, f);
+    expect(d).toMatchObject({ verdict: 'unchanged', freshEligible: true });
+    expect(d.closure.fresh).toEqual(['PEWORK-1', 'PEWORK-2']);
   });
 });
 
@@ -390,7 +399,8 @@ describe('unknown: fail closed', () => {
       classification: cls,
     });
     expect(compare(p, f).verdict).toBe('changed');
-    expect(compare(p, { ...f, phase: 'closure' }).unknownReasons).toEqual(['unknown-dependency:PEWORK-1>PEWORK-998']);
+    const pc = { ...p, phase: 'closure' };
+    expect(compare(pc, { ...f, phase: 'closure' }).unknownReasons).toEqual(['unknown-dependency:PEWORK-1>PEWORK-998']);
   });
 
   it('expired and malformed leases in the fresh closure; Done/Review rows are exempt', () => {
@@ -443,10 +453,104 @@ describe('unknown: fail closed', () => {
     re.now = '2026-12-13T10:06:00.000Z';
     expect(compare(base(), f, { recheck: re }).verdict).toBe('unchanged');
     rowOf(re, 'PEWORK-3').state = 'Proposed';
-    expect(compare(base(), f, { recheck: re }).unknownReasons).toEqual(['changed-during-preflight:PEWORK-3']);
+    expect(compare(base(), f, { recheck: re }).unknownReasons).toEqual([
+      'changed-during-preflight:PEWORK-3',
+      'changed-during-preflight:eligibility',
+    ]);
     rowOf(re, 'PEWORK-3').state = 'Done';
     rowOf(re, 'PEWORK-9').state = 'Done';
     expect(compare(base(), f, { recheck: re }).verdict).toBe('unchanged');
+  });
+
+  it('a phase that differs between prior and fresh is unknown, never changed-and-eligible', () => {
+    const d = compare(
+      base(),
+      fresh(() => {}, { phase: 'closure' })
+    );
+    expect(d).toMatchObject({ verdict: 'unknown', unknownReasons: ['phase-mismatch'], freshEligible: false });
+  });
+
+  it('leases and clocks must be strict ISO instants with a zone and a real date', () => {
+    for (const lease of [
+      '2026-12-13 10:30:00',
+      '2026-12-13T10:30:00',
+      '2026-02-31T10:30:00Z',
+      '2026-12-13',
+      'soon',
+      5,
+    ]) {
+      const d = compare(
+        base(),
+        fresh((s) => (rowOf(s, 'PEWORK-1').claimedUntil = lease))
+      );
+      expect(d.unknownReasons, String(lease)).toEqual(['malformed-lease:PEWORK-1']);
+    }
+    for (const falsy of [0, '', null]) {
+      const d = compare(
+        base(),
+        fresh((s) => (rowOf(s, 'PEWORK-1').claimedUntil = falsy))
+      );
+      expect(d.verdict, String(falsy)).toBe('unchanged');
+    }
+    const badNow = fresh(() => {});
+    badNow.now = '2026-12-13T11:00:00';
+    expect(compare(base(), badNow).unknownReasons).toContain('malformed-now:fresh');
+    const badPrior = base();
+    badPrior.now = '2026-12-13';
+    expect(
+      compareDispatchSnapshots({
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(badPrior),
+        prior: badPrior,
+        fresh: fresh(() => {}),
+      }).unknownReasons
+    ).toContain('malformed-now:prior');
+  });
+
+  it('recheck: older than fresh, a different phase, a lease that expired in between, eligibility and target all fail closed', () => {
+    const f = fresh(() => {});
+    const older = clone(f);
+    older.now = '2026-12-13T09:00:00.000Z';
+    expect(compare(base(), f, { recheck: older }).unknownReasons).toEqual(['recheck-older-than-fresh']);
+
+    const phased = clone(f);
+    phased.now = '2026-12-13T10:06:00.000Z';
+    phased.phase = 'closure';
+    expect(compare(base(), f, { recheck: phased }).unknownReasons).toEqual(['changed-during-preflight:phase']);
+
+    const p = base();
+    rowOf(p, 'PEWORK-2').state = 'In progress';
+    rowOf(p, 'PEWORK-2').claimedUntil = '2026-12-13T10:05:30.000Z';
+    const leased = clone(p);
+    leased.now = LATER;
+    const later = clone(leased);
+    later.now = '2026-12-13T10:06:00.000Z';
+    expect(compare(p, leased, { recheck: later }).unknownReasons).toEqual(['recheck:attempt-expired:PEWORK-2']);
+
+    const sha = clone(f);
+    sha.now = '2026-12-13T10:06:00.000Z';
+    rowOf(sha, 'PEWORK-1').evidence = 'landed abcdef012345';
+    expect(compare(base(), f, { recheck: sha }).unknownReasons).toEqual([
+      'changed-during-preflight:PEWORK-1',
+      'changed-during-preflight:eligibility',
+    ]);
+
+    const shaPrior = base();
+    rowOf(shaPrior, 'PEWORK-1').evidence = 'landed abcdef012345';
+    const shaFresh = clone(shaPrior);
+    shaFresh.now = LATER;
+    shaFresh.knownShas = ['abcdef0123456789'];
+    const shaRecheck = clone(shaFresh);
+    shaRecheck.now = '2026-12-13T10:06:00.000Z';
+    shaRecheck.knownShas = [];
+    expect(compare(shaPrior, shaFresh, { recheck: shaRecheck }).unknownReasons).toEqual([
+      'changed-during-preflight:eligibility',
+    ]);
+
+    const missing = clone(f);
+    missing.now = '2026-12-13T10:06:00.000Z';
+    missing.rows = missing.rows.filter((r) => r.code !== 'PEWORK-1');
+    expect(compare(base(), f, { recheck: missing }).unknownReasons).toContain('changed-during-preflight:target');
   });
 
   it('an unknown result still carries the diff that could be computed, and never grants eligibility', () => {
@@ -485,13 +589,43 @@ describe('reuse and purity', () => {
     };
     const p = deepFreeze(base());
     const f = deepFreeze(fresh((s) => (rowOf(s, 'PEWORK-1').state = 'Review')));
+    expect(compare(p, f).verdict).toBe('changed');
     expect(compare(p, f)).toEqual(compare(p, f));
     expect(JSON.stringify(p)).toBe(JSON.stringify(base()));
   });
 
-  it('odd dependency values do not throw', () => {
+  it('odd dependency values do not throw and fail closed as unknown dependencies', () => {
     const f = fresh((s) => rowOf(s, 'PEWORK-1').dependencies.push(null, 42, {}));
-    expect(() => compare(base(), f)).not.toThrow();
+    const d = compare(base(), f);
+    expect(d.verdict).toBe('unknown');
+    expect(d.unknownReasons).toEqual([
+      'unknown-dependency:PEWORK-1>42',
+      'unknown-dependency:PEWORK-1>[object Object]',
+      'unknown-dependency:PEWORK-1>null',
+    ]);
+  });
+
+  it('object-valued fields are summarized without throwing', () => {
+    const f = fresh((s) => Object.assign(rowOf(s, 'PEWORK-1'), { attempt: { n: 1 }, ownerAgentId: { who: 'x' } }));
+    const d = compare(base(), f);
+    expect(d.verdict).toBe('changed');
+    expect(() => summarizeDelta(d)).not.toThrow();
+    expect(summarizeDelta(d)).toContain('attempt 0->{"n":1}');
+  });
+
+  it('coercion cannot hide a change: evidence objects and NaN attempts differ', () => {
+    const p = base();
+    rowOf(p, 'PEWORK-1').evidence = { a: 1 };
+    const f = fresh((s) => (rowOf(s, 'PEWORK-1').evidence = { b: 2 }));
+    expect(compare(p, f).verdict).toBe('changed');
+    const q = base();
+    rowOf(q, 'PEWORK-1').attempt = null;
+    expect(
+      compare(
+        q,
+        fresh((s) => (rowOf(s, 'PEWORK-1').attempt = Number.NaN))
+      ).verdict
+    ).toBe('changed');
   });
 });
 
