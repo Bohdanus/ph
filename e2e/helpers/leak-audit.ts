@@ -328,13 +328,13 @@ export function fitSlope(points: ReadonlyArray<{ x: number; y: number }>): numbe
 
 /**
  * The tolerances of the audit, with what each was derived from. The numbers were measured on macOS arm64, Chrome
- * 158.0.8127.108, headless, over the very run this file audits (six runs; see the harness document):
+ * 158.0.8127.108, headless, over the very run this file audits (seven runs; see the harness document):
  *  - heap: 11.1 to 11.3 MB at the empty document, 20.3 to 20.6 MB at 160 visible layers (stroke 200). The least-squares
- *    slope over the first ten checkpoints (8..80 layers) was 33.3 to 44.0 KB per layer. TWO tests use it.
- *    (1) The slope must not exceed an ABSOLUTE ceiling of 80 KB per layer (1.8 times the largest measured). This is what sees a
+ *    slope over the first ten checkpoints (8..80 layers) was 33.3 to 45.0 KB per layer. TWO tests use it.
+ *    (1) The slope must not exceed an ABSOLUTE ceiling of 80 KB per layer (1.8 times the largest measured, 45.0). This is what sees a
  *    leak that happens on every stroke: such a leak is present from the first checkpoint, so it raises the fitted slope
  *    itself and a bound built only from the slope would absorb it. Ten strokes make eight layers, so the ceiling is a
- *    leak of about 30 to 40 KB per stroke on top of the run's own clean slope (33 to 44 KB per layer). (2) From stroke 20 on, every checkpoint must stay
+ *    leak of about 30 to 40 KB per stroke on top of the run's own clean slope (33 to 45 KB per layer). (2) From stroke 20 on, every checkpoint must stay
  *    under the fitted value at stroke 20 plus 1.5 x the slope x the layers added since, plus 2 MiB. This is what sees
  *    growth that STARTS LATER or accelerates, from about 45 to 60 KB per stroke. Smaller leaks are NOT detected: a
  *    collected heap of this application moves by about a megabyte between quiet readings.

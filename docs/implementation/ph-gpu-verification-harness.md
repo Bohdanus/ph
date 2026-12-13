@@ -391,16 +391,16 @@ five undos and five redos over states already visited until two readings agree (
 then three batches of ten rounds, one reading after each; (3) rewind to the opening state; (4) replay
 to the newest; (5) discard the document (File > New at the same size, accepting the prompt).
 
-**Calibration, measured on six runs** (macOS arm64, Chrome 158.0.8127.108, headless): the least-squares
-heap slope over blocks 1 to 10 was 37.6, 35.8, 33.3, 33.4, 34.3 and 44.0 KB per visible layer (the last in the
-final run, so the spread of a clean run is 33 to 44), nodes 20 and listeners 6
+**Calibration, measured on seven runs** (macOS arm64, Chrome 158.0.8127.108, headless): the least-squares
+heap slope over blocks 1 to 10 was 37.6, 35.8, 33.3, 33.4, 34.3, 44.0 and 45.0 KB per visible layer (the last two in
+the final runs, the last after merging main, so the spread of a clean run is 33 to 45), nodes 20 and listeners 6
 per layer exactly, JS heap 11.1 to 11.3 MB empty and 20.3 to 20.6 MB at 160 layers (run 1 stopped at its
 checkpoint 19 under the first, tighter tolerances, which is why they were widened; its slope and heap series
 are used here, its later phases were not reached). Tolerances
 (`LEAK_TOLERANCE`, each pinned by a unit test):
 
 - **per-stroke leak ceiling**: the fitted slope must stay at or under 80 KB per layer (1.8 times the
-  largest measured). A leak present from the first stroke raises the slope itself, so this absolute ceiling is
+  largest measured, 45.0). A leak present from the first stroke raises the slope itself, so this absolute ceiling is
   what sees it;
 - **growth bound**: from stroke 20 on, heap at each checkpoint must stay under
   `fitted value at stroke 20 + 1.5 x slope x layers added + 2 MiB`. The anchor is the fitted line's value
@@ -434,7 +434,7 @@ are used here, its later phases were not reached). Tolerances
 
 **What it can and cannot see (sensitivity).** From the unit tests on the measured shape: a heap leak of
 about **30 to 40 KB per stroke or more from the first stroke** fails (the ceiling; where in that range depends on the
-run's own clean slope, 33 to 44 KB per layer: 40 KB per stroke gave 84 KB per layer against the 80 KB ceiling, 20 KB
+run's own clean slope, 33 to 45 KB per layer: 40 KB per stroke gave 84 KB per layer against the 80 KB ceiling, 20 KB
 per stroke was not seen); a leak that starts after the
 tenth block fails from about **45 to 60 KB per stroke**; a leak below that is **not seen**, because the heap
 of this application moves by up to 1 MB between quiet readings and has the 3.7 MB transient. A detached
@@ -607,8 +607,8 @@ about them, and the rest, is listed in every summary under `notBuilt`:
   things it records are the application's own and are held at ceilings, not fixed: the OffscreenCanvas
   cache that grows with the history visited, what the application keeps after a document is discarded, and
   the abandoned-stroke behaviour of "App finding A";
-- the leak audit ran on one machine and one browser build (macOS arm64, Chrome 158.0.8127.108), in six
-  full runs (four of them through every phase), and its tolerances come from those runs. The heap of this
+- the leak audit ran on one machine and one browser build (macOS arm64, Chrome 158.0.8127.108), in eight
+  runs (six of them through every phase), and its tolerances come from those runs. The heap of this
   application sits in one of two levels about 3.5 MB apart and the test cannot choose which, so the heap
   checks are coarse (see their tolerances). Another machine may need them widened;
 - the WebGL2 profile runs **the harness** without WebGPU. The application has no backend switch, so the
