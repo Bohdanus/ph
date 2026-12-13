@@ -63,7 +63,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { devNull } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export const DOSSIER_SCHEMA = 'review-dossier-v1';
@@ -114,11 +113,19 @@ function requireObjectId(value, label) {
 // Running git
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * The file Git reads as its global configuration instead of the user's. `os.devNull` is `\\.\nul` on
+ * Windows, which Git for Windows cannot open as a configuration file; `NUL` is what it accepts there.
+ */
+export const EMPTY_CONFIG_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
+const PASSED_ENVIRONMENT = ['PATH', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP'];
+
 /** A short allow-list: nothing about the caller's configuration, proxies, editors or credentials reaches Git. */
 function gitEnvironment() {
   const env = {
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: EMPTY_CONFIG_PATH,
     GIT_OPTIONAL_LOCKS: '0',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: '1',
@@ -128,8 +135,10 @@ function gitEnvironment() {
     LC_ALL: 'C',
     LANG: 'C',
   };
-  for (const name of ['PATH', 'Path', 'SystemRoot', 'TMPDIR', 'TEMP', 'TMP']) {
-    if (process.env[name] !== undefined) env[name] = process.env[name];
+  // Only these are passed on, under the spelling the system uses (Windows spells them PATH or Path, SystemRoot...).
+  for (const [name, value] of Object.entries(process.env)) {
+    const key = process.platform === 'win32' ? name.toUpperCase() : name;
+    if (value !== undefined && PASSED_ENVIRONMENT.includes(key)) env[name] = value;
   }
   return env;
 }
