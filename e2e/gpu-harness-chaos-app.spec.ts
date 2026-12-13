@@ -29,6 +29,14 @@
  * its own history state. Each test checks its premise from inside the page, so a recovery from an event that never went
  * missing cannot pass.
  *
+ * The test that drops the capture leaves something else behind: the abandoned stroke is dragged over the sidebar with no pointer
+ * capture, so the browser extends a TEXT SELECTION from the draw area into the sidebar. A press inside that selection is a text-drag
+ * candidate: where Chrome starts the drag at once (Windows and Linux; the first CI run failed there only) the first move fires
+ * `dragstart` and the browser cancels the mouse pointer, so the next stroke never starts. macOS waits 150 ms before it starts a text
+ * drag, so a press that moves at once never showed it. The next stroke therefore holds its press past that delay on every platform
+ * (`PRESS_HOLD_MS`), and the application must cancel the `dragstart` (`DrawToolArea.tsx`); a test of its own pins the same for a
+ * selection that spans the canvas.
+ *
  * Every test also checks: no console error (the shared fixture), no uncaught page error, the canvas elements and the
  * overlay left as they were found, the history length the test predicts, and that Undo and Redo still work.
  */
@@ -43,6 +51,14 @@ const DABS = 4;
 const SETTLE_POLL_MS = 60;
 const SETTLE_QUIET_READS = 4;
 const SETTLE_TIMEOUT_MS = 5_000;
+/**
+ * Chrome starts a native text drag from a press inside a text selection once the press has been held this long on macOS (measured on
+ * macOS Chrome 158: a 100 ms hold before the first move draws, a 160 ms hold starts the drag); on Windows and Linux it starts at once
+ * (inferred from the hosted runners, where the stroke was lost with no hold at all). `PRESS_HOLD_MS` is a hold past it, so a test that
+ * presses inside a selection behaves the same on every platform.
+ */
+const TEXT_DRAG_DELAY_MS = 150;
+const PRESS_HOLD_MS = TEXT_DRAG_DELAY_MS + 50;
 
 type AppState = {
   /** `<canvas>` elements in the document: the layer thumbnails, the overlays, the workspace. */
@@ -85,6 +101,14 @@ async function settledState(page: Page): Promise<AppState> {
   }
   return previous;
 }
+
+type PointerTraffic = {
+  swallowed: string[];
+  area: string[];
+  releasesOutsideArea: number;
+  /** One entry per `dragstart` that reached `window`, after the application had its say: whether it was cancelled. */
+  dragStarts: boolean[];
+};
 
 type Harness = {
   /** Client coordinates of a document point. */
@@ -162,13 +186,19 @@ async function firePointerEvent(
  *
  * `swallow` lists event types stopped once, in capture phase on `window`, before any listener of the application can see
  * them. `area` records what still reaches the draw area itself (`type:buttons=n`), `releasesOutsideArea` counts the
- * `pointerup`s that reached `window` from an element other than the draw area. Registered BEFORE the swallowing listeners
- * on purpose: the first one records, the second one removes.
+ * `pointerup`s that reached `window` from an element other than the draw area, `dragStarts` records each native `dragstart`
+ * and whether the application cancelled it. Registered BEFORE the swallowing listeners on purpose: the first one records,
+ * the second one removes.
  */
 async function recordPointerTraffic(page: Page, swallow: readonly string[]) {
   await page.evaluate((swallowTypes) => {
-    type Traffic = { swallowed: string[]; area: string[]; releasesOutsideArea: number };
-    const traffic: Traffic = { swallowed: [], area: [], releasesOutsideArea: 0 };
+    type Traffic = {
+      swallowed: string[];
+      area: string[];
+      releasesOutsideArea: number;
+      dragStarts: boolean[];
+    };
+    const traffic: Traffic = { swallowed: [], area: [], releasesOutsideArea: 0, dragStarts: [] };
     (window as unknown as { __pointerTraffic: Traffic }).__pointerTraffic = traffic;
     const area = document.querySelector('.cursor-draw')!;
     for (const type of ['pointerup', 'lostpointercapture']) {
@@ -177,6 +207,8 @@ async function recordPointerTraffic(page: Page, swallow: readonly string[]) {
     window.addEventListener('pointerup', (event) => {
       if (!(event.target as Element).closest('.cursor-draw')) traffic.releasesOutsideArea++;
     });
+    // Bubble phase on `window`: React's root listener has already run, so `defaultPrevented` is the application's answer.
+    window.addEventListener('dragstart', (event) => traffic.dragStarts.push(event.defaultPrevented));
     for (const type of swallowTypes) {
       const swallowOnce = (event: Event) => {
         traffic.swallowed.push(type);
@@ -187,23 +219,33 @@ async function recordPointerTraffic(page: Page, swallow: readonly string[]) {
     }
   }, swallow);
   return {
-    read: () =>
-      page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __pointerTraffic: { swallowed: string[]; area: string[]; releasesOutsideArea: number };
-            }
-          ).__pointerTraffic
-      ),
+    read: (): Promise<PointerTraffic> =>
+      page.evaluate(() => (window as unknown as { __pointerTraffic: PointerTraffic }).__pointerTraffic),
   };
 }
 
-/** Presses at `from` and moves through `DABS` points along a horizontal line to `to`; the button stays down. */
-async function pressAndDrag(page: Page, h: Harness, from: [number, number], to: [number, number]) {
+/**
+ * The premise of the hold, and the fix: the browser did try a text drag (at least one `dragstart` reached the window, so the
+ * hold is not dead code) and the application cancelled every one. It does not insist on exactly one: how many `dragstart`s
+ * a platform sends for a refused drag is the browser's business, and only macOS has been measured.
+ */
+function expectDragStartsCancelled(dragStarts: readonly boolean[], what: string) {
+  expect(dragStarts.length, `${what}: a dragstart was seen`).toBeGreaterThan(0);
+  expect(
+    dragStarts.filter((cancelled) => !cancelled),
+    `${what}: none was left uncancelled`
+  ).toEqual([]);
+}
+
+/**
+ * Presses at `from` and moves through `DABS` points along a horizontal line to `to`; the button stays down. `holdMs` waits
+ * between the press and the first move (see `PRESS_HOLD_MS`).
+ */
+async function pressAndDrag(page: Page, h: Harness, from: [number, number], to: [number, number], holdMs = 0) {
   const start = h.at(...from);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
+  if (holdMs > 0) await page.waitForTimeout(holdMs);
   for (let i = 1; i <= DABS; i++) {
     const x = from[0] + ((to[0] - from[0]) * i) / DABS;
     const y = from[1] + ((to[1] - from[1]) * i) / DABS;
@@ -416,6 +458,34 @@ test.describe('pointer chaos on the real brush path (PEWORK-213)', () => {
     expectNoPageErrors(h);
   });
 
+  test('a text selection spanning the canvas does not turn a press-and-drag into a text drag: the stroke still commits', async ({
+    page,
+  }) => {
+    const h = await openDrawing(page);
+    const traffic = await recordPointerTraffic(page, []);
+    // Any text selection that spans the draw area makes a press on it a text-drag candidate; here: all of it.
+    const selected = await page.evaluate(() => {
+      window.getSelection()!.selectAllChildren(document.body);
+      return window.getSelection()!.type;
+    });
+    expect(selected, 'the premise: a text selection spans the page').toBe('Range');
+
+    await pressAndDrag(page, h, [100, 300], [260, 300], PRESS_HOLD_MS);
+    await page.mouse.up();
+    await expect
+      .poll(async () => (await readState(page)).rows, { message: 'the stroke commits one history state' })
+      .toBe(h.baseline.rows + 1);
+    const seen = await traffic.read();
+    expectDragStartsCancelled(seen.dragStarts, 'the browser tried a text drag from the selection');
+    const after = await settledState(page);
+    expect(after.overlayInkPixels, 'the preview was cleared by the commit').toBe(0);
+    expect(after.canvases, 'one new layer thumbnail').toBe(h.baseline.canvases + 1);
+    expect(await h.pixel(130, 300), 'the stroke is ink').toBe(INK);
+    expect(await h.pixel(250, 300)).toBe(INK);
+    await expectUndoRedoWork(page, h, 300, after);
+    expectNoPageErrors(h);
+  });
+
   /**
    * A stroke whose `pointerup` never reaches the draw area. Three ways to get there, each with its premise checked
    * from inside the page (a test that "recovers" from an event that never went missing proves nothing):
@@ -500,14 +570,22 @@ test.describe('pointer chaos on the real brush path (PEWORK-213)', () => {
         });
       }
 
-      // The next press-drag-release, somewhere else.
-      await pressAndDrag(page, h, [100, 300], [260, 300]);
+      // The next press-drag-release, somewhere else, held past the text-drag delay (see `PRESS_HOLD_MS`).
+      await pressAndDrag(page, h, [100, 300], [260, 300], PRESS_HOLD_MS);
       await page.mouse.up();
       await expect
         .poll(async () => (await readState(page)).rows, {
           message: 'the abandoned stroke and the next stroke are two states, not one',
         })
         .toBe(first.rows + 2);
+      if (dropCapture) {
+        // The premise of the hold: the drag without capture left a text selection under the press, so the browser tried to start a
+        // text drag from it, and the application cancelled that. Without this the hold could be dead code.
+        expectDragStartsCancelled(
+          (await traffic.read()).dragStarts,
+          'the browser tried a text drag from the leftover selection'
+        );
+      }
       const recovered = await settledState(page);
       expect(recovered.rows, 'exactly two new states').toBe(first.rows + 2);
       expect(recovered.overlayInkPixels, 'no ghost preview is left').toBe(0);

@@ -1,4 +1,4 @@
-import { type PointerEvent, type RefObject, useEffect, useRef } from 'react';
+import { type DragEvent, type PointerEvent, type RefObject, useEffect, useRef } from 'react';
 import {
   capturePaintSelectionSnapshot,
   createSelectionMaskCanvas,
@@ -390,6 +390,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
   }
 
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+  };
+
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
     // Cancellation belongs to one pointer stream. A second pointer can cancel while this stroke
     // still owns the document, so only the pointer that opened this claim may abort its preview.
@@ -479,6 +483,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   return (
     <div
       className={`${className} cursor-draw`}
+      // A press inside a text selection that spans this surface (one left by a drag without pointer capture, or Select
+      // All) is a text-drag candidate, and Chrome starts that drag as soon as the pointer moves (macOS after 150 ms):
+      // the browser then cancels the mouse pointer and the stroke is lost. There is no text to drag on a drawing surface.
+      onDragStart={handleDragStart}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
