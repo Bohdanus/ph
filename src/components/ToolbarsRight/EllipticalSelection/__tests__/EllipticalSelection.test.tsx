@@ -301,6 +301,30 @@ describe('EllipticalSelection toolbar', () => {
       expect(lastPublished().fixedRatio).toBe(1);
     });
 
+    it('rejects out-of-range ratios but accepts an in-range off-step ratio', () => {
+      resetToolArgs({ style: 'fixed-ratio' });
+      render(<EllipticalSelection />);
+
+      for (const value of ['0.01', '20.05']) {
+        fireEvent.change(getRatio(), { target: { value } });
+        expect(mockPatchToolArgs, value).not.toHaveBeenCalled();
+      }
+      fireEvent.change(getRatio(), { target: { value: '0.07' } });
+      expect(mockPatchToolArgs).toHaveBeenLastCalledWith('elliptical-selection', { fixedRatio: 0.07 });
+    });
+
+    it('rejects fractional and out-of-range dimensions but accepts the upper bound', () => {
+      resetToolArgs({ style: 'fixed-size' });
+      render(<EllipticalSelection />);
+
+      for (const value of ['1.5', '2001']) {
+        fireEvent.change(getWidth(), { target: { value } });
+        expect(mockPatchToolArgs, value).not.toHaveBeenCalled();
+      }
+      fireEvent.change(getWidth(), { target: { value: '2000' } });
+      expect(mockPatchToolArgs).toHaveBeenLastCalledWith('elliptical-selection', { fixedWidth: 2000 });
+    });
+
     it('refuses to write an incomplete number rather than storing a zero constraint', () => {
       resetToolArgs({ style: 'fixed-ratio' });
       render(<EllipticalSelection />);

@@ -11,6 +11,8 @@ import {
   MARQUEE_SIZE_STEP,
   MARQUEE_STYLES,
   isMarqueeStyle,
+  isValidMarqueeRatio,
+  isValidMarqueeSize,
 } from '../../../tools/ellipticalSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 
@@ -55,21 +57,21 @@ const EllipticalSelection: React.FC<{}> = () => {
   // the field claims a ratio, so an incomplete value is not written.
   const handleRatioChange = (event: ChangeEvent<HTMLInputElement>) => {
     const fixedRatio = Number(event.target.value);
-    if (!Number.isFinite(fixedRatio) || fixedRatio <= 0) return;
+    if (!isValidMarqueeRatio(fixedRatio)) return;
 
     patchToolArgs('elliptical-selection', { fixedRatio });
   };
 
   const handleWidthChange = (event: ChangeEvent<HTMLInputElement>) => {
     const fixedWidth = Number(event.target.value);
-    if (!Number.isFinite(fixedWidth) || fixedWidth <= 0) return;
+    if (!isValidMarqueeSize(fixedWidth)) return;
 
     patchToolArgs('elliptical-selection', { fixedWidth });
   };
 
   const handleHeightChange = (event: ChangeEvent<HTMLInputElement>) => {
     const fixedHeight = Number(event.target.value);
-    if (!Number.isFinite(fixedHeight) || fixedHeight <= 0) return;
+    if (!isValidMarqueeSize(fixedHeight)) return;
 
     patchToolArgs('elliptical-selection', { fixedHeight });
   };

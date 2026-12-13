@@ -1,8 +1,9 @@
-import React, { type ChangeEvent, type KeyboardEvent, useRef, useState } from 'react';
+import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
 import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { saveTextToolPreferences } from '../../../util/settings.ts';
 import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { isValidTextLayerGeometry, isValidTextRect } from '../../../contexts/text-layer-edit.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
@@ -28,9 +29,11 @@ import {
 } from '../buttonStyles.ts';
 
 const Text: React.FC<{}> = () => {
-  const [{ canvasRef, totalSize, documentFrame: currentDocumentFrame, activeLayerId, layers }] = useStore();
+  const [
+    { canvasRef, totalSize, documentFrame: currentDocumentFrame, activeLayerId, layers, documentId, documentRevision },
+  ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
-  const { toolArgs, setToolArgs: onChange } = useCurrentTool();
+  const { toolArgs, setToolArgs: onChange, toolArgsSourceRevision, getToolArgsForCommit } = useCurrentTool();
   const appliedArgsRef = useRef<typeof toolArgs | null>(null);
   /**
    * The size the user is part-way through typing, or `null` when they are not editing.
@@ -42,6 +45,19 @@ const Text: React.FC<{}> = () => {
    * skipped instead of republishing the size the bar already had.
    */
   const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null);
+  const fontSizeDraftScopeRef = useRef('');
+  const fontSizeDraftScope = JSON.stringify([
+    documentId,
+    documentRevision,
+    activeLayerId,
+    'editingLayerId' in toolArgs ? toolArgs.editingLayerId : null,
+    toolArgsSourceRevision,
+  ]);
+  useLayoutEffect(() => {
+    if (fontSizeDraftScopeRef.current === fontSizeDraftScope) return;
+    fontSizeDraftScopeRef.current = fontSizeDraftScope;
+    setFontSizeDraft(null);
+  }, [fontSizeDraftScope]);
 
   if (!isTextToolArgs(toolArgs)) {
     return null;
@@ -75,9 +91,19 @@ const Text: React.FC<{}> = () => {
    * the reason this cannot stay a per-handler decision: All Caps and Small Caps change every
    * character's advance, and neither is a field `calculateNewRect` knew about before.
    */
-  const publishStyle = (changes: Partial<typeof toolArgs>) => {
-    const newArgs = { ...toolArgs, ...changes };
-    onChange({ ...newArgs, rect: calculateNewRect(newArgs, canvasRef, totalSize) ?? rect });
+  const publishStyle = (
+    changes: Partial<typeof toolArgs>,
+    {
+      persistPreferences = true,
+      transientPreview = false,
+    }: { persistPreferences?: boolean; transientPreview?: boolean } = {}
+  ) => {
+    const baseArgs = getToolArgsForCommit('text') ?? toolArgs;
+    const newArgs = { ...baseArgs, ...changes };
+    if (persistPreferences) saveTextToolPreferences(changes);
+    const publishedArgs = { ...newArgs, rect: calculateNewRect(newArgs, canvasRef, totalSize) ?? rect };
+    if (transientPreview) onChange(publishedArgs, { persistSettings: false, transientPreview: true });
+    else onChange(publishedArgs);
   };
 
   /**
@@ -155,8 +181,17 @@ const Text: React.FC<{}> = () => {
     publishStyle({ lineHeight: AUTO_LEADING });
   };
 
-  const handleFontFamilyChange = (fontFamilyValue: string) => {
-    publishStyle({ fontFamily: fontFamilyValue });
+  // FontSelect calls onChange for hover preview and rollback, so those updates must
+  // affect only the current preview. Its separate commit callback writes the preference.
+  const handleFontFamilyPreview = (fontFamilyValue: string, options?: { preview: boolean }) => {
+    publishStyle(
+      { fontFamily: fontFamilyValue },
+      { persistPreferences: false, transientPreview: options?.preview === true }
+    );
+  };
+
+  const handleFontFamilyCommit = (fontFamilyValue: string) => {
+    saveTextToolPreferences({ fontFamily: fontFamilyValue });
   };
 
   const handleTrackingChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -184,7 +219,20 @@ const Text: React.FC<{}> = () => {
    * occupy.
    */
   const handleColorChange = (event: ChangeEvent<HTMLInputElement>) => {
+    saveTextToolPreferences({ color: event.target.value });
     onChange({ ...toolArgs, color: event.target.value });
+  };
+
+  const handleUnderlineToggle = () => {
+    const underline = !style.underline;
+    saveTextToolPreferences({ underline });
+    onChange({ ...toolArgs, underline });
+  };
+
+  const handleStrikethroughToggle = () => {
+    const strikethrough = !style.strikethrough;
+    saveTextToolPreferences({ strikethrough });
+    onChange({ ...toolArgs, strikethrough });
   };
 
   /**
@@ -208,9 +256,11 @@ const Text: React.FC<{}> = () => {
    * this function was the odd one out rather than the rule being wrong somewhere.
    */
   const applyText = () => {
-    if (!editing || !rect || (!text && !canCommitEmptyEdit)) return;
-    if (appliedArgsRef.current === toolArgs) return;
-    const editingLayerId = toolArgs.editingLayerId;
+    const commitArgs = getToolArgsForCommit('text');
+    if (!commitArgs || !isTextToolArgs(commitArgs) || !commitArgs.rect || (!commitArgs.text && !canCommitEmptyEdit))
+      return;
+    if (appliedArgsRef.current === commitArgs) return;
+    const editingLayerId = commitArgs.editingLayerId;
     const activeLayer = editingLayerId ? layers[editingLayerId] : activeLayerId ? layers[activeLayerId] : undefined;
     if (
       editingLayerId &&
@@ -227,14 +277,16 @@ const Text: React.FC<{}> = () => {
       return;
     }
 
-    const measuredRect = canCommitEmptyEdit ? originalRect : (calculateNewRect(toolArgs, canvasRef, totalSize) ?? rect);
+    const measuredRect = canCommitEmptyEdit
+      ? originalRect
+      : (calculateNewRect(commitArgs, canvasRef, totalSize) ?? commitArgs.rect);
     if (!isValidTextRect(measuredRect)) return;
     const localPos = sortedRectToPos(sortRect(measuredRect));
     const pos =
       canCommitEmptyEdit && activeTextLayer
         ? activeTextLayer.pos
         : canvasToDocumentPos(localPos, currentDocumentFrame ?? documentFrameFromSize(totalSize));
-    const { editingLayerId: _editingLayerId, ...persistedArgs } = toolArgs;
+    const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };
     const editsActiveLayer =
@@ -263,7 +315,7 @@ const Text: React.FC<{}> = () => {
       // letting a failure consume the user's next try.
       createLayerFromTool({ args: committedArgs });
     }
-    appliedArgsRef.current = toolArgs;
+    appliedArgsRef.current = commitArgs;
     onChange(clearTextDraftArgs(persistedArgs));
   };
 
@@ -306,7 +358,18 @@ const Text: React.FC<{}> = () => {
             Font
           </label>
           <div className="w-32 flex items-center">
-            <FontSelect value={style.fontFamily} onChange={handleFontFamilyChange} />
+            <FontSelect
+              key={JSON.stringify([
+                documentId,
+                documentRevision,
+                activeLayerId,
+                'editingLayerId' in toolArgs ? toolArgs.editingLayerId : null,
+                toolArgsSourceRevision,
+              ])}
+              value={style.fontFamily}
+              onChange={handleFontFamilyPreview}
+              onCommit={handleFontFamilyCommit}
+            />
           </div>
         </div>
       </div>
@@ -522,7 +585,7 @@ const Text: React.FC<{}> = () => {
           className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.underline ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
-          onClick={() => onChange({ ...toolArgs, underline: !style.underline })}
+          onClick={handleUnderlineToggle}
         >
           <span className="underline">U</span>
         </button>
@@ -533,7 +596,7 @@ const Text: React.FC<{}> = () => {
           className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.strikethrough ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
-          onClick={() => onChange({ ...toolArgs, strikethrough: !style.strikethrough })}
+          onClick={handleStrikethroughToggle}
         >
           <span className="line-through">S</span>
         </button>
