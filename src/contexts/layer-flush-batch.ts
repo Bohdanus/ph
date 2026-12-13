@@ -29,15 +29,29 @@
  * edit in preview order, the layer records ride on the FIRST row only (`layersRiddenBy`), and a preview without tool
  * args publishes its layer with no row.
  *
+ * ALSO MIRRORED: the dirty-layer pass (a layer still holding `tmpCanvas` is saved as a detached copy and asks for a cache
+ * promotion: `presentations`), `deferDispatch` (no row is planned; `publication: 'none'`), and the no-edit branch
+ * (`publication: 'runtime-presentation'`).
+ *
  * ONE DELIBERATE DIFFERENCE. When `planHistoryAppend` throws, the existing loop logs and records a legacy item with no
  * durable entry, and carries on. Here the default (`planFailure: 'refuse'`) refuses the whole batch with
  * `plan-failed`; `'legacy-fallback'` reproduces today's behaviour so the two can be compared. Which one production wants
- * is the integration owner's call.
+ * is the integration owner's call. Any OTHER injected function that throws (filter refusal, normalize, raster retention)
+ * is reported as `callback-failed`; malformed input as `invalid-input`.
+ *
+ * ASSUMPTIONS THE CALLER MUST KEEP (not enforced here): the frame and the timeline are read ONCE. `commitDirtyTool`
+ * re-reads the store before every append, which is equivalent only while no earlier row's dispatch changes the frame or
+ * the revision beyond the planned append (row 0 publishes layers only, so today it does not) and while the durable
+ * rebuild fallback in the dispatcher does not alter the legacy timeline. The revision check is made once, up front; a
+ * revision that moves between two dispatches is the caller's to detect. A test against the real reducer/dispatcher is the
+ * integration owner's gate, not covered here.
  *
  * INTEGRATION (proposal for the single owner of useLayer/StoreContext, NOT applied): in `commitDirtyTool` replace the
  * collect-and-dispatch loop with `const batch = prepareLayerFlushBatch({...})`; on `refused` return null WITHOUT touching
- * `previewLayersRef`; on `prepared` dispatch `batch.rows` in order (row 0 carries `{ updates: { layers: batch.layers } }`),
- * and only after the last dispatch returns delete `batch.consumes` from `previewLayersRef` (or set it to `batch.kept`).
+ * `previewLayersRef`; on `prepared` follow `batch.publication`: `rows` dispatches `batch.rows` in order (row 0 carries
+ * `{ updates: { layers: batch.layers } }`), `runtime-presentation` publishes `batch.layers`, `none` neither; only after that
+ * delete `batch.consumes` from `previewLayersRef` (or set it to `batch.kept`), request `batch.presentations`, and
+ * return `batch.layers`.
  */
 
 import type { DocumentFrame } from './document-frame.ts';
@@ -80,6 +94,8 @@ export type FlushBatchInput = Readonly<{
   retainsSourceRaster?: (preview: LayerPreviewRecord) => boolean;
   /** Leave the preview store alone (autosave snapshots): `consumes` is then empty. */
   preservePreviewState?: boolean;
+  /** Mirror of `commitDirtyTool`'s `deferDispatch`: the caller publishes the layers itself, so no row is planned or dispatched. */
+  deferDispatch?: boolean;
   planFailure?: 'refuse' | 'legacy-fallback';
   /** The history planner; injectable so a failure can be produced at a chosen edit. */
   plan?: (input: AppendBoundaryInput) => AppendBoundaryResult;
@@ -103,6 +119,14 @@ export type PreparedFlushBatch = Readonly<{
   layers: LayersRecord;
   /** The index of the row that carries `layers`, or null when no row exists (then `layers` is published directly). */
   layersRiddenBy: 0 | null;
+  /**
+   * What the caller does with `layers`: `rows` dispatches `rows` (row 0 carries the layers); `runtime-presentation` has
+   * no logical change to record and publishes `layers` through the presentation boundary; `none` publishes nothing
+   * (a deferred call, or a flush that changed nothing). Either way `layers` is what the caller returns.
+   */
+  publication: 'rows' | 'runtime-presentation' | 'none';
+  /** Ids of `layers` records that ask for a cache promotion after publication (empty when previews are preserved). */
+  presentations: readonly LayerId[];
   /** Layer ids whose previews the caller deletes after the LAST dispatch (empty when previews are preserved). */
   consumes: readonly LayerId[];
   /** Previews that stay in the store (Filter Gallery drafts on an unscoped flush). */
@@ -111,7 +135,8 @@ export type PreparedFlushBatch = Readonly<{
   finalTimeline: HistoryTimeline;
 }>;
 
-export type FlushBatchRefusalCode = 'stale-revision' | 'plan-failed' | 'duplicate-layer' | 'invalid-input';
+export type FlushBatchRefusalCode =
+  'stale-revision' | 'plan-failed' | 'duplicate-layer' | 'invalid-input' | 'callback-failed';
 
 export type RefusedFlushBatch = Readonly<{
   kind: 'refused';
@@ -155,7 +180,23 @@ function rebase(preview: LayerPreviewRecord, live: Layer, retainsSourceRaster: b
  * Never throws for a bad batch; a defect in an injected function that throws is reported as `plan-failed`.
  */
 export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcome {
-  if (!Array.isArray(input.candidates) || input.liveLayers === null || typeof input.liveLayers !== 'object') {
+  try {
+    return prepare(input);
+  } catch (error) {
+    return refuse('callback-failed', error instanceof Error ? error.message : String(error));
+  }
+}
+
+function prepare(input: FlushBatchInput): FlushBatchOutcome {
+  if (
+    !input ||
+    !Array.isArray(input.candidates) ||
+    !input.expected ||
+    !input.live ||
+    !input.timeline ||
+    input.liveLayers === null ||
+    typeof input.liveLayers !== 'object'
+  ) {
     return refuse('invalid-input', 'candidates must be an array and liveLayers an object');
   }
   if (
@@ -177,7 +218,8 @@ export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcom
   const kept: LayerId[] = [];
   const consumes: LayerId[] = [];
   const galleryDrafts = input.ownedLayerId ? null : (input.galleryDrafts ?? null);
-  let publishedAny = false;
+  const pendingPresentations = new Map<LayerId, Layer>();
+  let hasPreviewLayers = false;
 
   for (const { layerId, preview } of input.candidates) {
     // Ownership first: a preview the caller does not own is not this flush's business, flushed or consumed.
@@ -214,17 +256,28 @@ export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcom
     }
     const layer = rebase(preview, live, input.retainsSourceRaster?.(preview) === true);
     committed[layerId] = layer;
-    publishedAny = true;
+    hasPreviewLayers = true;
     if (preview.toolArgs) {
       const args = input.normalizeArgs(layer, preview.toolArgs);
       if (args) edits.push({ layerId, args });
     }
   }
 
+  // Every remaining dirty layer is saved as a detached copy and asks for promotion (a scoped flush: its own layer only).
+  for (const layer of Object.values(committed)) {
+    if (input.ownedLayerId && layer.id !== input.ownedLayerId) continue;
+    if (layer.tmpCanvas) {
+      const detached = { ...layer, pos: { ...layer.pos } };
+      pendingPresentations.set(detached.id, detached);
+      committed[layer.id] = detached;
+      hasPreviewLayers = true;
+    }
+  }
+
   // Plan EVERY row on a timeline chained by the reducer's own append transition. Nothing is returned until all succeed.
   const rows: PreparedRow[] = [];
   let timeline = input.timeline;
-  for (const [index, edit] of edits.entries()) {
+  for (const [index, edit] of (input.deferDispatch ? [] : edits).entries()) {
     const item = { layerId: edit.layerId, actionName: TOOL_ACTION, args: edit.args } as const;
     let planned: AppendBoundaryResult | undefined;
     try {
@@ -259,8 +312,10 @@ export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcom
   return {
     kind: 'prepared',
     rows,
-    layers: publishedAny ? committed : { ...input.liveLayers },
+    layers: committed,
     layersRiddenBy: rows.length > 0 ? 0 : null,
+    publication: !hasPreviewLayers || input.deferDispatch ? 'none' : edits.length > 0 ? 'rows' : 'runtime-presentation',
+    presentations: input.preservePreviewState ? [] : [...pendingPresentations.keys()],
     consumes: input.preservePreviewState ? [] : consumes,
     kept,
     excluded,

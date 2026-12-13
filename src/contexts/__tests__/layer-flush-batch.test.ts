@@ -42,7 +42,19 @@ function stage(live: Layer, args: ToolArgs | undefined, overrides: Partial<Layer
   return {
     layerId: live.id,
     preview: {
-      layer: { ...live, bitmap: bitmap(`preview-${live.id}`), name: 'STALE-NAME', opacity: 0.1 },
+      layer: {
+        ...live,
+        bitmap: bitmap(`preview-${live.id}`),
+        // Every field the flush rebases from the live layer is stale here, so each is discriminated.
+        name: 'STALE-NAME',
+        isBedrock: !live.isBedrock,
+        visible: !live.visible,
+        opacity: 0.1,
+        fillOpacity: 0.2,
+        locked: !live.locked,
+        blendMode: 'screen',
+        order: 99,
+      } as Layer,
       baseLayer: live,
       ...(args ? { toolArgs: args } : {}),
       ...overrides,
@@ -227,20 +239,75 @@ describe('PEWORK-304 prepared flush batch', () => {
     expect(out.layers.a).toBe(a);
   });
 
-  it('a refused tool is excluded; independent live properties win over the preview', () => {
-    const live = layer('a', 0, { name: 'Renamed', opacity: 0.5, visible: false, blendMode: 'multiply', order: 7 });
-    const refused = prepared(
-      prepareLayerFlushBatch(input({ a }, [stage(a, brush(4))], { filterRefusal: () => new Error('no canvas filter') }))
+  it('a refused tool is excluded AND consumed; the tool-name guard is exercised', () => {
+    const refusal = vi.fn((toolName: string) => (toolName === 'brush' ? new Error('no canvas filter') : null));
+    const out = prepared(
+      prepareLayerFlushBatch(
+        input({ a, b }, [stage(a, brush(4)), stage(b, { toolName: 'fill' } as unknown as ToolArgs)], {
+          filterRefusal: refusal,
+        })
+      )
     );
-    expect(refused.excluded).toEqual([{ layerId: 'a', reason: 'filter-refused' }]);
+    expect(out.excluded).toEqual([{ layerId: 'a', reason: 'filter-refused' }]);
+    expect(out.consumes).toEqual(['a', 'b']);
+    expect(out.rows.map((r) => r.layerId)).toEqual(['b']);
+    expect(refusal).toHaveBeenCalledTimes(2);
+    const noName = prepared(
+      prepareLayerFlushBatch(input({ a }, [stage(a, {} as ToolArgs)], { filterRefusal: () => new Error('x') }))
+    );
+    expect(noName.excluded).toEqual([]);
+  });
+
+  it('every independent live property wins over the stale preview value', () => {
+    const live = layer('a', 7, {
+      name: 'Renamed',
+      opacity: 0.5,
+      visible: false,
+      blendMode: 'multiply',
+      locked: false,
+      isBedrock: false,
+      fillOpacity: 0.75,
+    } as Partial<Layer>);
     const out = prepared(prepareLayerFlushBatch(input({ a: live }, [stage(live, brush(4))])));
     expect(out.layers.a).toMatchObject({
       name: 'Renamed',
       opacity: 0.5,
       visible: false,
       blendMode: 'multiply',
+      locked: false,
+      isBedrock: false,
+      fillOpacity: 0.75,
       order: 7,
     });
+    const noFill = layer('b', 1);
+    const out2 = prepared(prepareLayerFlushBatch(input({ b: noFill }, [stage(noFill, brush(4))])));
+    expect(Object.hasOwn(out2.layers.b, 'fillOpacity') && out2.layers.b.fillOpacity === 0.2).toBe(true);
+  });
+
+  it('check order matches the original: gallery beats filter refusal; filter refusal beats removed layer', () => {
+    const draft = stage(a, brush(4));
+    const out = prepared(
+      prepareLayerFlushBatch(
+        input({ b }, [draft, stage(c, brush(5))], {
+          galleryDrafts: new Set([draft.preview]),
+          filterRefusal: () => new Error('x'),
+        })
+      )
+    );
+    expect(out.excluded).toEqual([
+      { layerId: 'a', reason: 'gallery-draft' },
+      { layerId: 'c', reason: 'filter-refused' },
+    ]);
+    expect(out.kept).toEqual(['a']);
+    expect(out.consumes).toEqual(['c']);
+  });
+
+  it('a locked layer whose preview has no tool args is still flushed, with no row', () => {
+    const locked = layer('a', 0, { locked: true });
+    const out = prepared(prepareLayerFlushBatch(input({ a: locked }, [stage(locked, undefined)])));
+    expect(out.excluded).toEqual([]);
+    expect(out.rows).toEqual([]);
+    expect(out.layers.a.bitmap).not.toBe(locked.bitmap);
   });
 
   it('retainsSourceRaster keeps the live bitmap; otherwise the preview bitmap is published', () => {
@@ -282,16 +349,91 @@ describe('PEWORK-304 prepared flush batch', () => {
     });
   });
 
-  it('is pure: inputs are not mutated and the same input gives the same plan', () => {
+  it('a throwing injected function is a typed refusal, and so are missing stamps', () => {
+    const boom = () => {
+      throw new Error('x');
+    };
+    for (const patch of [{ normalizeArgs: boom }, { filterRefusal: boom }, { retainsSourceRaster: boom }]) {
+      expect(prepareLayerFlushBatch(input({ a }, [stage(a, brush(1))], patch as Partial<FlushBatchInput>))).toEqual({
+        kind: 'refused',
+        code: 'callback-failed',
+        message: 'x',
+      });
+    }
+    expect(prepareLayerFlushBatch({ ...input({ a }, []), expected: undefined as never })).toMatchObject({
+      code: 'invalid-input',
+    });
+  });
+
+  it('the dirty-layer pass detaches a layer still holding tmpCanvas and asks for its promotion', () => {
+    const dirty = layer('x', 5, { tmpCanvas: {} as OffscreenCanvas });
+    const out = prepared(prepareLayerFlushBatch(input({ a, x: dirty }, [])));
+    expect(out.rows).toEqual([]);
+    expect(out.layers.x).not.toBe(dirty);
+    expect(out.layers.x.pos).not.toBe(dirty.pos);
+    expect(out.presentations).toEqual(['x']);
+    expect(out.publication).toBe('runtime-presentation');
+    const scoped = prepared(prepareLayerFlushBatch(input({ a, x: dirty }, [], { ownedLayerId: 'a' })));
+    expect(scoped.presentations).toEqual([]);
+    expect(scoped.layers.x).toBe(dirty);
+    expect(scoped.publication).toBe('none');
+    const kept = prepared(prepareLayerFlushBatch(input({ x: dirty }, [], { preservePreviewState: true })));
+    expect(kept.presentations).toEqual([]);
+  });
+
+  it('a flushed preview carrying tmpCanvas asks for promotion of the published record', () => {
+    const canvas = {} as OffscreenCanvas;
+    const cand = stage(a, brush(4));
+    const withCanvas: PreviewCandidate = {
+      ...cand,
+      preview: { ...cand.preview, layer: { ...cand.preview.layer, tmpCanvas: canvas } },
+    };
+    const out = prepared(prepareLayerFlushBatch(input({ a }, [withCanvas])));
+    expect(out.layers.a).not.toBe(withCanvas.preview.layer);
+    expect(out.presentations).toEqual(['a']);
+    expect(out.publication).toBe('rows');
+  });
+
+  it('publication: rows, runtime-presentation, none; deferDispatch plans no row but still consumes', () => {
+    expect(prepared(prepareLayerFlushBatch(input({ a }, [stage(a, brush(1))]))).publication).toBe('rows');
+    expect(
+      prepared(prepareLayerFlushBatch(input({ a }, [stage(a, brush(1))], { normalizeArgs: () => null }))).publication
+    ).toBe('runtime-presentation');
+    expect(prepared(prepareLayerFlushBatch(input({ a }, []))).publication).toBe('none');
+    const plan = vi.fn(planHistoryAppend);
+    const deferred = prepared(
+      prepareLayerFlushBatch(input({ a, b }, [stage(a, brush(1)), stage(b, brush(2))], { deferDispatch: true, plan }))
+    );
+    expect(plan).not.toHaveBeenCalled();
+    expect(deferred.rows).toEqual([]);
+    expect(deferred.publication).toBe('none');
+    expect(deferred.consumes).toEqual(['a', 'b']);
+    expect(deferred.layers.a.bitmap).not.toBe(a.bitmap);
+    expect(deferred.finalTimeline).toBe(emptyTimeline);
+  });
+
+  it('is pure: deeply frozen inputs are accepted, outputs never alias preview arrays, same input gives same plan', () => {
+    const deepFreeze = <T>(v: T): T => {
+      if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+        Object.freeze(v);
+        for (const k of Object.keys(v)) deepFreeze((v as Record<string, unknown>)[k]);
+      }
+      return v;
+    };
     const cands = [stage(a, brush(4)), stage(b, brush(6))];
     const live = { a, b };
-    const before = JSON.stringify([Object.keys(live), cands.map((x) => x.layerId)]);
-    const first = prepared(prepareLayerFlushBatch(input(live, cands)));
-    const second = prepared(prepareLayerFlushBatch(input(live, cands)));
-    expect(JSON.stringify([Object.keys(live), cands.map((x) => x.layerId)])).toBe(before);
-    expect(live.a).toBe(a);
+    const timeline = { entries: [], cursor: 0, branchRevision: 0 } as HistoryTimeline;
+    deepFreeze(cands);
+    deepFreeze(live);
+    deepFreeze(timeline);
+    const first = prepared(prepareLayerFlushBatch(input(live, cands, { timeline })));
+    const second = prepared(prepareLayerFlushBatch(input(live, cands, { timeline })));
+    expect(first.layers.a.pos).not.toBe(cands[0].preview.layer.pos);
+    expect(first.layers.a.operations).not.toBe(cands[0].preview.layer.operations);
+    expect(first.layers).not.toBe(live);
     expect(first.rows.map((r) => r.layerId)).toEqual(second.rows.map((r) => r.layerId));
+    expect(first.rows.map((r) => r.historyItem.id)).not.toEqual(second.rows.map((r) => r.historyItem.id));
     expect(first.consumes).toEqual(second.consumes);
-    expect(emptyTimeline.entries).toEqual([]);
+    expect(timeline.entries).toEqual([]);
   });
 });
