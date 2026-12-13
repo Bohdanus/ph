@@ -113,17 +113,26 @@ describe('the work of a Sample All Layers key, counted instead of timed (PEWORK-
     // explode fails at 10 strokes instead of hanging the run at 40.
     const small = measure(10);
     expect(small.nodeWalks).toBeLessThanOrEqual(10 * 10 * 10);
-    expect(small.serializations).toBeLessThanOrEqual(10 * 10 + 4 * 10);
+    expect(small.serializations).toBeLessThanOrEqual(0.75 * 10 * 10 + 4 * 10);
+    // Lower bounds: a key that stopped walking its captures would do far less work and must not pass.
+    expect(small.nodeWalks).toBeGreaterThanOrEqual(4 * 10 * 10);
+    expect(small.serializations).toBeGreaterThanOrEqual(0.25 * 10 * 10);
     expect(small.keyLength).toBeLessThan(700 * 10);
 
     const medium = measure(20);
     expect(medium.nodeWalks).toBeLessThanOrEqual(10 * 20 * 20);
-    expect(medium.serializations).toBeLessThanOrEqual(20 * 20 + 4 * 20);
+    expect(medium.serializations).toBeLessThanOrEqual(0.75 * 20 * 20 + 4 * 20);
+    // Lower bounds: a key that stopped walking its captures would do far less work and must not pass.
+    expect(medium.nodeWalks).toBeGreaterThanOrEqual(4 * 20 * 20);
+    expect(medium.serializations).toBeGreaterThanOrEqual(0.25 * 20 * 20);
     expect(medium.keyLength).toBeLessThan(700 * 20);
 
     const large = measure(40);
     expect(large.nodeWalks).toBeLessThanOrEqual(10 * 40 * 40);
-    expect(large.serializations).toBeLessThanOrEqual(40 * 40 + 4 * 40);
+    expect(large.serializations).toBeLessThanOrEqual(0.75 * 40 * 40 + 4 * 40);
+    // Lower bounds: a key that stopped walking its captures would do far less work and must not pass.
+    expect(large.nodeWalks).toBeGreaterThanOrEqual(4 * 40 * 40);
+    expect(large.serializations).toBeGreaterThanOrEqual(0.25 * 40 * 40);
     // Doubling the strokes may at most quadruple the walks (a little over, for the fixed per-key part) and at
     // most double the key (plus the fixed part).
     expect(large.nodeWalks / medium.nodeWalks).toBeLessThanOrEqual(4.4);
