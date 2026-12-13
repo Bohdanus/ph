@@ -15,7 +15,7 @@ permissions:
 jobs:
   focused-e2e:
     runs-on: ${{ github.event.client_payload.platform == 'linux' && 'ubuntu-latest' || github.event.client_payload.platform == 'windows' && 'windows-latest' || github.event.client_payload.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
     steps:
