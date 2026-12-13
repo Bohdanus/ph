@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { lastSavedSettings } from '../../tools/settings.ts';
 import {
   PLACEHOLDER_TEXT,
   NEUTRAL_TEXT_ANGLE,
@@ -34,7 +35,7 @@ const SMALL_CAPS_DRAFT_RETRY_MAX_DELAY_MS = 2_000;
 
 export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) => {
   const [{ containerRef, toolOverlayRef, totalSize, layers, activeLayerId, documentFrame: currentFrame }] = useStore();
-  const { toolArgs, setToolArgs, requestTextEditFocus } = useCurrentTool();
+  const { toolArgs, setToolArgs, requestTextEditFocus, isDocumentBacked } = useCurrentTool();
   const {
     commitDirtyTool,
     setActiveLayer,
@@ -190,7 +191,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
        * Paths, Actions, History, or Styles panel; or select any available menu command"
        * (https://helpx.adobe.com/photoshop/using/creating-type.html).
        */
-      if (placing && args.text && args.rect) {
+      if (placing && args.rect && (args.text || args.editingLayerId)) {
         let committed = false;
         flushSync(() => {
           committed = commitDirtyTool() !== null;
@@ -210,9 +211,11 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       // same shape of loss this commit removes for the second-click case, reached by the opposite
       // gesture.
       const { editingLayerId, ...persistedArgs } = args;
-      void editingLayerId;
+      const placementBaseArgs =
+        placing && (isDocumentBacked || Boolean(editingLayerId)) ? lastSavedSettings.text : persistedArgs;
       const seeded: TextToolArgs = {
-        ...persistedArgs,
+        ...placementBaseArgs,
+        ...(!placing && editingLayerId ? { editingLayerId } : {}),
         text: placing ? PLACEHOLDER_TEXT : args.text,
         placeholderUntouched: placing ? true : args.placeholderUntouched,
         // A placement can follow an implicit commit in the same pointer event. That commit clears
@@ -238,7 +241,19 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       const newRect = calculateNewRect({ ...seeded, rect: widthable, kind }, toolOverlayRef, totalSize);
       if (!newRect) return;
 
-      setToolArgs({ ...seeded, rect: newRect, kind });
+      const documentBacked = !placing && (isDocumentBacked || Boolean(editingLayerId));
+      const nextArgs = { ...seeded, rect: newRect, kind };
+      if (documentBacked) {
+        setToolArgs(nextArgs, {
+          persistSettings: false,
+          isDocumentBacked: true,
+          ...(editingLayerId ? { documentBackedLayerId: editingLayerId } : {}),
+        });
+      } else if (placing && (isDocumentBacked || Boolean(editingLayerId))) {
+        setToolArgs(nextArgs, { persistSettings: false, isDocumentBacked: false });
+      } else {
+        setToolArgs(nextArgs);
+      }
     },
   });
   const getLocalCoords = pointerState.getLocalCoords;
@@ -276,7 +291,11 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
                 event.preventDefault();
                 setActiveLayer(target.layerId);
                 beginTextLayerEdit(target.layerId);
-                setToolArgs(target.args);
+                setToolArgs(target.args, {
+                  persistSettings: false,
+                  isDocumentBacked: true,
+                  documentBackedLayerId: target.layerId,
+                });
                 requestTextEditFocus({
                   kind: 'point',
                   layerId: target.layerId,

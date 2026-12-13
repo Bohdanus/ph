@@ -3,7 +3,7 @@ import { cloneDeep } from 'lodash-es';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { defaultSettings, lastSavedSettings } from '../../tools/settings.ts';
+import { defaultSettings, lastSavedSettings, savedDrawPerPen } from '../../tools/settings.ts';
 import type { FigureType, ShapeToolArgs } from '../../tools/shape.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../tool-types.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -17,6 +17,14 @@ vi.mock('../../tools/settings.ts', async (importOriginal) => {
   // empty object and seed a pristine copy from the real defaults per test.
   return { ...actual, lastSavedSettings: {} as typeof actual.lastSavedSettings };
 });
+
+vi.mock('../../util/tool-settings-storage.ts', () => ({
+  getPersistedToolSettingFields: vi.fn(() => []),
+  hydrateToolSettingsFromStorage: vi.fn(),
+  scheduleExplicitToolSettingsStorageWrite: vi.fn(),
+  scheduleExplicitDrawPresetSettingsStorageWrite: vi.fn(),
+  scheduleToolSettingsStorageWrite: vi.fn(),
+}));
 
 vi.mock('../../util/settings.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../util/settings.ts')>();
@@ -242,8 +250,14 @@ describe('useCurrentTool legacy figure boundary', () => {
       const rendered = renderHarness();
       selectTool(rendered, toolName);
 
+      const savedArgs = cloneDeep(lastSavedSettings[toolName]);
       const args = rendered.result.current.tool.getToolArgs(toolName);
-      expect(args).toEqual(lastSavedSettings[toolName]);
+      const expectedArgs =
+        toolName === 'draw'
+          ? { ...savedArgs, ...cloneDeep(savedDrawPerPen[(savedArgs as ToolArgsByName['draw']).penType]) }
+          : savedArgs;
+      expect(args).toEqual(expectedArgs);
+      expect(lastSavedSettings[toolName]).toEqual(savedArgs);
       expect(args).not.toBe(lastSavedSettings[toolName]);
       expect('figure' in (args as object)).toBe(false);
       expect(Object.keys(args as object)).not.toContain('figure');
@@ -371,7 +385,7 @@ describe('useCurrentTool legacy figure boundary', () => {
       expect(stateArgs(rendered)).toEqual(textArgs);
       expect('figure' in stateArgs(rendered)).toBe(false);
       expect(Object.keys(stateArgs(rendered))).not.toContain('figure');
-      expect(lastSavedSettings.text).toMatchObject({ toolName: 'text', fontSize: 12 });
+      expect(lastSavedSettings.text).toEqual(baseline.text);
       expect(Object.keys(lastSavedSettings.text as object)).not.toContain('figure');
     });
 

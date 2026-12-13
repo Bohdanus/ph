@@ -10,6 +10,8 @@ import {
   MARQUEE_SIZE_STEP,
   MARQUEE_STYLES,
   isMarqueeStyle,
+  isValidMarqueeRatio,
+  isValidMarqueeSize,
   type MarqueeStyle,
 } from './ellipticalSelection.ts';
 
@@ -33,6 +35,8 @@ export {
   MARQUEE_SIZE_STEP,
   MARQUEE_STYLES,
   isMarqueeStyle,
+  isValidMarqueeRatio,
+  isValidMarqueeSize,
 };
 
 export const rectangularSelection =

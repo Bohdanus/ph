@@ -302,6 +302,8 @@ export const useLayers = () => {
       durableRenderProjection,
       renderSelector,
       currentArgs: currentArgsRef,
+      currentArgsForCommit: currentArgsForCommitRef,
+      transientToolPreview: transientToolPreviewRef,
       previewLayers: previewLayersRef,
       promoteLayerPresentation,
       publishRuntimePresentation,
@@ -311,6 +313,10 @@ export const useLayers = () => {
   ] = useStore();
 
   const setToolArgs = useSetToolArgs();
+  const setFallbackToolArgs = (args: ToolArgs) => {
+    currentArgsRef.current = args;
+    currentArgsForCommitRef.current = args;
+  };
   const documentFrame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
   const dpr = useDevicePixelRatio();
   const smallCapsDraftCanvasRef = useRef<OffscreenCanvas | HTMLCanvasElement | null>(null);
@@ -1173,7 +1179,10 @@ export const useLayers = () => {
     const ownedToolName = ownedLayerId ? previewLayersRef.current[ownedLayerId]?.toolArgs?.toolName : undefined;
     const isForeignScopedCommit = ownedToolName !== undefined && ownedToolName !== 'text';
     if (toolName === 'text' && !isForeignScopedCommit /* || toolName === 'crop'*/) {
-      const args = currentArgsRef.current as TextToolArgs & ToolArgs;
+      const committedArgs = currentArgsForCommitRef.current;
+      const args = (
+        transientToolPreviewRef.current && isTextToolArgs(committedArgs) ? committedArgs : currentArgsRef.current
+      ) as TextToolArgs & ToolArgs;
       // Successful sources capture angle before their clear path. Angle is per-layer geometry;
       // character formatting remains reusable for the next text draft.
       // An empty existing edit is a source replacement, not a new empty layer. Keep its original
@@ -1203,7 +1212,7 @@ export const useLayers = () => {
         void editingLayerId;
         const cleared = clearTextDraftArgs(persistedArgs);
         if (setToolArgs) setToolArgs(cleared);
-        else currentArgsRef.current = cleared;
+        else setFallbackToolArgs(cleared);
         clearOverlay();
         return { ...baseLayers, [activeLayer.id]: replaced };
       }
@@ -1217,7 +1226,7 @@ export const useLayers = () => {
         clearSmallCapsTextDraftPreview(args.editingLayerId);
         if (args.editingLayerId) cancelLayerPreview(args.editingLayerId);
         if (setToolArgs) setToolArgs(closed);
-        else currentArgsRef.current = closed;
+        else setFallbackToolArgs(closed);
         clearOverlay();
         return baseLayers;
       }
@@ -1236,7 +1245,7 @@ export const useLayers = () => {
         clearSmallCapsTextDraftPreview(args.editingLayerId);
         if (args.editingLayerId) cancelLayerPreview(args.editingLayerId);
         if (setToolArgs) setToolArgs(discarded);
-        else currentArgsRef.current = discarded;
+        else setFallbackToolArgs(discarded);
         clearOverlay();
         return baseLayers;
       }
@@ -1255,7 +1264,7 @@ export const useLayers = () => {
         delete cleared.editingLayerId;
         cancelLayerPreview(requestedLayerId);
         if (setToolArgs) setToolArgs(cleared);
-        else currentArgsRef.current = cleared;
+        else setFallbackToolArgs(cleared);
         clearOverlay();
         return baseLayers;
       }
@@ -1289,7 +1298,7 @@ export const useLayers = () => {
           void editingLayerId;
           const cleared = clearTextDraftArgs(persistedArgs);
           if (setToolArgs) setToolArgs(cleared);
-          else currentArgsRef.current = cleared;
+          else setFallbackToolArgs(cleared);
           clearOverlay();
           return { ...baseLayers, [activeLayer.id]: replaced };
         }
@@ -1304,7 +1313,7 @@ export const useLayers = () => {
       if (setToolArgs) {
         setToolArgs(cleared);
       } else {
-        currentArgsRef.current = cleared;
+        setFallbackToolArgs(cleared);
       }
       return { ...baseLayers, [layer.id]: layer };
     }
@@ -1470,7 +1479,9 @@ export const useLayers = () => {
     if (toolName !== 'text') return commitDirtyTool(true, undefined, { preservePreviewState: true });
 
     // Serialize the live text editor as a layer snapshot without committing or closing it.
-    const args = currentArgsRef.current;
+    const committedArgs = currentArgsForCommitRef.current;
+    const args =
+      transientToolPreviewRef.current && isTextToolArgs(committedArgs) ? committedArgs : currentArgsRef.current;
     if (!isTextToolArgs(args) || !args.rect) return layers;
 
     if (!args.text && args.editingLayerId) {

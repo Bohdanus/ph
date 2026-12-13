@@ -81,7 +81,7 @@ vi.mock('./contexts/StoreContext.tsx', () => ({
 }));
 vi.mock('./contexts/useCurrentTool.tsx', () => ({
   CurrentToolProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useCurrentTool: () => ({ toolArgs: storeState.toolArgs }),
+  useCurrentTool: () => ({ toolArgs: storeState.toolArgs, getToolArgsForCommit: () => null }),
 }));
 vi.mock('./contexts/useFile.tsx', () => ({
   FileProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,

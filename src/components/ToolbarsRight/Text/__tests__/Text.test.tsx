@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { KeyboardEventsProvider } from '../../../../hooks/useKeyboardEvents.tsx';
 import { AUTO_LEADING } from '../../../../tools/text.ts';
+import { lastSavedSettings } from '../../../../tools/settings.ts';
 import Text from '../Text.tsx';
 import type { DocumentFrame } from '../../../../contexts/document-frame.ts';
+
+const toolArgsSourceRevision = vi.hoisted(() => ({ value: 0 }));
 
 const storeState = vi.hoisted(() => ({
   canvasRef: { current: null },
@@ -12,6 +15,8 @@ const storeState = vi.hoisted(() => ({
   currentArgs: { current: null },
   layers: {} as Record<string, unknown>,
   activeLayerId: null as string | null,
+  documentId: 'text-document',
+  documentRevision: 0,
   documentFrame: undefined as DocumentFrame | undefined,
   totalSize: { width: 800, height: 600 },
 }));
@@ -85,6 +90,8 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
     toolArgs,
     setToolArgs: mockSetToolArgs,
+    getToolArgsForCommit: () => toolArgs,
+    toolArgsSourceRevision: toolArgsSourceRevision.value,
   }),
 }));
 
@@ -95,6 +102,8 @@ function resetStoreState(overrides: Partial<typeof storeState> = {}) {
     currentArgs: { current: null },
     layers: {},
     activeLayerId: null,
+    documentId: 'text-document',
+    documentRevision: 0,
     documentFrame: undefined,
     totalSize: { width: 800, height: 600 },
     ...overrides,
@@ -190,6 +199,7 @@ describe('Text toolbar', () => {
   beforeEach(() => {
     resetStoreState();
     resetToolArgs();
+    lastSavedSettings.text.fontFamily = 'Arial';
     // `mockReset`, not `mockClear`: the ordering cases below install an implementation that pushes
     // onto a closure array, and `mockClear` keeps implementations, so without the reset every later
     // case in the file would be asserting against a mock left pointing at a dead array.
@@ -198,6 +208,7 @@ describe('Text toolbar', () => {
     mockCancelLayerPreview.mockReset();
     mockReplaceLayerSource.mockReset();
     pendingTextOverride.value = null;
+    toolArgsSourceRevision.value = 0;
   });
 
   it('renders every labelled style control', () => {
@@ -853,6 +864,7 @@ describe('Text toolbar', () => {
 
       expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
       expect(lastToolArgs()).toMatchObject({ fontFamily: 'Impact', text: 'Hello', fontSize: 64, lineHeight: 1.1 });
+      expect(lastSavedSettings.text.fontFamily).toBe('Impact');
       // A family change goes through `publishStyle`, which recomputes the rect instead of
       // publishing the args unchanged, otherwise the layer would keep the old metrics.
       // `canvasRef.current` is null here, so the width-widening branch cannot run and only
@@ -863,6 +875,119 @@ describe('Text toolbar', () => {
       expect(Object.keys(rect).sort()).toEqual(['x1', 'x2', 'y1', 'y2']);
       expect(rect).toMatchObject({ x1: 0, y1: 0, x2: 100 });
       expect(rect.y2).toBeCloseTo(64 * 1.1 + 2 * 5, 10);
+    });
+
+    it('discards an open font preview when the document is replaced', () => {
+      const savedFontFamily = lastSavedSettings.text.fontFamily;
+      const view = renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByLabelText('Font'));
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
+        persistSettings: false,
+        transientPreview: true,
+      });
+
+      // A file drop can replace the document without a mouse-down that closes the picker.
+      // Same-id replacement is also a new scope, so bump revision while simulating its hydration.
+      resetToolArgs({ fontFamily: 'Georgia' });
+      resetStoreState({ documentRevision: 1 });
+      view.rerender(
+        <KeyboardEventsProvider>
+          <Text />
+        </KeyboardEventsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Impact' })).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Font')).toHaveTextContent('Georgia');
+      fireEvent.mouseDown(document.body);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+      expect(lastSavedSettings.text.fontFamily).toBe(savedFontFamily);
+    });
+
+    it('discards an open font preview when the active layer changes in the same document', () => {
+      const savedFontFamily = lastSavedSettings.text.fontFamily;
+      const view = renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByLabelText('Font'));
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
+        persistSettings: false,
+        transientPreview: true,
+      });
+
+      resetToolArgs({ fontFamily: 'Georgia' });
+      resetStoreState({ activeLayerId: 'other-layer' });
+      view.rerender(
+        <KeyboardEventsProvider>
+          <Text />
+        </KeyboardEventsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Impact' })).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Font')).toHaveTextContent('Georgia');
+      fireEvent.mouseDown(document.body);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+      expect(lastSavedSettings.text.fontFamily).toBe(savedFontFamily);
+    });
+
+    it('discards a font preview when provider hydration changes the same layer source', () => {
+      const savedFontFamily = lastSavedSettings.text.fontFamily;
+      resetStoreState({ activeLayerId: 'text-layer' });
+      resetToolArgs({ fontFamily: 'Georgia' });
+      const view = renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByLabelText('Font'));
+      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
+        persistSettings: false,
+        transientPreview: true,
+      });
+
+      // Ordinary renders and local preview publications do not change the provider's source revision.
+      view.rerender(
+        <KeyboardEventsProvider>
+          <Text />
+        </KeyboardEventsProvider>
+      );
+      expect(screen.getByRole('button', { name: 'Impact' })).toBeInTheDocument();
+
+      // Undo rehydrates the same selected layer while document and layer IDs remain unchanged.
+      toolArgsSourceRevision.value += 1;
+      resetToolArgs({ fontFamily: 'Arial' });
+      view.rerender(
+        <KeyboardEventsProvider>
+          <Text />
+        </KeyboardEventsProvider>
+      );
+
+      expect(screen.queryByRole('button', { name: 'Impact' })).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Font')).toHaveTextContent('Arial');
+      fireEvent.mouseDown(document.body);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+      expect(lastSavedSettings.text.fontFamily).toBe(savedFontFamily);
+    });
+
+    it('keeps hover previews and their rollback out of saved Text preferences', () => {
+      // Neither the preview nor the rollback value matches the persisted baseline.
+      lastSavedSettings.text.fontFamily = 'Verdana';
+      const savedFontFamily = lastSavedSettings.text.fontFamily;
+      renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByLabelText('Font'));
+      const fontOption = screen.getByRole('button', { name: 'Impact' });
+      fireEvent.mouseEnter(fontOption);
+
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
+        persistSettings: false,
+        transientPreview: true,
+      });
+      expect(lastSavedSettings.text.fontFamily).toBe(savedFontFamily);
+
+      fireEvent.keyDown(screen.getByLabelText('Search fonts'), { key: 'Escape', bubbles: true, cancelable: true });
+
+      expect(mockSetToolArgs).toHaveBeenLastCalledWith(expect.objectContaining({ fontFamily: 'Arial' }));
+      expect(lastSavedSettings.text.fontFamily).toBe(savedFontFamily);
     });
 
     it('keeps the align choice when the family changes', () => {

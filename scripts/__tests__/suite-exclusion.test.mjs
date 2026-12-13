@@ -4,6 +4,7 @@
  * real `ph-heavy` entrypoint and the real lock in a temporary PH_LOCK_DIR, plus the real vitest refusal.
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,11 @@ import { guardWideRun } from '../vitest-suite-guard.mjs';
 vi.setConfig({ testTimeout: 60_000 });
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
+const VITEST_PACKAGE = createRequire(import.meta.url).resolve('vitest/package.json');
+const VITEST_MANIFEST = JSON.parse(readFileSync(VITEST_PACKAGE, 'utf8'));
+const VITEST_BIN = typeof VITEST_MANIFEST.bin === 'string' ? VITEST_MANIFEST.bin : VITEST_MANIFEST.bin?.vitest;
+if (typeof VITEST_BIN !== 'string') throw new Error('Vitest package does not declare its CLI binary');
+const VITEST_CLI = path.resolve(path.dirname(VITEST_PACKAGE), VITEST_BIN);
 const HEAVY = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
 const HAS_LOCKS = process.platform === 'linux' || process.platform === 'darwin';
 
@@ -275,11 +281,12 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     ['vitest.config.ts', 'src/util/__tests__'],
     ['vitest.e2e.config.ts', 'e2e'],
   ])('a bare `vitest run` over a wide scope is refused with %s (exit 75, nothing runs)', (config, filter) => {
-    const result = spawnSync(
-      process.execPath,
-      [path.join(REPO_ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--config', config, filter],
-      { cwd: REPO_ROOT, env: env(), encoding: 'utf8', timeout: 50_000 }
-    );
+    const result = spawnSync(process.execPath, [VITEST_CLI, 'run', '--config', config, filter], {
+      cwd: REPO_ROOT,
+      env: env(),
+      encoding: 'utf8',
+      timeout: 50_000,
+    });
     expect(result.status).toBe(75);
     const output = result.stdout + result.stderr;
     expect(output).toContain('REFUSED: a vitest run over');
