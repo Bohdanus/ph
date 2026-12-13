@@ -18,7 +18,7 @@ exactly the checks listed in its summary and nothing else.
 | Run summary        | `summary.ts`; one JSON file per run                                                                                                                                                          |
 | Chaos (device)     | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                                                                                                           |
 | WebGL2 profile     | `PH_GPU_PROFILE=webgl2` in `launch-profile.ts` and `adapter-record.ts`; a WebGL2 round trip in `e2e/gpu-verification-harness.spec.ts`                                                        |
-| Pointer chaos      | `e2e/gpu-harness-chaos-app.spec.ts`: eight cases on the real application's brush                                                                                                             |
+| Pointer chaos      | `e2e/gpu-harness-chaos-app.spec.ts`: nine cases on the real application's brush                                                                                                              |
 | 200-stroke leak    | `e2e/gpu-harness-leak-audit.spec.ts` and its pure model, oracle and judges `e2e/helpers/leak-audit.ts`                                                                                       |
 
 Everything except the browser specs is plain TypeScript with unit tests, in
@@ -320,7 +320,7 @@ WebGL2 path: the application has no backend switch (see NOT DONE).
 
 ## Pointer chaos on the real application
 
-`e2e/gpu-harness-chaos-app.spec.ts`: eight tests on the Draw tool (a CPU 2D-canvas stroke committed as a
+`e2e/gpu-harness-chaos-app.spec.ts`: nine tests on the Draw tool (a CPU 2D-canvas stroke committed as a
 new layer on `pointerup`; the repository has no GPU stroke path). Each uses real mouse events from
 `page.mouse` (the one exception is noted) on the default document with a solid 4 px red brush, so a
 stroke's middle is exactly (255, 0, 0, 255). Every test also asserts: no console error (the shared
@@ -328,15 +328,15 @@ fixture), no uncaught page error, the number of `<canvas>` elements and the prev
 the history length as predicted, and that Undo and Redo still work afterwards (the stroke is removed,
 then comes back, and the history returns to the same state).
 
-| Case                                                                                                                                  | What the application does, and what the test asserts                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `pointercancel` after four dabs (mouse moves)                                                                                         | the preview is cleared; no pixel, no history row; the later `pointerup` commits nothing; the next stroke commits exactly one state |
-| `pointercancel` before the first dab, and one with no stroke open                                                                     | nothing changes either way                                                                                                         |
-| `pointerup` outside the window                                                                                                        | pointer capture delivers it: one committed state, the part on the canvas is ink                                                    |
-| window blur mid-stroke (**synthetic**: dispatched `blur` and `visibilitychange` events; headless Chrome cannot be made to lose focus) | the draw path has no blur handler, so the stroke commits on `pointerup` as one state                                               |
-| a second pointer (touch over CDP `Input.dispatchTouchEvent`, ended and cancelled) during a mouse stroke                               | the first pointer wins: one state, no touch ink, the view does not pan or zoom                                                     |
-| a `pointercancel` of another pointer id mid-stroke                                                                                    | ignored: the stroke is not cancelled                                                                                               |
-| a stroke whose `pointerup` never reaches the app (swallowed), and one whose capture is lost and released over the sidebar             | see "App finding A" below; the test asserts what must hold afterwards                                                              |
+| Case                                                                                                                                                                                            | What the application does, and what the test asserts                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `pointercancel` after four dabs (mouse moves)                                                                                                                                                   | the preview is cleared; no pixel, no history row; the later `pointerup` commits nothing; the next stroke commits exactly one state |
+| `pointercancel` before the first dab, and one with no stroke open                                                                                                                               | nothing changes either way                                                                                                         |
+| `pointerup` outside the window                                                                                                                                                                  | pointer capture delivers it: one committed state, the part on the canvas is ink                                                    |
+| window blur mid-stroke (**synthetic**: dispatched `blur` and `visibilitychange` events; headless Chrome cannot be made to lose focus)                                                           | the draw path has no blur handler, so the stroke commits on `pointerup` as one state                                               |
+| a second pointer (touch over CDP `Input.dispatchTouchEvent`, ended and cancelled) during a mouse stroke                                                                                         | the first pointer wins: one state, no touch ink, the view does not pan or zoom                                                     |
+| a `pointercancel` of another pointer id mid-stroke                                                                                                                                              | ignored: the stroke is not cancelled                                                                                               |
+| a stroke whose `pointerup` never reaches the app: swallowed; capture dropped with the button held and released over the sidebar; neither the `pointerup` nor the `lostpointercapture` delivered | see "App finding A (fixed)" below: one committed state, no ghost preview, Undo works, the next stroke is its own state             |
 
 The cancel semantics come from `DrawToolArea.tsx` `handlePointerCancel` (releases the pointer and the
 document gesture, cancels the frame, clears the points and the overlay, does not commit) and
@@ -344,13 +344,38 @@ document gesture, cancels the frame, clears the points and the overlay, does not
 here, because its trigger is synthetic; it shows that a blur event changes nothing, not what a real
 blur does to the compositor.
 
-**App finding A (not fixed, reported).** If the `pointerup` of a stroke never reaches the draw area,
-the application never learns the stroke ended: there is no `lostpointercapture` or `blur` handler. The
-preview stays on the overlay (656 and 3335 pixels in the two cases), clicking Undo does nothing (the button
-stays enabled), and the **next** press, drag and release commits **one** state that contains both the
-abandoned path and the new one. After that the application is normal again, and that is what the tests
-assert: exactly one new state, no ghost preview, one new layer, Undo and Redo work. The interim state is
-recorded as test annotations and deliberately not asserted, so a fix does not break the tests.
+**App finding A (fixed).** If the `pointerup` of a stroke never reached the draw area, the application
+never learned the stroke ended: there was no `lostpointercapture` or `blur` handler. The preview stayed on
+the overlay (656 and 3335 pixels in the two cases), clicking Undo did nothing (the button stayed enabled),
+and the **next** press was refused while its moves were appended to the old stroke, so one history state
+held both paths. The cause was `usePointerPosition` still tracking the pointer id: only `pointercancel`
+released it.
+
+What Chrome sends (measured with a probe page): the normal release is `pointerup` then
+`lostpointercapture` with `buttons === 0`; a swallowed `pointerup` is still followed by
+`lostpointercapture` with `buttons === 0`; a capture released while the button is down gives
+`lostpointercapture` with `buttons === 1`, and the release then reaches `window` as a `pointerup` on the
+element under the pointer. The Draw tool now opts in to `usePointerPosition`'s `onPointerLost`:
+
+- `lostpointercapture` for the tracked pointer with no button down ends the stroke like a `pointerup`:
+  it commits what was previewed, once, and clears the preview (a mouse released outside the window after
+  drawing is a finished stroke). `pointercancel` keeps its abort convention (nothing is committed): it is
+  the browser killing the pointer, not the user releasing it.
+- `lostpointercapture` while the button is still down does not end it. The hook then watches `window`
+  for that pointer id only: a primary `pointerup`, or a `pointermove` with `buttons === 0` (released
+  outside the window), ends it; a `pointercancel` aborts it.
+- A press of the same pointer id while one is still tracked finalises the old stroke first (a pointer can
+  only press again after releasing), so a new stroke can never absorb an abandoned path. A press of a
+  different pointer id is still refused (first pointer wins; it may be a second finger).
+- Window `blur` is left alone on purpose: it does not end a pointer's stream (the button may still be
+  held and the capture still delivers `pointerup`), and the blur case above asserts that it changes
+  nothing.
+
+The three tests that used to record this as annotations now assert the fix, and check from inside the page
+that the events they claim to remove were removed. Callers that do not pass `onPointerLost` are unchanged.
+Not covered: a stale pointer of a different id (a pen that never released, then a mouse press) is still
+refused until the stale one is heard from, and a stroke that is genuinely live still refuses Undo and
+Redo by design (the document gesture claim), so an Undo click during one stays a no-op.
 
 ## The 200-stroke leak audit
 
@@ -603,10 +628,10 @@ about them, and the rest, is listed in every summary under `notBuilt`:
   listeners and live canvas, OffscreenCanvas and ImageBitmap objects after a forced collection. It does not
   see GPU memory or the native backing stores of canvases. Resident memory of the browser process tree is
   sampled but advisory, and not sampled on Windows. Its sensitivity is stated above (about 35 KB per stroke
-  from the first stroke, 45 to 60 KB per stroke when it starts later); smaller leaks are not seen. Three
+  from the first stroke, 45 to 60 KB per stroke when it starts later); smaller leaks are not seen. Two
   things it records are the application's own and are held at ceilings, not fixed: the OffscreenCanvas
-  cache that grows with the history visited, what the application keeps after a document is discarded, and
-  the abandoned-stroke behaviour of "App finding A";
+  cache that grows with the history visited, and what the application keeps after a document is
+  discarded. (The abandoned-stroke behaviour of "App finding A" used to be a third; it is fixed.);
 - the leak audit ran on one machine and one browser build (macOS arm64, Chrome 158.0.8127.108), in eight
   runs (six of them through every phase), and its tolerances come from those runs. The heap of this
   application sits in one of two levels about 3.5 MB apart and the test cannot choose which, so the heap
