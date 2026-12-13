@@ -16,7 +16,9 @@ export const RECEIPT_SUBJECT_PREFIX = '[RVQ]';
 export const rvqKeyOf = (packetId, gen, verdict) => `${packetId}:g${gen}:${verdict}`;
 
 /** A receipt for one ACCEPTED packet state. `merged` is the journal's verdict object for the live generation. */
-export function buildReceipt(packetState, { startedAt = null, endedAt = null } = {}) {
+export function buildReceipt(packetState, span = {}) {
+  const startedAt = span?.startedAt ?? packetState.startedAt ?? null;
+  const endedAt = span?.endedAt ?? packetState.endedAt ?? null;
   const merged = packetState.verdict;
   if (packetState.status !== 'ACCEPTED' || !merged?.verdict)
     throw new Error(`packet ${packetState.id} has no accepted verdict to publish`);
@@ -28,7 +30,17 @@ export function buildReceipt(packetState, { startedAt = null, endedAt = null } =
     generation: packetState.gen,
     verdict: merged.verdict,
     route: merged.route ?? null,
-    cost: 'reported zero by the free pool; not independently measured',
+    slot: packetState.slot ?? null,
+    ticketKey: packetState.ticketKey ?? null,
+    session: packetState.provenance?.session ?? null,
+    model: packetState.provenance?.model ?? null,
+    costClass: packetState.provenance?.costClass ?? 'free',
+    imported: packetState.provenance?.imported === true ? (packetState.provenance.receipt ?? true) : false,
+    adjudications: (packetState.adjudications ?? []).length,
+    cost:
+      packetState.provenance?.costClass === 'paid'
+        ? 'paid reviewer route (authorised by the owner for the one paid slot); cost not measured here'
+        : 'reported zero by the free pool; not independently measured',
     chunks: merged.chunks,
     acceptedChunks: merged.acceptedChunks,
     truncated: merged.truncated,
@@ -66,7 +78,7 @@ export function buildReceipt(packetState, { startedAt = null, endedAt = null } =
   return {
     rvqKey,
     workItemCode: packetState.code,
-    subject: `${RECEIPT_SUBJECT_PREFIX} ${packetState.code} ${merged.verdict} g${packetState.gen}`,
+    subject: `${RECEIPT_SUBJECT_PREFIX} ${packetState.code}${packetState.slot ? ` ${packetState.slot}` : ''} ${merged.verdict} g${packetState.gen}`,
     body: `rvq-key: ${rvqKey}\n${json}`,
   };
 }

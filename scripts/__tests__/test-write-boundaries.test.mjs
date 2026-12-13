@@ -8,8 +8,8 @@ const TEST_DIRECTORY = join(import.meta.dirname, '.');
 const REVIEWED = {
   'review-cli.test.mjs': {
     scope:
-      'CLI command tests over unique OS temporary directories removed after each test: spec files and a material file are written there, one test rewrites a packet file there to prove an identical re-enqueue leaves it alone, and the journal is created there; no model, King or network is reached (publish only prints statements).',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4`,
+      'CLI command tests over unique OS temporary directories removed after each test: spec files and a material file are written there, one test rewrites a packet file there to prove an identical re-enqueue leaves it alone, one writes an inbox answer file there for the submit and ingest commands, and the journal is created there; no model, King or network is reached (publish only prints statements).',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5`,
   },
   'review-controller.test.mjs': {
     scope:
@@ -20,6 +20,16 @@ const REVIEWED = {
     scope:
       'Journal tests in unique OS temporary directories removed after each test; tests write stale, competing or guard lock files (one backdates the timestamps of a stale guard), a corrupt journal and torn or unterminated journal tails there to prove lock takeover and torn-tail recovery.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=8 filesystem-write:appendFileSync=2 filesystem-write:utimesSync=1`,
+  },
+  'review-builder.test.mjs': {
+    scope:
+      'Builder tests create a throwaway git repository in a unique OS temporary directory per test, commit a few small files with a fixed test identity and signing off (including files with non-ASCII names, names shaped like git pathspec magic, and one ref shaped like an option that must be refused), read its history through git, and remove the directory after each test; nothing outside that directory, no network and no real repository is touched.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:rmSync=1`,
+  },
+  'review-ticket.test.mjs': {
+    scope:
+      'Per-ticket gate, inbox and slot tests over journals and inbox folders in unique OS temporary directories removed after each test; tests write a non-JSON file, a file of an unknown kind and a regular file named rejected into an inbox there to prove each is refused or retained with a trace; reviewers are fake in-memory functions, so no model, King or network is reached.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4`,
   },
   'review-packet.test.mjs': {
     scope:

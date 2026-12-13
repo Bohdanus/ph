@@ -128,6 +128,7 @@ const BUDGETED = [
   'recover-stale-auto-merge.test.mjs',
   'reference-transaction.test.mjs',
   'repo-state-gate.test.mjs',
+  'review-builder.test.mjs',
   'review-dossier.test.mjs',
   'report-unreachable-modules.test.mjs',
   'secrets.test.mjs',

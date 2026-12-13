@@ -235,3 +235,138 @@ describe('enqueue, status, dry run, publish, record-published', () => {
       });
   });
 });
+
+describe('ticket commands: enqueue-ticket, ticket-status, paid-brief, submit, ingest', () => {
+  const ticketSpec = (dir, extra = {}) =>
+    writeSpec(dir, 5, {
+      acceptance: 'Must clamp and reject NaN.',
+      contributors: ['chat:implementer-1'],
+      material: [
+        '+export function compute5(input) { return clamp(input, 0, 255); }',
+        '+if (!Number.isFinite(input)) throw new RangeError("input 5");',
+        '+return table5[Math.floor(input)];',
+      ].join('\n'),
+      ...extra,
+    });
+
+  it('enqueue-ticket queues five slot packets (F1-F4 free, P1 paid) of one ticket and is idempotent', async () => {
+    const dir = tmp();
+    const spec = ticketSpec(dir);
+    const first = capture();
+    expect(await runCli(['enqueue-ticket', '--dir', dir, '--spec', spec], first)).toBe(0);
+    const result = first.json();
+    expect(result.slots.map((s) => s.slot)).toEqual(['F1', 'F2', 'F3', 'F4', 'P1']);
+    expect(result.slots.every((s) => s.status === 'queued')).toBe(true);
+    expect(new Set(result.slots.map((s) => s.id)).size).toBe(5);
+    const again = capture();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', spec], again);
+    expect(again.json().slots.every((s) => s.status === 'duplicate')).toBe(true);
+    const { packets } = readJournalState(dir);
+    expect([...packets.values()].filter((p) => p.status === 'QUEUED')).toHaveLength(5);
+  });
+
+  it('a dry run plans only the four free slots, never the paid one', async () => {
+    const dir = tmp();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], capture());
+    const plan = capture();
+    await runCli(['run', '--dir', dir, '--routes', 'kilo:vendor/model:free', '--dry-run'], plan);
+    expect(plan.json().assignments).toHaveLength(4);
+  });
+
+  it('ticket-status reports the missing slots and names the blockers; --expect marks a stale candidate', async () => {
+    const dir = tmp();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], capture());
+    const status = capture();
+    expect(await runCli(['ticket-status', '--dir', dir, '--expect', `PEWORK-5=${sha(9)}`], status)).toBe(0);
+    const [ticket] = status.json().tickets;
+    expect(ticket.eligible).toBe(false);
+    expect(ticket.blockers.map((b) => b.code)).toEqual(['stale-candidate', 'free-slots', 'paid-slot']);
+    expect(ticket.slots.map((s) => s.status)).toEqual(['QUEUED', 'QUEUED', 'QUEUED', 'QUEUED', 'QUEUED']);
+  });
+
+  it('ticket-status without --expect says the candidate is unchecked, --expect with @attempt marks a stale attempt, and --purpose selects the gate', async () => {
+    const dir = tmp();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], capture());
+    const none = capture();
+    await runCli(['ticket-status', '--dir', dir], none);
+    expect(none.json().tickets[0].blockers.map((b) => b.code)).toContain('candidate-unchecked');
+    const stale = capture();
+    await runCli(['ticket-status', '--dir', dir, '--expect', `PEWORK-5=${sha(5)}@2`], stale);
+    const codes = stale.json().tickets[0].blockers.map((b) => b.code);
+    expect(codes).toContain('stale-attempt');
+    expect(codes).not.toContain('candidate-unchecked');
+    expect(codes).not.toContain('stale-candidate');
+    const other = capture();
+    await runCli(['ticket-status', '--dir', dir, '--purpose', 'evidence-check'], other);
+    expect(other.json()).toMatchObject({ purpose: 'evidence-check', tickets: [] });
+    const everything = capture();
+    await runCli(['ticket-status', '--dir', dir, '--purpose', 'all'], everything);
+    expect(everything.json().tickets).toHaveLength(1);
+  });
+
+  it('a spec that says its material is bounded makes every slot packet truncated, and changed contributors are a new packet', async () => {
+    const dir = tmp();
+    const bounded = ticketSpec(dir, { bounded: true });
+    const first = capture();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', bounded], first);
+    expect(first.json().slots.every((s) => s.truncated)).toBe(true);
+    const again = capture();
+    await runCli(
+      [
+        'enqueue-ticket',
+        '--dir',
+        dir,
+        '--spec',
+        ticketSpec(dir, { bounded: true, contributors: ['chat:implementer-1', 'chat:late-found'] }),
+      ],
+      again
+    );
+    expect(again.json().slots.every((s) => s.status === 'digest-changed')).toBe(true);
+    expect(again.json().note).toMatch(/void/);
+    const { packets } = readJournalState(dir);
+    expect([...packets.values()].every((p) => p.contributors.includes('chat:late-found'))).toBe(true);
+  });
+
+  it('adjudication-brief lists the free findings under the adjudication tag; retry voids an inconclusive slot', async () => {
+    const dir = tmp();
+    const queued = capture();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], queued);
+    const [f1, , , , p1] = queued.json().slots;
+    const printed = [];
+    expect(await runCli(['adjudication-brief', '--dir', dir, '--id', p1.id], { out: (t) => printed.push(t) })).toBe(0);
+    expect(printed.join('')).toContain('Adjudication for ticket PEWORK-5');
+    await expect(runCli(['adjudication-brief', '--dir', dir, '--id', f1.id], capture())).rejects.toThrow(/P1 slot/);
+    // nothing to void on a queued slot
+    expect(await runCli(['retry', '--dir', dir, '--id', f1.id], capture())).toBe(1);
+  });
+
+  it('paid-brief prints the whole packet for a P1 id and refuses a free slot id', async () => {
+    const dir = tmp();
+    const queued = capture();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], queued);
+    const [f1, , , , p1] = queued.json().slots;
+    const printed = [];
+    expect(await runCli(['paid-brief', '--dir', dir, '--id', p1.id], { out: (t) => printed.push(t) })).toBe(0);
+    const text = printed.join('');
+    expect(text).toContain('independent paid reviewer (slot P1)');
+    expect(text).toContain('+if (!Number.isFinite(input)) throw new RangeError("input 5");');
+    expect(text).toContain('Must clamp and reject NaN.');
+    await expect(runCli(['paid-brief', '--dir', dir, '--id', f1.id], capture())).rejects.toThrow(/P1 slot/);
+  });
+
+  it('submit drops a file in the inbox; ingest refuses an unusable one with a nonzero exit and leaves a trace', async () => {
+    const dir = tmp();
+    await runCli(['enqueue-ticket', '--dir', dir, '--spec', ticketSpec(dir)], capture());
+    const file = join(dir, 'answer.json');
+    writeFileSync(file, JSON.stringify({ packetId: 'a'.repeat(64), session: 's', text: '{}' }));
+    const submitted = capture();
+    expect(await runCli(['submit', '--dir', dir, '--kind', 'paid-verdict', '--file', file], submitted)).toBe(0);
+    expect(submitted.json().inbox).toContain('/inbox/');
+    const ingested = capture();
+    expect(await runCli(['ingest', '--dir', dir], ingested)).toBe(1);
+    expect(ingested.json().outcomes[0]).toMatchObject({ accepted: false });
+    await expect(runCli(['submit', '--dir', dir, '--kind', 'nope', '--file', file], capture())).rejects.toThrow(
+      UsageError
+    );
+  });
+});

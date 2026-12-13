@@ -34,9 +34,13 @@ import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
+import { RULINGS, findingHash } from './review-packet.mjs';
+
 export const MAX_INFRA_FAILURES = 2;
 export const MAX_RESTARTS = 3;
 export const MAX_RATE_LIMIT_REQUEUES = 5;
+/** How often a free slot's BLOCKED or INCONCLUSIVE answer is voided and re-run automatically before it stays as given. */
+export const MAX_AUTO_VOIDS = 2;
 const GUARD_STALE_MS = 60 * 1000;
 export const DEFAULT_AGING_EVERY = 4;
 
@@ -66,6 +70,16 @@ export function reduceEvents(events) {
             candidate: event.candidate,
             attempt: event.attempt,
             digest: event.digest,
+            slot: event.slot ?? null,
+            lane: event.lane ?? 'free',
+            ticketKey: event.ticketKey ?? event.key,
+            authors: event.authors ?? [],
+            contributors: event.contributors ?? [],
+            adjudications: [],
+            provenance: null,
+            startedAt: null,
+            endedAt: null,
+            voids: 0,
             priority: event.priority ?? 5,
             enqueuedAt: event.ts,
             status: 'QUEUED',
@@ -78,12 +92,20 @@ export function reduceEvents(events) {
             reason: null,
           });
         } else {
+          // new material, authors or contributors: everything said about the old packet is void, rulings and provenance included
           Object.assign(p, {
             digest: event.digest,
+            authors: event.authors ?? p.authors,
+            contributors: event.contributors ?? p.contributors,
             status: 'QUEUED',
             verdict: null,
             published: null,
             reason: null,
+            adjudications: [],
+            provenance: null,
+            startedAt: null,
+            endedAt: null,
+            voids: 0,
             infraFailures: 0,
             restarts: 0,
             rateLimitHits: 0,
@@ -95,12 +117,23 @@ export function reduceEvents(events) {
         if (p) Object.assign(p, { status: 'INTENT', gen: event.gen, route: event.route ?? null });
         break;
       case 'launched':
-        if (p && p.gen === event.gen && p.status === 'INTENT') p.status = 'RUNNING';
+        if (p && p.gen === event.gen && p.status === 'INTENT') {
+          p.status = 'RUNNING';
+          p.route = event.route ?? p.route ?? null;
+          p.startedAt = event.startedAt ?? event.ts;
+          p.provenance = {
+            session: event.session ?? null,
+            model: event.model ?? null,
+            costClass: event.costClass ?? null,
+          };
+        }
         break;
       case 'verdict':
         if (p && p.gen === event.gen && (p.status === 'INTENT' || p.status === 'RUNNING')) {
           p.status = 'ACCEPTED';
           p.verdict = event.merged;
+          p.endedAt = event.provenance?.endedAt ?? event.ts;
+          if (event.provenance) p.provenance = { ...(p.provenance ?? {}), ...event.provenance };
         }
         break;
       case 'failed':
@@ -127,10 +160,36 @@ export function reduceEvents(events) {
           p.status = p.restarts >= MAX_RESTARTS ? 'PARKED' : 'QUEUED';
         }
         break;
+      case 'adjudication':
+        if (p)
+          p.adjudications.push({
+            finding: event.finding,
+            ruling: event.ruling,
+            reason: event.reason,
+            by: event.by,
+            gen: event.gen,
+            fh: event.fh,
+            at: event.ts,
+          });
+        break;
       case 'published':
         if (p && p.gen === event.gen && p.status === 'ACCEPTED') {
           p.status = 'PUBLISHED';
           p.published = event.pemsg;
+        }
+        break;
+      case 'voided':
+        if (p && p.status === 'ACCEPTED' && ['BLOCKED', 'INCONCLUSIVE'].includes(p.verdict?.verdict)) {
+          Object.assign(p, {
+            status: 'QUEUED',
+            verdict: null,
+            adjudications: [],
+            provenance: null,
+            startedAt: null,
+            endedAt: null,
+            voids: (p.voids ?? 0) + 1,
+            reason: event.reason ?? null,
+          });
         }
         break;
       case 'unparked':
@@ -356,6 +415,9 @@ export class ReviewJournal {
     const existing = this.packet(packet.id);
     if (existing && existing.digest === packet.digest && existing.status !== 'SUPERSEDED')
       return { status: 'duplicate', gen: existing.gen };
+    // a ticket-review slot that a newer candidate or attempt replaced stays replaced: re-running an old spec must not undo it
+    if (existing && existing.slot && existing.digest === packet.digest && existing.status === 'SUPERSEDED')
+      return { status: 'superseded', gen: existing.gen };
     this.#append({
       event: 'packet',
       packetId: packet.id,
@@ -365,12 +427,18 @@ export class ReviewJournal {
       candidate: packet.candidate,
       attempt: packet.attempt,
       digest: packet.digest,
+      slot: packet.slot ?? null,
+      lane: packet.lane ?? 'free',
+      ticketKey: packet.ticketKey ?? packet.key,
+      authors: [...(packet.authors ?? [])],
+      contributors: [...(packet.contributors ?? [])],
       priority,
     });
     let superseded = false;
     for (const other of this.packets().values()) {
       if (
         other.id !== packet.id &&
+        other.ticketKey !== (packet.ticketKey ?? packet.key) && // the five slots of ONE ticket review never supersede each other
         other.code === packet.code &&
         other.purpose === packet.purpose &&
         other.status !== 'SUPERSEDED'
@@ -387,8 +455,10 @@ export class ReviewJournal {
   }
 
   /** The next packet to review: best priority first, but every `agingEvery`th claim takes the oldest regardless. */
-  claimNext({ route = null, exclude = null } = {}) {
-    const queued = [...this.packets().values()].filter((p) => p.status === 'QUEUED' && !exclude?.has(p.id));
+  claimNext({ route = null, exclude = null, lane = 'free', id = null } = {}) {
+    const queued = [...this.packets().values()].filter(
+      (p) => p.status === 'QUEUED' && !exclude?.has(p.id) && (p.lane ?? 'free') === lane && (id === null || p.id === id)
+    );
     if (queued.length === 0) return null;
     const byAge = (a, b) => a.enqueuedAt - b.enqueuedAt || ticketNumber(a.code) - ticketNumber(b.code);
     const byPriority = (a, b) => a.priority - b.priority || byAge(a, b);
@@ -410,13 +480,13 @@ export class ReviewJournal {
   }
 
   /** Record the merged verdict, but only for the live generation; anything else is kept as stale evidence. */
-  recordVerdict(id, gen, merged) {
+  recordVerdict(id, gen, merged, provenance = null) {
     const p = this.packet(id);
     if (!p || p.gen !== gen || (p.status !== 'INTENT' && p.status !== 'RUNNING')) {
       this.#append({ event: 'stale-result', packetId: id, gen, merged });
       return { accepted: false, reason: p ? 'stale-generation' : 'unknown-packet' };
     }
-    this.#append({ event: 'verdict', packetId: id, gen, merged });
+    this.#append({ event: 'verdict', packetId: id, gen, merged, ...(provenance ? { provenance } : {}) });
     return { accepted: true };
   }
 
@@ -441,6 +511,57 @@ export class ReviewJournal {
 
   park(id, reason) {
     this.#append({ event: 'parked', packetId: id, reason });
+  }
+
+  /**
+   * Void a BLOCKED or INCONCLUSIVE answer so the slot runs again under a new generation. A PASS or CHANGES is an acceptance
+   * and is never voided here: only a new candidate or changed material replaces it.
+   */
+  voidVerdict(id, reason = 'voided') {
+    const p = this.packet(id);
+    if (!p || p.status !== 'ACCEPTED' || !['BLOCKED', 'INCONCLUSIVE'].includes(p.verdict?.verdict))
+      return { accepted: false, reason: 'not-a-non-accepting-verdict' };
+    this.#append({ event: 'voided', packetId: id, gen: p.gen, reason });
+    return { accepted: true, voids: (p.voids ?? 0) + 1 };
+  }
+
+  /** A paid reviewer's ruling on one finding of a free slot; evidence only, the gate decides what it resolves. */
+  recordAdjudication(id, { finding, ruling, reason, by }) {
+    const p = this.packet(id);
+    if (!p || !p.slot) return { accepted: false, reason: 'not-a-slot' };
+    if (p.status !== 'ACCEPTED' && p.status !== 'PUBLISHED')
+      return { accepted: false, reason: 'no-verdict-to-rule-on' };
+    if (!RULINGS.includes(ruling) || !Number.isInteger(finding) || finding < 0)
+      return { accepted: false, reason: 'invalid-ruling' };
+    const target = Array.isArray(p.verdict?.findings) ? p.verdict.findings[finding] : undefined;
+    if (target === undefined) return { accepted: false, reason: 'no-such-finding' };
+    this.#append({
+      event: 'adjudication',
+      packetId: id,
+      gen: p.gen,
+      fh: findingHash(target),
+      finding,
+      ruling,
+      reason,
+      by,
+    });
+    return { accepted: true };
+  }
+
+  /**
+   * Record an existing independent review (with its King receipt) into a slot that has not run: claim it, then record the
+   * verdict through the same fence. The provenance says it was imported, from which receipt, for which candidate.
+   */
+  importVerdict(id, merged, provenance) {
+    const claim = this.claimNext({ lane: this.packet(id)?.lane ?? 'free', id });
+    if (!claim) return { accepted: false, reason: 'slot-not-queued' };
+    this.launched(claim.id, claim.gen, {
+      route: provenance.route ?? 'imported',
+      session: provenance.session,
+      model: provenance.model,
+      costClass: provenance.costClass,
+    });
+    return this.recordVerdict(claim.id, claim.gen, merged, { ...provenance, imported: true });
   }
 
   /** The owner's explicit decision to retry a parked packet: counters reset, back in the queue. */
