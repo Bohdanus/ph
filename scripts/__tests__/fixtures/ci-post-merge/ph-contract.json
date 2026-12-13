@@ -1,0 +1,32 @@
+{
+  "_note": "Illustrative path->invariant->required-job contract derived from .github/workflows/ci.yml job names and the 3x8 e2e matrix. The authoritative path+consumer mapping lives in King docs 55/57; replace this file when that mapping is exported. Rules are data, not code.",
+  "rules": [
+    {
+      "id": "static-and-unit",
+      "match": ["src/", "scripts/", "package.json", "package-lock.json", "e2e/"],
+      "requires": [
+        { "kind": "ci checks", "count": 1 },
+        { "kind": "e2e-unit", "count": 1 }
+      ]
+    },
+    {
+      "id": "browser-e2e",
+      "match": ["src/", "e2e/"],
+      "requires": [
+        { "kind": "e2e", "platform": "linux", "count": 8 },
+        { "kind": "e2e", "platform": "macos", "count": 8 },
+        { "kind": "e2e", "platform": "windows", "count": 8 }
+      ]
+    },
+    {
+      "id": "windows-platform",
+      "match": ["scripts/", "src/"],
+      "requires": [{ "kind": "windows platform tests", "count": 1 }]
+    },
+    {
+      "id": "docs-only",
+      "match": ["docs/", "README.md", "HANDOFF.md"],
+      "requires": [{ "kind": "ci checks", "count": 1 }]
+    }
+  ]
+}
