@@ -1186,7 +1186,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
     { ci: '1', expectedCi: true },
   ])('uses the shared CI predicate for CI=$ci', async ({ ci, expectedCi }) => {
     const config = await readPlaywrightConfigForCi(ci);
-    const expectedTimeout = expectedCi ? (process.platform === 'darwin' ? 45 : 20) * 60_000 : 45 * 60_000;
+    const expectedTimeout = expectedCi ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000;
 
     expect(config.retries).toBe(expectedCi ? 2 : 0);
     expect(config.globalTimeout).toBe(expectedTimeout);
