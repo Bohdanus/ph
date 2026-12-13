@@ -1,6 +1,7 @@
 import { faultPoint } from '../fault-injection.mjs';
 import { abortCommand, readOperations } from '../git-operation-state.mjs';
 import { processStartToken, recordedProcessIsAlive } from '../process-identity.mjs';
+import { TOOL_CACHE_DIRNAME } from '../tool-cache.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -140,6 +141,15 @@ export function ensureTaskWorktreeContainer(root) {
   ensureDirectory(kilo);
   ensureDirectory(join(kilo, 'worktrees'));
 }
+
+/**
+ * The checkout's tool cache directory (`.vite`, see scripts/lib/tool-cache.mjs) is untracked, so freezing leaves it
+ * writable, but a frozen root cannot gain a new entry: without it, vitest in the frozen main checkout dies creating
+ * its module cache. Those caches used to sit in `node_modules`, which the freeze never touches.
+ */
+export function ensureToolCacheDirectory(root) {
+  ensureDirectory(join(root, TOOL_CACHE_DIRNAME));
+}
 function freezeFilePath(cwd, filePath) {
   const absolute = gitPath(cwd, filePath);
   let info;
@@ -198,6 +208,7 @@ export function freezeCheckout({ cwd, gitDir, env = process.env } = {}) {
   const root = realpathSync(cwd);
   const manifestPath = join(gitDir, 'ph-freeze.json');
   ensureTaskWorktreeContainer(root);
+  ensureToolCacheDirectory(root);
   if (!existsSync(manifestPath) && freezeStatus({ cwd: root, gitDir, env }) === 'partial') {
     throw new Error('main has an unjournaled partial freeze; inspect and restore its original modes before freezing');
   }

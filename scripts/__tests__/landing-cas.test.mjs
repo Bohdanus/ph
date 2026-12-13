@@ -149,6 +149,12 @@ describe('compare-and-swap main landing', () => {
     expect(worktrees.mode & 0o200).toBeTruthy();
     expect(plans.mode & 0o222).toBe(0);
     expect(statSync(trackedPlan).mode & 0o222).toBe(0);
+    // The root is frozen, so the untracked tool cache directory must already exist and stay writable, or vitest
+    // in the frozen main checkout cannot create its module cache.
+    const toolCache = statSync(join(repo.root, '.vite'));
+    expect(toolCache.isDirectory()).toBe(true);
+    expect(toolCache.mode & 0o200).toBeTruthy();
+    expect(statSync(repo.root).mode & 0o222).toBe(0);
 
     const taskPath = join(repo.root, '.kilo', 'worktrees', 'frozen-provisioning');
     repo.git('worktree', 'add', '-q', '-b', 'task/frozen-provisioning', taskPath, 'main');
