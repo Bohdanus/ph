@@ -233,6 +233,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -267,6 +268,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -300,6 +302,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -333,6 +336,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
