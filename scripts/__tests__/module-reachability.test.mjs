@@ -89,10 +89,23 @@ describe('resolveSpecifier', () => {
     expect(resolveSpecifier('src/util/x.ts', '../a.ts', known)).toBe('src/a.ts');
   });
 
-  it('does not resolve a package, an alias, or a missing file', () => {
+  it('does not resolve a package, an unknown alias, or a missing file', () => {
     expect(resolveSpecifier('src/main.tsx', 'react', known)).toBeNull();
-    expect(resolveSpecifier('src/main.tsx', '@/a', known)).toBeNull();
+    expect(resolveSpecifier('src/main.tsx', '@scope/pkg', known)).toBeNull();
+    expect(resolveSpecifier('src/main.tsx', '@/nope', known)).toBeNull();
     expect(resolveSpecifier('src/main.tsx', './nope', known)).toBeNull();
+  });
+
+  // PEWORK-325 (review of PEWORK-270): both forms are real runtime imports in this repository's build, and used to
+  // leave their target looking like an orphan with no importers.
+  it('resolves the "@/" alias (tsconfig and vite map it to src) and drops a ?worker / ?url / #hash suffix', () => {
+    expect(resolveSpecifier('src/deep/x.ts', '@/a', known)).toBe('src/a.ts');
+    expect(resolveSpecifier('src/deep/x.ts', '@/util/d.ts', known)).toBe('src/util/d.ts');
+    expect(resolveSpecifier('src/deep/x.ts', '@/dir', known)).toBe('src/dir/index.ts');
+    expect(resolveSpecifier('src/main.tsx', './a?worker', known)).toBe('src/a.ts');
+    expect(resolveSpecifier('src/main.tsx', './a.ts?url#frag', known)).toBe('src/a.ts');
+    expect(resolveSpecifier('src/main.tsx', '@/a?worker', known)).toBe('src/a.ts');
+    expect(resolveSpecifier('src/main.tsx', 'react?raw', known)).toBeNull();
   });
 });
 
