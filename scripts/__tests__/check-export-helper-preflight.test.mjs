@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -22,6 +23,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const IS_WINDOWS = process.platform === 'win32';
 const SCRIPT = join(import.meta.dirname, '..', 'check-export-helper-preflight.mjs');
+const VITEST_NODE_MODULES = dirname(dirname(createRequire(import.meta.url).resolve('vitest')));
 const ROOT = resolve('/fake root/with spaces/ph');
 const FILE = join(ROOT, ...EXPORT_HELPER_TEST.split('/'));
 const REPORT_FILE = join(resolve('/fake temp'), 'report.json');
@@ -63,6 +65,7 @@ describe('buildVitestArgs', () => {
       'vitest.e2e.config.ts',
       '--no-cache',
       '--no-fsModuleCache',
+      '--no-allowOnly',
       'e2e/export/__tests__/helpers.unit.test.ts',
       '--reporter=json',
       `--outputFile.json=${REPORT_FILE}`,
@@ -73,9 +76,9 @@ describe('buildVitestArgs', () => {
 
   it('keeps a path with spaces as a single token (no shell splitting is ever involved)', () => {
     const args = buildVitestArgs({ root: '/my repo/a b', reportFile: '/tmp/my report/r.json' });
-    expect(args).toHaveLength(9);
+    expect(args).toHaveLength(10);
     expect(args[0]).toContain('my repo');
-    expect(args[8]).toBe('--outputFile.json=/tmp/my report/r.json');
+    expect(args[9]).toBe('--outputFile.json=/tmp/my report/r.json');
   });
 });
 
@@ -87,6 +90,7 @@ describe('evaluateReport', () => {
       reason: 'proved',
       detail: `3 test(s) passed in ${EXPORT_HELPER_TEST}`,
       passed: 3,
+      skipped: 0,
     });
   });
 
@@ -97,6 +101,16 @@ describe('evaluateReport', () => {
     const onlySkipped = reason(goodReport({}, { assertionResults: [test('skipped'), test('pending')] }));
     expect(onlySkipped.ok).toBe(false);
     expect(onlySkipped.reason).toBe('zero-tests');
+  });
+
+  it('says how many tests it did not prove when some were skipped, pending or todo', () => {
+    const partial = reason(
+      goodReport({}, { assertionResults: [test('passed'), test('skipped'), test('pending'), test('todo')] })
+    );
+    expect(partial).toMatchObject({ ok: true, passed: 1, skipped: 3 });
+    expect(partial.detail).toBe(`1 test(s) passed in ${EXPORT_HELPER_TEST}, 3 skipped or todo and not proved`);
+    // The note is for a partial file only: a fully passing one stays exactly as it was.
+    expect(reason(goodReport()).detail).not.toMatch(/skipped/);
   });
 
   it('refuses a report with no test at all as zero-tests', () => {
@@ -482,7 +496,7 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
   function fixture(testSource) {
     const root = mkdtempSync(join(tmpdir(), 'export-preflight-fixture-'));
     directories.push(root);
-    symlinkSync(join(import.meta.dirname, '..', '..', 'node_modules'), join(root, 'node_modules'), 'dir');
+    symlinkSync(VITEST_NODE_MODULES, join(root, 'node_modules'), 'dir');
     writeFileSync(
       join(root, 'vitest.e2e.config.ts'),
       "export default { test: { environment: 'node', include: ['e2e/**/__tests__/**/*.unit.test.ts'] } };\n"
@@ -505,7 +519,14 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
 
   it('proves a passing helper file green, and runs only that file', () => {
     const outcome = runPreflight({ root: fixture(passing) });
-    expect(outcome).toMatchObject({ ok: true, reason: 'proved', passed: 2, exitCode: EXIT.PROVED });
+    expect(outcome).toMatchObject({ ok: true, reason: 'proved', passed: 2, skipped: 0, exitCode: EXIT.PROVED });
+  });
+
+  it('still proves a file green when a test is skipped and another is todo, and says they were not proved', () => {
+    const partial = `${passing}it.skip('later', () => {});\nit.todo('someday');\n`;
+    const outcome = runPreflight({ root: fixture(partial) });
+    expect(outcome).toMatchObject({ ok: true, reason: 'proved', passed: 2, skipped: 2, exitCode: EXIT.PROVED });
+    expect(outcome.detail).toContain('2 skipped or todo and not proved');
   });
 
   it('fails a helper file that holds an old expectation the code no longer meets', () => {
@@ -513,6 +534,15 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
       "import { expect, it } from 'vitest';\nit('the baseline directory holds only platform folders', () => expect(['stray.png']).toEqual([]));\n";
     const outcome = runPreflight({ root: fixture(stale) });
     expect(outcome).toMatchObject({ ok: false, reason: 'tests-failed', exitCode: EXIT.NOT_PROVED });
+  });
+
+  it('does not call a file with a committed .only green, exactly as hosted CI does not', () => {
+    // Without --no-allowOnly and with no CI variable, Vitest runs just the `.only` test and exits 0.
+    const only =
+      "import { expect, it } from 'vitest';\nit.only('alone', () => expect(1).toBe(1));\nit('never runs', () => expect(1).toBe(2));\n";
+    const outcome = runPreflight({ root: fixture(only) });
+    expect(outcome).toMatchObject({ ok: false, exitCode: EXIT.NOT_PROVED });
+    expect(outcome.reason).not.toBe('proved');
   });
 
   it('does not call a file of only skipped tests green', () => {
@@ -539,6 +569,14 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
     expect(run.status).toBe(0);
     expect(run.out).toMatch(
       /^export helper preflight: PROVED GREEN, 2 test\(s\) passed in e2e\/export\/__tests__\/helpers\.unit\.test\.ts/
+    );
+  });
+
+  it('prints the skipped count on the PROVED line from the real command line', () => {
+    const run = cli('--root', fixture(`${passing}it.skip('later', () => {});\n`));
+    expect(run.status).toBe(0);
+    expect(run.out).toMatch(
+      /PROVED GREEN, 2 test\(s\) passed in .*helpers\.unit\.test\.ts, 1 skipped or todo and not proved/
     );
   });
 

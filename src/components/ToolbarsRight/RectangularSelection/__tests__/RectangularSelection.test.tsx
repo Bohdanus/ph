@@ -196,6 +196,31 @@ describe('RectangularSelection toolbar', () => {
     expect(patchToolArgsMock).toHaveBeenCalledExactlyOnceWith('rectangular-selection', { fixedRatio: 1.5 });
   });
 
+  it('rejects invalid fixed-ratio and fixed-size values but accepts in-range values', () => {
+    rectangularToolArgs.style = 'fixed-ratio';
+    render(<RectangularSelection />);
+    const ratio = screen.getByLabelText('Ratio') as HTMLInputElement;
+
+    for (const value of ['0.01', '20.05']) {
+      fireEvent.change(ratio, { target: { value } });
+      expect(patchToolArgsMock, value).not.toHaveBeenCalled();
+    }
+    fireEvent.change(ratio, { target: { value: '0.07' } });
+    expect(patchToolArgsMock).toHaveBeenLastCalledWith('rectangular-selection', { fixedRatio: 0.07 });
+
+    cleanup();
+    patchToolArgsMock.mockClear();
+    rectangularToolArgs.style = 'fixed-size';
+    render(<RectangularSelection />);
+    const width = screen.getByLabelText('Width') as HTMLInputElement;
+    for (const value of ['1.5', '2001']) {
+      fireEvent.change(width, { target: { value } });
+      expect(patchToolArgsMock, value).not.toHaveBeenCalled();
+    }
+    fireEvent.change(width, { target: { value: '1' } });
+    expect(patchToolArgsMock).toHaveBeenLastCalledWith('rectangular-selection', { fixedWidth: 1 });
+  });
+
   it('reports a copy that returns false, which is not the throwing path', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
