@@ -105,6 +105,11 @@ const REVIEWED = {
       'Pure planner calls over in-memory observations and one committed, slimmed observer-report fixture that is only read; no filesystem writes, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-post-merge-receipt.test.mjs': {
+    scope:
+      'Pure planner calls over in-memory run/job observations and one committed, read-only contract fixture; no filesystem writes, network or subprocesses.',
+    patterns: ``,
+  },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
     patterns: `subprocess:spawnSync=2`,

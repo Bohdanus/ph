@@ -1,0 +1,299 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { mapChangedPaths, pathMatches, planReceipt } from '../ci-post-merge-receipt.mjs';
+
+// PEWORK-285. Job names and the 3x8 e2e matrix mirror the real ci.yml run 49111752710.
+const { rules } = JSON.parse(
+  readFileSync(join(import.meta.dirname, 'fixtures', 'ci-post-merge', 'ph-contract.json'), 'utf8')
+);
+const SHA = 'a'.repeat(40);
+const NEXT = 'b'.repeat(40);
+const REPO = 'Bohdanus/ph';
+const WF = 7;
+
+const PLATFORMS = [
+  ['linux', 'ubuntu-latest'],
+  ['macos', 'macos-latest'],
+  ['windows', 'windows-latest'],
+];
+
+/** Full job list of one attempt; `override(name)` can change a conclusion, `drop(name)` can remove a job. */
+function jobs({ override = () => undefined, drop = () => false, extra = [] } = {}) {
+  const list = [
+    'validate-dispatch',
+    'Capture main push boundary',
+    'CI checks',
+    'e2e-unit',
+    'Windows platform tests',
+    'audit',
+  ].map((name) => ({ name, conclusion: 'success', status: 'completed', labels: [] }));
+  for (const [p, os] of PLATFORMS) {
+    for (let s = 1; s <= 8; s++) {
+      list.push({
+        name: `e2e (${p}, ${os}, ${s}, 8, 40, npm run test:e2e:install)`,
+        conclusion: 'success',
+        status: 'completed',
+        labels: [],
+      });
+    }
+  }
+  return [...list, ...extra]
+    .filter((j) => !drop(j.name))
+    .map((j) => ({ ...j, conclusion: override(j.name) ?? j.conclusion }));
+}
+
+function obs({
+  id = 1000,
+  attempt = 1,
+  sha = SHA,
+  conclusion = 'success',
+  status = 'completed',
+  jobList = jobs(),
+  complete = true,
+  ...rest
+} = {}) {
+  return {
+    run: {
+      id,
+      run_attempt: attempt,
+      head_sha: sha,
+      head_branch: 'main',
+      event: 'push',
+      status,
+      conclusion,
+      workflow_id: WF,
+      repository_full_name: REPO,
+      head_repository_full_name: REPO,
+      ...rest,
+    },
+    jobs: jobList,
+    jobsComplete: complete,
+    jobsTotal: jobList?.length,
+  };
+}
+
+const batch = (over = {}) => ({
+  acceptedSha: SHA,
+  originMainSha: SHA,
+  mirrorMainSha: SHA,
+  changedPaths: ['src/tools/brush.ts', 'e2e/brush.spec.ts'],
+  ...over,
+});
+
+const plan = (over = {}) =>
+  planReceipt({ repo: REPO, workflowId: WF, rules, batch: batch(), observations: [obs()], ...over });
+
+describe('mapChangedPaths', () => {
+  it('maps exact files, directory prefixes and reports unmapped paths', () => {
+    const m = mapChangedPaths(['docs/a.md', 'src/x.ts', 'weird/unknown.bin'], rules);
+    expect(m.invariants.map((i) => i.id)).toEqual(['browser-e2e', 'docs-only', 'static-and-unit', 'windows-platform']);
+    expect(m.unmapped).toEqual(['weird/unknown.bin']);
+    expect(pathMatches('*', 'anything')).toBe(true);
+    expect(pathMatches('src/', 'srcx/a')).toBe(false);
+  });
+});
+
+describe('planReceipt: positive verification', () => {
+  it('verifies a fully green run only with exact discovered-and-passed coverage', () => {
+    const r = plan();
+    expect(r.current).toMatchObject({ verdict: 'verified', runId: 1000, attempt: 1, flags: [] });
+    expect(
+      r.receipts[0].invariants
+        .find((i) => i.id === 'browser-e2e')
+        .requires.map((c) => [c.platform, c.discovered, c.passed])
+    ).toEqual([
+      ['linux', 8, 8],
+      ['macos', 8, 8],
+      ['windows', 8, 8],
+    ]);
+    expect(r.writes).toEqual([]);
+  });
+
+  it('does not verify a green run when a required shard job was skipped (skipped discovery)', () => {
+    const skipped = jobs({
+      override: (n) => (n.startsWith('e2e (macos') && n.includes(', 3, 8,') ? 'skipped' : undefined),
+    });
+    const r = plan({ observations: [obs({ jobList: skipped })] });
+    expect(r.current.verdict).toBe('incomplete');
+    expect(r.current.reasons).toContain('invariant-incomplete:browser-e2e');
+  });
+
+  it('does not verify a green run when a shard job is absent (fewer jobs than the contract expects)', () => {
+    const missing = jobs({ drop: (n) => n.startsWith('e2e (windows') && n.includes(', 8, 8,') });
+    const r = plan({ observations: [obs({ jobList: missing })] });
+    expect(r.current.verdict).toBe('incomplete');
+    const win = r.receipts[0].invariants
+      .find((i) => i.id === 'browser-e2e')
+      .requires.find((c) => c.platform === 'windows');
+    expect(win).toMatchObject({ status: 'missing-jobs', discovered: 7, expected: 8 });
+  });
+
+  it('does not let a duplicated job listing inflate coverage', () => {
+    const dup = jobs({ extra: [{ name: 'CI checks', conclusion: 'success', status: 'completed', labels: [] }] });
+    expect(plan({ observations: [obs({ jobList: dup })] }).current.verdict).toBe('verified');
+    const tooFew = jobs({
+      drop: (n) => n === 'CI checks',
+      extra: [{ name: 'e2e-unit', conclusion: 'success', status: 'completed' }],
+    });
+    expect(plan({ observations: [obs({ jobList: tooFew })] }).current.verdict).toBe('incomplete');
+  });
+
+  it('is `failed`, never verified, on a red run, and flags when the required invariants themselves passed', () => {
+    const red = jobs({
+      override: (n) => (n === 'E2E skip baseline' ? 'failure' : undefined),
+      extra: [{ name: 'E2E skip baseline', conclusion: 'success', status: 'completed' }],
+    });
+    const r = plan({ observations: [obs({ conclusion: 'failure', jobList: red })] });
+    expect(r.current.verdict).toBe('failed');
+    expect(r.current.flags).toContain('required-invariants-passed-on-red-run');
+    const hurt = jobs({
+      override: (n) => (n.startsWith('e2e (windows') && n.includes(', 2, 8,') ? 'failure' : undefined),
+    });
+    const r2 = plan({ observations: [obs({ conclusion: 'failure', jobList: hurt })] });
+    expect(r2.current.verdict).toBe('failed');
+    expect(r2.current.flags).not.toContain('required-invariants-passed-on-red-run');
+  });
+
+  it('treats a cancelled run as incomplete and an in-flight run as pending', () => {
+    expect(plan({ observations: [obs({ conclusion: 'cancelled' })] }).current).toMatchObject({ verdict: 'incomplete' });
+    expect(plan({ observations: [obs({ status: 'in_progress', conclusion: null })] }).current).toMatchObject({
+      verdict: 'pending',
+    });
+  });
+
+  it('fails closed with a missing or truncated attempt job list (no newest-job fallback)', () => {
+    expect(plan({ observations: [obs({ jobList: null })] }).current.reasons).toContain('attempt-job-list-missing');
+    expect(plan({ observations: [obs({ complete: false })] }).current.reasons).toContain('attempt-job-list-incomplete');
+    const o = obs();
+    o.jobsTotal = o.jobs.length + 3;
+    expect(plan({ observations: [o] }).current.verdict).toBe('incomplete');
+  });
+});
+
+describe('planReceipt: batch gates', () => {
+  it('blocks verification on an unknown path and on empty changed paths', () => {
+    const r = plan({ batch: batch({ changedPaths: ['src/a.ts', 'mystery/file.bin'] }) });
+    expect(r.current).toMatchObject({ verdict: 'incomplete' });
+    expect(r.current.reasons).toContain('unknown-path:mystery/file.bin');
+    expect(r.current.flags).toContain('ci-green-but-batch-blocked');
+    expect(plan({ batch: batch({ changedPaths: [] }) }).current.reasons).toContain('no-changed-paths');
+  });
+
+  it('blocks on origin/mirror mismatch, unknown publication and an unpublished batch', () => {
+    expect(plan({ batch: batch({ mirrorMainSha: NEXT }) }).current.reasons).toContain('origin-mirror-mismatch');
+    expect(plan({ batch: batch({ mirrorMainSha: undefined }) }).current.reasons).toContain('publication-unknown');
+    const isAncestor = (a, b) => a === b;
+    expect(plan({ batch: batch({ originMainSha: NEXT, mirrorMainSha: NEXT }), isAncestor }).current.reasons).toContain(
+      'batch-not-published'
+    );
+  });
+
+  it('is superseded, not verified, when the batch was merged then reverted', () => {
+    const r = plan({ isReverted: (sha) => sha === SHA });
+    expect(r.current).toMatchObject({ verdict: 'superseded', reasons: ['merged-then-reverted'] });
+  });
+
+  it('ignores runs of other shas, other events and other workflows', () => {
+    const r = plan({
+      observations: [
+        obs({ id: 1, sha: NEXT }),
+        obs({ id: 2, event: 'pull_request' }),
+        obs({ id: 3, workflow_id: 99 }),
+        obs({ id: 4, head_repository_full_name: 'fork/ph' }),
+      ],
+    });
+    expect(r.current).toMatchObject({ verdict: 'incomplete', reasons: expect.any(Array) });
+    expect(r.receipts.map((x) => x.outcome).sort()).toEqual([
+      'not-applicable',
+      'not-authoritative',
+      'not-authoritative',
+      'not-authoritative',
+    ]);
+    expect(r.current.verdict).not.toBe('verified');
+  });
+});
+
+describe('planReceipt: attempts, duplicates and ordering', () => {
+  const failedA1 = obs({
+    attempt: 1,
+    conclusion: 'failure',
+    jobList: jobs({ override: (n) => (n === 'audit' ? 'failure' : undefined) }),
+  });
+  const greenA2 = obs({ attempt: 2 });
+
+  it('keeps each attempt as its own receipt; passing attempt 2 never rewrites attempt 1', () => {
+    const r = plan({ observations: [failedA1, greenA2] });
+    expect(r.receipts.map((x) => [x.attempt, x.outcome])).toEqual([
+      [1, 'failed'],
+      [2, 'verified'],
+    ]);
+    expect(r.current).toMatchObject({ verdict: 'verified', attempt: 2, flags: ['passed-on-rerun'] });
+    expect(new Set(r.receipts.map((x) => x.receiptKey)).size).toBe(2);
+  });
+
+  it('a delayed attempt-1 analysis arriving after attempt 2 cannot displace attempt 2', () => {
+    const early = plan({ observations: [greenA2, failedA1] });
+    const late = plan({ observations: [failedA1, greenA2] });
+    expect(early).toEqual(late);
+    expect(early.current.attempt).toBe(2);
+  });
+
+  it('a newer attempt still running gates the verdict instead of falling back to an older pass', () => {
+    const r = plan({
+      observations: [obs({ attempt: 1 }), obs({ attempt: 2, status: 'in_progress', conclusion: null })],
+    });
+    expect(r.current).toMatchObject({ verdict: 'pending', attempt: 2 });
+  });
+
+  it('a cancelled newer attempt does not erase an earlier decided green attempt', () => {
+    const r = plan({ observations: [obs({ attempt: 1 }), obs({ attempt: 2, conclusion: 'cancelled' })] });
+    expect(r.current).toMatchObject({ verdict: 'verified', attempt: 1 });
+  });
+
+  it('collapses identical duplicate deliveries and refuses to choose between conflicting ones', () => {
+    const same = plan({ observations: [obs(), obs()] });
+    expect(same.receipts).toHaveLength(1);
+    expect(same.findings).toEqual([{ type: 'duplicate-observation', key: '1000#1', copies: 2 }]);
+    const conflict = plan({ observations: [obs(), obs({ conclusion: 'failure' })] });
+    expect(conflict.findings[0].type).toBe('conflicting-duplicate');
+    expect(conflict.current.verdict).toBe('incomplete');
+  });
+
+  it('is deterministic: repeated and reordered input gives identical output', () => {
+    const input = [failedA1, greenA2, obs({ id: 900, attempt: 1, conclusion: 'cancelled' })];
+    const a = JSON.stringify(plan({ observations: input }));
+    expect(JSON.stringify(plan({ observations: [...input].reverse() }))).toBe(a);
+    expect(JSON.stringify(plan({ observations: input }))).toBe(a);
+  });
+
+  it('does not mutate its input', () => {
+    const input = { repo: REPO, workflowId: WF, rules, batch: batch(), observations: [greenA2, failedA1] };
+    const before = JSON.stringify(input);
+    planReceipt(input);
+    expect(JSON.stringify(input)).toBe(before);
+  });
+});
+
+describe('planReceipt: descendant runs', () => {
+  const descRun = obs({ id: 2000, sha: NEXT });
+  const isAncestor = (a, b) => a === b || (a === SHA && b === NEXT);
+
+  it('a descendant run verifies only when everything it added is known and outside the required invariants', () => {
+    const touching = plan({
+      batch: batch({ changedSince: ['src/tools/other.ts'] }),
+      observations: [descRun],
+      isAncestor,
+    });
+    expect(touching.current).toMatchObject({ verdict: 'incomplete', reasons: ['descendant-touches-invariant-paths'] });
+    const unknown = plan({ batch: batch({ changedSince: ['LICENSE'] }), observations: [descRun], isAncestor });
+    expect(unknown.current).toMatchObject({ verdict: 'incomplete', reasons: ['descendant-adds-unmapped-path'] });
+    const docs = plan({ batch: batch({ changedSince: ['docs/x.md'] }), observations: [descRun], isAncestor });
+    expect(docs.current).toMatchObject({ verdict: 'verified', flags: ['verified-on-descendant'] });
+  });
+
+  it('a descendant with unknown added changes cannot verify', () => {
+    const r = plan({ observations: [descRun], isAncestor });
+    expect(r.current.reasons).toContain('descendant-changes-unknown');
+  });
+});
