@@ -61,7 +61,8 @@ describe('ancestorPids', () => {
     expect(ancestorPids(10, { parentOf: (pid) => pid + 1, limit: 3 })).toEqual([11, 12, 13]);
   });
 
-  it('finds this process real parent', () => {
+  // The real walk shells out to `ps`, which Windows does not have (the exclusion is exempt there anyway).
+  it.skipIf(process.platform === 'win32')('finds this process real parent', () => {
     expect(ancestorPids(process.pid)).toContain(process.ppid);
   });
 });
