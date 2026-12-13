@@ -8,19 +8,26 @@
  * edits are published with the first row and the later rows only extend the history. The preview map is emptied BEFORE
  * the loop (`previewLayersRef.current = keptGalleryDrafts`), so after that point a draft cannot be retried.
  *
- * REACHABILITY RECEIPT (this is what the tests below prove, not assume):
+ * REACHABILITY RECEIPT (what the tests below prove, and what they only argue):
  *   - Several logical edits CAN be pending: `tempUpdateLayer` on two layers stages two (the existing
  *     `useLayer.commit.test.tsx` case pins the success shape; it is repeated here as the CONTROL because the failures
  *     below are measured against it).
  *   - The guard at the top of every loop iteration (`!isStoreMounted() || documentId/documentRevision changed`, ending
- *     in `return null`) is the only "second target refused AFTER the first was dispatched" exit. Nothing awaits inside
- *     the loop and a `COMMIT_DOCUMENT_EDIT` neither unmounts the store nor changes the document identity, which the
- *     CONTROL asserts directly (identity before === after). So that exit is NOT reachable from an ordinary producer, and
- *     no test fabricates a state in which a first edit has landed and a second is refused. Were it ever to become
- *     reachable, the repair seam is the loop in `commitDirtyTool` (plan every edit before the first dispatch, then
- *     dispatch, or return the already-published record instead of `null`).
- *   - What IS reachable is the second edit's PLANNING failing (`planHistoryAppend` throws): the code logs and falls back
- *     to a legacy history item. That contained failure is pinned below (rows, layers, selection, previews).
+ *     in `return null`) is the "second target refused AFTER the first was dispatched" exit. ARGUED, not proved: nothing
+ *     awaits inside the loop, and `COMMIT_DOCUMENT_EDIT` goes through `projectPublishedTimeline`, which never touches
+ *     `documentId` or `documentRevision` (only `REPLACE_DOCUMENT` does) and cannot unmount the store. The CONTROL
+ *     asserts the identity and the mounted flag are unchanged after one real two-edit flush, which is the observable
+ *     half of that argument. No test fabricates a state in which a first edit landed and a guard then refused a second.
+ *   - What IS reachable from a fault is the second edit's PLANNING failing (`planHistoryAppend` throws): the code logs
+ *     and records the row anyway. Pinned below, with the first-target fault as a negative control.
+ *   - BASELINE DEFECT (injected fault): if the SECOND DISPATCH itself throws (an entry the store cannot append), the
+ *     exception leaves `commitDirtyTool` after the first row landed. The preview map was already emptied, the first row
+ *     carries the layer records of ALL edits, so the second layer's pixels are published with NO history row and its
+ *     draft is gone. No ordinary producer is known to make the dispatch throw, so this is defensive scope; the test
+ *     injects the fault through a history entry whose property read throws once. REPAIR SEAM (named, not applied): the
+ *     dispatch loop at the end of `commitDirtyTool` in `useLayer.ts`; plan and validate every edit before the first
+ *     dispatch, or restore the previews and the pre-flush layer record when a later dispatch throws. The DESIRED case is
+ *     an `it.fails`, so it turns red the day the loop is repaired and whoever repairs it removes the marker.
  *   - Targets that went stale between staging and flush (layer removed, layer locked) are reachable and are refused one by
  *     one without disturbing the others.
  *   - A Filter Gallery draft is skipped by an unscoped flush (PEWORK-262) while a Brush edit staged beside it is committed.
@@ -117,6 +124,7 @@ function snapshot(result: ReturnType<typeof setup>['result']) {
   return {
     documentId: store.documentId,
     documentRevision: store.documentRevision,
+    mounted: store.isStoreMounted(),
     activeLayerId: store.activeLayerId,
     rows: store.history.map((entry) => [entry.actionName, entry.layerId]),
     rowIds: store.history.map((entry) => entry.id),
@@ -134,15 +142,13 @@ const settle = () =>
     await Promise.resolve();
   });
 
-let brushProcessor: ReturnType<typeof vi.spyOn>;
-
 beforeEach(() => {
   drawLayersToCanvas.mockClear();
   planner.override = null;
   planner.calls = 0;
-  brushProcessor = vi
-    .spyOn(toolProcessors.brush, 'imageProcessor')
-    .mockImplementation((() => () => [new OffscreenCanvas(40, 20)]) as never);
+  vi.spyOn(toolProcessors.brush, 'imageProcessor').mockImplementation((() => () => [
+    new OffscreenCanvas(40, 20),
+  ]) as never);
 });
 
 afterEach(() => {
@@ -157,6 +163,7 @@ describe('CONTROL: an ordinary two-edit flush', () => {
       result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
     });
     const before = snapshot(result);
+    const layersBefore = result.current.store.getCurrentState().layers;
     expect(before.previewIds).toEqual(['a', 'b']);
 
     act(() => {
@@ -176,10 +183,14 @@ describe('CONTROL: an ordinary two-edit flush', () => {
     expect(after.activeLayerId).toBe('a');
     // The receipt that the guard at the top of every loop iteration cannot trip in a same-tick flush: a
     // COMMIT_DOCUMENT_EDIT leaves the document identity and the mounted store exactly as it found them.
-    expect([after.documentId, after.documentRevision]).toEqual([before.documentId, before.documentRevision]);
-    // Both layer records were published by the FIRST dispatch (the later row carries no `updates`).
-    expect(result.current.store.layers.a!.bitmap).not.toBeNull();
-    expect(result.current.store.layers.b!.bitmap).not.toBeNull();
+    expect([after.documentId, after.documentRevision, after.mounted]).toEqual([
+      before.documentId,
+      before.documentRevision,
+      true,
+    ]);
+    // Both layer records were REPLACED (published), not merely still present.
+    expect(result.current.store.layers.a).not.toBe(layersBefore.a);
+    expect(result.current.store.layers.b).not.toBe(layersBefore.b);
     expect(planner.calls).toBe(2);
   });
 });
@@ -216,7 +227,7 @@ describe('BARRIER between the two dispatches', () => {
 });
 
 describe('the second logical edit cannot be planned', () => {
-  it('is contained: the row is still recorded (legacy item), both layers are published, nothing is duplicated or lost', async () => {
+  it('is contained: the row is still recorded, both layers are published, nothing is duplicated or lost', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1) }, 'a');
     act(() => {
@@ -224,6 +235,7 @@ describe('the second logical edit cannot be planned', () => {
       result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
     });
     const before = snapshot(result);
+    const layersBefore = result.current.store.getCurrentState().layers;
 
     let call = 0;
     planner.override = (real, ...args) => {
@@ -246,12 +258,13 @@ describe('the second logical edit cannot be planned', () => {
     ]);
     expect(new Set(after.rowIds).size).toBe(2);
     expect(after.historyIndex).toBe(1);
-    // No draft loss and no stranded cache: previews consumed, no layer left dirty, selection untouched.
+    // No draft loss and no stranded cache: previews consumed, no layer left dirty, active layer untouched.
     expect(after.previewIds).toEqual([]);
     expect(after.dirty).toEqual([]);
     expect(after.activeLayerId).toBe(before.activeLayerId);
     expect(after.layerIds).toEqual(before.layerIds);
-    expect(result.current.store.layers.b!.bitmap).not.toBeNull();
+    expect(result.current.store.layers.a).not.toBe(layersBefore.a);
+    expect(result.current.store.layers.b).not.toBe(layersBefore.b);
   });
 
   it('NEGATIVE CONTROL: the same fault on the FIRST target is contained the same way, so the test above is not vacuous about which call fails', async () => {
@@ -261,6 +274,7 @@ describe('the second logical edit cannot be planned', () => {
       result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
       result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
     });
+    const layersBefore = result.current.store.getCurrentState().layers;
     let call = 0;
     planner.override = (real, ...args) => {
       call += 1;
@@ -278,8 +292,8 @@ describe('the second logical edit cannot be planned', () => {
       [TOOL_ACTION, 'b'],
     ]);
     // The first row is the one that carries the layer record: it still did, so both layers are published.
-    expect(result.current.store.layers.a!.bitmap).not.toBeNull();
-    expect(result.current.store.layers.b!.bitmap).not.toBeNull();
+    expect(result.current.store.layers.a).not.toBe(layersBefore.a);
+    expect(result.current.store.layers.b).not.toBe(layersBefore.b);
   });
 });
 
@@ -367,6 +381,167 @@ describe('a target that went stale between staging and the flush', () => {
   });
 });
 
+describe('stale first target, valid second target, and the lock negative control', () => {
+  it('a removed FIRST target leaves the second edit as the only row, and it carries the layer record', async () => {
+    const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1) }, 'b');
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+    });
+    const bBefore = result.current.store.layers.b!;
+    act(() => {
+      result.current.dispatch({ type: 'BATCH_UPDATES', payload: { layers: { b: bBefore } } });
+    });
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    await settle();
+    const after = snapshot(result);
+    expect(after.rows).toEqual([[TOOL_ACTION, 'b']]);
+    expect(after.layerIds).toEqual(['b']);
+    expect(after.activeLayerId).toBe('b');
+    expect(result.current.store.layers.b).not.toBe(bBefore);
+    expect(after.previewIds).toEqual([]);
+  });
+
+  it('NEGATIVE CONTROL for the lock case: the same store update WITHOUT the lock commits both edits', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1) }, 'a');
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+    });
+    act(() => {
+      result.current.dispatch({
+        type: 'BATCH_UPDATES',
+        payload: { layers: { a: result.current.store.layers.a!, b: { ...result.current.store.layers.b! } } },
+      });
+    });
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    await settle();
+    expect(snapshot(result).rows).toEqual([
+      [TOOL_ACTION, 'a'],
+      [TOOL_ACTION, 'b'],
+    ]);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('three pending edits with the MIDDLE one planned unsuccessfully: three rows, once each, in staging order', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1), c: makeLayer('c', 2) }, 'a');
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+      result.current.layers.tempUpdateLayer({ id: 'c', toolArgs: brush(8) });
+    });
+    let call = 0;
+    planner.override = (real, ...args) => {
+      call += 1;
+      if (call === 2) throw new Error('planner failed for the middle target');
+      return real(...args);
+    };
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    await settle();
+    const after = snapshot(result);
+    expect(call).toBe(3);
+    expect(after.rows).toEqual([
+      [TOOL_ACTION, 'a'],
+      [TOOL_ACTION, 'b'],
+      [TOOL_ACTION, 'c'],
+    ]);
+    expect(new Set(after.rowIds).size).toBe(3);
+    expect(after.previewIds).toEqual([]);
+  });
+});
+
+describe('the second DISPATCH throws (injected fault; defensive scope, see the header)', () => {
+  /** A planned entry whose `actionName` read throws exactly once, which is the store's first read of it. */
+  function failSecondDispatchOnce() {
+    let call = 0;
+    let armed = true;
+    planner.override = (real, ...args) => {
+      call += 1;
+      const planned = real(...args) as { entry: Record<string, unknown> };
+      if (call !== 2) return planned;
+      return {
+        ...planned,
+        entry: {
+          ...planned.entry,
+          get actionName(): string {
+            if (armed) {
+              armed = false;
+              throw new Error('second dispatch refused');
+            }
+            return TOOL_ACTION;
+          },
+        },
+      };
+    };
+  }
+
+  function stageTwo() {
+    const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1) }, 'a');
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+    });
+    return { result, layersBefore: result.current.store.getCurrentState().layers };
+  }
+
+  function flushAndCatch(result: ReturnType<typeof setup>['result']) {
+    let thrown: unknown = null;
+    try {
+      act(() => {
+        result.current.layers.commitDirtyTool();
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    return thrown;
+  }
+
+  it('BASELINE (asserted exactly): the flush throws after row 1, the previews are gone, and layer b is published with no row', async () => {
+    const { result, layersBefore } = stageTwo();
+    failSecondDispatchOnce();
+    const thrown = flushAndCatch(result);
+    await settle();
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe('second dispatch refused');
+    const after = snapshot(result);
+    expect(after.rows).toEqual([[TOOL_ACTION, 'a']]);
+    expect(after.previewIds).toEqual([]);
+    // The ghost: b's layer record changed although no row records b.
+    expect(result.current.store.layers.b).not.toBe(layersBefore.b);
+  });
+
+  it.fails(
+    'DESIRED: the flush is all-or-nothing: either both rows exist or b is left as it was and its draft survives',
+    async () => {
+      const { result, layersBefore } = stageTwo();
+      failSecondDispatchOnce();
+      flushAndCatch(result);
+      await settle();
+      const after = snapshot(result);
+      const bothRecorded = after.rows.length === 2;
+      const bUntouchedWithDraft = result.current.store.layers.b === layersBefore.b && after.previewIds.includes('b');
+      expect(bothRecorded || bUntouchedWithDraft).toBe(true);
+    }
+  );
+
+  it('NEGATIVE CONTROL: with no injected fault the same staging records both rows, so the two cases above fail because of the fault', async () => {
+    const { result } = stageTwo();
+    const thrown = flushAndCatch(result);
+    await settle();
+    expect(thrown).toBeNull();
+    expect(snapshot(result).rows.length).toBe(2);
+  });
+});
+
 describe('a Filter Gallery draft beside a committed Brush edit', () => {
   it('the unscoped flush records the Brush edit and leaves the draft previewing, unrecorded and unpublished', async () => {
     const { result } = setup({ a: makeLayer('a', 0), g: makeLayer('g', 1) }, 'a');
@@ -388,11 +563,14 @@ describe('a Filter Gallery draft beside a committed Brush edit', () => {
       discard: () => undefined,
     });
 
-    act(() => {
-      result.current.layers.commitDirtyTool();
-    });
-    await settle();
-    unregister();
+    try {
+      act(() => {
+        result.current.layers.commitDirtyTool();
+      });
+      await settle();
+    } finally {
+      unregister();
+    }
 
     const after = snapshot(result);
     expect(after.rows).toEqual([[TOOL_ACTION, 'a']]);
@@ -423,10 +601,8 @@ describe('a Filter Gallery draft beside a committed Brush edit', () => {
     });
     await settle();
 
-    // Not owned by any gallery, the record is an ordinary preview: it leaves the preview map (flushed or refused),
-    // which is exactly what the registered case above does not allow.
+    // Not owned by any gallery, the record is an ordinary preview and leaves the preview map (whether it is flushed or
+    // refused is not what this case pins). The registered case above is the one where it stays.
     expect(Object.keys(result.current.store.previewLayers.current)).not.toContain('g');
   });
 });
-
-void brushProcessor;
