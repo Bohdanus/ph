@@ -26,6 +26,16 @@ const REVIEWED = {
       'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
     patterns: ``,
   },
+  'dispatch-validator-input-integrity.test.mjs': {
+    scope:
+      'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'ci-local-composite-failure.test.mjs': {
+    scope:
+      'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3`,
+  },
   'no-stray-backup-files.test.mjs': {
     scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
     patterns: `subprocess:execFileSync=1`,
@@ -84,6 +94,16 @@ const REVIEWED = {
     scope:
       'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
     patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
+  },
+  'ci-pinned-citation-range.test.mjs': {
+    scope:
+      'Throwaway git repositories are created and written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the citation checker under test.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
+  'check-ts-project-inventory.test.mjs': {
+    scope:
+      'Throwaway git repositories and TypeScript file lists are written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the helper script under test.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=4 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=5 subprocess:spawnSync=2`,
   },
   'ci-bisect-hardening.test.mjs': {
     scope:

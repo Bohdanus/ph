@@ -258,7 +258,15 @@ const GATE_CATEGORIES = new Set(['workflow', 'hook', 'config']);
 // Parsing git's NUL-delimited output, by position
 // ---------------------------------------------------------------------------------------------
 
+class ParseError extends Error {}
+
 function splitNul(buffer) {
+  // git ends every record with a NUL, so a stream that stops mid-record (a cut pipe, a killed child)
+  // ends on something else. Reading that last token as a record would let two streams cut at the same
+  // place agree on a path and pass for a complete inventory.
+  if (buffer.length > 0 && buffer[buffer.length - 1] !== 0) {
+    throw new ParseError('git output is not NUL-terminated, so it was cut short');
+  }
   const tokens = [];
   let start = 0;
   for (let index = 0; index < buffer.length; index += 1) {
@@ -267,11 +275,8 @@ function splitNul(buffer) {
       start = index + 1;
     }
   }
-  if (start < buffer.length) tokens.push(buffer.subarray(start));
   return tokens;
 }
-
-class ParseError extends Error {}
 
 /**
  * `diff-tree --raw -z`: `:oldmode newmode oldoid newoid STATUS NUL path NUL` and, for a rename or
@@ -283,16 +288,23 @@ export function parseRaw(buffer) {
   const entries = [];
   for (let index = 0; index < tokens.length;) {
     const meta = tokens[index].toString('latin1');
-    const match = /^:(\d{6}) (\d{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ([A-Z])(\d*)$/.exec(meta);
-    if (!match) throw new ParseError(`unexpected raw record at token ${index}`);
+    // An object id is exactly 40 (SHA-1) or 64 (SHA-256) hex digits, and both ids of a record have the same
+    // length. All-zero ids are legitimate: they stand for an absent side of an add or a delete.
+    const match =
+      /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([ACDMRTUX])(\d*)$/.exec(meta);
+    if (!match || match[3].length !== match[4].length) throw new ParseError(`unexpected raw record at token ${index}`);
     const status = match[5];
     if (match[6] !== '' && status !== 'R' && status !== 'C')
       throw new ParseError('a similarity score on a status that has none');
     const paired = status === 'R' || status === 'C';
+    // A rename or a copy always prints its similarity score, 0 to 100.
+    if (paired && (!/^\d{3}$/.test(match[6]) || Number(match[6]) > 100))
+      throw new ParseError('a rename or copy without a valid score');
     const needed = paired ? 2 : 1;
     const first = tokens[index + 1];
     const second = paired ? tokens[index + 2] : null;
     if (first === undefined || (paired && second === undefined)) throw new ParseError('raw record is missing its path');
+    if (first.length === 0 || (paired && second.length === 0)) throw new ParseError('raw record has an empty path');
     entries.push({
       status,
       score: match[6] === '' ? null : Number(match[6]),
@@ -323,15 +335,20 @@ export function parseNumstat(buffer) {
     const added = token.subarray(0, firstTab).toString('latin1');
     const deleted = token.subarray(firstTab + 1, secondTab).toString('latin1');
     // Both counts are numbers, or both are `-` (a binary file); git never prints one of each.
-    if (!/^(\d+|-)$/.test(added) || !/^(\d+|-)$/.test(deleted) || (added === '-') !== (deleted === '-')) {
+    if (!/^(0|[1-9]\d*|-)$/.test(added) || !/^(0|[1-9]\d*|-)$/.test(deleted) || (added === '-') !== (deleted === '-')) {
       throw new ParseError('numstat counts are not numbers');
     }
     const rest = token.subarray(secondTab + 1);
     const binary = added === '-' && deleted === '-';
+    // A count past 2^53 would be rounded by Number(), and two different counts would then compare equal.
+    if (!binary && (!Number.isSafeInteger(Number(added)) || !Number.isSafeInteger(Number(deleted)))) {
+      throw new ParseError('a numstat count is not a safe integer');
+    }
     if (rest.length === 0) {
       const oldPath = tokens[index + 1];
       const newPath = tokens[index + 2];
       if (oldPath === undefined || newPath === undefined) throw new ParseError('numstat rename is missing a path');
+      if (oldPath.length === 0 || newPath.length === 0) throw new ParseError('numstat rename has an empty path');
       rows.push({
         binary,
         added: binary ? null : Number(added),
