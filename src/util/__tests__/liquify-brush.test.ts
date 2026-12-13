@@ -886,6 +886,25 @@ describe('push work budget', () => {
     expect([freeze.tileCount, freeze.get(100, 80), freeze.get(110, 85)]).toEqual(frozenBefore);
   });
 
+  it('rejects a push whose planned substep count is NaN from an overflowed length times zero strength', () => {
+    // Finite, valid inputs: the displacement overflows to Infinity and Infinity * 0 is NaN, which
+    // `length === 0` does not catch. The budget check is written `!(x <= max)` so NaN fails it;
+    // a `x > max` form would admit it.
+    const dab: LiquifyDab & { mode: 'push' } = {
+      mode: 'push',
+      center: { x: 1.7e308, y: 0 },
+      previousCenter: { x: -1.7e308, y: 0 },
+      radius: 20,
+      strength: 0,
+    };
+    expect(Number.isNaN(planLiquifyPush(dab).substeps)).toBe(true);
+    const field = new SparseDisplacementField();
+    normalStroke(field);
+    const before = fieldHash(field);
+    expect(() => applyLiquifyDab(field, dab, { bounds: { width: 64, height: 64 } })).toThrow(LiquifyPushBudgetError);
+    expect(fieldHash(field)).toBe(before);
+  });
+
   it('bounds an off-canvas long drag: rejected up front instead of iterating its substeps', () => {
     const field = new SparseDisplacementField();
     const bounds = { width: 64, height: 64 };
