@@ -433,7 +433,7 @@ jobs:
             os: macos-latest
             shard: 1
             shards: 2
-            timeout: 40
+            timeout: 55
             install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
@@ -451,7 +451,7 @@ jobs:
             os: macos-latest
             shard: 2
             shards: 2
-            timeout: 40
+            timeout: 55
             install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
