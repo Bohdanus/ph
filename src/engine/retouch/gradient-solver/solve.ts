@@ -72,6 +72,11 @@ export type SolveResult = {
 };
 
 export const DEFAULT_MAX_UNKNOWNS = 4_000_000;
+/**
+ * The size of a raster the solver will look at at all, not a memory budget. Measured by the PEWORK-99 review: about
+ * 84 bytes per pixel of solver arrays (a 2000 x 2000 raster takes about 336 MB), so a raster at this limit needs about
+ * 2.1 GB. A caller that owns a memory ledger (PEWORK-90) must pass its own `maxPixels` derived from what it can reserve.
+ */
 export const DEFAULT_MAX_PIXELS = 25_000_000;
 export const DEFAULT_WORK_BUDGET = 3e8;
 
@@ -265,6 +270,22 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
 
   // The gate uses the true residual of the final iterate, not the recurrence that got us here.
   const truth = residualNorm(system, x, rhs);
+  // Finite input can still overflow inside the iteration (a tiny conductance against a huge boundary): a NaN field must
+  // never leave this function as a result, whatever the status says (PEWORK-325, review of PEWORK-99).
+  let finiteField = Number.isFinite(truth);
+  for (let i = 0; finiteField && i < total; i++) if (active[i] && !Number.isFinite(x[i])) finiteField = false;
+  if (!finiteField) {
+    return {
+      field: null,
+      receipt: receipt(
+        'refused',
+        iterations,
+        0,
+        rhsNorm,
+        'the solve produced a non-finite value (input magnitude overflowed)'
+      ),
+    };
+  }
   if (truth <= tolerance) return finish('converged', iterations);
   return finish(
     'nonconverged',

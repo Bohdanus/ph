@@ -274,6 +274,15 @@ describe('atomic reservations', () => {
     expect(codeOf(() => budget.exceedsRetainedCaps({ display: -1 }))).toBe('invalid-request');
   });
 
+  it('exceedsRetainedCaps() counts a COMMITTED pool, which is how warm pools normally live', () => {
+    const budget = make();
+    const pool = budget.reserve(req({ 'gpu-atlas': 300 }, { pooled: true }));
+    if (!pool.ok) throw new Error('pool refused');
+    expect(pool.reservation.commit()).toBe(true);
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 201 })).toMatchObject({ code: 'class-cap', availableBytes: 200 });
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 200 })).toBeNull();
+  });
+
   it('exceedsRetainedCaps() respects headroom and ignores a pool that a device loss zeroed', () => {
     const budget = make({ totalBytes: 1000, headroomBytes: 400 }); // capacity 600
     const pool = budget.reserve(req({ 'gpu-atlas': 300, 'cpu-tile-store': 100 }, { pooled: true }));
