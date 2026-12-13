@@ -23,7 +23,9 @@
  *
  * MOCKED: the encoder only. `savePsd` is a gate the test resolves or rejects by hand; `downloadBlob` and
  * `saveImageToDisk` are spies. `FileProvider`, `useFile` and the real `SaveDialog` are the real code. No browser.
- * NOT COVERED: the memory lease (PEDEC-27) lifetime across the stale completion (the lease is released in `finally` of
+ * NOT COVERED: a replacement that keeps the SAME file name (the dialog's `key` comes from it, so there is no remount and a
+ * stale failure would also surface in the still-mounted dialog through the old `handleSave` catch, which a resolver fence
+ * does not address); a second reopen before the stale completion; the memory lease (PEDEC-27) lifetime across the stale completion (the lease is released in `finally` of
  * the old request, which this file does not change), durable eligibility (PEWORK-269), the raster export path (the PSD
  * path is the one with a hand-resolvable gate; the resolver/teardown seam is the same code for every format).
  */
@@ -238,6 +240,8 @@ describe('DESIRED: the new request is untouched by an old one, and an independen
       first.gate.resolve(new ArrayBuffer(8));
     });
     await flush();
+    // The old completion really ran (otherwise "the new request is untouched" would hold vacuously).
+    expect(downloadBlob).toHaveBeenCalledTimes(1);
     expect(reopened).not.toHaveBeenCalled();
     expect(dialogIsOpen()).toBe(true);
     expect(first.settled).toHaveBeenCalledTimes(1);
@@ -255,6 +259,8 @@ describe('DESIRED: the new request is untouched by an old one, and an independen
       first.gate.reject(new Error('old encode failed'));
     });
     await flush();
+    // The old failure really ran: the stale dialog's own catch logs it.
+    expect(console.error).toHaveBeenCalledWith('Failed to save file:', new Error('old encode failed'));
     expect(reopened).not.toHaveBeenCalled();
     expect(dialogIsOpen()).toBe(true);
   });
@@ -274,12 +280,15 @@ describe('DESIRED: the new request is untouched by an old one, and an independen
       });
       await flush();
 
+      expect(downloadBlob).toHaveBeenCalledTimes(1); // the old completion ran
+      expect(dialogIsOpen()).toBe(true); // and left the new dialog usable
       fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(gates.length).toBe(2));
       await act(async () => {
         gates[1]!.resolve(new ArrayBuffer(8));
       });
+      await flush();
       expect(reopened).toHaveBeenCalledTimes(1);
       expect(reopened).toHaveBeenCalledWith({ fileName: 'new (copy)', format: 'psd' });
     }
@@ -294,6 +303,33 @@ describe('DESIRED: the new request is untouched by an old one, and an independen
     await flush();
     expect(first.settled).toHaveBeenCalledTimes(1);
     expect(first.settled).toHaveBeenCalledWith(null);
+  });
+
+  it('CONTROL (order): when the NEW export completes first, its caller gets its own result and the old completion afterwards settles nobody twice', async () => {
+    mount();
+    const first = await startExport('old.psd');
+    await pressEscape();
+    const reopened = vi.fn();
+    act(() => {
+      void filesRef.current!.openSaveImageDialog(inputFor('new.psd')).then(reopened);
+    });
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(gates.length).toBe(2));
+    await act(async () => {
+      gates[1]!.resolve(new ArrayBuffer(8));
+    });
+    await flush();
+    expect(reopened).toHaveBeenCalledTimes(1);
+    expect(reopened).toHaveBeenCalledWith({ fileName: 'new (copy)', format: 'psd' });
+
+    await act(async () => {
+      first.gate.resolve(new ArrayBuffer(8));
+    });
+    await flush();
+    expect(reopened).toHaveBeenCalledTimes(1);
+    expect(first.settled).toHaveBeenCalledTimes(1);
+    expect(downloadBlob).toHaveBeenCalledTimes(2);
   });
 
   it('NEGATIVE CONTROL: a stale completion with NO reopen in between behaves as the serial control (so the cases above fail because of the reopen)', async () => {
