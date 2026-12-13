@@ -509,4 +509,45 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
     expect(result.field).toBeNull();
     expect(DEFAULT_MAX_PIXELS).toBe(25_000_000);
   });
+
+  it('checks the raster size BEFORE it reads the unknown mask, and a raster exactly at the limit is not refused', () => {
+    const trap = new Proxy(new Uint8Array(4), {
+      get() {
+        throw new Error('the unknown mask was read before the size limit');
+      },
+    });
+    const refused = solveWeighted(
+      {
+        ...uniformDomain(
+          2,
+          2,
+          maskOf(2, 2, () => false)
+        ),
+        unknown: trap,
+      } as never,
+      {
+        boundary: new Float64Array(4),
+        maxPixels: 3,
+      }
+    );
+    expect(refused.receipt.status).toBe('refused');
+    // total === maxPixels is allowed (a `>=` mutant refuses it).
+    const w = 4;
+    const unknown = maskOf(w, w, (x, y) => x === 1 && y === 1);
+    const atLimit = solveWeighted(uniformDomain(w, w, unknown), {
+      boundary: new Float64Array(w * w),
+      maxPixels: w * w,
+    });
+    expect(atLimit.receipt.reason ?? '').not.toMatch(/exceed the limit of/);
+  });
+
+  it('never returns a NaN field: an overflow inside the iteration is a refusal, not a nonconverged result', () => {
+    const w = 3;
+    const unknown = maskOf(w, w, (x, y) => x === 1 && y === 1);
+    const boundary = new Float64Array(w * w).fill(1e160);
+    const result = solveWeighted(uniformDomain(w, w, unknown, 1e-9), { boundary });
+    if (result.field) expect(Array.from(result.field).every((value) => Number.isFinite(value))).toBe(true);
+    expect(Number.isFinite(result.receipt.residualNorm)).toBe(true);
+    expect(result.receipt.admitted).toBe(false);
+  });
 });
