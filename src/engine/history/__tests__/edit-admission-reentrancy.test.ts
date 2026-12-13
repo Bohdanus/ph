@@ -71,7 +71,7 @@ describe('serial positive controls (the contract holds without re-entrancy)', ()
     expect(log.settled).toHaveLength(2);
   });
 
-  it('a commit re-entered from INSIDE append (the committing boundary) returns the first outcome and appends once', async () => {
+  it('a commit re-entered from INSIDE append is held by the committing guard: first outcome, one append (observes the guard, not the claim)', async () => {
     const admission = new EditAdmission(host);
     const log = newLog();
     const operation = prepared(admission, logging(log));
@@ -147,20 +147,37 @@ describe('serial positive controls (the contract holds without re-entrancy)', ()
     expect(log.appends).toEqual([]);
   });
 
-  it('a begin made from inside the append boundary cannot interrupt it; one operation remains once it settles', async () => {
+  it('a begin made from inside the append boundary cannot interrupt it: two are pending DURING the append, one after (rule 4 holds outside the boundary only)', async () => {
     const admission = new EditAdmission(host);
     const log = newLog();
     const old = prepared(admission, logging(log));
     let nested: EditOperation | null = null;
+    let pendingDuring = -1;
     const outcome = await old.commit(() => {
       log.appends.push('old');
       nested = admission.begin();
+      pendingDuring = admission.pendingCount;
     });
     expect(outcome).toMatchObject({ status: 'committed' });
     expect(nested).not.toBeNull();
     expect(log.aborts).toEqual([]); // the committing operation was not aborted
+    expect(pendingDuring).toBe(2);
     expect(admission.pendingCount).toBe(1);
     // The header does not say how the nested begin relates to the one being appended: no winner is asserted here.
+  });
+
+  it('a dispose made from inside the append boundary cannot interrupt it: the append completes, then nothing is pending', async () => {
+    const admission = new EditAdmission(host);
+    const log = newLog();
+    const operation = prepared(admission, logging(log));
+    const outcome = await operation.commit(() => {
+      log.appends.push('x');
+      admission.dispose();
+    });
+    expect(outcome).toMatchObject({ status: 'committed' });
+    expect(log.appends).toEqual(['x']);
+    expect(admission.isDisposed).toBe(true);
+    expect(admission.pendingCount).toBe(0);
   });
 });
 
@@ -179,10 +196,9 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when edit-admission.ts i
         },
       });
       const outcome = await first;
-      expect(outcome).toMatchObject({ status: 'committed', durability: 'recoverable' });
+      expect(outcome).toMatchObject({ status: 'committed' });
       expect(await duplicate!).toBe(outcome);
       expect(log.appends).toEqual(['first']);
-      expect(log.aborts).toEqual([]);
     }
   );
 
@@ -190,11 +206,46 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when edit-admission.ts i
     const admission = new EditAdmission(host);
     const created: Array<EditOperation | null> = [];
     admission.begin({ onAbort: () => created.push(admission.begin()) });
-    const outer = admission.begin();
-    expect(outer).not.toBeNull();
-    expect(created[0]).not.toBeNull();
+    admission.begin();
+    expect(created).toHaveLength(1); // the nested begin ran; which of the two survives is not specified, only the count
     expect(admission.pendingCount).toBeLessThanOrEqual(1);
   });
+
+  it.fails(
+    'a host callback that re-enters commit during the first identity check cannot cause a second append (rule 1)',
+    async () => {
+      const armed = { on: false };
+      const log = newLog();
+      const ref: { op?: EditOperation } = {};
+      const reentrantHost: EditAdmissionHost = {
+        readIdentity: () => {
+          if (armed.on) {
+            armed.on = false;
+            void ref.op!.commit(() => log.appends.push('inner'));
+          }
+          return identity;
+        },
+      };
+      const admission = new EditAdmission(reentrantHost);
+      ref.op = prepared(admission, logging(log));
+      armed.on = true;
+      await ref.op.commit(() => log.appends.push('outer'));
+      expect(log.appends).toHaveLength(1);
+    }
+  );
+
+  it.fails(
+    'begin returns an operation on the LIVE identity even when the superseded operation rollback moved it (header: begin on the live identity)',
+    () => {
+      const live = { value: identity };
+      const movingHost: EditAdmissionHost = { readIdentity: () => live.value };
+      const admission = new EditAdmission(movingHost);
+      admission.begin({ onAbort: () => void (live.value = { ...live.value, layerRevision: 8 }) });
+      const next = admission.begin();
+      expect(next).not.toBeNull();
+      expect(next!.isCurrent()).toBe(true);
+    }
+  );
 
   it.fails(
     'dispose from inside the superseded operation onAbort leaves nothing live and begins nothing (rule 4)',
