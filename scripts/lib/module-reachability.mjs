@@ -108,9 +108,15 @@ export function importSpecifiers(source) {
 export const runtimeSpecifiers = (source) => importSpecifiers(source).runtime;
 
 /** The file `specifier` names from `importer`, or null (a package, or a file not in `known`). */
-export function resolveSpecifier(importer, specifier, known) {
-  if (!specifier.startsWith('.')) return null;
-  const base = path.posix.normalize(path.posix.join(path.posix.dirname(importer), specifier));
+export function resolveSpecifier(importer, rawSpecifier, known) {
+  // A bundler suffix (`./w.ts?worker`, `./a.svg?url`, `#frag`) names the same file.
+  const specifier = rawSpecifier.replace(/[?#].*$/, '');
+  // `@/x` is `src/x`: tsconfig.app.json paths and the vite `@` alias say so.
+  const aliased = specifier.startsWith('@/');
+  if (!aliased && !specifier.startsWith('.')) return null;
+  const base = aliased
+    ? path.posix.normalize(`src/${specifier.slice(2)}`)
+    : path.posix.normalize(path.posix.join(path.posix.dirname(importer), specifier));
   const candidates = [base];
   // `./a.js` written for a `./a.ts` source, as ESM TypeScript does.
   const jsLike = base.match(/^(.*)\.(m?js|jsx)$/);
