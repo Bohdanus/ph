@@ -105,7 +105,7 @@ export function inspectLockFilesystem(pathname, platform = process.platform) {
 }
 
 function classCapacity(className, env) {
-  if (className === 'e2e' || className === 'land') return 1;
+  if (className === 'e2e' || className === 'land' || className === 'suite') return 1;
   if (className === 'heavy') return heavySlotCount(env);
   throw new Error(`unknown lock class ${JSON.stringify(className)}`);
 }
@@ -873,5 +873,5 @@ export async function acquireMany(classes, options = {}) {
 export function listHolders({ className, cwd = process.cwd(), env = process.env } = {}) {
   const root = lockRoot(cwd, env);
   if (className) return readHolderFiles(root, className);
-  return ['e2e', 'heavy', 'land'].flatMap((name) => readHolderFiles(root, name));
+  return ['e2e', 'heavy', 'land', 'suite'].flatMap((name) => readHolderFiles(root, name));
 }
