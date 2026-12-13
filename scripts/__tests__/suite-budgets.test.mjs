@@ -117,6 +117,7 @@ const BUDGETED = [
   'path-identity.test.mjs',
   'pin-playwright-browser-config.test.mjs',
   'ph-heavy-protection.test.mjs',
+  'suite-exclusion.test.mjs',
   'ph-lock.test.mjs',
   'publication-guard.test.mjs',
   'quiet-command.test.mjs',

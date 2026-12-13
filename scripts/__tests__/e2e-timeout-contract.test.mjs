@@ -169,12 +169,12 @@ describe('E2E timeout contract', () => {
 
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
-      "globalTimeout: ci ? (process.platform === 'darwin' ? 45 : 20) * 60_000 : 45 * 60_000,",
-      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 45\n          : 20) * 60_000\n      : 45 * 60_000,"
+      "globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
+      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
     );
 
     expect(multilineConfig).not.toBe(playwrightConfig);
-    expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 45, other: 20 });
+    expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 30, other: 20 });
   });
 
   it('uses the shared CI predicate and worker policy in the test runners', () => {
@@ -257,6 +257,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/ph-lock.test.mjs': 11,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
+      'scripts/__tests__/suite-exclusion.test.mjs': 1,
       'scripts/__tests__/windows-command-shim.test.mjs': 1,
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
     });
@@ -304,18 +305,10 @@ describe('E2E timeout contract', () => {
     const matrix = readCiE2EMatrix();
     const playwrightTimeouts = readPlaywrightCiTimeouts();
 
-    expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual([
-      'linux/shard-1',
-      'linux/shard-2',
-      'linux/shard-3',
-      'linux/shard-4',
-      'macos/shard-1',
-      'macos/shard-2',
-      'windows/shard-1',
-      'windows/shard-2',
-      'windows/shard-3',
-      'windows/shard-4',
-    ]);
+    const expectedMatrix = ['linux', 'macos', 'windows'].flatMap((platform) =>
+      Array.from({ length: 8 }, (_, index) => `${platform}/shard-${index + 1}`)
+    );
+    expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual(expectedMatrix.sort());
     expect(readPlaywrightRunCommands(job)).toEqual([
       'npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
     ]);
@@ -328,7 +321,7 @@ describe('E2E timeout contract', () => {
           macos: 'macos-latest',
         }[entry.platform]
       );
-      expect(entry.shards).toBe({ linux: 4, windows: 4, macos: 2 }[entry.platform]);
+      expect(entry.shards).toBe(8);
       expect(entry.installCommand).toBe(
         entry.platform === 'linux'
           ? 'npx playwright install-deps chromium && npm run test:e2e:install'

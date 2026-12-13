@@ -5,6 +5,7 @@ import { CHROME_FOR_TESTING_VERSION } from '../scripts/chrome-for-testing.ts';
 import { isCi } from '../scripts/lib/ci-flag.mjs';
 import { inspectLaunchedBrowserVersion } from './global-setup/browser-version.ts';
 import { recordRawPlaywrightInvocation, recordRawPlaywrightUiInvocation } from './global-setup/lock-warning.ts';
+import { assertSuiteSlotHeld } from '../scripts/lib/ph-lock/suite-exclusion.mjs';
 
 export { recordRawPlaywrightUiInvocation };
 
@@ -818,6 +819,16 @@ export function resolvedWebServerUrl(config: Pick<FullConfig, 'webServer'>): str
 }
 
 export default async function globalSetup(config: FullConfig): Promise<void> {
+  // A run that is not inside the suite queue is refused outright, before anything is recorded or warmed up: an e2e run
+  // beside a full unit-test run, or beside another e2e run, does not fit in this machine's memory. Vitest sets
+  // VITEST, and its own unit tests call this function directly.
+  if (!process.env.VITEST) {
+    assertSuiteSlotHeld({
+      what: 'a Playwright run',
+      use: '`npm run test:e2e -- <specs>`, not `npx playwright test`',
+      small: 'Every e2e run needs the slot, however small.',
+    });
+  }
   // Record unlocked raw invocations before a guard can refuse them.
   recordRawPlaywrightInvocation();
   // Apply safety refusals before warm-up, so a rejected run spends no Vite transform cost.

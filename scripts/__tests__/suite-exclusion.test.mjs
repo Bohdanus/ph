@@ -1,0 +1,315 @@
+/**
+ * A full unit-test run and an e2e run must never overlap on the local machine (18 GB). `suite` is a capacity-1 lock
+ * class taken by every whole-suite entrypoint, and the tools themselves refuse to run outside it. These tests use the
+ * real `ph-heavy` entrypoint and the real lock in a temporary PH_LOCK_DIR, plus the real vitest refusal.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { acquire } from '../lib/ph-lock/index.mjs';
+import {
+  ancestorPids,
+  assertSuiteSlotHeld,
+  SUITE_CLASS,
+  SUITE_LABELS,
+  SuiteExclusionError,
+  suiteExclusionRequired,
+  suiteHeldByAncestor,
+  WIDE_RUN_FILE_LIMIT,
+} from '../lib/ph-lock/suite-exclusion.mjs';
+import { guardWideRun } from '../vitest-suite-guard.mjs';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
+const HEAVY = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
+const HAS_LOCKS = process.platform === 'linux' || process.platform === 'darwin';
+
+describe('suiteExclusionRequired', () => {
+  it('applies to local linux and darwin only', () => {
+    expect(suiteExclusionRequired({}, 'darwin')).toBe(true);
+    expect(suiteExclusionRequired({}, 'linux')).toBe(true);
+    expect(suiteExclusionRequired({}, 'win32')).toBe(false);
+    expect(suiteExclusionRequired({ CI: 'true' }, 'linux')).toBe(false);
+    expect(suiteExclusionRequired({ CI: '1' }, 'darwin')).toBe(false);
+    expect(suiteExclusionRequired({ CI: '0' }, 'darwin')).toBe(true);
+  });
+
+  it('names exactly the whole-suite ph-heavy labels', () => {
+    expect([...SUITE_LABELS].sort()).toEqual(['gate:push', 'test', 'test:e2e:unit', 'test:e2e:unit:coverage']);
+    for (const light of ['tsc', 'build', 'dist', 'gate:commit', 'gate:verify', 'test:performance']) {
+      expect(SUITE_LABELS.has(light)).toBe(false);
+    }
+  });
+});
+
+describe('ancestorPids', () => {
+  it('walks the parent chain nearest first and stops at init', () => {
+    const parents = new Map([
+      [400, 300],
+      [300, 200],
+      [200, 1],
+    ]);
+    expect(ancestorPids(400, { parentOf: (pid) => parents.get(pid) ?? null })).toEqual([300, 200]);
+  });
+
+  it('stops on a cycle and at the hop limit', () => {
+    expect(ancestorPids(5, { parentOf: (pid) => (pid === 5 ? 6 : 5) })).toEqual([6]);
+    expect(ancestorPids(10, { parentOf: (pid) => pid + 1, limit: 3 })).toEqual([11, 12, 13]);
+  });
+
+  // The real walk shells out to `ps`, which Windows does not have (the exclusion is exempt there anyway).
+  it.skipIf(process.platform === 'win32')('finds this process real parent', () => {
+    expect(ancestorPids(process.pid)).toContain(process.ppid);
+  });
+});
+
+describe('suiteHeldByAncestor', () => {
+  const holder = (pid, extra = {}) => ({ id: `h-${pid}`, pid, startToken: `t-${pid}`, cmd: `cmd ${pid}`, ...extra });
+  const check = (holders, options = {}) =>
+    suiteHeldByAncestor({
+      pid: 40,
+      holdersOf: () => holders,
+      ancestorsOf: () => [30, 20],
+      tokenOf: (pid) => `t-${pid}`,
+      ...options,
+    });
+
+  it('is held when a live holder is an ancestor', () => {
+    expect(check([holder(20)])).toMatchObject({ held: true, holder: { pid: 20 } });
+    expect(check([holder(40)]).held, 'the process itself counts').toBe(true);
+  });
+
+  it('is not held with no holder, or a holder that is not an ancestor', () => {
+    expect(check([])).toMatchObject({ held: false, reason: expect.stringContaining('no process holds') });
+    const other = check([holder(99)]);
+    expect(other.held).toBe(false);
+    expect(other.reason).toContain('held by someone else (cmd 99)');
+  });
+
+  it('does not trust a recycled pid whose start token differs', () => {
+    expect(check([holder(20, { startToken: 'other' })]).held).toBe(false);
+  });
+
+  it('is not held when the lock directory cannot be read', () => {
+    const result = check([], {
+      holdersOf: () => {
+        throw new Error('no such directory');
+      },
+    });
+    expect(result).toMatchObject({ held: false, reason: expect.stringContaining('no such directory') });
+  });
+
+  it('is not satisfied by an environment variable', () => {
+    const result = check([], { env: { PH_HEAVY_HELD: '1', PH_E2E_LOCK_HELD: '1', PH_SUITE_HELD: '1' } });
+    expect(result.held).toBe(false);
+  });
+});
+
+describe('assertSuiteSlotHeld', () => {
+  const held = () => ({ held: true, holder: { pid: 1 } });
+  const notHeld = () => ({ held: false, reason: 'no process holds the suite slot' });
+
+  it('is exempt in CI and on Windows without looking at any lock', () => {
+    const check = vi.fn(notHeld);
+    expect(assertSuiteSlotHeld({ what: 'x', use: 'y', env: { CI: 'true' }, platform: 'linux', check })).toEqual({
+      exempt: true,
+    });
+    expect(assertSuiteSlotHeld({ what: 'x', use: 'y', env: {}, platform: 'win32', check })).toEqual({ exempt: true });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('passes when the slot is held and refuses, naming the right command, when it is not', () => {
+    expect(assertSuiteSlotHeld({ what: 'x', use: 'y', env: {}, platform: 'darwin', check: held }).exempt).toBe(false);
+    let error;
+    try {
+      assertSuiteSlotHeld({ what: 'a vitest run', use: '`npm test`', env: {}, platform: 'darwin', check: notHeld });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(SuiteExclusionError);
+    expect(error.message).toContain('REFUSED: a vitest run must not run outside the suite queue');
+    expect(error.message).toContain('Use `npm test`.');
+    expect(error.message).toContain('no environment-variable or flag bypass');
+    expect(error.message).toContain(`up to ${WIDE_RUN_FILE_LIMIT} spec files`);
+  });
+
+  it('lets a caller replace the small-run sentence (an e2e run has no small exemption)', () => {
+    expect(() =>
+      assertSuiteSlotHeld({ what: 'x', use: 'y', small: 'No exceptions.', env: {}, platform: 'linux', check: notHeld })
+    ).toThrow(/No exceptions\./);
+  });
+});
+
+describe('guardWideRun (vitest globalSetup)', () => {
+  const notHeld = () => ({ held: false, reason: 'no process holds the suite slot' });
+  const local = { env: {}, platform: 'linux', check: notHeld };
+
+  it('lets a focused run through and refuses a wide or unmeasurable one', async () => {
+    expect(await guardWideRun({ count: 1, ...local })).toMatchObject({ exempt: true });
+    expect(await guardWideRun({ count: WIDE_RUN_FILE_LIMIT, ...local })).toMatchObject({ exempt: true });
+    await expect(guardWideRun({ count: WIDE_RUN_FILE_LIMIT + 1, ...local })).rejects.toThrow(/over 25 spec files/);
+    await expect(guardWideRun({ count: 704, ...local })).rejects.toThrow(/REFUSED/);
+    await expect(guardWideRun({ count: null, ...local })).rejects.toThrow(/could not be determined/);
+  });
+
+  it('is exempt in CI and passes a wide run that holds the slot', async () => {
+    expect(await guardWideRun({ count: 704, env: { CI: 'true' }, platform: 'linux', check: notHeld })).toEqual({
+      exempt: true,
+    });
+    const held = () => ({ held: true, holder: { pid: 1 } });
+    expect((await guardWideRun({ count: 704, env: {}, platform: 'darwin', check: held })).exempt).toBe(false);
+  });
+});
+
+describe.skipIf(!HAS_LOCKS)('the real queue', () => {
+  let dir;
+  const children = [];
+  const env = (extra = {}) => ({
+    ...process.env,
+    CI: '',
+    PH_HEAVY_HELD: '',
+    PH_HEAVY_SLOTS: '3',
+    PH_HEAVY_REQUIRE_PROTECTION: '',
+    PH_LOCK_MAX_WAIT: '',
+    PH_LOCK_DIR: path.join(dir, 'locks'),
+    ...extra,
+  });
+  const read = (name) => (existsSync(path.join(dir, name)) ? readFileSync(path.join(dir, name), 'utf8') : '');
+  const waitFor = async (name, ms = 20_000) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      if (existsSync(path.join(dir, name))) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`timed out waiting for ${name}`);
+  };
+  const lines = (name) => read(name).split('\n').filter(Boolean);
+  const probeSource = (marker) =>
+    `import { suiteHeldByAncestor } from ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/ph-lock/suite-exclusion.mjs'))};` +
+    `import { appendFileSync } from 'node:fs';` +
+    `appendFileSync(${JSON.stringify(path.join(dir, marker))}, JSON.stringify({ held: suiteHeldByAncestor({ cwd: ${JSON.stringify(REPO_ROOT)} }).held }) + '\\n');`;
+  const runHeavy = (label, source, extra = {}) =>
+    spawnSync(process.execPath, [HEAVY, label, '--', process.execPath, '--input-type=module', '-e', source], {
+      cwd: REPO_ROOT,
+      env: env(extra),
+      encoding: 'utf8',
+      timeout: 40_000,
+    });
+  const startHeavy = (label, source, extra = {}) => {
+    const child = spawn(process.execPath, [HEAVY, label, '--', process.execPath, '--input-type=module', '-e', source], {
+      cwd: REPO_ROOT,
+      env: env(extra),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    return child;
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'suite-excl-'));
+    mkdirSync(path.join(dir, 'locks'), { recursive: true });
+  });
+  afterEach(() => {
+    for (const child of children.splice(0)) child.kill('SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a whole-suite label holds the suite slot while its command runs, and a light label does not', () => {
+    const suite = runHeavy('test', probeSource('suite-probe'));
+    expect(suite.status, suite.stderr).toBe(0);
+    expect(lines('suite-probe')).toEqual(['{"held":true}']);
+    const light = runHeavy('tsc', probeSource('light-probe'));
+    expect(light.status, light.stderr).toBe(0);
+    expect(lines('light-probe')).toEqual(['{"held":false}']);
+  });
+
+  it('an exported PH_HEAVY_HELD=1 is not believed: the suite slot is taken anyway', () => {
+    const result = runHeavy('test', probeSource('spoof-probe'), { PH_HEAVY_HELD: '1' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('reusing the caller');
+    expect(lines('spoof-probe')).toEqual(['{"held":true}']);
+  });
+
+  it('a nested whole-suite label reuses the slot its ancestor really holds', () => {
+    const inner = `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'test:e2e:unit', '--', process.execPath, '--input-type=module', '-e', ${JSON.stringify(probeSource('nested-probe'))}], { env: process.env, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
+    const outer = runHeavy('gate:push', inner);
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(outer.stdout).toContain('reusing the caller');
+    expect(lines('nested-probe')).toEqual(['{"held":true}']);
+  });
+
+  it('two whole-suite runs are serialised even though three heavy slots are free', async () => {
+    const blocker = `import { appendFileSync, existsSync } from 'node:fs'; appendFileSync(${JSON.stringify(path.join(dir, 'order'))}, 'first-start\\n'); while (!existsSync(${JSON.stringify(path.join(dir, 'release'))})) await new Promise((r) => setTimeout(r, 50)); appendFileSync(${JSON.stringify(path.join(dir, 'order'))}, 'first-end\\n');`;
+    const second = `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(path.join(dir, 'order'))}, 'second-start\\n');`;
+    const first = startHeavy('test', blocker);
+    await waitFor('order');
+    const other = startHeavy('test:e2e:unit', second);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    expect(lines('order'), 'the second suite must be waiting, not running beside the first').toEqual(['first-start']);
+    writeFileSync(path.join(dir, 'release'), 'go');
+    await Promise.all([first, other].map((child) => new Promise((resolve) => child.once('close', resolve))));
+    expect(lines('order')).toEqual(['first-start', 'first-end', 'second-start']);
+  });
+
+  it('a suite label whose slot cannot be had is DEFERRED (75) and starts nothing; a light label is not blocked', async () => {
+    const blocker = await acquire(SUITE_CLASS, { env: env(), cwd: REPO_ROOT, log: () => {} });
+    expect(blocker.protected).toBe(true);
+    try {
+      const refused = runHeavy('test', probeSource('refused-probe'), { PH_LOCK_MAX_WAIT: '1s' });
+      expect(refused.status).toBe(75);
+      expect(refused.stderr).toContain('DEFERRED');
+      expect(read('refused-probe'), 'zero starts').toBe('');
+      const light = runHeavy('build', probeSource('light-while-suite'), { PH_LOCK_MAX_WAIT: '5s' });
+      expect(light.status, light.stderr).toBe(0);
+      expect(lines('light-while-suite'), 'the light command ran beside the suite holder').toHaveLength(1);
+    } finally {
+      await blocker.release();
+    }
+  });
+
+  it.each([
+    ['vitest.config.ts', 'src/util/__tests__'],
+    ['vitest.e2e.config.ts', 'e2e'],
+  ])('a bare `vitest run` over a wide scope is refused with %s (exit 75, nothing runs)', (config, filter) => {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--config', config, filter],
+      { cwd: REPO_ROOT, env: env(), encoding: 'utf8', timeout: 50_000 }
+    );
+    expect(result.status).toBe(75);
+    const output = result.stdout + result.stderr;
+    expect(output).toContain('REFUSED: a vitest run over');
+    expect(output).toContain('npm test');
+    expect(output).not.toMatch(/Test Files\s+\d+ passed/);
+  });
+});
+
+describe('wiring', () => {
+  const read = (file) => readFileSync(path.join(REPO_ROOT, file), 'utf8');
+
+  it('both vitest configs and the Playwright globalSetup carry the guard', () => {
+    for (const config of ['vitest.config.ts', 'vitest.e2e.config.ts']) {
+      expect(read(config)).toContain("globalSetup: ['./scripts/vitest-suite-guard.mjs']");
+    }
+    const setup = read('e2e/global-setup.ts');
+    expect(setup).toMatch(/assertSuiteSlotHeld\(\{\s+what: 'a Playwright run'/);
+    expect(setup, 'only vitest’s own unit tests of this file are exempt').toMatch(
+      /if \(!process\.env\.VITEST\) \{\s+assertSuiteSlotHeld/
+    );
+    expect(setup.indexOf('assertSuiteSlotHeld({')).toBeLessThan(setup.indexOf('recordRawPlaywrightInvocation();'));
+  });
+
+  it('e2e-run takes suite, then e2e, then heavy', () => {
+    expect(read('scripts/e2e-run/lock.mjs')).toContain("acquireMany(['suite', 'e2e', 'heavy'], options)");
+  });
+
+  it('ph-heavy takes suite before heavy and ignores an unverified PH_HEAVY_HELD on a suite label', () => {
+    const source = read('scripts/ph-heavy.mjs');
+    expect(source).toContain("acquireMany(['suite', 'heavy'], options)");
+    expect(source).toMatch(/suiteHeldByAncestor\(\{ cwd: process\.cwd\(\) \}\)\.held/);
+  });
+});

@@ -36,12 +36,14 @@ const env = (extra = {}) => ({
   ...extra,
 });
 const starts = () => (existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(Boolean).length : 0);
-const runHeavy = (extra) =>
+// `gate:push` is a whole-suite label and now also requires the `suite` slot (so it never starts unprotected on a local
+// linux/darwin machine); the controls that still expect an unprotected start use a label that is not one.
+const runHeavy = (extra, label = 'gate:push') =>
   spawnSync(
     process.execPath,
     [
       HEAVY,
-      'gate:push',
+      label,
       '--',
       process.execPath,
       '-e',
@@ -108,7 +110,7 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
 
   it('control: the same unavailable lock WITHOUT the requirement still runs unprotected (non-publishing work is unchanged)', () => {
     writeFileSync(path.join(dir, 'blocker'), 'not a directory');
-    const result = runHeavy({ PH_LOCK_DIR: path.join(dir, 'blocker', 'locks') });
+    const result = runHeavy({ PH_LOCK_DIR: path.join(dir, 'blocker', 'locks') }, 'tsc');
     expect(result.status).toBe(0);
     expect(starts()).toBe(1);
   });
@@ -128,7 +130,7 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
     'control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)',
     async () => {
       await holdSlot();
-      const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' });
+      const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' }, 'tsc');
       expect(result.status).toBe(0);
       expect(starts()).toBe(1);
     }
@@ -185,7 +187,7 @@ describe('protection failure policy (registration failure cannot be induced dete
 
   it('ph-heavy routes its registration-failure branch through that policy (guards against a bypass)', () => {
     const source = readFileSync(HEAVY, 'utf8');
-    expect(source).toMatch(/protectionFailureAction\(\{ requireProtection \}\) === 'defer'/);
+    expect(source).toMatch(/protectionFailureAction\(\{ requireProtection: mustProtect \}\) === 'defer'/);
     expect(source).not.toMatch(/if \(requireProtection\) \{\s*deferred = 'process group/);
   });
 });
