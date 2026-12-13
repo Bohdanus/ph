@@ -90,6 +90,11 @@ const REVIEWED = {
       'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-ledger-shadow.test.mjs': {
+    scope:
+      'Pure planner calls over in-memory observations and one committed, slimmed observer-report fixture that is only read; no filesystem writes, network or subprocess operations.',
+    patterns: ``,
+  },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
     patterns: `subprocess:spawnSync=2`,
