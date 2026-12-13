@@ -90,6 +90,11 @@ const REVIEWED = {
       'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
     patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
   },
+  'ci-pinned-citation-range.test.mjs': {
+    scope:
+      'Throwaway git repositories are created and written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the citation checker under test.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
   'ci-bisect-hardening.test.mjs': {
     scope:
       'Throwaway git repositories and a bisect wrapper script are written only inside unique OS temporary directories created by the shared fixture and removed afterwards; spawned children are the bisect CLI with fixed arguments and bash running that temporary wrapper.',

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { writeSync } from 'node:fs';
 
 import {
   citationsInAddedComments,
@@ -12,6 +13,7 @@ import {
   isMarkupCommentFile,
   isYamlCommentFile,
 } from './lib/citations/added-comments.mjs';
+import { classifyCitationRange } from './lib/citations/range.mjs';
 
 const git = (args, options = {}) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
@@ -23,6 +25,17 @@ if (baseIndex === -1) {
 } else {
   const base = process.argv[baseIndex + 1];
   if (!base || base.startsWith('--')) throw new Error('Expected a commit or ref after --base.');
+  // `base...HEAD` is empty when HEAD does not follow the base (a pinned dispatch checkout against a moving
+  // origin/main that has caught up). That shows no citation because it shows no range, so say so; with
+  // `--strict-range` refuse it rather than pass.
+  const range = classifyCitationRange((args) => git(args), base);
+  if (range.status === 'unverified') {
+    const message =
+      `UNVERIFIED citation comparison: ${range.reason}. ` +
+      'Pass the attributed batch base that precedes HEAD; a moving origin/main is not one.\n';
+    writeSync(2, message);
+    if (process.argv.includes('--strict-range')) process.exit(3);
+  }
   diff = git(['diff', '--unified=0', '--no-color', '--diff-filter=ACMR', `${base}...HEAD`, '--']);
 }
 const additions = addedLinesByFile(diff);
