@@ -4,6 +4,8 @@ import {
   CLONE_ANISOTROPY_LIMIT,
   CLONE_MAX_ANISOTROPY,
   CLONE_MAX_MIP_LEVEL,
+  CLONE_MINIFY_FULL,
+  CLONE_MINIFY_THRESHOLD,
   ClonePyramid,
   cloneFootprint,
   cloneMapping,
@@ -929,5 +931,468 @@ describe('blendBand validation (review PEMSG-559 nit)', () => {
     const reversed = sample(pyramid, mapping, 8, 8, { blendBand: [2, 1] });
     const standard = sample(pyramid, mapping, 8, 8);
     expect(reversed).toEqual(standard);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// PEWORK-130: transformed Clone sampling. The resampler is admitted only when the footprint of a
+// sheared or mirrored source is the true singular-value ellipse, with its axes in SOURCE space.
+// ---------------------------------------------------------------------------------------------
+
+type Matrix2 = readonly [duDx: number, duDy: number, dvDx: number, dvDy: number];
+
+/** A map whose Jacobian is `m` everywhere: `(u, v) = m * (x, y) + (tx, ty)`. */
+function affine(m: Matrix2, tx = 0, ty = 0): Homography {
+  return { a: m[0], b: m[1], c: tx, d: m[2], e: m[3], f: ty, g: 0, h: 0, i: 1 };
+}
+
+/**
+ * `J = U diag(s1, s2) V^T`, with U the rotation by `u` and V the rotation by `v`, whose second column is negated
+ * when `mirror` is set (so the map reverses orientation). The major axis in source space is `(cos u, sin u)`.
+ */
+function fromSvd(u: number, s1: number, s2: number, v: number, mirror = false): Matrix2 {
+  const cu = Math.cos(u);
+  const su = Math.sin(u);
+  const cv = Math.cos(v);
+  const sv = Math.sin(v);
+  const m = mirror ? -1 : 1;
+  return [
+    cu * s1 * cv + m * su * s2 * sv,
+    cu * s1 * sv - m * su * s2 * cv,
+    su * s1 * cv - m * cu * s2 * sv,
+    su * s1 * sv + m * cu * s2 * cv,
+  ];
+}
+
+/** |cos| of the angle between two unit vectors (a direction has no sign). */
+function alignment(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  return Math.abs(a.x * b.x + a.y * b.y);
+}
+
+describe('footprints of sheared and mirrored sources (PEWORK-130)', () => {
+  const golden = (1 + Math.sqrt(5)) / 2;
+  const unit = (x: number, y: number) => ({ x: x / Math.hypot(x, y), y: y / Math.hypot(x, y) });
+
+  it('J = [[1, 1], [0, 1]]: golden-ratio singular values, and a major axis that is NOT the right singular vector', () => {
+    const footprint = cloneFootprint(1, 1, 0, 1);
+    expect(footprint.rhoMax).toBeCloseTo(golden, 12);
+    expect(footprint.rhoMin).toBeCloseTo(1 / golden, 12);
+    // Source-space axis: dominant eigenvector of J J^T = [[2, 1], [1, 1]], which is (1, 1 / golden).
+    expect(alignment(footprint.major, unit(1, 1 / golden))).toBeCloseTo(1, 12);
+    // The dominant eigenvector of J^T J = [[1, 1], [1, 2]] is (1, golden): the direction in the DESTINATION that
+    // stretches most. It is 26.6 degrees away, and using it as a source axis is the mistake to keep out.
+    const rightVector = unit(1, golden);
+    expect(alignment(footprint.major, rightVector)).toBeCloseTo(
+      2 / Math.sqrt((1 + 1 / golden ** 2) * (1 + golden ** 2)),
+      12
+    );
+    expect(alignment(footprint.major, rightVector)).toBeLessThan(0.9);
+    // U = J V / sigma: pushing the right singular vector through J lands on the major axis.
+    const pushed = unit(1 * rightVector.x + 1 * rightVector.y, 0 * rightVector.x + 1 * rightVector.y);
+    expect(alignment(footprint.major, pushed)).toBeCloseTo(1, 12);
+  });
+
+  it('the transposed shear and a mirrored shear have the axes of their own J J^T', () => {
+    // J = [[1, 0], [1, 1]]: J J^T = [[1, 1], [1, 2]], dominant eigenvector (1, golden).
+    const transposed = cloneFootprint(1, 0, 1, 1);
+    expect(transposed.rhoMax).toBeCloseTo(golden, 12);
+    expect(transposed.rhoMin).toBeCloseTo(1 / golden, 12);
+    expect(alignment(transposed.major, unit(1, golden))).toBeCloseTo(1, 12);
+    // J = [[1, 1], [0, -1]] (determinant -1): J J^T = [[2, -1], [-1, 1]], dominant eigenvector (1, -1 / golden).
+    const mirrored = cloneFootprint(1, 1, 0, -1);
+    expect(mirrored.rhoMax).toBeCloseTo(golden, 12);
+    expect(mirrored.rhoMin).toBeCloseTo(1 / golden, 12);
+    expect(alignment(mirrored.major, unit(1, -1 / golden))).toBeCloseTo(1, 12);
+    // A stronger shear that no column norm gets near: J = [[3, 2], [0, 1]], J J^T = [[13, 2], [2, 1]].
+    const strong = cloneFootprint(3, 2, 0, 1);
+    const mean = 7;
+    const radius = Math.sqrt(36 + 4);
+    expect(strong.rhoMax).toBeCloseTo(Math.sqrt(mean + radius), 12);
+    expect(strong.rhoMin).toBeCloseTo(Math.sqrt(mean - radius), 12);
+    expect(alignment(strong.major, unit(radius + 6, 2))).toBeCloseTo(1, 12);
+  });
+
+  it('a singular or zero Jacobian divides by nothing: zero singular values, a finite unit axis', () => {
+    const rankOne = cloneFootprint(1, 1, 1, 1);
+    expect(rankOne.rhoMax).toBeCloseTo(2, 12);
+    expect(rankOne.rhoMin).toBe(0);
+    expect(alignment(rankOne.major, unit(1, 1))).toBeCloseTo(1, 12);
+    const horizontal = cloneFootprint(5, 0, 0, 0);
+    expect([horizontal.rhoMax, horizontal.rhoMin]).toEqual([5, 0]);
+    expect(horizontal.major.x).toBeCloseTo(1, 12);
+    expect(Math.abs(horizontal.major.y)).toBeLessThan(1e-12);
+    const vertical = cloneFootprint(0, 0, 0, 5);
+    expect([vertical.rhoMax, vertical.rhoMin]).toEqual([5, 0]);
+    expect(Math.abs(vertical.major.x)).toBeLessThan(1e-12);
+    expect(Math.abs(vertical.major.y)).toBeCloseTo(1, 12);
+    const none = cloneFootprint(0, 0, 0, 0);
+    expect([none.rhoMax, none.rhoMin]).toEqual([0, 0]);
+    expect(Number.isFinite(none.major.x) && Number.isFinite(none.major.y)).toBe(true);
+    // No sample is made through a collapsed map.
+    expect(
+      sampleCloneSource(new ClonePyramid(noiseImage(8, 8, 1)), affine([0, 0, 0, 0], 4, 4), 1, 1, [0, 0, 0, 0])
+    ).toBe(false);
+  });
+
+  it('property: J = U S V^T has singular values S and a major axis U[:, 0], whatever V and the orientation are', () => {
+    const random = seeded(130);
+    for (let k = 0; k < 400; k++) {
+      const u = random() * Math.PI;
+      const s1 = 1.2 + random() * 11;
+      const s2 = 0.05 + random() * (s1 / 1.05 - 0.05);
+      const v = random() * 2 * Math.PI;
+      const m = fromSvd(u, s1, s2, v, random() < 0.5);
+      const footprint = cloneFootprint(...m);
+      expect(footprint.rhoMax / s1).toBeCloseTo(1, 9);
+      expect(footprint.rhoMin / s2).toBeCloseTo(1, 7);
+      expect(alignment(footprint.major, { x: Math.cos(u), y: Math.sin(u) })).toBeCloseTo(1, 9);
+    }
+  });
+
+  it('a sample depends on J only through U and the singular values, not through V', () => {
+    const noise = new ClonePyramid(noiseImage(220, 220, 130, false));
+    const source = { x: 100.3, y: 90.7 };
+    const cases: Array<[number, number, number]> = [
+      [0.55, 6, 2.4], // minified, anisotropic
+      [2.2, 9, 0.6], // strongly anisotropic with a magnified minor axis
+      [1.1, 3.3, 1.1],
+      [0.3, 1.12, 0.9], // inside the cross-fade band
+      [1.9, 0.8, 0.5], // magnified
+    ];
+    for (const [u, s1, s2] of cases) {
+      const place = (m: Matrix2) =>
+        affine(m, source.x - (m[0] * 10.5 + m[1] * 10.5), source.y - (m[2] * 10.5 + m[3] * 10.5));
+      const reference = sample(noise, place(fromSvd(u, s1, s2, 0)), 10, 10);
+      expect(reference[3]).toBeGreaterThan(0);
+      for (const [v, mirror] of [
+        [0.7, false],
+        [1.9, false],
+        [2.5, true],
+        [4.4, true],
+      ] as const) {
+        const got = sample(noise, place(fromSvd(u, s1, s2, v, mirror)), 10, 10);
+        for (let c = 0; c < 4; c++) expect(got[c]).toBeCloseTo(reference[c]!, 6);
+      }
+    }
+  });
+
+  it("averages stripes along the shear's true major axis (a mirrored or wrong axis leaves them standing)", () => {
+    // J = 4 [[1, 1], [0, 1]]: rhoMax = 4 golden = 6.47 along (1, 1 / golden), which is 31.7 degrees. The source is
+    // stripes that change ALONG that direction with a period equal to the footprint, so a filter whose taps run
+    // along another direction (the mirrored one, or the right singular vector) cannot average them out.
+    const angle = Math.atan2(1 / golden, 1);
+    const period = 4 * golden;
+    const size = 300;
+    const stripes = makeImage(size, size, (x, y) => {
+      const along = (x + 0.5) * Math.cos(angle) + (y + 0.5) * Math.sin(angle);
+      const value = Math.floor(along / (period / 2)) % 2 === 0 ? 255 : 0;
+      return [value, value, value, 255];
+    });
+    const pyramid = new ClonePyramid(stripes);
+    const mapping = affine([4, 4, 0, 4], 20, 20);
+    let worst = 0;
+    let total = 0;
+    for (let y = 0; y < 14; y++) {
+      for (let x = 0; x < 14; x++) {
+        const deviation = Math.abs(sample(pyramid, mapping, x, y)[0]! - 127.5);
+        worst = Math.max(worst, deviation);
+        total += deviation;
+      }
+    }
+    expect(worst).toBeLessThan(35);
+    expect(total / 196).toBeLessThan(15);
+  });
+});
+
+describe('the translucent-edge halo of the rejected candidate (PEWORK-130, review PEMSG-559 D1)', () => {
+  /**
+   * The clamp the rejected candidate used, rebuilt here as a reference: 4-tap Catmull-Rom along one row of
+   * premultiplied texels, every channel clamped to the min/max of the two central texels IN PREMULTIPLIED SPACE, then
+   * un-premultiplied by the clamped alpha. `u` is a source coordinate in texel units.
+   */
+  function rejectedPremultipliedClamp(texels: Rgba[], u: number): number[] {
+    const fx = Math.min(Math.max(u, 0.5), texels.length - 0.5) - 0.5;
+    const x0 = Math.floor(fx);
+    const t = fx - x0;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const weights = [
+      -0.5 * t3 + t2 - 0.5 * t,
+      1.5 * t3 - 2.5 * t2 + 1,
+      -1.5 * t3 + 2 * t2 + 0.5 * t,
+      0.5 * t3 - 0.5 * t2,
+    ];
+    const premultiplied = (texel: Rgba) => [
+      (texel[0] * texel[3]) / 255,
+      (texel[1] * texel[3]) / 255,
+      (texel[2] * texel[3]) / 255,
+      texel[3],
+    ];
+    const taps = [0, 1, 2, 3].map((i) => premultiplied(texels[Math.min(Math.max(x0 - 1 + i, 0), texels.length - 1)]!));
+    const clamped = [0, 1, 2, 3].map((c) => {
+      const raw = taps.reduce((sum, tap, i) => sum + weights[i]! * tap[c]!, 0);
+      const low = Math.min(taps[1]![c]!, taps[2]![c]!);
+      const high = Math.max(taps[1]![c]!, taps[2]![c]!);
+      return Math.min(high, Math.max(low, raw));
+    });
+    return [0, 1, 2].map((c) => (clamped[c]! * 255) / clamped[3]!);
+  }
+
+  const strip = (texels: Rgba[]): ImageData => makeImage(texels.length, 1, (x) => texels[x]!);
+
+  it('black | red 100 | transparent: the rejected clamp reports red 112.8, the admitted path stays at or below 100', () => {
+    const texels: Rgba[] = [
+      [0, 0, 0, 255],
+      [100, 0, 0, 255],
+      [0, 0, 0, 0],
+    ];
+    const u = 2.09;
+    expect(rejectedPremultipliedClamp(texels, u)[0]).toBeCloseTo(112.8, 1);
+    const got = sample(new ClonePyramid(strip(texels)), translation(u - 0.5, 0), 0, 0);
+    expect(got[0]).toBeLessThanOrEqual(100 + 1e-6);
+    expect(got[0]).toBeGreaterThan(60);
+  });
+
+  it('white | grey 128 | transparent: the rejected clamp darkens the grey to 111.8, the admitted path never goes below it', () => {
+    const texels: Rgba[] = [
+      [255, 255, 255, 255],
+      [128, 128, 128, 255],
+      [0, 0, 0, 0],
+    ];
+    const u = 2.09;
+    expect(rejectedPremultipliedClamp(texels, u)[0]).toBeCloseTo(111.8, 1);
+    const got = sample(new ClonePyramid(strip(texels)), translation(u - 0.5, 0), 0, 0);
+    expect(got[0]).toBeGreaterThanOrEqual(128 - 1e-6);
+  });
+});
+
+describe('cross-fade, bounds and small alphas (PEWORK-130 hardening)', () => {
+  const noise = new ClonePyramid(noiseImage(64, 64, 3));
+  const scaled = (scale: number) =>
+    cloneMapping({ anchorSrc: { x: 32.3, y: 32.7 }, anchorDst: { x: 20.5, y: 20.5 }, scaleX: scale, scaleY: scale });
+
+  it('the cross-fade follows smoothstep of the position in the band, not a line or a ramp of another shape', () => {
+    const cr = (m: Homography) => sample(noise, m, 20, 20, { blendBand: [100, 100] });
+    const anisotropic = (m: Homography) => sample(noise, m, 20, 20, { blendBand: [0, 0] });
+    for (const q of [0.15, 0.25, 0.5, 0.75, 0.9]) {
+      const scale = CLONE_MINIFY_THRESHOLD + q * (CLONE_MINIFY_FULL - CLONE_MINIFY_THRESHOLD);
+      const mapping = scaled(scale);
+      const d = differentiateHomography(mapping, { x: 20.5, y: 20.5 })!;
+      const position = (cloneFootprint(d.duDx, d.duDy, d.dvDx, d.dvDy).rhoMax - CLONE_MINIFY_THRESHOLD) / 0.15;
+      const weight = position * position * (3 - 2 * position);
+      const low = cr(mapping);
+      const high = anisotropic(mapping);
+      const got = sample(noise, mapping, 20, 20);
+      expect(Math.abs(high[0]! - low[0]!)).toBeGreaterThan(2);
+      for (let c = 0; c < 4; c++) expect(got[c]).toBeCloseTo(low[c]! * (1 - weight) + high[c]! * weight, 6);
+    }
+  });
+
+  it('a hard switch (equal ends) is exact at its edge: the value on the edge is already the minified filter', () => {
+    const cr = (m: Homography) => sample(noise, m, 20, 20, { blendBand: [100, 100] });
+    const anisotropic = (m: Homography) => sample(noise, m, 20, 20, { blendBand: [0, 0] });
+    const atEdge = scaled(2); // rhoMax is exactly 2
+    expect(sample(noise, atEdge, 20, 20, { blendBand: [2, 2] })).toEqual(anisotropic(atEdge));
+    const below = scaled(1.999);
+    expect(sample(noise, below, 20, 20, { blendBand: [2, 2] })).toEqual(cr(below));
+    expect(anisotropic(atEdge)).not.toEqual(cr(atEdge));
+  });
+
+  it('a pixel on the exact border of the source is sampled, one just outside is not', () => {
+    const eight = new ClonePyramid(noiseImage(8, 8, 4));
+    const out = [0, 0, 0, 0];
+    const at = (tx: number, ty: number) => sampleCloneSource(eight, translation(tx, ty), 0, 0, out);
+    // Destination (0, 0) has its centre at 0.5, so the source point is 0.5 + t.
+    expect(at(-0.5, 4)).toBe(true);
+    expect(at(-0.5 - 1e-6, 4)).toBe(false);
+    expect(at(7.5, 4)).toBe(true);
+    expect(at(7.5 + 1e-6, 4)).toBe(false);
+    expect(at(4, -0.5)).toBe(true);
+    expect(at(4, -0.5 - 1e-6)).toBe(false);
+    expect(at(4, 7.5)).toBe(true);
+    expect(at(4, 7.5 + 1e-6)).toBe(false);
+  });
+
+  it('a nearly transparent texel keeps its colour, and a transparent one is still a sampled pixel', () => {
+    const faint = new ClonePyramid(makeImage(8, 8, () => [200, 100, 50, 1]));
+    const out = [9, 9, 9, 9];
+    expect(sampleCloneSource(faint, translation(0.25, 0.25), 3, 3, out)).toBe(true);
+    expect(out[0]).toBeCloseTo(200, 6);
+    expect(out[1]).toBeCloseTo(100, 6);
+    expect(out[2]).toBeCloseTo(50, 6);
+    expect(out[3]).toBeCloseTo(1, 6);
+    const clear = new ClonePyramid(makeImage(8, 8, () => [200, 100, 50, 0]));
+    expect(sampleCloneSource(clear, translation(0.25, 0.25), 3, 3, out)).toBe(true);
+    expect(out).toEqual([0, 0, 0, 0]);
+  });
+
+  it('a band with an infinite end falls back to the default band, exactly', () => {
+    const mapping = scaled(1.12);
+    const reference = sample(noise, mapping, 20, 20);
+    // A band that was not refused would make the weight NaN and run neither filter, so the result would be whatever
+    // the previous call left in the module's scratch buffer: sample another pixel first so that is not the answer.
+    for (const blendBand of [
+      [Number.NEGATIVE_INFINITY, 1.2],
+      [1.05, Number.POSITIVE_INFINITY],
+      [1.2, 1.05],
+    ] as const) {
+      sample(noise, mapping, 25, 22);
+      expect(sample(noise, mapping, 20, 20, { blendBand })).toEqual(reference);
+    }
+  });
+
+  it('the tap cap counts: 1 and 2 taps differ from the default, and 0 or less is one tap', () => {
+    const squeeze = cloneMapping({
+      anchorSrc: { x: 32, y: 32 },
+      anchorDst: { x: 10.5, y: 10.5 },
+      scaleX: 5,
+      scaleY: 1.5,
+      rotationRad: 0.4,
+    });
+    const at = (maxAnisotropy: number) => sample(noise, squeeze, 10, 10, { maxAnisotropy });
+    expect(at(0)).toEqual(at(1));
+    expect(at(-3)).toEqual(at(1));
+    expect(at(1)).not.toEqual(at(16));
+    expect(at(2)).not.toEqual(at(16));
+    expect(at(1)).not.toEqual(at(2));
+    expect(at(1)).not.toEqual(sample(noise, squeeze, 10, 10));
+  });
+});
+
+describe('pyramid shape and mapping coefficients (PEWORK-130 hardening)', () => {
+  it('a fractional mip level blends the two levels around it, by the fraction', () => {
+    // Columns are white for two texels and black for two (period 4): level 1 alternates 255 / 0 per texel, level 2 is
+    // flat 127.5. At u = 17 (the centre of a white level-1 texel) level 1 reads 255 and level 2 reads 127.5.
+    const stripes = new ClonePyramid(makeImage(64, 64, (x) => (x % 4 < 2 ? [255, 255, 255, 255] : [0, 0, 0, 255])));
+    for (const [level, expected] of [
+      [1, 255],
+      [1.25, 0.75 * 255 + 0.25 * 127.5],
+      [1.5, 0.5 * 255 + 0.5 * 127.5],
+      [1.75, 0.25 * 255 + 0.75 * 127.5],
+      [2, 127.5],
+    ] as const) {
+      const scale = 2 ** level;
+      const mapping = cloneMapping({
+        anchorSrc: { x: 17, y: 32 },
+        anchorDst: { x: 10.5, y: 10.5 },
+        scaleX: scale,
+        scaleY: scale,
+      });
+      expect(sample(stripes, mapping, 10, 10)[0]).toBeCloseTo(expected, 6);
+    }
+  });
+
+  it('inside the outer half texel the 1:1 sampler returns the edge texel itself, on all four sides', () => {
+    const noise = noiseImage(8, 8, 12);
+    const pyramid = new ClonePyramid(noise);
+    const texel = (x: number, y: number) => [...noise.data.subarray((y * 8 + x) * 4, (y * 8 + x) * 4 + 4)];
+    const at = (u: number, v: number) => sample(pyramid, translation(u - 0.5, v - 0.5), 0, 0);
+    for (const [u, v, x, y] of [
+      [7.75, 3.5, 7, 3], // right
+      [8, 3.5, 7, 3],
+      [0.25, 3.5, 0, 3], // left
+      [0, 3.5, 0, 3],
+      [3.5, 7.75, 3, 7], // bottom
+      [3.5, 8, 3, 7],
+      [3.5, 0.25, 3, 0], // top
+      [3.5, 0, 3, 0],
+      [7.75, 7.75, 7, 7], // corner
+      [0.25, 0.25, 0, 0],
+    ] as const) {
+      const got = at(u, v);
+      const expected = texel(x, y);
+      for (let c = 0; c < 4; c++) expect(got[c]).toBeCloseTo(expected[c]!, 6);
+    }
+  });
+
+  it('a NaN rotation or scale stays NaN, so the sampler refuses it instead of cloning with no rotation', () => {
+    const anchors = { anchorSrc: { x: 3, y: 4 }, anchorDst: { x: 1, y: 2 } };
+    const rotated = cloneMapping({ ...anchors, rotationRad: Number.NaN });
+    expect([rotated.a, rotated.b, rotated.d, rotated.e].every(Number.isNaN)).toBe(true);
+    expect(Number.isNaN(cloneMapping({ ...anchors, scaleX: Number.NaN }).a)).toBe(true);
+    expect(Number.isNaN(cloneMapping({ ...anchors, scaleY: Number.NaN }).e)).toBe(true);
+    const out = [0, 0, 0, 0];
+    const pyramid = new ClonePyramid(noiseImage(8, 8, 1));
+    expect(sampleCloneSource(pyramid, cloneMapping({ ...anchors, rotationRad: Number.NaN }), 1, 2, out)).toBe(false);
+  });
+
+  it('its depth is the floor of log2 of the longer side, and a fractional request is floored', () => {
+    expect(new ClonePyramid(noiseImage(5, 5, 1)).maxLevel).toBe(2);
+    expect(new ClonePyramid(noiseImage(3, 3, 1)).maxLevel).toBe(1);
+    expect(new ClonePyramid(noiseImage(7, 2, 1)).maxLevel).toBe(2);
+    expect(new ClonePyramid(noiseImage(9, 1, 1)).maxLevel).toBe(3);
+    expect(new ClonePyramid(noiseImage(64, 64, 1), 2.7).maxLevel).toBe(2);
+    expect(new ClonePyramid(noiseImage(64, 64, 1), Number.NaN).maxLevel).toBe(6);
+  });
+
+  it('refuses a size that is not a positive whole number with its own message, whatever the buffer length is', () => {
+    const make = (width: number, height: number, length: number) =>
+      ({ data: new Uint8ClampedArray(length), width, height, colorSpace: 'srgb' }) as ImageData;
+    for (const [width, height, length] of [
+      [2.5, 2, 16],
+      [2, 2.5, 16],
+      [Number.NaN, 2, 0],
+      [0, 4, 0],
+      [4, 0, 0],
+      [-2, -2, 16],
+    ] as const) {
+      expect(() => new ClonePyramid(make(width, height, length))).toThrow(/positive integer/);
+    }
+    expect(() => new ClonePyramid(make(2, 2, 15))).toThrow(/expected 16/);
+  });
+
+  it('every coarse level covers the whole source exactly, and its weighted mean is the source mean (odd sizes)', () => {
+    for (const [width, height] of [
+      [5, 5],
+      [9, 7],
+      [3, 13],
+      [17, 11],
+      [33, 1],
+    ] as const) {
+      const image = noiseImage(width, height, width * 31 + height, false);
+      const pyramid = new ClonePyramid(image);
+      const expected = [0, 0, 0, 0];
+      for (let i = 0; i < width * height; i++) {
+        const alpha = image.data[i * 4 + 3]! / 255;
+        for (let c = 0; c < 3; c++) expected[c] = expected[c]! + (image.data[i * 4 + c]! * alpha) / (width * height);
+        expected[3] = expected[3]! + image.data[i * 4 + 3]! / (width * height);
+      }
+      for (let level = 1; level <= pyramid.maxLevel; level++) {
+        const mip = pyramid.level(level);
+        let coverWidth = 0;
+        for (let x = 0; x < mip.width; x++) coverWidth += mip.coverX[x]!;
+        let coverHeight = 0;
+        for (let y = 0; y < mip.height; y++) coverHeight += mip.coverY[y]!;
+        expect([coverWidth, coverHeight]).toEqual([width, height]);
+        const mean = [0, 0, 0, 0];
+        for (let y = 0; y < mip.height; y++) {
+          for (let x = 0; x < mip.width; x++) {
+            const weight = (mip.coverX[x]! * mip.coverY[y]!) / (width * height);
+            for (let c = 0; c < 4; c++) mean[c] = mean[c]! + mip.data[(y * mip.width + x) * 4 + c]! * weight;
+          }
+        }
+        for (let c = 0; c < 4; c++) expect(mean[c]).toBeCloseTo(expected[c]!, 2);
+      }
+    }
+  });
+
+  it('a scale of 0 stays 0 (it is not replaced by the default of 1)', () => {
+    const flat = cloneMapping({ anchorSrc: { x: 3, y: 4 }, anchorDst: { x: 1, y: 2 }, scaleX: 0, scaleY: 2 });
+    expect([flat.a, flat.b, flat.d, flat.e]).toEqual([0, -0, 0, 2]);
+    const thin = cloneMapping({ anchorSrc: { x: 3, y: 4 }, anchorDst: { x: 1, y: 2 }, scaleX: 3, scaleY: 0 });
+    expect([thin.a, thin.b, thin.d, thin.e]).toEqual([3, -0, 0, 0]);
+  });
+
+  it('resampleClone returns exactly width x height pixels and writes no pixel into its neighbour', () => {
+    const source = new ClonePyramid(noiseImage(8, 8, 6));
+    // Destination x = 0 maps outside the source (u = -0.5) while x = 4 would map inside (u = 3.5): a loop that ran
+    // one column too far would write that pixel into the first pixel of the next row.
+    const output = resampleClone(source, translation(-1, 0), 4, 3);
+    expect(output.length).toBe(4 * 3 * 4);
+    for (let y = 0; y < 3; y++) expect([...output.subarray(y * 16, y * 16 + 4)]).toEqual([0, 0, 0, 0]);
+    expect(output[(0 * 4 + 1) * 4 + 3]).toBe(255);
+    const tall = resampleClone(source, translation(0, -1), 3, 4);
+    expect(tall.length).toBe(3 * 4 * 4);
+    expect([...tall.subarray(0, 12)]).toEqual(new Array(12).fill(0));
   });
 });
