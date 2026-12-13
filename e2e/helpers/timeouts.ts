@@ -102,3 +102,40 @@ export const RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS = 600_000;
 
 /** WebGPU cache residency, eviction, and CPU-reference comparisons. */
 export const WEBGPU_COMPOSITE_CACHE_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * The GPU verification harness (PEWORK-213): a page load, an adapter and device request, a 200-run
+ * texture round-trip loop for the leak audit, and the seam-torture CPU reference, which blurs a
+ * 1024 x 768 canvas twice (about 1.5 s of CPU). On the software adapter each round trip is a few
+ * milliseconds; the budget leaves an order of magnitude over what was measured.
+ */
+export const GPU_HARNESS_TEST_TIMEOUT_MS = 120_000;
+
+/**
+ * The 12 megapixel case of `filter-studio-dialog.spec.ts` (PEWORK-248): the page builds and encodes a
+ * 4000 x 3000 photograph, the app decodes it, and two sliced filters (Median at radius 10, about 8 s
+ * of arithmetic, then Surface Blur at radius 3, about 8 s) run on it with a main-thread probe watching.
+ * Each is more than 10 s on a quiet machine, so the budget leaves room for a busy one.
+ */
+export const STUDIO_FILTER_12MP_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * The 200-stroke undo/redo leak audit on a 4 megapixel document (PEWORK-213, pass 3). It draws 200
+ * strokes (about 90 ms each), runs 160 undos and 160 redos over a history that grows to 163 states
+ * (about 100 ms each at the end), reads the whole 4 MP canvas back and collects garbage at every one of
+ * its 20 checkpoints, then rewinds to the opening state, replays to the end and discards the document.
+ * Measured at 2 to 2.5 minutes on macOS arm64 with Chrome 158 (a stroke or an undo or redo about 0.1 s). It has
+ * never finished on Linux or Windows: there its first `Runtime.queryObjects` did not return (see
+ * `leak-audit-cdp.ts`), so no timing exists for them.
+ *
+ * Three budgets, nested. `LEAK_AUDIT_CDP_CALL_TIMEOUT_MS` is the longest any one protocol call may take, and it is
+ * what turns a call that never returns into an error that names it. In the 1102 calls of a passing macOS run the
+ * slowest was a `Runtime.queryObjects` at 303 ms (average 160 ms; the next slowest method, a forced collection, took
+ * at most 45 ms), so 30 s is 100 times the worst healthy call, while the Linux CI hang was still pending after 553 s.
+ * `LEAK_AUDIT_BUDGET_MS` is the audit's own clock, three times the whole measured run (126 s) and under a third of
+ * the 20 minute CI shard limit: past it the run stops with an error that says where it was. The test timeout is that
+ * budget plus a minute, so the audit's own, labelled error always arrives before Playwright's anonymous one.
+ */
+export const LEAK_AUDIT_CDP_CALL_TIMEOUT_MS = 30_000;
+export const LEAK_AUDIT_BUDGET_MS = 360_000;
+export const LEAK_AUDIT_TEST_TIMEOUT_MS = LEAK_AUDIT_BUDGET_MS + 60_000;

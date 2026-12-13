@@ -79,11 +79,19 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                               | Retired Notion handoff context; active coordination is documented in `SUPABASE-WORKFLOW.md`          |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                     | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
 | [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                             | Deterministic compact Supabase context queries and the authenticated-client blocker                  |
+| [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                             | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                         | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
+| [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                         | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
+| [`implementation/ph-matting-knn.md`](implementation/ph-matting-knn.md)                                 | Non-local KNN soft anchors for the matting solver (PEWORK-296): loop baseline, model, cost, audit    |
+| [`implementation/ph-fade.md`](implementation/ph-fade.md)                                               | Fade arithmetic (PEWORK-249a): blend-then-mask utility, mode list, rounding, what is not built       |
+| [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                   | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
+| [`implementation/ph-gpu-verification-harness.md`](implementation/ph-gpu-verification-harness.md)       | Headless GPU harness (PEWORK-213): launch profiles, tolerance tiers, charts, leak audit, gaps        |
+| [`implementation/ph-budget-profiles.md`](implementation/ph-budget-profiles.md)                         | Configured memory budgets, bounded residency, reservations and work scheduling (first slice, no GPU) |
 | [`implementation/ph-history-admission.md`](implementation/ph-history-admission.md)                     | Proposed contract for how new raster results enter the existing history and asset systems            |
 | [`implementation/ph-numerical-contracts.md`](implementation/ph-numerical-contracts.md)                 | Raster and colour contract decisions, existing helper domains, deferred algorithms                   |
+| [`implementation/ph-raster-content-store.md`](implementation/ph-raster-content-store.md)               | Immutable tile content store: identity, budget, revisions, read sets, codec note                     |
 | [`implementation/ph-webgpu-f16-fidelity.md`](implementation/ph-webgpu-f16-fidelity.md)                 | rgba16float bit-fidelity probe, measured per adapter, and the runner each text_11 gate needs         |
 | [`implementation/ph-webgpu-prototype-report.md`](implementation/ph-webgpu-prototype-report.md)         | PH-08 WebGPU atlas prototype: slot allocator, epochs, budget; later compositor slices                |
 | [`implementation/ph-webgpu-storage-self-test.md`](implementation/ph-webgpu-storage-self-test.md)       | WebGPU storage-format self-test (PEWORK-212 step C) and measured per-adapter matrices                |
@@ -98,6 +106,8 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`FREE-REMOTE-COMPUTE.md`](FREE-REMOTE-COMPUTE.md)                                                     | Targeted Linux/ARM64 checks on the project's remote EC2 host                                         |
 | [`LESSONS-LEARNED.md`](LESSONS-LEARNED.md)                                                             | Recurring gotchas with symptom, cause and fix (push gate, fetch refs, docs index, King)              |
 | [`FREE-COMPUTE-OPERATIONS.md`](FREE-COMPUTE-OPERATIONS.md)                                             | Current free-runner setup, safe credential discovery, and provider-specific checks                   |
+| [`NIGHTLY-HARDENING.md`](NIGHTLY-HARDENING.md)                                                         | Bounded manual nightly hardening runner: sentinels, rotating theme, receipts, debt, no-push rules    |
+| [`PUBLICATION-GUARD.md`](PUBLICATION-GUARD.md)                                                         | CI-aware main publication guard: outcomes, lease, anonymous CI reads, protected heavy gate           |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)             | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/skills/parallel-test-hardening/SKILL.md`](../.kilo/skills/parallel-test-hardening/SKILL.md) | The wave-based workflow for hardening tests with small parallel agents                               |
 | [`../.kilo/skills/kilo-chat-history/SKILL.md`](../.kilo/skills/kilo-chat-history/SKILL.md)             | Kilo-local mirror of the chat-history workflow used by Kilo agents; keep identical to the repo skill |
@@ -212,6 +222,22 @@ are **not current** and are not maintained as part of this hierarchy.
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
+| `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
+| `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
+| `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
+| `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
+| `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -233,6 +259,22 @@ are **not current** and are not maintained as part of this hierarchy.
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
+| `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
+| `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
+| `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
+| `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
+| `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -253,6 +295,22 @@ are **not current** and are not maintained as part of this hierarchy.
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
+| `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
+| `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
+| `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
+| `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
+| `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -273,6 +331,22 @@ are **not current** and are not maintained as part of this hierarchy.
 | `PHOTOSHOP-PRODUCTION-READINESS-20261124.md` | Point-in-time reconciliation of the Kilo tools-gap audit against main `29bca7ca`                                                        |
 | `MATCH-COLOR.md`                             | Match Color sliced optimal-transport reference (PEWORK-198): algorithm, controls, deviations                                            |
 | `briefs/puppet-warp-arap.md`                 | Puppet Warp ARAP brief (PEWORK-189): input model, solver decisions, open questions                                                      |
+| `briefs/mesh-warp.md`                        | Mesh Warp brief (PEWORK-216): Bezier net model, backward Newton solver, fold-over vectors, single-generation tolerance, open questions  |
+| `briefs/panorama-layout.md`                  | Panorama layout brief (PEWORK-217): rotation model, layout and refusals, projections, memory model, open questions                      |
+| `briefs/selection-overlay.md`                | Selection overlay brief (PEWORK-214): exact and estimated ants line, redraw policy, hover contrast, open questions                      |
+| `briefs/compositor-schedule.md`              | Compositor schedule brief (PEWORK-209): exact culling, Blend If halo and pass cuts, adjustment fusion errors, bindings, dirty tiles     |
+| `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
+| `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
+| `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
+| `briefs/live-wire.md`                        | Live-wire brief (PEWORK-131): integer costs, canonical ties, bucket solver, window, cooling, stale key                                  |
+| `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
+| `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
+| `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |

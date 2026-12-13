@@ -90,6 +90,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
   closePresentationBitmap,
   DocumentPresentationScope,
@@ -247,6 +248,8 @@ export type StoreData = {
   containerRef: RefObject<HTMLDivElement | null>;
 
   currentArgs: React.RefObject<ToolArgs>;
+  currentArgsForCommit: React.RefObject<ToolArgs>;
+  transientToolPreview: React.RefObject<boolean>;
   clearPreviewLayers: () => void;
   /**
    * Promotion of a disposable presentation cache. The bitmaps are materialized
@@ -492,7 +495,18 @@ type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
 export type StoreDispatch = Dispatch<PublicAction>;
-type StoreContextState = StoreData & { getCurrentState: () => StoreData; isStoreMounted: () => boolean };
+type ReplayAnchor = {
+  attempt: number;
+  rollback: ApplyHistoryReplayIntentPayload;
+  cursor: number;
+  branch: number;
+  entries: StoreData['history'];
+};
+type StoreContextState = StoreData & {
+  replayAnchor?: { current: ReplayAnchor | null };
+  getCurrentState: () => StoreData;
+  isStoreMounted: () => boolean;
+};
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
 /**
@@ -542,6 +556,8 @@ const initialState: StoreData = {
   setViewState: () => undefined,
 
   currentArgs: { current: {} as ToolArgs },
+  currentArgsForCommit: { current: {} as ToolArgs },
+  transientToolPreview: { current: false },
   clearPreviewLayers: () => undefined,
   promoteLayerPresentation: () => undefined,
   publishRuntimePresentation: () => undefined,
@@ -1422,13 +1438,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   const currentArgsRef = useRef<ToolArgs>({} as ToolArgs);
+  const currentArgsForCommitRef = useRef<ToolArgs>({} as ToolArgs);
+  const transientToolPreviewRef = useRef(false);
   const previewLayersRef = useRef<Record<LayerId, LayerPreviewRecord>>({});
   const clearPreviewLayers = () => {
     previewLayersRef.current = {};
   };
 
   // Keep live DOM refs out of the reducer initializer; expose them after state updates.
-  const [storeState, rawDispatch] = useReducer(reducer, initialState);
+  const [storeState, rawDispatch] = useReducer(reducer, initialState, (state) => {
+    // Load the tool preference snapshot synchronously before CurrentToolProvider's
+    // lazy initializer clones `lastSavedSettings` from the singleton.
+    hydrateToolSettingsFromStorage();
+    return state;
+  });
   const previousPresentedFrameRef = useRef({
     documentId: storeState.documentId,
     documentRevision: storeState.documentRevision,
@@ -1545,6 +1568,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
   const isStoreMountedRef = useRef(true);
+  const replayAnchor = useRef<ReplayAnchor | null>(null);
   const historyReplayAttemptRef = useRef(0);
   const historyReplayAttemptPendingRef = useRef(false);
   const historyReplayAttemptDocumentIdRef = useRef<string | null>(null);
@@ -1557,6 +1581,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     historyReplayAttemptDocumentRevisionRef.current === documentRevision;
   const cancelHistoryReplayPresentation = (attemptId: number) => {
     if (attemptId === historyReplayAttemptRef.current) {
+      replayAnchor.current = null;
       historyReplayAttemptPendingRef.current = false;
       historyReplayAttemptDocumentIdRef.current = null;
       historyReplayAttemptDocumentRevisionRef.current = null;
@@ -2379,6 +2404,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ) {
       return false;
     }
+    replayAnchor.current = null;
     historyReplayAttemptPendingRef.current = false;
     historyReplayAttemptDocumentIdRef.current = null;
     historyReplayAttemptDocumentRevisionRef.current = null;
@@ -2438,6 +2464,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
+    replayAnchor,
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
     canvasRef,
@@ -2445,6 +2472,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     rectOverlayRef,
     containerRef,
     currentArgs: currentArgsRef,
+    currentArgsForCommit: currentArgsForCommitRef,
+    transientToolPreview: transientToolPreviewRef,
     clearPreviewLayers,
     promoteLayerPresentation,
     publishRuntimePresentation,

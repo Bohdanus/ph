@@ -119,6 +119,11 @@ function fakeGit({
   return { git, calls };
 }
 
+const readyGuard = {
+  lease: async () => ({ ok: true, release: async () => {} }),
+  waitForCi: async () => ({ outcome: 'READY' }),
+};
+
 describe('main', () => {
   let lines;
   beforeEach(() => {
@@ -128,58 +133,113 @@ describe('main', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('pushes the exact sha with a keepalive and reports identical trees in one line', () => {
+  it('pushes the exact sha with a keepalive and reports identical trees in one line', async () => {
     const { git, calls } = fakeGit();
-    expect(main([], git)).toBe(0);
+    expect(await main([], git, { guard: readyGuard })).toBe(0);
     const push = calls.find((call) => call.args[0] === 'push');
     expect(push.args).toEqual(['push', 'mirror', `${B}:refs/heads/main`]);
     expect(push.env.GIT_SSH_COMMAND).toContain('ServerAliveInterval');
     expect(lines).toEqual([`mirror/main ${A.slice(0, 9)}..${B.slice(0, 9)} pushed; trees identical`]);
   });
 
-  it('never pushes on --dry-run, from a dirty tree, or from the wrong head', () => {
+  it('never pushes on --dry-run, from a dirty tree, or from the wrong head', async () => {
     for (const [argv, setup] of [
       [['--dry-run'], {}],
       [[], { status: ' M file' }],
       [[], { head: A }],
     ]) {
       const { git, calls } = fakeGit(setup);
-      main(argv, git);
+      await main(argv, git, { guard: readyGuard });
       expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
     }
   });
 
-  it('never pushes a --sha that origin does not contain', () => {
+  it('never pushes a --sha that origin does not contain', async () => {
     const { git, calls } = fakeGit({ onOrigin: false });
-    expect(main(['--sha', B], git)).toBe(1);
+    expect(await main(['--sha', B], git, { guard: readyGuard })).toBe(1);
     expect(lines[0]).toMatch(/^refused: .*not contained in origin\/main/);
     expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
   });
 
-  it('exits 1 with a refusal when the mirror is not an ancestor', () => {
+  it('exits 1 with a refusal when the mirror is not an ancestor', async () => {
     const { git } = fakeGit({ ancestor: false });
-    expect(main([], git)).toBe(1);
+    expect(await main([], git, { guard: readyGuard })).toBe(1);
     expect(lines[0]).toMatch(/^refused: .*not an ancestor/);
   });
 
-  it('prints only the failing lines when the push hook fails', () => {
+  it('prints only the failing lines when the push hook fails', async () => {
     const noise = `${'progress\n'.repeat(500)} FAIL src/x.test.ts > broke\nerror: failed to push some refs\n`;
     const { git } = fakeGit({ push: { status: 1, stdout: noise, stderr: '' } });
-    expect(main([], git)).toBe(1);
+    expect(await main([], git, { guard: readyGuard })).toBe(1);
     expect(lines.join('\n')).toContain('FAIL src/x.test.ts > broke');
     expect(lines.join('\n')).not.toContain('progress');
   });
 
-  it('fails when the trees differ after the push', () => {
+  it('fails when the trees differ after the push', async () => {
     const { git } = fakeGit({ mirrorTree: 't1', targetTree: 't2' });
-    expect(main([], git)).toBe(1);
+    expect(await main([], git, { guard: readyGuard })).toBe(1);
     expect(lines.at(-1)).toContain('DIFFER');
   });
 
-  it('says it is already there without pushing', () => {
+  it('says it is already there without pushing', async () => {
     const { git, calls } = fakeGit({ mirror: B });
-    expect(main([], git)).toBe(0);
+    expect(await main([], git, { guard: readyGuard })).toBe(0);
     expect(lines[0]).toBe(`mirror/main already at ${B.slice(0, 9)}`);
     expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
+  });
+  describe('publication guard (PEWORK-268)', () => {
+    const pushes = (calls) => calls.filter((call) => call.args[0] === 'push').length;
+
+    it('another publication holds the lease: BUSY, exit 75, no CI read, no push', async () => {
+      const { git, calls } = fakeGit();
+      const guard = {
+        lease: async () => ({ ok: false, reason: 'another publication request holds the lease' }),
+        waitForCi: vi.fn(),
+      };
+      expect(await main([], git, { guard })).toBe(75);
+      expect(guard.waitForCi).not.toHaveBeenCalled();
+      expect(pushes(calls)).toBe(0);
+      expect(lines.join('\n')).toMatch(/BUSY/);
+    });
+
+    it('CI busy, unregistered or unreadable: DEFERRED, exit 75, no push, lease released', async () => {
+      const { git, calls } = fakeGit();
+      const release = vi.fn(async () => {});
+      const guard = {
+        lease: async () => ({ ok: true, release }),
+        waitForCi: async () => ({ outcome: 'DEFERRED', reason: 'CI was not proven idle' }),
+      };
+      expect(await main([], git, { guard })).toBe(75);
+      expect(pushes(calls)).toBe(0);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(lines.join('\n')).toMatch(/DEFERRED/);
+    });
+
+    it('already delivered: exit 0 without leasing or reading CI (no guard work at all)', async () => {
+      const { git, calls } = fakeGit({ mirror: B });
+      const guard = { lease: vi.fn(), waitForCi: vi.fn() };
+      expect(await main([], git, { guard })).toBe(0);
+      expect(guard.lease).not.toHaveBeenCalled();
+      expect(guard.waitForCi).not.toHaveBeenCalled();
+      expect(pushes(calls)).toBe(0);
+    });
+
+    it('the mirror moves during the CI wait: DEFERRED, never a stale push', async () => {
+      let tip = A;
+      const { git: inner, calls } = fakeGit();
+      const git = (args, env) =>
+        args[0] === 'rev-parse' && args.at(-1) === 'mirror/main'
+          ? { status: 0, stdout: `${tip}\n`, stderr: '' }
+          : inner(args, env);
+      const guard = {
+        lease: async () => ({ ok: true, release: async () => {} }),
+        waitForCi: async () => {
+          tip = 'c'.repeat(40);
+          return { outcome: 'READY' };
+        },
+      };
+      expect(await main([], git, { guard })).toBe(75);
+      expect(calls.filter((call) => call.args[0] === 'push')).toEqual([]);
+    });
   });
 });

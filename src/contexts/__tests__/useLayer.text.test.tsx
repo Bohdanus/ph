@@ -2034,6 +2034,39 @@ describe('useLayers text autosave snapshot', () => {
     expect(vi.mocked(createLayerSource)).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a transient font preview out of autosave and document commits', () => {
+    const result = setupSharedDraft();
+    const committedArgs = result.current.tool.getToolArgsForCommit('text');
+    if (!committedArgs) throw new Error('the committed Text args are missing');
+    const previewArgs = {
+      ...committedArgs,
+      fontFamily: 'Impact',
+      rect: { ...committedArgs.rect!, x2: committedArgs.rect!.x2 + 20 },
+    } as ToolArgs;
+
+    act(() => result.current.tool.setToolArgs(previewArgs, { persistSettings: false, transientPreview: true }));
+
+    expect(result.current.tool.getToolArgs('text')).toMatchObject({ fontFamily: 'Impact' });
+    expect(result.current.tool.getToolArgsForCommit('text')).toMatchObject({ fontFamily: 'Arial' });
+    expect(result.current.store.currentArgs.current).toMatchObject({ fontFamily: 'Impact' });
+    expect(result.current.store.currentArgsForCommit.current).toMatchObject({ fontFamily: 'Arial' });
+
+    const autosaveLayers = result.current.layers.getLayersForAutosave();
+    const autosavedArgs = autosaveLayers?.['mock-layer-1']?.source;
+    expect(autosavedArgs?.kind).toBe('tool');
+    if (autosavedArgs?.kind !== 'tool') throw new Error('the Text draft was not serialized');
+    expect(autosavedArgs.args).toMatchObject({ fontFamily: 'Arial', rect: committedArgs.rect });
+
+    const layersBeforeCommit = new Set(Object.keys(result.current.store.layers));
+    act(() => result.current.layers.commitDirtyTool());
+    const committedLayer = Object.values(result.current.store.layers).find(
+      (layer) => !layersBeforeCommit.has(layer.id) && layer.source?.kind === 'tool'
+    );
+    expect(committedLayer?.source?.kind).toBe('tool');
+    if (committedLayer?.source?.kind !== 'tool') throw new Error('the Text layer was not committed');
+    expect(committedLayer.source.args).toMatchObject({ fontFamily: 'Arial', rect: committedArgs.rect });
+  });
+
   it('includes edited text in the autosave snapshot without replacing the live layer', () => {
     const result = setupSharedDraft();
     act(() => result.current.layers.commitDirtyTool());

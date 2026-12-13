@@ -55,6 +55,7 @@ export const useInvertLayer = () => {
     layer: activeLayer,
     layers,
     foreignPreview: Boolean(activeLayer && previewLayers.current[activeLayer.id]),
+    hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
   });
 
   const run = useCallback(async (): Promise<RasterCommandResult> => {
@@ -63,6 +64,7 @@ export const useInvertLayer = () => {
       layer,
       layers,
       foreignPreview: Boolean(layer && previewLayers.current[layer.id]),
+      hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
     });
     if (refused) return { ok: false, refusal: refused };
     // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.

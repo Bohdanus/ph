@@ -2,9 +2,11 @@
  * Edge-aware smoothing filters: Median, Surface Blur, Dust and Scratches (PH-33-S09, step 33F).
  *
  * Pure, dependency-free CPU REFERENCE implementations over 8-bit straight-alpha RGBA buffers
- * (anything shaped like `ImageData`). New util with no callers: nothing here is wired into a tool,
- * store or history entry, and the GPU / 16-bit variants are out of scope until this reference is
- * admitted (the 16-bit upgrade path is described at the bottom of this header).
+ * (anything shaped like `ImageData`). Admitted into Filter ▸ Noise / Blur by PEWORK-248: the filter
+ * registry's algo 1 of each runs exactly these functions (`filters/studio-bands.ts` runs them in
+ * slices on the main thread, with progress and Cancel, and proves its pieces byte-identical to a
+ * whole-raster call). This file stays the oracle and is not changed by that; the GPU / 16-bit
+ * variants are out of scope (the 16-bit upgrade path is described at the bottom of this header).
  *
  * SHARED CONVENTIONS
  *

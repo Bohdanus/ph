@@ -9,7 +9,14 @@ import React, {
   type PropsWithChildren,
 } from 'react';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
-import { renderExportCanvas } from './export-canvas.ts';
+import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
+import {
+  getExportMemoryPolicy,
+  isExportMemoryGateActive,
+  isFormatGated,
+  reserveExportMemory,
+  type ExportMemoryLease,
+} from './export-memory-gate.ts';
 import type { PsdDocument } from './psd-utils.ts';
 import type { LayersRecord } from './layer-types.ts';
 import type { Size } from './general-types.ts';
@@ -361,6 +368,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   const uploadResolverRef = useRef<((data: ImageUploadResponse | null) => void) | null>(null);
   const newResolverRef = useRef<((data: NewDocumentBlankParams | null) => void) | null>(null);
   const saveResolverRef = useRef<((res: ImageSaveResponse | null) => void) | null>(null);
+  // Identity of the Save request the dialog currently serves: bumped by every open, so an encode that outlives
+  // its dialog (closed, reopened or replaced) can tell it is stale (PEWORK-301). A close alone needs no bump: it
+  // clears the resolver, so a stale completion has nothing left to settle.
+  const saveOperationRef = useRef(0);
+  // The same identity as render state, so a dialog replaced under the SAME file name still remounts (the key is built
+  // from the file name alone otherwise) and cannot inherit the old request's `saving` or error state.
+  const [saveDialogGeneration, setSaveDialogGeneration] = useState(0);
 
   useEffect(() => {
     const input = fileInputRef.current;
@@ -433,6 +447,11 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             documentFrame: { ...current.documentFrame },
           }
         : null;
+      // A request replaced without a close settles once with null, like a close does.
+      saveResolverRef.current?.(null);
+      saveResolverRef.current = null;
+      saveOperationRef.current += 1;
+      setSaveDialogGeneration(saveOperationRef.current);
       setFileInput(input);
       setShowSaveDialog(true);
       return new Promise<ImageSaveResponse | null>((resolve) => {
@@ -449,6 +468,11 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
     let durableComposite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
+    let exportLease: ExportMemoryLease | undefined;
+    // The request this encode belongs to. Past this point the dialog may be closed or reopened under it.
+    const operation = saveOperationRef.current;
+    const isCurrentRequest = () => saveOperationRef.current === operation;
     try {
       const input = fileInput!;
       const { size, documentFrame } = input;
@@ -469,6 +493,26 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         current?.layers === openedStoreSnapshot.layers
           ? durableExportCursor(current, { layers, size, documentFrame })
           : null;
+      // PEDEC-27 / PEWORK-290: ask the shared workspace ledger for the export's whole peak BEFORE anything
+      // allocates, the durable composition below included, and hold it until the encode and download are done
+      // (released in `finally`, on every exit). A refusal throws here like any export failure, so the Save dialog
+      // shows its message and keeps the user's format, quality and file name. With no qualified policy, or for a
+      // format this gate does not admit (PSD rasterizes through its own canvases), nothing is reserved.
+      const memoryPolicy = getExportMemoryPolicy();
+      const durableAttempt = Boolean(current?.durableDocument) && durableCursor !== null;
+      if (isExportMemoryGateActive(memoryPolicy)) {
+        const admitted = exportCanvasSize(size, documentFrame);
+        const gated = isFormatGated(memoryPolicy, format);
+        // A format this gate does not admit as a whole (PSD, a raster format the profile omits) still has its
+        // durable composition allocate here first, so that part alone is admitted.
+        if (gated || (durableAttempt && (memoryPolicy.compositorCopies ?? 0) > 0)) {
+          exportLease = reserveExportMemory(memoryPolicy, admitted.width, admitted.height, {
+            format,
+            durable: durableAttempt,
+            composeOnly: !gated,
+          });
+        }
+      }
       let durableExportSelected = false;
       let durableExportSnapshot: StoreData | null = null;
       let fingerprintBefore: ExportFingerprint | null = null;
@@ -618,6 +662,12 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       } else {
         // Rendered here rather than handed in, so the encoded pixels are the DOCUMENT at
         // DOCUMENT resolution whatever the display canvas is doing. See export-canvas.ts.
+        // The size actually exported can differ from the admitted one (a durable replay frame); cover it too,
+        // still before renderExportCanvas creates any canvas. Held until saveImageToDisk settles.
+        if (exportLease) {
+          const exported = exportCanvasSize(exportSize, exportFrame);
+          exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
+        }
         await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
       }
       // Record export marker for diagnostics (per ADR-0002)
@@ -634,20 +684,22 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         fingerprintsMatch: fingerprintsMatchResult,
       };
 
-      saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
-      saveResolverRef.current = null;
-      // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
-      // every exit, so it conflated "the attempt finished" with "the save worked" and tore
-      // the dialog down on a failure exactly as it does on a success: the user lost the
-      // chance to change format/quality and retry, and had to redo the whole export.
-      // Leaving both calls here is also what makes a retry work at all — `fileInput` stays
-      // staged, so the second attempt encodes the same `{ layers, size, documentFrame }`,
-      // and the dialog's `key` is derived from `fileInput.fileName`, so an unchanged input
-      // means no remount and the user's own `fileName`/`format`/`jpegQuality` edits are
-      // still on screen.
-      setShowSaveDialog(false);
-      setFileInput(null);
-      fileInputStoreSnapshotRef.current = null;
+      if (isCurrentRequest()) {
+        saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
+        saveResolverRef.current = null;
+        // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
+        // every exit, so it conflated "the attempt finished" with "the save worked" and tore
+        // the dialog down on a failure exactly as it does on a success: the user lost the
+        // chance to change format/quality and retry, and had to redo the whole export.
+        // Leaving both calls here is also what makes a retry work at all — `fileInput` stays
+        // staged, so the second attempt encodes the same `{ layers, size, documentFrame }`,
+        // and the dialog's `key` is derived from `fileInput.fileName`, so an unchanged input
+        // means no remount and the user's own `fileName`/`format`/`jpegQuality` edits are
+        // still on screen.
+        setShowSaveDialog(false);
+        setFileInput(null);
+        fileInputStoreSnapshotRef.current = null;
+      }
       return quality === undefined ? { fileName, format } : { fileName, format, quality };
     } catch (error) {
       // Resolve the caller's promise with null so openSaveImageDialog callers
@@ -655,11 +707,14 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       // skip their save-state dispatch. Clearing the resolver first keeps retries from
       // settling an already-completed promise. Re-throw so SaveDialog's own catch block
       // can surface the detailed error message and keep the dismiss affordance.
-      saveResolverRef.current?.(null);
-      saveResolverRef.current = null;
+      if (isCurrentRequest()) {
+        saveResolverRef.current?.(null);
+        saveResolverRef.current = null;
+      }
       throw error;
     } finally {
       durableComposite?.release();
+      exportLease?.release();
     }
   }
 
@@ -698,7 +753,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       {showNewDialog && <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} />}
       {showSaveDialog && (
         <SaveDialog
-          key={stripOutputFileExtension(fileInput?.fileName ?? '')}
+          key={`${stripOutputFileExtension(fileInput?.fileName ?? '')}#${saveDialogGeneration}`}
           proposedName={`${stripOutputFileExtension(fileInput?.fileName ?? '')} (copy)`}
           onClose={handleSaveClose}
           onSave={handleImageSave}

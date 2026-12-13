@@ -1,3 +1,4 @@
+import { isEqual } from 'lodash-es';
 import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from '../contexts/layer-types.ts';
 import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { EMPTY_FILTER_STACK, type FilterStack } from '../filters/filter-stack.ts';
@@ -5,7 +6,10 @@ import type { FilterToolArgs } from '../tools/filter.ts';
 import { saveLastSettings } from '../util/settings.ts';
 
 /**
- * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240).
+ * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240), and
+ * so is a filter command's dialog session, `Filter ▸ Blur ▸ Gaussian Blur…` (PEWORK-245,
+ * `useFilterDialog`). Both register here as draft owners, so the tool switch, the layer commands,
+ * export and autosave treat a dialog's preview exactly as they treat the gallery's.
  *
  * Every other preview in the app is committed when the user moves on: `goToTool` runs an unscoped
  * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history
@@ -27,11 +31,21 @@ import { saveLastSettings } from '../util/settings.ts';
 /** The document a draft belongs to. */
 export type DraftDocument = Readonly<{ documentId: string; documentRevision: number }>;
 
-export type FilterGalleryDraft = DraftDocument &
+/** What any filter draft holds to own its preview: its document, its layer and the record it installed. */
+export type FilterPreviewDraft = DraftDocument &
   Readonly<{
     layerId: LayerId;
     /** The committed layer inputs this draft is authorized to filter. */
     baseLayer: Layer;
+    /**
+     * The preview record this draft installed in the layer's slot, or `null` while it shows none
+     * (the stack was refused, the preview is switched off, or Apply has already removed it).
+     */
+    entry: LayerPreviewRecord | null;
+  }>;
+
+export type FilterGalleryDraft = FilterPreviewDraft &
+  Readonly<{
     /** History scope at the last preview; any mismatch makes the cached raster ineligible for reuse. */
     branchRevision: number;
     historyIndex: number;
@@ -39,11 +53,6 @@ export type FilterGalleryDraft = DraftDocument &
     generation: number;
     /** The stack last previewed (or refused) for this layer; Apply commits only this stack. */
     stack: FilterStack;
-    /**
-     * The preview record this draft installed in the layer's slot, or `null` while it shows none
-     * (the stack was refused, or Apply has already removed the preview).
-     */
-    entry: LayerPreviewRecord | null;
   }>;
 
 type PreviewSlots = Readonly<Record<LayerId, LayerPreviewRecord | undefined>>;
@@ -61,7 +70,7 @@ export const sameDraftDocument = (draft: DraftDocument, current: DraftDocument):
  * draft that installed nothing owns nothing.
  */
 export function ownsPreviewSlot(
-  draft: FilterGalleryDraft,
+  draft: FilterPreviewDraft,
   current: DraftDocument & Readonly<{ layers: LayersRecord }>,
   previews: PreviewSlots
 ): boolean {
@@ -75,12 +84,54 @@ export function ownsPreviewSlot(
   );
 }
 
+/** What the reuse decision reads of the live store, beyond what `ownsPreviewSlot` reads. */
+export type DraftReuseScope = DraftDocument &
+  Readonly<{
+    layers: LayersRecord;
+    activeLayerId: LayerId | null;
+    branchRevision?: number;
+    historyIndex: number;
+  }>;
+
+/**
+ * The preview record Apply may publish as the committed raster instead of computing it again
+ * (PEWORK-265), or `null` when Apply has to compute.
+ *
+ * A record is reusable only when everything that determined its pixels is still what the draft saw
+ * when it installed that record, so publishing it commits the bytes the processor would produce:
+ * - this draft installed it and it is still the record in the layer's slot, in the same document,
+ *   over the same layer inputs (`ownsPreviewSlot`);
+ * - the draft's layer is still the active layer;
+ * - the history scope (branch and cursor) is the one the draft previewed in;
+ * - the args Apply would store, normalized stack, selection snapshot and edge rule included, are
+ *   deeply equal to the args the record was produced from;
+ * - the record still holds a usable raster.
+ *
+ * `null` is not a refusal: a null here with a valid draft means the writer computes the result
+ * once, as it always did. Whether the draft itself is current is decided before this is asked.
+ */
+export function reusableDraftPreview(
+  draft: FilterPreviewDraft & Pick<FilterGalleryDraft, 'branchRevision' | 'historyIndex'>,
+  current: DraftReuseScope,
+  previews: PreviewSlots,
+  args: FilterToolArgs
+): LayerPreviewRecord | null {
+  const entry = draft.entry;
+  if (entry === null || !ownsPreviewSlot(draft, current, previews)) return null;
+  if (current.activeLayerId !== draft.layerId) return null;
+  if ((current.branchRevision ?? 0) !== draft.branchRevision || current.historyIndex !== draft.historyIndex)
+    return null;
+  if (!isEqual(entry.toolArgs, args)) return null;
+  const raster = entry.layer.tmpCanvas;
+  return raster && raster.width > 0 && raster.height > 0 ? entry : null;
+}
+
 /**
  * Removes the draft's preview, and only it: nothing happens unless `ownsPreviewSlot`. Records
  * nothing. Returns whether a preview was removed.
  */
 export function releaseDraftPreview(
-  draft: FilterGalleryDraft,
+  draft: FilterPreviewDraft,
   current: DraftDocument & Readonly<{ layers: LayersRecord }>,
   previews: PreviewSlots,
   cancelLayerPreview: (layerId: LayerId) => void
@@ -90,11 +141,12 @@ export function releaseDraftPreview(
   return true;
 }
 
-/** A mounted gallery, as the commands that must not commit its draft see it. */
+/** A mounted gallery or an open filter dialog, as the commands that must not commit its draft see it. */
 export type FilterGalleryDraftOwner = Readonly<{
   /**
    * Ends the draft, removing only the preview record it installed. `emptyPanel` asks the gallery
-   * to empty the stack its panel shows, for a discard the panel stays open through.
+   * to empty the stack its panel shows, for a discard the panel stays open through. A filter dialog
+   * closes, as Cancel would, either way.
    */
   discard: (emptyPanel: boolean) => void;
   /**
@@ -104,10 +156,10 @@ export type FilterGalleryDraftOwner = Readonly<{
   preview: () => LayerPreviewRecord | null;
 }>;
 
-/** The open galleries, for the commands that must not commit a draft. */
+/** The open galleries and filter dialogs, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
 
-/** Registers a mounted gallery; returns the unregister function. */
+/** Registers a mounted gallery or an open filter dialog; returns the unregister function. */
 export function registerFilterGalleryDraftOwner(owner: FilterGalleryDraftOwner): () => void {
   draftOwners.add(owner);
   return () => {

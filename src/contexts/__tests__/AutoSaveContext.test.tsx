@@ -84,7 +84,10 @@ const {
   isAutosaveAvailableMock: vi.fn(),
   commitDirtyToolMock: vi.fn(),
   getLayersForAutosaveMock: vi.fn(),
-  currentToolState: { toolArgs: { toolName: 'reposition' } as Record<string, unknown> },
+  currentToolState: {
+    toolArgs: { toolName: 'reposition' } as Record<string, unknown>,
+    getToolArgsForCommit: () => currentToolState.toolArgs,
+  },
   setImageFromUploadMock: vi.fn(),
   confirmDiscardMock: vi.fn(),
 }));

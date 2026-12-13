@@ -107,11 +107,13 @@ failure `TEST-FLAKES.md` §10 is a whole mutation campaign about.
 `PLAYWRIGHT_REUSE_EXISTING_SERVER` is refused outright, and `PLAYWRIGHT_BASE_URL`
 is refused unless the run says `E2E_ALLOW_REMOTE=1`, which it logs.
 
-**The queue is a kernel lock, not a board lease.** Outside CI, `npm run test:e2e` acquires the clone-shared `e2e` slot and then one `heavy` slot, in that order. A healthy full queue waits without the old timeout-then-proceed behavior. If Perl, the local lock directory, the filesystem, or the keeper is unavailable, the wrapper logs an `UNPROTECTED` reason, records the lock state in `.kilo/e2e-last-run.json`, and runs the suite; queue acquisition does not turn a test pass into a failure.
+**The queue is a kernel lock, not a board lease.** Outside CI, `npm run test:e2e` acquires the clone-shared `suite` slot, then the `e2e` slot, then one `heavy` slot, in that order. `suite` has capacity one and is the **whole-suite exclusion**: a full unit-test run (`npm test`, `npm run test:e2e:unit`, the push gate) takes it too, so on this machine at most one full unit run or e2e run is ever in progress, however many `heavy` slots are free (one per 6 GB of RAM, so three on the 18 GB Mac). Small focused runs of up to 24 spec files, `tsc` and `build` take no `suite` slot.
 
-`PH_LOCK_MAX_WAIT` is an explicit operator escape hatch that proceeds unprotected after the configured wait. `E2E_SKIP_LOCK=1` and `--no-lock` also bypass the queue and are recorded. CI is recognized only when `CI` is exactly `true` or `1`; local `CI=0` and `CI=false` use the queue. The lock keeper releases slots on process death and cleans up the guarded process group; `PH_LOCK_MAX_HOLD` is the watchdog for a hung command.
+Because a queue that a tool can simply be started outside of is not an exclusion, the tools refuse too. A bare `npx vitest` over more than 24 spec files (every unfiltered run) exits 75 from the shared `globalSetup` (`scripts/vitest-suite-guard.mjs`), and a bare `npx playwright test` (or `test:e2e:raw`) is refused by `e2e/global-setup.ts`, unless a live `suite` holder is an **ancestor process** of the tool. An environment variable cannot satisfy that, so `PH_HEAVY_HELD=1` on a suite label is ignored unless the slot is really held above it. There is no flag or variable to turn this off: `E2E_SKIP_LOCK=1` and `--no-lock` are refused on a local Mac or Linux machine, a run that cannot hold the slot (no Perl, an unusable lock directory, `PH_LOCK_MAX_WAIT` elapsing) is refused or DEFERRED (exit 75) and starts nothing, and while the queue is busy the right move is to do other work, not to start the run beside it. CI and Windows are exempt (a CI job owns its machine; the lock keeper does not run on win32). Name the files for a focused run: `npm test -- src/util/__tests__/foo.test.ts`.
 
-The wrapper starts its own server and port; the kernel lock separately prevents overlapping e2e runs in this clone. A bare `npm run test:e2e:raw` bypasses the wrapper and warns from global setup. Use the wrapper for local runs and gates. Lock and heavy-slot details are in [e2e/README.md](../e2e/README.md#kernel-queue-and-process-cleanup).
+CI is recognized only when `CI` is exactly `true` or `1`; local `CI=0` and `CI=false` use the queue. The lock keeper releases slots on process death and cleans up the guarded process group; `PH_LOCK_MAX_HOLD` is the watchdog for a hung command.
+
+The wrapper starts its own server and port; the kernel lock separately prevents overlapping e2e runs in this clone. A bare `npm run test:e2e:raw` bypasses the wrapper and is refused from global setup unless it runs under a held `suite` slot. Use the wrapper for local runs and gates. Lock and heavy-slot details are in [e2e/README.md](../e2e/README.md#kernel-queue-and-process-cleanup).
 
 Each run also writes to its own `test-results/runs/<run-id>/`, because Playwright
 **deletes** `outputDir` at the start of every run, and records its port to
@@ -149,10 +151,7 @@ file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fix
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
 The pre-push hook runs the full suite by default. On Windows this will hang.
-Options:
-
-1. Skip locally with `HUSKY=0 git push` and rely on CI
-2. Run focused tests before pushing: `npm run test:staged` or `npx vitest related`
+Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook; it still runs the full suite on push.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
@@ -161,8 +160,8 @@ only lint, typecheck, and build. This is the correct local gate.
   it starts its **own** dev server on a port it picks, makes attaching to any other
   server impossible, writes the run's output to its own directory, records its
   port, and forwards every argument after `--` verbatim. It also takes a swarm lock
-  using the kernel e2e/heavy queue described above. Healthy contention waits; broken lock setup
-  warns, records an unprotected run, and does not fail solely because acquisition failed. Pass
+  using the kernel suite/e2e/heavy queue described above. Healthy contention waits; on a local
+  Mac or Linux machine a run that cannot hold the `suite` slot is refused, not started. Pass
   `--retries=1` for a trace; `trace: 'on-first-retry'` yields nothing at the local
   `retries: 0`. **A user-visible change still runs the full suite before it
   merges.** See `e2e/README.md` and the header of `scripts/e2e-run.mjs`.
@@ -257,9 +256,8 @@ E2E issues are in [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md); run the 
 for its current status. If a dead Vite server causes a wall of
 `ERR_CONNECTION_REFUSED`, rerun on a fresh `PLAYWRIGHT_PORT` before treating the
 output as test failures.
-Hooks use a shared common-git entry rather than a per-worktree husky directory;
-`HUSKY=0` disables the hooks and bypasses these gates; do not use it to get around
-a failing check.
+Hooks use a shared common-git entry rather than a per-worktree husky directory.
+The gates are mandatory: fix a failing check, do not work around it.
 
 To keep one clone out of the commit and push gates, install with `npm run nohooks` (alias of
 `npm run install:no-hooks`, `scripts/install-no-hooks.mjs`). It runs a normal `npm install`, then
@@ -270,7 +268,7 @@ branch protection are unaffected. It refuses linked worktrees (`hooks-gate` is s
 them), a custom `core.hooksPath`, native hooks, and any launcher `install-git-hooks.js` did not
 generate. The opt-out lasts for one install: a later plain `npm install` or `npm run prepare`
 restores both entry points, so use `npm run nohooks` for every install that should stay opted
-out. To restore the gates now, run `npm run prepare` with `HUSKY` unset.
+out. To restore the gates now, run `npm run prepare`.
 
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
   `node scripts/stale-branch-files.mjs` and then `npm run gate:push`. Keep the gate line last in
@@ -366,7 +364,7 @@ contributors with repository write access as trusted workflow authors.
   and are not all cross-validated on Windows. The script and focused steps set
   `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
-- `e2e`: headless Playwright on Linux (four shards), Windows (four shards), and macOS (two shards),
+- `e2e`: headless Playwright on Linux, Windows and macOS (eight shards each, so a shard stays small on the memory-bound macOS runner),
   with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
   `retries: 2` (three total attempts). `failOnFlakyTests`
   makes a test that passes only after a retry fail the job, so investigate it as a
@@ -379,7 +377,7 @@ contributors with repository write access as trusted workflow authors.
   Playwright retains its default sandbox when launching the browser. Windows CI installs
   under `ProgramFiles` so the sandbox can access the executable; local Windows installs
   use `LOCALAPPDATA`.
-- `e2e-skip-baseline`: downloads all ten Playwright report artifacts and compares
+- `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in

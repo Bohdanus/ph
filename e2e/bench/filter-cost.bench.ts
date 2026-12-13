@@ -35,12 +35,15 @@ const ALL_SIZES = [
   { label: '12MP', width: 4000, height: 3000 },
   { label: '16MP', width: 4608, height: 3456 },
   { label: '24MP', width: 6000, height: 4000 },
+  // The whole-layer cap itself (PEWORK-264), square, and the same pixel count as a wide, thin strip.
+  { label: '25MP', width: 5000, height: 5000 },
+  { label: '25MP-wide', width: 10_000, height: 2500 },
 ] as const;
 const SIZES = process.env.PH_BENCH_SIZES
   ? ALL_SIZES.filter((size) => process.env.PH_BENCH_SIZES!.split(',').includes(size.label.replace('MP', '')))
   : ALL_SIZES;
-/** `MAX_RASTER_SELECTION_PIXELS` in `src/util/selection-mask.ts`; Invert, Curves and the gallery refuse above it. */
-const RASTER_COMMAND_PIXEL_CAP = 16_777_216;
+/** `MAX_RASTER_FILTER_PIXELS` in `src/util/raster-filter-limit.ts`; Invert, Curves and the gallery refuse above it. */
+const RASTER_COMMAND_PIXEL_CAP = 25_000_000;
 const HISTORY_ROW = '[title="Click to go back to this state"]';
 const MOD = 'Control';
 

@@ -9,12 +9,12 @@ const BASELINE_VERSION = 2;
 const TEST_OUTCOMES = new Set(['expected', 'unexpected', 'flaky', 'skipped']);
 // Playwright's TestStatus union, used for both a test's expectedStatus and each attempt's status.
 const EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
-// The production plan is deliberately asymmetric: Linux and Windows need more
-// headroom; macOS stays at two while hosted-runner allocation is unreliable.
+// Every platform runs eight shards: the macOS runner is memory-bound, so work is spread over many small
+// shards rather than a few long ones. Keep this in step with the `e2e` matrix in .github/workflows/ci.yml.
 export const E2E_SHARD_PLAN = Object.freeze({
-  linux: Object.freeze([1, 2, 3, 4]),
-  windows: Object.freeze([1, 2, 3, 4]),
-  macos: Object.freeze([1, 2]),
+  linux: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
+  windows: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
+  macos: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
 });
 const E2E_PLATFORMS = Object.keys(E2E_SHARD_PLAN);
 export const HISTORICAL_TWO_SHARD_PLAN = Object.freeze({

@@ -172,9 +172,13 @@ const STACK_FRAGMENT_SHADERS: Record<FilterType, string> = {
   'adjustment.invert': INVERT_FRAGMENT_SHADER,
 };
 
-type ProgramKey = FilterType | 'gaussian.horizontal' | 'gaussian.vertical' | 'pack';
+/**
+ * A program: one of the runner's own, or a registry `{ fragmentShader }` keyed by its source text
+ * (`runFragment`), so each distinct shader compiles once per context.
+ */
+type ProgramKey = FilterType | 'gaussian.horizontal' | 'gaussian.vertical' | 'pack' | `fragment:${string}`;
 
-const PROGRAM_SOURCES: Record<ProgramKey, string> = {
+const PROGRAM_SOURCES: Record<Exclude<ProgramKey, `fragment:${string}`>, string> = {
   ...STACK_FRAGMENT_SHADERS,
   'gaussian.horizontal': GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER,
   'gaussian.vertical': GAUSSIAN_VERTICAL_FRAGMENT_SHADER,
@@ -310,10 +314,13 @@ class WebGL2FilterRunner {
     const cached = this.programs.get(key);
     if (cached) return cached;
     const { gl } = this;
+    const registered = key.startsWith('fragment:');
+    const label = registered ? 'registry fragment' : key;
+    const source = registered ? key.slice('fragment:'.length) : PROGRAM_SOURCES[key as keyof typeof PROGRAM_SOURCES];
     const vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER, 'full-screen vertex');
-    const fragment = compileShader(gl, gl.FRAGMENT_SHADER, PROGRAM_SOURCES[key], `${key} fragment`);
+    const fragment = compileShader(gl, gl.FRAGMENT_SHADER, source, `${label} fragment`);
     const program = gl.createProgram();
-    if (!program) throw new FilterShaderError(`Could not create the ${key} program`);
+    if (!program) throw new FilterShaderError(`Could not create the ${label} program`);
     gl.attachShader(program, vertex);
     gl.attachShader(program, fragment);
     gl.linkProgram(program);
@@ -322,7 +329,7 @@ class WebGL2FilterRunner {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program) ?? '';
       gl.deleteProgram(program);
-      throw new FilterShaderError(`The ${key} program did not link: ${log}`);
+      throw new FilterShaderError(`The ${label} program did not link: ${log}`);
     }
     const compiled = { program, uniforms: new Map<string, WebGLUniformLocation | null>() };
     this.programs.set(key, compiled);
@@ -454,6 +461,21 @@ class WebGL2FilterRunner {
   }
 
   /**
+   * One RGBA8UI pass of `fragmentShader` over the whole raster: the filter registry's
+   * `{ fragmentShader }` form (PEWORK-245). The shader reads `u_source` with `texelFetch` at its own
+   * pixel and writes `uvec4`; no other uniform is set, so each reads as 0 (for Invert's shader,
+   * `u_hasMask` 0: the whole raster). Throws `FilterShaderError` as every other run does.
+   */
+  runFragment(pixels: Uint8ClampedArray, width: number, height: number, fragmentShader: string): Uint8ClampedArray {
+    const key = `fragment:${fragmentShader}` as const;
+    return this.execute(pixels, width, height, [key], (resources, source) => {
+      const target = resources.target('rgba8ui', [source]);
+      this.draw(key, target, { textures: { u_source: source } });
+      return target.texture;
+    });
+  }
+
+  /**
    * `gaussianBlurRgba8(pixels, width, height, radius)` on the GPU, byte for byte. The weights are the
    * reference's own `gaussianWeights(radius)`, uploaded as an R32UI texture rather than a uniform
    * array: r = 64 has 385 taps, more than the 224 fragment uniform vectors WebGL2 guarantees.
@@ -533,7 +555,7 @@ export type GaussianBlurResult = {
  * over the texture-size limit, a program the driver refuses, or a context lost during the run. The
  * CPU always restarts from `src`, which neither path mutates, so the result is the reference bytes
  * in every case. An invalid radius or raster is a `RangeError` from either path and is not caught.
- * Not wired to any filter yet: Gaussian is not in the filter registry (see the PEWORK-244 report).
+ * The filter processor reaches the same runner method through the registry's `blur.gaussian` entry.
  */
 export function gaussianBlurRgba8Accelerated(
   src: Uint8ClampedArray,

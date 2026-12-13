@@ -49,24 +49,33 @@ const EXPECTED_FONT_FAMILIES = [
 
 afterEach(cleanup);
 
-function ControlledFontSelect({ initial, onChange }: { initial: string; onChange: (value: string) => void }) {
+function ControlledFontSelect({
+  initial,
+  onChange,
+  onCommit,
+}: {
+  initial: string;
+  onChange: (value: string, options?: { preview: boolean }) => void;
+  onCommit: (value: string) => void;
+}) {
   const [value, setValue] = useState(initial);
   return (
     <KeyboardEventsProvider>
       <FontSelect
         value={value}
-        onChange={(next) => {
-          onChange(next);
+        onChange={(next, options) => {
+          onChange(next, options);
           setValue(next);
         }}
+        onCommit={onCommit}
       />
     </KeyboardEventsProvider>
   );
 }
 
-function renderFontSelect(initial: string, onChange = vi.fn()) {
-  const view = render(<ControlledFontSelect initial={initial} onChange={onChange} />);
-  return { onChange, view };
+function renderFontSelect(initial: string, onChange = vi.fn(), onCommit = vi.fn()) {
+  const view = render(<ControlledFontSelect initial={initial} onChange={onChange} onCommit={onCommit} />);
+  return { onChange, onCommit, view };
 }
 
 /** The trigger is identified by its production `id`, never by accessible name. */
@@ -218,6 +227,20 @@ describe('FontSelect open/close toggling', () => {
 
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it('restores a hover preview when the trigger closes the popup without committing it', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+
+    fireEvent.click(trigger());
+    fireEvent.mouseEnter(option('Impact'));
+    expect(triggerText()).toBe('Impact');
+
+    fireEvent.click(trigger());
+
+    expect(triggerText()).toBe('Arial');
+    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 });
 
 describe('FontSelect search functionality', () => {
@@ -315,23 +338,25 @@ describe('FontSelect search functionality', () => {
 
 describe('FontSelect selection', () => {
   it('commits the clicked font, updates the trigger and closes the popup', () => {
-    const { onChange } = renderFontSelect('Arial');
+    const { onChange, onCommit } = renderFontSelect('Arial');
     fireEvent.click(trigger());
 
     fireEvent.click(option('Impact'));
 
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Impact');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Impact', { preview: false });
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith('Impact');
     expect(hasOption('Impact')).toBe(false);
     expect(triggerText()).toBe('Impact');
   });
 
-  it('commits the hovered font on mouse enter without closing the popup', () => {
-    const { onChange } = renderFontSelect('Arial');
+  it('previews the hovered font without committing a preference', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
     fireEvent.click(trigger());
 
     fireEvent.mouseEnter(option('Garamond'));
 
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Garamond');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Garamond', { preview: true });
+    expect(onCommit).not.toHaveBeenCalled();
     expect(triggerText()).toBe('Garamond');
     expect(hasOption('Garamond')).toBe(true);
   });
@@ -343,7 +368,10 @@ describe('FontSelect selection', () => {
     fireEvent.mouseEnter(option('Verdana'));
     fireEvent.mouseEnter(option('Tahoma'));
 
-    expect(onChange.mock.calls).toEqual([['Verdana'], ['Tahoma']]);
+    expect(onChange.mock.calls).toEqual([
+      ['Verdana', { preview: true }],
+      ['Tahoma', { preview: true }],
+    ]);
   });
 
   it('moves the highlight to the newly committed font on the next open', () => {
@@ -355,22 +383,53 @@ describe('FontSelect selection', () => {
 
     expect(option('Palatino')).toHaveClass('bg-blue-600');
     expect(option('Arial')).not.toHaveClass('bg-blue-600');
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Palatino');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Palatino', { preview: false });
   });
 });
 
 describe('FontSelect dismissals', () => {
-  it('restores the font that was active when the popup opened on Escape', () => {
-    const { onChange } = renderFontSelect('Arial');
+  it('restores the font that was active when the popup opened on Escape without committing', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
     fireEvent.click(trigger());
     fireEvent.mouseEnter(option('Impact'));
     onChange.mockClear();
 
     press('Escape');
 
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Arial');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
     expect(hasOption('Impact')).toBe(false);
     expect(triggerText()).toBe('Arial');
+  });
+
+  it('rolls back after A to B to A hover even when the last preview equals the opening font', () => {
+    const { onChange } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    fireEvent.mouseEnter(option('Impact'));
+    fireEvent.mouseEnter(option('Arial'));
+    onChange.mockClear();
+
+    press('Escape');
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Arial', { preview: false });
+    expect(triggerText()).toBe('Arial');
+  });
+
+  it('restores a hover preview when Escape is pressed in the focused search input', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+
+    const input = searchInput()!;
+    expect(document.activeElement).toBe(input);
+    fireEvent.mouseEnter(option('Impact'));
+    expect(triggerText()).toBe('Impact');
+
+    fireEvent.keyDown(input, { key: 'Escape', bubbles: true, cancelable: true });
+
+    expect(popupList()).toBeNull();
+    expect(triggerText()).toBe('Arial');
+    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
   });
 
   it('reverts to the committed font, not the value at open time, on Escape', () => {
@@ -384,7 +443,7 @@ describe('FontSelect dismissals', () => {
     onChange.mockClear();
     press('Escape');
 
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Impact');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Impact', { preview: false });
     expect(triggerText()).toBe('Impact');
   });
 
@@ -405,7 +464,7 @@ describe('FontSelect dismissals', () => {
 
     fireEvent.mouseDown(document.body);
 
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('Arial');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Arial', { preview: false });
     expect(hasOption('Comic Sans MS')).toBe(false);
   });
 

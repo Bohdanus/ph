@@ -184,7 +184,15 @@ const PRECHECKED: readonly [RasterCommandRefusalCode, () => void][] = [
   ['no-pixels', () => (storeState.layers = { a: layer('a', { bitmap: null }) })],
   [
     'over-pixel-limit',
-    () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4100, height: 4100 } }) }),
+    () => (storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 5001, height: 5000 } }) }),
+  ],
+  [
+    'selection-over-pixel-limit',
+    () => {
+      storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+      storeState.selections = [selection];
+      storeState.activeSelectionId = 'sel-1';
+    },
   ],
   ['locked', () => (storeState.layers = { a: layer('a', { locked: true }) })],
   ['pending-preview', () => (storeState.previewLayers.current = { a: { toolArgs: { toolName: 'levels' } } })],
@@ -264,6 +272,27 @@ describe.each(SUBJECTS)('$name', (subject) => {
     }
   );
 
+  it('runs on a 24 megapixel layer taken whole, with one write and no reason', async () => {
+    storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 6000, height: 4000 } }) };
+    const { result, shown, known } = await subject.run();
+    expect(result).toEqual({ ok: true });
+    expect(shown).toBeNull();
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
+
+  it('runs inside a selection on a layer at the selection limit, with one write and no reason', async () => {
+    storeState.layers = { a: layer('a', { pos: { x: 0, y: 0, width: 4096, height: 4096 } }) };
+    // The snapshot reads the selection's placement, which the refusal-only fixture leaves out.
+    storeState.selections = [{ ...selection, pos: { x: 0, y: 0, width: 4096, height: 4096 } }];
+    storeState.activeSelectionId = 'sel-1';
+    const { result, shown, known } = await subject.run();
+    expect(result).toEqual({ ok: true });
+    expect(shown).toBeNull();
+    expect(known).toBeNull();
+    expect(subject.writes()).toBe(1);
+  });
+
   it('refuses with stage-failed when the layer cannot be staged for the selection', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
@@ -337,7 +366,7 @@ describe('Filter Gallery specifics', () => {
   /** `tempUpdateLayer` and `cancelLayerPreview` write and clear the slot, as `useLayer.ts` does. */
   const installPreviewRecords = () => {
     tempUpdateLayer.mockImplementation((({ id, toolArgs }: { id: string; toolArgs: unknown }) => {
-      storeState.previewLayers.current[id] = { toolArgs };
+      storeState.previewLayers.current[id] = { layer: { tmpCanvas: null }, toolArgs };
       return true;
     }) as () => boolean);
     cancelLayerPreview.mockImplementation((id: string) => {

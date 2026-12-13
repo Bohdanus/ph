@@ -7,6 +7,13 @@ import type { ImageLayerSource, Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
 import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentOperation,
+  resetDocumentGestures,
+  transferDocumentGestureToOperation,
+} from '../document-gesture.ts';
 
 /**
  * Failure paths and rejection surface of `useApp`: the paths where an async
@@ -201,6 +208,39 @@ describe('useApp failure paths', () => {
     expect(harness.state.selections).toHaveLength(1);
     expect(harness.state.activeSelectionId).toBe('sel-1');
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });
+  });
+
+  describe('a pending asynchronous edit (PH-03)', () => {
+    const holdPendingEdit = () => {
+      claimDocumentGesture('paint-stroke', 1);
+      let ticket: symbol | null = null;
+      const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+      ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+      return abort;
+    };
+
+    afterEach(() => resetDocumentGestures());
+
+    it('is cancelled by switching tool, before the outgoing tool is committed', () => {
+      harness.state.toolName = 'draw';
+      const abort = holdPendingEdit();
+
+      useApp().goToTool('paint-bucket');
+
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+    });
+
+    it('is left alone when the tool chosen is the one already active', () => {
+      harness.state.toolName = 'draw';
+      const abort = holdPendingEdit();
+
+      useApp().goToTool('draw');
+
+      expect(abort).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(true);
+    });
   });
 
   it('does not clear the selection when the target tool is already active', () => {

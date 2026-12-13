@@ -420,61 +420,145 @@ jobs:
           - platform: linux
             os: ubuntu-latest
             shard: 1
-            shards: 4
+            shards: 8
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 1
-            shards: 4
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 1
-            shards: 2
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 2
-            shards: 4
+            shards: 8
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 2
-            shards: 4
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: macos
             os: macos-latest
             shard: 2
-            shards: 2
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 3
-            shards: 4
+            shards: 8
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 3
-            shards: 4
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 3
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 4
-            shards: 4
+            shards: 8
             timeout: 35
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
             shard: 4
-            shards: 4
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 4
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 5
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 5
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 5
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 6
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 6
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 6
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 7
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 7
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 7
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 8
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 8
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 8
+            shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
     needs: validate-dispatch
@@ -631,9 +715,10 @@ jobs:
           # this workflow already treat a missing report as an error.
           if-no-files-found: error
 
-  # Linux and Windows use four shards each; macOS keeps two pending runner
-  # allocation evidence. Compare all ten reports and each platform's full test
-  # inventory so a missing or duplicated identity cannot produce false green.
+  # Every platform runs eight shards (the macOS runner is memory-bound, so a shard must stay small
+  # rather than run long; GitHub queues what exceeds its concurrent macOS limit). Compare all
+  # twenty-four reports and each platform's full test inventory so a missing or duplicated
+  # identity cannot produce false green.
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]

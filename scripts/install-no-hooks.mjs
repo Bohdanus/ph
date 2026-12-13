@@ -22,9 +22,8 @@
  *   `reference-transaction`. Those still run, so the Chat: trailer rule and the
  *   protection of the `main` ref still apply. This is a two-hook opt-out, not a
  *   general bypass.
- * - It does not set HUSKY=0. This repository does not use husky, and the
- *   generated entry points only read HUSKY at hook run time, so setting it for
- *   an install would change nothing and suggest otherwise.
+ * - It sets no environment switch. This repository does not use husky, and the
+ *   generated entry points read no environment variable that turns them off.
  * - It does not touch the server side: CI and branch protection are unaffected.
  *
  * WHY SINGLE-WORKTREE ONLY
@@ -39,7 +38,7 @@
  * -----------------------------
  * The next ordinary `npm install` or `npm run prepare` regenerates both entry
  * points. Use `npm run nohooks` for every install that should stay hook-free.
- * To restore the gates now, run `npm run prepare` with HUSKY unset.
+ * To restore the gates now, run `npm run prepare`.
  *
  * Neither npm nor the filesystem offers a transaction, so none is claimed. If
  * the install succeeds but a removal fails, the exit status is nonzero and the

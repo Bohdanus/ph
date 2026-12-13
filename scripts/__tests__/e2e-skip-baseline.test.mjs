@@ -189,7 +189,7 @@ function appendExpectedFailureSpec(report, identity) {
 }
 
 describe('E2E skipped-test baseline', () => {
-  it('requires all ten current matrix reports and one full inventory per platform', () => {
+  it('requires all twenty-four current matrix reports and one full inventory per platform', () => {
     const reports = currentEmptyReports();
     expect(assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toEqual([]);
 
@@ -511,7 +511,7 @@ describe('E2E skipped-test baseline', () => {
     }
   }, 15_000);
 
-  it('accepts ten current reports only with exact provenance and all three inventories', async () => {
+  it('accepts twenty-four current reports only with exact provenance and all three inventories', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-current-'));
     const artifactsDirectory = join(tempDirectory, 'artifacts');
     const baselinePath = join(tempDirectory, 'skip-baseline.json');
@@ -560,7 +560,7 @@ describe('E2E skipped-test baseline', () => {
         [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath],
         { env: { ...process.env, ...expected } }
       );
-      expect(result.stdout).toContain('E2E skip baseline matches (0 skipped identities across 10 reports).');
+      expect(result.stdout).toContain('E2E skip baseline matches (0 skipped identities across 24 reports).');
 
       await expect(
         execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath], {

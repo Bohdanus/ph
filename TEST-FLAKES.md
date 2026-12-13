@@ -28,7 +28,7 @@ Three reasons, in order of weight.
 that scoped run was `test:staged`, the last step of `.husky/pre-commit`. A
 non-deterministic failure inside a commit gate is the single most corrosive
 defect a test suite can have, because its whole effect is to teach the operator
-that the gate is unreliable — and a gate that is `--no-verify`'d takes every
+that the gate is unreliable — and a gate that is skipped takes every
 other step in it down too, including the deterministic and cheap ones. A flaky
 test in CI is a nuisance. The same test in the commit path is a reason to delete
 the commit path. The same test in a command nobody is required to run is just a

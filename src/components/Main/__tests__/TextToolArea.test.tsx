@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeMockCtx } from '../../../__tests__/canvas-mock.ts';
 import type { UseRectProps } from '../../../hooks/useRect.ts';
 import { TextToolArea } from '../TextToolArea.tsx';
-import { PLACEHOLDER_TEXT, drawOverflowIndicator, layoutText, renderText } from '../../../tools/text.ts';
+import {
+  NEUTRAL_TEXT_ANGLE,
+  PLACEHOLDER_TEXT,
+  drawOverflowIndicator,
+  layoutText,
+  renderText,
+} from '../../../tools/text.ts';
+import { lastSavedSettings } from '../../../tools/settings.ts';
 import { calculateNewRect } from '../../../util/rect.ts';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 
@@ -37,6 +44,7 @@ const h = vi.hoisted(() => ({
   commitDirtyTool: vi.fn(),
   dispatch: vi.fn(),
   color: '#000000',
+  isDocumentBacked: false,
   redraw: vi.fn(),
   pointerDown: vi.fn(),
   pointerMove: vi.fn(),
@@ -102,6 +110,9 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
     },
     get requestTextEditFocus() {
       return h.requestTextEditFocus;
+    },
+    get isDocumentBacked() {
+      return h.isDocumentBacked;
     },
   }),
 }));
@@ -218,6 +229,7 @@ describe('TextToolArea', () => {
     h.currentEdgeRef.current = null;
     h.useRectProps.current = null;
     h.color = '#000000';
+    h.isDocumentBacked = false;
     h.layers = {};
     h.activeLayerId = null;
     toolArgs = makeTextArgs();
@@ -344,7 +356,11 @@ describe('TextToolArea', () => {
 
       expect(h.setActiveLayer).toHaveBeenCalledWith('text-1');
       expect(h.beginTextLayerEdit).toHaveBeenCalledWith('text-1');
-      expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ editingLayerId: 'text-1' }));
+      expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ editingLayerId: 'text-1' }), {
+        persistSettings: false,
+        isDocumentBacked: true,
+        documentBackedLayerId: 'text-1',
+      });
       expect(h.requestTextEditFocus).toHaveBeenCalledWith({
         kind: 'point',
         layerId: 'text-1',
@@ -402,6 +418,89 @@ describe('TextToolArea', () => {
         placeholderUntouched: true,
         angle: 0,
       });
+    });
+
+    it('uses saved Text preferences after committing an existing layer into a new placement', () => {
+      const open = { x1: 10, y1: 10, x2: 40, y2: 30 };
+      const placed = { x1: 60, y1: 60, x2: 100, y2: 80 };
+      const savedText = { ...lastSavedSettings.text };
+      toolArgs = makeTextArgs({
+        text: 'Layer style',
+        fontFamily: savedText.fontFamily === 'Georgia' ? 'Arial' : 'Georgia',
+        fontSize: savedText.fontSize + 12,
+        color: savedText.color === '#ff0000' ? '#00ff00' : '#ff0000',
+        angle: 73,
+        rect: open,
+        editingLayerId: 'text-1',
+      });
+      h.isDocumentBacked = true;
+      h.commitDirtyTool.mockReturnValue({});
+      vi.mocked(calculateNewRect).mockReturnValue(placed);
+
+      const rendered = renderArea();
+      gesture(rendered, { x: 60, y: 60 }, { x: 60, y: 60 }, placed);
+
+      expect(h.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(h.setToolArgs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: PLACEHOLDER_TEXT,
+          fontFamily: savedText.fontFamily,
+          fontSize: savedText.fontSize,
+          color: savedText.color,
+          angle: NEUTRAL_TEXT_ANGLE,
+          rect: placed,
+        }),
+        { persistSettings: false, isDocumentBacked: false }
+      );
+      expect(h.setToolArgs.mock.calls[0]?.[0]).not.toHaveProperty('editingLayerId');
+    });
+
+    it('uses saved Text preferences after document-backed navigation without an open editor', () => {
+      const placed = { x1: 60, y1: 60, x2: 100, y2: 80 };
+      const savedText = { ...lastSavedSettings.text };
+      toolArgs = makeTextArgs({
+        fontFamily: savedText.fontFamily === 'Georgia' ? 'Arial' : 'Georgia',
+        fontSize: savedText.fontSize + 12,
+        color: savedText.color === '#ff0000' ? '#00ff00' : '#ff0000',
+      });
+      h.isDocumentBacked = true;
+      vi.mocked(calculateNewRect).mockReturnValue(placed);
+
+      const rendered = renderArea();
+      gesture(rendered, { x: 60, y: 60 }, { x: 60, y: 60 }, placed);
+
+      expect(h.commitDirtyTool).not.toHaveBeenCalled();
+      expect(h.setToolArgs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: PLACEHOLDER_TEXT,
+          fontFamily: savedText.fontFamily,
+          fontSize: savedText.fontSize,
+          color: savedText.color,
+          rect: placed,
+        }),
+        { persistSettings: false, isDocumentBacked: false }
+      );
+      expect(h.setToolArgs.mock.calls[0]?.[0]).not.toHaveProperty('editingLayerId');
+    });
+
+    it('commits an empty existing text edit before starting a new placement', () => {
+      const open = { x1: 10, y1: 10, x2: 40, y2: 30 };
+      const placed = { x1: 60, y1: 60, x2: 100, y2: 80 };
+      toolArgs = makeTextArgs({ text: '', rect: open, editingLayerId: 'text-1' });
+      h.isDocumentBacked = true;
+      h.commitDirtyTool.mockReturnValue({});
+      vi.mocked(calculateNewRect).mockReturnValue(placed);
+
+      const rendered = renderArea();
+      gesture(rendered, { x: 60, y: 60 }, { x: 60, y: 60 }, placed);
+
+      expect(h.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(h.commitDirtyTool.mock.invocationCallOrder[0]).toBeLessThan(h.setToolArgs.mock.invocationCallOrder[0]);
+      expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ text: PLACEHOLDER_TEXT, rect: placed }), {
+        persistSettings: false,
+        isDocumentBacked: false,
+      });
+      expect(h.setToolArgs.mock.calls[0]?.[0]).not.toHaveProperty('editingLayerId');
     });
 
     it('resets the previous layer angle when a canvas placement implicitly commits its draft', () => {
@@ -592,6 +691,30 @@ describe('TextToolArea', () => {
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'point' }));
     });
+
+    it.each([
+      ['move', 'inside', { x1: 20, y1: 20, x2: 130, y2: 50 }],
+      ['resize', 'right', { x1: 10, y1: 10, x2: 200, y2: 40 }],
+    ] as const)('preserves the existing Text layer target during a %s', (_gesture, edge, updated) => {
+      const original = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      toolArgs = makeTextArgs({
+        text: 'Existing text',
+        rect: original,
+        kind: 'paragraph',
+        editingLayerId: 'text-1',
+      });
+      h.isDocumentBacked = true;
+      h.currentEdgeRef.current = edge;
+      vi.mocked(calculateNewRect).mockReturnValue(updated);
+
+      const rendered = renderArea();
+      gesture(rendered, { x: 60, y: 25 }, { x: 80, y: 35 }, updated);
+
+      expect(h.setToolArgs).toHaveBeenCalledWith(
+        expect.objectContaining({ editingLayerId: 'text-1', text: 'Existing text', rect: updated }),
+        { persistSettings: false, isDocumentBacked: true, documentBackedLayerId: 'text-1' }
+      );
+    });
   });
 
   /**
@@ -625,8 +748,8 @@ describe('TextToolArea', () => {
       const rendered = renderArea();
       gesture(rendered, { x: 12, y: 34 }, { x: 14, y: 35 }, placed);
 
-      // A commit here would create a layer out of nothing. The guard is `args.text && args.rect`,
-      // not merely the gesture.
+      // A commit here would create a layer out of nothing. There is no draft rectangle or existing
+      // editing-layer target to commit, so the placement starts directly.
       expect(h.commitDirtyTool).not.toHaveBeenCalled();
       expect(h.setToolArgs).toHaveBeenCalledTimes(1);
     });

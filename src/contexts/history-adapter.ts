@@ -36,6 +36,7 @@ import {
   type ToolLayerSource,
 } from './layer-types.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
+import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
 import type { BitmapSource, Size } from './general-types.ts';
 import type { NewBedrockSize, ToolArgs, VectorToolName } from './tool-types.ts';
 import { deriveSelectionBaseline, isValidLegacySelectionSnapshot, selectionSnapshot } from './selection-baseline.ts';
@@ -72,7 +73,6 @@ import {
   type LayerOrderRecord,
   toolLayerBlendMode,
 } from './layer-utils.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
 
 export class UnsupportedHistoryFeatureError extends Error {
   readonly code = 'unsupported-history-feature';
@@ -1023,6 +1023,27 @@ function duplicateChangesLegacyState(
   }
 }
 
+/**
+ * The processor version a tool item recorded, read like the rest of the item (own data property
+ * only, so a getter cannot answer differently on a second read), and the implementation that
+ * version resolves to. Absent is version 1. A malformed or unimplemented version is refused here,
+ * before anything is published, as an unsupported feature of THIS entry: never the newest algorithm
+ * under an old label.
+ */
+export function resolveItemProcessor(item: HistoryItem, toolName: string) {
+  try {
+    return resolveItemToolProcessor(item, toolName);
+  } catch (error) {
+    if (error instanceof ProcessorVersionError) {
+      throw new UnsupportedHistoryFeatureError(
+        error.code === 'unknown-processor' ? `Unknown processor ${toolName}` : error.message,
+        item.id
+      );
+    }
+    throw error;
+  }
+}
+
 export function operationForTool(
   item: HistoryItem,
   layer: DurableLayerSnapshot,
@@ -1032,8 +1053,10 @@ export function operationForTool(
   const args = (candidate && candidate.args && typeof candidate.args === 'object' ? candidate.args : item.args) as
     ToolArgs | undefined;
   if (!args || typeof args !== 'object' || typeof args.toolName !== 'string') return null;
-  const processor = findToolProcessor(args.toolName);
-  if (!processor) throw new UnsupportedHistoryFeatureError(`Unknown processor ${args.toolName}`, item.id);
+  // The implementation this item was recorded with, which is the registry's only while the item's
+  // version is the registry's version. A tool the registry dropped but still keeps a retired
+  // implementation of resolves here too; one with no implementation at all is unknown.
+  const { processor, version: processorVersion } = resolveItemProcessor(item, args.toolName);
   if (processor.replay.kind === 'unimplemented') {
     throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
   }
@@ -1051,7 +1074,7 @@ export function operationForTool(
         kind: 'apply-raster-processor',
         layerId: item.layerId,
         processorId: 'transform',
-        version: processor.replay.version,
+        version: processorVersion,
         args: plainObject(args, `history:${item.id}.args`, compaction),
       });
     }
@@ -1079,7 +1102,7 @@ export function operationForTool(
     }
     const filter: DurableFilter = Object.freeze({
       toolName: args.toolName as DurableFilter['toolName'],
-      version: processor.replay.version,
+      version: processorVersion,
       args: filterArgs,
     });
     return Object.freeze({ kind: 'apply-filter', layerId: item.layerId, filter });
@@ -1109,7 +1132,7 @@ export function operationForTool(
       kind: 'apply-raster-processor',
       layerId: item.layerId,
       processorId: args.toolName,
-      version: processor.replay.version,
+      version: processorVersion,
       args: plainObject(args, `history:${item.id}.args`, compaction),
     });
   }
