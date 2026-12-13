@@ -245,6 +245,13 @@ export class ContentStore {
       if (record.bytes !== null) return this.#pin(record, owner);
       await this.#restore(record);
     }
+    // The last restore has been awaited but nothing has looked at its result yet: the loop's own checks run at the top
+    // of an attempt, and there is no further attempt. Look once more, with the same checks and no further load, so
+    // content that is resident now is pinned instead of being refused as "evicted again".
+    this.#checkAborted(signal);
+    const last = this.#records.get(id);
+    if (!last || last.refs <= 0) throw new RasterStoreError('unavailable', `${id} is not held by any reference`);
+    if (last.bytes !== null) return this.#pin(last, owner);
     throw new RasterStoreError('unavailable', `${id} was evicted again before it could be pinned`);
   }
 
