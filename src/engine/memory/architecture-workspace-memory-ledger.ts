@@ -131,19 +131,44 @@ export type TryReserveResult =
   | Readonly<{ ok: true; reservation: Reservation }>
   | Readonly<{ ok: false; code: LedgerErrorCode; message: string; needed?: number; available?: number }>;
 
+/**
+ * How a reservation settles with its ledger. The settlement used to be three public `@internal` methods on the ledger,
+ * callable by anyone: `materializeReservation` after `cancel()` moved the charge to live while the cancelled counters
+ * stayed, `markCancelled` twice counted the bytes twice, `releaseReservation` on a pending reservation ended it behind
+ * its back. They are now private members of the ledger, reached only through this module-level object, which is filled
+ * by the ledger class itself and is not exported. A `Reservation` calls it directly (no property of the ledger is
+ * looked up, so patching the ledger or its prototype can neither intercept nor replay a settlement), and every
+ * counter moves exactly once, through the reservation's own state machine.
+ */
+type Settler = {
+  materialize(ledger: WorkspaceMemoryLedger, reservation: Reservation, identity: AllocationIdentity): void;
+  release(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
+  cancel(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
+};
+let settle: Settler;
+
 type ReservationState = 'pending' | 'materialized' | 'failed' | 'cancelled' | 'drained';
 
 export class Reservation {
-  readonly finalBytes: number;
-  readonly peakExtraBytes: number;
+  readonly #finalBytes: number;
+  readonly #peakExtraBytes: number;
   #state: ReservationState = 'pending';
   readonly #ledger: WorkspaceMemoryLedger;
 
   /** @internal use `WorkspaceMemoryLedger.reserve`. */
   constructor(ledger: WorkspaceMemoryLedger, finalBytes: number, peakExtraBytes: number) {
     this.#ledger = ledger;
-    this.finalBytes = finalBytes;
-    this.peakExtraBytes = peakExtraBytes;
+    this.#finalBytes = finalBytes;
+    this.#peakExtraBytes = peakExtraBytes;
+  }
+
+  /** Fixed at grant time: a runtime write is refused, so the counters can never disagree with the reservation. */
+  get finalBytes(): number {
+    return this.#finalBytes;
+  }
+
+  get peakExtraBytes(): number {
+    return this.#peakExtraBytes;
   }
 
   get state(): ReservationState {
@@ -159,7 +184,7 @@ export class Reservation {
       throw new LedgerError('cancelled', 'the reservation was cancelled; discard the result and drain it');
     }
     if (this.#state !== 'pending') throw new LedgerError('settled', `the reservation is already ${this.#state}`);
-    this.#ledger.materializeReservation(this, identity);
+    settle.materialize(this.#ledger, this, identity);
     this.#state = 'materialized';
   }
 
@@ -168,7 +193,7 @@ export class Reservation {
     if (this.#state !== 'pending' && this.#state !== 'cancelled') {
       throw new LedgerError('settled', `the reservation is already ${this.#state}`);
     }
-    this.#ledger.releaseReservation(this);
+    settle.release(this.#ledger, this);
     this.#state = 'failed';
   }
 
@@ -176,7 +201,7 @@ export class Reservation {
   cancel(): void {
     if (this.#state === 'cancelled') return;
     if (this.#state !== 'pending') throw new LedgerError('settled', `the reservation is already ${this.#state}`);
-    this.#ledger.markCancelled(this);
+    settle.cancel(this.#ledger, this);
     this.#state = 'cancelled';
   }
 
@@ -185,7 +210,7 @@ export class Reservation {
     if (this.#state === 'drained') return;
     if (this.#state !== 'cancelled')
       throw new LedgerError('not-cancelled', 'only a cancelled reservation can be drained');
-    this.#ledger.releaseReservation(this);
+    settle.release(this.#ledger, this);
     this.#state = 'drained';
   }
 }
@@ -338,6 +363,19 @@ export class WorkspaceMemoryLedger {
     }
   }
 
+  static {
+    const own = (ledger: WorkspaceMemoryLedger): WorkspaceMemoryLedger => {
+      // A reservation built over something that is not a ledger has nothing to settle with.
+      if (!(#open in ledger)) throw new LedgerError('settled', 'this reservation was not granted by a ledger');
+      return ledger;
+    };
+    settle = {
+      materialize: (ledger, reservation, identity) => own(ledger).#materializeReservation(reservation, identity),
+      release: (ledger, reservation) => own(ledger).#releaseReservation(reservation),
+      cancel: (ledger, reservation) => own(ledger).#markCancelled(reservation),
+    };
+  }
+
   /** A reservation this ledger granted and has not yet ended; anything else would corrupt the counters. */
   #requireOpen(reservation: Reservation): void {
     if (!this.#open.has(reservation)) {
@@ -345,8 +383,7 @@ export class WorkspaceMemoryLedger {
     }
   }
 
-  /** @internal */
-  materializeReservation(reservation: Reservation, identity: AllocationIdentity): void {
+  #materializeReservation(reservation: Reservation, identity: AllocationIdentity): void {
     this.#requireOpen(reservation);
     const known = this.#allocations.get(identity);
     if (known && known.bytes !== reservation.finalBytes) {
@@ -367,8 +404,7 @@ export class WorkspaceMemoryLedger {
     this.#live += reservation.finalBytes;
   }
 
-  /** @internal */
-  releaseReservation(reservation: Reservation): void {
+  #releaseReservation(reservation: Reservation): void {
     this.#requireOpen(reservation);
     this.#open.delete(reservation);
     this.#unmaterialized -= reservation.finalBytes;
@@ -378,8 +414,7 @@ export class WorkspaceMemoryLedger {
     }
   }
 
-  /** @internal */
-  markCancelled(reservation: Reservation): void {
+  #markCancelled(reservation: Reservation): void {
     this.#requireOpen(reservation);
     this.#cancelledReservations.add(reservation);
     this.#cancelled += reservation.finalBytes + reservation.peakExtraBytes;
