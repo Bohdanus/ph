@@ -56,6 +56,8 @@ export type SolveOptions = {
   maxIterations?: number;
   /** Refuse above this many unknown pixels. Default 4,000,000. */
   maxUnknowns?: number;
+  /** Refuse a raster with more pixels than this, before any per-pixel work. Default 25,000,000. */
+  maxPixels?: number;
   /** Cap on unknowns x iterations. Default 3e8. */
   workBudget?: number;
   /** Polled every `cancelCheckInterval` iterations; return true to abandon the solve. */
@@ -70,6 +72,7 @@ export type SolveResult = {
 };
 
 export const DEFAULT_MAX_UNKNOWNS = 4_000_000;
+export const DEFAULT_MAX_PIXELS = 25_000_000;
 export const DEFAULT_WORK_BUDGET = 3e8;
 
 const norm2 = (vector: Float64Array, unknown: Uint8Array): number => {
@@ -97,6 +100,27 @@ export function residualNorm(domain: WeightedDomain, x: Float64Array, rhs: Float
 export function solveWeighted(domain: WeightedDomain, options: SolveOptions): SolveResult {
   const { width, height } = domain;
   const total = width * height;
+
+  // The unknown count is only known after analyzeAnchoring, which allocates per raster pixel, so a raster-size limit
+  // has to come first or one unknown on a huge raster is not bounded by anything (PEWORK-325, review of PEWORK-99).
+  const maxPixels = finiteOr(options.maxPixels, DEFAULT_MAX_PIXELS);
+  if (total > maxPixels) {
+    return {
+      field: null,
+      receipt: {
+        status: 'refused',
+        admitted: false,
+        iterations: 0,
+        residualNorm: 0,
+        relativeResidual: 0,
+        unknowns: 0,
+        components: 0,
+        unanchoredComponents: 0,
+        unanchoredPixels: 0,
+        reason: `${total} pixels exceed the limit of ${maxPixels}`,
+      },
+    };
+  }
   const anchoring = analyzeAnchoring(domain);
 
   // Pixels of unanchored components become known, with no edge to anything solved: A on the rest is
@@ -151,6 +175,20 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
 
   const rhs = assembleRhs(system, options.boundary, options.anchor);
   const rhsNorm = norm2(rhs, active);
+  // A squared norm that overflows makes the tolerance Infinity, and the first convergence check then admits a NaN
+  // residual with the field still 0. Finite input this large cannot be solved to a checkable tolerance: refuse it.
+  if (!Number.isFinite(rhsNorm)) {
+    return {
+      field: null,
+      receipt: receipt(
+        'refused',
+        0,
+        0,
+        0,
+        'the right-hand side norm is not finite (input magnitude overflows when squared)'
+      ),
+    };
+  }
   const absoluteTolerance = finiteOr(options.absoluteTolerance, 1e-12);
   const tolerance = Math.max(absoluteTolerance, finiteOr(options.relativeTolerance, 1e-9) * rhsNorm);
 
