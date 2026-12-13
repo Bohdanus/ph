@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
 import path from 'node:path';
 
-import { acquire, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
+import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
+import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
 import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
@@ -30,8 +31,17 @@ if (separator < 1 || separator === args.length - 1) {
 } else {
   const label = args[0];
   const command = args.slice(separator + 1);
-  const inheritedSlot = process.env.PH_HEAVY_HELD === '1';
+  // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
+  // On such a label an inherited PH_HEAVY_HELD=1 is only believed when a live `suite` holder is an ancestor process:
+  // the variable alone can be exported by anyone, and that was the way to skip the queue.
+  const suiteLabel = SUITE_LABELS.has(label);
+  const suiteRequired = suiteLabel && suiteExclusionRequired(process.env);
+  const inheritedSlot =
+    process.env.PH_HEAVY_HELD === '1' && (!suiteRequired || suiteHeldByAncestor({ cwd: process.cwd() }).held);
   const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
+  // Unlike `requireProtection` this adds no default wait limit (an e2e run can hold the slot for most of an hour);
+  // it only forbids starting the command without the slot.
+  const mustProtect = requireProtection || suiteRequired;
   // A bounded wait for the slot is script-owned; the caller may shorten or lengthen it with PH_LOCK_MAX_WAIT.
   const acquireEnv =
     requireProtection && !process.env.PH_LOCK_MAX_WAIT
@@ -41,7 +51,8 @@ if (separator < 1 || separator === args.length - 1) {
   let deferred = null;
   try {
     if (!inheritedSlot) {
-      lock = await acquire('heavy', {
+      const acquireSlots = suiteRequired ? (_, options) => acquireMany(['suite', 'heavy'], options) : acquire;
+      lock = await acquireSlots('heavy', {
         env: acquireEnv,
         cwd: process.cwd(),
         command: label,
@@ -52,7 +63,7 @@ if (separator < 1 || separator === args.length - 1) {
         },
       });
       if (lock.protected) console.log(PREFIX + ' ' + label + ': heavy slot held');
-      else if (requireProtection) {
+      else if (mustProtect) {
         deferred = 'the heavy slot could not be held (' + (lock.reason ?? 'lock unavailable') + ')';
       } else
         console.warn(PREFIX + ' ' + label + ': continuing unprotected (' + (lock.reason ?? 'lock unavailable') + ')');
@@ -144,21 +155,24 @@ if (separator < 1 || separator === args.length - 1) {
       faultPoint('before-group-register');
       let registered = false;
       try {
-        registered = (await lock.registerGroup(child.pid, groupIdentityToken)) === true;
+        const registration = await lock.registerGroup(child.pid, groupIdentityToken);
+        registered = Array.isArray(registration)
+          ? registration.every((value) => value === true)
+          : registration === true;
       } catch (error) {
         console.warn(PREFIX + ' ' + label + ': process group registration failed (' + error.message + ')');
         if (error?.code === DARWIN_GROUP_IDENTITY_REQUIRED && !terminationRequested) {
           child.stdin.end();
           await completion;
           // A main publication defers (75) rather than fails (1): nothing was started either way.
-          if (protectionFailureAction({ requireProtection }) === 'defer')
+          if (protectionFailureAction({ requireProtection: mustProtect }) === 'defer')
             deferNow(label, 'process group identity could not be registered');
           throw error;
         }
       }
       if (!registered && terminationRequested) registrationCanceledBySignal = true;
       if (!registered && !registrationCanceledBySignal) {
-        if (protectionFailureAction({ requireProtection }) === 'defer') {
+        if (protectionFailureAction({ requireProtection: mustProtect }) === 'defer') {
           deferred = 'process group registration failed';
         } else {
           console.warn(PREFIX + ' UNPROTECTED: process group registration failed; command continues without the queue');

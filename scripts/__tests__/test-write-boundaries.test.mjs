@@ -257,6 +257,11 @@ const REVIEWED = {
       'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, lock files are written inside that clone’s .git, and no real remote or network is reachable.',
     patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=11 filesystem-write:writeFileSync=5 subprocess:execFileSync=2`,
   },
+  'suite-exclusion.test.mjs': {
+    scope:
+      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; the repository is only read.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=2`,
+  },
   'ph-heavy-protection.test.mjs': {
     scope:
       'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
