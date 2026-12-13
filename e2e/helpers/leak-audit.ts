@@ -348,7 +348,8 @@ export function fitSlope(points: ReadonlyArray<{ x: number; y: number }>): numbe
  *    leak on every stroke is not absorbed into it: about 4 nodes or 2 listeners per stroke are seen.
  *  - after the document is discarded (File > New at the same size) the canvases, listeners and history return to the
  *    empty-document baseline exactly; what is left in the heap, in live OffscreenCanvas objects and in live
- *    ImageBitmap objects is the application's own retention, held to `DISCARD_CEILINGS`.
+ *    ImageBitmap objects is held to `DISCARD_CEILINGS`. Most of it is React's development-only `_debugStack`, not an
+ *    application cache (the harness document, "App finding B").
  */
 export const LEAK_TOLERANCE = {
   /** Checkpoints (block numbers, 1-based) whose heap values fit the per-layer slope. */
@@ -665,8 +666,10 @@ export type DiscardCeilings = { heapBytes: number; offscreenCanvas: number; imag
  * 1767 and 1771 live OffscreenCanvas objects, 56, 51, 51 and 59 live ImageBitmap objects, all above the empty document. The
  * count ceilings are about 1.4 times the largest; the heap ceiling is 10 MiB: the largest measured plus the 3.7 MB transient
  * state a collected heap can be in (see `LEAK_TOLERANCE`), which a reading after the discard can land in. They are a
- * ratchet, not a statement that the retention is acceptable: it is recorded as an application finding in the harness
- * document, and a fix lets these be lowered.
+ * ratchet over the Vite development server this audit runs against, not a statement about the application: the harness
+ * document ("App finding B") shows that React's development-only `_debugStack` holds about 90 percent of these objects and
+ * that a production build keeps 163 OffscreenCanvas objects after the discard, so an application fix would not lower
+ * these numbers, only a production-build pass could.
  */
 export const DISCARD_CEILINGS: DiscardCeilings = {
   heapBytes: 10 * 1024 * 1024,

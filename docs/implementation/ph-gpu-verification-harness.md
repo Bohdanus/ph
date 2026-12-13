@@ -488,16 +488,61 @@ at the lower heap level and all three batches 3.31, 3.35 and 3.83 MB above it, w
 (run 5 stopped there and is not in the table). Together they show that the heap of this application sits in one
 of two levels about 3.5 MB apart and that which one a reading is in cannot be chosen by the test.
 
-**App finding B (not fixed, reported).** Live `OffscreenCanvas` objects grow with the history that has
-been _visited_, not with the layers that exist: 38 at 8 layers, 2164 to 2371 at 160, and a rewind to the
-opening state leaves 1610 of them, while replaying every state doubles them to 4053 to 4308 (about 13 per
-state), with 3 to 6 MB more JS heap. They are bounded by the length of the history, not unbounded in
-time (the churn shows no growth over visited states), so this is a cache that is never trimmed, not a
-climbing leak. After the document is **discarded** the application still holds about 1770
-`OffscreenCanvas`, 51 to 56 `ImageBitmap` and 5.4 to 5.6 MB of JS heap that belong to it. Those, and not the
-canvas elements, listeners or history (which return exactly), are what a fix would release; the ceilings in
-`DISCARD_CEILINGS` (10 MiB, 2400, 80) hold them where they are, so the
-audit fails if the retention grows and passes if it is fixed.
+**App finding B (diagnosed, mostly not the application's: a development-build artifact).** The counts above are
+real in the Vite development server that every e2e run uses, but they are not a cache of the application's that
+is never trimmed. A temporary probe (not committed) wrapped `OffscreenCanvas` to record the creating call site,
+forced a collection, and took heap snapshots; a breadth-first search from the GC roots found what keeps each
+object alive. Same run (2400 by 1700, 160 layers), development server against a production build
+(`vite build`, served with `vite preview`, run with `E2E_ALLOW_REMOTE=1`); each cell is live
+`OffscreenCanvas` objects, then in brackets the full-size 2400 by 1700 ones and the small ones (the Draw
+layer's 169 by 9 canvas):
+
+| live OffscreenCanvas (full-size / small) | 8 layers    | 80 layers      | 160 layers       | rewound          | replayed         | discarded        |
+| ---------------------------------------- | ----------- | -------------- | ---------------- | ---------------- | ---------------- | ---------------- |
+| development server                       | 27 (3 / 24) | 801 (17 / 784) | 2156 (27 / 2129) | 1419 (19 / 1400) | 4334 (53 / 4281) | 1578 (19 / 1559) |
+| production build (three runs, identical) | 18 (3 / 15) | 162 (3 / 159)  | 322 (3 / 319)    | 4 (3 / 1)        | 322 (3 / 319)    | 163 (3 / 160)    |
+
+- **Who creates them.** Small: the Draw tool's image processor, through `createLayerSource`, when
+  `replayHistory` (every undo, redo and history click) rebuilds a layer through `createLayer` in `useHistory`:
+  38,880 of the 41,617 objects created in the run. Full-size: `createLayerSource` for the blank bedrock layer,
+  once per replay (480 created) and once per document.
+- **Who keeps them, development server.** React 19's development JSX runtime attaches an `Error` to every
+  element and fiber as `_debugStack`; V8 keeps the closures of an unformatted error's frames alive, so each one
+  pins the render scope that was current when the element was made: its `layers` record and every `tmpCanvas`.
+  Remove that one edge (`_debugStack`) from the retaining graph and exactly **322** are still reachable at 160
+  layers and **163** after the discard, the production figures, so 1834 of 2156 (85 percent) and 1415 of 1578 (90
+  percent) are held by nothing else. Removing `_debugTask`, `_debugOwner` or `_debugInfo` changes nothing.
+- **Who keeps them, production build.** Two per visible layer plus three full-size: the live `layers` record,
+  and the stale props of the layer-panel row fibers (React keeps the previous render's props on the alternate
+  fiber, and a replay builds new layer objects each time; the paths show `pendingProps.layer.tmpCanvas`). The
+  count does not grow with the history visited (rewound 4, replayed 322, the same as before) and does not grow
+  across documents (three more 20-stroke documents, each discarded: 3 live full-size and no small canvas every
+  time).
+- **After a discard, production.** The previous document's layers (160 small canvases and one full-size one)
+  stay reachable until the header menu is next used: one File menu open and close released them, 163 live objects
+  became 2. The holder found is `DesktopHeader`: `handleClickOutside`, a `useCallback([openMenu])` registered on
+  `document`, shares its V8 context with the whole render scope (the development snapshot shows
+  `handleClickOutside` and `activeLayer` in one scope), and header buttons keep the props of the same render. By
+  the code (not shown separately), File, New closes the menu before the new document replaces the old one, so
+  `openMenu` does not change again and the callback is not re-created. The two canvases left after the menu
+  use (one is the new document's own bedrock) are reached through the alternate fiber props of a layer-row
+  `<select>` (via Blink's `DocumentState` form-control list) and a `document` listener closure whose enclosing
+  scope holds a layer (`q` in the minified bundle); that listener was not identified in the source.
+- **Cost.** A full-size canvas is 2400 x 1700 x 4 = 16.3 MB nominal (an upper bound: the backing store is not in
+  the JS heap and was not measured), a Draw layer's canvas 169 x 9 x 4 = 6 KB. Production: 3 full-size (49 MB;
+  one is the live bedrock) plus 319 small (1.9 MB), constant in the number of layers and in the history visited.
+  On a 24 megapixel document (6000 x 4000) a full-size canvas is 96 MB, so the constant part is 288 MB, of which
+  192 MB (two canvases) is not the live bedrock; after a discard one header menu use released one of them. The
+  Draw layers do not scale with the document. The development server at the same document: 27 full-size
+  (440 MB nominal at 4 MP, about 2.6 GB at 24 MP) at 160 layers and 53 (865 MB, about 5.1 GB) after replaying
+  every state, which exists only in a development build. Not measured: layers that are themselves document-sized (160 of them are 15 GB at 24 MP by
+  themselves, whatever the retention) and whether the stale generation of the layer rows doubles them.
+- **Not fixed.** There is no application cache to trim. The remaining retention is bounded, self-healing and
+  lives in closure and React fiber lifetimes, not in history or materialization ownership. A fix of the header
+  closure would not move the audit's numbers (the audit measures the development server, where `_debugStack`
+  dominates), so it could not be verified by the audit. The ceilings in `DISCARD_CEILINGS` (10 MiB, 2400, 80)
+  stay as a ratchet over the development server; a production-build pass of the audit would need its own,
+  much lower ones (322 at 160 layers, 163 after the discard).
 
 ### How the checks were shown to be able to fail
 
@@ -629,9 +674,10 @@ about them, and the rest, is listed in every summary under `notBuilt`:
   see GPU memory or the native backing stores of canvases. Resident memory of the browser process tree is
   sampled but advisory, and not sampled on Windows. Its sensitivity is stated above (about 35 KB per stroke
   from the first stroke, 45 to 60 KB per stroke when it starts later); smaller leaks are not seen. Two
-  things it records are the application's own and are held at ceilings, not fixed: the OffscreenCanvas
-  cache that grows with the history visited, and what the application keeps after a document is
-  discarded. (The abandoned-stroke behaviour of "App finding A" used to be a third; it is fixed.);
+  things it records are held at ceilings, not fixed: the OffscreenCanvas count that grows with the history
+  visited, and what is left after a document is discarded; "App finding B" shows that in the development
+  server both are mostly React's development-only `_debugStack`, not an application cache. (The
+  abandoned-stroke behaviour of "App finding A" used to be a third; it is fixed.);
 - the leak audit ran on one machine and one browser build (macOS arm64, Chrome 158.0.8127.108), in eight
   runs (six of them through every phase), and its tolerances come from those runs. The heap of this
   application sits in one of two levels about 3.5 MB apart and the test cannot choose which, so the heap

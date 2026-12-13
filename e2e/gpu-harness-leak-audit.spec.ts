@@ -19,8 +19,10 @@
  * document must return canvases, listeners and history to the baseline.
  *
  * FINDING, recorded rather than fixed (the audit does not touch application code): after the document is discarded
- * the application still holds live OffscreenCanvas and ImageBitmap objects and some JS heap. Their counts are
- * held to ceilings derived from the measurement, so the test fails if the retention grows and passes if it is fixed.
+ * the page still holds live OffscreenCanvas and ImageBitmap objects and some JS heap. Their counts are
+ * held to ceilings derived from the measurement, so the test fails if the retention grows. The harness document
+ * ("App finding B") shows that, in the Vite development server this audit runs against, most of them are held by
+ * React's development-only `_debugStack`, not by an application cache.
  */
 import { writeFileSync } from 'node:fs';
 
