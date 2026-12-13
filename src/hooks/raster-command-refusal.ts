@@ -64,6 +64,11 @@ export function rasterCommandPixelCount(layer: Layer): number {
   return width * height;
 }
 
+/** The same raster's sides, for a rule that needs them as well as the count. */
+export function rasterCommandSize(layer: Layer): Readonly<{ width: number; height: number }> {
+  return getProcessorRasterSize(processorPresentationBounds(layer));
+}
+
 function refusal(code: RasterCommandRefusalCode, message: string): RasterCommandRefusal {
   return Object.freeze({ code, message });
 }
@@ -102,13 +107,34 @@ export const FILTER_DIALOG_CPU_MAX_PIXELS = 65_536;
 /**
  * The refusal for a filter dialog that would run the CPU reference on a raster too large for it:
  * null while the GPU path can run, or the raster is small enough to do without it.
+ *
+ * The GPU path takes a raster only when both sides fit its texture limit (`runFilterOnGpuOrCpu`); a longer side goes
+ * to the CPU reference with WebGL2 still reported available. A caller that passes `width`, `height` and `gpuMaxSide`
+ * gets that case refused like a missing WebGL2; one that leaves them out gets the earlier answer.
  */
 export function filterDialogGpuRefusal(
-  { pixels, gpuAvailable }: Readonly<{ pixels: number; gpuAvailable: boolean }>,
+  {
+    pixels,
+    gpuAvailable,
+    width,
+    height,
+    gpuMaxSide,
+  }: Readonly<{ pixels: number; gpuAvailable: boolean; width?: number; height?: number; gpuMaxSide?: number | null }>,
   label: string,
   cpuMaxPixels: number = FILTER_DIALOG_CPU_MAX_PIXELS
 ): RasterCommandRefusal | null {
-  if (gpuAvailable || pixels <= cpuMaxPixels) return null;
+  if (pixels <= cpuMaxPixels) return null;
+  if (gpuAvailable) {
+    const sideOver =
+      gpuMaxSide !== undefined &&
+      gpuMaxSide !== null &&
+      ((width !== undefined && width > gpuMaxSide) || (height !== undefined && height > gpuMaxSide));
+    if (!sideOver) return null;
+    return refusal(
+      'needs-gpu',
+      `${label} cannot run on this GPU for a layer ${width!.toLocaleString()} x ${height!.toLocaleString()} pixels: a side is over its texture limit of ${gpuMaxSide!.toLocaleString()} pixels, and layers over ${cpuMaxPixels.toLocaleString()} pixels are too large for the CPU reference. Nothing was changed.`
+    );
+  }
   return refusal(
     'needs-gpu',
     `${label} needs WebGL2 on layers over ${cpuMaxPixels.toLocaleString()} pixels, and WebGL2 is not available in this browser right now. This layer has ${pixels.toLocaleString()} pixels. Nothing was changed.`
