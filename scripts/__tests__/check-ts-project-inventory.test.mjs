@@ -37,13 +37,49 @@ const tscLines = (root, names) => names.map((name) => `${root}/${name}`).join('\
 describe('reading tracked paths with NUL framing', () => {
   it('reads non-ASCII, spaces and an embedded newline without quoting', () => {
     const buffer = Buffer.from('src/café.ts\0src/with space.ts\0src/new\nline.ts\0', 'utf8');
-    expect(parseGitLsFilesZ(buffer)).toEqual(['src/café.ts', 'src/with space.ts', 'src/new\nline.ts']);
+    expect(parseGitLsFilesZ(buffer).paths).toEqual(['src/café.ts', 'src/with space.ts', 'src/new\nline.ts']);
   });
 
   it('refuses a stream that was cut short or holds an empty path, and reads the empty stream as no paths', () => {
     expect(() => parseGitLsFilesZ(Buffer.from('src/a.ts'))).toThrow(/NUL-terminated/);
     expect(() => parseGitLsFilesZ(Buffer.from('src/a.ts\0\0'))).toThrow(/empty path/);
-    expect(parseGitLsFilesZ(Buffer.alloc(0))).toEqual([]);
+    expect(parseGitLsFilesZ(Buffer.alloc(0))).toEqual({ paths: [], undecodable: [] });
+  });
+});
+
+describe('names that are not valid UTF-8', () => {
+  it('keeps two different invalid names apart instead of decoding both to the same text', () => {
+    const buffer = Buffer.concat([
+      Buffer.from('src/a'),
+      Buffer.from([0xff]),
+      Buffer.from('.ts\0src/a'),
+      Buffer.from([0xfe]),
+      Buffer.from('.ts\0src/ok.ts\0'),
+    ]);
+    const parsed = parseGitLsFilesZ(buffer);
+    expect(parsed.paths).toEqual(['src/ok.ts']);
+    expect(parsed.undecodable).toEqual(['7372632f61ff2e7473', '7372632f61fe2e7473']);
+  });
+
+  it('fails the entry point for such a tracked name even when tsc printed a replacement-character line', () => {
+    const { root, git, env } = repository(['src/ok.ts']);
+    // Some filesystems refuse such a name, so put it straight into the index with raw bytes.
+    const blob = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: 'export {};\n', env })
+      .toString()
+      .trim();
+    const entry = Buffer.concat([
+      Buffer.from(`100644 ${blob}\t`),
+      Buffer.from('src/bad'),
+      Buffer.from([0xff]),
+      Buffer.from('.ts\0'),
+    ]);
+    execFileSync('git', ['-C', root, 'update-index', '-z', '--add', '--index-info'], { input: entry, env });
+    const listFile = join(root, 'tsc.txt');
+    writeFileSync(listFile, `${root}/src/ok.ts\n${root}/src/bad\u{fffd}.ts\n`);
+    const lines = [];
+    const status = main(['--root', root, '--tsc-list', listFile], { log: () => {}, error: (line) => lines.push(line) });
+    expect(status).toBe(1);
+    expect(lines.join('\n')).toMatch(/not valid UTF-8/);
   });
 });
 

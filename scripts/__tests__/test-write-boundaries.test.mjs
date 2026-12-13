@@ -93,7 +93,7 @@ const REVIEWED = {
   'check-ts-project-inventory.test.mjs': {
     scope:
       'Throwaway git repositories and TypeScript file lists are written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the helper script under test.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=2`,
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=4 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=5 subprocess:spawnSync=2`,
   },
   'ci-bisect-hardening.test.mjs': {
     scope:

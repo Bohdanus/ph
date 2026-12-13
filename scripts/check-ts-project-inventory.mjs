@@ -19,20 +19,32 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-/** Tracked paths from `git ls-files -z`: NUL-terminated, never quoted. */
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Tracked paths from `git ls-files -z`: NUL-terminated, never quoted. A name that is not valid UTF-8
+ * cannot be told apart from another by its decoded text (two different bad bytes both become U+FFFD),
+ * so it is returned in `undecodable` as hex and never compared.
+ */
 export function parseGitLsFilesZ(buffer) {
   if (buffer.length > 0 && buffer[buffer.length - 1] !== 0) {
     throw new Error('git ls-files -z output is not NUL-terminated, so it was cut short');
   }
   const paths = [];
+  const undecodable = [];
   let start = 0;
   for (let index = 0; index < buffer.length; index += 1) {
     if (buffer[index] !== 0) continue;
     if (index === start) throw new Error('git ls-files -z output holds an empty path');
-    paths.push(buffer.subarray(start, index).toString('utf8'));
+    const bytes = buffer.subarray(start, index);
+    try {
+      paths.push(strictUtf8.decode(bytes));
+    } catch {
+      undecodable.push(bytes.toString('hex'));
+    }
     start = index + 1;
   }
-  return paths;
+  return { paths, undecodable };
 }
 
 const unsupportedReason = (path) => (/[\n\r]/.test(path) ? 'contains a newline or carriage return' : null);
@@ -113,9 +125,10 @@ export function main(argv, { log = console.log, error = console.error } = {}) {
     );
     return 2;
   }
-  const tracked = trackedTypeScript(root);
+  const { paths: tracked, undecodable } = trackedTypeScript(root);
   const { included, outside } = parseTscList(readFileSync(listFile, 'utf8'), root, { pathMode });
   const { uncovered, unsupported } = compareInventory({ tracked, included });
+  for (const hex of undecodable) unsupported.push({ path: `bytes:${hex}`, reason: 'is not valid UTF-8' });
   for (const line of outside.filter((entry) => !entry.includes('/node_modules/'))) {
     error(`!UNPREFIXED ${line}`);
   }
