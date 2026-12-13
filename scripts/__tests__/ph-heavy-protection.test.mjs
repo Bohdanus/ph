@@ -16,6 +16,12 @@ vi.setConfig({ testTimeout: 40_000 });
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const HEAVY = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
 
+// The heavy-slot facility (scripts/lib/ph-lock) exists for linux and darwin only: it is a perl/fcntl keeper, and
+// `inspectLockFilesystem` refuses any other platform. On Windows the slot can never be held, by design, so the tests
+// that need a real holder (a free slot that is granted, a busy slot that is observed) cannot run there. What Windows
+// must still prove is the fail-closed half, which the simulated-win32 test below proves on every platform.
+const HAS_SLOT_FACILITY = process.platform === 'linux' || process.platform === 'darwin';
+
 let dir;
 let counter;
 const children = [];
@@ -90,6 +96,16 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
     expect(starts()).toBe(0);
   });
 
+  it('a platform without the slot facility (simulated win32, any host): DEFERRED, exit 75, zero starts', () => {
+    // The child is told it runs on win32 before any script loads; `inspectLockFilesystem` then refuses the platform
+    // exactly as on a hosted Windows runner (PEWORK-268 attempt 2, CI #365 job 150993005017).
+    const asWin32 = `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process,'platform',{value:'win32'})")}`;
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', NODE_OPTIONS: asWin32 });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/DEFERRED: the heavy slot could not be held \(unsupported platform win32\)/);
+    expect(starts()).toBe(0);
+  });
+
   it('control: the same unavailable lock WITHOUT the requirement still runs unprotected (non-publishing work is unchanged)', () => {
     writeFileSync(path.join(dir, 'blocker'), 'not a directory');
     const result = runHeavy({ PH_LOCK_DIR: path.join(dir, 'blocker', 'locks') });
@@ -97,22 +113,28 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
     expect(starts()).toBe(1);
   });
 
-  it('slot busy for the whole bounded wait: DEFERRED with zero starts, not a silent unprotected run', async () => {
-    await holdSlot();
-    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '1s' });
-    expect(result.status).toBe(75);
-    expect(result.stderr).toMatch(/DEFERRED/);
-    expect(starts()).toBe(0);
-  });
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'slot busy for the whole bounded wait: DEFERRED with zero starts, not a silent unprotected run',
+    async () => {
+      await holdSlot();
+      const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '1s' });
+      expect(result.status).toBe(75);
+      expect(result.stderr).toMatch(/DEFERRED/);
+      expect(starts()).toBe(0);
+    }
+  );
 
-  it('control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)', async () => {
-    await holdSlot();
-    const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' });
-    expect(result.status).toBe(0);
-    expect(starts()).toBe(1);
-  });
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)',
+    async () => {
+      await holdSlot();
+      const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' });
+      expect(result.status).toBe(0);
+      expect(starts()).toBe(1);
+    }
+  );
 
-  it('a free slot with the requirement runs the command once and exits 0', () => {
+  it.skipIf(!HAS_SLOT_FACILITY)('a free slot with the requirement runs the command once and exits 0', () => {
     const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1' });
     expect(result.status).toBe(0);
     expect(starts()).toBe(1);

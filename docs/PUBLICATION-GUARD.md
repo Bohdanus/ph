@@ -78,6 +78,12 @@ Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_P
   guard stays `DEFERRED` (fail closed) until an owner decides.
 - An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot.
 - `mirror-ff --remote <other>` still reads the CI of the hard-coded mirror repository.
+- **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
+  darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs
+  unprotected there, exactly as before; a main publication (`PH_HEAVY_REQUIRE_PROTECTION=1`) is `DEFERRED` (exit 75, zero
+  starts), which is the intended fail-closed outcome, not a defect. The hosted Windows failures of PEWORK-268 (CI #365,
+  three `ph-heavy-protection` tests) were tests that assumed a real holder; they are now skipped where the facility does
+  not exist, and a simulated-win32 test proves the deferral on every platform.
 
 ## Not covered (needs the publisher host)
 
