@@ -38,7 +38,7 @@ function bare(name) {
   mkdirSync(dir);
   git(dir, 'init', '-q', '--bare', '-b', 'main');
   const hook = path.join(dir, 'hooks', 'pre-receive');
-  writeFileSync(hook, `#!/bin/sh\necho push >> "${counters}/${name}"\n`);
+  writeFileSync(hook, `#!/bin/sh\n[ -e "${counters}/reject-${name}" ] && exit 1\necho push >> "${counters}/${name}"\n`);
   chmodSync(hook, 0o755);
   return dir;
 }
@@ -239,6 +239,54 @@ describe('publishMain through real git remotes', () => {
     git(work, 'checkout', '-q', 'main');
     const { guard, state } = guardWith([IDLE]);
     await expect(publishMain(stray, { cwd: work, dependencies: { guard } })).rejects.toThrow(/not an ancestor/);
+    expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
+  });
+  it('a mirror leg that fails after origin published is MIRROR-PENDING (75), and the rerun pushes only the mirror', async () => {
+    writeFileSync(path.join(counters, 'reject-mirror'), '');
+    const { guard } = guardWith([IDLE]);
+    const first = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    expect(first).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, pushes: { origin: 1, mirror: 1 } });
+    expect(exitCodeFor(first.outcome)).toBe(75);
+    expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, base]);
+    rmSync(path.join(counters, 'reject-mirror'));
+    const second = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    expect(second).toMatchObject({ outcome: OUTCOME.PUBLISHED, delivery: OUTCOME.MIRROR_PENDING });
+    expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
+    expect(remoteMain('mirror')).toBe(candidate);
+  });
+
+  it('a mirror that already has the candidate while origin does not is RECONCILE, with zero pushes and zero CI reads', async () => {
+    git(work, 'push', '-q', 'mirror', 'main');
+    git(work, 'push', '-q', '--force', 'origin', `${base}:main`);
+    rmSync(path.join(counters, 'mirror'), { force: true });
+    rmSync(path.join(counters, 'origin'), { force: true });
+    const { guard, state } = guardWith([IDLE]);
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    expect(result.outcome).toBe(OUTCOME.RECONCILE);
+    expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
+  });
+
+  it('a publisher killed while holding the lease does not block the next request (dead pid is stale at once)', async () => {
+    const dead = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {
+      encoding: 'utf8',
+    });
+    writeFileSync(
+      path.join(work, '.git', 'ph-publication.lock'),
+      JSON.stringify({ pid: Number(dead), at: Date.now(), token: 'killed', candidate })
+    );
+    const { guard } = guardWith([IDLE]);
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+  });
+
+  it('control: a lease held by a live process is never displaced, however old', async () => {
+    writeFileSync(
+      path.join(work, '.git', 'ph-publication.lock'),
+      JSON.stringify({ pid: process.pid, at: 0, token: 'live', candidate })
+    );
+    const { guard, state } = guardWith([IDLE]);
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    expect(result.outcome).toBe(OUTCOME.BUSY);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
   });
 });

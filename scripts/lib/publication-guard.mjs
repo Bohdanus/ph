@@ -30,7 +30,7 @@ export const OUTCOME = Object.freeze({
 /** Exit codes: 0 delivered or already delivered, 75 (EX_TEMPFAIL) BUSY/DEFERRED, 1 anything else. */
 export function exitCodeFor(outcome) {
   if (outcome === OUTCOME.PUBLISHED || outcome === OUTCOME.ALREADY_DELIVERED) return 0;
-  if (outcome === OUTCOME.BUSY || outcome === OUTCOME.DEFERRED) return 75;
+  if (outcome === OUTCOME.BUSY || outcome === OUTCOME.DEFERRED || outcome === OUTCOME.MIRROR_PENDING) return 75;
   return 1;
 }
 
@@ -50,8 +50,8 @@ export function classifyDelivery({ originContains, mirrorContains }) {
 export const CI_WORKFLOW = 'ci.yml';
 const DEFAULTS = Object.freeze({
   timeoutMs: 30 * 60_000,
-  // Unauthenticated REST is 60 requests/hour per IP; one request per poll at 120 s is 30/hour.
-  pollMs: 120_000,
+  // Unauthenticated REST is 60 requests/hour per IP; one request per poll at 180 s is 20/hour (40 when the prior push run is older than the lookback window and unregistered).
+  pollMs: 180_000,
   quietMs: 20_000,
   // GitHub expires a queued run after 24 h, so a run older than the window cannot still be waiting; the
   // reader fails closed on a truncated listing (total_count >= 1000).
@@ -61,7 +61,7 @@ const DEFAULTS = Object.freeze({
 /**
  * @typedef {object} PublicationGuard
  * @property {(candidate: string) => Promise<{ ok: true; release: () => Promise<void> } | { ok: false; reason: string }>} lease
- *   Exclusive across this machine's worktrees and sessions: a duplicate request for any candidate is BUSY.
+ *   Exclusive across this clone's worktrees and sessions: a duplicate request for any candidate is BUSY.
  * @property {(options: { priorMirrorSha: string }) => Promise<{ outcome: 'READY' } | { outcome: 'DEFERRED'; reason: string; waitedMs?: number }>} waitForCi
  */
 
@@ -95,7 +95,8 @@ export function createPublicationGuard({
     async lease(candidate) {
       const held = await acquireOwnedLock(path.join(gitCommonDir, 'ph-publication.lock'), {
         meta: { candidate },
-        maxAgeMs: 4 * 60 * 60_000,
+        // A dead holder (killed publisher) is stale at once; a live one is never displaced however long it runs.
+        maxAgeMs: 0,
       });
       if (held.ok) return { ok: true, release: held.release };
       const holder = held.holder;

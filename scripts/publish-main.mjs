@@ -144,6 +144,14 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     );
   }
 
+  if (delivery === OUTCOME.RECONCILE) {
+    return outcomeResult(
+      OUTCOME.RECONCILE,
+      normalizedSha,
+      'mirror/main contains the candidate but origin/main does not; audit mirror-only history before publishing',
+      { origin: originSha, mirror: mirrorSha }
+    );
+  }
   assertAncestor(originSha, normalizedSha, 'origin/main is not an ancestor of the reviewed commit', cwd, deps);
   assertAncestor(
     mirrorSha,
@@ -218,9 +226,12 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
       if (currentMirrorTip === normalizedSha) {
         // The server may have accepted the update before the connection failed.
       } else if (currentMirrorTip === mirrorSha) {
-        throw new Error(
-          `mirror push failed while mirror/main remained at ${mirrorSha}; origin/main is published at ${normalizedSha}, and no mirror update was confirmed. Resolve the Git push error, then retry with the accepted origin SHA. Git error: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
+        // Origin is published and the mirror is untouched: a rerun pushes only the mirror leg (no origin replay).
+        return outcomeResult(
+          OUTCOME.MIRROR_PENDING,
+          normalizedSha,
+          `origin/main is published at ${normalizedSha}; the mirror push failed or was deferred (mirror/main still at ${mirrorSha}). Rerun with the same SHA to push only the mirror leg. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          { origin: normalizedSha, mirror: mirrorSha, pushes }
         );
       } else {
         throw new Error(

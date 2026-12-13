@@ -335,3 +335,15 @@ test('CLI usage error exits 2 and prints no secret', () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /Usage/);
 });
+
+test('a prior push run older than the lookback window costs ONE extra request, not one per poll (rate-limit budget)', async () => {
+  const urls = [];
+  const old = run({ id: 7, head_sha: A, created_at: '2000-01-01T00:00:00Z' });
+  const reader = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: fakeGh([old], { urls }) });
+  const first = await reader();
+  assert.equal(first.registered, true);
+  const afterFirst = urls.length; // identity + window + head_sha fallback
+  await reader();
+  await reader();
+  assert.equal(urls.length - afterFirst, 2, 'one request per later poll');
+});

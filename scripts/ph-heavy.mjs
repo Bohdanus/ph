@@ -150,6 +150,9 @@ if (separator < 1 || separator === args.length - 1) {
         if (error?.code === DARWIN_GROUP_IDENTITY_REQUIRED && !terminationRequested) {
           child.stdin.end();
           await completion;
+          // A main publication defers (75) rather than fails (1): nothing was started either way.
+          if (protectionFailureAction({ requireProtection }) === 'defer')
+            deferNow(label, 'process group identity could not be registered');
           throw error;
         }
       }

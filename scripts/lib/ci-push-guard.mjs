@@ -76,6 +76,9 @@ export function createCiReader({
   if (!Number.isFinite(lookbackMs) || lookbackMs <= 0) throw new Error('Invalid lookback');
   const head = priorHead.toLowerCase();
   let endpoint = null;
+  // Once the prior push run is seen it stays registered for this reader: it keeps the steady state at one request per poll
+  // even when that run is older than the lookback window.
+  let everRegistered = false;
   return async function read(signal) {
     async function call(args) {
       const { stdout } = await gh('gh', ['api', '--method', 'GET', ...args], {
@@ -133,13 +136,14 @@ export function createCiReader({
     const rows = await get({ branch: 'main', created: `>=${since}` });
     const seen = [...rows];
     // Registration means a MAIN PUSH run exists for the prior mirror SHA. A pull_request or dispatch run at the same SHA does not count.
-    let registered = rows.some(isPriorPush);
+    let registered = everRegistered || rows.some(isPriorPush);
     if (!registered) {
       // The prior push may be older than the window: ask for it directly (only while unregistered).
       const prior = await get({ event: 'push', branch: 'main', head_sha: head });
       registered = prior.some(isPriorPush);
       seen.push(...prior);
     }
+    everRegistered = registered;
     // Pull request runs have no main head branch (head_branch is the PR branch), so they need their own, unfiltered-by-branch query.
     if (blockEvents.includes('pull_request'))
       seen.push(...(await get({ event: 'pull_request', created: `>=${since}` })));

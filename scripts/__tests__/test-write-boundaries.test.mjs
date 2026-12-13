@@ -254,8 +254,8 @@ const REVIEWED = {
   },
   'publication-guard.test.mjs': {
     scope:
-      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, and no real remote or network is reachable.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=8 filesystem-write:writeFileSync=2 subprocess:execFileSync=1`,
+      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, lock files are written inside that clone’s .git, and no real remote or network is reachable.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=11 filesystem-write:writeFileSync=5 subprocess:execFileSync=2`,
   },
   'ph-heavy-protection.test.mjs': {
     scope:
