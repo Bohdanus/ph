@@ -6,22 +6,48 @@
  *   run      --dir D --routes kilo:model,openrouter:model  --dry-run | --live  [--concurrency N] [--max-concurrency M] [--canary spec.json]
  *   publish  --dir D --agent UUID --to UUID                print the King look-up and post statements for accepted verdicts
  *   record-published --dir D --id PACKETID --gen N --pemsg PEMSG-n
+ *   collect  --code PEWORK-n --out spec.json [--repo R] [--ref main] [--attempt N] [--acceptance-file F]   build a ticket spec from git (no --dir)
+ *   enqueue-ticket --dir D --spec ticket.json              one ticket review: free slots F1-F4 and paid slot P1 from ONE shared packet material
+ *   ticket-status --dir D [--expect PEWORK-n=sha,...]   per-ticket gate (4 free + 1 paid), blockers per slot, interval overlaps (read-only)
+ *   paid-brief --dir D --id P1PACKETID                     print the brief for the independent paid reviewer session
+ *   adjudication-brief --dir D --id P1PACKETID             print the brief asking the paid session to rule on the free findings
+ *   retry --dir D --id SLOTID                              void a BLOCKED/INCONCLUSIVE free slot so it runs again (a new generation)
+ *   submit --dir D --kind paid-verdict|adjudication|import --file answer.json   drop a result in the inbox (the controller is the only journal writer)
+ *   ingest --dir D                                         take the inbox into the journal now
  *
  * Exit codes: 0 done, 1 error, 2 usage, 3 the run aborted (a route that does not look free), 4 the run stopped with
  * packets still waiting behind open breakers. `--dry-run` never takes the lock and never calls a model.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
-import { MAX_CONCURRENCY, runController, savePacket } from './review-controller.mjs';
+import { MAX_CONCURRENCY, loadPacket, runController, savePacket } from './review-controller.mjs';
 import { ReviewJournal, parseJournal, reduceEvents } from './review-journal.mjs';
-import { buildPacket } from './review-packet.mjs';
+import { buildTicketSpec, gitRunner } from './review-builder.mjs';
+import { INBOX_KINDS, ingestInbox, submit } from './review-inbox.mjs';
+import { SLOTS, buildPacket, renderAdjudicationBrief, renderPaidBrief } from './review-packet.mjs';
 import { createPoolReviewer } from './review-pool-adapter.mjs';
 import { buildReceipt, metrics, renderKingSql } from './review-publisher.mjs';
+import { evaluateAll, overlaps } from './review-ticket.mjs';
 
-export const COMMANDS = ['enqueue', 'status', 'run', 'publish', 'record-published', 'unpark'];
+export const COMMANDS = [
+  'collect',
+  'enqueue',
+  'enqueue-ticket',
+  'status',
+  'ticket-status',
+  'run',
+  'publish',
+  'record-published',
+  'unpark',
+  'paid-brief',
+  'adjudication-brief',
+  'retry',
+  'submit',
+  'ingest',
+];
 const BOOLEAN_FLAGS = new Set(['--dry-run', '--live']);
 const PROVIDERS = new Set(['kilo', 'openrouter', 'opencode', 'groq']);
 
@@ -85,6 +111,10 @@ export function packetFromSpec(spec, base) {
       authors: spec.authors ?? [],
       purpose: spec.purpose,
       material,
+      acceptance: spec.acceptance ?? '',
+      slot: spec.slot ?? null,
+      contributors: spec.contributors ?? [],
+      bounded: spec.bounded === true,
     },
     { maxChunkBytes: spec.maxChunkBytes, maxChunks: spec.maxChunks }
   );
@@ -99,7 +129,7 @@ export function readJournalState(dir) {
 
 export function planDryRun(packets, routes, concurrency) {
   const queued = [...packets.values()]
-    .filter((p) => p.status === 'QUEUED')
+    .filter((p) => p.status === 'QUEUED' && (p.lane ?? 'free') === 'free') // the paid slot is never run by the free controller
     .sort((a, b) => a.priority - b.priority || a.enqueuedAt - b.enqueuedAt);
   return queued.map((p, i) => ({
     id: p.id,
@@ -122,8 +152,30 @@ export async function runCli(argv, io = {}) {
   const [command, ...rest] = argv;
   if (!COMMANDS.includes(command)) throw new UsageError(`usage: review-queue.mjs plan | ${COMMANDS.join(' | ')}`);
   const flags = parseFlags(rest);
-  if (!flags.dir) throw new UsageError(`${command} needs --dir`);
   const print = (value) => out(`${JSON.stringify(value, null, 2)}\n`);
+
+  if (command === 'collect') {
+    if (!flags.code || !flags.out) throw new UsageError('collect needs --code and --out');
+    const acceptance = flags['acceptance-file'] ? readFileSync(flags['acceptance-file'], 'utf8').slice(0, 4000) : '';
+    const spec = buildTicketSpec(gitRunner(flags.repo ?? process.cwd()), flags.code, {
+      ref: flags.ref ?? 'main',
+      attempt: intFlag(flags, 'attempt', 1, 1, 1000),
+      acceptance,
+    });
+    writeFileSync(flags.out, JSON.stringify(spec), { mode: 0o600 });
+    print({
+      out: flags.out,
+      code: spec.code,
+      candidate: spec.candidate,
+      authors: spec.authors,
+      contributors: spec.contributors,
+      commits: spec.commits.length,
+      bytes: spec.material.length,
+      bounded: spec.bounded,
+    });
+    return 0;
+  }
+  if (!flags.dir) throw new UsageError(`${command} needs --dir`);
 
   if (command === 'status') {
     const { events, packets } = readJournalState(flags.dir);
@@ -153,6 +205,113 @@ export async function runCli(argv, io = {}) {
       journal.close();
     }
     return 0;
+  }
+
+  if (command === 'ticket-status') {
+    const { packets } = readJournalState(flags.dir);
+    const expectations = new Map();
+    // --expect PEWORK-n=candidate[@attempt],...: what the board says is current. A ticket without one is never eligible.
+    for (const entry of String(flags.expect ?? '')
+      .split(',')
+      .filter(Boolean)) {
+      const [code, rest = ''] = entry.split('=');
+      const [candidate, attempt] = rest.split('@');
+      expectations.set(code, { candidate, attempt: attempt === undefined ? undefined : Number(attempt) });
+    }
+    const purpose = flags.purpose === 'all' ? null : (flags.purpose ?? 'code-review');
+    const tickets = evaluateAll(packets, expectations, { purpose });
+    print({ purpose: purpose ?? 'all', tickets, overlaps: overlaps(tickets) });
+    return 0;
+  }
+
+  if (command === 'enqueue-ticket') {
+    if (!flags.spec) throw new UsageError('enqueue-ticket needs --spec');
+    const spec = JSON.parse(readFileSync(flags.spec, 'utf8'));
+    const base = join(flags.spec, '..');
+    const slots = SLOTS.map((slot) => packetFromSpec({ ...spec, slot }, base));
+    const journal = new ReviewJournal({ dir: flags.dir, agent: flags.agent ?? 'cli' }).open();
+    try {
+      const results = slots.map((packet) => {
+        const known = journal.packet(packet.id);
+        if (!(known && known.digest === packet.digest && known.status !== 'SUPERSEDED')) savePacket(flags.dir, packet);
+        return {
+          slot: packet.slot,
+          id: packet.id,
+          chunks: packet.chunks.length,
+          truncated: packet.truncated,
+          ...journal.enqueue(packet, { priority: intFlag(flags, 'priority', 5, 0, 9) }),
+        };
+      });
+      print({
+        ticketId: slots[0].ticketId,
+        ticketKey: slots[0].ticketKey,
+        slots: results,
+        note: results.some((r) => r.status === 'digest-changed')
+          ? 'changed material, authors or contributors: the earlier verdicts, rulings and provenance of those slots are void'
+          : undefined,
+      });
+    } finally {
+      journal.close();
+    }
+    return 0;
+  }
+
+  if (command === 'paid-brief') {
+    if (!flags.id) throw new UsageError('paid-brief needs --id (the P1 packet id)');
+    const { packets } = readJournalState(flags.dir);
+    const slot = packets.get(flags.id);
+    if (!slot || slot.slot !== 'P1') throw new UsageError('--id must be the id of a P1 slot packet');
+    out(`${renderPaidBrief(loadPacket(flags.dir, slot.id, slot.digest))}\n`);
+    return 0;
+  }
+
+  if (command === 'adjudication-brief') {
+    if (!flags.id) throw new UsageError('adjudication-brief needs --id (the P1 packet id)');
+    const { packets } = readJournalState(flags.dir);
+    const slot = packets.get(flags.id);
+    if (!slot || slot.slot !== 'P1') throw new UsageError('--id must be the id of a P1 slot packet');
+    const findings = [...packets.values()]
+      .filter((p) => p.ticketKey === slot.ticketKey && p.lane === 'free' && p.verdict)
+      .flatMap((p) =>
+        (Array.isArray(p.verdict.findings) ? p.verdict.findings : []).map((f, index) => ({
+          ...f,
+          slot: p.slot,
+          finding: index,
+        }))
+      );
+    out(`${renderAdjudicationBrief(loadPacket(flags.dir, slot.id, slot.digest), findings)}\n`);
+    return 0;
+  }
+
+  if (command === 'retry') {
+    if (!flags.id) throw new UsageError('retry needs --id');
+    const journal = new ReviewJournal({ dir: flags.dir, agent: flags.agent ?? 'cli' }).open();
+    try {
+      const result = journal.voidVerdict(flags.id, 'operator retry');
+      print(result);
+      return result.accepted ? 0 : 1;
+    } finally {
+      journal.close();
+    }
+  }
+
+  if (command === 'submit') {
+    if (!INBOX_KINDS.includes(flags.kind)) throw new UsageError(`submit needs --kind ${INBOX_KINDS.join('|')}`);
+    if (!flags.file) throw new UsageError('submit needs --file');
+    const submission = { ...JSON.parse(readFileSync(flags.file, 'utf8')), kind: flags.kind };
+    print({ inbox: submit(flags.dir, submission) });
+    return 0;
+  }
+
+  if (command === 'ingest') {
+    const journal = new ReviewJournal({ dir: flags.dir, agent: flags.agent ?? 'cli' }).open();
+    try {
+      const outcomes = ingestInbox(journal, flags.dir);
+      print({ outcomes });
+      return outcomes.some((o) => !o.accepted) ? 1 : 0;
+    } finally {
+      journal.close();
+    }
   }
 
   if (command === 'run') {
