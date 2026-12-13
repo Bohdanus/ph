@@ -267,6 +267,11 @@ const REVIEWED = {
       'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
   },
+  'dispatch-snapshot-delta.test.mjs': {
+    scope:
+      'Pure functions over in-memory dispatch snapshots built inside each test; nothing touches the filesystem, the network or a subprocess.',
+    patterns: '',
+  },
   'mirror-ff.test.mjs': {
     scope:
       'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',
