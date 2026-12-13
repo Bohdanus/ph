@@ -920,6 +920,8 @@ const FIELD_OWNERSHIP = {
   rectOverlayRef: 'surface',
   containerRef: 'surface',
   currentArgs: 'app',
+  currentArgsForCommit: 'session',
+  transientToolPreview: 'session',
   clearPreviewLayers: 'session-operation',
   promoteLayerPresentation: 'session-operation',
   publishRuntimePresentation: 'session-operation',
@@ -1088,7 +1090,15 @@ describe('census: the store actions, fields and module state, classified', () =>
   });
 
   it('the identity the model needs already exists in the store: document id, document revision and branch revision', () => {
-    for (const field of ['documentId', 'documentRevision', 'branchRevision', 'historyIndex', 'history']) {
+    for (const field of [
+      'documentId',
+      'documentRevision',
+      'branchRevision',
+      'historyIndex',
+      'history',
+      'currentArgsForCommit',
+      'transientToolPreview',
+    ]) {
       expect(FIELD_OWNERSHIP[field as keyof typeof FIELD_OWNERSHIP], field).toBe('session');
     }
   });
