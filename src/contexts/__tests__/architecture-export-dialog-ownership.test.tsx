@@ -178,6 +178,7 @@ describe('a stale completion leaves the new request alone, and an independent ex
     expect(console.error).toHaveBeenCalledWith('Failed to save file:', new Error('old encode failed'));
     expect(reopened).not.toHaveBeenCalled();
     expect(dialogIsOpen()).toBe(true);
+    expect(first.settled).toHaveBeenCalledTimes(1);
   });
 
   it('after a stale completion, a second export from the new dialog resolves ITS caller with ITS own result', async () => {
@@ -242,6 +243,56 @@ describe('a stale completion leaves the new request alone, and an independent ex
     expect(reopened).toHaveBeenCalledTimes(1);
     expect(first.settled).toHaveBeenCalledTimes(1);
     expect(downloadBlob).toHaveBeenCalledTimes(2);
+  });
+
+  it('a REPLACED request whose old encode later SUCCEEDS: the old caller stays settled once (null), the new dialog and caller are untouched', async () => {
+    mount();
+    const first = await startExport('old.psd');
+    const second = vi.fn();
+    act(() => {
+      void filesRef.current!.openSaveImageDialog(inputFor('new.psd')).then(second);
+    });
+    await flush();
+    await act(async () => {
+      first.gate.resolve(new ArrayBuffer(8));
+    });
+    await flush();
+    expect(downloadBlob).toHaveBeenCalledTimes(1); // the old encode really finished
+    expect(first.settled).toHaveBeenCalledExactlyOnceWith(null);
+    expect(second).not.toHaveBeenCalled();
+    expect(dialogIsOpen()).toBe(true);
+  });
+
+  it('a THIRD open: only the newest request can be settled by its own export', async () => {
+    mount();
+    const first = await startExport('a.psd');
+    const second = vi.fn();
+    const third = vi.fn();
+    act(() => {
+      void filesRef.current!.openSaveImageDialog(inputFor('b.psd')).then(second);
+    });
+    act(() => {
+      void filesRef.current!.openSaveImageDialog(inputFor('c.psd')).then(third);
+    });
+    await flush();
+    expect(second).toHaveBeenCalledExactlyOnceWith(null);
+    await act(async () => {
+      first.gate.resolve(new ArrayBuffer(8));
+    });
+    await flush();
+    expect(third).not.toHaveBeenCalled();
+    expect(dialogIsOpen()).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(gates.length).toBe(2));
+    await act(async () => {
+      gates[1]!.resolve(new ArrayBuffer(8));
+    });
+    await flush();
+    expect(third).toHaveBeenCalledExactlyOnceWith({ fileName: 'c (copy)', format: 'psd' });
+    expect(first.settled).toHaveBeenCalledExactlyOnceWith(null);
+    expect(second).toHaveBeenCalledTimes(1);
   });
 
   it('NEGATIVE CONTROL: a stale completion with NO reopen in between behaves as the serial control (so the cases above fail because of the reopen)', async () => {
