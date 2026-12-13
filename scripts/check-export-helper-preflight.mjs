@@ -15,7 +15,9 @@
  *
  * It does not take the process exit status as proof. It asks Vitest for a JSON report in a temporary directory and
  * requires the report to name the intended file, to count at least one passing test and no failing one, and to agree
- * with the exit status. It does not touch the repository (vitest is told to keep no cache under node_modules), run git, use the network, launch a browser, run the root
+ * with the exit status. Like hosted CI it refuses a committed `.only` (`--no-allowOnly`). A skipped, pending or todo test does not stop it proving green (hosted `e2e-unit` does not
+ * fail on one either), but they are counted and named in the verdict, so a file that was only partly run never reads
+ * as fully proved. It does not touch the repository (vitest is told to keep no cache under node_modules), run git, use the network, launch a browser, run the root
  * unit or performance suites, or run Playwright. It is not wired into any gate, hook, workflow or package script.
  */
 import { spawnSync } from 'node:child_process';
@@ -51,6 +53,9 @@ export function buildVitestArgs({ root, reportFile }) {
     // Vitest otherwise keeps a results cache and a transform cache under node_modules/, which worktrees share here.
     '--no-cache',
     '--no-fsModuleCache',
+    // Vitest allows a committed `.only` unless `CI` is set, and hosted `e2e-unit` sets it and fails the run. Without
+    // this a local run would prove green a file that runs one test and silently skips the rest.
+    '--no-allowOnly',
     EXPORT_HELPER_TEST,
     '--reporter=json',
     `--outputFile.json=${reportFile}`,
@@ -145,7 +150,16 @@ export function evaluateReport(report, { root, platform = process.platform, real
     return notProved('tests-failed', `the file status is ${JSON.stringify(file.status)}, not "passed"`);
   }
 
-  return { ok: true, reason: 'proved', detail: `${passed} test(s) passed in ${EXPORT_HELPER_TEST}`, passed };
+  // No test failed here, so everything that did not pass was skipped, pending or todo: not proved, only not wrong.
+  const skipped = file.assertionResults.length - passed;
+  const note = skipped > 0 ? `, ${skipped} skipped or todo and not proved` : '';
+  return {
+    ok: true,
+    reason: 'proved',
+    detail: `${passed} test(s) passed in ${EXPORT_HELPER_TEST}${note}`,
+    passed,
+    skipped,
+  };
 }
 
 const tail = (value) => {
