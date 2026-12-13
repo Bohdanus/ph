@@ -411,6 +411,11 @@ const REVIEWED = {
     scope: 'Unit tests with mocked functions; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'e2e-helper-coverage-receipt.test.mjs': {
+    scope:
+      'Read-only: parses this repository ci.yml and in-memory copies of it; the test performs no filesystem writes, subprocesses or network access.',
+    patterns: '',
+  },
   'e2e-timeout-contract.test.mjs': {
     scope: 'Read-only workflow and config analysis; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
