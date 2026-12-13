@@ -1,0 +1,131 @@
+/**
+ * PEWORK-268 / PEDEC-23 / PEDEC-30: the ONE decision every main-publication entrypoint reaches before
+ * any expensive check or ref write.
+ *
+ * Outcomes are explicit, never silent success:
+ *   PUBLISHED          this request pushed (publish-main only)
+ *   ALREADY-DELIVERED  origin and mirror both contain the candidate: zero gate, zero push, zero CI poll
+ *   MIRROR-PENDING     origin has it, the mirror does not: only the mirror leg may be reconciled
+ *   BUSY               another request holds the publication lease (a duplicate): zero work
+ *   DEFERRED           CI is running, unregistered or unreadable, or the wait expired: zero push; the
+ *                      caller does NOT retry on its own, it waits for new evidence
+ *   RECONCILE          lineage is unknown or diverged: a human or the publisher decides
+ *
+ * A wait ending is never permission: only two quiet, registered CI snapshots release a publication.
+ */
+import path from 'node:path';
+
+import { CiWaitBlocked, createCiReader, httpsTransport, waitForCiIdle } from './ci-push-guard.mjs';
+import { acquireOwnedLock } from './owned-lock.mjs';
+
+export const OUTCOME = Object.freeze({
+  PUBLISHED: 'PUBLISHED',
+  ALREADY_DELIVERED: 'ALREADY-DELIVERED',
+  MIRROR_PENDING: 'MIRROR-PENDING',
+  BUSY: 'BUSY',
+  DEFERRED: 'DEFERRED',
+  RECONCILE: 'RECONCILE',
+});
+
+/** Exit codes: 0 delivered or already delivered, 75 (EX_TEMPFAIL) BUSY/DEFERRED, 1 anything else. */
+export function exitCodeFor(outcome) {
+  if (outcome === OUTCOME.PUBLISHED || outcome === OUTCOME.ALREADY_DELIVERED) return 0;
+  if (outcome === OUTCOME.BUSY || outcome === OUTCOME.DEFERRED) return 75;
+  return 1;
+}
+
+/**
+ * Where the candidate stands, from facts only.
+ * @param {{ originContains: boolean; mirrorContains: boolean }} facts "contains" = the candidate is an
+ *   ancestor of (or equal to) that remote's live main tip.
+ */
+export function classifyDelivery({ originContains, mirrorContains }) {
+  if (originContains && mirrorContains) return OUTCOME.ALREADY_DELIVERED;
+  if (originContains) return OUTCOME.MIRROR_PENDING;
+  if (mirrorContains) return OUTCOME.RECONCILE; // the mirror is ahead of origin: never publish over it
+  return null; // neither has it: a normal publication, still subject to the preflight and the CI guard
+}
+
+/** The CI workflow that validates main on the mirror, and the budget for one wait. */
+export const CI_WORKFLOW = 'ci.yml';
+const DEFAULTS = Object.freeze({
+  timeoutMs: 30 * 60_000,
+  // Unauthenticated REST is 60 requests/hour per IP; one request per poll at 120 s is 30/hour.
+  pollMs: 120_000,
+  quietMs: 20_000,
+  // GitHub expires a queued run after 24 h, so a run older than the window cannot still be waiting; the
+  // reader fails closed on a truncated listing (total_count >= 1000).
+  lookbackMs: 26 * 60 * 60_000,
+});
+
+/**
+ * @typedef {object} PublicationGuard
+ * @property {(candidate: string) => Promise<{ ok: true; release: () => Promise<void> } | { ok: false; reason: string }>} lease
+ *   Exclusive across this machine's worktrees and sessions: a duplicate request for any candidate is BUSY.
+ * @property {(options: { priorMirrorSha: string }) => Promise<{ outcome: 'READY' } | { outcome: 'DEFERRED'; reason: string; waitedMs?: number }>} waitForCi
+ */
+
+/**
+ * The real guard. `git` is the project's own git runner (cwd already bound); everything else is injectable.
+ * @param {{ gitCommonDir: string; env?: NodeJS.ProcessEnv; read?: (priorMirrorSha: string) => (signal?: AbortSignal) => Promise<{ registered: boolean; active: unknown[] }>; wait?: typeof waitForCiIdle; log?: (line: string) => void }} options
+ * @returns {PublicationGuard}
+ */
+export function createPublicationGuard({
+  gitCommonDir,
+  env = process.env,
+  read,
+  wait = waitForCiIdle,
+  log = () => {},
+}) {
+  const settings = {
+    timeoutMs: positive(env.PH_CI_GUARD_TIMEOUT_MS, DEFAULTS.timeoutMs),
+    pollMs: positive(env.PH_CI_GUARD_POLL_MS, DEFAULTS.pollMs),
+    quietMs: positive(env.PH_CI_GUARD_QUIET_MS, DEFAULTS.quietMs),
+  };
+  const makeReader =
+    read ??
+    ((priorHead) =>
+      createCiReader({
+        workflow: CI_WORKFLOW,
+        priorHead,
+        gh: httpsTransport(),
+        lookbackMs: DEFAULTS.lookbackMs,
+      }));
+  return {
+    async lease(candidate) {
+      const held = await acquireOwnedLock(path.join(gitCommonDir, 'ph-publication.lock'), {
+        meta: { candidate },
+        maxAgeMs: 4 * 60 * 60_000,
+      });
+      if (held.ok) return { ok: true, release: held.release };
+      const holder = held.holder;
+      return {
+        ok: false,
+        reason: holder
+          ? `another publication request (pid ${holder.pid}, candidate ${String(holder.candidate ?? '?').slice(0, 9)}) holds the lease`
+          : 'the publication lease is being written by another request',
+      };
+    },
+    async waitForCi({ priorMirrorSha }) {
+      try {
+        await wait({ read: makeReader(priorMirrorSha), ...settings, log });
+        return { outcome: 'READY' };
+      } catch (error) {
+        if (error instanceof CiWaitBlocked) {
+          return {
+            outcome: OUTCOME.DEFERRED,
+            reason: `CI was not proven idle within ${Math.round(settings.timeoutMs / 60_000)} min (${error.details?.last?.state ?? 'unknown'})`,
+            waitedMs: error.details?.waitedMs,
+          };
+        }
+        // Anything else (bad input, a bug) must not read as idle either.
+        return { outcome: OUTCOME.DEFERRED, reason: `CI status could not be established (${error?.name ?? 'Error'})` };
+      }
+    },
+  };
+}
+
+function positive(raw, fallback) {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}

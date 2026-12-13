@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseArgs, publishMain } from '../publish-main.mjs';
+import { OUTCOME } from '../lib/publication-guard.mjs';
+
+/** A guard that never touches the network or the lease: the existing cases are about the push protocol. */
+const readyGuard = {
+  lease: async () => ({ ok: true, release: async () => {} }),
+  waitForCi: async () => ({ outcome: 'READY' }),
+};
 
 const ORIGIN = 'a'.repeat(40);
 const MIRROR = 'b'.repeat(40);
@@ -64,7 +71,7 @@ function createHarness({
     return { status: ancestryPairs.has(`${args[2]}:${args[3]}`) ? 0 : 1, stdout: '', stderr: '' };
   };
 
-  return { calls, fetchedRefs, git, gitResult, pushes, remoteTips };
+  return { calls, fetchedRefs, git, gitResult, pushes, remoteTips, guard: readyGuard };
 }
 
 describe('parseArgs', () => {
@@ -80,10 +87,12 @@ describe('publishMain', () => {
   it('publishes the pinned SHA to origin before mirror and verifies both', async () => {
     const harness = createHarness();
 
-    await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies: harness })).resolves.toEqual({
+    await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies: harness })).resolves.toMatchObject({
+      outcome: OUTCOME.PUBLISHED,
       sha: REVIEWED,
       origin: REVIEWED,
       mirror: REVIEWED,
+      pushes: { origin: 1, mirror: 1 },
     });
 
     expect(harness.pushes).toEqual([
@@ -100,10 +109,12 @@ describe('publishMain', () => {
       ancestry: [[REVIEWED, REVIEWED]],
     });
 
-    await expect(publishMain(REVIEWED, { dependencies: harness })).resolves.toEqual({
+    await expect(publishMain(REVIEWED, { dependencies: harness })).resolves.toMatchObject({
+      outcome: OUTCOME.ALREADY_DELIVERED,
       sha: REVIEWED,
       origin: REVIEWED,
       mirror: REVIEWED,
+      pushes: { origin: 0, mirror: 0 },
     });
     expect(harness.pushes).toEqual([]);
   });

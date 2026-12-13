@@ -6,9 +6,22 @@ import { acquire, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs
 import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
+import { protectionFailureAction } from './lib/protection-policy.mjs';
 
 const PREFIX = '[ph-heavy]';
+// PEWORK-268 / PEDEC-30: publishing a main candidate must NEVER run unprotected. `PH_HEAVY_REQUIRE_PROTECTION=1`
+// (set by the pre-push hook when a push updates refs/heads/main) turns every "continuing unprotected" path into a
+// deterministic DEFERRED outcome: zero starts of the guarded command, exit 75 (EX_TEMPFAIL), no model retry.
+export const DEFERRED_EXIT_CODE = 75;
+const DEFAULT_PROTECTED_MAX_WAIT = '30m';
 const GATED_CHILD = path.join(import.meta.dirname, 'lib/ph-lock/gated-command.mjs');
+/** Report DEFERRED once, set the exit code, and unwind to the `finally` that releases the slot. */
+function deferNow(label, reason) {
+  console.error(PREFIX + ' ' + label + ': DEFERRED: ' + reason + '; nothing was started');
+  process.exitCode = DEFERRED_EXIT_CODE;
+  throw Object.assign(new Error('deferred'), { phDeferred: true });
+}
+
 const args = process.argv.slice(2);
 const separator = args.indexOf('--');
 if (separator < 1 || separator === args.length - 1) {
@@ -18,11 +31,18 @@ if (separator < 1 || separator === args.length - 1) {
   const label = args[0];
   const command = args.slice(separator + 1);
   const inheritedSlot = process.env.PH_HEAVY_HELD === '1';
+  const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
+  // A bounded wait for the slot is script-owned; the caller may shorten or lengthen it with PH_LOCK_MAX_WAIT.
+  const acquireEnv =
+    requireProtection && !process.env.PH_LOCK_MAX_WAIT
+      ? { ...process.env, PH_LOCK_MAX_WAIT: DEFAULT_PROTECTED_MAX_WAIT }
+      : process.env;
   let lock = null;
+  let deferred = null;
   try {
     if (!inheritedSlot) {
       lock = await acquire('heavy', {
-        env: process.env,
+        env: acquireEnv,
         cwd: process.cwd(),
         command: label,
         log: console.log,
@@ -32,11 +52,15 @@ if (separator < 1 || separator === args.length - 1) {
         },
       });
       if (lock.protected) console.log(PREFIX + ' ' + label + ': heavy slot held');
-      else
+      else if (requireProtection) {
+        deferred = 'the heavy slot could not be held (' + (lock.reason ?? 'lock unavailable') + ')';
+      } else
         console.warn(PREFIX + ' ' + label + ': continuing unprotected (' + (lock.reason ?? 'lock unavailable') + ')');
     } else {
       console.log(PREFIX + ' ' + label + ': reusing the caller’s heavy slot');
     }
+
+    if (deferred) deferNow(label, deferred);
 
     const childEnv = {
       ...process.env,
@@ -131,19 +155,31 @@ if (separator < 1 || separator === args.length - 1) {
       }
       if (!registered && terminationRequested) registrationCanceledBySignal = true;
       if (!registered && !registrationCanceledBySignal) {
-        console.warn(PREFIX + ' UNPROTECTED: process group registration failed; command continues without the queue');
+        if (protectionFailureAction({ requireProtection }) === 'defer') {
+          deferred = 'process group registration failed';
+        } else {
+          console.warn(PREFIX + ' UNPROTECTED: process group registration failed; command continues without the queue');
+        }
         await lock.release();
         startProtected = false;
       }
     }
 
+    if (deferred) {
+      // Never send START: the gated child exits without running the command.
+      child.stdin.end();
+      await completion;
+      deferNow(label, deferred);
+    }
     if (terminationRequested) child.stdin.end();
     else child.stdin.end(startProtected ? 'START\n' : 'START UNPROTECTED\n');
     const status = await completion;
     process.exitCode = lockLost ? 1 : terminationRequested ? 128 + (constants.signals[terminationSignal] ?? 1) : status;
   } catch (error) {
-    console.error(PREFIX + ' ' + label + ': ' + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
+    if (!error?.phDeferred) {
+      console.error(PREFIX + ' ' + label + ': ' + (error instanceof Error ? error.message : String(error)));
+      process.exitCode = 1;
+    }
   } finally {
     await lock?.release?.();
   }

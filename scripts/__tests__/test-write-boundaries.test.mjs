@@ -242,6 +242,26 @@ const REVIEWED = {
       'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
     patterns: '',
   },
+  'ci-push-guard.test.mjs': {
+    scope:
+      'Workflow-run reads go to an injected fake GitHub transport; nothing touches the network or the filesystem. One test spawns the guard CLI with a missing argument to prove the usage error; it exits before any network call and writes nothing.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'owned-lock.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test holds every lock file the cases create, removed after each test; process liveness is injected and the only signal sent is the harmless existence probe (signal 0) to this process.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5`,
+  },
+  'publication-guard.test.mjs': {
+    scope:
+      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, and no real remote or network is reachable.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=8 filesystem-write:writeFileSync=2 subprocess:execFileSync=1`,
+  },
+  'ph-heavy-protection.test.mjs': {
+    scope:
+      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
+  },
   'mirror-ff.test.mjs': {
     scope:
       'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',

@@ -18,7 +18,9 @@
  * Exit: 0 pushed or already there, 1 refused or failed.
  */
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
 
 const SSH_KEEPALIVE = 'ssh -o ServerAliveInterval=30';
 const FAILURE_LINE =
@@ -98,7 +100,7 @@ const defaultRunGit = (args, env = {}) => {
 };
 
 /** @param {string[]} argv @param {RunGit} git */
-export function main(argv, git = defaultRunGit) {
+export async function main(argv, git = defaultRunGit, { guard } = {}) {
   const out = (text) => process.stdout.write(`${text}\n`);
   let options;
   try {
@@ -137,18 +139,47 @@ export function main(argv, git = defaultRunGit) {
     out(`would push ${short(mirrorMain)}..${short(target)} to ${options.remote}/main (fast-forward)`);
     return 0;
   }
-  const pushed = git(['push', options.remote, `${target}:refs/heads/main`], { GIT_SSH_COMMAND: SSH_KEEPALIVE });
-  if (pushed.status !== 0) {
-    out(`push failed (${options.remote} still at ${short(mirrorMain)}); lines that name the failure:`);
-    out(failureExcerpt(`${pushed.stdout}\n${pushed.stderr}`) || '(none matched; rerun the push by hand to read it)');
-    return 1;
+  // PEWORK-268: the same decision as publish-main. One lease (a duplicate is BUSY), one bounded CI wait whose
+  // expiry is never permission, then a fresh look at the mirror tip before the single push.
+  const publication =
+    guard ??
+    createPublicationGuard({
+      gitCommonDir: path.resolve(read('rev-parse', '--path-format=absolute', '--git-common-dir')),
+    });
+  const lease = await publication.lease(target);
+  if (!lease.ok) {
+    out(`${OUTCOME.BUSY}: ${lease.reason}; nothing pushed`);
+    return exitCodeFor(OUTCOME.BUSY);
   }
-  git(['fetch', '-q', options.remote]);
-  const identical = read('rev-parse', `${mirrorRef}^{tree}`) === read('rev-parse', `${target}^{tree}`);
-  out(
-    `${options.remote}/main ${short(mirrorMain)}..${short(target)} pushed; trees ${identical ? 'identical' : 'DIFFER'}`
-  );
-  return identical ? 0 : 1;
+  try {
+    const ci = await publication.waitForCi({ priorMirrorSha: mirrorMain });
+    if (ci.outcome !== 'READY') {
+      out(`${ci.outcome}: ${ci.reason}; nothing pushed`);
+      return exitCodeFor(OUTCOME.DEFERRED);
+    }
+    if (git(['fetch', '-q', options.remote]).status !== 0 || read('rev-parse', mirrorRef) !== mirrorMain) {
+      out(`${OUTCOME.DEFERRED}: ${options.remote}/main moved during the CI wait; nothing pushed`);
+      return exitCodeFor(OUTCOME.DEFERRED);
+    }
+    return pushAndVerify();
+  } finally {
+    await lease.release();
+  }
+
+  function pushAndVerify() {
+    const pushed = git(['push', options.remote, `${target}:refs/heads/main`], { GIT_SSH_COMMAND: SSH_KEEPALIVE });
+    if (pushed.status !== 0) {
+      out(`push failed (${options.remote} still at ${short(mirrorMain)}); lines that name the failure:`);
+      out(failureExcerpt(`${pushed.stdout}\n${pushed.stderr}`) || '(none matched; rerun the push by hand to read it)');
+      return 1;
+    }
+    git(['fetch', '-q', options.remote]);
+    const identical = read('rev-parse', `${mirrorRef}^{tree}`) === read('rev-parse', `${target}^{tree}`);
+    out(
+      `${options.remote}/main ${short(mirrorMain)}..${short(target)} pushed; trees ${identical ? 'identical' : 'DIFFER'}`
+    );
+    return identical ? 0 : 1;
+  }
 }
 
-if (isEntryPoint(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isEntryPoint(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
