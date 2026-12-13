@@ -368,6 +368,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   const uploadResolverRef = useRef<((data: ImageUploadResponse | null) => void) | null>(null);
   const newResolverRef = useRef<((data: NewDocumentBlankParams | null) => void) | null>(null);
   const saveResolverRef = useRef<((res: ImageSaveResponse | null) => void) | null>(null);
+  // Identity of the Save request the dialog currently serves: bumped by every open, so an encode that outlives
+  // its dialog (closed, reopened or replaced) can tell it is stale (PEWORK-301). A close alone needs no bump: it
+  // clears the resolver, so a stale completion has nothing left to settle.
+  const saveOperationRef = useRef(0);
+  // The same identity as render state, so a dialog replaced under the SAME file name still remounts (the key is built
+  // from the file name alone otherwise) and cannot inherit the old request's `saving` or error state.
+  const [saveDialogGeneration, setSaveDialogGeneration] = useState(0);
 
   useEffect(() => {
     const input = fileInputRef.current;
@@ -440,6 +447,11 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             documentFrame: { ...current.documentFrame },
           }
         : null;
+      // A request replaced without a close settles once with null, like a close does.
+      saveResolverRef.current?.(null);
+      saveResolverRef.current = null;
+      saveOperationRef.current += 1;
+      setSaveDialogGeneration(saveOperationRef.current);
       setFileInput(input);
       setShowSaveDialog(true);
       return new Promise<ImageSaveResponse | null>((resolve) => {
@@ -458,6 +470,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     let durableComposite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
     // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
     let exportLease: ExportMemoryLease | undefined;
+    // The request this encode belongs to. Past this point the dialog may be closed or reopened under it.
+    const operation = saveOperationRef.current;
+    const isCurrentRequest = () => saveOperationRef.current === operation;
     try {
       const input = fileInput!;
       const { size, documentFrame } = input;
@@ -669,20 +684,22 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         fingerprintsMatch: fingerprintsMatchResult,
       };
 
-      saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
-      saveResolverRef.current = null;
-      // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
-      // every exit, so it conflated "the attempt finished" with "the save worked" and tore
-      // the dialog down on a failure exactly as it does on a success: the user lost the
-      // chance to change format/quality and retry, and had to redo the whole export.
-      // Leaving both calls here is also what makes a retry work at all — `fileInput` stays
-      // staged, so the second attempt encodes the same `{ layers, size, documentFrame }`,
-      // and the dialog's `key` is derived from `fileInput.fileName`, so an unchanged input
-      // means no remount and the user's own `fileName`/`format`/`jpegQuality` edits are
-      // still on screen.
-      setShowSaveDialog(false);
-      setFileInput(null);
-      fileInputStoreSnapshotRef.current = null;
+      if (isCurrentRequest()) {
+        saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
+        saveResolverRef.current = null;
+        // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
+        // every exit, so it conflated "the attempt finished" with "the save worked" and tore
+        // the dialog down on a failure exactly as it does on a success: the user lost the
+        // chance to change format/quality and retry, and had to redo the whole export.
+        // Leaving both calls here is also what makes a retry work at all — `fileInput` stays
+        // staged, so the second attempt encodes the same `{ layers, size, documentFrame }`,
+        // and the dialog's `key` is derived from `fileInput.fileName`, so an unchanged input
+        // means no remount and the user's own `fileName`/`format`/`jpegQuality` edits are
+        // still on screen.
+        setShowSaveDialog(false);
+        setFileInput(null);
+        fileInputStoreSnapshotRef.current = null;
+      }
       return quality === undefined ? { fileName, format } : { fileName, format, quality };
     } catch (error) {
       // Resolve the caller's promise with null so openSaveImageDialog callers
@@ -690,8 +707,10 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       // skip their save-state dispatch. Clearing the resolver first keeps retries from
       // settling an already-completed promise. Re-throw so SaveDialog's own catch block
       // can surface the detailed error message and keep the dismiss affordance.
-      saveResolverRef.current?.(null);
-      saveResolverRef.current = null;
+      if (isCurrentRequest()) {
+        saveResolverRef.current?.(null);
+        saveResolverRef.current = null;
+      }
       throw error;
     } finally {
       durableComposite?.release();
@@ -734,7 +753,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       {showNewDialog && <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} />}
       {showSaveDialog && (
         <SaveDialog
-          key={stripOutputFileExtension(fileInput?.fileName ?? '')}
+          key={`${stripOutputFileExtension(fileInput?.fileName ?? '')}#${saveDialogGeneration}`}
           proposedName={`${stripOutputFileExtension(fileInput?.fileName ?? '')} (copy)`}
           onClose={handleSaveClose}
           onSave={handleImageSave}
