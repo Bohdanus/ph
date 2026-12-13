@@ -445,6 +445,17 @@ describe('reading raw and numstat records by position', () => {
       }
     });
 
+    it('refuses a non-octal mode, a score that is not three digits, and a count with a leading zero', () => {
+      expect(() => parseRaw(nul(`:100649 100644 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
+      expect(() => parseRaw(nul(`:100644 999999 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
+      for (const score of ['R0', 'R50', 'R0100', 'R00']) {
+        expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} ${score}`, 'a', 'b')), score).toThrow(/score/);
+      }
+      expect(() => parseNumstat(nul('007\t1\tp'))).toThrow(/not numbers/);
+      expect(() => parseNumstat(nul('1\t01\tp'))).toThrow(/not numbers/);
+      expect(parseNumstat(nul('0\t0\tp'))).toHaveLength(1);
+    });
+
     it('refuses a count that is not a safe integer, and accepts the largest that is', () => {
       const unsafe = String(Number.MAX_SAFE_INTEGER) + '0';
       expect(() => parseNumstat(nul(`${unsafe}\t1\tp`))).toThrow(/safe integer/);

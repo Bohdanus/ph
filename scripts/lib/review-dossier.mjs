@@ -290,16 +290,15 @@ export function parseRaw(buffer) {
     const meta = tokens[index].toString('latin1');
     // An object id is exactly 40 (SHA-1) or 64 (SHA-256) hex digits, and both ids of a record have the same
     // length. All-zero ids are legitimate: they stand for an absent side of an add or a delete.
-    const match = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([ACDMRTUX])(\d*)$/.exec(
-      meta
-    );
+    const match =
+      /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([ACDMRTUX])(\d*)$/.exec(meta);
     if (!match || match[3].length !== match[4].length) throw new ParseError(`unexpected raw record at token ${index}`);
     const status = match[5];
     if (match[6] !== '' && status !== 'R' && status !== 'C')
       throw new ParseError('a similarity score on a status that has none');
     const paired = status === 'R' || status === 'C';
     // A rename or a copy always prints its similarity score, 0 to 100.
-    if (paired && (match[6] === '' || Number(match[6]) > 100))
+    if (paired && (!/^\d{3}$/.test(match[6]) || Number(match[6]) > 100))
       throw new ParseError('a rename or copy without a valid score');
     const needed = paired ? 2 : 1;
     const first = tokens[index + 1];
@@ -336,7 +335,7 @@ export function parseNumstat(buffer) {
     const added = token.subarray(0, firstTab).toString('latin1');
     const deleted = token.subarray(firstTab + 1, secondTab).toString('latin1');
     // Both counts are numbers, or both are `-` (a binary file); git never prints one of each.
-    if (!/^(\d+|-)$/.test(added) || !/^(\d+|-)$/.test(deleted) || (added === '-') !== (deleted === '-')) {
+    if (!/^(0|[1-9]\d*|-)$/.test(added) || !/^(0|[1-9]\d*|-)$/.test(deleted) || (added === '-') !== (deleted === '-')) {
       throw new ParseError('numstat counts are not numbers');
     }
     const rest = token.subarray(secondTab + 1);
