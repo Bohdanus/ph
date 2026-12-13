@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { COMMANDS, UsageError, runCli } from './lib/review-cli.mjs';
 import { MAX_REVIEWERS, planReviewRound } from './lib/review-queue.mjs';
 
 /**
  * `node scripts/review-queue.mjs plan --input rows.json --reviewers a,b,c [--per-reviewer 2] [--exclusive-lanes x,y]`
+ * (read-only, unchanged). The controller commands (enqueue, status, run, publish, record-published) live in
+ * lib/review-cli.mjs; see docs/REVIEW-CONTROLLER.md.
  *
  * Prints which tickets each reviewer would take this round. `rows.json` is the Review column exported from King as
  * `[{ code, state, owner, lane, reviewEnteredAt, reviewer, reviewUntil, attempts }]`. It is read-only: running the
@@ -43,10 +46,12 @@ export function main(argv, { read = readFileSync, out = (text) => process.stdout
 }
 
 if (isEntryPoint(import.meta.url)) {
+  const argv = process.argv.slice(2);
   try {
-    main(process.argv.slice(2));
+    if (COMMANDS.includes(argv[0])) process.exitCode = await runCli(argv);
+    else main(argv);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
-    process.exitCode = 1;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   }
 }
