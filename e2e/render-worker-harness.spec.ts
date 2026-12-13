@@ -151,14 +151,16 @@ test.describe('render worker harness (PEWORK-86)', () => {
       const roundTrip: number[] = [];
       for (let i = 0; i < 40; i++) {
         const t0 = performance.now();
-        await client.execute({ kind: 'invert-rgb' }, tile(1)).done;
+        const outcome = await client.execute({ kind: 'invert-rgb' }, tile(1)).done;
+        if (outcome.status !== 'done') throw new Error(`round trip ended ${outcome.status}`);
         roundTrip.push(performance.now() - t0);
       }
       // A 512x512 gain, end to end (copy, transfer, compute, transfer back).
       const op512: number[] = [];
       for (let i = 0; i < 5; i++) {
         const t0 = performance.now();
-        await client.execute({ kind: 'gain-rgb', gain: 2 }, tile(512)).done;
+        const outcome = await client.execute({ kind: 'gain-rgb', gain: 2 }, tile(512)).done;
+        if (outcome.status !== 'done') throw new Error(`gain ended ${outcome.status}`);
         op512.push(performance.now() - t0);
       }
       // Cancel acknowledgement: from cancel() to the operation settling as cancelled.
