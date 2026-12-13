@@ -7,7 +7,7 @@
  * chaos test can break. Each test starts a real stroke with real mouse events (`page.mouse`), then interrupts
  * it, and asserts what the application documents in code, with the reference:
  *
- *  - `pointercancel` after four dabs (`DrawToolArea.tsx` `handlePointerCancel`, lines 384-410): releases the pointer
+ *  - `pointercancel` after four dabs (`DrawToolArea.tsx` `handlePointerCancel`): releases the pointer
  *    and the document gesture, cancels the frame, clears the points and the preview overlay, and DOES NOT commit.
  *  - `pointercancel` before the first dab, and a `pointercancel` with no stroke at all: no state, no ink.
  *  - `pointerup` outside the window: pointer capture (`usePointerPosition.ts` `isPointerDownValid`) delivers it to the
@@ -19,13 +19,15 @@
  *    first pointer win, `isPointerUpValid` ignores the other pointer, so the mouse stroke is unaffected.
  *  - a `pointercancel` of another pointer id mid-stroke is ignored (`handlePointerCancel` compares ids).
  *
- * Two tests cover what the application does NOT handle, and report it. If the `pointerup` of a stroke never reaches the
- * draw area (swallowed here by a capture listener, or the capture is lost and the button is released over another
- * element) the application never learns the stroke ended: no `lostpointercapture` listener exists. The preview stays
- * on the overlay, clicking Undo does nothing (the button stays enabled) while the document gesture is open, and the NEXT press-drag-release is
- * accepted but commits ONE state that contains both the abandoned path and the new one. It is not a permanent wedge:
- * after that one stroke the application is normal again, which is what the tests assert. The observed interim state is
- * recorded as annotations; it is deliberately not asserted, so fixing it does not break the test.
+ * Three tests cover a stroke whose `pointerup` never reaches the draw area: the `pointerup` swallowed before the application
+ * sees it (Chrome still drops the capture and reports `lostpointercapture` with no button down), the capture dropped while
+ * the button is held and the button released over the sidebar (only `window` hears the release), and neither of those
+ * reaching the application at all (only the next press of the same pointer proves the old one ended). They used to record the
+ * application's behaviour as annotations, because there was no `lostpointercapture` handling: the preview stayed on the
+ * overlay, Undo did nothing, and the next stroke committed ONE state holding both paths (PEWORK-213, "App finding A"). They
+ * now assert the fix: the abandoned stroke commits exactly once, no ghost preview is left, Undo works, and the next stroke is
+ * its own history state. Each test checks its premise from inside the page, so a recovery from an event that never went
+ * missing cannot pass.
  *
  * Every test also checks: no console error (the shared fixture), no uncaught page error, the canvas elements and the
  * overlay left as they were found, the history length the test predicts, and that Undo and Redo still work.
@@ -153,6 +155,48 @@ async function firePointerEvent(
     },
     { type, ...init }
   );
+}
+
+/**
+ * What the draw area is told, from inside the page, and the events this test removes from the application.
+ *
+ * `swallow` lists event types stopped once, in capture phase on `window`, before any listener of the application can see
+ * them. `area` records what still reaches the draw area itself (`type:buttons=n`), `releasesOutsideArea` counts the
+ * `pointerup`s that reached `window` from an element other than the draw area. Registered BEFORE the swallowing listeners
+ * on purpose: the first one records, the second one removes.
+ */
+async function recordPointerTraffic(page: Page, swallow: readonly string[]) {
+  await page.evaluate((swallowTypes) => {
+    type Traffic = { swallowed: string[]; area: string[]; releasesOutsideArea: number };
+    const traffic: Traffic = { swallowed: [], area: [], releasesOutsideArea: 0 };
+    (window as unknown as { __pointerTraffic: Traffic }).__pointerTraffic = traffic;
+    const area = document.querySelector('.cursor-draw')!;
+    for (const type of ['pointerup', 'lostpointercapture']) {
+      area.addEventListener(type, (event) => traffic.area.push(`${type}:buttons=${(event as PointerEvent).buttons}`));
+    }
+    window.addEventListener('pointerup', (event) => {
+      if (!(event.target as Element).closest('.cursor-draw')) traffic.releasesOutsideArea++;
+    });
+    for (const type of swallowTypes) {
+      const swallowOnce = (event: Event) => {
+        traffic.swallowed.push(type);
+        event.stopImmediatePropagation();
+        window.removeEventListener(type, swallowOnce, true);
+      };
+      window.addEventListener(type, swallowOnce, true);
+    }
+  }, swallow);
+  return {
+    read: () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __pointerTraffic: { swallowed: string[]; area: string[]; releasesOutsideArea: number };
+            }
+          ).__pointerTraffic
+      ),
+  };
 }
 
 /** Presses at `from` and moves through `DABS` points along a horizontal line to `to`; the button stays down. */
@@ -373,69 +417,119 @@ test.describe('pointer chaos on the real brush path (PEWORK-213)', () => {
   });
 
   /**
-   * A stroke whose end the application never hears about. Two ways to get there: the `pointerup` is swallowed before the
-   * application sees it (the stand-in for a release delivered to another window), or pointer capture is dropped and the
-   * button is released over an element outside the draw area. The application has no `lostpointercapture` handler, so
-   * both leave the same trace; see the file header.
+   * A stroke whose `pointerup` never reaches the draw area. Three ways to get there, each with its premise checked
+   * from inside the page (a test that "recovers" from an event that never went missing proves nothing):
+   *
+   *  - the `pointerup` is swallowed in capture phase before the application sees it. Chrome still drops the capture
+   *    afterwards and reports `lostpointercapture` with `buttons === 0`, which is the application's cue that the press
+   *    is over.
+   *  - the capture is dropped while the button is down (`buttons === 1` on the `lostpointercapture`, which is NOT an
+   *    end: the button is held) and the button is released over the sidebar, so only `window` hears the `pointerup`.
+   *  - neither the `pointerup` nor the `lostpointercapture` arrives: the only sign of life is the same pointer
+   *    pressing again, which can only follow a release, so the next press finalises the abandoned stroke.
+   *
+   * What the application must do in all three: commit the abandoned stroke exactly once (what was drawn is a finished
+   * stroke), clear the preview, and give the next stroke its own history state instead of absorbing the old path.
    */
-  for (const how of [
-    'the pointerup is swallowed',
-    'capture is lost and the button is released over the sidebar',
-  ] as const) {
-    test(`a stroke that never ends (${how}) does not wedge the application: the next stroke commits one state and undo works`, async ({
+  const NEVER_ENDS = [
+    { how: 'the pointerup is swallowed', swallow: ['pointerup'], dropCapture: false, finishedBeforeNextPress: true },
+    {
+      how: 'capture is lost and the button is released over the sidebar',
+      swallow: [],
+      dropCapture: true,
+      finishedBeforeNextPress: true,
+    },
+    {
+      // The application is told nothing, so nothing can have finished the stroke before the next press does.
+      how: 'neither the pointerup nor the capture loss reaches the app',
+      swallow: ['pointerup', 'lostpointercapture'],
+      dropCapture: false,
+      finishedBeforeNextPress: false,
+    },
+  ] as const;
+
+  for (const { how, swallow, dropCapture, finishedBeforeNextPress } of NEVER_ENDS) {
+    test(`a stroke that never ends (${how}) commits once, leaves no ghost, and the next stroke is its own state`, async ({
       page,
     }, testInfo: TestInfo) => {
       const h = await openDrawing(page);
-      // One ordinary stroke first, so Undo has something to undo and its state in the interim is informative.
+      // One ordinary stroke first, so there is history around the abandoned one.
       const first = await normalStroke(page, h, 500, h.baseline);
-      if (how === 'the pointerup is swallowed') {
-        await page.evaluate(() => {
-          const swallow = (event: Event) => {
-            event.stopImmediatePropagation();
-            window.removeEventListener('pointerup', swallow, true);
-          };
-          window.addEventListener('pointerup', swallow, true);
-        });
-      }
+      const traffic = await recordPointerTraffic(page, swallow);
+
       await pressAndDrag(page, h, [100, 200], [260, 200]);
-      if (how !== 'the pointerup is swallowed') {
+      if (dropCapture) {
         await drawArea(page).evaluate((element) => element.releasePointerCapture(1));
         await page.mouse.move(1200, 300, { steps: 3 });
       }
       await page.mouse.up();
-      const stuck = await settledState(page);
-      // The button is enabled in this state; whether pressing it does anything is a finding, not a requirement. If it does,
-      // Redo puts the history back where it was so that the rest of the test is unchanged.
-      await page.getByTestId('undo-button').click();
-      const afterUndoClick = await settledState(page);
-      const undoTookEffect = afterUndoClick.currentFromTop !== stuck.currentFromTop;
-      if (undoTookEffect) {
-        await page.getByTestId('redo-button').click();
-        expect((await settledState(page)).currentFromTop, 'redo restores the marker').toBe(stuck.currentFromTop);
-      }
-      testInfo.annotations.push({
-        type: 'finding',
-        description: `${how}: preview ink pixels ${stuck.overlayInkPixels}, history rows ${stuck.rows} (${first.rows} before the stroke); clicking Undo ${undoTookEffect ? 'moved the history marker' : 'did nothing'}`,
-      });
 
-      // The next press-drag-release, somewhere else: whatever the interim state was, the application takes it.
+      const seen = await traffic.read();
+      expect(seen.swallowed, 'the events this variant removes from the application were removed').toEqual([...swallow]);
+      expect(
+        seen.area.filter((entry) => entry.startsWith('pointerup')),
+        'the draw area never heard the release'
+      ).toEqual([]);
+      if (how === 'the pointerup is swallowed') {
+        expect(seen.area, 'the browser still reported the capture loss, with no button down').toEqual([
+          'lostpointercapture:buttons=0',
+        ]);
+      } else if (dropCapture) {
+        expect(seen.area, 'the capture was dropped with the button held').toEqual(['lostpointercapture:buttons=1']);
+        expect(seen.releasesOutsideArea, 'the release landed on another element').toBe(1);
+      } else {
+        expect(seen.area, 'the draw area was told nothing at all').toEqual([]);
+      }
+
+      if (finishedBeforeNextPress) {
+        // Finished by the capture loss or the release: committed once, preview gone, and Undo works.
+        await expect
+          .poll(async () => (await readState(page)).rows, { message: 'the abandoned stroke commits exactly one state' })
+          .toBe(first.rows + 1);
+        const afterAbandoned = await settledState(page);
+        expect(afterAbandoned.rows, 'and nothing more than one state').toBe(first.rows + 1);
+        expect(afterAbandoned.overlayInkPixels, 'no ghost preview is left').toBe(0);
+        expect(afterAbandoned.canvases, 'one layer for the abandoned stroke').toBe(first.canvases + 1);
+        expect(await h.pixel(180, 200), 'the part that was drawn is committed ink').toBe(INK);
+        await expectUndoRedoWork(page, h, 200, afterAbandoned);
+      } else {
+        const interim = await settledState(page);
+        testInfo.annotations.push({
+          type: 'interim',
+          description: `${how}: preview ink pixels ${interim.overlayInkPixels}, history rows ${interim.rows} (${first.rows} before the stroke); not asserted`,
+        });
+      }
+
+      // The next press-drag-release, somewhere else.
       await pressAndDrag(page, h, [100, 300], [260, 300]);
       await page.mouse.up();
       await expect
-        .poll(async () => (await readState(page)).rows, { message: 'the next stroke commits exactly one state' })
-        .toBe(first.rows + 1);
+        .poll(async () => (await readState(page)).rows, {
+          message: 'the abandoned stroke and the next stroke are two states, not one',
+        })
+        .toBe(first.rows + 2);
       const recovered = await settledState(page);
+      expect(recovered.rows, 'exactly two new states').toBe(first.rows + 2);
       expect(recovered.overlayInkPixels, 'no ghost preview is left').toBe(0);
-      expect(recovered.canvases, 'one layer for the next stroke').toBe(first.canvases + 1);
+      expect(recovered.canvases, 'one layer per stroke').toBe(first.canvases + 2);
       expect(await h.pixel(180, 300), 'the next stroke is ink').toBe(INK);
+      expect(await h.pixel(180, 200), 'the abandoned stroke is ink').toBe(INK);
       expect(await h.pixel(180, 500), 'the earlier stroke is untouched').toBe(INK);
-      const abandonedCommitted = (await h.pixel(180, 200)) === INK;
-      testInfo.annotations.push({
-        type: 'finding',
-        description: `${how}: the abandoned path ${abandonedCommitted ? 'WAS' : 'was not'} committed together with the next stroke`,
-      });
 
-      // One more stroke, to show the application is back to normal and the earlier one cost it nothing lasting.
+      // Undo takes back the next stroke alone: the abandoned path is its own state, not part of this one.
+      await page.getByTestId('undo-button').click();
+      await expect.poll(() => h.pixel(180, 300), { message: 'undo removes the next stroke' }).toBe(PAPER);
+      expect(await h.pixel(180, 200), 'the abandoned stroke is still there').toBe(INK);
+      await page.getByTestId('undo-button').click();
+      await expect.poll(() => h.pixel(180, 200), { message: 'a second undo removes the abandoned stroke' }).toBe(PAPER);
+      expect(await h.pixel(180, 500), 'the earlier stroke is still there').toBe(INK);
+      await page.getByTestId('redo-button').click();
+      await page.getByTestId('redo-button').click();
+      await expect.poll(() => h.pixel(180, 300), { message: 'redo brings both back' }).toBe(INK);
+      expect(await h.pixel(180, 200)).toBe(INK);
+      expect(await settledState(page), 'redo returns to the state before the undos').toEqual(recovered);
+
+      // One more stroke, to show the application is back to normal and the earlier ones cost it nothing lasting.
       const third = await normalStroke(page, h, 400, recovered);
       expect(await h.pixel(180, 400)).toBe(INK);
       await expectUndoRedoWork(page, h, 400, third);
