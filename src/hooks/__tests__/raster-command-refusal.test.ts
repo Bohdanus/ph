@@ -278,6 +278,48 @@ describe('filterDialogGpuRefusal', () => {
     });
   });
 
+  // PEWORK-325 (review of PEWORK-245): the runner takes a raster only when both sides fit the GPU's texture limit;
+  // a long narrow layer falls back to the CPU reference with WebGL2 reported available, and froze the page.
+  it('refuses a raster whose side is over the GPU texture limit, though WebGL2 runs', () => {
+    const refused = filterDialogGpuRefusal(
+      { pixels: 20_000 * 100, gpuAvailable: true, width: 20_000, height: 100, gpuMaxSide: 16_384 },
+      label
+    );
+    expect(refused?.code).toBe('needs-gpu');
+    expect(refused?.message).toContain('16,384');
+    expect(refused?.message).toContain('Nothing was changed.');
+    expect(
+      filterDialogGpuRefusal(
+        { pixels: 100 * 20_000, gpuAvailable: true, width: 100, height: 20_000, gpuMaxSide: 16_384 },
+        label
+      )?.code
+    ).toBe('needs-gpu');
+  });
+
+  it('allows a raster whose sides fit the GPU texture limit, at the limit inclusive, and a small raster either way', () => {
+    expect(
+      filterDialogGpuRefusal(
+        { pixels: 16_384 * 16, gpuAvailable: true, width: 16_384, height: 16, gpuMaxSide: 16_384 },
+        label
+      )
+    ).toBeNull();
+    expect(
+      filterDialogGpuRefusal(
+        { pixels: 4_000 * 3_000, gpuAvailable: true, width: 4_000, height: 3_000, gpuMaxSide: 16_384 },
+        label
+      )
+    ).toBeNull();
+    // Small enough for the CPU reference: not refused even when a side is over the limit.
+    expect(
+      filterDialogGpuRefusal(
+        { pixels: 20_000 * 2, gpuAvailable: true, width: 20_000, height: 2, gpuMaxSide: 8_192 },
+        label
+      )
+    ).toBeNull();
+    // A caller that does not say the sides keeps the old answer.
+    expect(filterDialogGpuRefusal({ pixels: 2_000_000, gpuAvailable: true }, label)).toBeNull();
+  });
+
   it('takes the limit it is given', () => {
     expect(filterDialogGpuRefusal({ pixels: 101, gpuAvailable: false }, label, 100)?.code).toBe('needs-gpu');
     expect(filterDialogGpuRefusal({ pixels: 100, gpuAvailable: false }, label, 100)).toBeNull();
