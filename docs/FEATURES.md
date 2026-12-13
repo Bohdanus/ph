@@ -270,6 +270,26 @@ protections. Locked layers have no Move Tool transform box, and a hit on one is 
 a prohibited cursor. Photoshop's separate Fill opacity and preset drop-down remain absent. See
 [`LAYERS-PANEL.md`](LAYERS-PANEL.md#92-layer-editability-and-rasterization-gates).
 
+**Background edits:** as in Photoshop, Invert, Curves and the Filter Gallery edit the Background
+(the bedrock layer an opened image or a New Image starts with) in place. It stays the Background,
+nothing converts it, and each apply is one History state that undo and redo restore exactly
+(operator decision of 2026-12-11, `HISTORY-MIGRATION.md` "Operator rulings"). Its other
+protections hold after such an edit: it stays at the bottom and cannot be moved, reordered, locked,
+or given another opacity, fill opacity or blend mode. The paint tools still refuse it. Photoshop's
+colour-mode and bit-depth limits on filters do not apply: every document here is 8-bit RGBA.
+
+**Raster command refusals:** Invert, Curves and the Filter Gallery change only an unlocked layer
+that has pixels, holds no other tool's pending preview, and is no larger than 25,000,000 pixels,
+the staging limit `toolProcessors.ts` registers for all three (`MAX_RASTER_FILTER_PIXELS`, inclusive,
+so a 6016 x 4016 camera photo is taken whole); with a selection active the layer must also be no
+larger than 16,777,216 pixels, the selection-mask bound (`MAX_RASTER_SELECTION_PIXELS`), which this
+limit does not raise; the Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
+options bars show the reason beside Apply, which is disabled when the reason is known in advance
+and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
+underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). The pixel
+limit is shown with the layer's own pixel count. Above 25,000,000 pixels the work needs tiling, which
+is separate work (`docs/adr/0005-filter-execution-model.md`, "Pixel cap").
+
 ## History
 
 **Photoshop:** a History panel with named states, configurable History States (default 50,
@@ -330,7 +350,8 @@ Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, hol
 Adobe's item list with **three enabled** — `Brightness/Contrast`, `Desaturate` and
 `Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
-the app does not have rather than faking it. Edit holds one item, `Free Transform`,
+the app does not have rather than faking it. `Invert` is also disabled while the active layer
+cannot be inverted, and then names the reason under the item and in its tooltip. Edit holds one item, `Free Transform`,
 which is where Adobe puts it (`DesktopHeader.tsx` — `handleFreeTransform`). Window
 has Reset Workspace. View has `Zoom In`, `Zoom Out`, `Fit on Screen` and `100%`;
 the latter uses the active workspace fit and device-pixel ratio.
@@ -373,16 +394,17 @@ fullscreen, keeping the in-window hide when the browser refuses.
 **Status:** `partial`
 
 **Gap:** Flick panning, animated zoom preferences, the Rotate View compass,
-multi-window sync, canvas rulers, guides, snap and the grid overlay remain absent.
-View exposes Zoom In, Zoom Out, Fit on Screen and 100%. Zoom In/Out follow the existing
+multi-window sync, canvas rulers, guides, snap and the general Canvas Grid remain absent.
+The Zoom tool has a separate Pixel Grid for document-pixel boundaries above 500% physical
+magnification. View exposes Zoom In, Zoom Out, Fit on Screen and 100%. Zoom In/Out follow the existing
 1.25/0.8 relative step; Photoshop's Zoom tool uses preset percentage steps
 ([Zoom images in Photoshop](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/zoom-images.html)),
 so exact step parity remains open. Hand, Zoom and Rotate View surfaces support wheel pan and
 Ctrl/Meta+wheel zoom while a View tool is active; those wheel gestures do not apply
 while another tool is selected. Two-finger touch pans and pinches the canvas while a
 single touch remains with the active tool. Shift constrains Rotate View to 15-degree
-increments. The implementation deliberately caps the options-bar zoom control at
-1600% pending a product-specific desktop maximum.
+increments. The Zoom tool options bar provides presets and a slider up to 3200% (32x). The
+Hand bar's Zoom In and Zoom Out buttons share the same upper bound.
 
 `absent`, not `platform`. Every one of these is a browser's ordinary business.
 
@@ -406,7 +428,7 @@ Space (except while editing text or a document gesture is open); `Ctrl+Z`, `Shif
 `Ctrl+Y`, `Ctrl+C`, `Ctrl+V`, `Ctrl+J`, `Cmd/Ctrl+T`, `Ctrl+S`; `Ctrl/Cmd+0` (Fit on Screen),
 `Ctrl/Cmd+1` (100%), `Ctrl/Cmd++` / `=` (Zoom In) and `Ctrl/Cmd+-` / `_` (Zoom Out); `Ctrl+A` (Select All, replacing any
 selection), `Ctrl+D` (Deselect) and `Ctrl+I` (`Image > Adjustments > Invert` on the active
-non-bedrock layer, clipped by the active selection); `Tab` to hide or show the Tools panel,
+layer, the Background included, clipped by the active selection); `Tab` to hide or show the Tools panel,
 options bar and panels; `F` / `Shift+F` to cycle Standard, Full Screen With Menu Bar and Full
 Screen; `Esc` to leave Full Screen; `[` and `]` for brush size; `0` and `1`
 for opacity; and `Shift+Alt+D` / `Shift+Alt+S` for the Sponge's Desaturate and
@@ -420,8 +442,7 @@ only save is Save As, which is what `File > Save` opens
 `Cmd+S`/`Cmd+Shift+S` pair has one destination here rather than two.
 
 **Gap:** `A` is unbound — Automatic Select. `Ctrl+Shift+I` (Select > Inverse) is unbound; the
-app has no inverse-selection operation. `Ctrl+I` refuses the bedrock layer, as every raster tool
-does, where Photoshop inverts a Background layer. `Shift+Tab` (panels only) is unbound, and `Tab`
+app has no inverse-selection operation. `Shift+Tab` (panels only) is unbound, and `Tab`
 does nothing in Full Screen, where Photoshop shows the panels over the image.
 
 ## Colour management

@@ -4,8 +4,11 @@ import { KeyboardEventsProvider, useKeyDownShortcut, type KeyboardShortcut } fro
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentGesture,
+  releaseDocumentOperation,
   resetDocumentGestures,
+  transferDocumentGestureToOperation,
 } from '../document-gesture';
 
 const ShortcutProbe = ({ shortcut }: { shortcut: KeyboardShortcut }) => {
@@ -381,6 +384,102 @@ describe('useKeyboardEvents', () => {
       fireEvent.keyDown(document, { key: 'z', metaKey: true });
 
       expect(onKeyDown).not.toHaveBeenCalled();
+    });
+
+    describe('a pending edit holds the claim after pointer-up (PH-03)', () => {
+      /** The claim moved from a pointer to a pending operation, which records its own abort. */
+      const holdPendingEdit = () => {
+        claimDocumentGesture('paint-stroke', 1);
+        let ticket: symbol | null = null;
+        const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+        ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+        return abort;
+      };
+
+      it('cancels it when a document-mutating shortcut matches, and still refuses the key', () => {
+        const onKeyDown = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown }} />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(isDocumentGestureOpen()).toBe(false);
+        // Not replayed: the next press is the ordinary shortcut again.
+        expect(onKeyDown).not.toHaveBeenCalled();
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+        expect(onKeyDown).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses the key for every registration on that press, not only the one that cancelled', () => {
+        const high = vi.fn();
+        const low = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown: low }} />
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown: high }} />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+
+        // The higher-priority registration cancels the edit; the claim is free by the time the
+        // lower one is considered, and it must still not run on the same press.
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(high).not.toHaveBeenCalled();
+        expect(low).not.toHaveBeenCalled();
+      });
+
+      it('leaves it running for a key that matches no shortcut, and for an auto-repeat', () => {
+        const onKeyDown = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown }} />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+
+        fireEvent.keyDown(document, { key: 'q', metaKey: true });
+        fireEvent.keyDown(document, { key: 'z', metaKey: true, repeat: true });
+
+        expect(abort).not.toHaveBeenCalled();
+        expect(isDocumentOperationHeld()).toBe(true);
+      });
+
+      it('leaves it running for a shortcut that does not mutate the document', () => {
+        const onKeyDown = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'h', mutatesDocument: false, onKeyDown }} />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+
+        fireEvent.keyDown(document, { key: 'h' });
+
+        expect(onKeyDown).toHaveBeenCalledTimes(1);
+        expect(abort).not.toHaveBeenCalled();
+      });
+
+      it('never cancels a pointer gesture: only a pending edit is cancellable', () => {
+        const onKeyDown = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown }} />
+          </KeyboardEventsProvider>
+        );
+        claimDocumentGesture('paint-stroke', 1);
+
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+
+        expect(isDocumentGestureOpen()).toBe(true);
+        expect(onKeyDown).not.toHaveBeenCalled();
+      });
     });
 
     it('runs the same shortcut again once the gesture is released', () => {

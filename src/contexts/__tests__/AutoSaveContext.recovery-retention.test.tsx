@@ -4,6 +4,7 @@ import { createElement, type ReactNode } from 'react';
 
 import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
+import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave, type AutoSaveContextType } from '../AutoSaveContext.tsx';
 import { useApp, type UseAppType } from '../../hooks/useApp.ts';
 import type { AutosaveMetadata } from '../autosave-storage.ts';
@@ -138,7 +139,11 @@ function mountApp(): Harness {
     createElement(
       StoreProvider,
       null,
-      createElement(CurrentToolProvider, null, createElement(AutoSaveProvider, null, children))
+      createElement(
+        UnsavedChangesProvider,
+        null,
+        createElement(CurrentToolProvider, null, createElement(AutoSaveProvider, null, children))
+      )
     );
   render(tree(createElement(Probe)));
   return harness;

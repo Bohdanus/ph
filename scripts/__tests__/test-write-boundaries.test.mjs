@@ -6,10 +6,44 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'review-dossier.test.mjs': {
+    scope:
+      'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts that sleep, print, fail or are killed, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
+    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=20 filesystem-write:chmodSync=9 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=1`,
+  },
   'check-export-baseline-provenance.test.mjs': {
     scope:
       'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
     patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
+  },
+  'module-reachability.test.mjs': {
+    scope:
+      'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'dispatch-validator.test.mjs': {
+    scope:
+      'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
+    patterns: ``,
+  },
+  'no-stray-backup-files.test.mjs': {
+    scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
+    patterns: `subprocess:execFileSync=1`,
+  },
+  'reconcile-report.test.mjs': {
+    scope:
+      'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
+    patterns: ``,
+  },
+  'nightly-hardening.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test, removed after each test; the module under test writes its receipts and run lock only under that directory (every call passes it as the receipt root and as cwd), and every command is an injected fake, so nothing is spawned. One test also writes a malformed receipt file there through a dynamic import, which the scanner does not see.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+  },
+  'report-unreachable-modules.test.mjs': {
+    scope:
+      'Spawns the read-only report command with node against this repository’s own tracked files; the command and the test write nothing.',
+    patterns: `subprocess:spawnSync=1`,
   },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
@@ -27,6 +61,11 @@ const REVIEWED = {
     scope:
       'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
     patterns: `database-open:DatabaseSync:write-capable=8 filesystem-write:mkdtempSync=18 filesystem-write:mkdirSync=5 filesystem-write:rmSync=18 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=4`,
+  },
+  'chat-loose-end-scan.test.mjs': {
+    scope:
+      'Probes for Python 3.7+ and runs unittests against in-memory SQLite fixtures; PYTHONDONTWRITEBYTECODE prevents Python cache files in the checkout, and the Python suite has no filesystem writes.',
+    patterns: `subprocess:spawnSync=2`,
   },
   'codex-family.test.mjs': {
     scope: 'Codex state databases, rollout fixtures, and cleanup are isolated to unique OS temporary directories.',
@@ -48,8 +87,13 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Uses the shared temporary-repository fixture; the spawned children are git in that repository and an import-quietness check of the script.',
-    patterns: `subprocess:spawnSync=2`,
+      'Report, source-dependency, and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=4 filesystem-write:symlinkSync=1 subprocess:spawnSync=4`,
+  },
+  'ci-reconcile.test.mjs': {
+    scope:
+      'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
+    patterns: ``,
   },
   'ci-prompts.test.mjs': {
     scope: 'Spawned children only import the script and run its CLI with fixed arguments; nothing is written.',
@@ -80,8 +124,8 @@ const REVIEWED = {
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2 subprocess:spawnSync=3`,
   },
   'e2e-skip-baseline.test.mjs': {
-    scope: 'Baseline and report fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=4 filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:rm=4`,
+    scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
+    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
@@ -159,6 +203,11 @@ const REVIEWED = {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
   },
+  'hook-dispatcher.test.mjs': {
+    scope:
+      'The dispatcher and a stand-in tracked hook are written into a unique temporary repository that is removed afterwards.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=2`,
+  },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
@@ -191,6 +240,41 @@ const REVIEWED = {
   'ci-brief.test.mjs': {
     scope:
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'evidence-redaction.test.mjs': {
+    scope:
+      'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
+    patterns: '',
+  },
+  'ci-push-guard.test.mjs': {
+    scope:
+      'Workflow-run reads go to an injected fake GitHub transport; nothing touches the network or the filesystem. One test spawns the guard CLI with a missing argument to prove the usage error; it exits before any network call and writes nothing.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'owned-lock.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test holds every lock file the cases create, removed after each test; process liveness is injected and the only signal sent is the harmless existence probe (signal 0) to this process.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5`,
+  },
+  'publication-guard.test.mjs': {
+    scope:
+      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, lock files are written inside that clone’s .git, and no real remote or network is reachable.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=11 filesystem-write:writeFileSync=5 subprocess:execFileSync=2`,
+  },
+  'suite-exclusion.test.mjs': {
+    scope:
+      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; the repository is only read.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=2`,
+  },
+  'ph-heavy-protection.test.mjs': {
+    scope:
+      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
+  },
+  'dispatch-snapshot-delta.test.mjs': {
+    scope:
+      'Pure functions over in-memory dispatch snapshots built inside each test; nothing touches the filesystem, the network or a subprocess.',
     patterns: '',
   },
   'mirror-ff.test.mjs': {
@@ -281,8 +365,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture.',
-    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=11`,
+      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -343,7 +427,7 @@ const REVIEWED = {
   'task-start.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:writeFileSync=5 filesystem-write:rmSync=2 filesystem-write:symlinkSync=1 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=11`,
+    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
   'ph-lock.test.mjs': {
     scope:
@@ -357,8 +441,8 @@ const REVIEWED = {
   },
   'ownership-orchestration.test.mjs': {
     scope:
-      'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=5 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
+      'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach. The process-scan cases make empty unique temporary directories and run a read-only node child (directly and under /bin/sh) with its cwd inside them.',
+    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=5 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
   },
   'path-identity.test.mjs': {
     scope:

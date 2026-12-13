@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { reservePort, resolvePort } from './port.mjs';
 import { acquireE2ELocks } from './lock.mjs';
+import { SuiteExclusionError, suiteExclusionRequired } from '../lib/ph-lock/suite-exclusion.mjs';
 import { AMBIGUOUS_DARWIN_PROCESS_GROUP, DARWIN_GROUP_IDENTITY_REQUIRED } from '../lib/ph-lock/index.mjs';
 import { createProcessGroupIdentity, processGroupIdentityArgument } from '../lib/ph-lock/group-identity.mjs';
 import { isCi } from '../lib/ci-flag.mjs';
@@ -289,6 +290,17 @@ export async function run(argv, options = {}) {
     childEnv.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE = path.join(REPO_ROOT, 'test-results', '.last-run.json');
   }
 
+  // A local run may not skip the queue: the `suite` slot is what stops a second e2e run, or a full unit-test run,
+  // from starting beside this one on a machine that cannot hold both. (CI owns its machine and takes no queue.)
+  const suiteRequired = suiteExclusionRequired(env, options.platform);
+  if (suiteRequired && (env.E2E_SKIP_LOCK === '1' || wrapperArgs.includes('--no-lock'))) {
+    throw new SuiteExclusionError(
+      `REFUSED: ${env.E2E_SKIP_LOCK === '1' ? 'E2E_SKIP_LOCK=1' : '--no-lock'} is not available on this machine.\n` +
+        'The e2e queue is what keeps two e2e runs, or an e2e run and a full unit-test run, from overlapping in memory. ' +
+        'Run `npm run test:e2e -- <specs>` and let it queue; start other work while it waits.'
+    );
+  }
+
   const skipReason = ci
     ? 'CI'
     : env.E2E_SKIP_LOCK === '1'
@@ -325,6 +337,14 @@ export async function run(argv, options = {}) {
     }
   }
 
+  if (suiteRequired && !skipReason && lock?.forClass?.('suite')?.status !== 'locked' && !options.lock) {
+    await lock?.release?.();
+    throw new SuiteExclusionError(
+      `REFUSED: the suite slot could not be held (${lockSetupReason ?? lock?.reason ?? 'lock unavailable'}), ` +
+        'so this e2e run was not started. Fix the lock directory (perl, a local filesystem) and run it again.'
+    );
+  }
+
   const classState = (className) => {
     if (skipReason) return { status: 'skipped', reason: skipReason };
     const handle = lock?.forClass?.(className);
@@ -334,7 +354,7 @@ export async function run(argv, options = {}) {
   let lockInfo = {
     status: skipReason ? 'skipped' : (lock?.status ?? 'unprotected'),
     reason: skipReason ?? lock?.reason ?? lockSetupReason ?? null,
-    classes: { e2e: classState('e2e'), heavy: classState('heavy') },
+    classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
   };
   childEnv.PH_E2E_LOCK_HELD = lockInfo.classes.e2e.status === 'locked' ? '1' : '0';
   childEnv.PH_HEAVY_HELD = lockInfo.classes.heavy.status === 'locked' ? '1' : '0';
@@ -375,6 +395,7 @@ export async function run(argv, options = {}) {
       status: 'unprotected',
       reason: fallbackReason,
       classes: {
+        suite: { status: 'unprotected', reason: fallbackReason },
         e2e: { status: 'unprotected', reason: fallbackReason },
         heavy: { status: 'unprotected', reason: fallbackReason },
       },
@@ -384,7 +405,12 @@ export async function run(argv, options = {}) {
     log(PREFIX + ' run is unprotected because process-group registration failed');
   };
   lock?.onLost?.((reason) => {
-    lockInfo = { ...lockInfo, status: 'lost', reason, classes: { e2e: classState('e2e'), heavy: classState('heavy') } };
+    lockInfo = {
+      ...lockInfo,
+      status: 'lost',
+      reason,
+      classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
+    };
     runRecord = { ...runRecord, lock: lockInfo, lockLostAt: new Date().toISOString() };
     writeRunRecord(runRecord, runRecordPath);
     log(PREFIX + ' lock lost (' + reason + '); the suite is stopping and the run record was updated');
@@ -403,7 +429,7 @@ export async function run(argv, options = {}) {
         ...lockInfo,
         status: lock?.status ?? (skipReason ? 'skipped' : 'unprotected'),
         reason: lock?.reason ?? skipReason ?? lockSetupReason ?? null,
-        classes: { e2e: classState('e2e'), heavy: classState('heavy') },
+        classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
       };
     }
     writeRunRecord(
@@ -428,17 +454,18 @@ const HELP = [
   '  --strictPort, so a busy port is a startup failure rather than a silent attach to',
   '  another checkout. PLAYWRIGHT_BASE_URL and PLAYWRIGHT_REUSE_EXISTING_SERVER are refused.',
   '',
-  '  THE QUEUE: the run takes kernel-released e2e and heavy slots from the clone’s shared',
-  '  ph-locks directory. A healthy queue serializes runs; broken lock machinery is logged',
-  '  and recorded as unprotected without failing the suite. PH_LOCK_MAX_WAIT is optional.',
+  '  THE QUEUE: the run takes kernel-released suite, e2e and heavy slots from the clone’s shared',
+  '  ph-locks directory. The suite slot is what keeps a full unit-test run and an e2e run from',
+  '  overlapping on this machine, so on a local run it cannot be skipped or timed out of: a run',
+  '  that cannot hold it is refused, not started. CI owns its machine and takes no queue.',
   '',
   '  Quiet output is the default. --verbose (or E2E_QUIET=0) streams suite output;',
   '  --quiet (or E2E_QUIET=1) explicitly captures it, replaying only on failure.',
   '  This keeps a green run from flooding the terminal with minutes of list-reporter',
   '  lines - the same batching strategy the commit and push gates use.',
   '',
-  '  Environment: PH_LOCK_MAX_WAIT, PH_LOCK_MAX_HOLD, PH_HEAVY_SLOTS, E2E_SKIP_LOCK=1,',
-  '  E2E_QUIET=0|1, E2E_ALLOW_REMOTE=1. Use --no-lock only for a deliberate bypass.',
+  '  Environment: PH_LOCK_MAX_HOLD, PH_HEAVY_SLOTS, E2E_QUIET=0|1, E2E_ALLOW_REMOTE=1.',
+  '  (E2E_SKIP_LOCK and --no-lock apply to CI only; a local run refuses them.)',
 ].join('\n');
 
 export async function main(argv) {

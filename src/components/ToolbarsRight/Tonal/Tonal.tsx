@@ -66,8 +66,16 @@ const Tonal: React.FC<{}> = () => {
   const activeTool: DodgeBurnToolName | null = isDodgeBurnToolName(toolName) ? toolName : null;
   const args = activeTool ? (getToolArgs(activeTool) as DodgeBurnToolArgs | null) : null;
 
-  const pendingRef = useRef<DodgeBurnToolArgs | null>(null);
+  // The slider values not yet written, and the newest args the store has published. A write is
+  // always `newest args + pending changes + this change`, never a copy of the args from the
+  // render a handler was created in, so no control can overwrite another's newer value.
+  const pendingRef = useRef<Partial<DodgeBurnToolArgs> | null>(null);
+  const argsRef = useRef<DodgeBurnToolArgs | null>(args);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    argsRef.current = args;
+  }, [args]);
 
   useEffect(() => {
     return () => {
@@ -83,49 +91,64 @@ const Tonal: React.FC<{}> = () => {
    *
    * A drag emits a `change` per step and each one is a `setToolArgs`, which calls
    * `saveLastSettings()` — so an unthrottled slider
-   * persists settings on every frame of a drag. The pending payload is replaced
-   * wholesale rather than merged, so a value the user never moved cannot survive in the
-   * frame that flushes.
+   * persists settings on every frame of a drag. Only the fields the user moved are kept as
+   * pending (a later move of the same field wins) and they are laid over the newest published
+   * args when the frame lands, so a value the user never moved is never written back from a
+   * stale render.
    *
-   * The Range `<select>` is NOT routed through here. It fires once per choice rather
-   * than once per frame, and a dropdown whose readout lags a frame reads as broken.
+   * The Range `<select>` and the Protect Tones checkbox are NOT routed through here. They fire
+   * once per interaction rather than once per frame, and a dropdown whose readout lags a frame
+   * reads as broken. They write at once through `patch`, which carries any slider change still
+   * waiting for its frame, so neither kind of control can undo the other.
    */
-  const publishSlider = (next: DodgeBurnToolArgs) => {
-    pendingRef.current = next;
+  const publishSlider = (changed: Partial<DodgeBurnToolArgs>) => {
+    pendingRef.current = { ...pendingRef.current, ...changed };
 
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
-        if (pendingRef.current !== null) setToolArgs(pendingRef.current);
-        pendingRef.current = null;
         rafIdRef.current = null;
+        const pending = pendingRef.current;
+        pendingRef.current = null;
+        if (pending !== null && argsRef.current !== null) {
+          setToolArgs({ ...argsRef.current, ...pending });
+        }
       });
     }
   };
 
   if (!activeTool || !args) return null;
 
-  const patch = (next: DodgeBurnToolArgs) => setToolArgs({ ...next, toolName: activeTool });
+  /** A one-shot control writes at once, carrying any slider change still waiting for its frame. */
+  const patch = (changed: Partial<DodgeBurnToolArgs>) => {
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    setToolArgs({ ...(argsRef.current ?? args), ...pending, ...changed, toolName: activeTool });
+  };
 
   const handleRangeChange = (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value;
     if (!isTonalRange(value)) return;
-    patch({ ...args, range: value });
+    patch({ range: value });
   };
 
   const handleProtectTonesChange = (event: ChangeEvent<HTMLInputElement>) => {
-    patch({ ...args, protectTones: event.target.checked });
+    patch({ protectTones: event.target.checked });
   };
 
   const handleExposureChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, exposure: Number(event.target.value) });
+    publishSlider({ exposure: Number(event.target.value) });
   };
 
   const handleSizeChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, size: Number(event.target.value) });
+    publishSlider({ size: Number(event.target.value) });
   };
 
   const handleHardnessChange = (event: ChangeEvent<HTMLInputElement>) => {
-    publishSlider({ ...args, hardness: Number(event.target.value) });
+    publishSlider({ hardness: Number(event.target.value) });
   };
 
   return (

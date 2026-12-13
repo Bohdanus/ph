@@ -5,8 +5,9 @@ import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
-import { drawLayersToCanvas } from './layer-renderer.ts';
-import { replayHistory } from './history-replay.ts';
+import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
+import { requiresDocumentSample } from '../tools/documentSample.ts';
+import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
@@ -18,7 +19,7 @@ import { updateHistoryTimeline } from './history-timeline.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
-import { durableEntryTitle } from './history-provenance.ts';
+import { durableEntryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -63,7 +64,8 @@ export function getHistoryItemTitle(item: HistoryItem) {
   }
 
   if (actionName === TOOL_ACTION) {
-    return (args as ToolArgs).toolName;
+    // A filter command's state is named for its filter ("Gaussian Blur"); see `toolArgsHistoryTitle`.
+    return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
 
   if (actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
@@ -150,7 +152,7 @@ export function selectHistoryPanelProjection(input: HistoryPanelProjectionInput)
       return { source: 'legacy', rows: legacyRows };
     }
     const legacyTitle = getHistoryItemTitle(item);
-    const durableTitle = durableEntryTitle(entry.provenance);
+    const durableTitle = durableEntryTitle(entry.provenance, entry.operation);
     if (legacyTitle !== durableTitle || Boolean(item.disabled) !== !entry.enabled) {
       return { source: 'legacy', rows: legacyRows };
     }
@@ -181,6 +183,7 @@ export const useHistory = () => {
       clearPreviewLayers,
       getCurrentState,
       publishDurableNavigationPresentation,
+      replayAnchor,
       beginHistoryReplayPresentation,
       isHistoryReplayPresentationCurrent,
       hasPendingHistoryReplayPresentation,
@@ -328,24 +331,35 @@ export const useHistory = () => {
         return Promise.resolve();
       }
     }
-    const previousReplay = {
-      updates: {
-        layers: current.layers,
-        deletedLayers: current.deletedLayers,
-        activeLayerId: current.activeLayerId,
-        totalSize: current.totalSize,
-        documentFrame: current.documentFrame,
-        selections: current.selections,
-        activeSelectionId: current.activeSelectionId,
-        hasUnsavedChanges: current.hasUnsavedChanges,
-      },
-      timeline: {
-        entries: current.history,
-        cursor: current.historyIndex,
-        branchRevision: current.branchRevision,
-      },
-      preserveHasUnsavedChanges: true,
-    };
+    // A superseded replay can move the cursor without publishing pixels.
+    const anchor = replayAnchor?.current;
+    const previousReplay =
+      anchor &&
+      hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision) &&
+      isHistoryReplayPresentationCurrent?.(anchor.attempt) &&
+      current.historyIndex === anchor.cursor &&
+      current.branchRevision === anchor.branch &&
+      current.history.length === anchor.entries.length &&
+      current.history.every((item, i) => item === anchor.entries[i])
+        ? anchor.rollback
+        : {
+            updates: {
+              layers: current.layers,
+              deletedLayers: current.deletedLayers,
+              activeLayerId: current.activeLayerId,
+              totalSize: current.totalSize,
+              documentFrame: current.documentFrame,
+              selections: current.selections,
+              activeSelectionId: current.activeSelectionId,
+              hasUnsavedChanges: current.hasUnsavedChanges,
+            },
+            timeline: {
+              entries: current.history,
+              cursor: current.historyIndex,
+              branchRevision: current.branchRevision,
+            },
+            preserveHasUnsavedChanges: true,
+          };
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
@@ -376,12 +390,12 @@ export const useHistory = () => {
             const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
             return createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale });
           },
-          applyRasterTool: (layer, args) => {
+          applyRasterTool: (layer, args, context) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
             if (!bitmap) return layer;
             // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so the layer is
             // left exactly as it was rather than replaced with an empty canvas.
-            const processor = findToolProcessor(args.toolName);
+            const processor = context.processor ?? findToolProcessor(args.toolName);
             if (!processor) return layer;
             // The presented raster, not the raw one: a layer carrying a retained affine or filter
             // is staged at its evaluated extent first, so a stroke commits against the geometry
@@ -389,7 +403,16 @@ export const useHistory = () => {
             // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
             // evaluation over the same layer — so it adds no failure class, only an earlier failure.
             const staged = stageProcessorInputForTool(layer, bitmap, processor);
-            const [canvas, patch] = processor.imageProcessor({ bitmap: staged.bitmap, size: staged.rasterSize })(args);
+            // Sample All Layers: the document as replayed up to this stroke, which is what the
+            // live preview composited from the committed layers when the stroke was made.
+            const documentSample = requiresDocumentSample(args as unknown as Record<string, unknown>)
+              ? (composeDocumentSample(getSortedLayersArray(context.layers), context.documentFrame) ?? undefined)
+              : undefined;
+            const [canvas, patch] = processor.imageProcessor({
+              bitmap: staged.bitmap,
+              size: staged.rasterSize,
+              ...(documentSample ? { documentSample } : {}),
+            })(args);
             // Published at the bounds that raster occupies, with the operations baked into it
             // dropped from the list the renderer evaluates again. Keeping both was the double
             // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
@@ -433,6 +456,15 @@ export const useHistory = () => {
       // keeps a dispatch failure from superseding an accepted async replay,
       // while still fencing that older publication before it can resume.
       attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+      if (replayAnchor) {
+        replayAnchor.current = {
+          attempt: attemptId,
+          rollback: previousReplay,
+          cursor: targetIndex,
+          branch: replayBranchRevision,
+          entries: replayEntries,
+        };
+      }
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
@@ -459,6 +491,10 @@ export const useHistory = () => {
               );
             })()
           : drawReplay(replay.layers, replay.documentFrame);
+      if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
+        cancelHistoryReplayPresentation?.(attemptId);
+        return;
+      }
       if (!painted) {
         // APPLY_HISTORY_REPLAY advances logical history before the asynchronous
         // durable presentation gate can finish. Restore the prior timeline when
@@ -473,6 +509,7 @@ export const useHistory = () => {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
       }
+      if (replayAnchor) replayAnchor.current = null;
       // Dropped HERE, after the replay has been published and applied, and not
       // ahead of it. A navigation that throws — a converter refusal, a tool
       // processor, a refused publication — leaves the visible canvas and the
@@ -483,14 +520,28 @@ export const useHistory = () => {
       // layers: left standing, the draft would survive in state while its
       // pixels were gone from the canvas, so the next `commitDirtyTool()` would
       // apply a stroke the user could no longer see.
-      clearPreviewLayers?.();
-      const finalized = finalizeHistoryReplayPresentation?.({
-        attemptId,
-        documentId: replayDocumentId,
-        documentRevision: replayDocumentRevision,
-        branchRevision: replayBranchRevision,
-        historyIndex: targetIndex,
-      });
+      //
+      // The paint is accepted from here on. A failing cleanup step is reported and never rolls the accepted
+      // result back (PEWORK-297): each step runs on its own, so a throwing preview clear still lets the
+      // presentation be finalized and its departed bitmaps be retired exactly once.
+      try {
+        clearPreviewLayers?.();
+      } catch (cleanupError) {
+        console.error('History replay: clearing the tool preview failed after an accepted paint', cleanupError);
+      }
+      let finalized: boolean | undefined;
+      try {
+        finalized = finalizeHistoryReplayPresentation?.({
+          attemptId,
+          documentId: replayDocumentId,
+          documentRevision: replayDocumentRevision,
+          branchRevision: replayBranchRevision,
+          historyIndex: targetIndex,
+        });
+      } catch (cleanupError) {
+        console.error('History replay: finalizing the presentation failed after an accepted paint', cleanupError);
+        finalized = false;
+      }
       if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
       // Reported HERE rather than inside `replayHistory`, which collects instead
       // of logging (see `ReplayDiagnostic`): replay runs on every undo, redo and
@@ -529,11 +580,15 @@ export const useHistory = () => {
         // reporting the failed target as unavailable.
         dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
       }
-      const item = replayEntries[targetIndex];
+      // The entry that failed, when replay names one: it can lie before the navigation's target.
+      const failed =
+        error instanceof HistoryReplayEntryError
+          ? { id: error.historyId, actionName: error.actionName }
+          : replayEntries[targetIndex];
       const reason = error instanceof Error ? error.message : String(error);
       const diagnostic: MigrationDiagnostic = {
-        historyId: item?.id,
-        actionName: item?.actionName,
+        historyId: failed?.id,
+        actionName: failed?.actionName,
         severity: 'error',
         code: 'conversion-failed',
         message: reason,

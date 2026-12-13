@@ -131,13 +131,24 @@ bedrock layer, and the desktop Layers panel now exposes an explicit conversion
 action for a lone bedrock record. Their pixel kernels and generic durable
 `apply-raster-processor` representation are not the blocker.
 
+Filter Gallery, Invert and Curves are the exception, by the operator decision of
+2026-12-11 below. As in Photoshop, they edit the bedrock layer in place: one
+`TOOL_ACTION` through `updateLayerByTool`, replayed on top of the layer's
+original source, so the layer keeps its id, its place at the bottom, its frame
+and its `isBedrock` flag, and the durable shadow records an
+`apply-raster-processor` operation on it. No history or replay code changed for
+this; `rasterCommandRefusal()` simply no longer refuses the bedrock layer. The
+bedrock layer's other protections are unchanged: it still cannot be moved,
+reordered, locked or given another opacity, fill opacity or blend mode.
+
 The implemented product path is Photoshop's editable-layer conversion model:
 `convertBedrockLayer()` records a deliberate conversion through the existing
 history boundary, and the existing non-bedrock gate continues to protect the
 backing image. Do not auto-merge from a refused pointer gesture.
 `mergeAllLayers()` remains a separate explicit Flatten-like command. Relaxing
-the bedrock gate or requiring flatten before every tonal edit would be a product
-deviation and cannot be implemented without an operator decision.
+the bedrock gate for any other tool, or requiring flatten before every tonal
+edit, would be a product deviation and cannot be implemented without an operator
+decision; the 2026-12-11 decision covers Filter Gallery, Invert and Curves only.
 
 The first implementation slice deliberately supports a lone bedrock layer. It
 reuses the existing `NEW_LAYER_ACTION` boundary rather than Flatten: naming the
@@ -352,7 +363,8 @@ decisions, not Photoshop overrides, and are intentionally not encoded in
   legacy presentation for one document.
 - **Bedrock UX:** use an explicit Photoshop-faithful Layer-from-Background or
   equivalent conversion action. Keep the bedrock refusal, do not auto-flatten,
-  and do not silently relax the gate.
+  and do not silently relax the gate, except Filter Gallery, Invert and Curves
+  (2026-12-11).
 - **Replay budget:** make the budget configurable, measure replay cooperatively,
   and require explicit user acceptance before any raster baseline is created.
   No automatic rasterization is permitted.
@@ -379,6 +391,19 @@ overrides; they are intentionally not encoded in `OVERRIDES.md`:
 - **Export authority:** raster and PSD export transfer together through the
   durable materialized-layer projection. PSD remains the current flattened
   layer export, not a new editable-operation serializer.
+
+Recorded 2026-12-11 from the operator's direct answer, verbatim: "Adobe
+Photoshop edits the Background layer in place when you apply Filters, Invert, or
+Curves directly—it does not refuse or block those pixel edits".
+
+- **Background edits in place:** Filter Gallery, Invert and Curves edit the
+  Background (bedrock) layer in place. It stays the Background, and each apply
+  is one History state. This supersedes the 2026-10-03 Bedrock UX ruling for
+  these three commands only. The paint tools (Burn, Dodge, Eraser, Fill and the
+  rest) keep their refusal, and the Background keeps its other protections: it
+  stays at the bottom, cannot be moved or reordered, and its opacity, fill
+  opacity, blend mode and lock cannot be changed. A layer locked with the
+  Layers panel's lock is still refused by all three commands.
 
 ## Provenance
 

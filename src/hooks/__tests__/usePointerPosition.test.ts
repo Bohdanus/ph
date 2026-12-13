@@ -877,6 +877,361 @@ describe('usePointerPosition', () => {
     });
   });
 
+  /**
+   * A pointer whose end the application never hears about (PEWORK-213, the chaos spec's "a stroke that
+   * never ends"). Real Chrome, measured: a `pointerup` swallowed before the app sees it is still
+   * followed by `lostpointercapture` with `buttons === 0`; a capture released while the button is down
+   * gives `lostpointercapture` with `buttons === 1`, and the release then arrives as a `pointerup`
+   * on whatever element is under the pointer, bubbling to `window`.
+   *
+   * The recovery is opt-in: a caller that passes `onPointerLost` is told once, after the hook has
+   * dropped the pointer, and finishes its own gesture. Everything is gated by the tracked pointer id.
+   */
+  describe('lost pointer recovery (onPointerLost)', () => {
+    type LostOutcome = 'ended' | 'cancelled';
+
+    function nativePointerEvent(
+      type: string,
+      { pointerId, buttons, button = 0 }: { pointerId: number; buttons?: number; button?: number }
+    ): Event {
+      const event = new Event(type, { bubbles: true });
+      Object.defineProperties(event, {
+        pointerId: { value: pointerId },
+        buttons: { value: buttons },
+        button: { value: button },
+      });
+      return event;
+    }
+
+    function setup(options: { onPointerLost?: (outcome: LostOutcome) => void } = {}) {
+      const container = createContainer({ left: 0, top: 0, width: 200, height: 200 });
+      const hook = renderHook(
+        (props: { onPointerLost?: (outcome: LostOutcome) => void }) =>
+          usePointerPosition({ ref: createRef(container.el), imageSize: IMAGE, ...props }),
+        { initialProps: options }
+      );
+      const press = (pointerId: number) => {
+        let accepted: boolean | undefined;
+        act(() => {
+          accepted = hook.result.current.isPointerDownValid(pointerEvent(container.el, { button: 0, pointerId }));
+        });
+        return accepted;
+      };
+      const dispatchOnContainer = (event: Event) => act(() => void container.el.dispatchEvent(event));
+      const dispatchOnWindow = (event: Event) => act(() => void window.dispatchEvent(event));
+      return { ...container, ...hook, press, dispatchOnContainer, dispatchOnWindow };
+    }
+
+    it('ends the gesture once when the capture is lost and no button is down, so the next press is accepted', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer } = setup({ onPointerLost });
+      expect(press(1)).toBe(true);
+
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(onPointerLost).toHaveBeenCalledWith('ended');
+      expect(result.current.pointerIdRef.current).toBeNull();
+      expect(result.current.isMouseDown.current).toBe(false);
+      expect(press(2)).toBe(true);
+    });
+
+    it('tells the caller after the hook has dropped the pointer, never before', () => {
+      const seen: Array<number | null | 'hook not rendered'> = [];
+      let latest: { pointerIdRef: { current: number | null } } | null = null;
+      const { result, press, dispatchOnContainer } = setup({
+        onPointerLost: () => seen.push(latest ? latest.pointerIdRef.current : 'hook not rendered'),
+      });
+      latest = result.current;
+      press(4);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 4, buttons: 0 }));
+      expect(seen).toEqual([null]);
+    });
+
+    it('finalises the abandoned gesture before a new press of the same pointer starts its own', () => {
+      const order: string[] = [];
+      let latest: { pointerIdRef: { current: number | null } } | null = null;
+      const { result, el, press } = setup({
+        onPointerLost: (outcome) => order.push(`lost:${outcome}:tracked=${latest?.pointerIdRef.current}`),
+      });
+      latest = result.current;
+      expect(press(1)).toBe(true);
+
+      // No pointerup, no cancel, no lostpointercapture: the same pointer presses again, which it can only do
+      // after its previous press ended.
+      expect(press(1)).toBe(true);
+
+      expect(order).toEqual(['lost:ended:tracked=null']);
+      expect(result.current.pointerIdRef.current).toBe(1);
+      expect(result.current.isMouseDown.current).toBe(true);
+      expect(el.setPointerCapture).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not let a stale gesture be absorbed by the next one: one finalisation per abandoned press', () => {
+      const onPointerLost = vi.fn();
+      const { result, press } = setup({ onPointerLost });
+      press(1);
+      press(1);
+      press(1);
+      expect(onPointerLost).toHaveBeenCalledTimes(2);
+      expect(result.current.pointerIdRef.current).toBe(1);
+    });
+
+    it('ignores every event of a pointer it does not track', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+
+      expect(press(2)).toBe(false);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 2, buttons: 0 }));
+      // Arm the window watch with the tracked pointer, then send it foreign events.
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 2, buttons: 0 }));
+      dispatchOnWindow(nativePointerEvent('pointermove', { pointerId: 2, buttons: 0 }));
+      dispatchOnWindow(nativePointerEvent('pointercancel', { pointerId: 2, buttons: 0 }));
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBe(1);
+      expect(result.current.isMouseDown.current).toBe(true);
+    });
+
+    it('keeps the gesture alive when the capture is lost while the button is still pressed', () => {
+      const onPointerLost = vi.fn();
+      const { result, el, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+      dispatchOnWindow(nativePointerEvent('pointermove', { pointerId: 1, buttons: 1 }));
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBe(1);
+      expect(result.current.isMouseDown.current).toBe(true);
+      expect(result.current.isPointerMoveValid(pointerEvent(el, { pointerId: 1 }))).toBe(true);
+    });
+
+    it('ends a gesture whose capture was lost with the button down when the release lands on another element', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+      // The same release seen again, or a later one, finds nothing to end.
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(onPointerLost).toHaveBeenCalledWith('ended');
+      expect(result.current.pointerIdRef.current).toBeNull();
+      expect(press(1)).toBe(true);
+    });
+
+    it('still ends exactly once and leaves no listener behind when the capture is lost twice while held', () => {
+      const onPointerLost = vi.fn();
+      const removeFromWindow = vi.spyOn(window, 'removeEventListener');
+      const { result, press, removed, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(result.current.pointerIdRef.current).toBeNull();
+      const windowRemovals = removeFromWindow.mock.calls.filter(([type]) => type === 'pointerup');
+      expect(windowRemovals.length).toBeGreaterThan(0);
+      expect(removed.some((listener) => listener.type === 'lostpointercapture')).toBe(true);
+    });
+
+    it('does not take a non-primary release for the end of the primary press', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 3 }));
+
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 1, button: 2 }));
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBe(1);
+    });
+
+    it('ends a gesture whose capture was lost when the pointer is next seen with no button down', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      // The button was released outside the browser window, where no `pointerup` can be delivered.
+      dispatchOnWindow(nativePointerEvent('pointermove', { pointerId: 1, buttons: 0, button: -1 }));
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(onPointerLost).toHaveBeenCalledWith('ended');
+      expect(result.current.pointerIdRef.current).toBeNull();
+    });
+
+    it('reports a cancellation of a pointer whose capture was already lost as cancelled, not ended', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      dispatchOnWindow(nativePointerEvent('pointercancel', { pointerId: 1, buttons: 0 }));
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(onPointerLost).toHaveBeenCalledWith('cancelled');
+      expect(result.current.pointerIdRef.current).toBeNull();
+    });
+
+    it('is exactly once when the capture loss is followed by the pointerup itself', () => {
+      const onPointerLost = vi.fn();
+      const { result, el, press, dispatchOnContainer } = setup({ onPointerLost });
+      press(1);
+
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+      let upAccepted: boolean | undefined;
+      act(() => {
+        upAccepted = result.current.isPointerUpValid(pointerEvent(el, { button: 0, pointerId: 1 }));
+      });
+
+      expect(onPointerLost).toHaveBeenCalledTimes(1);
+      expect(upAccepted).toBe(false);
+    });
+
+    it('is exactly once when the pointerup arrives first and the capture loss follows it (the normal order)', () => {
+      const onPointerLost = vi.fn();
+      const { result, el, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+
+      let upAccepted: boolean | undefined;
+      act(() => {
+        upAccepted = result.current.isPointerUpValid(pointerEvent(el, { button: 0, pointerId: 1 }));
+      });
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+
+      expect(upAccepted).toBe(true);
+      expect(onPointerLost).not.toHaveBeenCalled();
+    });
+
+    it('stops watching when the owner releases the pointer itself', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer, dispatchOnWindow } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      act(() => result.current.releasePointer());
+      dispatchOnWindow(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+    });
+
+    it('removes every listener it added when the hook unmounts mid-gesture', () => {
+      const onPointerLost = vi.fn();
+      const addToWindow = vi.spyOn(window, 'addEventListener');
+      const removeFromWindow = vi.spyOn(window, 'removeEventListener');
+      const { unmount, press, added, removed, dispatchOnContainer } = setup({ onPointerLost });
+      press(1);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 1 }));
+
+      const windowAdds = addToWindow.mock.calls.filter(([type]) =>
+        ['pointerup', 'pointermove', 'pointercancel'].includes(String(type))
+      );
+      expect(windowAdds.length).toBeGreaterThan(0);
+      unmount();
+
+      for (const [type, handler] of windowAdds) {
+        expect(removeFromWindow).toHaveBeenCalledWith(type, handler);
+      }
+      const lostAdded = added.filter((listener) => listener.type === 'lostpointercapture');
+      expect(lostAdded).toHaveLength(1);
+      expect(removed.some((listener) => listener.handler === lostAdded[0]!.handler)).toBe(true);
+      window.dispatchEvent(nativePointerEvent('pointerup', { pointerId: 1, buttons: 0, button: 0 }));
+      expect(onPointerLost).not.toHaveBeenCalled();
+    });
+
+    it('calls the latest callback, not the one from the render that took the press', () => {
+      const first = vi.fn();
+      const second = vi.fn();
+      const { press, rerender, dispatchOnContainer } = setup({ onPointerLost: first });
+      press(1);
+      rerender({ onPointerLost: second });
+
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not take the owner's own release of the capture for a loss, even if the browser reports it at once", () => {
+      const onPointerLost = vi.fn();
+      const { result, el, press } = setup({ onPointerLost });
+      press(1);
+      // A UA that dispatches `lostpointercapture` from inside `releasePointerCapture` would otherwise make a
+      // normal release look like a lost one while the hook still tracks the pointer.
+      (el.releasePointerCapture as ReturnType<typeof vi.fn>).mockImplementation(() => {
+        el.dispatchEvent(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+      });
+
+      act(() => {
+        result.current.releasePointer();
+      });
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBeNull();
+    });
+
+    it('takes its capture-loss listener off once, however often the owner releases the pointer afterwards', () => {
+      const { result, press, added, removed } = setup({ onPointerLost: vi.fn() });
+      press(1);
+
+      act(() => {
+        result.current.releasePointer();
+        result.current.releasePointer();
+      });
+
+      const lostAdded = added.filter((listener) => listener.type === 'lostpointercapture');
+      expect(lostAdded).toHaveLength(1);
+      expect(removed.filter((listener) => listener.handler === lostAdded[0]!.handler)).toHaveLength(1);
+    });
+
+    it('does not conclude anything from a lostpointercapture that carries no buttons value', () => {
+      const onPointerLost = vi.fn();
+      const { result, press, dispatchOnContainer } = setup({ onPointerLost });
+      press(1);
+
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1 }));
+
+      expect(onPointerLost).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBe(1);
+    });
+
+    it('watches window only while the press is still held after the capture was lost', () => {
+      const addToWindow = vi.spyOn(window, 'addEventListener');
+      const { press, dispatchOnContainer } = setup({ onPointerLost: vi.fn() });
+      press(1);
+
+      // Nothing is listening on window during an ordinary press, and a loss that ends the press adds nothing.
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+
+      const windowWatches = addToWindow.mock.calls.filter(([type]) =>
+        ['pointerup', 'pointermove', 'pointercancel'].includes(String(type))
+      );
+      expect(windowWatches).toEqual([]);
+    });
+
+    it('changes nothing for a caller that does not pass onPointerLost', () => {
+      const { result, press, added, dispatchOnContainer } = setup();
+      press(1);
+
+      expect(added.filter((listener) => listener.type === 'lostpointercapture')).toHaveLength(0);
+      dispatchOnContainer(nativePointerEvent('lostpointercapture', { pointerId: 1, buttons: 0 }));
+      // First pointer wins, exactly as before, even for a press of the same pointer.
+      expect(press(1)).toBe(false);
+      expect(press(2)).toBe(false);
+      expect(result.current.pointerIdRef.current).toBe(1);
+    });
+  });
+
   describe('container scroll listener', () => {
     it('registers once and removes the same handler on unmount', () => {
       const { el, added, removed } = createContainer({ left: 0, top: 0, width: 200, height: 200 });

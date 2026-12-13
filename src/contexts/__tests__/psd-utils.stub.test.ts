@@ -274,6 +274,38 @@ describe('loadPsd flattened-composite fallback', () => {
     });
   });
 
+  it('keeps the composite exactly as it is when an autosave Background marker is supplied (PEWORK-259)', async () => {
+    stubDocument({ children: [] }, { width: 2, height: 2 });
+    getCompositeImageData.mockReturnValue(pixelsOf(2, 2, [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]));
+
+    const result = await loadPsd(psdBuffer({ width: 2, height: 2 }), {
+      background: { version: 1, layerCount: 1, backgroundIndex: 0 },
+    });
+    const layer = Object.values(result.layers)[0];
+
+    expect(Object.keys(result.layers)).toHaveLength(1);
+    expect(layer).toMatchObject({
+      name: 'Composite',
+      isBedrock: false,
+      pos: { x: 0, y: 0, width: 2, height: 2 },
+      source: { kind: 'image', isBedrock: true, size: { width: 2, height: 2 } },
+    });
+  });
+
+  it('keeps a marked layer without a raster as the ordinary transparent layer it imports as (PEWORK-259)', async () => {
+    stubDocument({ children: [{ name: 'Empty', left: 0, top: 0, right: 2, bottom: 2 }] }, { width: 2, height: 2 });
+    getLayerImageData.mockReturnValue(undefined);
+
+    const result = await loadPsd(psdBuffer({ width: 2, height: 2 }), {
+      background: { version: 1, layerCount: 1, backgroundIndex: 0 },
+    });
+
+    expect(Object.values(result.layers)).toEqual([
+      expect.objectContaining({ name: 'Empty', isBedrock: false, pos: { x: 0, y: 0, width: 1, height: 1 } }),
+    ]);
+    expect(result.warnings).toContain('"Empty": No raster preview; kept as a transparent 1x1 layer.');
+  });
+
   it('falls back to the composite when the document carries no child list at all', async () => {
     readPsd.mockReturnValue({ width: 2, height: 2 });
     getCompositeImageData.mockReturnValue(pixelsOf(2, 2, [9, 9, 9, 255, 8, 8, 8, 255, 7, 7, 7, 255, 6, 6, 6, 255]));

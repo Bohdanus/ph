@@ -24,7 +24,8 @@ import {
   type LayersRecord,
 } from './layer-types.ts';
 import type { NewBedrockSize, ToolArgs } from './tool-types.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
+import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
+import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
@@ -83,6 +84,25 @@ export type ReplayDiagnostic = Readonly<{
   error: unknown;
 }>;
 
+/**
+ * A raster processor threw while replaying one history entry. Replay is not skipped past it: a tool
+ * that cannot reproduce its stored pixels (a filter stack this build does not know, for one) fails
+ * the whole navigation, which leaves the document as it was. This names the entry that failed,
+ * which need not be the navigation's target, so the failure can be reported against it. The
+ * message is the processor's own; `cause` is its error.
+ */
+export class HistoryReplayEntryError extends Error {
+  readonly historyId: string;
+  readonly actionName: ActionType;
+
+  constructor(historyId: string, actionName: ActionType, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'HistoryReplayEntryError';
+    this.historyId = historyId;
+    this.actionName = actionName;
+  }
+}
+
 export type HistoryReplayResult = {
   layers: LayersRecord;
   totalSize: Size;
@@ -100,8 +120,23 @@ export type HistoryReplayDependencies = {
     source: LayerSource;
     insertAfterLayerId?: LayerId;
   }) => Layer;
-  applyRasterTool: (layer: Layer, args: ToolArgs) => Layer;
+  /**
+   * `context` is the document replayed up to (not including) this entry: the layers and frame a
+   * Sample All Layers stroke composites to pick its colour up from (`src/tools/documentSample.ts`).
+   */
+  applyRasterTool: (layer: Layer, args: ToolArgs, context: RasterReplayContext) => Layer;
 };
+
+/**
+ * What a raster replay step may read besides the layer. `processor` is the implementation the item
+ * was recorded with (`src/tools/processorVersions.ts`), which is the registry's only while the
+ * item's version is the registry's.
+ */
+export type RasterReplayContext = Readonly<{
+  layers: LayersRecord;
+  documentFrame: DocumentFrame;
+  processor?: ToolProcessorDefinition;
+}>;
 
 function hasUsableBitmap(bitmap: Layer['bitmap']): boolean {
   return Boolean(
@@ -382,10 +417,17 @@ export function replayHistory(
     const layer = layers[layerId];
     const toolArgs = args as ToolArgs;
     if (!layer || !toolArgs?.toolName) continue;
-    const processor = findToolProcessor(toolArgs.toolName);
     // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is nothing to
     // replay for it. Unreachable today, because such a tool never writes a history item.
-    if (!processor) continue;
+    // The implementation the item was RECORDED with, not the registry's current one: an old stroke
+    // must keep rendering as it did. A version nobody implements fails the replay closed.
+    let processor: ToolProcessorDefinition;
+    try {
+      processor = resolveItemToolProcessor(item, toolArgs.toolName).processor;
+    } catch (error) {
+      if (error instanceof ProcessorVersionError && error.code === 'unknown-processor') continue;
+      throw new HistoryReplayEntryError(item.id, actionName, error);
+    }
 
     if (processor.commit === 'layer-operation') {
       // A retained filter this browser cannot apply must not be re-appended: the layer would then
@@ -425,7 +467,10 @@ export function replayHistory(
         } catch {
           continue;
         }
-        layers = { ...layers, [layerId]: dependencies.applyRasterTool(layer, toolArgs) };
+        layers = {
+          ...layers,
+          [layerId]: dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame, processor }),
+        };
         continue;
       }
       try {
@@ -482,7 +527,13 @@ export function replayHistory(
       continue;
     }
     if (processor.commit === 'document-operation') continue;
-    layers = { ...layers, [layerId]: dependencies.applyRasterTool(layer, toolArgs) };
+    let replayed: Layer;
+    try {
+      replayed = dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame, processor });
+    } catch (error) {
+      throw new HistoryReplayEntryError(item.id, actionName, error);
+    }
+    layers = { ...layers, [layerId]: replayed };
   }
 
   const activeSelection = activeSelectionId && selections.some((selection) => selection.id === activeSelectionId);

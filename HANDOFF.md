@@ -1147,55 +1147,6 @@ cancel, release, and setting changes. Keep canvas state out of durable tool args
 **Files.** `src/components/Main/DrawToolArea.tsx`, `src/components/Main/Main.tsx`, and focused
 pointer-lifecycle tests.
 
-## 139. The superseded point-in-time reports cannot be moved without editing a data file
-
-`AUDIT-STASHED-DOCS.md`, `FOCUSED-REVIEW-2026-09-28.md`, `MIGRATION_NEXT_STEPS_SUNDAY.md`,
-`TEST_ISSUES.md` and `CANVAS-RESOLUTION-PLAN.md` sit at the repository root and are not part of any
-documentation hierarchy: all five are point-in-time reports, and two carry banners saying they are
-obsolete (`TEST_ISSUES.md` — "Open Unit-Test Issues"; `docs/save-settings-inconsistency.md` —
-"Tool Settings Persistence Inconsistency"; `docs/next-target-useLayer.md` — "Next Tier 1 Target:
-`src/contexts/useLayer.ts` — Test Plan").
-`docs/README.md` now names all seven — those five plus the two recovered `docs/*.md` subjects — and
-excludes them explicitly.
-
-Moving them does **not** break `curated.mjs`: its nine `ref:` values are plain strings passed
-through inventory assembly; no code resolves those refs against the filesystem. The current
-`worktree-inventory.test.mjs` assertion checks only that a curated issue has a truthy `ref`, so it
-would not catch a stale path. The actual path-existence gate is in `agents-citations.test.mjs`, which
-derives exclusions from `docs/README.md`'s "Not maintained here" table and requires those paths to
-remain tracked Markdown files. `docs-index.test.mjs` also requires every tracked Markdown file to be
-accounted for in the index; updating the table to the archived path satisfies that lookup. Updating
-`curated.mjs` refs is not required by those tests, but would keep the provenance links useful to
-humans. Other prose references must be updated as part of any move.
-
-The obsolete-file banners and references were rechecked. `TEST_ISSUES.md` says not to add to it;
-`docs/next-target-useLayer.md` says not to work from it; `docs/save-settings-inconsistency.md` says
-the plan is resolved/obsolete and its current status is also `Resolved` (the previous claim that it
-headed a `Status: Open` section is stale). The inventory of cross-references should be re-derived
-before a migration; the prior exact occurrence count is not treated as current evidence. The earlier
-claim that `.skills/` contains no references was based on a search and should be repeated if the move
-is undertaken.
-
-These reports carry supersession/resolution signals, but deletion or archival is still a separate
-repository-wide documentation migration. Do not delete them based only on this entry: enumerate and
-update all cross-references, update the documentation index, then run the documentation citation and
-index tests. `curated.mjs` refs are provenance strings, not the filesystem gate.
-
-**Next step.** If archival is authorized, update `docs/README.md`'s "Not maintained here" table to
-the new tracked paths (this is the filesystem gate), update human-readable `curated.mjs` refs and
-all remaining prose references, and remove rows for any deleted files. Re-derive the reference list
-from the tracked tree before editing. Verify with the relevant `agents-citations.test.mjs` and
-`docs-index.test.mjs` tests; the truthiness assertion in `worktree-inventory.test.mjs` does not
-validate ref paths. No archive/delete operation is performed by this audit.
-
-**Files.** `scripts/lib/worktree-inventory/curated.mjs` — the four `ref:` key sets on these paths;
-`docs/README.md` — "Not maintained here"; `TEST_ISSUES.md` — "Open Unit-Test Issues";
-`CANVAS-RESOLUTION-PLAN.md` — "Canvas resolution: investigation, blast radius, and plan";
-`docs/next-target-useLayer.md` — "Next Tier 1 Target: `src/contexts/useLayer.ts` — Test Plan";
-`docs/save-settings-inconsistency.md` — "Tool Settings Persistence Inconsistency";
-`e2e/OPEN_PROBLEMS.md`
----
-
 ## 143. The AVIF export timeout is NOT a defect, and `e2e/OPEN_PROBLEMS.md`'s entry is correct — do not "correct" it
 
 **Problem.** Two audits of this sweep disagreed about the same thing, and the second one was wrong.

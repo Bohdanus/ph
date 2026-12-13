@@ -19,6 +19,14 @@ export type NewHistoryItem = {
   insertAfterLayerId?: LayerId;
   documentSource?: { layers: LayersRecord; size: Size; frame?: DocumentFrame };
   args?: ToolArgs | object;
+  /**
+   * The `replay.version` of the processor that produced a tool action, snapshotted when the item is
+   * created. Absent means version 1: every item written before this field existed, and every item
+   * whose processor is still at version 1, so a document saved today stays byte-identical. Replay
+   * resolves the implementation from THIS, never from the current registry
+   * (`src/tools/processorVersions.ts`).
+   */
+  processorVersion?: number;
 };
 
 export type HistoryItem = NewHistoryItem & {

@@ -1,5 +1,7 @@
 # GPT Dots orchestration
 
+> **Superseded for active project coordination.** Use [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md) and current Supabase records. The Notion URLs and procedures below are historical migration context only; do not use them to assign work, change ACK state, or decide current ownership.
+
 This runbook documents the handoff between Notion's Dot coordinator and repository work by Codex. Dot coordinates and routes work in Notion; Codex verifies repository ownership and performs only authorized integration work. Git remains the implementation and landing record.
 
 ## Authority and boundaries

@@ -126,6 +126,28 @@ synchronous hang. Reproduce the focused headless test and compare the before-mov
 rasters before changing its polling budget or expected signature. The focused reproduction command
 is `npm run test:e2e -- e2e/zoom-coordinate-tools.spec.ts`.
 
+### Linux and Windows CI — the 200-stroke leak audit's first `Runtime.queryObjects` never answers
+
+Mirror CI runs 354 to 356 (`5ed4525d0`, `d02747e1d`, `368c65598`): on Chrome for Testing 156.0.8078.80 the
+PEWORK-213 leak audit (`e2e/gpu-harness-leak-audit.spec.ts`) stopped at the first `Runtime.queryObjects` of its
+first reading, on `HTMLCanvasElement.prototype` of an empty, idle document, before any stroke. Playwright's
+`cdpSession.send` has no timeout, so the call stayed pending until the 600 s test timeout, and the retry until
+the 20 minute global timeout (Windows shard 2: 222 tests never ran; Linux shard 2: the global timeout expired with
+every other test done). The Linux traces of runs 354 and 355 show the pending call at 553 to 556 s; the same
+session had answered six earlier commands and the app had answered clicks for 2.7 s. On macOS shard 1 the audit was
+the test still running when the 30 minute global timeout interrupted the shard, with 223 tests not run (no trace,
+so where it stopped is not known). On the development machine (macOS arm64, Chrome 158) the same call takes 160 ms
+on average and 303 ms at most. Not part of this entry: the same two Linux and Windows shards also fail one pointer
+chaos test, and Windows shard 1 fails seven export baselines.
+
+The cause inside Chrome is **not known**. The audit is opt-in (`PH_LEAK_AUDIT=1`, see
+`docs/implementation/ph-gpu-verification-harness.md`), so no default shard runs it, and every call and the whole
+run are now time-bounded. To close this entry, run it on each platform with
+`npm run test:e2e:mirror -- --spec e2e/gpu-harness-leak-audit.spec.ts --platform linux` (and `windows`, `macos`) and
+read `cdp.stall` in the `leak-audit.json` attachment: it says whether the same page still answers, whether a blank
+page answers `Runtime.queryObjects`, and what the last calls were. If it finishes there, put it back in the default
+run and delete this entry; if not, the answers say what to try next.
+
 ### Invariant — headless is the default, and the refusal is structural
 
 **This is not a work item.** The mitigation is already shipped, and the rest of
@@ -616,7 +638,7 @@ of the shell layout` in
 export and says nothing about presentation. Broader high-DPI coverage remains open: these
 checks do not make the full suite 2x-clean, nor do they exercise mobile/touch input. The
 app side, and the app work that has to land first, is in
-`CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
+`docs/archive/CANVAS-RESOLUTION-PLAN.md`. The display/export decoupling that used to gate raising the display
 resolution is done: export renders its own surface from `(layers, size, documentFrame)` in
 `src/contexts/export-canvas.ts` and no longer reads the visible canvas.
 

@@ -249,7 +249,7 @@ export const CURATED = {
     issues: [
       { ref: 'HANDOFF.md#49', title: "item 49's files are mid-migration on this branch" },
       {
-        ref: 'FOCUSED-REVIEW-2026-09-28.md#5',
+        ref: 'docs/archive/FOCUSED-REVIEW-2026-09-28.md#5',
         title: 'flood-fill split-brain: two implementations, three colliding exports',
       },
     ],
@@ -259,7 +259,10 @@ export const CURATED = {
       'The landed merge of ps/tool-expansion onto main, adopting main’s responsive and history work plus the export-constant fix.',
     landed: true,
     issues: [
-      { ref: 'FOCUSED-REVIEW-2026-09-28.md#5', title: 'flood-fill split-brain, now a statement about code on main' },
+      {
+        ref: 'docs/archive/FOCUSED-REVIEW-2026-09-28.md#5',
+        title: 'flood-fill split-brain, now a statement about code on main',
+      },
     ],
     note: 'FOCUSED-REVIEW §5 calls this the largest unmerged branch, by file count. That is stale: the merge is on main.',
   },
@@ -304,7 +307,10 @@ export const CURATED = {
     summary:
       'LayersTab unit-test hardening as one wip(preservation) commit: four new LayersTab suites, a shared fixture, a vitest config and scratch iterations.',
     issues: [
-      { ref: 'AUDIT-STASHED-DOCS.md#22', title: 'LayersTab.test.tsx asserted mock payloads over a frozen store' },
+      {
+        ref: 'docs/archive/AUDIT-STASHED-DOCS.md#22',
+        title: 'LayersTab.test.tsx asserted mock payloads over a frozen store',
+      },
     ],
     note: 'Read four of the seven captured files as scratch iterations, not finished suites.',
   },
@@ -318,11 +324,11 @@ export const CURATED = {
       'useApp PSD-import unit-test hardening, snapshotted as one wip(preservation) commit capturing a single test file.',
     issues: [
       {
-        ref: 'AUDIT-STASHED-DOCS.md#3',
+        ref: 'docs/archive/AUDIT-STASHED-DOCS.md#3',
         title: 'useApp.psd.test.ts — the PSD bitmap-immutabilization path never runs (TEST_ISSUES.md §3.6, fixed)',
       },
       {
-        ref: 'AUDIT-STASHED-DOCS.md#3',
+        ref: 'docs/archive/AUDIT-STASHED-DOCS.md#3',
         title: 'records §3.6 as fixed, so this capture may duplicate work already on main',
       },
     ],
@@ -332,11 +338,11 @@ export const CURATED = {
       'useRect hook unit-test hardening, snapshotted as one wip(preservation) commit: the useRect suite, shared harness files and a fixture directory.',
     issues: [
       {
-        ref: 'AUDIT-STASHED-DOCS.md#3',
+        ref: 'docs/archive/AUDIT-STASHED-DOCS.md#3',
         title: 'useRect — an inverted initialRect breaks the aspect lock (TEST_ISSUES.md §3.1, fixed)',
       },
       {
-        ref: 'AUDIT-STASHED-DOCS.md#3',
+        ref: 'docs/archive/AUDIT-STASHED-DOCS.md#3',
         title: 'records §3.1 as fixed, so this capture may duplicate work already on main',
       },
     ],
@@ -351,7 +357,10 @@ export const CURATED = {
         ref: 'HANDOFF.md#17',
         title: 'duplicate durable entry id has no second line of defence — fixed on this branch',
       },
-      { ref: 'MIGRATION_NEXT_STEPS_SUNDAY.md#5.1', title: 'P0 — already fixed on fix/unit-tests, do not redo this' },
+      {
+        ref: 'docs/archive/MIGRATION_NEXT_STEPS_SUNDAY.md#5.1',
+        title: 'P0 — already fixed on fix/unit-tests, do not redo this',
+      },
     ],
     note: 'The only holder of the #16 and #17 fixes, and its commits are not on main, so `git branch -D` would lose work that exists on no other ref. A branch that is not on main is already refused by the inventory, so no flag is owed on top of that.',
   },

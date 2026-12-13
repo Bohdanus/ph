@@ -1,0 +1,193 @@
+/**
+ * PEWORK-268 / PEDEC-30: a main publication must never run its gate unprotected. Exercised through the REAL
+ * `scripts/ph-heavy.mjs` entrypoint and the real lock; the guarded command appends to a counter file, so
+ * "zero heavy starts" is the observed number of times the command ran.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { protectionFailureAction } from '../lib/protection-policy.mjs';
+
+vi.setConfig({ testTimeout: 40_000 });
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
+const HEAVY = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
+
+// The heavy-slot facility (scripts/lib/ph-lock) exists for linux and darwin only: it is a perl/fcntl keeper, and
+// `inspectLockFilesystem` refuses any other platform. On Windows the slot can never be held, by design, so the tests
+// that need a real holder (a free slot that is granted, a busy slot that is observed) cannot run there. What Windows
+// must still prove is the fail-closed half, which the simulated-win32 test below proves on every platform.
+const HAS_SLOT_FACILITY = process.platform === 'linux' || process.platform === 'darwin';
+
+let dir;
+let counter;
+const children = [];
+
+const env = (extra = {}) => ({
+  ...process.env,
+  PH_HEAVY_HELD: '',
+  PH_HEAVY_SLOTS: '1',
+  PH_HEAVY_REQUIRE_PROTECTION: '',
+  PH_LOCK_MAX_WAIT: '',
+  PH_LOCK_DIR: path.join(dir, 'locks'),
+  ...extra,
+});
+const starts = () => (existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(Boolean).length : 0);
+// `gate:push` is a whole-suite label and now also requires the `suite` slot (so it never starts unprotected on a local
+// linux/darwin machine); the controls that still expect an unprotected start use a label that is not one.
+const runHeavy = (extra, label = 'gate:push') =>
+  spawnSync(
+    process.execPath,
+    [
+      HEAVY,
+      label,
+      '--',
+      process.execPath,
+      '-e',
+      `require('fs').appendFileSync(${JSON.stringify(counter)}, 'start\\n')`,
+    ],
+    { cwd: REPO_ROOT, env: env(extra), encoding: 'utf8', timeout: 30_000 }
+  );
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), 'ph-heavy-prot-'));
+  counter = path.join(dir, 'starts');
+});
+
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill('SIGKILL');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Holds the one heavy slot until killed; resolves once it is actually held. */
+async function holdSlot() {
+  const child = spawn(
+    process.execPath,
+    [HEAVY, 'holder', '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'],
+    {
+      cwd: REPO_ROOT,
+      env: env(),
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }
+  );
+  children.push(child);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('holder never took the slot')), 15_000);
+    child.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('heavy slot held')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  return child;
+}
+
+describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () => {
+  it('lock facility unavailable: DEFERRED, exit 75, the command is never started', () => {
+    writeFileSync(path.join(dir, 'blocker'), 'not a directory');
+    const result = runHeavy({
+      PH_HEAVY_REQUIRE_PROTECTION: '1',
+      PH_LOCK_DIR: path.join(dir, 'blocker', 'locks'),
+    });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/DEFERRED/);
+    expect(starts()).toBe(0);
+  });
+
+  it('a platform without the slot facility (simulated win32, any host): DEFERRED, exit 75, zero starts', () => {
+    // The child is told it runs on win32 before any script loads; `inspectLockFilesystem` then refuses the platform
+    // exactly as on a hosted Windows runner (PEWORK-268 attempt 2, CI #365 job 150993005017).
+    const asWin32 = `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process,'platform',{value:'win32'})")}`;
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', NODE_OPTIONS: asWin32 });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/DEFERRED: the heavy slot could not be held \(unsupported platform win32\)/);
+    expect(starts()).toBe(0);
+  });
+
+  it('control: the same unavailable lock WITHOUT the requirement still runs unprotected (non-publishing work is unchanged)', () => {
+    writeFileSync(path.join(dir, 'blocker'), 'not a directory');
+    const result = runHeavy({ PH_LOCK_DIR: path.join(dir, 'blocker', 'locks') }, 'tsc');
+    expect(result.status).toBe(0);
+    expect(starts()).toBe(1);
+  });
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'slot busy for the whole bounded wait: DEFERRED with zero starts, not a silent unprotected run',
+    async () => {
+      await holdSlot();
+      const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '1s' });
+      expect(result.status).toBe(75);
+      expect(result.stderr).toMatch(/DEFERRED/);
+      expect(starts()).toBe(0);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)',
+    async () => {
+      await holdSlot();
+      const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' }, 'tsc');
+      expect(result.status).toBe(0);
+      expect(starts()).toBe(1);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)('a free slot with the requirement runs the command once and exits 0', () => {
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1' });
+    expect(result.status).toBe(0);
+    expect(starts()).toBe(1);
+    expect(result.stdout).toMatch(/heavy slot held/);
+  });
+});
+
+describe('.husky/pre-push marks only main publications as protection-required', () => {
+  const hook = path.join(REPO_ROOT, '.husky/pre-push');
+
+  function runHook(stdin) {
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    // `node scripts/stale-branch-files.mjs` is stubbed; `npm run gate:push` reports the variable it inherited.
+    writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(
+      path.join(bin, 'npm'),
+      `#!/bin/sh\necho "REQUIRE=[$PH_HEAVY_REQUIRE_PROTECTION]" >> ${JSON.stringify(path.join(dir, 'seen'))}\n`,
+      { mode: 0o755 }
+    );
+    spawnSync('sh', [hook], {
+      cwd: REPO_ROOT,
+      input: stdin,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PH_HEAVY_REQUIRE_PROTECTION: '' },
+      encoding: 'utf8',
+    });
+    return readFileSync(path.join(dir, 'seen'), 'utf8').trim();
+  }
+
+  it('a push updating refs/heads/main requires protection', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/main bbb\n')).toBe('REQUIRE=[1]');
+  });
+
+  it('control: a push of any other ref does not (feature-branch pushes keep today’s behaviour)', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/x bbb\n')).toBe('REQUIRE=[]');
+  });
+
+  it('an inherited value cannot leak into a non-main push', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/other bbb\n')).toBe('REQUIRE=[]');
+  });
+});
+
+describe('protection failure policy (registration failure cannot be induced deterministically through the real lock)', () => {
+  it('a main publication defers; any other run keeps the unprotected fallback', () => {
+    expect(protectionFailureAction({ requireProtection: true })).toBe('defer');
+    expect(protectionFailureAction({ requireProtection: false })).toBe('unprotected');
+  });
+
+  it('ph-heavy routes its registration-failure branch through that policy (guards against a bypass)', () => {
+    const source = readFileSync(HEAVY, 'utf8');
+    expect(source).toMatch(/protectionFailureAction\(\{ requireProtection: mustProtect \}\) === 'defer'/);
+    expect(source).not.toMatch(/if \(requireProtection\) \{\s*deferred = 'process group/);
+  });
+});

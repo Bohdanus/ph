@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   copyFromDrive,
@@ -9,6 +10,10 @@ import {
   planDownload,
   safeName,
 } from '../drive-fetch.mjs';
+
+// copyFromDrive resolves its output directory with node:path, so on Windows `/out` becomes
+// `D:\\out` with backslashes. Expected paths are built the same way, not written as POSIX strings.
+const at = (...parts) => join(resolve('/out'), ...parts);
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const DOC = 'application/vnd.google-apps.document';
@@ -103,23 +108,23 @@ describe('copyFromDrive', () => {
     const io = memoryIo();
     const manifest = await copyFromDrive('root', '/out', {}, { client: fakeDrive(tree), io });
     expect(manifest.map((entry) => entry.path).sort()).toEqual([
-      '/out/Handoff/Notes/Spec.docx',
-      '/out/Handoff/__escape.txt',
-      '/out/Handoff/a.patch',
+      at('Handoff', 'Notes', 'Spec.docx'),
+      at('Handoff', '__escape.txt'),
+      at('Handoff', 'a.patch'),
     ]);
     const patch = manifest.find((entry) => entry.path.endsWith('a.patch'));
     expect(patch.bytes).toBe(10);
     expect(patch.sha256).toBe(createHash('sha256').update('diff --git').digest('hex'));
-    expect(io.files.get('/out/Handoff/a.patch')).toBe('diff --git');
+    expect(io.files.get(at('Handoff', 'a.patch'))).toBe('diff --git');
   });
 
   it('refuses to overwrite unless forced', async () => {
-    const io = memoryIo(['/out/a.patch']);
+    const io = memoryIo([at('a.patch')]);
     const single = { x: { name: 'a.patch', mimeType: 'text/plain', content: 'new' } };
     await expect(copyFromDrive('x', '/out', {}, { client: fakeDrive(single), io })).rejects.toThrow(/already exists/);
-    expect(io.files.get('/out/a.patch')).toBe('old');
+    expect(io.files.get(at('a.patch'))).toBe('old');
     await copyFromDrive('x', '/out', { force: true }, { client: fakeDrive(single), io });
-    expect(io.files.get('/out/a.patch')).toBe('new');
+    expect(io.files.get(at('a.patch'))).toBe('new');
   });
 
   it('enforces --max-files and --max-bytes', async () => {

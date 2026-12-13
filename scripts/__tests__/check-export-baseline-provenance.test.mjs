@@ -764,7 +764,7 @@ describe('run: event restriction and real Git', () => {
 });
 
 describe('wiring', () => {
-  const ci = readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8');
+  const ci = readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8').replace(/\r\n?/g, '\n');
   const stepStart = ci.indexOf('- name: Verify export baseline provenance\n');
 
   it('runs the check only for push events, never pull_request or dispatch', () => {

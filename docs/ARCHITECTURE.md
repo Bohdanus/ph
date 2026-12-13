@@ -371,6 +371,31 @@ production caller, `composeDurableDocument()` in `durable-compositor.ts`;
 `materializeLayer` is reached only from inside `materializeDocument()` and has no
 importer of its own.
 
+**One operation reads other layers.** A Smudge stroke recorded with Sample All
+Layers (`requiresDocumentSample()` in `src/tools/documentSample.ts`) picks its colour
+up from the visible document composite as it was when the stroke started. Every
+other operation reads only its own layer. `replayDurableDocument()` captures the
+whole replayed state before such an operation into the layer's
+`documentSamples`. `materializeLayer()` composites that capture with
+`composeDurableDocument()`, a deliberate module cycle, and keys the layer on the
+captured layers' own keys. Legacy replay passes `applyRasterTool` the layers
+replayed so far. The live preview composites the committed store layers. Both use
+`composeDocumentSample()` in `layer-renderer.ts`.
+
+**A record keeps the version of the processor that made it.** `replay.version` on a
+registry entry is the version a NEW action is made with. A history item snapshots it as
+`processorVersion` when `createHistoryItem()` creates it, written only above 1, because
+an absent field has always meant version 1. Replay never asks the registry what an old
+record used: `resolveToolProcessorVersion()` in `src/tools/processorVersions.ts` returns
+the registry entry when the version is the current one and a retired implementation
+from `RETIRED_TOOL_PROCESSORS` otherwise, and refuses a malformed or unimplemented
+version rather than run the newest algorithm. The adapter, the append boundary's
+grading, legacy replay and `materializeLayer()` all resolve through it. To change a
+tool's algorithm, copy its definition into the retired table first, then raise its
+`replay.version`. Smudge also versions inside its own arguments (`args.algorithm`); the
+two mechanisms do not relabel each other. Tool-backed layer sources do not carry a
+version yet.
+
 ## The tool registry
 
 Two registries with different key sets, which is easy to misread as one:

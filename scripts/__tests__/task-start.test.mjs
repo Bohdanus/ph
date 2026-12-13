@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
 import { main as mainFreeze } from '../main-freeze.mjs';
+import { resolvePaths } from '../main-landing.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
 import { parseArgs, provisionTask } from '../task-start.mjs';
 
@@ -188,6 +189,246 @@ describe('task worktree provisioning', () => {
     expect(installDeps).not.toHaveBeenCalled();
     expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('lock-unavailable');
     expect(freezeStatus({ cwd: repo.root, gitDir: join(repo.root, '.git') })).toBe('thawed');
+  });
+
+  it('re-reads the designated main after acquiring the landing lock', async () => {
+    const repo = createRepo();
+    const replacementPath = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-replacement-')));
+    let replacementGitDir = null;
+    cleanupCallbacks.push(() => {
+      if (replacementGitDir) {
+        try {
+          thawCheckout({ cwd: replacementPath, gitDir: replacementGitDir });
+        } catch {}
+      }
+      rmSync(replacementPath, { recursive: true, force: true });
+    });
+    execFileSync('git', ['worktree', 'add', '--force', '-q', replacementPath, 'main'], {
+      cwd: repo.root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    replacementGitDir = execFileSync('git', ['-C', replacementPath, 'rev-parse', '--absolute-git-dir'], {
+      encoding: 'utf8',
+    }).trim();
+    expect(registerMainWorktree(repo.root, { required: true })).toBe(true);
+    const oldReadme = 'preserve the old designated checkout\n';
+    writeFileSync(join(repo.root, 'README.md'), oldReadme);
+    const oldIndex = readFileSync(join(repo.commonDir, 'index'));
+    const oldHead = repo.git('rev-parse', 'HEAD');
+    const oldWorktreeRoots = repo.git('worktree', 'list', '--porcelain');
+
+    const release = vi.fn(async () => {});
+    const result = await provisionTask({
+      cwd: repo.root,
+      slug: 'after-designation-switch',
+      host: 'codex',
+      nativeChatId: null,
+      acquireLock: async () => {
+        // Model recovery winning the same serialized lane while task:start waits.
+        expect(registerMainWorktree(replacementPath, { required: true })).toBe(true);
+        return { protected: true, release };
+      },
+      install: () => 'hooks installed',
+      installDeps: () => {},
+    });
+
+    expect(result.worktreePath).toBe(
+      realpathSync(join(replacementPath, '.kilo', 'worktrees', 'after-designation-switch'))
+    );
+    expect(result.baseSha).toBe(repo.git('rev-parse', 'refs/heads/main'));
+    expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toContain('README.md');
+    expect(readFileSync(join(repo.root, 'README.md'), 'utf8')).toBe(oldReadme);
+    expect(readFileSync(join(repo.commonDir, 'index'))).toEqual(oldIndex);
+    expect(repo.git('rev-parse', 'HEAD')).toBe(oldHead);
+    const updatedWorktrees = repo.git('worktree', 'list', '--porcelain');
+    for (const oldRecord of oldWorktreeRoots.split(/\n\n/).filter(Boolean)) {
+      expect(updatedWorktrees.split(/\n\n/)).toContain(oldRecord);
+    }
+    expect(updatedWorktrees).not.toContain(join(repo.root, '.kilo', 'worktrees', 'after-designation-switch'));
+    expect(release).toHaveBeenCalledOnce();
+    expect(freezeStatus({ cwd: replacementPath, gitDir: replacementGitDir })).toBe('frozen');
+  });
+
+  describe('designation re-check before creation', () => {
+    const lockOf = (events) => ({
+      protected: true,
+      release: async () => {
+        events.push('release');
+      },
+    });
+
+    function createRotatableBare() {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-rotate-')));
+      roots.push(root);
+      const commonDir = join(root, 'repo.git');
+      const seedPath = join(root, 'seed');
+      const mainA = join(root, 'main-a');
+      const mainB = join(root, 'main-b');
+      const caller = join(root, 'caller');
+      const sh = (cwd, ...args) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      sh(root, 'init', '--bare', '-q', '-b', 'main', commonDir);
+      sh(root, 'init', '-q', '-b', 'main', seedPath);
+      sh(seedPath, 'config', 'user.name', 'Rotate Test');
+      sh(seedPath, 'config', 'user.email', 'rotate@example.invalid');
+      writeFileSync(join(seedPath, '.gitignore'), '.kilo\n');
+      writeFileSync(join(seedPath, 'README.md'), 'base\n');
+      sh(seedPath, 'add', '.gitignore', 'README.md');
+      sh(seedPath, 'commit', '-qm', 'base');
+      const baseSha = sh(seedPath, 'rev-parse', 'HEAD');
+      sh(root, '--git-dir', commonDir, 'fetch', '-q', seedPath, 'main');
+      sh(root, '--git-dir', commonDir, 'update-ref', 'refs/heads/main', baseSha);
+      sh(root, '--git-dir', commonDir, 'worktree', 'add', '-q', mainA, 'main');
+      expect(registerMainWorktree(mainA, { required: true })).toBe(true);
+      sh(mainA, 'worktree', 'add', '-q', '-b', 'agent/caller', caller, 'main');
+      const gitDirOf = (path) => sh(path, 'rev-parse', '--absolute-git-dir');
+      const mainAGitDir = gitDirOf(mainA);
+      cleanupCallbacks.push(() => thawCheckout({ cwd: mainA, gitDir: mainAGitDir }));
+
+      // Move the designation from main-a to main-b the way a recovery rotation does.
+      const rotate = () => {
+        thawCheckout({ cwd: mainA, gitDir: mainAGitDir });
+        sh(caller, 'worktree', 'remove', '--force', mainA);
+        sh(caller, 'worktree', 'add', '-q', mainB, 'main');
+        sh(mainB, 'config', '--local', '--unset', 'ph.mainWorktreeIdentity');
+        expect(registerMainWorktree(mainB, { required: true })).toBe(true);
+        cleanupCallbacks.push(() => thawCheckout({ cwd: mainB, gitDir: gitDirOf(mainB) }));
+      };
+      return { sh, mainA, mainB, caller, rotate };
+    }
+
+    it('refuses when the designation identity changes after readiness, and creates nothing', async () => {
+      const repo = createRepo();
+      const events = [];
+      let calls = 0;
+      await expect(
+        provisionTask({
+          cwd: repo.root,
+          slug: 'swapped',
+          host: 'codex',
+          nativeChatId: null,
+          acquireLock: async () => lockOf(events),
+          resolveDesignation: (cwd) => {
+            calls += 1;
+            const paths = resolvePaths(cwd);
+            return calls === 1 ? paths : { ...paths, mainIdentity: 'a-different-registration' };
+          },
+          install: () => 'hooks installed',
+          installDeps: () => {},
+        })
+      ).rejects.toMatchObject({ code: 'ERR_STALE_DESIGNATION' });
+      expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('swapped');
+      expect(repo.git('branch', '--list', 'task/swapped-*')).toBe('');
+      expect(events).toEqual(['release']);
+    });
+
+    it('fails closed when the designation has no identity marker, before or after the lock', async () => {
+      for (const missingAt of [1, 2, 'both']) {
+        const repo = createRepo();
+        const events = [];
+        let calls = 0;
+        await expect(
+          provisionTask({
+            cwd: repo.root,
+            slug: `noid-${missingAt}`,
+            host: 'codex',
+            nativeChatId: null,
+            acquireLock: async () => lockOf(events),
+            resolveDesignation: (cwd) => {
+              calls += 1;
+              const paths = resolvePaths(cwd);
+              return calls === missingAt || missingAt === 'both' ? { ...paths, mainIdentity: null } : paths;
+            },
+            install: () => 'hooks installed',
+            installDeps: () => {},
+          })
+        ).rejects.toMatchObject({ code: 'ERR_STALE_DESIGNATION' });
+        expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('noid-');
+        expect(events).toEqual(['release']);
+      }
+    });
+
+    it('does not call a different spelling of the same main path stale', async () => {
+      const repo = createRepo();
+      const alias = `${repo.root}-alias`;
+      symlinkSync(repo.root, alias);
+      cleanupCallbacks.push(() => rmSync(alias, { force: true }));
+      let calls = 0;
+      const created = await provisionTask({
+        cwd: repo.root,
+        slug: 'aliased',
+        host: 'codex',
+        nativeChatId: null,
+        acquireLock: async () => lockOf([]),
+        resolveDesignation: (cwd) => {
+          calls += 1;
+          const paths = resolvePaths(cwd);
+          return calls === 1 ? paths : { ...paths, mainPath: alias };
+        },
+        install: () => 'hooks installed',
+        installDeps: () => {},
+      });
+      expect(created.created).toBe(true);
+    });
+
+    it('refuses with the real resolver when the checkout is replaced at the same path and git directory', async () => {
+      const { sh, mainA, caller } = createRotatableBare();
+      const events = [];
+      let reads = 0;
+      await expect(
+        provisionTask({
+          cwd: caller,
+          slug: 'same-path',
+          host: 'codex',
+          nativeChatId: null,
+          acquireLock: async () => lockOf(events),
+          resolveDesignation: (cwd) => {
+            reads += 1;
+            if (reads === 2) {
+              const before = resolvePaths(cwd);
+              // Replace main-a in place: same path, same git directory name, a freshly generated identity.
+              thawCheckout({ cwd: mainA, gitDir: before.mainGitDir });
+              sh(caller, 'worktree', 'remove', '--force', mainA);
+              sh(caller, 'worktree', 'add', '-q', mainA, 'main');
+              sh(mainA, 'config', '--local', '--unset', 'ph.mainWorktreeIdentity');
+              expect(registerMainWorktree(mainA, { required: true })).toBe(true);
+              cleanupCallbacks.push(() => thawCheckout({ cwd: mainA, gitDir: before.mainGitDir }));
+              const after = resolvePaths(cwd);
+              expect(after.mainPath).toBe(before.mainPath);
+              expect(after.mainGitDir).toBe(before.mainGitDir);
+              expect(after.mainIdentity).not.toBe(before.mainIdentity);
+            }
+            return resolvePaths(cwd);
+          },
+          install: () => 'hooks installed',
+          installDeps: () => {},
+        })
+      ).rejects.toMatchObject({ code: 'ERR_STALE_DESIGNATION' });
+      expect(reads).toBe(2);
+      expect(events).toEqual(['release']);
+      expect(sh(caller, 'worktree', 'list', '--porcelain')).not.toContain('same-path');
+    });
+
+    it('fails safe, creating nothing, when started from the checkout that was retired during the wait', async () => {
+      const { sh, mainA, caller, rotate } = createRotatableBare();
+      const events = [];
+      await expect(
+        provisionTask({
+          cwd: mainA,
+          slug: 'from-retired',
+          host: 'codex',
+          nativeChatId: null,
+          acquireLock: async () => {
+            rotate();
+            return lockOf(events);
+          },
+          install: () => 'hooks installed',
+          installDeps: () => {},
+        })
+      ).rejects.toThrow(/no longer exists/);
+      expect(events).toEqual(['release']);
+      expect(sh(caller, 'worktree', 'list', '--porcelain')).not.toContain('from-retired');
+    });
   });
 
   it('probes the designated main state without rewriting its index', async () => {

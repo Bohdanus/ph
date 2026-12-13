@@ -120,6 +120,8 @@ const expectAntsAroundDrag = async (page: Page, box: BoundingBox) => {
 };
 
 test.describe('Freehand Lasso', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page), 'the canvas renders once the store has an image').toBeVisible();

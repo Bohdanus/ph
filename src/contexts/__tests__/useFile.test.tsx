@@ -4,6 +4,8 @@ import { useLayoutEffect } from 'react';
 import { FileProvider, useFile, type FileContextType } from '../useFile.tsx';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from '../image-load-save-utils.ts';
 import { savePsd } from '../psd-utils.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 
 vi.mock('../image-load-save-utils.ts', () => ({
   downloadBlob: vi.fn(),
@@ -639,6 +641,64 @@ describe('FileProvider save dialog after a failed export', () => {
     // `saving` is reset by SaveDialog's own `finally`, so the dialog is not a shell.
     expect(submit().disabled).toBe(false);
     expect(cancel().disabled).toBe(false);
+  });
+
+  it('refuses an export that cannot fit the injected memory policy before any encoding, keeps the dialog, and releases nothing it did not take (PEWORK-290)', async () => {
+    const ledger = new WorkspaceMemoryLedger(100); // 10 x 10 needs 400 x 3 bytes: refused
+    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1, qualified: true });
+    try {
+      vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+      render(
+        <FileProvider>
+          <Consumer />
+        </FileProvider>
+      );
+      const resolved = vi.fn();
+      act(() => {
+        void filesRef.current!.openSaveImageDialog(stagedInput()).then(resolved);
+      });
+      fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
+      await waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith(null));
+
+      expect(saveImageToDisk).not.toHaveBeenCalled();
+      expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(/too large to export on this device/);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: 100, openReservations: 0 });
+      ledger.assertConsistent();
+
+      // Clearing the policy is all it takes to export: the same staged input, the gate off.
+      setExportMemoryPolicy(null);
+      fireEvent.click(submit());
+      await waitFor(() => expect(screen.queryByTestId('save-dialog')).toBeNull());
+      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+    } finally {
+      setExportMemoryPolicy(null);
+    }
+  });
+
+  it('holds the memory reservation while the export encodes and releases it when it finishes (PEWORK-290)', async () => {
+    const ledger = new WorkspaceMemoryLedger(10_000);
+    setExportMemoryPolicy({ ledger, canvasCopies: 2, encoderCopies: 1, qualified: true });
+    try {
+      let openDuringEncode = -1;
+      vi.mocked(saveImageToDisk).mockImplementation(async () => {
+        openDuringEncode = ledger.snapshot().openReservations;
+      });
+      render(
+        <FileProvider>
+          <Consumer />
+        </FileProvider>
+      );
+      act(() => {
+        void filesRef.current!.openSaveImageDialog(stagedInput());
+      });
+      fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
+      await waitFor(() => expect(screen.queryByTestId('save-dialog')).toBeNull());
+      expect(openDuringEncode).toBe(1);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: 10_000, openReservations: 0 });
+    } finally {
+      setExportMemoryPolicy(null);
+    }
   });
 
   it('closes the dialog when the export succeeds', async () => {

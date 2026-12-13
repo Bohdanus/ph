@@ -1,0 +1,85 @@
+/**
+ * Custom 5x5 kernel, CPU reference (PEWORK-247, FLT-08). Pure util, not wired to any UI.
+ *
+ * `weights` holds 25 integers in row-major order: weights[(dy + 2) * 5 + (dx + 2)] multiplies the
+ * pixel at (x + dx, y + dy), dx and dy in -2..2 (correlation, as Photoshop's Custom grid is laid
+ * out; the centre cell is index 12). Edges clamp to the nearest pixel. On R, G and B:
+ *   out = clamp(floor(S / scale + 0.5) + offset, 0, 255),   S = sum of weight * value,
+ * computed exactly in integers as floor((2S + scale) / (2 * scale)), which equals the rounded
+ * quotient for every integer S, negative sums included. Alpha is copied unchanged, and colour is
+ * not weighted by alpha (the card's definition; transparent pixels' colour does take part).
+ *
+ * Ranges, from the card and still to be confirmed against Photoshop: weights -999..999, scale
+ * 1..9999, offset -9999..9999, all integers; anything else throws RangeError.
+ *
+ * Optional coverage mask m (0..255 per pixel): out = floor((src * (255 - m) + filtered * m + 127)
+ * / 255) on all four channels, so m = 0 is a bit-exact copy. The input is never mutated.
+ */
+
+export interface CustomKernelImage {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8ClampedArray;
+}
+
+export interface CustomKernel {
+  /** 25 integer weights, row-major, centre at index 12. */
+  readonly weights: readonly number[];
+  readonly scale: number;
+  readonly offset: number;
+}
+
+export const CUSTOM_WEIGHT_LIMIT = 999;
+export const CUSTOM_SCALE_MAX = 9999;
+export const CUSTOM_OFFSET_LIMIT = 9999;
+
+const isIntIn = (v: number, min: number, max: number) => Number.isInteger(v) && v >= min && v <= max;
+
+export function customKernel(
+  image: CustomKernelImage,
+  kernel: CustomKernel,
+  mask?: Uint8Array | Uint8ClampedArray
+): CustomKernelImage {
+  const { weights, scale, offset } = kernel;
+  if (weights.length !== 25 || !weights.every((w) => isIntIn(w, -CUSTOM_WEIGHT_LIMIT, CUSTOM_WEIGHT_LIMIT))) {
+    throw new RangeError(`weights must be 25 integers in -${CUSTOM_WEIGHT_LIMIT}..${CUSTOM_WEIGHT_LIMIT}`);
+  }
+  if (!isIntIn(scale, 1, CUSTOM_SCALE_MAX)) throw new RangeError(`scale must be an integer in 1..${CUSTOM_SCALE_MAX}`);
+  if (!isIntIn(offset, -CUSTOM_OFFSET_LIMIT, CUSTOM_OFFSET_LIMIT)) {
+    throw new RangeError(`offset must be an integer in -${CUSTOM_OFFSET_LIMIT}..${CUSTOM_OFFSET_LIMIT}`);
+  }
+  const { width, height, data } = image;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 0 || height < 0) {
+    throw new RangeError('width and height must be non-negative integers');
+  }
+  if (data.length !== width * height * 4) throw new RangeError('data length must equal width * height * 4');
+  if (mask !== undefined && mask.length !== width * height) {
+    throw new RangeError('mask length must equal width * height');
+  }
+
+  const out = new Uint8ClampedArray(data.length);
+  const clampX = (v: number) => (v < 0 ? 0 : v >= width ? width - 1 : v);
+  const clampY = (v: number) => (v < 0 ? 0 : v >= height ? height - 1 : v);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      const o = p * 4;
+      const m = mask === undefined ? 255 : mask[p];
+      for (let c = 0; c < 3; c++) {
+        let sum = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          const row = clampY(y + dy) * width;
+          for (let dx = -2; dx <= 2; dx++) {
+            const w = weights[(dy + 2) * 5 + (dx + 2)];
+            if (w !== 0) sum += w * data[(row + clampX(x + dx)) * 4 + c];
+          }
+        }
+        const value = Math.floor((2 * sum + scale) / (2 * scale)) + offset;
+        const filtered = value < 0 ? 0 : value > 255 ? 255 : value;
+        out[o + c] = Math.floor((data[o + c] * (255 - m) + filtered * m + 127) / 255);
+      }
+      out[o + 3] = data[o + 3];
+    }
+  }
+  return { width, height, data: out };
+}

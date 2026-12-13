@@ -27,6 +27,8 @@ export default defineConfig({
   test: {
     root: import.meta.dirname,
     environment: 'node',
+    // A wide run must go through the suite queue (`npm run test:e2e:unit`); see scripts/vitest-suite-guard.mjs.
+    globalSetup: ['./scripts/vitest-suite-guard.mjs'],
     // No `globals: true`: every unit file imports describe/it/expect from 'vitest'
     // explicitly, and `vitest/globals` is not in tsconfig.e2e.json `types`, so globals
     // would pass under vitest and then fail `npm run tsc` with no explanation.
@@ -39,7 +41,10 @@ export default defineConfig({
       provider: 'istanbul',
       reportOnFailure: true,
       include: ['e2e/**/*.ts'],
-      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/__tests__/**'],
+      // `*.bench.ts` are Playwright benchmark entry points, the same kind of file as a spec: they
+      // call `test()` at module scope, so Vitest cannot import them and they can never be covered.
+      // The gate's `isSuiteFile` excludes them from the module universe for the same reason.
+      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/*.bench.ts', 'e2e/**/__tests__/**'],
       reporter: ['text', 'json', 'html'],
       thresholds: {
         perFile: true,

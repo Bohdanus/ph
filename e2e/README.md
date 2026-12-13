@@ -174,13 +174,13 @@ the trap this section exists to prevent.
 the branch says which checkout, the pid says which process. The holder is a **run** rather than a
 branch because board identity is the branch and a branch never conflicts with itself.
 
-| Variable           | Default  | What it does                                          |
-| ------------------ | -------- | ----------------------------------------------------- |
-| `E2E_LOCK_TIMEOUT` | `600000` | Milliseconds to queue before going ahead anyway.      |
-| `E2E_LOCK_POLL`    | `3000`   | Milliseconds between queue re-checks.                 |
-| `E2E_LOCK_LEASE`   | `30m`    | A DURATION, not milliseconds. See below.              |
-| `E2E_SKIP_LOCK`    | unset    | `1` skips the queue, loudly. Only scheduling is lost. |
-| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL`, and is logged.     |
+| Variable           | Default  | What it does                                                                                                                       |
+| ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `E2E_LOCK_TIMEOUT` | `600000` | Milliseconds to queue before going ahead anyway.                                                                                   |
+| `E2E_LOCK_POLL`    | `3000`   | Milliseconds between queue re-checks.                                                                                              |
+| `E2E_LOCK_LEASE`   | `30m`    | A DURATION, not milliseconds. See below.                                                                                           |
+| `E2E_SKIP_LOCK`    | unset    | CI only. A local run REFUSES it: the `suite` slot is what keeps two e2e runs, or an e2e and a full unit run, off the same machine. |
+| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL`, and is logged.                                                                                  |
 
 The units are mixed and that is a trap worth naming: **`E2E_LOCK_TIMEOUT` and
 `E2E_LOCK_POLL` are plain millisecond counts** (`E2E_LOCK_TIMEOUT=5000`), while
@@ -568,6 +568,7 @@ npm run test:e2e:headed              # opt in to a visible window; warns first, 
 npm run test:e2e:ui                  # Playwright UI mode
 npm run test:e2e:debug               # Playwright inspector
 npm run test:e2e:install             # one-time browser install
+npm run test:e2e:leak-audit          # the 200-stroke leak audit (PH_LEAK_AUDIT=1); a default run leaves it out
 
 # helper unit tests
 npm run test:e2e:unit
@@ -619,7 +620,7 @@ PLAYWRIGHT_CHANNEL=msedge npm run test:e2e
 
 `.github/workflows/ci.yml` defines seven jobs: `validate-dispatch`, `ci-checks`,
 `e2e-unit`, `audit`, `e2e`, `e2e-skip-baseline`, and the aggregate `ci` gate. The
-`e2e` matrix expands into six runs: two shards on each of Linux, Windows, and macOS.
+`e2e` matrix expands into twenty-four runs: eight shards on each of Linux, Windows and macOS.
 
 `e2e-unit` is the **blocking** gate for this directory: it runs
 `npm run test:e2e:unit`, then `npm run test:e2e:unit:coverage`, and uploads
@@ -646,8 +647,9 @@ gate over dispatch validation, `ci-checks`, `e2e-unit`, `e2e`, and
 it is non-blocking.
 
 `e2e` is a **blocking** matrix gate that runs the headless Playwright suite on
-Linux, Windows, and macOS. It was `continue-on-error` on the stated grounds that a
-handful of specs failed for documented reasons; those are all fixed and the job went
+Linux, Windows, and macOS, with eight shards on each. It
+was `continue-on-error` on the stated grounds that a handful of specs failed for
+documented reasons; those are all fixed and the job went
 on reporting a state the suite no longer had. The matrix runs with `fail-fast: false`
 so one platform's failure does not cancel the others. `darwin/`, `win32/`, and
 `linux/` visual-regression baselines are committed. Refresh Linux images only with
@@ -656,7 +658,7 @@ the `mirror` workflow command documented in `../docs/E2E-MIRROR.md`.
 `e2e` installs the pinned Chrome for Testing build declared in
 `scripts/chrome-for-testing.ts` and runs the browser tests against the dev server
 started by `playwright.config.ts`. Linux also installs Chromium's shared system
-dependencies. CI ignores `PLAYWRIGHT_CHANNEL`, so all six matrix legs use the same
+dependencies. CI ignores `PLAYWRIGHT_CHANNEL`, so all twenty-four matrix legs use the same
 browser version.
 
 Two things are still unmeasured, and neither is a reason to unblock a matrix leg —
@@ -667,7 +669,7 @@ both concern configurations the job does not run in:
 - whether the visual-regression baselines should be regenerated from a production
   build rather than a dev server, since the job runs against `npm run dev`.
 
-Each matrix leg reports the true state including the 2 declared skips. It runs the full
+Each platform's complete report set contains the two declared skips. It runs the full
 suite with no `--grep-invert`, so the report is unfiltered. `playwright.config.ts` sets
 `retries: 2` when `CI` is set and `failOnFlakyTests: true`, so a test that fails on an
 attempt and passes on a later retry is reported as flaky and fails the job. Inspect the

@@ -32,7 +32,7 @@ import { ALPHA_EPSILON, linearRgbToOklab, oklabToGamutLinearRgb } from './smudge
 import { catmullRomWeights, sampleCatmullRomWeighted } from './smudge-bicubic.ts';
 import { SMUDGE_REFERENCE_TRAVEL, compensatedRate, smudgeRetention, type Dab } from './smudge-spline.ts';
 
-export type SmudgeBlendMode = 'normal' | 'darken' | 'lighten' | 'luminosity' | 'color';
+export type SmudgeBlendMode = 'normal' | 'darken' | 'lighten' | 'hue' | 'saturation' | 'color' | 'luminosity';
 
 export type FloatRaster = {
   width: number;
@@ -71,6 +71,13 @@ export type SmudgeEngineParams = {
    * the trail then depends on the dab spacing.
    */
   pickupSource?: 'snapshot' | 'live';
+  /**
+   * A frozen raster to pick up from instead of `raster`, with its size and layout
+   * (`width * height * 4` linear-light premultiplied floats). Overrides `pickupSource`. Sample All
+   * Layers passes the visible document composite at stroke start here, so the colour is read from
+   * every layer and deposited on this one.
+   */
+  pickupRaster?: Float32Array;
   /** Optional per-pixel coverage 0-1, `width * height`: a mask on the finished stroke. 0 means untouchable. */
   selection?: Float32Array;
   /** Optional out-mask, `width * height`: set to 1 for every pixel a dab wrote. */
@@ -87,6 +94,9 @@ export type SmudgeResult = {
 
 /** Largest tip the engine will allocate pickup buffers for; far above any real brush. */
 export const SMUDGE_MAX_DIAMETER = 1500;
+
+/** Oklab chroma below which a colour is treated as grey: it has no meaningful hue angle. */
+const ACHROMATIC_CHROMA = 1e-4;
 
 /** Texels read past the tip radius: 2 bicubic taps plus the phase fraction and one of slack. */
 const PICKUP_REACH_PAD = 3;
@@ -143,8 +153,25 @@ const compositeDeposit = (
       linearRgbToOklab(ur, ug, ub, scratchLabDst);
       linearRgbToOklab(vr, vg, vb, scratchLabSrc);
       // Luminosity: the carried lightness over the canvas's own chroma. Color: the reverse.
+      // Hue and Saturation split Color in polar (Oklch) form: Hue takes the carried hue angle at
+      // the canvas's own lightness and chroma, Saturation the carried chroma at the canvas's own
+      // lightness and hue. An achromatic operand has no hue to give or keep, so a grey carried
+      // colour leaves the hue alone and a grey canvas pixel cannot take a saturation.
       if (mode === 'luminosity') {
         oklabToGamutLinearRgb(scratchLabSrc[0], scratchLabDst[1], scratchLabDst[2], hdr, scratchRgb);
+      } else if (mode === 'hue' || mode === 'saturation') {
+        const dstChroma = Math.hypot(scratchLabDst[1], scratchLabDst[2]);
+        const srcChroma = Math.hypot(scratchLabSrc[1], scratchLabSrc[2]);
+        let a = scratchLabDst[1];
+        let b = scratchLabDst[2];
+        if (mode === 'hue' && srcChroma > ACHROMATIC_CHROMA) {
+          a = (scratchLabSrc[1] / srcChroma) * dstChroma;
+          b = (scratchLabSrc[2] / srcChroma) * dstChroma;
+        } else if (mode === 'saturation' && dstChroma > ACHROMATIC_CHROMA) {
+          a = (scratchLabDst[1] / dstChroma) * srcChroma;
+          b = (scratchLabDst[2] / dstChroma) * srcChroma;
+        }
+        oklabToGamutLinearRgb(scratchLabDst[0], a, b, hdr, scratchRgb);
       } else {
         oklabToGamutLinearRgb(scratchLabDst[0], scratchLabSrc[1], scratchLabSrc[2], hdr, scratchRgb);
       }
@@ -222,9 +249,14 @@ export const smudgeDabs = (raster: FloatRaster, dabs: readonly Dab[], params: Sm
   const foreground = params.foreground ?? [0, 0, 0, 0];
 
   const { width, height, data } = raster;
-  const pickupData = params.pickupSource === 'live' ? data : data.slice();
-  // The pre-stroke pixels, needed once to feather a fractional selection back out at the end.
-  const original = params.selection ? (pickupData !== data ? pickupData : data.slice()) : null;
+  if (params.pickupRaster && params.pickupRaster.length !== data.length) {
+    throw new RangeError(`smudgeDabs: pickupRaster holds ${params.pickupRaster.length} floats, raster ${data.length}`);
+  }
+  const pickupData = params.pickupRaster ?? (params.pickupSource === 'live' ? data : data.slice());
+  // The pre-stroke pixels, needed once to feather a fractional selection back out at the end. An
+  // external pickup raster is not this raster's pre-stroke state, so it is never reused for this.
+  const ownSnapshot = pickupData !== data && pickupData !== params.pickupRaster;
+  const original = params.selection ? (ownSnapshot ? pickupData : data.slice()) : null;
   const touchedMask = params.touched ?? (params.selection ? new Uint8Array(width * height) : null);
   const size = Math.ceil(diameter) + 4;
   const center = (size - 1) / 2;

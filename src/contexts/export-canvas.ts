@@ -57,7 +57,7 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
  * stopped a change to the DISPLAY canvas from silently changing what every export
  * produced, and three gates (`e2e/export/visual-regression.spec.ts`,
  * `e2e/export/helpers.ts`, `e2e/helpers/image-comparison.ts`) would all have gone red
- * together. `CANVAS-RESOLUTION-PLAN.md` records this as D1.
+ * together. `docs/archive/CANVAS-RESOLUTION-PLAN.md` records this as D1.
  *
  * The export path is now the same shape as the PSD path, which has always been decoupled:
  * `psd-utils.ts` takes `(layers, size, documentFrame)` and rasterizes through
@@ -69,6 +69,11 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
  * by `size`. `resolveDocumentFrame()` is the shared boundary so raster and PSD exports cannot
  * disagree about frame validity or document dimensions.
  */
+/** The pixel size `renderExportCanvas` will produce for these inputs, without creating anything. */
+export function exportCanvasSize(size: Size, frame?: DocumentFrame): Size {
+  return documentFrameSize(resolveDocumentFrame(size, frame));
+}
+
 export function renderExportCanvas(layers: LayersRecord, size: Size, frame?: DocumentFrame): HTMLCanvasElement {
   const documentFrame = resolveDocumentFrame(size, frame);
   const canvas = document.createElement('canvas');

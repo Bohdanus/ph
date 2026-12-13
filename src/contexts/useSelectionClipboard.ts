@@ -13,6 +13,7 @@ import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { preflightBmpFile } from './bmp-utils.ts';
 import { readImageFromClipboard } from '../util/clipboard.ts';
+import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
 type DocumentRequestScope = { documentId: string; documentRevision: number };
@@ -244,6 +245,10 @@ export const useSelectionClipboard = () => {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
 
+    // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
+    // copied into the new layer and recorded with it. Discard the draft first, which also redraws
+    // its layer's own pixels; only the gallery's Apply commits a draft (PEWORK-261).
+    discardFilterGalleryDraftsBeforeLayerCommand();
     const snapshot = copySelectionSnapshot(activeSelection);
     if (!snapshot) return false;
 

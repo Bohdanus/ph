@@ -75,6 +75,8 @@ function documentLineOnCanvas(box: BoundingBox) {
 }
 
 test.describe('Select & Move', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     const canvas = getWorkspaceCanvas(page);

@@ -2,7 +2,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const MAIN_REF = 'refs/heads/main';
@@ -63,6 +66,24 @@ function pushPinnedSha(remote, sha, cwd, dependencies) {
   dependencies.git(['push', remote, `${sha}:${MAIN_REF}`], { cwd });
 }
 
+export const MAX_FRESH_PREFLIGHTS = 3;
+
+function defaultGuard(cwd, deps) {
+  const common = deps.git(['rev-parse', '--git-common-dir'], { cwd });
+  return createPublicationGuard({ gitCommonDir: path.resolve(cwd ?? process.cwd(), common) });
+}
+
+function outcomeResult(outcome, normalizedSha, reason, extra = {}) {
+  return { outcome, sha: normalizedSha, reason, pushes: { origin: 0, mirror: 0 }, ...extra };
+}
+
+/**
+ * The single protected publication entrypoint (PEDEC-21 publisher only). Every path goes through the same
+ * decision before any CI poll or ref write:
+ *   lease (a duplicate request is BUSY) -> fresh live refs -> ALREADY-DELIVERED (zero CI poll, zero push)
+ *   -> lineage checks -> bounded CI wait (two quiet registered snapshots; a wait ending is never permission)
+ *   -> re-read the live refs after the wait (moved: start over, bounded) -> the pinned pushes.
+ */
 export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} } = {}) {
   if (!FULL_SHA.test(sha ?? '')) throw new Error('provide the full 40-character reviewed commit SHA');
   const normalizedSha = sha.toLowerCase();
@@ -81,7 +102,26 @@ export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} 
         return { status: result.status, stdout: result.stdout, stderr: result.stderr };
       }),
   };
+  const guard = dependencies.guard ?? defaultGuard(cwd, deps);
 
+  const lease = await guard.lease(normalizedSha);
+  if (!lease.ok) return outcomeResult(OUTCOME.BUSY, normalizedSha, lease.reason);
+  try {
+    for (let attempt = 1; attempt <= MAX_FRESH_PREFLIGHTS; attempt += 1) {
+      const outcome = await publishOnce(normalizedSha, cwd, deps, guard);
+      if (outcome !== 'MOVED') return outcome;
+    }
+    return outcomeResult(
+      OUTCOME.DEFERRED,
+      normalizedSha,
+      `origin/main or mirror/main kept moving during ${MAX_FRESH_PREFLIGHTS} fresh preflights; nothing was published`
+    );
+  } finally {
+    await lease.release();
+  }
+}
+
+async function publishOnce(normalizedSha, cwd, deps, guard) {
   const resolvedSha = deps.git(['rev-parse', '--verify', `${normalizedSha}^{commit}`], { cwd }).toLowerCase();
   if (resolvedSha !== normalizedSha) throw new Error('the supplied SHA does not resolve to that exact commit');
 
@@ -90,6 +130,28 @@ export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} 
   const originSha = fetchRemoteMain('origin', initialOriginSha, cwd, deps);
   const mirrorSha = fetchRemoteMain('mirror', initialMirrorSha, cwd, deps);
 
+  const contains = (tip) => deps.gitResult(['merge-base', '--is-ancestor', normalizedSha, tip], { cwd }).status === 0;
+  const delivery = classifyDelivery({ originContains: contains(originSha), mirrorContains: contains(mirrorSha) });
+  if (delivery === OUTCOME.ALREADY_DELIVERED) {
+    return outcomeResult(
+      OUTCOME.ALREADY_DELIVERED,
+      normalizedSha,
+      'origin/main and mirror/main both contain the reviewed commit',
+      {
+        origin: originSha,
+        mirror: mirrorSha,
+      }
+    );
+  }
+
+  if (delivery === OUTCOME.RECONCILE) {
+    return outcomeResult(
+      OUTCOME.RECONCILE,
+      normalizedSha,
+      'mirror/main contains the candidate but origin/main does not; audit mirror-only history before publishing',
+      { origin: originSha, mirror: mirrorSha }
+    );
+  }
   assertAncestor(originSha, normalizedSha, 'origin/main is not an ancestor of the reviewed commit', cwd, deps);
   assertAncestor(
     mirrorSha,
@@ -99,11 +161,27 @@ export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} 
     deps
   );
 
+  // One bounded wait for the mirror CI to be idle and the prior mirror main to be registered. Origin and
+  // mirror are ONE batch: this is the only wait, before the first push, never between the two legs.
+  const ci = await guard.waitForCi({ priorMirrorSha: mirrorSha });
+  if (ci.outcome !== 'READY') {
+    return outcomeResult(ci.outcome ?? OUTCOME.DEFERRED, normalizedSha, ci.reason ?? 'CI was not proven idle', {
+      origin: originSha,
+      mirror: mirrorSha,
+    });
+  }
+  // The wait can be long: the live refs must still be what the preflight judged, else start over.
+  if (readRemoteMain('origin', cwd, deps) !== originSha || readRemoteMain('mirror', cwd, deps) !== mirrorSha) {
+    return 'MOVED';
+  }
+
+  const pushes = { origin: 0, mirror: 0 };
   if (originSha !== normalizedSha) {
     if (readRemoteMain('origin', cwd, deps) !== originSha) {
       throw new Error('origin/main moved during preflight; no refs were published');
     }
     try {
+      pushes.origin += 1;
       pushPinnedSha('origin', normalizedSha, cwd, deps);
     } catch (error) {
       const currentOriginSha = readRemoteMain('origin', cwd, deps);
@@ -141,15 +219,19 @@ export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} 
   }
   if (currentMirrorSha !== normalizedSha) {
     try {
+      pushes.mirror += 1;
       pushPinnedSha('mirror', normalizedSha, cwd, deps);
     } catch (error) {
       const currentMirrorTip = readRemoteMain('mirror', cwd, deps);
       if (currentMirrorTip === normalizedSha) {
         // The server may have accepted the update before the connection failed.
       } else if (currentMirrorTip === mirrorSha) {
-        throw new Error(
-          `mirror push failed while mirror/main remained at ${mirrorSha}; origin/main is published at ${normalizedSha}, and no mirror update was confirmed. Resolve the Git push error, then retry with the accepted origin SHA. Git error: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error }
+        // Origin is published and the mirror is untouched: a rerun pushes only the mirror leg (no origin replay).
+        return outcomeResult(
+          OUTCOME.MIRROR_PENDING,
+          normalizedSha,
+          `origin/main is published at ${normalizedSha}; the mirror push failed or was deferred (mirror/main still at ${mirrorSha}). Rerun with the same SHA to push only the mirror leg. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          { origin: normalizedSha, mirror: mirrorSha, pushes }
         );
       } else {
         throw new Error(
@@ -172,7 +254,14 @@ export async function publishMain(sha, { cwd = process.cwd(), dependencies = {} 
       `mirror/main is published at ${normalizedSha}, but origin/main moved to ${finalOriginSha}; review the new origin tip and rerun with its accepted SHA.`
     );
   }
-  return { sha: normalizedSha, origin: finalOriginSha, mirror: publishedMirrorSha };
+  return {
+    outcome: OUTCOME.PUBLISHED,
+    sha: normalizedSha,
+    origin: finalOriginSha,
+    mirror: publishedMirrorSha,
+    delivery: delivery ?? null,
+    pushes,
+  };
 }
 
 export function parseArgs(argv) {
@@ -186,7 +275,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const { sha } = parseArgs(process.argv.slice(2));
     const result = await publishMain(sha);
-    process.stdout.write(`published origin/main and mirror/main at ${result.sha}\n`);
+    const short = (value) => String(value ?? '').slice(0, 9);
+    if (result.outcome === OUTCOME.PUBLISHED) {
+      process.stdout.write(
+        `${OUTCOME.PUBLISHED}: origin/main and mirror/main at ${result.sha} (pushes: origin ${result.pushes.origin}, mirror ${result.pushes.mirror})\n`
+      );
+    } else {
+      process.stdout.write(`${result.outcome}: ${result.reason} (candidate ${short(result.sha)}; pushes: none)\n`);
+    }
+    process.exitCode = exitCodeFor(result.outcome);
   } catch (error) {
     process.stderr.write(`publish-main: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

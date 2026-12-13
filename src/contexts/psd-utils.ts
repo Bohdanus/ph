@@ -7,6 +7,7 @@ import { drawLayerSource } from './layer-renderer.ts';
 import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
 import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
+import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 
 export interface PsdDocument {
   size: Size;
@@ -40,7 +41,39 @@ function canvas2d(width: number, height: number) {
   return { canvas, ctx };
 }
 
-export async function loadPsd(buffer: ArrayBuffer): Promise<PsdDocument> {
+export interface LoadPsdOptions {
+  /**
+   * The autosave record's Background marker (`psd-background.ts`), as stored. It is checked here,
+   * and a marker that is missing, unknown or does not fit the file is ignored.
+   */
+  background?: unknown;
+}
+
+/**
+ * The PSD layer a Background marker names, if the file is exactly what `savePsd` wrote for it: a
+ * flat list of `layerCount` layers, and the named one shaped as a Background always is there. It
+ * covers the whole document from the origin, at full opacity and Fill, with normal blending and
+ * no lock, because a Background can be none of moved, faded, blended or locked. Otherwise none.
+ *
+ * A Background whose document frame was later moved (Canvas Size, Crop) no longer covers the
+ * recovered document from its origin, and recovers as an ordinary layer, as it did before.
+ */
+function markedBackgroundLayer(children: PsdLayer[], marker: PsdBackgroundMarker, size: Size): PsdLayer | undefined {
+  if (children.length !== marker.layerCount || children.some((child) => child.children)) return undefined;
+  const layer = children[marker.backgroundIndex];
+  if (!layer) return undefined;
+  const coversDocument =
+    (layer.left ?? 0) === 0 && (layer.top ?? 0) === 0 && layer.right === size.width && layer.bottom === size.height;
+  const plain =
+    (layer.opacity ?? 1) === 1 &&
+    (layer.fillOpacity ?? 1) === 1 &&
+    (layer.blendMode ?? 'normal') === 'normal' &&
+    !layer.transparencyProtected &&
+    !Object.values(layer.protected ?? {}).some(Boolean);
+  return coversDocument && plain ? layer : undefined;
+}
+
+export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
   if (buffer.byteLength < 26) throw new Error('Invalid PSD header');
   const header = new DataView(buffer);
   if (header.getUint32(0) !== 0x38425053 || header.getUint16(4) !== 1) {
@@ -61,6 +94,8 @@ export async function loadPsd(buffer: ArrayBuffer): Promise<PsdDocument> {
     log: (...messages: unknown[]) => warnings.push(`PSD reader: ${messages.join(' ')}`),
   });
   if (psd.colorMode === 1) warnings.push('Grayscale PSD converted to RGB.');
+  const marker = readPsdBackgroundMarker(options.background);
+  const backgroundLayer = marker ? markedBackgroundLayer(psd.children ?? [], marker, size) : undefined;
   let pixels = size.width * size.height;
   let count = 0;
   function visit(children: PsdLayer[], visible = true, opacity = 1, locked = false) {
@@ -135,6 +170,28 @@ export async function loadPsd(buffer: ArrayBuffer): Promise<PsdDocument> {
       const blendMode = blendModes[source.blendMode ?? 'normal'];
       if (!blendMode) warn(`Blend mode "${source.blendMode}" is unsupported; using normal.`);
       const id = uuidv4();
+      // The autosave record's Background (PEWORK-259) comes back as the Background: the document's
+      // backing image, sized by the document and pinned to its origin, as an opened image makes it.
+      if (source === backgroundLayer && canvas.width === size.width && canvas.height === size.height) {
+        layers[id] = {
+          id,
+          name,
+          bitmap: canvas,
+          tmpCanvas: null,
+          isBedrock: true,
+          visible: nextVisible,
+          opacity: 1,
+          fillOpacity: 1,
+          locked: false,
+          blendMode: 'source-over',
+          order: Object.keys(layers).length,
+          pos: { x: 0, y: 0, ...size },
+          presentationBounds: null,
+          source: { kind: 'image', bitmap: canvas, name, isBedrock: true, size: { ...size } },
+          operations: [],
+        };
+        continue;
+      }
       // The flattened composite is a raster preview of the whole document:
       // the runtime snapshot is not bedrock, while its source is bedrock so
       // replay can retain the imported document frame without treating the
@@ -206,7 +263,7 @@ export async function savePsd(
   const documentFrame = resolveDocumentFrame(size, frame);
   const exportSize = documentFrameSize(documentFrame);
   validateSize(exportSize);
-  const sorted = Object.values(layers).sort((a, b) => a.order - b.order);
+  const sorted = psdLayerOrder(layers);
   if (sorted.length > 2000) throw new Error('PSD has too many layers (maximum 2000)');
   let pixels = exportSize.width * exportSize.height;
   const prepared = sorted.map((layer) => {

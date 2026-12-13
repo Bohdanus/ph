@@ -210,6 +210,8 @@ const slabEdgePoint = async (page: Page): Promise<{ x: number; y: number }> => {
 };
 
 test.describe('the Color Sampler tool', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     // The app seeds a Blank document on load, so this waits for the document that already exists
     // rather than creating one, and the composition poll is what proves the canvas is live.

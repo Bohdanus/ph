@@ -22,6 +22,8 @@ const expectRulerActive = async (page: Page) => {
 };
 
 test.describe('the Ruler tool', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     // The app seeds a Blank document on load, so this waits for the document that already exists
     // rather than creating one: there is no "create" gesture to get wrong, and the composition

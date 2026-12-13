@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { isEqual } from 'lodash-es';
 import { useStore } from './StoreContext.tsx';
 import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
@@ -11,6 +12,7 @@ import {
   type Layer,
   type LayerId,
   type LayerOperationArgs,
+  type LayerPreviewRecord,
   type LayersRecord,
   type ToolLayerSource,
 } from './layer-types.ts';
@@ -22,9 +24,14 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
-import { drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import {
+  discardFilterGalleryDraftsBeforeLayerCommand,
+  filterGalleryDraftPreviews,
+} from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
@@ -88,6 +95,7 @@ import {
   documentFrameFromSize,
   documentFrameSize,
   isValidDocumentFrame,
+  type DocumentFrame,
 } from './document-frame.ts';
 import {
   documentAffineToLayerLocal,
@@ -108,9 +116,21 @@ const SMALL_CAPS_PRESENTATION_RETRY_BASE_DELAY_MS = 250;
 const SMALL_CAPS_PRESENTATION_RETRY_MAX_DELAY_MS = 2_000;
 const smallCapsDraftOnLastPaintByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
 
+export type ExpectedLayerPreview = Readonly<{
+  /** Exact preview record the caller is authorized to publish. */
+  record: LayerPreviewRecord;
+  layerId: LayerId;
+  documentId: string;
+  documentRevision: number;
+  branchRevision: number;
+  historyIndex: number;
+}>;
+
 export type LayerEditParams = {
   id?: LayerId | null;
   toolArgs: ToolArgs;
+  /** Strict cache-commit path. A stale token refuses without changing any preview. */
+  expectedPreview?: ExpectedLayerPreview;
 };
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
@@ -298,6 +318,23 @@ export const useLayers = () => {
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
+  // One slot: the Sample All Layers composite of the committed layers record a stroke is
+  // previewing against. Every pointer move of a stroke reuses it; the next commit replaces the
+  // record and the next stroke rebuilds it.
+  const documentSampleRef = useRef<{
+    layers: LayersRecord;
+    frame: DocumentFrame;
+    sample: DocumentSample | null;
+  } | null>(null);
+  const documentSampleFor = (layersRecord: LayersRecord, frame: DocumentFrame): DocumentSample | undefined => {
+    const cached = documentSampleRef.current;
+    if (cached && cached.layers === layersRecord && documentFrameEquals(cached.frame, frame)) {
+      return cached.sample ?? undefined;
+    }
+    const sample = composeDocumentSample(getSortedLayersArray(layersRecord), frame);
+    documentSampleRef.current = { layers: layersRecord, frame, sample };
+    return sample ?? undefined;
+  };
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -468,6 +505,8 @@ export const useLayers = () => {
       }
 
       if (renderSnapshotIsCurrent(current)) {
+        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+        discardFilterGalleryDraftsBeforeLayerCommand();
         const committed = commitDirtyTool(false, undefined, { baseLayers: current.layers });
         if (committed === null) return;
         currentLayers = committed;
@@ -536,8 +575,11 @@ export const useLayers = () => {
       // commit would be a no-op. Skip that stale closure and let the append below
       // use the live layer record after raster materialization. A staged preview
       // still requires a current render because its writer publishes a full map.
-      if (renderIsCurrent && commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null)
-        return false;
+      if (renderIsCurrent) {
+        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+        discardFilterGalleryDraftsBeforeLayerCommand();
+        if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
+      }
     }
 
     const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
@@ -764,11 +806,13 @@ export const useLayers = () => {
   const updateLayerByTool = async ({
     id = activeLayerId,
     toolArgs: inputToolArgs,
+    expectedPreview,
   }: LayerEditParams): Promise<boolean> => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
       if (
+        !expectedPreview &&
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
@@ -808,6 +852,35 @@ export const useLayers = () => {
       return refuse();
     }
 
+    if (expectedPreview) {
+      const currentLayer = initialState.layers[id];
+      const record = expectedPreview.record;
+      const currentPreview = previewLayersRef.current[id];
+      const raster = record.layer.tmpCanvas;
+      if (
+        expectedPreview.layerId !== id ||
+        initialState.activeLayerId !== id ||
+        initialState.documentId !== expectedPreview.documentId ||
+        initialState.documentRevision !== expectedPreview.documentRevision ||
+        (initialState.branchRevision ?? 0) !== expectedPreview.branchRevision ||
+        initialState.historyIndex !== expectedPreview.historyIndex ||
+        currentPreview !== record ||
+        record.toolArgs?.toolName !== 'filter' ||
+        !isEqual(record.toolArgs, toolArgs) ||
+        !record.baseLayer ||
+        !currentLayer ||
+        !sameLayerMaterializationInputs(record.baseLayer, currentLayer) ||
+        !raster ||
+        raster.width <= 0 ||
+        raster.height <= 0
+      ) {
+        // A strict cache commit never falls back to the current layer and never clears the slot
+        // when its ownership token has gone stale. The caller may safely retry only through a
+        // separately authorized recompute after it revalidates the draft.
+        return false;
+      }
+    }
+
     // Whole-document merging is not a transparent step inside a tool, and there is
     // no processor flag that asks for one: `mergeAllLayers` below is reached by the
     // user pressing `Merge all` in `ToolbarsRight/Move/Reposition.tsx` or
@@ -816,9 +889,12 @@ export const useLayers = () => {
     // only two tests could reach, by mutating the `toolProcessors` record at
     // runtime — a branch nothing verified.
 
-    // should mark layer dirty
-    if (!tempUpdateLayer({ id, toolArgs })) return refuse();
-    ownsStagedPreview = true;
+    // A strict Filter Gallery commit publishes the record already in the owned preview slot.
+    // Ordinary tool commits still stage their raster through `tempUpdateLayer` as before.
+    if (!expectedPreview) {
+      if (!tempUpdateLayer({ id, toolArgs })) return refuse();
+      ownsStagedPreview = true;
+    }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
     // function records ONE `TOOL_ACTION` entry, for ONE layer, so no other layer's pixels may
     // ride out in the record it is about to publish.
@@ -1240,11 +1316,21 @@ export const useLayers = () => {
     const pendingPresentations = new Map<LayerId, Layer>();
 
     const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+    // A Filter Gallery draft is not a pending edit: only its Apply commits it (PEWORK-240). An
+    // unscoped flush that did not discard it first (export, the autosave snapshot) leaves the
+    // exact record an open gallery's draft installed out of the layers it returns and the history
+    // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
+    const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
+    const keptGalleryDrafts: Record<LayerId, LayerPreviewRecord> = {};
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
       // state on this caller's history entry.
       if (ownedLayerId && id !== ownedLayerId) continue;
+      if (galleryDrafts?.has(preview)) {
+        keptGalleryDrafts[id] = preview;
+        continue;
+      }
       // The publication boundary, not a second copy of the preview guard: `commitDirtyTool` is
       // reached from the tool switch, the merge and the new-document paths as well as from
       // `updateLayerByTool`, so this is where a preview that no longer renders stops becoming a
@@ -1305,7 +1391,7 @@ export const useLayers = () => {
     // Autosave snapshots preserve previews because they return layers without publishing history.
     if (!preservePreviewState) {
       if (ownedLayerId) delete previewLayersRef.current[ownedLayerId];
-      else previewLayersRef.current = {};
+      else previewLayersRef.current = keptGalleryDrafts;
     }
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
@@ -1780,8 +1866,21 @@ export const useLayers = () => {
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
       input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
+      // Sample All Layers reads the COMMITTED document (previews live outside state), so every
+      // preview of a stroke and its commit see the same stroke-start composite.
+      const documentSample =
+        input && requiresDocumentSample(toolArgs as unknown as Record<string, unknown>)
+          ? documentSampleFor(
+              currentState.layers,
+              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
+            )
+          : undefined;
       const processorParams: ProcessorToolParams | CreatorToolParams = input
-        ? ({ bitmap: input.bitmap, size: input.rasterSize } as ProcessorToolParams)
+        ? ({
+            bitmap: input.bitmap,
+            size: input.rasterSize,
+            ...(documentSample ? { documentSample } : {}),
+          } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
     } catch (error) {
@@ -2264,6 +2363,8 @@ export const useLayers = () => {
       return null;
     }
 
+    // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+    discardFilterGalleryDraftsBeforeLayerCommand();
     const currentLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
     if (currentLayers === null) return null;
 
@@ -2414,7 +2515,9 @@ export const useLayers = () => {
     let sourcePosition: Layer['pos'] | null = null;
     try {
       // Flush a completed preview before capturing the source pixels. An open
-      // gesture was refused above because its draft still belongs to its owner.
+      // gesture was refused above because its draft still belongs to its owner, and a
+      // Filter Gallery draft is discarded, not flushed: only its Apply commits it (PEWORK-261).
+      discardFilterGalleryDraftsBeforeLayerCommand();
       const committedLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
       if (committedLayers === null) return null;
 

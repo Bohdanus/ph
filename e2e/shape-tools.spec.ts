@@ -347,6 +347,8 @@ async function captureShapeThumbnail(page: Page, testInfo: TestInfo, name: strin
 }
 
 test.describe('Shape tools', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
@@ -848,6 +850,8 @@ const regionChanged = async (page: Page, clip: ViewportClip, baseline: Buffer): 
  * the dialog is answered.
  */
 test.describe('Shape click dialog', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

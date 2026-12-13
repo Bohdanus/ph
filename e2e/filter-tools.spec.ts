@@ -201,6 +201,8 @@ async function openColorsPanel(page: Page): Promise<void> {
 }
 
 test.describe('Adjustment tools', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

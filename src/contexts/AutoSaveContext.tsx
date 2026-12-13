@@ -10,10 +10,12 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { useStore } from './StoreContext.tsx';
+import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
+import { psdBackgroundMarker } from './psd-background.ts';
 import { loadAutosave, saveAutosave, clearAutosave, isAutosaveAvailable } from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
 import { textLayerEditTarget } from './text-layer-edit.ts';
@@ -23,6 +25,10 @@ import type { TextToolArgs } from '../tools/text.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
+// Backoff for retrying a failed startup read of the stored slot (PEWORK-66): doubles from the base up
+// to the cap, for as long as the provider is mounted.
+const STARTUP_READ_RETRY_BASE_MS = 500;
+const STARTUP_READ_RETRY_MAX_MS = 30_000;
 
 /** Whether two records describe the same stored copy, not merely the same document. */
 function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
@@ -138,17 +144,34 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const { setImageFromUpload } = useApp();
   const setImageFromUploadRef = useRef(setImageFromUpload);
+  const { confirmDiscard } = useUnsavedChanges();
+  const confirmDiscardRef = useRef(confirmDiscard);
 
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
   const [isCheckingAutosave, setIsCheckingAutosave] = useState(() => isAutosaveAvailable());
-  // Read by the save effect without becoming its dependency: the check finishing must not restart the
-  // save debounce.
-  const isCheckingAutosaveRef = useRef(isCheckingAutosave);
-  useLayoutEffect(() => {
-    isCheckingAutosaveRef.current = isCheckingAutosave;
-  }, [isCheckingAutosave]);
+  // PEWORK-66: the stored slot may hold a copy from an earlier session that the user has not been able
+  // to act on yet. While this hold is set, nothing in this session may overwrite or delete that slot:
+  // no autosave write and no clear on Save, Text Cancel or a document switch. It is set from mount
+  // until a startup read succeeds (a failed read is retried and keeps it), and stays set if the check
+  // found a copy while the current document already had unsaved work (the offer arrived after the work
+  // began, so editing on was not a choice made with the offer in view). It is lifted when a read
+  // confirms the slot is empty, when the offer
+  // appears before any unsaved work, on a Recover that opens the copy, and on a Dismiss that deleted
+  // it. Lifting it re-runs the save effect, so work made during the hold is then saved normally.
+  const [recoveryHold, setRecoveryHoldState] = useState(() => isAutosaveAvailable());
+  const recoveryHoldRef = useRef(recoveryHold);
+  // Set when the check found a copy: the save effect of the commit that shows the offer decides the
+  // hold from that commit's own `hasUnsavedWork` (a ref read in the promise could be one commit old).
+  const decideHoldRef = useRef(false);
+  const setRecoveryHold = useCallback((value: boolean) => {
+    recoveryHoldRef.current = value;
+    setRecoveryHoldState(value);
+  }, []);
   const [pendingAutosave, setPendingAutosave] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  // The discard question is its own modal; two open focus-trapping dialogs pull focus from each other
+  // without end, so the offer steps aside while it is asked and returns if the answer is no.
+  const [askingDiscard, setAskingDiscard] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -200,6 +223,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     };
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
+    confirmDiscardRef.current = confirmDiscard;
   }, [
     hasImage,
     hasUnsavedChanges,
@@ -216,29 +240,48 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     layers,
     getLayersForAutosave,
     setImageFromUpload,
+    confirmDiscard,
   ]);
 
   useEffect(() => {
     if (!isAutosaveAvailable()) return;
     let cancelled = false;
-    loadAutosave()
-      .then((record) => {
-        if (!cancelled && record) {
-          setAutosaveMetadata(record.metadata);
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let failures = 0;
+    // A failed read says nothing about the slot: a copy may be there that the user has not been
+    // offered. So a failure ends only the visible check (the editor must not wait on storage) and keeps
+    // the hold: no write and no clear until a read succeeds. The read is retried with a capped backoff;
+    // a retry that finds the copy offers it exactly as a first read would, and one that confirms the
+    // slot is empty lifts the hold.
+    const check = () => {
+      loadAutosave().then(
+        (record) => {
+          if (cancelled) return;
+          setIsCheckingAutosave(false);
+          if (record) {
+            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
+            decideHoldRef.current = true;
+            setAutosaveMetadata(record.metadata);
+          } else {
+            setRecoveryHold(false);
+          }
+        },
+        (error) => {
+          if (cancelled) return;
+          if (failures === 0) console.error('AutoSave: Failed to check for existing autosave', error);
+          setIsCheckingAutosave(false);
+          const delay = Math.min(STARTUP_READ_RETRY_BASE_MS * 2 ** failures, STARTUP_READ_RETRY_MAX_MS);
+          failures += 1;
+          retryTimer = setTimeout(check, delay);
         }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          console.error('AutoSave: Failed to check for existing autosave', error);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsCheckingAutosave(false);
-      });
+      );
+    };
+    check();
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
     };
-  }, []);
+  }, [setRecoveryHold]);
 
   const dirtyKey = useVersionedDirtyKey(
     hasImage,
@@ -256,6 +299,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   }, [dirtyKey, hasUnsavedWork]);
 
   useEffect(() => {
+    // The offer of a found copy is in this commit: without unsaved work here, the user sees the offer
+    // before any work begins, so the ordinary rule applies (editing on replaces the copy).
+    // Only the ref is lifted: this same run then proceeds unheld, so no re-render is needed, and the
+    // `recoveryHold` state (which exists only to re-run this effect) may stay stale-true harmlessly.
+    if (decideHoldRef.current && autosaveMetadata) {
+      decideHoldRef.current = false;
+      if (!hasUnsavedWork) recoveryHoldRef.current = false;
+    }
+
     if (!hasImage) {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -279,9 +331,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // from a crashed previous session is preserved until the user acts on it.
         const wasDirty = prevHadUnsavedWorkRef.current;
         const documentChanged = prevDocumentIdRef.current !== documentId;
-        // Until the startup check has finished, a stored copy may exist that the user has not been
-        // offered yet; replacing the document then must not delete it unseen.
-        if (wasDirty || (documentChanged && !isCheckingAutosaveRef.current)) {
+        // During the recovery hold the slot holds a copy the user has not been able to act on (it may
+        // not even have been offered yet): neither a Save, a Text Cancel nor a document switch may
+        // delete it. This session never wrote the slot during the hold, so there is nothing of its own
+        // to retire.
+        if (!recoveryHoldRef.current && (wasDirty || documentChanged)) {
           void clearStoredAutosave().catch((error) => {
             console.error('AutoSave: Failed to clear stored autosave', error);
           });
@@ -295,6 +349,16 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
     prevHadUnsavedWorkRef.current = true;
     prevDocumentIdRef.current = documentId;
+
+    // No write may replace a copy under the recovery hold. The work stays dirty and unsaved here; when
+    // the hold is lifted this effect runs again (`recoveryHold` is a dependency) and schedules it.
+    if (recoveryHoldRef.current) {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      return;
+    }
 
     if (dirtyKey === lastSavedVersionRef.current) return;
 
@@ -331,10 +395,19 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     } else {
       schedule(AUTOSAVE_DEBOUNCE_MS);
     }
-  }, [dirtyKey, hasImage, hasUnsavedWork, textDraftKey, autosaveMetadata, documentId, clearStoredAutosave]);
+  }, [
+    dirtyKey,
+    hasImage,
+    hasUnsavedWork,
+    textDraftKey,
+    autosaveMetadata,
+    documentId,
+    clearStoredAutosave,
+    recoveryHold,
+  ]);
 
   const performAutosave = useCallback(() => {
-    if (recoveringRef.current) return;
+    if (recoveringRef.current || recoveryHoldRef.current) return;
     if (!hasUnsavedWorkRef.current) {
       setPendingAutosave(false);
       return;
@@ -368,6 +441,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       setPendingAutosave(false);
       return;
     }
+    // The PSD cannot say which layer is the Background, so the record says it beside the PSD.
+    const background = psdBackgroundMarker(autosaveLayers);
 
     void Promise.resolve()
       .then(() => savePsd(autosaveLayers, currentStore.totalSize, currentStore.documentFrame))
@@ -391,6 +466,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           totalSize: currentStore.totalSize,
           documentFrame: currentStore.documentFrame,
           savedAt: Date.now(),
+          ...(background ? { background } : {}),
         };
         await enqueueStorageOperation(async () => {
           if (
@@ -439,6 +515,16 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const recoverFromAutosave = useCallback(async () => {
     if (!autosaveMetadata || recoveringRef.current) return;
+    // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
+    // it silently would lose it: ask exactly as opening any other document does.
+    setAskingDiscard(true);
+    let discard: boolean;
+    try {
+      discard = await confirmDiscardRef.current('open-document');
+    } finally {
+      setAskingDiscard(false);
+    }
+    if (!discard || recoveringRef.current) return;
 
     // Any document replacement the user starts after this point wins over this recovery.
     const startedAtRevision = documentImportRevision();
@@ -449,7 +535,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       const record = await loadAutosave();
       if (!record) return;
 
-      const { size, layers: psdLayers, warnings } = await loadPsd(record.buffer);
+      const {
+        size,
+        layers: psdLayers,
+        warnings,
+      } = await loadPsd(record.buffer, {
+        background: record.metadata.background,
+      });
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
@@ -458,14 +550,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         { hasUnsavedChanges: true, startedAtRevision }
       );
       // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
-      if (opened) setAutosaveMetadata(null);
+      if (opened) {
+        setAutosaveMetadata(null);
+        setRecoveryHold(false);
+      }
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
       recoveringRef.current = false;
       setRecovering(false);
     }
-  }, [autosaveMetadata]);
+  }, [autosaveMetadata, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
@@ -487,11 +582,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         if (record) await clearAutosave();
       });
       setAutosaveMetadata(newerCopy);
+      // The offered copy is gone; a newer one (written elsewhere) keeps the hold as it was.
+      if (newerCopy === null) setRecoveryHold(false);
     } catch (error) {
       console.error('AutoSave: Failed to dismiss recovery copy', error);
       setDismissError('Could not clear the recovery copy. Please try again.');
     }
-  }, [autosaveMetadata, enqueueStorageOperation]);
+  }, [autosaveMetadata, enqueueStorageOperation, setRecoveryHold]);
 
   const value = useMemo<AutoSaveContextType>(
     () => ({
@@ -517,7 +614,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   return (
     <AutoSaveContext.Provider value={value}>
       {children}
-      {autosaveMetadata && (
+      {autosaveMetadata && !askingDiscard && (
         <AutoSaveRecoveryBanner
           metadata={autosaveMetadata}
           recovering={recovering}

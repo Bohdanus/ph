@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeCanvas, readPsd, writePsd, type Layer as PsdLayer, type PixelData } from 'ag-psd';
 
 import { loadPsd, savePsd } from '../psd-utils.ts';
+import { psdBackgroundMarker } from '../psd-background.ts';
 import { MAX_PSD_PIXELS } from '../../util/raster-limits.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { Layer } from '../layer-types.ts';
@@ -740,5 +741,194 @@ describe('PSD codec binary roundtrip', () => {
     const saved = readPsd(await savePsd(result.layers, result.size), { useImageData: true });
     expect(Array.from(saved.children![0].imageData!.data)).toEqual([25, 50, 75, 255]);
     expect(saved.children![0].placedLayer).toBeUndefined();
+  });
+});
+
+/**
+ * PEWORK-259: the autosave record carries a versioned marker naming its Background, and recovery
+ * hands it to `loadPsd`. Only the layer the marker names, in a file shaped as `savePsd` wrote it,
+ * comes back as the Background. A layer's name or lock never makes one, and without the marker
+ * (an older record, or the same bytes opened as a PSD file) the document loads as before.
+ */
+describe('loadPsd with the autosave Background marker', () => {
+  const SIZE = { width: 3, height: 2 };
+  const BACKGROUND_PIXELS = [
+    10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255,
+  ];
+
+  function backgroundLayer(): Layer {
+    const bitmap = raster({ width: 3, height: 2, data: new Uint8ClampedArray(BACKGROUND_PIXELS) });
+    return layer({
+      id: 'background',
+      name: 'landscape.jpg',
+      isBedrock: true,
+      bitmap,
+      order: 0,
+      pos: { x: 0, y: 0, ...SIZE },
+      source: { kind: 'image', bitmap, name: 'landscape.jpg', isBedrock: true, size: { ...SIZE } },
+    });
+  }
+  const topLayer = () =>
+    layer({ id: 'top', name: 'Top', order: 1, locked: true, pos: { x: 1, y: 0, width: 1, height: 1 } });
+  /** What a loaded layer is, without its fresh id and its raster object. */
+  const shape = (layers: Record<string, Layer>) =>
+    Object.values(layers)
+      .sort((a, b) => a.order - b.order)
+      .map(({ name, isBedrock, locked, visible, opacity, blendMode, order, pos, source }) => ({
+        name,
+        isBedrock,
+        locked,
+        visible,
+        opacity,
+        blendMode,
+        order,
+        pos,
+        sourceIsBedrock: source?.kind === 'image' ? (source.isBedrock ?? false) : undefined,
+      }));
+  const pixelsOf = (entry: Layer) => {
+    const canvas = entry.bitmap as HTMLCanvasElement;
+    return Array.from(canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data);
+  };
+
+  it('round-trips the Background as the Background, with its pixels, beside an ordinary locked layer', async () => {
+    const layers = { background: backgroundLayer(), top: topLayer() };
+    const marker = psdBackgroundMarker(layers);
+    expect(marker).toEqual({ version: 1, layerCount: 2, backgroundIndex: 0 });
+
+    const loaded = await loadPsd(await savePsd(layers, SIZE), { background: marker });
+
+    const [background, top] = Object.values(loaded.layers).sort((a, b) => a.order - b.order);
+    expect(background).toMatchObject({
+      name: 'landscape.jpg',
+      isBedrock: true,
+      locked: false,
+      opacity: 1,
+      fillOpacity: 1,
+      blendMode: 'source-over',
+      order: 0,
+      pos: { x: 0, y: 0, ...SIZE },
+      source: { kind: 'image', name: 'landscape.jpg', isBedrock: true, size: SIZE },
+    });
+    expect((background!.source as { bitmap: unknown }).bitmap).toBe(background!.bitmap);
+    expect(pixelsOf(background!)).toEqual(BACKGROUND_PIXELS);
+    expect(top).toMatchObject({
+      name: 'Top',
+      isBedrock: false,
+      locked: true,
+      pos: { x: 1, y: 0, width: 1, height: 1 },
+    });
+
+    // A second autosave of the recovered document writes the same marker and recovers the same way.
+    const again = await loadPsd(await savePsd(loaded.layers, loaded.size), {
+      background: psdBackgroundMarker(loaded.layers),
+    });
+    expect(shape(again.layers)).toEqual(shape(loaded.layers));
+  });
+
+  it('loads the same bytes without the marker as before: no Background (an older record, or File > Open)', async () => {
+    const layers = { background: backgroundLayer(), top: topLayer() };
+    const buffer = await savePsd(layers, SIZE);
+
+    const loaded = await loadPsd(buffer);
+
+    expect(shape(loaded.layers).map(({ isBedrock }) => isBedrock)).toEqual([false, false]);
+    expect(shape(loaded.layers)[0]).toMatchObject({ name: 'landscape.jpg', pos: { x: 0, y: 0, ...SIZE } });
+  });
+
+  it('control: an ordinary locked bottom layer named “Background” is never promoted by its name or its lock', async () => {
+    const bitmap = raster({ width: 3, height: 2, data: new Uint8ClampedArray(BACKGROUND_PIXELS) });
+    const named = layer({
+      id: 'named',
+      name: 'Background',
+      locked: true,
+      bitmap,
+      order: 0,
+      pos: { x: 0, y: 0, ...SIZE },
+    });
+    const layers = { named, top: topLayer() };
+    expect(psdBackgroundMarker(layers), 'the writer names no Background').toBeUndefined();
+    const buffer = await savePsd(layers, SIZE);
+
+    expect(shape((await loadPsd(buffer)).layers)[0]).toMatchObject({
+      name: 'Background',
+      isBedrock: false,
+      locked: true,
+    });
+    // Even a marker that names it does not: a Background is never locked.
+    const forged = await loadPsd(buffer, { background: { version: 1, layerCount: 2, backgroundIndex: 0 } });
+    expect(shape(forged.layers)[0]).toMatchObject({ name: 'Background', isBedrock: false, locked: true });
+  });
+
+  it.each([
+    ['names more layers than the file has', { version: 1, layerCount: 3, backgroundIndex: 0 }],
+    ['names the wrong layer', { version: 1, layerCount: 2, backgroundIndex: 1 }],
+    ['has an unknown version', { version: 2, layerCount: 2, backgroundIndex: 0 }],
+    ['is malformed', { version: 1, layerCount: 2 }],
+  ])('ignores a marker that %s, and loads as without one', async (_label, background) => {
+    const layers = { background: backgroundLayer(), top: topLayer() };
+    const buffer = await savePsd(layers, SIZE);
+
+    const loaded = await loadPsd(buffer, { background });
+
+    expect(shape(loaded.layers)).toEqual(shape((await loadPsd(buffer)).layers));
+    expect(shape(loaded.layers).some(({ isBedrock }) => isBedrock)).toBe(false);
+  });
+
+  it.each([
+    ['grown by Canvas Size, the image on the right', { x: -1, y: 0, width: 4, height: 2 }],
+    ['moved without changing its size', { x: -1, y: 0, width: 3, height: 2 }],
+  ])(
+    'ignores the marker when the frame was %s: the Background no longer covers the document from its origin',
+    async (_label, frame) => {
+      const layers = { background: backgroundLayer(), top: topLayer() };
+      const buffer = await savePsd(layers, SIZE, frame);
+
+      const loaded = await loadPsd(buffer, { background: psdBackgroundMarker(layers) });
+
+      expect(loaded.size).toEqual({ width: frame.width, height: frame.height });
+      expect(shape(loaded.layers)).toEqual(shape((await loadPsd(buffer)).layers));
+      expect(shape(loaded.layers)[0]).toMatchObject({ isBedrock: false, pos: { x: 1, y: 0, ...SIZE } });
+    }
+  );
+
+  it.each([
+    ['faded', { opacity: 0.5 }],
+    ['at a lower Fill', { fillOpacity: 0.5 }],
+    ['blended', { blendMode: 'multiply' as const }],
+  ])('ignores a marker naming a full-frame layer that is %s, which a Background never is', async (_label, patch) => {
+    const bitmap = raster({ width: 3, height: 2, data: new Uint8ClampedArray(BACKGROUND_PIXELS) });
+    const layers = {
+      bottom: layer({ id: 'bottom', name: 'Bottom', bitmap, order: 0, pos: { x: 0, y: 0, ...SIZE }, ...patch }),
+      top: topLayer(),
+    };
+    const buffer = await savePsd(layers, SIZE);
+
+    const loaded = await loadPsd(buffer, { background: { version: 1, layerCount: 2, backgroundIndex: 0 } });
+
+    expect(shape(loaded.layers)).toEqual(shape((await loadPsd(buffer)).layers));
+    expect(shape(loaded.layers)[0]).toMatchObject({ name: 'Bottom', isBedrock: false });
+  });
+
+  it('ignores the marker for a grouped third-party PSD, which `savePsd` never writes', async () => {
+    const buffer = await writePsd(
+      {
+        width: 3,
+        height: 2,
+        children: [
+          {
+            name: 'Background',
+            left: 0,
+            top: 0,
+            imageData: { width: 3, height: 2, data: new Uint8ClampedArray(BACKGROUND_PIXELS) },
+          },
+          { name: 'Group', children: [{ name: 'Inner', imageData: pixel(255) }] },
+        ],
+      },
+      { noBackground: true }
+    );
+
+    const loaded = await loadPsd(buffer, { background: { version: 1, layerCount: 2, backgroundIndex: 0 } });
+
+    expect(shape(loaded.layers).some(({ isBedrock }) => isBedrock)).toBe(false);
   });
 });

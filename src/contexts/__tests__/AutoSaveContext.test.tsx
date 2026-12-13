@@ -59,6 +59,7 @@ const {
   getLayersForAutosaveMock,
   currentToolState,
   setImageFromUploadMock,
+  confirmDiscardMock,
 } = vi.hoisted(() => ({
   storeState: {
     hasImage: true,
@@ -85,6 +86,7 @@ const {
   getLayersForAutosaveMock: vi.fn(),
   currentToolState: { toolArgs: { toolName: 'reposition' } as Record<string, unknown> },
   setImageFromUploadMock: vi.fn(),
+  confirmDiscardMock: vi.fn(),
 }));
 
 vi.mock('../StoreContext.tsx', () => ({
@@ -110,6 +112,10 @@ vi.mock('../StoreContext.tsx', () => ({
 
 vi.mock('../useLayer.ts', () => ({
   useLayers: () => ({ commitDirtyTool: commitDirtyToolMock, getLayersForAutosave: getLayersForAutosaveMock }),
+}));
+
+vi.mock('../UnsavedChangesContext.tsx', () => ({
+  useUnsavedChanges: () => ({ confirmDiscard: confirmDiscardMock, isDocumentDirty: () => false }),
 }));
 
 vi.mock('../useCurrentTool.tsx', () => ({
@@ -196,13 +202,17 @@ function setupCommonMocks() {
   saveAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveMock.mockResolvedValue(undefined);
   setImageFromUploadMock.mockResolvedValue(true);
+  confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
+  // Drop queued once-values a failed test left behind, so it cannot feed the next test's startup read.
+  loadAutosaveMock.mockReset();
   loadAutosaveMock.mockResolvedValue(null);
 }
 
 interface MountResult {
   api: Api;
   rerender: () => void;
+  unmount: () => void;
 }
 
 function mount(setup?: () => void): MountResult {
@@ -213,8 +223,21 @@ function mount(setup?: () => void): MountResult {
     Object.assign(api, value);
   };
   const element = () => createElement(AutoSaveProvider, null, createElement(Probe, { onReady }));
-  const { rerender: rawRerender } = render(element());
-  return { api, rerender: () => rawRerender(element()) };
+  const { rerender: rawRerender, unmount } = render(element());
+  return { api, rerender: () => rawRerender(element()), unmount };
+}
+
+/**
+ * Mount and let the startup recovery check finish (it resolves to "no stored copy" by default). No
+ * autosave may be written while that check is pending (PEWORK-66), so save-trigger cases start after it.
+ */
+async function mountChecked(setup?: () => void): Promise<MountResult> {
+  const result = mount(setup);
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+  expect(result.api.isCheckingAutosave).toBe(false);
+  return result;
 }
 
 afterEach(() => {
@@ -271,7 +294,7 @@ describe('AutoSaveProvider: save trigger', () => {
   });
 
   it('debounces saves for 1 second', async () => {
-    mount(() => {
+    await mountChecked(() => {
       storeState.hasUnsavedChanges = true;
     });
 
@@ -286,8 +309,47 @@ describe('AutoSaveProvider: save trigger', () => {
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
   });
 
+  it('writes the Background marker beside the PSD, and none for a document without a Background (PEWORK-259)', async () => {
+    const background = { id: 'background', order: 0, isBedrock: true } as unknown as Layer;
+    const top = { id: 'top', order: 1, isBedrock: false } as unknown as Layer;
+    getLayersForAutosaveMock.mockReturnValue({ top, background });
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+
+    expect(savePsdMock).toHaveBeenCalledWith({ top, background }, storeState.totalSize, storeState.documentFrame);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
+      version: 1,
+      layerCount: 2,
+      backgroundIndex: 0,
+    });
+  });
+
+  it('writes no Background marker for a document whose bottom layer is ordinary', async () => {
+    getLayersForAutosaveMock.mockReturnValue({
+      named: { id: 'named', name: 'Background', order: 0, isBedrock: false, locked: true } as unknown as Layer,
+    });
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata).not.toHaveProperty('background');
+  });
+
   it('debounces and saves active text drafts without a committed document change', async () => {
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.toolName = 'text';
       currentToolState.toolArgs = {
         toolName: 'text',
@@ -324,7 +386,7 @@ describe('AutoSaveProvider: save trigger', () => {
   });
 
   it('does not autosave an untouched text placeholder', async () => {
-    mount(() => {
+    await mountChecked(() => {
       storeState.toolName = 'text';
       currentToolState.toolArgs = {
         toolName: 'text',
@@ -358,7 +420,7 @@ describe('AutoSaveProvider: save trigger', () => {
     const pos = { x: 120, y: 75, width: 100, height: 40 };
     const layer = createTextLayer(sourceArgs, pos);
 
-    mount(() => {
+    await mountChecked(() => {
       storeState.toolName = 'text';
       storeState.layers = { [layer.id]: layer };
       currentToolState.toolArgs = {
@@ -392,7 +454,7 @@ describe('AutoSaveProvider: save trigger', () => {
     const pos = { x: 120, y: 75, width: 100, height: 40 };
     const layer = createTextLayer(sourceArgs, pos);
 
-    mount(() => {
+    await mountChecked(() => {
       storeState.toolName = 'text';
       storeState.layers = { [layer.id]: layer };
       currentToolState.toolArgs = {
@@ -413,7 +475,7 @@ describe('AutoSaveProvider: save trigger', () => {
   });
 
   it('clears an autosave when an uncommitted text draft is cancelled', async () => {
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.toolName = 'text';
       currentToolState.toolArgs = {
         toolName: 'text',
@@ -446,7 +508,7 @@ describe('AutoSaveProvider: save trigger', () => {
           finishSerialization = resolve;
         })
     );
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.toolName = 'text';
       currentToolState.toolArgs = {
         toolName: 'text',
@@ -486,7 +548,7 @@ describe('AutoSaveProvider: save trigger', () => {
           finishStorageWrite = resolve;
         })
     );
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.toolName = 'text';
       currentToolState.toolArgs = {
         toolName: 'text',
@@ -547,7 +609,7 @@ describe('AutoSaveProvider: save trigger', () => {
         })
     );
 
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.hasUnsavedChanges = true;
       storeState.historyIndex = 0;
     });
@@ -614,7 +676,7 @@ describe('AutoSaveProvider: save trigger', () => {
         storedHistoryIndex = metadata.historyIndex;
       });
 
-    const { rerender } = mount(() => {
+    const { rerender } = await mountChecked(() => {
       storeState.hasUnsavedChanges = true;
       storeState.historyIndex = 0;
     });
@@ -652,8 +714,8 @@ describe('AutoSaveProvider: save trigger', () => {
     expect(storedHistoryIndex).toBe(0);
   });
 
-  it('does not save when hasImage is false', () => {
-    mount(() => {
+  it('does not save when hasImage is false', async () => {
+    await mountChecked(() => {
       storeState.hasImage = false;
       storeState.hasUnsavedChanges = true;
     });
@@ -664,8 +726,8 @@ describe('AutoSaveProvider: save trigger', () => {
     expect(saveAutosaveMock).not.toHaveBeenCalled();
   });
 
-  it('does not save when hasUnsavedChanges is false', () => {
-    mount();
+  it('does not save when hasUnsavedChanges is false', async () => {
+    await mountChecked();
 
     act(() => {
       vi.advanceTimersByTime(2000);
@@ -676,7 +738,7 @@ describe('AutoSaveProvider: save trigger', () => {
   it('clears autosave and resets metadata when saved', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     vi.useFakeTimers();
-    const { api, rerender } = mount();
+    const { api, rerender } = await mountChecked();
 
     await act(async () => {
       await Promise.resolve();
@@ -708,7 +770,7 @@ describe('AutoSaveProvider: save trigger', () => {
 
   it('does not clear autosave on initial mount', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
-    const { api } = mount();
+    const { api } = await mountChecked();
 
     await act(async () => {
       await Promise.resolve();
@@ -720,7 +782,7 @@ describe('AutoSaveProvider: save trigger', () => {
   it('dismisses banner when user starts editing', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     vi.useFakeTimers();
-    const { api, rerender } = mount();
+    const { api, rerender } = await mountChecked();
 
     await act(async () => {
       await Promise.resolve();
@@ -738,7 +800,7 @@ describe('AutoSaveProvider: save trigger', () => {
 
   it('dismisses banner when document is replaced (new documentId)', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
-    const { api, rerender } = mount(() => {
+    const { api, rerender } = await mountChecked(() => {
       storeState.hasImage = false;
       storeState.documentId = 'old-doc';
     });
@@ -770,7 +832,7 @@ describe('AutoSaveProvider: save trigger', () => {
       .mockResolvedValueOnce({ metadata: baseMetadata, buffer: new ArrayBuffer(8) } as AutosaveRecord)
       .mockReturnValueOnce(pendingPromise as unknown as AutosaveRecord | null);
 
-    const { api, rerender } = mount();
+    const { api, rerender } = await mountChecked();
 
     await act(async () => {
       await Promise.resolve();
@@ -797,7 +859,7 @@ describe('AutoSaveProvider: save trigger', () => {
   });
 
   it('sets pendingAutosave true during save, false after', async () => {
-    const { api } = mount(() => {
+    const { api } = await mountChecked(() => {
       storeState.hasUnsavedChanges = true;
     });
 
@@ -845,13 +907,29 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
       await api.recoverFromAutosave();
     });
 
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8));
+    // A record written before the Background marker existed recovers without one, as before.
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
       { hasUnsavedChanges: true, startedAtRevision: 0 }
     );
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it('hands the record’s Background marker to the PSD reader (PEWORK-259)', async () => {
+    const background = { version: 1, layerCount: 2, backgroundIndex: 0 } as const;
+    loadAutosaveMock.mockResolvedValue({ metadata: { ...baseMetadata, background }, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual({ ...baseMetadata, background }));
+
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background });
   });
 
   it.each([
@@ -1014,6 +1092,396 @@ describe('AutoSaveProvider: startup check window', () => {
     });
     await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
     expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  function deferredCheck() {
+    let finish: (record: AutosaveRecord | null) => void = () => {};
+    let fail: (error: unknown) => void = () => {};
+    loadAutosaveMock.mockReturnValueOnce(
+      new Promise<AutosaveRecord | null>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      })
+    );
+    return { finish: (record: AutosaveRecord | null) => finish(record), fail: (error: unknown) => fail(error) };
+  }
+
+  const STORED_A: AutosaveRecord = { metadata: baseMetadata, buffer: new ArrayBuffer(8) };
+  const draftArgs = { toolName: 'text', text: 'draft', rect: { x1: 0, y1: 0, x2: 100, y2: 40 } };
+
+  async function flush() {
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+  }
+
+  it('PEWORK-66: a Text Cancel during the check neither writes nor deletes, and the copy is offered', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.toolName = 'text';
+      currentToolState.toolArgs = { ...draftArgs };
+    });
+    expect(api.isCheckingAutosave).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+
+    // Explicit Text Cancel: the draft is dropped, so the document goes from dirty to clean.
+    currentToolState.toolArgs = { toolName: 'text', text: '', rect: null };
+    await act(async () => {
+      rerender();
+    });
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mock-banner')).toBeInTheDocument();
+  });
+
+  it('PEWORK-66: an explicit Save during the check does not delete the unseen copy', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('PEWORK-66 liveness: work made during the check is saved once the check finds no copy', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+
+    check.finish(null);
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('PEWORK-66: a failed first read keeps the hold; edits, Save and Text Cancel neither write nor delete until a retry offers the copy', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Copy A is in the slot; only the first readonly transaction fails, later ones succeed.
+    const first = deferredCheck();
+    const retry = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.toolName = 'text';
+      currentToolState.toolArgs = { ...draftArgs };
+    });
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    // The editor is not left waiting on storage, but nothing may touch the slot yet.
+    expect(api.isCheckingAutosave).toBe(false);
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+
+    // Text Cancel (dirty -> clean), new work, then a Save (dirty -> clean) while the read is failing.
+    currentToolState.toolArgs = { toolName: 'text', text: '', rect: null };
+    await act(async () => {
+      rerender();
+    });
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 1;
+    await act(async () => {
+      rerender();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(90);
+    });
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+    });
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 2;
+    await act(async () => {
+      rerender();
+    });
+    // The retry is due 500 ms after the failure; it is still pending.
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    // The retry succeeds and offers A; work began before the offer, so the hold stays.
+    retry.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('mock-banner')).toBeInTheDocument();
+    errorSpy.mockRestore();
+  });
+
+  it('PEWORK-66 liveness: after a failed read, a retry that confirms the slot empty lets the work be saved', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const second = deferredCheck();
+    mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    // Backoff doubles: the second failure waits 1000 ms before the third read.
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    second.fail(new Error('transaction aborted'));
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    // The third read uses the default mock: the slot is confirmed empty (B's case), so the hold lifts.
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    await flush();
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    // One error report per failing streak, not one per retry.
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it('PEWORK-66: an unmount stops the startup read retries', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const { unmount } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it('PEWORK-66: a copy found after work began is kept, unwritten, until Dismiss; then the work is saved', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    expect(api.isCheckingAutosave).toBe(false);
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    // Further edits and a Save-and-edit-again cycle neither overwrite nor delete the offered copy.
+    storeState.historyIndex = 1;
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(5000);
+    });
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+    });
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 2;
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    // Dismiss re-reads the slot, finds the offered copy and deletes exactly that.
+    loadAutosaveMock.mockResolvedValue(STORED_A);
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('PEWORK-66: a Recover that opens the held copy asks to discard, then lifts the hold', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    loadAutosaveMock.mockResolvedValue(STORED_A);
+    setImageFromUploadMock.mockImplementation(async () => {
+      storeState.documentId = 'recovered-a';
+      storeState.historyIndex = 7;
+      return true;
+    });
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(confirmDiscardMock).toHaveBeenCalledWith('open-document');
+    expect(setImageFromUploadMock).toHaveBeenCalledTimes(1);
+    expect(api.autosaveMetadata).toBe(null);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock.mock.calls[0]![0].metadata.documentId).toBe('recovered-a');
+  });
+
+  it('PEWORK-66: declining the discard question leaves the current work, the copy and the hold', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    confirmDiscardMock.mockResolvedValue(false);
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('PEWORK-66: a declined Recover keeps the hold and the copy', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    loadAutosaveMock.mockResolvedValue(STORED_A);
+    setImageFromUploadMock.mockResolvedValue(false);
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('control: a copy offered before any work is still replaced once the user starts editing', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount();
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    storeState.hasUnsavedChanges = true;
+    await act(async () => {
+      rerender();
+    });
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('control: a copy a retry offers before any work is still replaced once the user starts editing', async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const first = deferredCheck();
+    const retry = deferredCheck();
+    const { api, rerender } = mount();
+    first.fail(new Error('transaction aborted'));
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    retry.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    storeState.hasUnsavedChanges = true;
+    await act(async () => {
+      rerender();
+    });
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
   });
 
   it('still retires the copy when a clean document replaces another after the check', async () => {

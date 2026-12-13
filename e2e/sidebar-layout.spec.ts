@@ -25,6 +25,7 @@ import { toolbarMap } from '../toolbar-mapping.ts';
 
 const toolsBox = (page: Page) => page.getByTestId('left-toolbar-tools');
 const layoutToggle = (page: Page) => page.getByTestId('toolbar-layout-toggle');
+const firstToolTile = (page: Page) => toolsBox(page).locator('[data-testid^="tool-button-"]').first();
 
 const railWidth = async (page: Page) =>
   await page.getByTestId('left-sidebar').evaluate((el) => el.getBoundingClientRect().width);
@@ -233,6 +234,10 @@ test.describe('SidebarLeft - Layout Toggle (fast)', () => {
     // them on every run; they are font-metric dependent and a second copy is a second thing to
     // rot. What is true at every one of them, and what this asserts, is that each layout shows
     // a LEADING run of the map.
+    // Toolbar fit publishes tile visibility after measuring the slot, so wait for the first
+    // (never-folded) tool to be visible before reading the fitted list. On a slower runner the
+    // immediate read can race that ResizeObserver update and see an empty list once.
+    await expect(firstToolTile(page), 'the fit must publish its first toolbar tile').toBeVisible();
     const oneColumnTiles = await tileToolNames(page);
     expect(oneColumnTiles, 'at least the first tool must have a tile at this height').not.toHaveLength(0);
     expect(oneColumnTiles, 'one column keeps the leading tools in the map order').toEqual(

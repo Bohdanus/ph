@@ -786,13 +786,26 @@ From Background`, or clicking its padlock. (Adobe, primary.)
 - **`HAVE` — the desktop panel refuses to drag or reorder a bedrock row, matching the canvas's
   refusal to move the backing layer.** The row remains selectable and removable; `isBedrock` is not
   a Photoshop Background-layer model.
-  `src/components/SidebarRight/LayersTab.tsx` uses `isBedrock` for the `canConvertBackground` gate
-  on the `Layer from Background` control, and now guards drag start and reorder gestures for bedrock
+  `src/components/SidebarRight/LayersTab.tsx` uses `isBedrock`, through
+  `canConvertBackgroundLayer()` (`src/hooks/raster-command-refusal.ts`), for the
+  `canConvertBackground` gate on the `Layer from Background` control, and now guards drag start and reorder gestures for bedrock
   rows. The delete control remains available by design; the panel does not treat the backing image
   as a Photoshop Background layer.
 - `HAVE` — the desktop panel exposes `convertBedrockLayer()` for a lone bedrock record and records
-  the conversion through the existing history boundary; the tonal tools still refuse the backing
-  layer until that explicit action is taken.
+  the conversion through the existing history boundary; the tonal paint tools still refuse the
+  backing layer until that explicit action is taken.
+- `HAVE` — Invert, Curves and the Filter Gallery edit the backing layer in place, as Photoshop
+  edits a Background layer (operator decision of 2026-12-11, `HISTORY-MIGRATION.md` "Operator
+  rulings"). Each apply is one `TOOL_ACTION` on that layer: it keeps its id, its row at the bottom
+  and its `isBedrock` flag, this panel still offers `Layer from Background` for it when it is the
+  only layer, and undo and redo replay the edit on top of the opened or blank source. The edit does
+  not loosen the layer's other protections: it still cannot be dragged, reordered, moved, locked,
+  or given another opacity, fill opacity or blend mode (the `isBedrock` guards in `useLayer.ts` and
+  above). The three commands still refuse, and say why, a layer locked with this panel's lock,
+  another tool's pending preview, a layer above the 25,000,000-pixel staging limit (16,777,216 inside a selection), and a commit
+  the layer store refused: beside a disabled Apply in the Curves and Filter Gallery options bars,
+  under the disabled `Image ▸ Adjustments ▸ Invert` item, and in the footer for `Ctrl+I`
+  (`src/hooks/raster-command-refusal.ts`).
 - `GAP` — there is no `isBackground` concept or Photoshop Background-layer opacity rule, and
   multi-layer conversion remains intentionally refused.
 

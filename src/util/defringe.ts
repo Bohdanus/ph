@@ -37,7 +37,28 @@
  *     upper clamp. The 8-bit adapter clamps both ends.
  *
  * Pixels whose final gate is 0 are copied BIT-EXACT: no Oklab round trip touches them.
+ *
+ * DETERMINISM (PEWORK-272). Every number this file decides is made of `+ - * /`, comparisons and the
+ * functions of `filters/deterministic-math.ts`; there is no `Math.cbrt`, `atan2`, `cos`, `exp`, `hypot`,
+ * `pow` or `**` here, so the result is the same bytes on every engine. `Float32Array` stores round to
+ * nearest, which IEEE defines. The output is therefore the reference for filter `algo` 1; it differs from
+ * the library-function version in the last bits, never in design.
+ *
+ * EDGES. The luminance windows and the Sobel gradients clamp to the nearest edge pixel. The bilateral
+ * propagation window instead SKIPS neighbours outside the image (they carry no weight), which is part of
+ * algo 1 and is not a clamp.
  */
+
+import {
+  DET_PI,
+  detAtan2,
+  detCbrt,
+  detCos,
+  detExpNeg,
+  detHypot,
+  linearToSrgb8,
+  srgbDecode8,
+} from '../filters/deterministic-math.ts';
 
 export interface LinearRgbaImage {
   readonly width: number;
@@ -53,11 +74,24 @@ export interface DefringeOptions {
   greenAmount?: number;
   /** Per-pixel brush weight W_k in 0..1 (length width*height). Default: everywhere 1. */
   weights?: Float32Array;
-  /** Pixels phiAxial is max-dilated by. Default 1; 0 is the spec's literal per-pixel gate. */
+  /** Pixels phiAxial is max-dilated by, whole numbers 0..3 (clamped). Default 1; 0 is the spec's literal gate. */
   axialRadius?: number;
-  /** Half-size of the bilateral window: 4 is the spec's 9x9. */
+  /** Half-size of the bilateral window, whole numbers 1..8 (clamped): 4 is the spec's 9x9. */
   propagationRadius?: number;
 }
+
+export const DEFRINGE_AXIAL_RADIUS_MAX = 3;
+export const DEFRINGE_PROPAGATION_RADIUS_MAX = 8;
+
+/**
+ * A whole-number radius in [min, max]. NaN and a missing value give the default; +-Infinity and huge
+ * values clamp, so no input can make a loop unbounded or silently turn the effect off.
+ */
+const radiusOption = (value: number | undefined, fallback: number, min: number, max: number): number => {
+  if (value === undefined || value !== value) return fallback;
+  const whole = Math.floor(value);
+  return whole < min ? min : whole > max ? max : whole;
+};
 
 export const DEFRINGE_PURPLE_HUE = 328;
 export const DEFRINGE_PURPLE_HALF_WIDTH = 38;
@@ -82,9 +116,9 @@ export interface Oklab {
 }
 
 export const linearToOklab = (r: number, g: number, b: number): Oklab => {
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const l = detCbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = detCbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = detCbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
   return {
     L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
     a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
@@ -93,9 +127,12 @@ export const linearToOklab = (r: number, g: number, b: number): Oklab => {
 };
 
 export const oklabToLinear = (L: number, a: number, b: number): [number, number, number] => {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const l0 = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m0 = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s0 = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l0 * l0 * l0;
+  const m = m0 * m0 * m0;
+  const s = s0 * s0 * s0;
   return [
     4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
     -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
@@ -104,7 +141,7 @@ export const oklabToLinear = (L: number, a: number, b: number): [number, number,
 };
 
 export const oklabHueDegrees = (a: number, b: number): number => {
-  const degrees = (Math.atan2(b, a) * 180) / Math.PI;
+  const degrees = (detAtan2(b, a) * 180) / DET_PI;
   return degrees < 0 ? degrees + 360 : degrees;
 };
 
@@ -112,7 +149,7 @@ const hueWindow = (hue: number, centre: number, half: number): number => {
   let delta = Math.abs(hue - centre) % 360;
   if (delta > 180) delta = 360 - delta;
   if (delta >= half) return 0;
-  return 0.5 * (1 + Math.cos((Math.PI * delta) / half));
+  return 0.5 * (1 + detCos((DET_PI * delta) / half));
 };
 
 const luminanceOf = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -157,7 +194,7 @@ const gradientMagnitude = (plane: Float32Array, width: number, height: number): 
         at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
       const gy =
         at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
-      out[y * width + x] = Math.hypot(gx, gy) / 8;
+      out[y * width + x] = detHypot(gx, gy) / 8;
     }
   }
   return out;
@@ -189,7 +226,7 @@ export const defringeLikelihood = (image: LinearRgbaImage, options: DefringeOpti
   const purpleAmount = clamp01(options.purpleAmount, 1);
   const greenAmount = clamp01(options.greenAmount, 1);
   if (purpleAmount === 0 && greenAmount === 0) return gate;
-  const axialRadius = Math.max(0, Math.floor(options.axialRadius ?? 1));
+  const axialRadius = radiusOption(options.axialRadius, 1, 0, DEFRINGE_AXIAL_RADIUS_MAX);
 
   const red = new Float32Array(count);
   const green = new Float32Array(count);
@@ -222,7 +259,7 @@ export const defringeLikelihood = (image: LinearRgbaImage, options: DefringeOpti
     if (phiAlpha === 0) continue;
 
     const lab = linearToOklab(red[i], green[i], blue[i]);
-    const chroma = Math.hypot(lab.a, lab.b);
+    const chroma = detHypot(lab.a, lab.b);
     const chromaTrust = smoothstep(DEFRINGE_CHROMA_FLOOR[0], DEFRINGE_CHROMA_FLOOR[1], chroma);
     if (chromaTrust === 0) continue;
     const hue = oklabHueDegrees(lab.a, lab.b);
@@ -247,7 +284,7 @@ export const defringeLinear = (image: LinearRgbaImage, options: DefringeOptions 
     throw new RangeError('defringe: weights length must be width * height');
   }
   const likelihood = defringeLikelihood(image, options);
-  const radius = Math.max(1, Math.floor(options.propagationRadius ?? 4));
+  const radius = radiusOption(options.propagationRadius, 4, 1, DEFRINGE_PROPAGATION_RADIUS_MAX);
 
   // Oklab of every pixel is needed only inside the propagation windows of gated pixels, so compute
   // lazily and cache.
@@ -266,6 +303,14 @@ export const defringeLinear = (image: LinearRgbaImage, options: DefringeOptions 
 
   const spatialTwoSigmaSq = 2 * SPATIAL_SIGMA * SPATIAL_SIGMA;
   const rangeTwoSigmaSq = 2 * LIGHTNESS_SIGMA * LIGHTNESS_SIGMA;
+  // Spatial Gaussian per offset, computed once: the same doubles a per-pixel call would give.
+  const side = 2 * radius + 1;
+  const spatialWeight = new Float64Array(side * side);
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      spatialWeight[(dy + radius) * side + dx + radius] = detExpNeg(-(dx * dx + dy * dy) / spatialTwoSigmaSq);
+    }
+  }
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -292,8 +337,8 @@ export const defringeLinear = (image: LinearRgbaImage, options: DefringeOptions 
             clean *
             clean *
             data[j * 4 + 3] *
-            Math.exp(-(dx * dx + dy * dy) / spatialTwoSigmaSq) *
-            Math.exp(-(dL * dL) / rangeTwoSigmaSq);
+            spatialWeight[(dy + radius) * side + dx + radius] *
+            detExpNeg(-(dL * dL) / rangeTwoSigmaSq);
           sumA += w * labA[j];
           sumB += w * labB[j];
           sumW += w;
@@ -312,17 +357,6 @@ export const defringeLinear = (image: LinearRgbaImage, options: DefringeOptions 
   return out;
 };
 
-const srgbToLinear = (value: number): number => {
-  const c = value / 255;
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-};
-
-const linearToSrgb8 = (value: number): number => {
-  const c = value <= 0 ? 0 : value >= 1 ? 1 : value;
-  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
-  return Math.round(s * 255);
-};
-
 export interface Rgba8Image {
   readonly width: number;
   readonly height: number;
@@ -339,9 +373,9 @@ export const defringeRgba8 = (image: Rgba8Image, options: DefringeOptions = {}):
   if (image.data.length !== count * 4) throw new RangeError('defringe: data length must be width * height * 4');
   const linear = new Float32Array(count * 4);
   for (let i = 0; i < count; i++) {
-    linear[i * 4] = srgbToLinear(image.data[i * 4]);
-    linear[i * 4 + 1] = srgbToLinear(image.data[i * 4 + 1]);
-    linear[i * 4 + 2] = srgbToLinear(image.data[i * 4 + 2]);
+    linear[i * 4] = srgbDecode8(image.data[i * 4]);
+    linear[i * 4 + 1] = srgbDecode8(image.data[i * 4 + 1]);
+    linear[i * 4 + 2] = srgbDecode8(image.data[i * 4 + 2]);
     linear[i * 4 + 3] = image.data[i * 4 + 3] / 255;
   }
   const source: LinearRgbaImage = { width: image.width, height: image.height, data: linear };

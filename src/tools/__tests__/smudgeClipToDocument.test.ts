@@ -1,0 +1,262 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { Pos } from '../../contexts/general-types.ts';
+import type { SmudgeToolArgs } from '../smudge.ts';
+import { SMUDGE_ALGORITHM_PICKUP, smudgeLegacyClipped, smudgeTool, smudgeWriteWindow } from '../smudgeV2.ts';
+
+/** An `OffscreenCanvas` stand-in that honours integer `drawImage` offsets and get/put rectangles. */
+class PixelCanvas {
+  readonly pixels: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+
+  constructor(width: number, height: number) {
+    this.width = Math.floor(width);
+    this.height = Math.floor(height);
+    this.pixels = new Uint8ClampedArray(this.width * this.height * 4);
+  }
+
+  getContext() {
+    return {
+      imageSmoothingEnabled: true,
+      clearRect: (x: number, y: number, w: number, h: number) => {
+        for (let row = Math.max(0, y); row < Math.min(this.height, y + h); row++) {
+          for (let column = Math.max(0, x); column < Math.min(this.width, x + w); column++) {
+            this.pixels.fill(0, (row * this.width + column) * 4, (row * this.width + column) * 4 + 4);
+          }
+        }
+      },
+      drawImage: (source: PixelCanvas, dx = 0, dy = 0) => {
+        for (let y = 0; y < source.height; y++) {
+          const ty = y + dy;
+          if (ty < 0 || ty >= this.height) continue;
+          for (let x = 0; x < source.width; x++) {
+            const tx = x + dx;
+            if (tx < 0 || tx >= this.width) continue;
+            const from = (y * source.width + x) * 4;
+            this.pixels.set(source.pixels.subarray(from, from + 4), (ty * this.width + tx) * 4);
+          }
+        }
+      },
+      getImageData: (x: number, y: number, w: number, h: number) => {
+        const data = new Uint8ClampedArray(w * h * 4);
+        for (let row = 0; row < h; row++) {
+          for (let column = 0; column < w; column++) {
+            const sx = x + column;
+            const sy = y + row;
+            if (sx < 0 || sy < 0 || sx >= this.width || sy >= this.height) continue;
+            const from = (sy * this.width + sx) * 4;
+            data.set(this.pixels.subarray(from, from + 4), (row * w + column) * 4);
+          }
+        }
+        return { data, width: w, height: h };
+      },
+      putImageData: (image: { data: Uint8ClampedArray; width: number; height: number }, x: number, y: number) => {
+        for (let row = 0; row < image.height; row++) {
+          for (let column = 0; column < image.width; column++) {
+            const tx = x + column;
+            const ty = y + row;
+            if (tx < 0 || ty < 0 || tx >= this.width || ty >= this.height) continue;
+            const from = (row * image.width + column) * 4;
+            this.pixels.set(image.data.subarray(from, from + 4), (ty * this.width + tx) * 4);
+          }
+        }
+      },
+    };
+  }
+
+  rgba(x: number, y: number): number[] {
+    const i = (y * this.width + x) * 4;
+    return Array.from(this.pixels.subarray(i, i + 4));
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('OffscreenCanvas', PixelCanvas);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** Seeded opaque texture, so any write shows up as a byte change. */
+const texture = (width: number, height: number): PixelCanvas => {
+  const canvas = new PixelCanvas(width, height);
+  let seed = 4242;
+  for (let i = 0; i < width * height; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    const v = seed % 256;
+    canvas.pixels.set([v, 255 - v, (v * 5) % 256, 255], i * 4);
+  }
+  return canvas;
+};
+
+/**
+ * An 80x80 layer at document (-20, -20) on a 40x40 canvas: what a crop leaves behind. Layer
+ * pixels with local x or y below 20 or from 60 up are hidden, outside the canvas.
+ */
+const CROPPED_LAYER = { x: -20, y: -20, width: 80, height: 80 };
+const CANVAS = { x: 0, y: 0, width: 40, height: 40 };
+
+const strokeAcrossTheEdge = (overrides: Partial<SmudgeToolArgs> = {}): SmudgeToolArgs => ({
+  toolName: 'smudge',
+  size: 12,
+  hardness: 100,
+  strength: 95,
+  // Layer-local: from document (10, 20) out past the canvas edge to document (55, 20).
+  points: [
+    { x: 30, y: 40 },
+    { x: 75, y: 40 },
+  ],
+  algorithm: SMUDGE_ALGORITHM_PICKUP,
+  layerBounds: { ...CROPPED_LAYER },
+  documentBounds: { ...CANVAS },
+  clipToDocument: true,
+  ...overrides,
+});
+
+const run = (layer: PixelCanvas, args: SmudgeToolArgs) => {
+  const [canvas, patch] = smudgeTool({ bitmap: layer as unknown as ImageBitmap, size: layer })(args);
+  return { canvas: canvas as unknown as PixelCanvas, patch: patch as Pos | undefined };
+};
+
+/** Layer-local pixels whose bytes differ between two same-size canvases. */
+const changed = (before: PixelCanvas, after: PixelCanvas) => {
+  const pixels: Array<[number, number]> = [];
+  for (let y = 0; y < before.height; y++) {
+    for (let x = 0; x < before.width; x++) {
+      if (before.rgba(x, y).some((value, channel) => value !== after.rgba(x, y)[channel])) pixels.push([x, y]);
+    }
+  }
+  return pixels;
+};
+
+const insideCanvas = ([x, y]: [number, number]) => x >= 20 && x < 60 && y >= 20 && y < 60;
+
+describe('Smudge clips to the canvas', () => {
+  it('never changes the hidden layer pixels outside the canvas', () => {
+    const source = texture(80, 80);
+    const { canvas, patch } = run(source, strokeAcrossTheEdge());
+
+    expect(patch).toBeUndefined();
+    expect(canvas.width).toBe(80);
+    const diff = changed(source, canvas);
+    expect(diff.length).toBeGreaterThan(0);
+    expect(diff.filter((pixel) => !insideCanvas(pixel))).toEqual([]);
+  });
+
+  it('keeps the original, unclipped window for a stroke recorded before the field', () => {
+    // Negative control and byte-compatibility in one: the same stroke recorded without
+    // `clipToDocument` still writes the hidden pixels past the canvas edge, as it always did.
+    const source = texture(80, 80);
+    const { canvas } = run(source, strokeAcrossTheEdge({ clipToDocument: undefined }));
+    expect(changed(source, canvas).filter((pixel) => !insideCanvas(pixel)).length).toBeGreaterThan(0);
+  });
+
+  it('still grows a small layer into the canvas, and never past it', () => {
+    const small = texture(20, 20);
+    const { canvas, patch } = run(
+      small,
+      strokeAcrossTheEdge({
+        layerBounds: { x: 10, y: 10, width: 20, height: 20 },
+        points: [
+          { x: 10, y: 10 },
+          { x: 40, y: 10 },
+        ],
+      })
+    );
+    expect(patch).toBeDefined();
+    expect(patch!.x).toBe(10);
+    expect(patch!.width).toBeGreaterThan(20);
+    expect(patch!.x + patch!.width).toBeLessThanOrEqual(40);
+    expect(canvas.width).toBe(patch!.width);
+  });
+
+  it('leaves a layer wholly outside the canvas untouched', () => {
+    const source = texture(30, 30);
+    const { canvas, patch } = run(
+      source,
+      strokeAcrossTheEdge({
+        layerBounds: { x: 50, y: 0, width: 30, height: 30 },
+        points: [
+          { x: 2, y: 15 },
+          { x: 28, y: 15 },
+        ],
+      })
+    );
+    expect(patch).toBeUndefined();
+    expect(changed(source, canvas)).toEqual([]);
+  });
+});
+
+describe('smudgeWriteWindow', () => {
+  const geometry = (clipToDocument?: boolean) => ({ ...strokeAcrossTheEdge(), clipToDocument }) as SmudgeToolArgs;
+
+  it('is the canvas alone with clipToDocument, and the layer plus the canvas without it', () => {
+    expect(smudgeWriteWindow(geometry(true), 80, 80)).toEqual({ left: 20, top: 20, right: 59, bottom: 59 });
+    expect(smudgeWriteWindow(geometry(undefined), 80, 80)).toEqual({ left: 0, top: 0, right: 79, bottom: 79 });
+  });
+
+  it('keeps a pixel the canvas edge cuts writable at a fractional origin', () => {
+    const args = { ...geometry(true), layerBounds: { ...CROPPED_LAYER, x: -20.5 } } as SmudgeToolArgs;
+    // Layer pixel 20 covers document [-0.5, 0.5): partly visible, so writable.
+    expect(smudgeWriteWindow(args, 80, 80).left).toBe(20);
+    // Pixel 60 covers [39.5, 40.5): partly visible too.
+    expect(smudgeWriteWindow(args, 80, 80).right).toBe(60);
+  });
+
+  it('still clips to the canvas when fractional bounds do not match the raster size', () => {
+    // Bounds 79.5 wide staged onto an 80-pixel raster: no growth, but the canvas edge holds.
+    const args = {
+      ...geometry(true),
+      layerBounds: { x: -20, y: -20, width: 79.5, height: 79.5 },
+    } as SmudgeToolArgs;
+    const window = smudgeWriteWindow(args, 80, 80);
+    expect(window.left).toBe(20);
+    expect(window.right).toBeLessThanOrEqual(60);
+    expect(window.right).toBeGreaterThanOrEqual(59);
+    // An unclipped record keeps the old rule: the whole layer.
+    expect(smudgeWriteWindow({ ...args, clipToDocument: undefined } as SmudgeToolArgs, 80, 80)).toEqual({
+      left: 0,
+      top: 0,
+      right: 79,
+      bottom: 79,
+    });
+  });
+
+  it('falls back to the layer without usable geometry', () => {
+    expect(smudgeWriteWindow({ ...geometry(true), documentBounds: undefined } as SmudgeToolArgs, 80, 80)).toEqual({
+      left: 0,
+      top: 0,
+      right: 79,
+      bottom: 79,
+    });
+  });
+});
+
+describe('over-budget fallback with clipToDocument', () => {
+  it('runs the version-1 renderer on the in-canvas part only and keeps every outside byte', () => {
+    const source = texture(80, 80);
+    const args = strokeAcrossTheEdge();
+    const [output] = smudgeLegacyClipped(
+      { bitmap: source as unknown as ImageBitmap, size: source },
+      args,
+      smudgeWriteWindow(args, 80, 80)
+    );
+    const canvas = output as unknown as PixelCanvas;
+    expect(canvas.width).toBe(80);
+    const diff = changed(source, canvas);
+    expect(diff.length).toBeGreaterThan(0);
+    expect(diff.filter((pixel) => !insideCanvas(pixel))).toEqual([]);
+  });
+
+  it('returns an exact copy when the window misses the layer', () => {
+    const source = texture(20, 20);
+    const [output] = smudgeLegacyClipped(
+      { bitmap: source as unknown as ImageBitmap, size: source },
+      strokeAcrossTheEdge(),
+      { left: 30, top: 30, right: 40, bottom: 40 }
+    );
+    expect(changed(source, output as unknown as PixelCanvas)).toEqual([]);
+  });
+});

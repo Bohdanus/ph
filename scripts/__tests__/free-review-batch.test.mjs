@@ -9,6 +9,7 @@ import {
   assignJobNames,
   buildJobEnv,
   buildPoolArgs,
+  withFindingsFormat,
   classifyOutput,
   formatTable,
   main,
@@ -43,6 +44,7 @@ describe('parseArgs', () => {
       provider: 'kilo',
       model: DEFAULT_MODEL,
       maxTokens: DEFAULT_MAX_TOKENS,
+      responseFormat: 'text',
     });
   });
 
@@ -54,22 +56,36 @@ describe('parseArgs', () => {
       '--retries',
       '0',
       '--max-tokens=100',
+      '--response-format=findings',
     ]);
-    expect(options).toMatchObject({ prompts: ['a'], concurrency: 6, retries: 0, maxTokens: 100 });
+    expect(options).toMatchObject({
+      prompts: ['a'],
+      concurrency: 6,
+      retries: 0,
+      maxTokens: 100,
+      responseFormat: 'findings',
+    });
   });
 
   it('rejects out-of-range, missing and unknown arguments', () => {
     expect(
       parseArgs(['--prompts', 'a', '--out-dir', 'o', '--concurrency', String(MAX_CONCURRENCY + 1)]).errors
     ).toEqual([expect.stringContaining('--concurrency')]);
-    expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--concurrency', '0']).errors).toBeDefined();
-    expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--retries', '-1']).errors).toBeDefined();
+    expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--concurrency', '0']).errors).toEqual([
+      expect.stringContaining('--concurrency'),
+    ]);
+    expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--retries', '-1']).errors).toEqual([
+      expect.stringContaining('--retries'),
+    ]);
     expect(parseArgs(['--prompts', 'a']).errors).toEqual([expect.stringContaining('--out-dir')]);
     expect(parseArgs(['--out-dir', 'o']).errors).toEqual([expect.stringContaining('--prompts')]);
     expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--bogus', 'x']).errors).toEqual([
       expect.stringContaining('--bogus'),
     ]);
     expect(parseArgs(['--prompts', 'a', '--out-dir']).errors).toContain('--out-dir needs a value.');
+    expect(parseArgs(['--prompts', 'a', '--out-dir', 'o', '--response-format', 'json']).errors).toEqual([
+      '--response-format must be text or findings.',
+    ]);
   });
 
   it('returns help without validating', () => {
@@ -101,6 +117,17 @@ describe('resolvePromptFiles and assignJobNames', () => {
   it('keeps names unique and filesystem-safe', () => {
     const jobs = assignJobNames(['/x/a.txt', '/y/a.txt', '/z/we ird?.txt']);
     expect(jobs.map((job) => job.name)).toEqual(['a', 'a-2', 'we_ird_']);
+  });
+});
+
+describe('withFindingsFormat', () => {
+  it('appends a clear output contract after the supplied review instructions', () => {
+    expect(withFindingsFormat('Review this diff.\n')).toMatch(
+      /^Review this diff\.\n\nOutput contract: begin with a first line exactly `FINDINGS: N`/
+    );
+    expect(withFindingsFormat('Review this diff.')).toContain(
+      'Do not include unnumbered top-level prose or a preamble.'
+    );
   });
 });
 
@@ -156,6 +183,120 @@ describe('classifyOutput', () => {
     expect(Buffer.byteLength(review)).toBeLessThan(100);
     const short = `${HEADER}\n\n${review}\n`;
     expect(classifyOutput(ok(short))).toMatchObject({ ok: true });
+  });
+
+  it('rejects generic preambles and explicit length-truncated output in findings mode', () => {
+    const preamble = `${HEADER}\n\nHere is my review of the requested changes:\n\nI will analyze the code and provide feedback.`;
+    expect(classifyOutput({ ...ok(preamble), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+    });
+
+    const findings = `${HEADER}\n\nFINDINGS: 1\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.`;
+    expect(classifyOutput({ ...ok(findings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const findings2 = `${HEADER}\n\nFINDINGS: 2\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.\n2. Low — CLI: reject a future start time. Add a window test.`;
+    expect(classifyOutput({ ...ok(findings2), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const wrappedFinding = `${findings}\n   Additional evidence is indented as a continuation.`;
+    expect(classifyOutput({ ...ok(wrappedFinding), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const crlfFindings = findings.replace(/\n/g, '\r\n');
+    expect(classifyOutput({ ...ok(crlfFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const loneCrFindings = findings.replace(/\n/g, '\r');
+    expect(classifyOutput({ ...ok(loneCrFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const malformedCarriageReturn = findings.replace('1. Medium', '1.\rMedium');
+    expect(classifyOutput({ ...ok(malformedCarriageReturn), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+    });
+
+    const wrongCount = `${HEADER}\n\nFINDINGS: 2\n\n1. Medium — parser: the branch misses the empty input case. Add a regression test.`;
+    expect(classifyOutput({ ...ok(wrongCount), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'declared 2 findings but found 1 numbered entries',
+    });
+
+    const nonCanonicalCount = `${HEADER}\n\nFINDINGS: 01\n\n1. Medium — parser: reject leading zeroes.`;
+    expect(classifyOutput({ ...ok(nonCanonicalCount), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'N must be a canonical safe integer',
+    });
+
+    const nonCanonicalEntry = `${HEADER}\n\nFINDINGS: 1\n\n01. Medium — parser: reject leading zeroes.`;
+    expect(classifyOutput({ ...ok(nonCanonicalEntry), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'numbered findings must run sequentially from 1 to 1',
+    });
+
+    const zeroEntries = `${HEADER}\n\nFINDINGS: 2\n\nNo findings listed.`;
+    expect(classifyOutput({ ...ok(zeroEntries), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'declared 2 findings but found 0 numbered entries',
+    });
+
+    const unnumberedTopLevel = `${findings}\n\n- Low — another actionable issue.`;
+    expect(classifyOutput({ ...ok(unnumberedTopLevel), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'findings mode permits only numbered top-level entries and indented continuations',
+    });
+
+    const wrongSequence = `${HEADER}\n\nFINDINGS: 1\n\n5. Medium — parser: the branch misses the empty input case. Add a regression test.`;
+    expect(classifyOutput({ ...ok(wrongSequence), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'numbered findings must run sequentially from 1 to 1',
+    });
+
+    const noChecks = `${HEADER}\n\nFINDINGS: 0\n\nNo problems were found after a careful review of the implementation.`;
+    expect(classifyOutput({ ...ok(noChecks), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+    });
+
+    const wrongSpacing = `${HEADER}\n\nFINDINGS:0\n\n${'This is a sufficiently long answer. '.repeat(5)}`;
+    expect(classifyOutput({ ...ok(wrongSpacing), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+    });
+
+    const checkedNoFindings = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n3. Verified retry behavior.`;
+    expect(classifyOutput({ ...ok(checkedNoFindings), responseFormat: 'findings' })).toMatchObject({ ok: true });
+
+    const indentedCheck = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n  3. Indented text is not a top-level check.`;
+    expect(classifyOutput({ ...ok(indentedCheck), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
+
+    const fourChecks = `${HEADER}\n\nFINDINGS: 0\n\n1. Check one.\n2. Check two.\n3. Check three.\n4. Check four.`;
+    expect(classifyOutput({ ...ok(fourChecks), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
+
+    const wrongCheckSequence = `${HEADER}\n\nFINDINGS: 0\n\n1. Inspected prompt format handling.\n2. Checked truncation rejection.\n4. Verified retry behavior.`;
+    expect(classifyOutput({ ...ok(wrongCheckSequence), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'incomplete-format',
+      detail: 'FINDINGS: 0 requires checks numbered 1, 2, and 3',
+    });
+
+    const truncatedHeader = HEADER.replace('Finish reason: stop', 'Finish reason: length');
+    const truncated = `${truncatedHeader}\n\nFINDINGS: 1\n\n1. Medium — parser: the branch misses`;
+    expect(classifyOutput({ ...ok(truncated), responseFormat: 'findings' })).toMatchObject({
+      ok: false,
+      reason: 'truncated',
+    });
   });
 
   it('still fails on a genuine transport error, malformed output and a body without words', () => {
@@ -250,6 +391,20 @@ describe('runJob', () => {
     expect(calls[0].timeoutMs).toBe(JOB_HARD_TIMEOUT_MS);
   });
 
+  it('retries a completion that misses the requested findings envelope', async () => {
+    const outputs = [
+      ok(`${HEADER}\n\nHere is my review. I will provide feedback.`),
+      ok(`${HEADER}\n\nFINDINGS: 1\n\n1. Medium — parseArgs: the mode needs validation.`),
+    ];
+    const settings = base(async () => outputs.shift());
+    settings.options.responseFormat = 'findings';
+
+    const result = await runJob(job, settings);
+
+    expect(result.attempts).toBe(2);
+    expect(result.verdict).toMatchObject({ ok: true });
+  });
+
   it('gives up after retries + 1 attempts and reports the last reason', async () => {
     let count = 0;
     const result = await runJob(
@@ -339,6 +494,7 @@ describe('runBatch and main with an injected spawner and filesystem', () => {
     expect(fs.files.get(resolve('/out/done.flag'))).toBe('done failed=1 run=run-1\n');
     expect(summary.runId).toBe('run-1');
     expect(summary.jobs[0].promptSha256).toBe(sha256(`prompt ${join(prompts, 'a.txt')}`));
+    expect(summary.jobs[0].submittedPromptSha256).toBe(summary.jobs[0].promptSha256);
     expect(summary.jobs[0].outputSha256).toBe(sha256(goodStdout));
     expect(fs.files.has(resolve('/out/.batch.lock'))).toBe(false);
     expect(new Set(envs.map((env) => env.FREE_MODEL_QUARANTINE_FILE)).size).toBe(3);
@@ -346,6 +502,42 @@ describe('runBatch and main with an injected spawner and filesystem', () => {
     expect(fs.removed).toContain(join('/tmp', 'free-review-batch-XYZ'));
     // Stale flags from an earlier run are removed before any job starts.
     expect(fs.removed.slice(0, 2)).toEqual([resolve('/out/done.flag'), resolve('/out/summary.json')]);
+  });
+
+  it('sends and records the findings output contract when requested', async () => {
+    order = [];
+    const fs = memoryFs(tree());
+    const submittedFiles = [];
+    const { options } = parseArgs([
+      '--prompts',
+      prompts,
+      '--out-dir',
+      '/out',
+      '--retries',
+      '0',
+      '--response-format',
+      'findings',
+    ]);
+    const { summary } = await runBatch(options, {
+      spawnJob: async ({ args }) => {
+        const promptFile = args[args.indexOf('--prompt-file') + 1];
+        const submitted = fs.files.get(promptFile);
+        submittedFiles.push(submitted);
+        expect(submitted).toContain('Output contract: begin with a first line exactly `FINDINGS: N`');
+        return ok(
+          `${HEADER}\nFINDINGS: 0\n\n1. Checked the relevant edge cases.\n2. Verified the expected failure handling.\n3. Reviewed the persisted summary fields.`
+        );
+      },
+      fs,
+      tempRoot: '/tmp',
+      retryDelayMs: 0,
+      runId: 'findings-run',
+    });
+
+    expect(summary).toMatchObject({ responseFormat: 'findings', total: 3, ok: 3, failed: 0 });
+    expect(submittedFiles).toHaveLength(3);
+    expect(summary.jobs[0].promptSha256).not.toBe(summary.jobs[0].submittedPromptSha256);
+    expect(summary.jobs[0].submittedPromptSha256).toBe(sha256(submittedFiles[0]));
   });
 
   it("refuses an output directory another run holds, and leaves that run's files alone", async () => {

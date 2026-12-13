@@ -22,6 +22,7 @@ import { waitForCanvasPixels } from './helpers/canvas-redraw';
 import { documentClipInBox } from './helpers/document-sampling';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /** `#960000`, the deterministic red fixture every spec here strokes with. */
 const STROKE_COLOR = '#960000';
@@ -240,6 +241,8 @@ async function drawLevelsStroke(page: Page, box: BoundingBox, opacity = 0.8): Pr
 // label part alone survives the value suffix changing and needs no knowledge of the
 // slider ids.
 test.describe('Levels adjustment', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
   });

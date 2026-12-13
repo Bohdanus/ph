@@ -2,15 +2,22 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Curves from '../Curves.tsx';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../../../util/curves-adjust.ts';
+import { rasterCommandFailure, type RasterCommandRefusal } from '../../../../hooks/raster-command-refusal.ts';
 
-const state = vi.hoisted(() => ({ toolArgs: { toolName: 'curves' } as Record<string, unknown> }));
+const state = vi.hoisted(() => ({
+  toolArgs: { toolName: 'curves' } as Record<string, unknown>,
+  refusal: null as RasterCommandRefusal | null,
+  status: null as RasterCommandRefusal | null,
+}));
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
-const mockApplyCurves = vi.hoisted(() => vi.fn(async () => undefined));
+const mockApplyCurves = vi.hoisted(() => vi.fn(async () => ({ ok: true }) as const));
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: state.toolArgs, setToolArgs: mockSetToolArgs }),
 }));
-vi.mock('../../../../hooks/useApplyCurves.ts', () => ({ useApplyCurves: () => ({ applyCurves: mockApplyCurves }) }));
+vi.mock('../../../../hooks/useApplyCurves.ts', () => ({
+  useApplyCurves: () => ({ applyCurves: mockApplyCurves, refusal: state.refusal, status: state.status }),
+}));
 
 const lifted: CurvesAdjustment = {
   ...IDENTITY_CURVES,
@@ -25,6 +32,8 @@ beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   state.toolArgs = { toolName: 'curves', curves: IDENTITY_CURVES };
+  state.refusal = null;
+  state.status = null;
 });
 
 describe('Curves panel', () => {
@@ -87,6 +96,44 @@ describe('Curves panel', () => {
     fireEvent.click(screen.getByTestId('curves-apply'));
 
     expect(mockApplyCurves).toHaveBeenCalledExactlyOnceWith(lifted);
+  });
+
+  it('disables Apply with the reason when the layer is refused in advance', () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    state.refusal = {
+      code: 'locked',
+      message: 'Curves cannot change a locked layer. Unlock it in the Layers panel first.',
+    };
+    state.status = state.refusal;
+    render(<Curves />);
+
+    const apply = screen.getByTestId('curves-apply');
+    expect(apply).toBeDisabled();
+    expect(apply).toHaveAttribute('title', state.refusal.message);
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent(state.refusal.message);
+    expect(notice).toHaveAttribute('data-code', 'locked');
+    expect(apply).toHaveAttribute('aria-describedby', notice.id);
+  });
+
+  it('keeps Apply enabled beside the reason the last Apply was refused for', () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    state.status = rasterCommandFailure('curves', 'commit-refused');
+    render(<Curves />);
+
+    const apply = screen.getByTestId('curves-apply');
+    expect(apply).not.toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Curves could not be applied to this layer. Nothing was changed.'
+    );
+    expect(apply).toHaveAttribute('aria-describedby', screen.getByRole('status').id);
+  });
+
+  it('shows no reason when nothing is refused', () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    render(<Curves />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByTestId('curves-apply')).not.toHaveAttribute('aria-describedby');
   });
 
   it('resets to the identity curves', () => {

@@ -77,8 +77,19 @@ const AT_LIGHTNESS_SCAN_STEPS = 16;
 const AT_LIGHTNESS_ITERATIONS = 14;
 /** Chroma a dodge may give up at a gamut corner per unit of Oklab lightness it gains. */
 const DODGE_CHROMA_LOSS_PER_LIGHTNESS = 8;
-/** Sponge: per-channel excursion (linear light) below which an out-of-gamut colour is just clamped. */
-const NEAR_GAMUT_TOLERANCE = 2e-3;
+/**
+ * Sponge clip: an out-of-gamut colour is clamped per channel only while the clamp moves it by less
+ * than `CLIP_DRIFT_FRACTION` of its own chroma (Oklab distance), and never by more than
+ * `CLIP_JUST_NOTICEABLE`, the just-noticeable difference CSS Color 4 gamut mapping uses. Relative
+ * to chroma on purpose: a fixed linear-light tolerance is huge against a dark pixel and rotated
+ * shadows by tens of degrees. The fraction bounds hue drift at asin(0.05), about 2.9 degrees.
+ */
+const CLIP_DRIFT_FRACTION = 0.05;
+const CLIP_JUST_NOTICEABLE = 0.02;
+/** Grid on the chroma factor the clip walks: a factor of 2 is 8 steps. */
+const CLIP_STEPS_PER_UNIT = 8;
+/** Bisections of one grid cell: 1/8 halved 8 times is 5e-4 of a factor, far below one 8-bit step. */
+const CLIP_ITERATIONS = 8;
 
 const clamp01 = (value: number): number => (value > 0 ? (value < 1 ? value : 1) : 0);
 
@@ -189,12 +200,9 @@ function clampRgb(rgb: LinearRgb, upper: number): LinearRgb {
  * (constant L, constant hue) until every channel lies in `[0, upper]`. `upper = Infinity` only
  * enforces the lower bound, for scene-referred (HDR) data.
  */
-export function gamutClipOklab(L: number, a: number, b: number, upper = 1, anchor?: Oklab, tolerance = 0): LinearRgb {
+export function gamutClipOklab(L: number, a: number, b: number, upper = 1, anchor?: Oklab): LinearRgb {
   const direct = oklabToLinearRgb({ L, a, b });
-  // A hair outside (round-trip error, or the sliver the blue primary's hue ray bows out by) is
-  // clamped per channel: the nearest in-gamut colour is then within the tolerance, whereas the
-  // anchored clip below would snap such a pixel back to its anchor and jump when it re-enters.
-  if (inGamut(direct, upper, Math.max(1e-7, tolerance))) return clampRgb(direct, upper);
+  if (inGamut(direct, upper)) return clampRgb(direct, upper);
 
   // Anchored clip: bisect on the segment from a colour KNOWN to be in gamut to the target. The
   // sRGB gamut is not star-shaped around the grey axis in Oklab near the blue primary (the hue
@@ -239,6 +247,85 @@ export function gamutClipOklab(L: number, a: number, b: number, upper = 1, ancho
     else high = mid;
   }
   return clampRgb(oklabToLinearRgb({ L, a: a * low, b: b * low }), upper);
+}
+
+/** Clamp `lab` into `[0, upper]` and say whether that moved it by an acceptable amount. */
+function clampWithinDrift(
+  lab: Oklab,
+  upper: number,
+  driftFraction = CLIP_DRIFT_FRACTION
+): { rgb: LinearRgb; ok: boolean } {
+  const raw = oklabToLinearRgb(lab);
+  const rgb = clampRgb(raw, upper);
+  if (inGamut(raw, upper)) return { rgb, ok: true };
+  const back = linearRgbToOklab(rgb);
+  const drift = Math.hypot(back.L - lab.L, back.a - lab.a, back.b - lab.b);
+  const tolerance = Math.min(CLIP_JUST_NOTICEABLE, driftFraction * Math.hypot(lab.a, lab.b));
+  return { rgb, ok: drift <= tolerance };
+}
+
+/**
+ * Gamut clip for a stroke that scales a source colour's chroma by `factor` at constant lightness
+ * and hue: walk the factor from 1 (the source, in gamut) toward `factor` on a fixed grid, stop at
+ * the first factor where clamping to the gamut would move the colour by more than
+ * `CLIP_DRIFT_FRACTION` of its chroma, and return the clamp there.
+ *
+ * Lightness and hue stay within that drift bound. The stopping factor belongs to the colour, not
+ * to the stroke: the grid does not depend on `factor`, so every stronger stroke plateaus at the
+ * same colour, and the result is continuous and monotone in the strength. The alternatives both
+ * fail near a gamut rail. A hue-exact clip finds almost no room there and a stronger stroke ends
+ * up LESS saturated than a gentle one; a fixed per-channel tolerance clamps up to a cliff and then
+ * falls back to the hue-exact clip.
+ *
+ * `unchanged`, when given, is returned instead of a result that was asked to add chroma
+ * (`factor > 1`) but ends with less than the source had. `driftFraction` 0 makes the walk strict:
+ * it stops where the colour would leave the gamut at all, so nothing is ever clamped and hue and
+ * lightness are exact.
+ */
+export function gamutClipChromaScale(
+  source: Oklab,
+  factor: number,
+  upper = 1,
+  unchanged?: LinearRgb,
+  driftFraction = CLIP_DRIFT_FRACTION
+): LinearRgb {
+  const at = (scale: number): Oklab => ({ L: source.L, a: source.a * scale, b: source.b * scale });
+  // The common case, and the cheap one: the full target is in gamut, nothing to walk.
+  const direct = oklabToLinearRgb(at(factor));
+  if (inGamut(direct, upper)) return clampRgb(direct, upper);
+
+  const direction = factor > 1 ? 1 : -1;
+  const span = Math.abs(factor - 1);
+
+  // The grid cell that holds the stopping point is a fixed cell of the grid, never trimmed to the
+  // strength, so the stopping point is a property of the colour alone.
+  let inside = 0;
+  let outside = -1;
+  const steps = Math.ceil(span * CLIP_STEPS_PER_UNIT);
+  for (let step = 1; step <= steps; step++) {
+    const offset = step / CLIP_STEPS_PER_UNIT;
+    if (!clampWithinDrift(at(1 + direction * offset), upper, driftFraction).ok) {
+      outside = offset;
+      break;
+    }
+    inside = offset;
+  }
+  if (outside >= 0) {
+    for (let i = 0; i < CLIP_ITERATIONS; i++) {
+      const mid = (inside + outside) / 2;
+      if (clampWithinDrift(at(1 + direction * mid), upper, driftFraction).ok) inside = mid;
+      else outside = mid;
+    }
+  }
+  const reached = outside < 0 ? factor : 1 + direction * Math.min(inside, span);
+  const { rgb } = clampWithinDrift(at(reached), upper, driftFraction);
+  if (factor > 1 && unchanged) {
+    // Clamping a channel can shave a hair of chroma off a colour that sits on a rail; a stroke
+    // that adds saturation must never leave a pixel less saturated than it found it.
+    const after = linearRgbToOklab(rgb);
+    if (Math.hypot(after.a, after.b) < Math.hypot(source.a, source.b)) return unchanged;
+  }
+  return rgb;
 }
 
 /**
@@ -354,7 +441,9 @@ function exposeWithLab(rgb: LinearRgb, lab0: Oklab, deltaEV: number, options: Ex
   // Total linear gain after the shoulder. Scaling linear RGB by k scales Oklab (L, a, b) by cbrt(k).
   let k = gain;
   if (!sceneReferred && gain > 1) {
-    k = filmicShoulder(gain * filmicShoulderInverse(Y0)) / Y0;
+    // A dodge never darkens: at and near white the shoulder's inverse saturates and the ratio
+    // can fall a hair below 1, which would pull pure white down by ~1e-4.
+    k = Math.max(1, filmicShoulder(gain * filmicShoulderInverse(Y0)) / Y0);
   }
   const L1 = lab0.L * Math.cbrt(k);
 
@@ -487,7 +576,10 @@ export function dodgeBurnLinear(rgb: LinearRgb, params: DodgeBurnParams): Linear
   if (!(band > 0)) return rgb;
 
   const deltaEV = (params.tool === 'dodge' ? 1 : -1) * exposure * band;
-  const full = exposeWithLab(rgb, lab0, deltaEV, params);
+  let full = exposeWithLab(rgb, lab0, deltaEV, params);
+  // Floating-point residue of the Oklab round trip must not turn a dodge into a hair of burn
+  // (pure white came back ~2e-8 low): a dodge that lands darker than its input is a no-op.
+  if (deltaEV > 0 && full !== rgb && linearLuminance(full) < linearLuminance(rgb)) full = rgb;
   if (full === rgb || weight >= 1) return full;
   return {
     r: rgb.r + (full.r - rgb.r) * weight,
@@ -504,6 +596,13 @@ export type SpongeParams = Readonly<{
   strength: number;
   /** Stroke coverage `W` at this pixel, 0..1. */
   weight: number;
+  /**
+   * Adobe's Vibrance option: "minimize clipping for fully saturated or desaturated colors". When
+   * true, a Saturate stroke stops where the colour would leave the gamut, so no channel is ever
+   * clamped and hue and lightness stay exact; a pixel already on a rail does not move. Desaturate
+   * cannot clip, so the flag changes nothing there. Not the skin-safe `vibrance` mode below.
+   */
+  avoidClipping?: boolean;
 }>;
 
 /** Multiplier on chroma that vibrance leaves at hue `hueDeg`: down to 0.35 in the skin window. */
@@ -534,9 +633,15 @@ export function spongeLinear(rgb: LinearRgb, params: SpongeParams): LinearRgb {
     factor = 1 - amount;
   }
   if (factor === 1) return rgb;
-  // Anchor the clip at the source colour (known in gamut) so it is continuous in the strength;
-  // a grey-axis bisection can pick the wrong branch near the blue primary.
-  return gamutClipOklab(lab.L, lab.a * factor, lab.b * factor, 1, lab, NEAR_GAMUT_TOLERANCE);
+  // Walk out from the source colour (known in gamut): continuous and monotone in the strength,
+  // with lightness and hue held to within the clip's drift bound.
+  return gamutClipChromaScale(
+    lab,
+    factor,
+    1,
+    rgb,
+    params.avoidClipping === true && factor > 1 ? 0 : CLIP_DRIFT_FRACTION
+  );
 }
 
 // --- ImageData adapter -----------------------------------------------------------------------

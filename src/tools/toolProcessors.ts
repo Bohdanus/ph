@@ -1,5 +1,6 @@
 import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
+import type { DocumentSample } from './documentSample.ts';
 import { blur } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
@@ -17,7 +18,7 @@ import { featherMagneticLasso } from './featherMagneticLasso.ts';
 import { gradient } from './gradient.ts';
 import { invert } from './invert.ts';
 import { curves } from './curves.ts';
-import { filter } from './filter.ts';
+import { filter, validateFilterToolArgs } from './filter.ts';
 import { levels } from './levels.ts';
 import { magicEraser, paintBucket } from './fill.ts';
 import { magicWand } from './magicWand.ts';
@@ -27,16 +28,22 @@ import { reposition } from './reposition.ts';
 import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
-import { smudge } from './smudge.ts';
+import { smudgeTool } from './smudgeV2.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
+import { MAX_RASTER_FILTER_PIXELS } from '../util/raster-filter-limit.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 
 export type ProcessorToolParams = {
   size: Size;
   bitmap: BitmapSource;
   backingScale?: number;
+  /**
+   * The visible document composite at stroke start, supplied only for a stroke that
+   * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
+   */
+  documentSample?: DocumentSample;
 };
 
 export type CreatorToolParams = {
@@ -84,6 +91,12 @@ export type ToolProcessorDefinition = {
    */
   requiresCanvasFilter?: boolean;
   commit: ToolCommitKind;
+  /**
+   * Strict check of stored args, without producing pixels. The durable history converter runs it,
+   * so args the processor would refuse are reported against their own history entry when a
+   * timeline is converted, rather than only when replay reaches them.
+   */
+  validateStoredArgs?: (args: ToolArgs) => void;
   replay: Readonly<{
     kind: ToolReplayKind;
     deterministic: boolean;
@@ -306,13 +319,13 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     imageProcessor: gradient,
   },
   invert: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
     replay: replay('raster-processor', true),
     imageProcessor: invert,
   },
   curves: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
     replay: replay('raster-processor', true),
     imageProcessor: curves,
@@ -320,8 +333,9 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   // Deterministic: the WebGL2 path and the CPU reference produce identical bytes (see
   // `src/filters/webgl2-filter-runner.ts`), so replay on any device restores the committed pixels.
   filter: {
-    maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
+    maxStagingPixelCount: MAX_RASTER_FILTER_PIXELS,
     commit: 'raster',
+    validateStoredArgs: validateFilterToolArgs,
     replay: replay('raster-processor', true),
     imageProcessor: filter,
   },
@@ -335,7 +349,7 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     commit: 'raster',
     replay: replay('raster-processor', true),
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
-    imageProcessor: smudge,
+    imageProcessor: smudgeTool,
   },
   dodge: {
     commit: 'raster',

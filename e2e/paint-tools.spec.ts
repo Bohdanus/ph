@@ -918,10 +918,12 @@ test.describe('Paint tools', () => {
       const smudged = await selectSmudge(page);
       await strokeDocument(page, smudged, ON_PATH, { x: PAST_THE_AXIS.x, y: BAND_Y }, 30);
 
-      // `smudgeDab` reads the texel one stroke-segment BEHIND each dab centre and writes it
-      // forward, so a rightward drag over a ramp that darkens to the left pulls DARKER colour
-      // in: the start of the path has to darken, a point behind the start has to stay put, and
-      // the far end — whose dabs all read from further white — has to stay white too.
+      // The carried-pickup Smudge (`src/tools/smudgeV2.ts`) picks colour up where the drag
+      // starts and carries it forward, so a rightward drag over a ramp that darkens to the left
+      // pulls DARKER colour in: the start of the path has to darken and a point behind the start
+      // has to stay put. At Strength 100% the carry is infinite, which is Photoshop's documented
+      // rule ("pushes a color from the beginning of your drag until you release"), so the far
+      // end, white before, must now hold the darker colour carried from the start.
       await expectLevelBelow(
         page,
         smudged,
@@ -935,12 +937,13 @@ test.describe('Paint tools', () => {
           'a point behind the drag start is outside every dab and must be untouched'
         )
         .toBe(behindBefore);
-      expect
-        .soft(
-          await readLevel(page, smudged, PAST_THE_AXIS),
-          'colour is only displaced along the drag, so the far end keeps the value it had'
-        )
-        .toBe(pastBefore);
+      await expectLevelBelow(
+        page,
+        smudged,
+        PAST_THE_AXIS,
+        pastBefore,
+        'at 100% Strength the colour picked up at the start must be carried to the end of the drag'
+      );
     });
 
     test('undo restores the pixels a smudge stroke displaced', async ({ page }) => {

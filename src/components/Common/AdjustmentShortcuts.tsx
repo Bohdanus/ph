@@ -11,6 +11,8 @@ import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
  * `preventDefault` claims the chord from the browser (Page Info in Firefox, italic in an
  * editable host). The provider skips editable targets, so `mod+I` inside a text field still
  * reaches the field.
+ *
+ * A refused `mod+I` is not silent: `useInvertLayer` publishes the reason to the footer.
  */
 export const AdjustmentShortcuts = () => {
   const [{ hasImage }] = useStore();

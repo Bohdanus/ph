@@ -30,6 +30,8 @@ async function actualMagnification(page: Page): Promise<number> {
 }
 
 test.describe('Touch navigation - keyboard and menu fallback', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.use({ deviceScaleFactor: 2 });
 
   test.beforeEach(async ({ page }) => {
@@ -77,6 +79,8 @@ test.describe('Touch navigation - keyboard and menu fallback', () => {
 });
 
 test.describe('Tool interaction with navigation', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.use({ deviceScaleFactor: 2 });
 
   test.beforeEach(async ({ page }) => {

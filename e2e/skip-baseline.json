@@ -15,6 +15,222 @@
       "titlePath": ["View menu keyboard shortcuts", "Meta key variants work on macOS"],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "601f5817ebf17f198e13-90b599f5b327687b56b0",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite-session.spec.ts",
+      "titlePath": [
+        "WebGPU composite session (PEWORK-88)",
+        "frames publish in order and survive device loss, then fall back to the CPU"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "3b9f95edd6721ec82324-103773e76b9fa5b587e1",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite-cache.spec.ts",
+      "titlePath": [
+        "WebGPU caching compositor (PEWORK-88)",
+        "resident tiles are reused, evicted safely, and match the CPU reference; latency recorded"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "9c011c1504164bf9a1fc-f1df21a2fa74814ce21d",
+      "projectId": "Google Chrome",
+      "file": "webgpu-composite.spec.ts",
+      "titlePath": [
+        "WebGPU composition kernels (PEWORK-88)",
+        "normal composition and translation match the CPU references across banks and seams"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "8aacc00ed9d320747112-a50e9f63385faaf6da3d",
+      "projectId": "Google Chrome",
+      "file": "webgpu-storage-self-test.spec.ts",
+      "titlePath": [
+        "WebGPU storage-format self-test (PEWORK-212)",
+        "fallback (software) adapter: exact or refused, never wrong"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "specId": "8aacc00ed9d320747112-d4973eecf4f9bcff3a34",
+      "projectId": "Google Chrome",
+      "file": "webgpu-storage-self-test.spec.ts",
+      "titlePath": ["WebGPU storage-format self-test (PEWORK-212)", "default adapter: exact or refused, never wrong"],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "f4dc4048cf35091f87b5-733c0c90b66f467801eb",
+      "projectId": "Google Chrome",
+      "file": "render-worker-present.spec.ts",
+      "titlePath": [
+        "presenting from the render worker (PEWORK-88 slice 7)",
+        "a device lost at a present is replaced, the canvas configured for the new device, and presents stay correct"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-849042f8ce61a4a7e19f",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "the default-limits table matches a device made with no requested limits"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-b84ed7eedd786ff73532",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "acquireDevice gives a working device from a fresh adapter every time, with the limits it asked for"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-85e87a39ebb9b64e92ac",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a real device.destroy() is a deliberate teardown, not a crash"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-ecb3dea525b5c0d3c4d0",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a real GPUValidationError is classified by kind, and an uncaptured one is reported without its message"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7248ab8e5d12ea7337d9-0f40e8cbfe2f21b64f58",
+      "projectId": "Google Chrome",
+      "file": "capability-snapshot.spec.ts",
+      "titlePath": [
+        "capability snapshot, tier, isolation and telemetry (PEWORK-211)",
+        "a request above the real adapter limit is rejected with an OperationError, and acquireDevice lowers it instead"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-b3459efc2555fa5d690d",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "smoke: the page gets a WebGPU adapter and records whether it is software or hardware"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-2d6b427bdb3172239f6b",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "micro-ramp on the GPU: a copy and a compute store through rgba16float, read back against the CPU reference"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-96a740cc9ef32fec7f9a",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "colour fixtures on the GPU: Macbeth, skin ramp, night chart and hair composite through an rgba16float store"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-d438b54ab2eed9695462",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "seam torture on the GPU: a WGSL tiled blur matches the CPU monolithic result, a short halo is caught"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-ed1a0a241ca12510a4ba",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "leak audit on the GPU: a deliberately leaked texture is caught, 200 balanced round trips leak nothing"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-810c9c33565274df05f8",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "chaos: a destroyed device is replaced by acquireDevice and the ramp round-trips again"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "7bb08a843b581c9a6a64-953f565debd445c1770e",
+      "projectId": "Google Chrome",
+      "file": "gpu-verification-harness.spec.ts",
+      "titlePath": [
+        "GPU verification harness (PEWORK-213)",
+        "webgl2: a context exists on the launched browser, its renderer matches the profile, and an RGBA8 texture round-trips bit-exact"
+      ],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "1c0c93b81fcd353e3185-0a3e2313b3ec25cd5525",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "fallback (software) adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "specId": "1c0c93b81fcd353e3185-3c1cea26169def04714c",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "default adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

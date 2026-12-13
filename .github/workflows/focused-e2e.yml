@@ -107,6 +107,9 @@ jobs:
           E2E_SPEC: ${{ github.event.client_payload.spec }}
           PLAYWRIGHT_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PLAYWRIGHT_CHANNEL: chrome
+          # Lets the one spec named above be collected when it is an opt-in spec (the 200-stroke leak audit,
+          # which the full CI run in ci.yml leaves out). It changes nothing for any other spec.
+          PH_LEAK_AUDIT: '1'
         shell: bash
         run: npx playwright test --workers=1 "$E2E_SPEC"
 

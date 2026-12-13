@@ -3,7 +3,8 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
 import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
 import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
-import { toolProcessors } from '../tools/toolProcessors.ts';
+import { toolProcessors, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
+import { ProcessorVersionError, resolveToolProcessorVersion } from '../tools/processorVersions.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { MAX_AFFINE_PIXELS } from './affine-transform.ts';
@@ -17,6 +18,9 @@ import {
   type PresentationOperation,
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+// A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
+// composite materializes layers. Only called at run time, never during module evaluation.
+import { composeDurableDocument } from './durable-compositor.ts';
 
 export type MaterializationRequest = Readonly<{
   documentId: string;
@@ -125,6 +129,26 @@ function isAbortError(error: unknown): boolean {
   }
 }
 
+/**
+ * The implementation a durable operation was recorded with: the registry's entry when the recorded
+ * version is the registry's, a retired implementation otherwise. A version nobody implements is
+ * refused, never answered with the newest algorithm. The messages are the long-standing ones; the
+ * typed cause rides along on `cause`.
+ */
+function resolveRecordedProcessor(
+  kind: 'filter' | 'raster processor',
+  toolName: string,
+  version: number
+): ToolProcessorDefinition {
+  try {
+    return resolveToolProcessorVersion(toolName, version);
+  } catch (error) {
+    if (!(error instanceof ProcessorVersionError)) throw error;
+    const unknown = kind === 'raster processor' && error.code === 'unknown-processor';
+    throw new Error(`${unknown ? 'Unknown' : 'Unsupported'} ${kind} ${toolName} v${version}`, { cause: error });
+  }
+}
+
 function presentationOperations(operations: readonly DurableOperation[]): PresentationOperation[] {
   const normalized: PresentationOperation[] = [];
   for (const operation of operations) {
@@ -134,10 +158,7 @@ function presentationOperations(operations: readonly DurableOperation[]): Presen
     }
     if (operation.kind !== 'apply-filter') continue;
 
-    const processor = toolProcessors[operation.filter.toolName];
-    if (!processor || processor.replay.version !== operation.filter.version) {
-      throw new Error(`Unsupported filter ${operation.filter.toolName} v${operation.filter.version}`);
-    }
+    const processor = resolveRecordedProcessor('filter', operation.filter.toolName, operation.filter.version);
     // Version gating remains durable-record-specific. The shared evaluator only
     // receives the normalized, versionless filter needed to render it.
     if (processor.requiresCanvasFilter) requireCanvasFilter(operation.filter.toolName);
@@ -162,11 +183,7 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
     const operation = layer.operations[processorIndex];
     if (!operation || operation.kind !== 'apply-raster-processor') continue;
 
-    const processor = toolProcessors[operation.processorId as keyof typeof toolProcessors];
-    if (!processor) throw new Error(`Unknown raster processor ${operation.processorId} v${operation.version}`);
-    if (processor.replay.version !== operation.version) {
-      throw new Error(`Unsupported raster processor ${operation.processorId} v${operation.version}`);
-    }
+    const processor = resolveRecordedProcessor('raster processor', operation.processorId, operation.version);
     if (isNoOpColorReplacement(operation)) continue;
     if (processor.maxStagingPixelCount === undefined) return;
 
@@ -261,8 +278,97 @@ function closeOwnedBitmap(bitmap: BitmapSource) {
   }
 }
 
+/**
+ * The request a Sample All Layers composite is materialized under: the durable compositor's
+ * (`composeDurableDocument` drops `frame` and grids every layer on the captured document frame).
+ */
+function documentSampleRequest(request: MaterializationRequest, sample: DurableReplayResult): MaterializationRequest {
+  const { frame: _frame, ...rest } = request;
+  void _frame;
+  return { ...rest, pixelGridFrame: sample.frame };
+}
+
+/**
+ * Small ids for nested materialization keys. A Sample All Layers stroke's key names the keys of
+ * every layer it composited, and those can name earlier composites in turn; embedding them as text
+ * would grow keys geometrically when strokes on two layers sample each other. An id stands for
+ * exactly one key string for as long as it is in this table and is never reissued, so equal ids
+ * always mean equal keys. An evicted key gets a fresh id, which costs a cache miss, never a
+ * wrong hit.
+ */
+const nestedKeyIds = new Map<string, number>();
+let nextNestedKeyId = 0;
+const MAX_NESTED_KEY_IDS = 1024;
+
+function internNestedKey(key: string): number {
+  const existing = nestedKeyIds.get(key);
+  if (existing !== undefined) {
+    nestedKeyIds.delete(key);
+    nestedKeyIds.set(key, existing);
+    return existing;
+  }
+  const id = nextNestedKeyId++;
+  nestedKeyIds.set(key, id);
+  if (nestedKeyIds.size > MAX_NESTED_KEY_IDS) {
+    const oldest = nestedKeyIds.keys().next();
+    if (!oldest.done) nestedKeyIds.delete(oldest.value);
+  }
+  return id;
+}
+
+/** What each captured composite of `layer` depends on: frame, and every visible layer's look and key. */
+function documentSampleKeys(
+  layer: DurableReplayLayer,
+  request: MaterializationRequest,
+  memo: Map<DurableReplayLayer, Map<string, string>>
+): unknown[] | undefined {
+  if (!layer.documentSamples) return undefined;
+  return Object.entries(layer.documentSamples)
+    .sort(([left], [right]) => Number(left) - Number(right))
+    .map(([index, sample]) => {
+      const nestedRequest = documentSampleRequest(request, sample);
+      const layers = Object.values(sample.layers)
+        .filter((captured) => captured.snapshot.visible)
+        .sort((left, right) => left.snapshot.order - right.snapshot.order)
+        .map((captured) => [
+          stableValue(captured.snapshot),
+          internNestedKey(materializationKeyWithMemo(captured, nestedRequest, memo)),
+        ]);
+      return [Number(index), sample.frame, layers];
+    });
+}
+
 export function createMaterializationKey(layer: DurableReplayLayer, request: MaterializationRequest): string {
+  return materializationKeyWithMemo(layer, request, new Map());
+}
+
+/**
+ * `createMaterializationKey`, visiting each captured layer record once per call: captures share
+ * their frozen records, so without the memo a chain of mutual Sample All Layers strokes would be
+ * walked once per path rather than once per record.
+ */
+function materializationKeyWithMemo(
+  layer: DurableReplayLayer,
+  request: MaterializationRequest,
+  memo: Map<DurableReplayLayer, Map<string, string>>
+): string {
+  const requestSignature = stableStringify([request.pixelGridFrame ?? null, request.frame ?? null]);
+  const memoized = memo.get(layer)?.get(requestSignature);
+  if (memoized !== undefined) return memoized;
+  const key = computeMaterializationKey(layer, request, memo);
+  const byRequest = memo.get(layer) ?? new Map<string, string>();
+  byRequest.set(requestSignature, key);
+  memo.set(layer, byRequest);
+  return key;
+}
+
+function computeMaterializationKey(
+  layer: DurableReplayLayer,
+  request: MaterializationRequest,
+  memo: Map<DurableReplayLayer, Map<string, string>>
+): string {
   const operations = layer.operations.map((operation) => stableValue(operation));
+  const documentSamples = documentSampleKeys(layer, request, memo);
   const sourceGeneration =
     layer.snapshot.source.kind === 'raster'
       ? (request.assetRegistry.getRecord(layer.snapshot.source.assetId)?.generation ?? -1)
@@ -280,6 +386,7 @@ export function createMaterializationKey(layer: DurableReplayLayer, request: Mat
     ),
     ...(request.frame ? { frame: request.frame } : {}),
     ...(request.pixelGridFrame ? { pixelGridFrame: request.pixelGridFrame } : {}),
+    ...(documentSamples ? { documentSamples } : {}),
   });
 }
 
@@ -418,7 +525,7 @@ export async function materializeLayer(
 
       try {
         let retainedOperations: DurableOperation[] = [];
-        for (const operation of layer.operations) {
+        for (const [operationIndex, operation] of layer.operations.entries()) {
           if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
 
           if (operation.kind === 'apply-affine-transform' || operation.kind === 'apply-filter') {
@@ -429,11 +536,7 @@ export async function materializeLayer(
 
           // A raster processor consumes the exact presentation produced by all
           // preceding retained operations. It cannot be moved before them.
-          const processor = toolProcessors[operation.processorId as keyof typeof toolProcessors];
-          if (!processor) throw new Error(`Unknown raster processor ${operation.processorId} v${operation.version}`);
-          if (processor.replay.version !== operation.version) {
-            throw new Error(`Unsupported raster processor ${operation.processorId} v${operation.version}`);
-          }
+          const processor = resolveRecordedProcessor('raster processor', operation.processorId, operation.version);
           // A zero-opacity Color Replacement is an identity operation. Validate
           // its durable processor/version first, then skip full-frame staging.
           if (isNoOpColorReplacement(operation)) continue;
@@ -461,7 +564,28 @@ export async function materializeLayer(
           // empty retained segment can reuse an owned bitmap without allocating,
           // so the pre-allocation check above alone cannot cover that path.
           assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
-          const [processed, patch] = processor.imageProcessor({ bitmap, size: rasterSize })(operation.args as ToolArgs);
+          // Sample All Layers: composite the document as it was at this operation with the same
+          // compositor the publication uses, and hand it to the processor beside this layer.
+          const capturedDocument = layer.documentSamples?.[operationIndex];
+          const composite = capturedDocument
+            ? await composeDurableDocument(capturedDocument, {
+                ...documentSampleRequest(request, capturedDocument),
+                frame: capturedDocument.frame,
+              })
+            : undefined;
+          let processed: BitmapSource | undefined;
+          let patch: Partial<Pos> | undefined;
+          try {
+            [processed, patch] = processor.imageProcessor({
+              bitmap,
+              size: rasterSize,
+              ...(composite
+                ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
+                : {}),
+            })(operation.args as ToolArgs);
+          } finally {
+            composite?.release();
+          }
           if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
           replaceOwnedBitmap(processed);
           origin = {

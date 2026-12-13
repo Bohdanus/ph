@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { filter, getLastFilterBackend, type FilterToolArgs } from '../filter.ts';
-import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
+import { filter, getLastFilterBackend, validateFilterToolArgs, type FilterToolArgs } from '../filter.ts';
+import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
+import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
+import { getFilterDefinition } from '../../filters/filter-registry.ts';
+import {
+  clearPrecomputedFilterResult,
+  hasPrecomputedFilterResult,
+  offerPrecomputedFilterResult,
+} from '../../filters/precomputed-filter-result.ts';
+import { studioFilterBytes } from '../../filters/studio-bands.ts';
 
 /** Same read-back canvas as `curves.test.ts`; `webgl2` is refused, as on a device without it. */
 class PixelOffscreenCanvas {
@@ -34,7 +42,27 @@ class PixelOffscreenCanvas {
   }
 }
 
+/** The selection's coverage, one byte per pixel, as `createSelectionAlphaMask` would build it. */
+const selectionMask = vi.hoisted(() => ({ value: null as Uint8Array | null }));
+// Transparent wrapper: every test gets the real runner, except where one asks for a fake once.
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  return { ...actual, getWebGL2FilterRunner: vi.fn(actual.getWebGL2FilterRunner) };
+});
+
+vi.mock('../../util/selection.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../util/selection.ts')>()),
+  createSelectionAlphaMask: () => selectionMask.value,
+}));
+
 const invertStack: FilterStack = { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] };
+const invertV2: FilterStackV2 = {
+  version: 2,
+  edge: 'clamp',
+  filters: [{ id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} }],
+};
+/** Any selection: the mask above is what the processor reads from it. */
+const someSelection = { points: [], featherRadius: 0, antiAlias: false } as unknown as FilterToolArgs['selection'];
 
 describe('filter processor', () => {
   const size = { width: 2, height: 1 };
@@ -79,12 +107,268 @@ describe('filter processor', () => {
     expect(bufferOf(hidden)).toEqual([10, 100, 200, 255, 0, 255, 128, 0]);
   });
 
-  it('ignores an unavailable filter smuggled into stored args', () => {
-    const [result] = filter({ size, bitmap })({
+  it('refuses, rather than ignores, an unavailable filter smuggled into version 1 args (PEWORK-241)', () => {
+    // Version 1 used to drop it and return the layer unfiltered, as if the filter had run.
+    const run = () =>
+      filter({ size, bitmap })({
+        toolName: 'filter',
+        stack: { version: 1, filters: [{ id: 'b', type: 'blur.gaussian', enabled: true }] },
+      } as never);
+    expect(run).toThrow(FilterContractError);
+    expect(run).toThrow('Filter entry 0 ("b"): Version 1 has no filter "blur.gaussian".');
+  });
+
+  it('runs version 2 Invert on the CPU with version 1’s bytes when nothing is selected', () => {
+    const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs);
+    expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
+    expect(getLastFilterBackend()).toBe('cpu');
+  });
+
+  it('applies version 2 through the selection at coverage 0, 128 and 255', () => {
+    PixelOffscreenCanvas.seed = new Uint8ClampedArray([0, 255, 0, 0, 10, 100, 200, 255, 0, 255, 0, 0]);
+    selectionMask.value = new Uint8Array([0, 128, 255]);
+    const [result] = filter({ size: { width: 3, height: 1 }, bitmap })({
       toolName: 'filter',
-      stack: { version: 1, filters: [{ id: 'b', type: 'blur.gaussian', enabled: true }] },
-    } as never);
-    expect(bufferOf(result)).toEqual([10, 100, 200, 255, 0, 255, 128, 0]);
+      stack: invertV2,
+      selection: someSelection,
+    } satisfies FilterToolArgs);
+    // 0: the original bytes, hidden green included; 128: premultiplied replacement, rounded to
+    // nearest; 255: the filtered bytes, the inverted hidden colour included.
+    expect(bufferOf(result)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 255, 0, 255, 0]);
+    selectionMask.value = null;
+  });
+
+  it('keeps version 1’s own selection arithmetic, byte for byte', () => {
+    const run = (stack: FilterToolArgs['stack']) => {
+      PixelOffscreenCanvas.seed = new Uint8ClampedArray([0, 255, 0, 0, 10, 100, 200, 255, 0, 255, 0, 0]);
+      PixelOffscreenCanvas.instances = [];
+      selectionMask.value = new Uint8Array([0, 128, 128]);
+      const [result] = filter({ size: { width: 3, height: 1 }, bitmap })({
+        toolName: 'filter',
+        stack,
+        selection: someSelection,
+      } satisfies FilterToolArgs);
+      selectionMask.value = null;
+      return bufferOf(result);
+    };
+    // Version 1 moves straight colour by coverage/255 per channel, hidden colour included:
+    // 10 + 235 * 128/255 = 127.96 -> 128, and the transparent green half-way to magenta.
+    expect(run(invertStack)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 128, 127, 128, 0]);
+    // Version 2 leaves a transparent pixel's colour alone when nothing visible covers it.
+    expect(run(invertV2)).toEqual([0, 255, 0, 0, 128, 128, 127, 255, 0, 255, 0, 0]);
+  });
+
+  it.each([
+    ['an unknown version', { version: 3, filters: [] }, 'unknown-version'],
+    ['an unknown type', { ...invertV2, filters: [{ ...invertV2.filters[0], type: 'blur.motion' }] }, 'unknown-type'],
+    ['an unknown algo', { ...invertV2, filters: [{ ...invertV2.filters[0], algo: 2 }] }, 'unknown-algo'],
+    [
+      'a bad parameter',
+      { ...invertV2, filters: [{ id: 'b', type: 'blur.box', algo: 1, enabled: true, params: { radius: 0 } }] },
+      'bad-param',
+    ],
+  ])('refuses %s on the replay path, writing no pixels', (_label, stack, code) => {
+    const args = { toolName: 'filter', stack } as never;
+    let thrown: unknown;
+    try {
+      filter({ size, bitmap })(args);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(FilterContractError);
+    expect((thrown as FilterContractError).code).toBe(code);
+    expect(PixelOffscreenCanvas.instances[0]?.ctx.drawImage).not.toHaveBeenCalled();
+    expect(PixelOffscreenCanvas.instances[0]?.ctx.putImageData).not.toHaveBeenCalled();
+    // The durable converter's check refuses the same args without running them.
+    expect(() => validateFilterToolArgs(args)).toThrow(FilterContractError);
+  });
+
+  it('takes a layer past the GPU texture side limit on the CPU reference, with no error reported', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const compiled = vi.fn();
+    const MAX_TEXTURE_SIZE = 3379;
+    // A context that would filter fine, except that its textures are one pixel on a side.
+    PixelOffscreenCanvas.webgl2 = new Proxy(
+      {
+        isContextLost: () => false,
+        createVertexArray: () => ({}),
+        createShader: () => {
+          compiled();
+          return {};
+        },
+        // Only the texture side limit is small; any other parameter asked for would read as roomy, so
+        // the test fails if the code consults a different limit.
+        getParameter: (parameter: number) => (parameter === MAX_TEXTURE_SIZE ? 1 : 16384),
+      },
+      {
+        get: (target, key) =>
+          key in target
+            ? target[key as keyof typeof target]
+            : key === 'MAX_TEXTURE_SIZE'
+              ? MAX_TEXTURE_SIZE
+              : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
+                ? 2
+                : () => {},
+      }
+    );
+
+    const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs);
+    expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
+    expect(getLastFilterBackend()).toBe('cpu');
+    expect(error).not.toHaveBeenCalled();
+    // The GPU path was not entered at all, so nothing was compiled.
+    expect(compiled).not.toHaveBeenCalled();
+  });
+
+  it('takes a version 2 layer past the GPU texture side limit on the CPU reference, with no error reported', () => {
+    const run = () =>
+      bufferOf(filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs)[0]);
+    const expected = run();
+    expect(getLastFilterBackend()).toBe('cpu');
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const compiled = vi.fn();
+    const MAX_TEXTURE_SIZE = 3379;
+    // A context that would filter fine, except that its textures are one pixel on a side.
+    PixelOffscreenCanvas.webgl2 = new Proxy(
+      {
+        isContextLost: () => false,
+        createVertexArray: () => ({}),
+        createShader: () => {
+          compiled();
+          return {};
+        },
+        getParameter: (parameter: number) => (parameter === MAX_TEXTURE_SIZE ? 1 : 16384),
+      },
+      {
+        get: (target, key) =>
+          key in target
+            ? target[key as keyof typeof target]
+            : key === 'MAX_TEXTURE_SIZE'
+              ? MAX_TEXTURE_SIZE
+              : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
+                ? 2
+                : () => {},
+      }
+    );
+    resetWebGL2FilterRunnerForTests();
+    // The fake canvas hands its 2D context to the first instance of a run only.
+    PixelOffscreenCanvas.instances = [];
+
+    expect(run()).toEqual(expected);
+    expect(getLastFilterBackend()).toBe('cpu');
+    expect(error).not.toHaveBeenCalled();
+    // The GPU path was not entered at all, so nothing was compiled.
+    expect(compiled).not.toHaveBeenCalled();
+  });
+
+  describe('a result computed ahead in slices (PEWORK-248)', () => {
+    const wide = { width: 3, height: 1 };
+    const wideBitmap = createMockImageBitmap(wide.width, wide.height) as unknown as BitmapSource;
+    const seed = () => new Uint8ClampedArray([10, 100, 200, 255, 0, 255, 128, 0, 90, 20, 250, 200]);
+    const medianStack = (radius: number): FilterStackV2 => ({
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'm', type: 'noise.median', algo: 1, enabled: true, params: { radius } }],
+    });
+    const medianAlgorithm = getFilterDefinition('noise.median').algorithms[1];
+    const run = (stack: FilterStackV2, selection?: FilterToolArgs['selection']) => {
+      PixelOffscreenCanvas.seed = seed();
+      PixelOffscreenCanvas.instances = [];
+      const [result] = filter({ size: wide, bitmap: wideBitmap })({
+        toolName: 'filter',
+        stack,
+        selection,
+      } as FilterToolArgs);
+      return bufferOf(result);
+    };
+    const reference = (radius: number) => [...studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius })];
+    const offer = (radius: number, output: Uint8ClampedArray, data = seed()) =>
+      offerPrecomputedFilterResult({
+        algorithm: medianAlgorithm,
+        params: { radius },
+        input: { ...wide, data },
+        output,
+      });
+
+    afterEach(() => {
+      clearPrecomputedFilterResult();
+      selectionMask.value = null;
+    });
+
+    it('computes the reference when nothing was offered, and that is what replay and redo run', () => {
+      expect(run(medianStack(1))).toEqual(reference(1));
+      expect(run(medianStack(1))).not.toEqual([...seed()]);
+      expect(getLastFilterBackend()).toBe('cpu');
+    });
+
+    it('takes an offered result for the same algorithm, parameters and bytes, instead of computing, once', () => {
+      // A marker that is not what the reference would return: only taking the entry can produce it.
+      const marker = new Uint8ClampedArray(12).fill(77);
+      offer(1, marker);
+      expect(run(medianStack(1))).toEqual(Array(12).fill(77));
+      expect(hasPrecomputedFilterResult(), 'the hit consumed the entry').toBe(false);
+      expect(run(medianStack(1)), 'the next run is the reference again').toEqual(reference(1));
+    });
+
+    it('takes the entry only for the exact raster: other pixels, other parameters, other algorithm are misses', () => {
+      const marker = new Uint8ClampedArray(12).fill(77);
+      const other = seed();
+      other[5] = 254;
+      offer(1, marker, other);
+      expect(run(medianStack(1)), 'the layer changed since the run').toEqual(reference(1));
+      expect(hasPrecomputedFilterResult(), 'a miss leaves the entry').toBe(true);
+
+      clearPrecomputedFilterResult();
+      offer(2, marker);
+      expect(run(medianStack(1)), 'other parameters').toEqual(reference(1));
+      expect(hasPrecomputedFilterResult()).toBe(true);
+
+      clearPrecomputedFilterResult();
+      offerPrecomputedFilterResult({
+        algorithm: getFilterDefinition('blur.surface').algorithms[1],
+        params: { radius: 1 },
+        input: { ...wide, data: seed() },
+        output: marker,
+      });
+      expect(run(medianStack(1)), 'another filter').toEqual(reference(1));
+    });
+
+    it('reports the CPU for a stack with a taken result in it, even beside a step that ran on the GPU', () => {
+      const stack: FilterStackV2 = {
+        version: 2,
+        edge: 'clamp',
+        filters: [
+          { id: 'i', type: 'adjustment.invert', algo: 1, enabled: true, params: {} },
+          { id: 'm', type: 'noise.median', algo: 1, enabled: true, params: { radius: 1 } },
+        ],
+      };
+      // A runner that "runs" the Invert shader by returning its input: the next step sees the seed.
+      const fakeRunner = () =>
+        ({ maxTextureSize: 16384, runFragment: (data: Uint8ClampedArray) => data.slice() }) as never;
+
+      // Control: the fake alone reports the GPU, so the next assertion has something to lose.
+      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
+      run({ ...stack, filters: [stack.filters[0]!] });
+      expect(getLastFilterBackend()).toBe('webgl2');
+
+      const marker = new Uint8ClampedArray(12).fill(77);
+      offer(1, marker);
+      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
+      expect(run(stack)).toEqual(Array(12).fill(77));
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(getLastFilterBackend()).toBe('cpu');
+    });
+
+    it('applies the selection to a taken result exactly as it does to a computed one', () => {
+      selectionMask.value = new Uint8Array([0, 128, 255]);
+      const computed = run(medianStack(1), someSelection);
+      offer(1, studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius: 1 }));
+      const taken = run(medianStack(1), someSelection);
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(taken).toEqual(computed);
+      expect(computed).not.toEqual([...seed()]);
+    });
   });
 
   it('falls back to the CPU reference, not the unfiltered input, when the GPU program fails', () => {

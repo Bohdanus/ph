@@ -57,15 +57,56 @@ export const FIT_ATTRIBUTES = {
   rectY: 'data-fit-rect-y',
 } as const;
 
+/**
+ * How a tracked pointer ended without its `pointerup` reaching the caller (`onPointerLost`).
+ *
+ * - `'ended'`: the press is over. The caller finishes the gesture the way its `pointerup` handler
+ *   would, and commits what was drawn.
+ * - `'cancelled'`: the browser cancelled the pointer's stream. The app treats that as an abort, the
+ *   same as the `pointercancel` it already handles: nothing is committed.
+ */
+export type PointerLossOutcome = 'ended' | 'cancelled';
+
 export function usePointerPosition<T extends HTMLElement>(
   {
     ref,
     imageSize,
     onResize,
+    onPointerLost,
   }: {
     ref: RefObject<T | null>;
     imageSize: Size;
     onResize?: (rect: ContainDimensions) => void;
+    /**
+     * Opt-in recovery for a press whose end the caller never hears about. The hook drops the tracked
+     * pointer first, then calls this once, with the outcome. Without it nothing below is wired and the
+     * hook behaves exactly as it did, which is what every caller but the Draw tool still gets.
+     *
+     * A pointer is lost when:
+     * - the browser reports `lostpointercapture` for it with no button down (a `pointerup` that never
+     *   reached the caller, for instance one swallowed in capture phase: Chrome still reports the loss,
+     *   with `buttons === 0`). This ends the press.
+     * - the capture is lost while the button is still down (another element took the pointer, or
+     *   something released the capture). This does NOT end the press: `buttons` says it is still held.
+     *   The hook then watches `window` for that pointer only, because a release over another element
+     *   reaches `window` and not the caller: `pointerup` (primary button) ends it, a `pointermove`
+     *   with `buttons === 0` ends it (the button was released outside the browser window), a
+     *   `pointercancel` cancels it.
+     * - the same pointer id presses again while the hook still tracks it. Pointer Events send
+     *   `pointerdown` for a pointer only after all its buttons were released, so the earlier press is
+     *   over; it is finalised as `'ended'` before the new one is accepted, so a new gesture can never
+     *   absorb an abandoned one.
+     *
+     * Not handled on purpose: window `blur` and `visibilitychange`. A blur does not end a pointer's
+     * stream (the button may still be held and, with capture, `pointerup` still arrives), the app's
+     * pointercancel convention is driven by the browser telling it the stream died, and the chaos
+     * spec asserts that a blur mid-stroke changes nothing. If the browser really does kill the
+     * pointer it sends `pointercancel` or `lostpointercapture`, which are handled here.
+     *
+     * Every path is gated by the tracked pointer id: another pointer's events are ignored, and a press
+     * of a different pointer id is still refused while one is tracked (first pointer wins).
+     */
+    onPointerLost?: (outcome: PointerLossOutcome) => void;
   }
   // {
   //   zoom = 1,
@@ -82,6 +123,8 @@ export function usePointerPosition<T extends HTMLElement>(
   const captureTargetRef = useRef<{ releasePointerCapture?: (id: number) => void } | null>(null);
   const isMouseDown = useRef(false);
   const pointerTypeRef = useRef<PointerEvent['pointerType']>('mouse');
+  /** Takes down whatever listens for the end of the tracked pointer (`onPointerLost`), or null. */
+  const lossWatchTeardownRef = useRef<(() => void) | null>(null);
 
   // coordinates of the contained image within container
   const dimensionsRef = useRef<ContainDimensions>({
@@ -98,6 +141,11 @@ export function usePointerPosition<T extends HTMLElement>(
   useEffect(() => {
     onResizeRef.current = onResize;
   }, [onResize]);
+
+  const onPointerLostRef = useRef(onPointerLost);
+  useEffect(() => {
+    onPointerLostRef.current = onPointerLost;
+  }, [onPointerLost]);
 
   /**
    * The last set of values written to the `data-fit-*` attributes, as one string.
@@ -125,6 +173,72 @@ export function usePointerPosition<T extends HTMLElement>(
       clearEvent();
     }
   }, []);
+
+  /**
+   * The tracked pointer is gone without a `pointerup`: drop it, then tell the caller. Dropping first
+   * means the caller's own finish routine finds the hook idle, and the loss watch is already down, so
+   * the same loss cannot be reported twice.
+   */
+  const endLostPointer = useCallback((outcome: PointerLossOutcome) => {
+    clearEvent();
+    onPointerLostRef.current?.(outcome);
+  }, []);
+
+  // Window-level events after the capture was lost with the button still down. Gated by the tracked
+  // pointer id, so no other pointer's `pointerup`, `pointermove` or `pointercancel` can end the press.
+  const onWindowPointerEvent = useCallback(
+    (e: PointerEvent) => {
+      if (activePointerId.current !== e.pointerId) return;
+
+      if (e.type === 'pointercancel') {
+        endLostPointer('cancelled');
+      } else if (e.type === 'pointerup') {
+        // Symmetric with `isPointerUpValid`: a release of another button is not the end of the primary press.
+        if (e.button === 0) endLostPointer('ended');
+      } else if (e.buttons === 0) {
+        // `pointermove` with nothing pressed: the button was released where no `pointerup` can reach the page.
+        endLostPointer('ended');
+      }
+    },
+    [endLostPointer]
+  );
+
+  const onLostPointerCapture = useCallback(
+    (e: PointerEvent) => {
+      if (activePointerId.current !== e.pointerId) return;
+
+      // Measured in Chrome: the implicit release after a `pointerup` (even one swallowed before the app saw
+      // it) arrives with `buttons === 0`; a capture released while the button is down arrives with
+      // `buttons === 1`. A missing `buttons` proves nothing, so it keeps the press alive.
+      if (e.buttons === 0) {
+        endLostPointer('ended');
+        return;
+      }
+
+      // Still pressed: the press goes on. The release will land on whatever is under the pointer.
+      const previousTeardown = lossWatchTeardownRef.current;
+      for (const type of ['pointerup', 'pointermove', 'pointercancel'] as const) {
+        window.addEventListener(type, onWindowPointerEvent);
+      }
+      lossWatchTeardownRef.current = () => {
+        previousTeardown?.();
+        for (const type of ['pointerup', 'pointermove', 'pointercancel'] as const) {
+          window.removeEventListener(type, onWindowPointerEvent);
+        }
+      };
+    },
+    [endLostPointer, onWindowPointerEvent]
+  );
+
+  // A press that is still tracked when the hook unmounts must not leave `window` listeners behind.
+  useEffect(
+    () => () => {
+      const teardown = lossWatchTeardownRef.current;
+      lossWatchTeardownRef.current = null;
+      teardown?.();
+    },
+    []
+  );
 
   const syncPointerCancelListener = useCallback(() => {
     const node = ref.current;
@@ -327,6 +441,12 @@ export function usePointerPosition<T extends HTMLElement>(
   function clearEvent(target?: { releasePointerCapture?: (id: number) => void } | null) {
     const captureTarget = target ?? captureTargetRef.current;
 
+    // First, so the `lostpointercapture` that releasing the capture below leads to is never taken for
+    // the pointer's own release: this is the owner ending the gesture, not the browser reporting a loss.
+    const lossWatchTeardown = lossWatchTeardownRef.current;
+    lossWatchTeardownRef.current = null;
+    lossWatchTeardown?.();
+
     // Safe even if capture was already lost
     try {
       // Only the `null` sentinel means "no active pointer" -- a truthiness test also
@@ -349,7 +469,13 @@ export function usePointerPosition<T extends HTMLElement>(
     if (e.button !== 0) return false; // Only handle left click
 
     // First pointer wins (this should prevent against multiclick??)
-    if (activePointerId.current !== null) return false;
+    if (activePointerId.current !== null) {
+      // With `onPointerLost`, the SAME pointer pressing again is proof its previous press is over (a
+      // pointer cannot press again while still pressed), so that stale gesture is finalised first and
+      // the new press is accepted. A different pointer id is still refused: it may be a second finger.
+      if (!onPointerLostRef.current || activePointerId.current !== e.pointerId) return false;
+      endLostPointer('ended');
+    }
 
     syncPointerCancelListener();
     isMouseDown.current = true;
@@ -364,6 +490,19 @@ export function usePointerPosition<T extends HTMLElement>(
       // press; otherwise every later press loses at the first-pointer-wins guard.
       clearEvent(e.currentTarget as unknown as { releasePointerCapture?: (id: number) => void });
       return false;
+    }
+
+    // `lostpointercapture` fires on the element that held the capture and bubbles; it is watched on that
+    // element for exactly the length of this press.
+    const watched = e.currentTarget as unknown as Partial<EventTarget> | null;
+    if (
+      onPointerLostRef.current &&
+      typeof watched?.addEventListener === 'function' &&
+      typeof watched.removeEventListener === 'function'
+    ) {
+      watched.addEventListener('lostpointercapture', onLostPointerCapture as EventListener);
+      lossWatchTeardownRef.current = () =>
+        watched.removeEventListener?.('lostpointercapture', onLostPointerCapture as EventListener);
     }
 
     return true;

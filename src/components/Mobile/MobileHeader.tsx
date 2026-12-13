@@ -6,7 +6,7 @@ import { useHistory } from '../../contexts/useHistory.ts';
 
 import { useFile } from '../../contexts/useFile.tsx';
 import { useApp } from '../../hooks/useApp.ts';
-import { isDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
 
 export interface MobileHeaderProps {
@@ -52,13 +52,13 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   // is read at render time and the gesture slot raises no re-render, so it
   // cannot see a claim made after the last render.
   const handleUndo = () => {
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     undo();
   };
 
   // The same gate as `handleUndo`, for the same reason.
   const handleRedo = () => {
-    if (isDocumentGestureOpen()) return;
+    if (refuseWhileDocumentGestureOpen()) return;
     redo();
   };
 

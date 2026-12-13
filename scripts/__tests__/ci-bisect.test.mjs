@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BISECT_ABORT_MIN_EXIT_CODE,
   BISECT_SKIP_EXIT_CODE,
+  classifyBisectExitCode,
   assertBisectRange,
   bisectContinue,
   bisectReset,
@@ -21,10 +22,27 @@ import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/c
 vi.setConfig({ testTimeout: 30_000 });
 
 /** The pattern the code used on `git bisect run` output before the shared parser existed. */
-const OLD_LOG_STYLE_PATTERN = /first bad commit:\s*\[?([a-f0-9]{40})\]?/i;
+const OLD_LOG_STYLE_PATTERN = /first (?:bad|'bad') commit:\s*\[?([a-f0-9]{40})\]?/i;
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
+
+describe('classifyBisectExitCode', () => {
+  it.each([
+    [0, 'good'],
+    [1, 'bad'],
+    [124, 'bad'],
+    [BISECT_SKIP_EXIT_CODE, 'skip'],
+    [126, 'bad'],
+    [127, 'bad'],
+    [BISECT_ABORT_MIN_EXIT_CODE, 'abort'],
+    [128, 'abort'],
+    [-1, 'abort'],
+    [null, 'abort'],
+  ])('maps exit code %s to %s', (status, expected) => {
+    expect(classifyBisectExitCode(status)).toBe(expected);
+  });
+});
 
 describe('parseFirstBadCommit', () => {
   it('reads the `git bisect run` form', () => {
@@ -101,6 +119,7 @@ describe('parseFirstBadCommit against a real git bisect', () => {
       // The bug this pins: the log-style pattern never matches what `git bisect run` prints.
       expect(OLD_LOG_STYLE_PATTERN.exec(run.stdout)).toBeNull();
       expect(OLD_LOG_STYLE_PATTERN.exec(log.stdout)?.[1]).toBe(repo.shas[2]);
+      expect(OLD_LOG_STYLE_PATTERN.exec(`# first 'bad' commit: [${repo.shas[2]}] commit 3`)?.[1]).toBe(repo.shas[2]);
     } finally {
       removeDir(scriptDir);
     }
@@ -211,6 +230,21 @@ describe('bisect sessions', () => {
     expect(existsSync(ctx.configPath)).toBe(false);
   });
 
+  it('does not reset a Git bisect it did not start', () => {
+    git(repo.dir, ['bisect', 'start', repo.shas[4], repo.shas[0]]);
+    const originalLog = git(repo.dir, ['bisect', 'log']).stdout;
+    const originalHead = git(repo.dir, ['rev-parse', 'HEAD']).stdout;
+
+    expect(() => bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx)).toThrow(
+      /already in progress/
+    );
+
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(git(repo.dir, ['bisect', 'log']).stdout).toBe(originalLog);
+    expect(git(repo.dir, ['rev-parse', 'HEAD']).stdout).toBe(originalHead);
+    expect(existsSync(ctx.configPath)).toBe(false);
+  });
+
   it('records the first bad commit when `run` finishes (the result was never recorded before)', () => {
     bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, ctx);
     bisectRun(ctx);
@@ -240,6 +274,20 @@ describe('bisect sessions', () => {
     bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${BISECT_ABORT_MIN_EXIT_CODE + 2}` }, ctx);
     expect(() => bisectRun(ctx)).toThrow(/without a result/);
     expect(readConfig().firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
+  it('auto-run aborts on an infrastructure exit without recording the tested commit as bad', () => {
+    expect(() =>
+      bisectStart(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${BISECT_ABORT_MIN_EXIT_CODE}`, autoRun: true },
+        ctx
+      )
+    ).toThrow(/aborted without classifying/);
+
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(readConfig().firstBadCommit).toBeUndefined();
+    expect(readLog().map((entry) => entry.action)).toEqual(['start']);
     bisectReset(ctx);
   });
 });

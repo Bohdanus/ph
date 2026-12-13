@@ -22,6 +22,7 @@ import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
   fillSaveDialog,
   INTEGRATION_TEST_TIMEOUT_MS,
@@ -538,6 +539,8 @@ async function openDocumentFromCleanState(page: Page, filePath: string): Promise
 }
 
 test.describe('File round trip', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();

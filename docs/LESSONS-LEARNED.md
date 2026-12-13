@@ -68,6 +68,15 @@ path. Keep entries short and verified; delete an entry when the underlying cause
   each run costs 17–53 minutes while `main` keeps moving. Triage: read the failure text; if it is
   `Test timed out in 5000ms`, re-run that file alone before treating it as a regression. Fix at
   the source by giving heavy tests an explicit timeout; do not bypass the gate.
+- **Never move `TMPDIR` under your home for the push gate.** With `TMPDIR` on a directory under
+  `$HOME`, 199 tests in `free-model-kilo.test.mjs` and 2 in `kilo-project-boundary.test.mjs` fail
+  (202 failures) because the Kilo path boundary rejects a temporary directory inside the home;
+  the same files pass 227/227 with the default `/tmp`. If `/tmp` (a RAM-backed tmpfs of about
+  3.9 GB on WSL) is full, free space there instead: check `df -h /tmp` before a gate.
+- **`[ph-heavy] … heavy slot lost (max-hold); stopping guarded command`** ends a gate that waited
+  too long behind another heavy job. A commit gate queued behind a running push gate waited about
+  an hour, then both lost the slot and nothing landed. Run one heavy job at a time: do not start a
+  commit while your own push gate runs.
 - The boundary gate checks tracked content: stage new files before running the full suite.
 - **Autosave runs at most every 10 s.** Do not poll IndexedDB `historyIndex` for less; read the
   History panel rows instead. Recovery opens a new one-row history, so assert one row, not undo.
@@ -80,6 +89,11 @@ path. Keep entries short and verified; delete an entry when the underlying cause
   completion notice, or use an until-loop under Monitor.
 - Lint rule `react-hooks/purity` rejects `Date.now()` in render paths; derive ids deterministically.
 - `erasableSyntaxOnly` rejects TypeScript parameter properties; assign the field in the constructor.
+- **`Kilo completion failed locally` from every Kilo model** in `free-model-pool.mjs` or
+  `free-review-batch.mjs` hides the cause. Run `kilo run --pure --model kilo/kilo-auto/free "ok"`
+  once by hand: a 401 `INVALID_TOKEN` means the Kilo login expired (seen after a reboot), and only
+  the owner can renew it with `kilo auth login`. Meanwhile pass `--provider openrouter`; check its
+  daily allowance with `node scripts/free-model-pool.mjs --openrouter-quota`.
 
 ## King (coordination database)
 

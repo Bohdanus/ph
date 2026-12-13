@@ -1,5 +1,33 @@
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { commandStatusScope, useCommandStatus } from '../../hooks/command-status-store.ts';
 import DevStatusStrip from '../DevStatusStrip/DevStatusStrip.tsx';
+
+/**
+ * The last refusal of a panel-less command (`mod+I` / `Image ▸ Adjustments ▸ Invert`), shown while
+ * the document, its history position and the active layer are the ones it was reported for. See
+ * `command-status-store.ts` for why the footer is where it goes.
+ */
+const CommandStatus = () => {
+  const [{ documentId, documentRevision, branchRevision, historyIndex, activeLayerId }] = useStore();
+  const status = useCommandStatus();
+  if (!status) return null;
+  const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+  if (status.scope !== scope) return null;
+  // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and
+  // with it the workspace above, keeps its height when a reason appears.
+  return (
+    <span
+      aria-live="polite"
+      className="min-w-0 truncate rounded border border-amber-200 bg-amber-50 px-2 text-sm leading-[18px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+      data-code={status.refusal.code}
+      data-testid="footer-command-status"
+      role="status"
+      title={status.refusal.message}
+    >
+      {status.refusal.message}
+    </span>
+  );
+};
 
 const Footer = () => {
   const [{ hasImage, totalSize }] = useStore();
@@ -20,6 +48,7 @@ const Footer = () => {
               Dimensions: {width} × {height} px
             </span>
           )}
+          {hasImage && <CommandStatus />}
           <DevStatusStrip />
         </div>
         {/* gray-500 measured 4.39:1 against the footer, under WCAG AA's 4.5:1. */}

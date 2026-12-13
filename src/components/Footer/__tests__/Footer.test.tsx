@@ -1,17 +1,28 @@
 import { render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Footer from '../Footer.tsx';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../../hooks/command-status-store.ts';
+import { rasterCommandFailure } from '../../../hooks/raster-command-refusal.ts';
 
 const store = vi.hoisted(() => ({
   state: {
     hasImage: true,
     totalSize: { width: 800, height: 600 },
-  },
+  } as Record<string, unknown>,
 }));
 
 const dispatch = vi.hoisted(() => vi.fn());
 
-const defaultState = { hasImage: true, totalSize: { width: 800, height: 600 } };
+const defaultState = {
+  hasImage: true,
+  totalSize: { width: 800, height: 600 },
+  documentId: 'doc-1',
+  documentRevision: 1,
+  branchRevision: 0,
+  historyIndex: 2,
+  activeLayerId: 'layer-1',
+};
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [store.state, dispatch],
@@ -20,6 +31,50 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 describe('Footer', () => {
   beforeEach(() => {
     store.state = { ...defaultState, totalSize: { ...defaultState.totalSize } };
+  });
+
+  afterEach(() => {
+    act(() => clearCommandStatus());
+  });
+
+  describe('command status', () => {
+    const refusal = rasterCommandFailure('invert', 'commit-refused');
+    const scopeOf = (state: typeof defaultState) => commandStatusScope(state);
+
+    it('shows the reason a panel-less command was refused, as a polite status', () => {
+      render(<Footer />);
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+
+      act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
+
+      const status = screen.getByRole('status');
+      expect(status).toHaveTextContent(refusal.message);
+      expect(status).toHaveAttribute('data-code', 'commit-refused');
+      expect(status).toHaveAttribute('aria-live', 'polite');
+    });
+
+    it.each([
+      ['the history position', { historyIndex: 3 }],
+      ['the active layer', { activeLayerId: 'layer-2' }],
+      ['the document', { documentId: 'doc-2' }],
+      ['the document revision', { documentRevision: 2 }],
+      ['the branch', { branchRevision: 1 }],
+    ])('drops the reason once %s moves on', (_label, change) => {
+      act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
+      store.state = { ...store.state, ...change };
+      render(<Footer />);
+
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+    });
+
+    it('clears the reason when told to', () => {
+      act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
+      render(<Footer />);
+      expect(screen.getByTestId('footer-command-status')).toBeInTheDocument();
+
+      act(() => clearCommandStatus());
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+    });
   });
 
   it('renders dimensions when an image is loaded', () => {

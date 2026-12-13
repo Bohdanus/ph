@@ -5,8 +5,8 @@
  *   node scripts/ci-brief.mjs <sha-or-run-id> [--base <sha-or-run-id>] [--repo OWNER/NAME] [--max N]
  *
  * A failed run's raw log is hundreds of kilobytes; reading it into an agent's context is the
- * most expensive way to learn five test names. This reads the run through `gh`, keeps the
- * log out of the output, and prints the verdict first, then the jobs that are not green, the
+ * most expensive way to learn five test names. This reads the run and each completed red job
+ * through `gh`, keeps raw logs out of the output, and prints the verdict first, then the jobs that are not green, the
  * distinct failing and flaky test titles, and the most common error lines. With `--base` the
  * same is read for a second run and each failure is classed NEW (only in the first), COMMON
  * (in both) or FIXED (only in the base), which is the comparison the Done rule asks for: a red
@@ -26,6 +26,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { redactEvidence } from './lib/evidence-redaction.mjs';
 
 const DEFAULT_REPO = 'Bohdanus/ph';
 const DEFAULT_MAX_LINES = 40;
@@ -33,6 +34,10 @@ const DISPLAY_WIDTH = 150;
 const LIST_CAP = 15;
 const COMMON_CAP = 8;
 const FLAKY_CAP = 5;
+const MAX_FAILED_JOB_LOGS = 20;
+const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const GH_COMMAND_TIMEOUT_MS = 30_000;
+const MAX_JOB_LOG_READ_BUDGET_MS = 60_000;
 // Colour codes arrive as the escape byte, and from Windows runners as the two characters `^[`.
 const ANSI = /(?:\u001b|\^\[)\[[0-9;]*m/g;
 const TIMESTAMP = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/;
@@ -58,12 +63,13 @@ export function failureKey(file, title, project = '') {
 }
 
 /**
- * @typedef {{ failed: string[]; flaky: string[]; causes: Array<[string, number]>; jobsWithTests: string[] }} Failures
+ * @typedef {{ failed: string[]; flaky: string[]; causes: Array<[string, number]>; jobsWithTests: string[];
+ *   jobNamesByFailure: Record<string, string[]> }} Failures
  */
 
 /**
- * Failing and flaky tests, and the most common error lines, from a `gh run view --log-failed`
- * dump. Playwright is read from its end-of-run summary (`N failed` / `N flaky` headings and the
+ * Failing and flaky tests, and the most common error lines, from one or more failed-job logs.
+ * Playwright is read from its end-of-run summary (`N failed` / `N flaky` headings and the
  * indented `[project] › file:line:col › title` lines under them), which is the only place that
  * tells a failure from a flaky pass; the section ends at the first line that is not a test.
  * Vitest is read from its `FAIL file > title` lines, a `FAIL file` line with no title (a suite
@@ -76,6 +82,12 @@ export function extractFailures(log) {
   const flaky = new Set();
   const errors = new Map();
   const jobsWithTests = new Set();
+  const jobNamesByFailure = new Map();
+  const addFailureJob = (key, job) => {
+    let names = jobNamesByFailure.get(key);
+    if (!names) jobNamesByFailure.set(key, (names = new Set()));
+    names.add(job);
+  };
   /** Playwright's section heading is per job, and jobs interleave in a combined log. */
   const modeByJob = new Map();
   for (const rawLine of stripAnsi(log).split('\n')) {
@@ -93,23 +105,33 @@ export function extractFailures(log) {
     }
     const playwright = /^\s+\[([^\]]+)\] › (\S+?) › (.+)$/.exec(line);
     if (playwright && modeByJob.get(job)) {
-      (modeByJob.get(job) === 'flaky' ? flaky : failed).add(failureKey(playwright[2], playwright[3], playwright[1]));
-      if (modeByJob.get(job) === 'failed') jobsWithTests.add(job);
+      const key = failureKey(playwright[2], playwright[3], playwright[1]);
+      (modeByJob.get(job) === 'flaky' ? flaky : failed).add(key);
+      if (modeByJob.get(job) === 'failed') {
+        jobsWithTests.add(job);
+        addFailureJob(key, job);
+      }
       continue;
     }
     if (line.trim() !== '') modeByJob.set(job, null);
 
     const vitest = /^\s*FAIL\s+(?:\|([^|]+)\|\s+)?(\S+)(?: > (.+)| \[ .+ \])?\s*$/.exec(line);
     if (vitest) {
-      failed.add(
-        failureKey(vitest[2], vitest[3] ? vitest[3].replaceAll(' > ', ' › ') : SUITE_LOAD_TITLE, vitest[1] ?? '')
+      const key = failureKey(
+        vitest[2],
+        vitest[3] ? vitest[3].replaceAll(' > ', ' › ') : SUITE_LOAD_TITLE,
+        vitest[1] ?? ''
       );
+      failed.add(key);
       jobsWithTests.add(job);
+      addFailureJob(key, job);
       continue;
     }
     if (/^\s*(?:⎯+\s*)?Unhandled (?:Errors?|Rejections?)\b/.test(line)) {
-      failed.add(`${job || 'log'} › (unhandled error reported)`);
+      const key = `${job || 'log'} › (unhandled error reported)`;
+      failed.add(key);
       jobsWithTests.add(job);
+      addFailureJob(key, job);
       continue;
     }
     const error = /\bError: (.{3,110})/.exec(line);
@@ -120,7 +142,15 @@ export function extractFailures(log) {
   }
   for (const key of flaky) if (failed.has(key)) flaky.delete(key);
   const causes = [...errors].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 4);
-  return { failed: [...failed].sort(), flaky: [...flaky].sort(), causes, jobsWithTests: [...jobsWithTests] };
+  return {
+    failed: [...failed].sort(),
+    flaky: [...flaky].sort(),
+    causes,
+    jobsWithTests: [...jobsWithTests],
+    jobNamesByFailure: Object.fromEntries(
+      [...jobNamesByFailure].sort(([a], [b]) => a.localeCompare(b)).map(([key, names]) => [key, [...names].sort()])
+    ),
+  };
 }
 
 /**
@@ -144,12 +174,11 @@ export function summarizeJobs(jobs) {
   const finished = (job) => job.status === 'completed';
   const bad = jobs.filter((job) => finished(job) && job.conclusion !== 'success' && job.conclusion !== 'skipped');
   const running = jobs.filter((job) => !finished(job)).length;
-  const tidy = (name) => name.replace(/\s+/g, ' ');
   return {
     ok: jobs.length - bad.length - running,
     running,
-    bad: bad.map((job) => `${job.conclusion || job.status} ${tidy(job.name).slice(0, 70)}`),
-    badNames: bad.map((job) => tidy(job.name)),
+    bad: bad.map((job) => `${job.conclusion || job.status} ${normalizeJobName(job.name).slice(0, 70)}`),
+    badNames: bad.map((job) => normalizeJobName(job.name)),
   };
 }
 
@@ -159,7 +188,133 @@ export function summarizeJobs(jobs) {
  */
 
 const jobTail = (bad) => bad.replace(/^\S+ /, '');
+const isCancelledJob = (bad) => bad.startsWith('cancelled ');
+const isTimedOutJob = (bad) => bad.startsWith('timed_out ');
+const isIncompleteJob = (bad) => isCancelledJob(bad) || isTimedOutJob(bad);
+const isIncompleteRun = (run) => ['cancelled', 'timed_out'].includes(run.conclusion);
+const isRunOnlyIncomplete = (reading) => isIncompleteRun(reading.run) && !reading.jobs.bad.some(isIncompleteJob);
+const normalizeJobName = (name) => String(name).replace(/\s+/g, ' ').trim();
+const normalizeJobFamilyName = (name) => {
+  const normalized = normalizeJobName(name).replace(/\bshard\s+\d+(?:\s+of\s+\d+)?\b/gi, 'shard');
+  return normalized.replace(/^(e2e\s*\([^,]+,\s*[^,]+),\s*\d+,\s*\d+(?=,)/i, '$1, <shard>, <shards>');
+};
+const jobDisplayAt = (bad) => normalizeJobName(jobTail(bad));
+const jobNameAt = (jobs, index, bad) => {
+  const displayed = jobDisplayAt(bad);
+  const candidate = jobs.badNames?.length === jobs.bad.length ? jobs.badNames[index] : undefined;
+  if (typeof candidate !== 'string') return null;
+  const fullName = normalizeJobName(candidate);
+  const samePrefixCount = jobs.badNames.filter(
+    (name) => typeof name === 'string' && normalizeJobName(normalizeJobName(name).slice(0, 70)) === displayed
+  ).length;
+  if (samePrefixCount !== 1) return null;
+  return normalizeJobName(fullName.slice(0, 70)) === displayed ? fullName : null;
+};
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
+
+const sourceMatchesIncompleteJob = (source, { fullName, displayed }) =>
+  fullName
+    ? normalizeJobFamilyName(fullName) === normalizeJobFamilyName(source)
+    : normalizeJobName(source.slice(0, 70)) === displayed;
+const failureSourcesMatchOnlyIncompleteJobs = (failures, key, incompleteJobs) => {
+  const sources = failures.jobNamesByFailure?.[key];
+  return Boolean(
+    sources?.length && sources.every((source) => incompleteJobs.some((job) => sourceMatchesIncompleteJob(source, job)))
+  );
+};
+const failureSourcesOverlapIncompleteJobs = (failures, key, incompleteJobs) => {
+  const sources = failures.jobNamesByFailure?.[key];
+  return Boolean(
+    sources?.length && sources.some((source) => incompleteJobs.some((job) => sourceMatchesIncompleteJob(source, job)))
+  );
+};
+
+/** Failures that may have come from an interrupted matching job are unclassified. */
+function compareRunFailures(head, base) {
+  const comparison = compareFailures(head.head.failed, base.head.failed);
+  const incompleteBaseJobs = base.jobs.bad.flatMap((bad, index) =>
+    isIncompleteJob(bad)
+      ? [
+          {
+            fullName: jobNameAt(base.jobs, index, bad),
+            displayed: jobDisplayAt(bad),
+          },
+        ]
+      : []
+  );
+  const incompleteHeadJobs = head.jobs.bad.flatMap((bad, index) =>
+    isIncompleteJob(bad)
+      ? [
+          {
+            fullName: jobNameAt(head.jobs, index, bad),
+            displayed: jobDisplayAt(bad),
+          },
+        ]
+      : []
+  );
+  const uncompared = [];
+  const added = comparison.added.filter((key) => {
+    // Keep an observed head failure new unless its provenance proves that every occurrence
+    // corresponds to an interrupted base job.
+    if (!isRunOnlyIncomplete(base) && !failureSourcesMatchOnlyIncompleteJobs(head.head, key, incompleteBaseJobs))
+      return true;
+    uncompared.push(key);
+    return false;
+  });
+  const fixed = comparison.fixed.filter((key) => {
+    // Missing output from an interrupted head job cannot prove that a baseline failure is fixed.
+    const sources = base.head.jobNamesByFailure?.[key];
+    const mayHaveBeenInterrupted =
+      isRunOnlyIncomplete(head) ||
+      (incompleteHeadJobs.length > 0 &&
+        (!sources?.length || failureSourcesOverlapIncompleteJobs(base.head, key, incompleteHeadJobs)));
+    if (!mayHaveBeenInterrupted) return true;
+    uncompared.push(key);
+    return false;
+  });
+  return {
+    ...comparison,
+    added,
+    fixed,
+    uncompared,
+  };
+}
+
+/** Red jobs absent from complete base jobs; uncertain truncated-name matches are listed separately. */
+function compareRunJobs(head, base) {
+  const baseJobs = [];
+  base.jobs.bad.forEach((bad, index) => {
+    baseJobs.push({
+      fullName: jobNameAt(base.jobs, index, bad),
+      displayed: jobDisplayAt(bad),
+      incomplete: isIncompleteJob(bad),
+    });
+  });
+  const added = [];
+  const uncompared = [];
+
+  head.jobs.bad.forEach((bad, index) => {
+    if (isIncompleteJob(bad)) return;
+    const identity = { fullName: jobNameAt(head.jobs, index, bad), displayed: jobDisplayAt(bad) };
+    if (!identity.fullName) {
+      uncompared.push(jobTail(bad));
+      return;
+    }
+
+    const exactMatches = baseJobs.filter(({ fullName }) => fullName === identity.fullName);
+    if (exactMatches.some(({ incomplete }) => incomplete)) {
+      uncompared.push(jobTail(bad));
+    } else if (isRunOnlyIncomplete(base)) {
+      uncompared.push(jobTail(bad));
+    } else if (exactMatches.length === 0 && baseJobs.some(({ displayed }) => displayed === identity.displayed)) {
+      uncompared.push(jobTail(bad));
+    } else if (exactMatches.length === 0) {
+      added.push(jobTail(bad));
+    }
+  });
+
+  return { added, uncompared };
+}
 
 /**
  * The verdict, in one place, so the text and the exit code cannot disagree.
@@ -170,15 +325,32 @@ export function assess(head, base) {
   const reasons = [];
   if (head.run.status !== 'completed') reasons.push(`the run is ${head.run.status}, not completed`);
   if (unreadLog(head)) reasons.push(`the failed log was ${head.logStatus}: counts may be incomplete`);
+  const cancelledHeadJobs = head.jobs.bad.filter(isCancelledJob);
+  if (cancelledHeadJobs.length)
+    reasons.push(`${cancelledHeadJobs.length} job(s) were cancelled; evidence is incomplete`);
+  const timedOutHeadJobs = head.jobs.bad.filter(isTimedOutJob);
+  if (timedOutHeadJobs.length) reasons.push(`${timedOutHeadJobs.length} job(s) timed out; evidence is incomplete`);
+  if (!cancelledHeadJobs.length && !timedOutHeadJobs.length && isIncompleteRun(head.run))
+    reasons.push(`the run concluded ${head.run.conclusion}; evidence is incomplete`);
   if (!base) {
     if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
   } else {
     if (unreadLog(base)) reasons.push(`the base's failed log was ${base.logStatus}: the comparison is unreliable`);
-    const added = compareFailures(head.head.failed, base.head.failed).added;
+    const cancelledBaseJobs = base.jobs.bad.filter(isCancelledJob);
+    if (cancelledBaseJobs.length)
+      reasons.push(`the base has ${cancelledBaseJobs.length} cancelled job(s); comparison is incomplete`);
+    const timedOutBaseJobs = base.jobs.bad.filter(isTimedOutJob);
+    if (timedOutBaseJobs.length)
+      reasons.push(`the base has ${timedOutBaseJobs.length} timed-out job(s); comparison is incomplete`);
+    if (!cancelledBaseJobs.length && !timedOutBaseJobs.length && isIncompleteRun(base.run))
+      reasons.push(`the base run concluded ${base.run.conclusion}; comparison is incomplete`);
+    const added = compareRunFailures(head, base).added;
     if (added.length) reasons.push(`${added.length} failure(s) are not on the base`);
-    const baseBad = new Set(base.jobs.bad.map(jobTail));
-    const newBad = head.jobs.bad.filter((bad) => !baseBad.has(jobTail(bad)));
-    if (newBad.length) reasons.push(`${newBad.length} job(s) are red here but not on the base`);
+    const jobComparison = compareRunJobs(head, base);
+    if (jobComparison.uncompared.length)
+      reasons.push(`${jobComparison.uncompared.length} job(s) could not be compared to the base`);
+    if (jobComparison.added.length)
+      reasons.push(`${jobComparison.added.length} job(s) are red here but not on the base`);
   }
   return { acceptable: reasons.length === 0, reasons };
 }
@@ -214,14 +386,24 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
     `tests: ${head.head.failed.length} failing, ${head.head.flaky.length} flaky (distinct, by project, file and title)`
   );
   if (base) {
-    const cmp = compareFailures(head.head.failed, base.head.failed);
+    const cmp = compareRunFailures(head, base);
     lines.push(
-      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length} (fixed not listed)`
+      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length}, UNCOMPARED ${cmp.uncompared.length} (fixed not listed)`
     );
-    lines.push(...capList('NEW   ', cmp.added, LIST_CAP), ...capList('COMMON', cmp.common, COMMON_CAP));
-    const baseBad = new Set(base.jobs.bad.map(jobTail));
-    const newBad = head.jobs.bad.filter((bad) => !baseBad.has(jobTail(bad))).map(jobTail);
-    lines.push(`jobs red here but not on the base: ${newBad.length}${newBad.length ? ` (${newBad.join('; ')})` : ''}`);
+    lines.push(
+      ...capList('NEW   ', cmp.added, LIST_CAP),
+      ...capList('COMMON', cmp.common, COMMON_CAP),
+      ...capList('UNCOMPARED', cmp.uncompared, COMMON_CAP)
+    );
+    const jobComparison = compareRunJobs(head, base);
+    lines.push(
+      `jobs red here but not on the base: ${jobComparison.added.length}${jobComparison.added.length ? ` (${jobComparison.added.join('; ')})` : ''}`
+    );
+    if (jobComparison.uncompared.length) {
+      lines.push(
+        `jobs UNCOMPARED with the base: ${jobComparison.uncompared.length} (${jobComparison.uncompared.join('; ')})`
+      );
+    }
   } else {
     lines.push(...capList('FAIL ', head.head.failed, LIST_CAP));
   }
@@ -237,9 +419,11 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
     lines.push(`common errors: ${head.head.causes.map(([text, count]) => `${count}x ${text}`).join(' | ')}`);
   if (lines.length > maxLines) {
     const dropped = lines.length - (maxLines - 1);
-    return [...lines.slice(0, maxLines - 1), `... ${dropped} more lines dropped (--max ${maxLines})`].join('\n');
+    return redactEvidence(
+      [...lines.slice(0, maxLines - 1), `... ${dropped} more lines dropped (--max ${maxLines})`].join('\n')
+    );
   }
-  return lines.join('\n');
+  return redactEvidence(lines.join('\n'));
 }
 
 /** @param {string[]} argv */
@@ -261,12 +445,21 @@ export function parseArgs(argv) {
   return options;
 }
 
-/** @typedef {(args: string[]) => { status: number | null; stdout: string; stderr: string }} RunGh */
+/** @typedef {(args: string[], timeoutMs?: number) => { status: number | null; stdout: string; stderr: string }} RunGh */
 
 /** @type {RunGh} */
-const defaultRunGh = (args) => {
-  const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+const defaultRunGh = (args, timeoutMs = GH_COMMAND_TIMEOUT_MS) => {
+  const isJobLog = args.some((arg) => /^\/repos\/[^/]+\/[^/]+\/actions\/jobs\/\d+\/logs$/.test(arg));
+  const result = spawnSync('gh', args, {
+    encoding: 'utf8',
+    maxBuffer: isJobLog ? MAX_JOB_LOG_BYTES : 8 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? result.error?.message ?? '',
+  };
 };
 
 /**
@@ -316,15 +509,77 @@ export function readRun(target, repo, runGh = defaultRunGh) {
   const run = JSON.parse(viewed.stdout);
   const jobs = summarizeJobs(run.jobs ?? []);
   /** @type {Failures} */
-  let head = { failed: [], flaky: [], causes: [], jobsWithTests: [] };
+  let head = { failed: [], flaky: [], causes: [], jobsWithTests: [], jobNamesByFailure: {} };
   let logStatus = /** @type {RunReading['logStatus']} */ ('none-needed');
-  // An unfinished run has no failed log to read yet; its verdict already says it is not completed.
-  if (jobs.bad.length && run.status === 'completed') {
-    const logged = runGh(['run', 'view', String(run.databaseId), '--repo', repo, '--log-failed']);
-    // A non-zero exit with output is a log that was cut short (one job's log failed to download).
-    // Use what arrived, and say it is partial: a dropped log must never read as a clean pass.
-    logStatus = logged.status === 0 ? 'ok' : logged.stdout.trim() ? 'partial' : 'missing';
-    if (logged.stdout.trim()) head = extractFailures(logged.stdout);
+  // Completed jobs publish their own logs before the containing matrix workflow finishes.
+  // Read only those jobs, with an 8 MiB per-log bound, so an active run can already be triaged.
+  const failedJobs = (run.jobs ?? []).filter(
+    (job) =>
+      job.status === 'completed' &&
+      job.conclusion !== 'success' &&
+      job.conclusion !== 'skipped' &&
+      job.conclusion !== 'cancelled'
+  );
+  if (failedJobs.length) {
+    const failed = new Set();
+    const flaky = new Set();
+    const jobsWithTests = new Set();
+    const jobNamesByFailure = new Map();
+    const causes = new Map();
+    let captured = 0;
+    let unavailable = 0;
+    const jobsToRead = failedJobs.slice(0, MAX_FAILED_JOB_LOGS);
+    const logReadStarted = Date.now();
+    for (let index = 0; index < jobsToRead.length; index += 1) {
+      const job = jobsToRead[index];
+      const remainingMs = MAX_JOB_LOG_READ_BUDGET_MS - (Date.now() - logReadStarted);
+      if (remainingMs <= 0) {
+        unavailable += jobsToRead.length - index;
+        break;
+      }
+      const jobId = job.databaseId ?? job.id;
+      if (!Number.isSafeInteger(Number(jobId)) || Number(jobId) < 1) {
+        unavailable += 1;
+        continue;
+      }
+      const logged = runGh(
+        ['api', '--allow-escape-sequences', `/repos/${repo}/actions/jobs/${jobId}/logs`],
+        Math.min(GH_COMMAND_TIMEOUT_MS, remainingMs)
+      );
+      const hasLogText = Boolean(logged.stdout.trim());
+      if (logged.status !== 0 || !hasLogText) {
+        unavailable += 1;
+      }
+      if (!hasLogText) continue;
+      captured += 1;
+      const jobName = normalizeJobName(job.name ?? 'unknown job');
+      const prefixedLog = logged.stdout
+        .split(/\r?\n/)
+        .map((line) => `${jobName}\t\t${line}`)
+        .join('\n');
+      const parsed = extractFailures(prefixedLog);
+      for (const item of parsed.failed) failed.add(item);
+      for (const item of parsed.flaky) flaky.add(item);
+      for (const item of parsed.jobsWithTests) jobsWithTests.add(item);
+      for (const [failure, names] of Object.entries(parsed.jobNamesByFailure)) {
+        let sources = jobNamesByFailure.get(failure);
+        if (!sources) jobNamesByFailure.set(failure, (sources = new Set()));
+        for (const name of names) sources.add(name);
+      }
+      for (const [message, count] of parsed.causes) causes.set(message, (causes.get(message) ?? 0) + count);
+    }
+    head = {
+      failed: [...failed].sort(),
+      flaky: [...flaky].sort(),
+      causes: [...causes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 4),
+      jobsWithTests: [...jobsWithTests].sort(),
+      jobNamesByFailure: Object.fromEntries(
+        [...jobNamesByFailure]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([failure, names]) => [failure, [...names].sort()])
+      ),
+    };
+    logStatus = unavailable || failedJobs.length > MAX_FAILED_JOB_LOGS ? (captured ? 'partial' : 'missing') : 'ok';
   }
   return { run, head, jobs, logStatus };
 }

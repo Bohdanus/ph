@@ -2,10 +2,10 @@
 
 > **SUPERSEDED. Do not work from this document.** It is a point-in-time report and
 > `docs/README.md` lists it under "Not maintained here", so its numbers are not
-> refreshed. The maintained contract is [`docs/HISTORY-MIGRATION.md`](docs/HISTORY-MIGRATION.md);
-> the current code shape is [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); open
-> defects are in [`HANDOFF.md`](HANDOFF.md).
-> [`HISTORY-MIGRATION-CONFLICT-AUDIT.md`](HISTORY-MIGRATION-CONFLICT-AUDIT.md), the
+> refreshed. The maintained contract is [`docs/HISTORY-MIGRATION.md`](../HISTORY-MIGRATION.md);
+> the current code shape is [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); open
+> defects are in [`HANDOFF.md`](../../HANDOFF.md).
+> [`HISTORY-MIGRATION-CONFLICT-AUDIT.md`](../../HISTORY-MIGRATION-CONFLICT-AUDIT.md), the
 > next audit, records that "most of what that document said about the durable path
 > has been replaced", and it names this file as its predecessor. Claims below are
 > left as written so the audit trail stays readable; where they contradict the three
