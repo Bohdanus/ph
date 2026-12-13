@@ -871,7 +871,7 @@ describe('ph-lock: kernel-owned queue', () => {
     expect(listHolders({ cwd: REPO_ROOT, env: fixture.env })).toEqual([]);
   });
 
-  it('allows concurrent wrapper runs through the explicit --no-lock bypass', async () => {
+  it('allows concurrent wrapper runs through --no-lock where the suite slot is not required (CI, Windows)', async () => {
     const fixture = lockFixture();
     const releasePath = path.join(fixture.directory, 'bypass-release');
     const startedPaths = [0, 1].map((index) => path.join(fixture.directory, 'bypass-started-' + index));
@@ -909,6 +909,7 @@ describe('ph-lock: kernel-owned queue', () => {
     const runs = outputPaths.map((outputPath, index) =>
       runE2E(['--no-lock', '--output', outputPath], {
         env,
+        platform: 'win32',
         log: () => {},
         runPlaywright: runSuite,
         runRecordPath: runRecordPaths[index],
@@ -957,6 +958,7 @@ describe('ph-lock: kernel-owned queue', () => {
           reason: '--no-lock',
           classes: {
             e2e: { status: 'skipped', reason: '--no-lock' },
+            suite: { status: 'skipped', reason: '--no-lock' },
             heavy: { status: 'skipped', reason: '--no-lock' },
           },
         });

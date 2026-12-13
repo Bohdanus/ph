@@ -693,7 +693,16 @@ const setupFilesAreTheSingleOne = (
 const noGlobalSetup = (
   rootGlobalSetup: string | readonly string[] | undefined,
   e2eGlobalSetup: string | readonly string[] | undefined
-) => (asEntryList(rootGlobalSetup)?.length ?? 0) === 0 && (asEntryList(e2eGlobalSetup)?.length ?? 0) === 0;
+) => otherGlobalSetups(rootGlobalSetup).length === 0 && otherGlobalSetups(e2eGlobalSetup).length === 0;
+
+/**
+ * The one global setup both projects DO carry: the whole-suite exclusion (`scripts/vitest-suite-guard.mjs`). It
+ * runs in the Vitest main process, imports no app code and installs nothing, so the polyfill hazard this trap
+ * is about does not apply to it. It is allow-listed by exact path; any other global setup still fails.
+ */
+const SUITE_GUARD_SETUP = './scripts/vitest-suite-guard.mjs';
+const otherGlobalSetups = (value: string | readonly string[] | undefined) =>
+  (asEntryList(value) ?? []).filter((entry) => entry !== SUITE_GUARD_SETUP);
 
 /** The only two Vitest configs this file imports; a third one is a second project. */
 const VITEST_CONFIG_FILES = ['vitest.config.ts', 'vitest.e2e.config.ts'];
@@ -1425,6 +1434,14 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       'the bare-string form is content-checked too'
     ).toBe(false);
     expect(noGlobalSetup(undefined, undefined), 'a project with no globalSetup is the pinned shape').toBe(true);
+    expect(
+      noGlobalSetup([SUITE_GUARD_SETUP], [SUITE_GUARD_SETUP]),
+      'the whole-suite exclusion guard is the one allowed global setup'
+    ).toBe(true);
+    expect(
+      noGlobalSetup([SUITE_GUARD_SETUP, './src/test/global-setup.ts'], undefined),
+      'the guard does not excuse a second global setup next to it'
+    ).toBe(false);
     expect(noGlobalSetup([], undefined), 'an empty array is the same as none').toBe(true);
     expect(noGlobalSetup(['./src/test/global-setup.ts'], undefined), 'a single globalSetup must be caught').toBe(false);
     expect(noGlobalSetup('./src/test/global-setup.ts', undefined), "vitest's bare-string form must be caught too").toBe(

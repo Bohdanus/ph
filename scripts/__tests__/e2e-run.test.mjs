@@ -114,6 +114,10 @@ describe('e2e-run public entry point', () => {
  * branch `run()` takes. Tests supply those values explicitly, so host settings cannot
  * silently change the behavior under test.
  */
+// The suite slot is required on local linux and darwin only; Windows is exempt (as is CI), so a test of the older
+// "broken lock machinery runs unprotected" policy runs as this platform.
+const EXEMPT_PLATFORM = 'win32';
+
 function tempBoard() {
   const dir = mkdtempSync(join(tmpdir(), 'e2e-run-test-'));
   const env = { ...process.env, AGENT_BOARD_DIR: dir, PH_LOCK_DIR: join(dir, 'ph-locks') };
@@ -325,15 +329,16 @@ describe('e2e-run: the own-server guarantee', () => {
     expect(log.text(), 'the retry count is not off by one').not.toContain('2 times');
   });
 
-  it('runs with a port and the suite exit code when lock machinery is unavailable', async () => {
-    // The kernel queue is deliberately optional: a broken local runtime still runs
-    // the suite and records the loss of protection rather than turning it into a gate.
+  it('runs with a port and the suite exit code when lock machinery is unavailable (exempt platform)', async () => {
+    // Where the suite slot is not required (CI, Windows) the kernel queue stays optional: a broken runtime still runs
+    // the suite and records the loss of protection. A local Mac or Linux run is refused instead; see the suite-slot tests.
     const suite = fakeSuite();
     const log = recorder();
     const code = await run([], {
       env: { ...boardDir.env },
       log: log.log,
       perlPath: '/missing/perl',
+      platform: EXEMPT_PLATFORM,
       runPlaywright: suite,
     });
 
@@ -601,10 +606,11 @@ describe('e2e-run: kernel-released lock contract', () => {
     boardDir.cleanup();
   });
 
-  it('holds e2e and heavy slots through the suite and records the lock state', async () => {
+  it('holds suite, e2e and heavy slots through the suite and records the lock state', async () => {
     const suite = fakeSuite(({ env }) => {
       expect(env.PH_E2E_LOCK_HELD).toBe('1');
       expect(env.PH_HEAVY_HELD).toBe('1');
+      expect(listHolders({ cwd: REPO_ROOT, env, className: 'suite' })).toHaveLength(1);
       expect(listHolders({ cwd: REPO_ROOT, env, className: 'e2e' })).toHaveLength(1);
       expect(listHolders({ cwd: REPO_ROOT, env, className: 'heavy' })).toHaveLength(1);
     });
@@ -614,6 +620,7 @@ describe('e2e-run: kernel-released lock contract', () => {
 
     expect(code).toBe(0);
     expect(record.lock.classes).toEqual({
+      suite: { status: 'locked', reason: null },
       e2e: { status: 'locked', reason: null },
       heavy: { status: 'locked', reason: null },
     });
@@ -641,12 +648,13 @@ describe('e2e-run: kernel-released lock contract', () => {
   it.each([
     ['E2E_SKIP_LOCK=1', { E2E_SKIP_LOCK: '1' }],
     ['--no-lock', {}],
-  ])('records the deliberate %s bypass', async (label, env, extraArgs = []) => {
+  ])('records the %s bypass where the suite slot is not required', async (label, env, extraArgs = []) => {
     const suite = fakeSuite();
     const args = label === '--no-lock' ? ['--no-lock'] : extraArgs;
     await run(args, {
       env: { ...boardDir.env, ...env },
       log: recorder().log,
+      platform: EXEMPT_PLATFORM,
       runPlaywright: suite,
     });
     const record = JSON.parse(readFileSync(runRecordPath(), 'utf8'));
@@ -671,12 +679,13 @@ describe('e2e-run: kernel-released lock contract', () => {
     expect(suite.calls[0].env.PLAYWRIGHT_PORT).toBe(String(UNIT_TEST_PORT));
   });
 
-  it('runs with the suite exit code if Perl lock support is unavailable', async () => {
+  it('runs with the suite exit code if Perl lock support is unavailable (exempt platform)', async () => {
     const log = recorder();
     let calls = 0;
     const code = await run([], {
       env: boardDir.env,
       perlPath: '/missing/perl',
+      platform: EXEMPT_PLATFORM,
       log: log.log,
       runPlaywright: async () => {
         calls += 1;
@@ -698,6 +707,7 @@ describe('e2e-run: kernel-released lock contract', () => {
     const code = await run([], {
       env: boardDir.env,
       log: recorder().log,
+      platform: EXEMPT_PLATFORM,
       acquireE2ELocks: async () => {
         throw new Error(reason);
       },
@@ -711,10 +721,59 @@ describe('e2e-run: kernel-released lock contract', () => {
       status: 'unprotected',
       reason,
       classes: {
+        suite: { status: 'unprotected', reason },
         e2e: { status: 'unprotected', reason },
         heavy: { status: 'unprotected', reason },
       },
     });
+  });
+
+  it.each([
+    ['E2E_SKIP_LOCK=1', [], { E2E_SKIP_LOCK: '1' }],
+    ['--no-lock', ['--no-lock'], {}],
+  ])('REFUSES %s where the suite slot is required, and starts nothing', async (label, args, env) => {
+    const suite = fakeSuite();
+    await expect(
+      run(args, {
+        env: { ...boardDir.env, ...env },
+        log: recorder().log,
+        platform: 'darwin',
+        runPlaywright: suite,
+      })
+    ).rejects.toThrow(/REFUSED.*not available on this machine/s);
+    expect(suite.calls, 'a refused run must not start Playwright').toEqual([]);
+  });
+
+  it('REFUSES to start when the suite slot cannot be held (no Perl) where it is required', async () => {
+    const suite = fakeSuite();
+    await expect(
+      run([], {
+        env: boardDir.env,
+        perlPath: '/missing/perl',
+        log: recorder().log,
+        platform: 'darwin',
+        runPlaywright: suite,
+      })
+    ).rejects.toThrow(/REFUSED: the suite slot could not be held/);
+    expect(suite.calls).toEqual([]);
+    expect(listHolders({ cwd: REPO_ROOT, env: boardDir.env })).toEqual([]);
+  });
+
+  it('serialises two e2e runs and an e2e run behind a full-suite holder through the suite slot', async () => {
+    const holder = await acquire('suite', { env: boardDir.env, cwd: REPO_ROOT, log: recorder().log });
+    expect(holder.protected).toBe(true);
+    const suite = fakeSuite();
+    const waiting = run([], {
+      env: { ...boardDir.env, PH_LOCK_MAX_WAIT: '5s' },
+      log: recorder().log,
+      platform: 'darwin',
+      runPlaywright: suite,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(suite.calls, 'an e2e run never starts beside a running full suite').toEqual([]);
+    await holder.release();
+    expect(await waiting).toBe(0);
+    expect(suite.calls).toHaveLength(1);
   });
 
   it('does not start Playwright when stale Darwin group identity is ambiguous', async () => {
@@ -958,6 +1017,7 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
     await run(['--quiet', '--no-lock', 'e2e/foo.spec.ts'], {
       env: { ...boardDir.env },
       log: recorder().log,
+      platform: EXEMPT_PLATFORM,
       runPlaywright: suite,
     });
     expect(suite.calls[0].quiet).toBe(true);
