@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { WorkspaceMemoryLedger, type LedgerSnapshot } from '../architecture-workspace-memory-ledger.ts';
 import {
-  acquireFromReservation,
   acquireHolder,
+  reserveForHolder,
   type HolderLease,
   type HolderLedger,
+  type PendingHolder,
+  type ReservingLedger,
 } from '../workspace-holder-lease.ts';
 
 /** The ledger snapshot as a literal, so every expected count in this file is independent of the code under test. */
@@ -72,13 +74,17 @@ describe('two holders share one identity', () => {
     expect(counts(ledger)).toEqual(ZERO);
   });
 
-  it('NEGATIVE CONTROL: releasing through the raw ledger twice undercounts, which is the gap the lease closes', () => {
+  it('NEGATIVE CONTROL: a lease without the released guard undercounts in the same scenario, so the guard is what the tests depend on', () => {
+    const naiveLease = (ledger: WorkspaceMemoryLedger, identity: string) => {
+      ledger.adopt(identity, 100);
+      return { release: () => ledger.release(identity) };
+    };
     const ledger = new WorkspaceMemoryLedger(1000);
-    ledger.adopt('shared', 100);
-    ledger.adopt('shared', 100);
-    ledger.release('shared');
-    ledger.release('shared'); // the same holder, twice: B's reference is gone
-    expect(counts(ledger).live).toBe(0); // bytes freed while holder B still believes it holds them
+    const a = naiveLease(ledger, 'shared');
+    naiveLease(ledger, 'shared');
+    a.release();
+    a.release();
+    expect(counts(ledger).live).toBe(0); // holder B still believes it holds 100 bytes
   });
 });
 
@@ -120,12 +126,18 @@ describe('failed acquisition returns no lease and changes nothing the ledger did
   });
 });
 
-describe('through a reservation', () => {
+describe('through a reservation (paired with its ledger)', () => {
+  const pendingOf = (ledger: ReservingLedger, final: number, peak = 0): PendingHolder => {
+    const r = reserveForHolder(ledger, final, peak);
+    if (!r.ok) throw new Error(`expected a reservation, got ${r.code}`);
+    return r.pending;
+  };
+
   it('materializes once, moves the counters exactly, and the lease owns that one reference', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
-    const reservation = ledger.reserve(100, 20);
+    const pending = pendingOf(ledger, 100, 20);
     expect(counts(ledger)).toEqual({ ...ZERO, unmaterialized: 100, headroom: 20, available: 880, open: 1 });
-    const a = lease(acquireFromReservation(ledger, reservation, 'decoded'));
+    const a = lease(pending.acquire('decoded'));
     expect(counts(ledger)).toEqual({ ...ZERO, live: 100, available: 900, allocations: 1 });
     expect(a.bytes).toBe(100);
     a.release();
@@ -136,7 +148,7 @@ describe('through a reservation', () => {
   it('shares with an existing holder: the second lease is a second reference, released independently', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = lease(acquireHolder(ledger, 'decoded', 100));
-    const b = lease(acquireFromReservation(ledger, ledger.reserve(100), 'decoded'));
+    const b = lease(pendingOf(ledger, 100).acquire('decoded'));
     expect(counts(ledger)).toEqual({ ...ZERO, live: 100, available: 900, allocations: 1 });
     b.release();
     b.release();
@@ -145,12 +157,24 @@ describe('through a reservation', () => {
     expect(counts(ledger)).toEqual(ZERO);
   });
 
+  it('the lease is bound to the ledger that holds the reference, never to another ledger with the same identity', () => {
+    const ledgerA = new WorkspaceMemoryLedger(1000);
+    const ledgerB = new WorkspaceMemoryLedger(1000);
+    const bHolder = lease(acquireHolder(ledgerB, 'x', 100));
+    const aLease = lease(pendingOf(ledgerA, 100).acquire('x'));
+    aLease.release();
+    expect(counts(ledgerA)).toEqual(ZERO);
+    expect(counts(ledgerB)).toEqual({ ...ZERO, live: 100, available: 900, allocations: 1 });
+    expect(bHolder.released).toBe(false);
+  });
+
   it('a cancelled pending reservation: late completion is refused with no lease, the bytes stay until drain', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
-    const reservation = ledger.reserve(100, 20);
-    reservation.cancel();
-    const late = acquireFromReservation(ledger, reservation, 'decoded');
+    const pending = pendingOf(ledger, 100, 20);
+    pending.cancel();
+    const late = pending.acquire('decoded');
     expect(late).toMatchObject({ ok: false, code: 'cancelled' });
+    expect(pending.state).toBe('cancelled');
     expect(counts(ledger)).toEqual({
       ...ZERO,
       unmaterialized: 100,
@@ -159,7 +183,8 @@ describe('through a reservation', () => {
       available: 880,
       open: 1,
     });
-    reservation.drain();
+    pending.drain();
+    expect(pending.state).toBe('drained');
     expect(counts(ledger)).toEqual(ZERO);
     ledger.assertConsistent();
   });
@@ -167,24 +192,60 @@ describe('through a reservation', () => {
   it('a size mismatch leaves the reservation pending so the caller can still fail it', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = lease(acquireHolder(ledger, 'decoded', 50));
-    const reservation = ledger.reserve(100);
-    const result = acquireFromReservation(ledger, reservation, 'decoded');
-    expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
-    expect(reservation.state).toBe('pending');
-    reservation.fail();
+    const pending = pendingOf(ledger, 100);
+    expect(pending.acquire('decoded')).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(pending.state).toBe('pending');
+    pending.fail();
     expect(counts(ledger)).toEqual({ ...ZERO, live: 50, available: 950, allocations: 1 });
     a.release();
     expect(counts(ledger)).toEqual(ZERO);
   });
 
-  it('materializing the same reservation twice is refused: only the first yields a lease', () => {
+  it('acquiring the same reservation twice is refused as settled; only the first yields a lease', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
-    const reservation = ledger.reserve(100);
-    const first = lease(acquireFromReservation(ledger, reservation, 'decoded'));
-    const second = acquireFromReservation(ledger, reservation, 'decoded');
-    expect(second).toMatchObject({ ok: false, code: 'settled' });
+    const pending = pendingOf(ledger, 100);
+    const first = lease(pending.acquire('decoded'));
+    expect(pending.acquire('decoded')).toMatchObject({ ok: false, code: 'settled' });
+    expect(pending.state).toBe('materialized');
     first.release();
     expect(counts(ledger)).toEqual(ZERO);
+  });
+
+  it('a reserve refusal is the ledger own, as a value, with its numbers', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    expect(reserveForHolder(ledger, 900, 200)).toEqual({
+      ok: false,
+      code: 'over-budget',
+      message: 'needs 1100 bytes, 1000 available',
+      needed: 1100,
+      available: 1000,
+    });
+    expect(reserveForHolder(ledger, -1)).toMatchObject({ ok: false, code: 'invalid-size' });
+    expect(counts(ledger)).toEqual(ZERO);
+  });
+
+  it('a defect while materializing is rethrown, not turned into a refusal', () => {
+    const faulty = {
+      adopt: () => undefined,
+      release: () => undefined,
+      tryReserve: () => ({
+        ok: true as const,
+        reservation: {
+          state: 'pending',
+          finalBytes: 1,
+          peakExtraBytes: 0,
+          materialize: () => {
+            throw new TypeError('defect');
+          },
+          fail: () => undefined,
+          cancel: () => undefined,
+          drain: () => undefined,
+        } as never,
+      }),
+    } satisfies ReservingLedger;
+    const r = reserveForHolder(faulty, 1);
+    if (!r.ok) throw new Error('expected a reservation');
+    expect(() => r.pending.acquire('x')).toThrow(TypeError);
   });
 });
 
@@ -212,6 +273,26 @@ describe('release semantics', () => {
     expect(calls).toEqual(['release']);
   });
 
+  it('a ledger defect during release leaves the lease releasable; a ledger error does not', () => {
+    let fail = true;
+    const calls: string[] = [];
+    const flaky: HolderLedger = {
+      adopt: () => undefined,
+      release: () => {
+        calls.push('release');
+        if (fail) throw new TypeError('defect');
+      },
+    };
+    const a = lease(acquireHolder(flaky, 'id', 1));
+    expect(() => a.release()).toThrow(TypeError);
+    expect(a.released).toBe(false);
+    fail = false;
+    a.release();
+    a.release();
+    expect(calls).toEqual(['release', 'release']);
+    expect(a.released).toBe(true);
+  });
+
   it('if the ledger no longer knows the identity, the error surfaces once and a retry is a no-op', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = lease(acquireHolder(ledger, 'x', 10));
@@ -221,7 +302,17 @@ describe('release semantics', () => {
     expect(() => a.release()).not.toThrow();
   });
 
-  it('is opaque and frozen: the capability cannot be rebound to another identity or mutated', () => {
+  it('KNOWN LIMIT: after a raw release and a re-acquire by someone else, a stale lease frees the new holder reference', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const stale = lease(acquireHolder(ledger, 'x', 100));
+    ledger.release('x'); // bypasses the leases
+    const fresh = lease(acquireHolder(ledger, 'x', 100));
+    stale.release();
+    expect(counts(ledger).live).toBe(0); // documented: closing this needs a generation token in the ledger
+    expect(fresh.released).toBe(false);
+  });
+
+  it('is frozen: the lease cannot be mutated or rebound to another identity', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = lease(acquireHolder(ledger, 'a', 10));
     const b = lease(acquireHolder(ledger, 'b', 20));
@@ -229,31 +320,45 @@ describe('release semantics', () => {
     expect(() => {
       (a as { identity: unknown }).identity = 'b';
     }).toThrow(TypeError);
+    expect(() => {
+      (a as { release: unknown }).release = () => undefined;
+    }).toThrow(TypeError);
     a.release();
     expect(counts(ledger)).toEqual({ ...ZERO, live: 20, available: 980, allocations: 1 });
     b.release();
   });
 
-  it('a long random schedule of acquires and double releases never disturbs a holder that has not released', () => {
-    let seed = 12345;
-    const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  it('a long random schedule over several identities: double releases never disturb a holder that has not released', () => {
+    let seed = 0x9e3779b9;
+    const next = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    };
     const ledger = new WorkspaceMemoryLedger(10_000);
-    const live: Array<{ lease: HolderLease; id: string; releasedOnce: boolean }> = [];
-    for (let step = 0; step < 600; step += 1) {
-      const roll = next() % 3;
-      if (roll === 0 || live.length === 0) {
+    const holders: Array<{ lease: HolderLease; id: string; done: boolean }> = [];
+    const seenIds = new Set<string>();
+    let doubleReleasesWhileShared = 0;
+    for (let step = 0; step < 800; step += 1) {
+      const active = holders.filter((h) => !h.done);
+      if (next() % 3 === 0 || active.length === 0) {
         const id = `id${next() % 4}`;
+        seenIds.add(id);
         const result = acquireHolder(ledger, id, 100);
-        if (result.ok) live.push({ lease: result.lease, id, releasedOnce: false });
+        if (result.ok) holders.push({ lease: result.lease, id, done: false });
       } else {
-        const entry = live[next() % live.length];
+        const entry = active[next() % active.length];
+        if (active.filter((h) => h.id === entry.id).length > 1) doubleReleasesWhileShared += 1;
         entry.lease.release();
         entry.lease.release();
-        entry.releasedOnce = true;
+        entry.done = true;
       }
       ledger.assertConsistent();
-      const expected = new Set(live.filter((e) => !e.releasedOnce).map((e) => e.id)).size * 100;
+      const expected = new Set(holders.filter((h) => !h.done).map((h) => h.id)).size * 100;
       expect(ledger.snapshot().liveBytes).toBe(expected);
     }
+    expect(seenIds.size).toBe(4);
+    expect(doubleReleasesWhileShared).toBeGreaterThan(20);
   });
 });
