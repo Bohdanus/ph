@@ -80,12 +80,6 @@ const centredOn = (docX: number, docY: number, zoom: number, width: number, heig
 const ZOOMS = [0.0625, 0.25, 1, 8, 64];
 const SHIFTS = [0, 0.13, 0.37, 0.5, 0.81];
 
-/**
- * CPU-bound tests that take 15 s on an idle machine under `--coverage` and 30 s or more on a hosted runner, which is
- * the default 30 s ceiling (CI 353, 354, 356 and 357 failed on exactly this). A hang is still caught.
- */
-const COVERAGE_RUN_TIMEOUT_MS = 120_000;
-
 describe('constants shared with the Canvas2D ants', () => {
   it('match the dash, gap, width and speed of useAnts.ts', () => {
     expect(ANTS_DASH).toBe(DASH_LENGTH);
@@ -436,58 +430,79 @@ describe('direction does not matter, nor do the options', () => {
 describe('the shader-style estimate, measured against the oracle', () => {
   const SW = 48;
   const SH = 24;
+  // The width is summed over row SH / 2, columns SW / 2 - 8 .. SW / 2 + 8 of the screen: 16 of its 1152 pixels. The
+  // sweeps below estimate only that strip, a 16 x 1 screen with the same view shifted onto it, which is 72 times
+  // fewer pixels with the same taps each. The control test checks the strip against the full screen.
+  const STRIP_X = SW / 2 - 8;
+  const STRIP_WIDTH = 16;
+  const stripView = (zoom: number, shift: number): View => {
+    const full = centredOn(100, 250, zoom, SW, SH, shift);
+    return { originX: full.originX + STRIP_X / zoom, originY: full.originY + SH / 2 / zoom, zoom };
+  };
+  const stripAt = (mask: Mask, zoom: number, shift: number): Float32Array =>
+    antsLineEstimate(mask, stripView(zoom, shift), STRIP_WIDTH, 1);
   const widthAt = (mask: Mask, zoom: number, shift: number): number =>
-    crossSectionWidth(
-      antsLineEstimate(mask, centredOn(100, 250, zoom, SW, SH, shift), SW, SH),
-      SW,
-      SH,
-      'x',
-      SH / 2,
-      SW / 2 - 8,
-      SW / 2 + 8
-    );
+    crossSectionWidth(stripAt(mask, zoom, shift), STRIP_WIDTH, 1, 'x', 0);
   const SHIFT_STEPS = Array.from({ length: 20 }, (_, k) => (k / 20) * 4);
 
-  it(
-    'a hard edge is a full pixel at 6%, 25%, 50%, 800% and 6400%',
-    () => {
-      const mask = rect(640, 480, 100, 100, 500, 400);
-      for (const zoom of [0.0625, 0.25, 0.5, 8, 64]) {
-        for (const shift of SHIFT_STEPS) {
-          expect(widthAt(mask, zoom, shift), `zoom ${zoom} shift ${shift}`).toBeGreaterThan(0.99);
-          expect(widthAt(mask, zoom, shift), `zoom ${zoom} shift ${shift}`).toBeLessThan(1.01);
+  it('the strip is the same pixels as the middle of the full screen, from 6% to 6400% and across a feather', () => {
+    for (const feather of [0, 8]) {
+      const mask = rect(640, 480, 100, 100, 500, 400, feather);
+      for (const [zoom, shift] of [
+        [0.0625, 0.35],
+        [0.5, 0],
+        [2, 1.7],
+        [64, 3.3],
+      ] as const) {
+        const full = antsLineEstimate(mask, centredOn(100, 250, zoom, SW, SH, shift), SW, SH);
+        const strip = stripAt(mask, zoom, shift);
+        let worst = 0;
+        let sum = 0;
+        for (let k = 0; k < STRIP_WIDTH; k++) {
+          const expected = full[(SH / 2) * SW + STRIP_X + k]!;
+          worst = Math.max(worst, Math.abs(strip[k]! - expected));
+          sum += expected;
         }
+        expect(worst, `feather ${feather} zoom ${zoom} shift ${shift}`).toBeLessThan(1e-6);
+        expect(sum, `feather ${feather} zoom ${zoom} shift ${shift}: not an empty strip`).toBeGreaterThan(0.5);
       }
-    },
-    COVERAGE_RUN_TIMEOUT_MS
-  );
+    }
+  });
 
-  it(
-    'never draws a line wider than one pixel, but is up to a quarter thinner where the filter and the edge are about as wide',
-    () => {
-      // Measured: a hard edge at 100% and 200% (0.83), a feather ramp of about two screen pixels (0.78 at worst).
-      const widths = new Map<string, number[]>();
-      for (const feather of [0, 4, 8, 32]) {
-        const mask = rect(640, 480, 100, 100, 500, 400, feather);
-        for (const zoom of [0.0625, 0.25, 0.5, 1, 2, 8, 64]) {
-          for (const shift of SHIFT_STEPS) {
-            const key = `feather ${feather} zoom ${zoom}`;
-            widths.set(key, [...(widths.get(key) ?? []), widthAt(mask, zoom, shift)]);
-          }
+  it('a hard edge is a full pixel at 6%, 25%, 50%, 800% and 6400%', () => {
+    const mask = rect(640, 480, 100, 100, 500, 400);
+    for (const zoom of [0.0625, 0.25, 0.5, 8, 64]) {
+      for (const shift of SHIFT_STEPS) {
+        const width = widthAt(mask, zoom, shift);
+        expect(width, `zoom ${zoom} shift ${shift}`).toBeGreaterThan(0.99);
+        expect(width, `zoom ${zoom} shift ${shift}`).toBeLessThan(1.01);
+      }
+    }
+  });
+
+  it('never draws a line wider than one pixel, but is up to a quarter thinner where the filter and the edge are about as wide', () => {
+    // Measured: a hard edge at 100% and 200% (0.83), a feather ramp of about two screen pixels (0.78 at worst).
+    const widths = new Map<string, number[]>();
+    for (const feather of [0, 4, 8, 32]) {
+      const mask = rect(640, 480, 100, 100, 500, 400, feather);
+      for (const zoom of [0.0625, 0.25, 0.5, 1, 2, 8, 64]) {
+        for (const shift of SHIFT_STEPS) {
+          const key = `feather ${feather} zoom ${zoom}`;
+          widths.set(key, [...(widths.get(key) ?? []), widthAt(mask, zoom, shift)]);
         }
       }
-      const all = [...widths.values()].flat();
-      expect(Math.max(...all)).toBeLessThan(1.01);
-      expect(Math.min(...all)).toBeGreaterThan(0.76);
-      expect(Math.min(...all)).toBeLessThan(0.8); // the floor of 1 px is not met everywhere: the numbers gate GPU admission
-      expect(Math.min(...widths.get('feather 0 zoom 2')!)).toBeCloseTo(0.833, 2);
-      expect(Math.min(...widths.get('feather 32 zoom 0.0625')!)).toBeCloseTo(0.776, 2);
-      // And exact where the edge is far from the filter size.
-      expect(Math.min(...widths.get('feather 8 zoom 8')!)).toBeGreaterThan(0.99);
-      expect(Math.min(...widths.get('feather 32 zoom 1')!)).toBeGreaterThan(0.99);
-    },
-    COVERAGE_RUN_TIMEOUT_MS
-  );
+    }
+    const all = [...widths.values()].flat();
+    expect(all.length).toBe(4 * 7 * 20);
+    expect(Math.max(...all)).toBeLessThan(1.01);
+    expect(Math.min(...all)).toBeGreaterThan(0.76);
+    expect(Math.min(...all)).toBeLessThan(0.8); // the floor of 1 px is not met everywhere: the numbers gate GPU admission
+    expect(Math.min(...widths.get('feather 0 zoom 2')!)).toBeCloseTo(0.833, 2);
+    expect(Math.min(...widths.get('feather 32 zoom 0.0625')!)).toBeCloseTo(0.776, 2);
+    // And exact where the edge is far from the filter size.
+    expect(Math.min(...widths.get('feather 8 zoom 8')!)).toBeGreaterThan(0.99);
+    expect(Math.min(...widths.get('feather 32 zoom 1')!)).toBeGreaterThan(0.99);
+  });
 
   it('agrees with the oracle pixel for pixel on a hard edge at 800%', () => {
     const mask = rect(640, 480, 100, 100, 500, 400);
