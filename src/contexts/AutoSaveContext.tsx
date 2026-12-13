@@ -99,14 +99,16 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       layers,
     },
   ] = useStore();
-  const { toolArgs } = useCurrentTool();
+  const { toolArgs, getToolArgsForCommit } = useCurrentTool();
   // Text drafts live outside StoreContext, so include changed content in the autosave version directly.
+  const committedToolArgs = getToolArgsForCommit('text') ?? toolArgs;
   let textDraftKey = '';
-  if (toolName === 'text' && isTextToolArgs(toolArgs) && toolArgs.rect) {
-    if (!toolArgs.editingLayerId) {
-      if (toolArgs.text && toolArgs.placeholderUntouched !== true) textDraftKey = JSON.stringify(toolArgs);
+  if (toolName === 'text' && isTextToolArgs(committedToolArgs) && committedToolArgs.rect) {
+    if (!committedToolArgs.editingLayerId) {
+      if (committedToolArgs.text && committedToolArgs.placeholderUntouched !== true)
+        textDraftKey = JSON.stringify(committedToolArgs);
     } else {
-      const activeLayer = layers[toolArgs.editingLayerId];
+      const activeLayer = layers[committedToolArgs.editingLayerId];
       const originalArgs =
         activeLayer?.source?.kind === 'tool' && isTextToolArgs(activeLayer.source.args)
           ? activeLayer.source.args
@@ -114,10 +116,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       const originalEditorRect = activeLayer ? textLayerEditTarget(activeLayer, documentFrame)?.args.rect : undefined;
       if (
         originalArgs &&
-        (textDraftContentKey(toolArgs) !== textDraftContentKey(originalArgs) ||
-          (originalEditorRect && !sameTextRect(toolArgs.rect, originalEditorRect)))
+        (textDraftContentKey(committedToolArgs) !== textDraftContentKey(originalArgs) ||
+          (originalEditorRect && !sameTextRect(committedToolArgs.rect, originalEditorRect)))
       ) {
-        textDraftKey = JSON.stringify(toolArgs);
+        textDraftKey = JSON.stringify(committedToolArgs);
       }
     }
   }

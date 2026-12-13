@@ -11,7 +11,9 @@ const GUTTER = 4;
 
 interface FontSelectProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, options?: { preview: boolean }) => void;
+  /** Called only when the user commits a font, not for previews or dismissals. */
+  onCommit?: (value: string) => void;
 }
 
 interface ListPosition {
@@ -23,7 +25,7 @@ interface ListPosition {
   maxHeight: number;
 }
 
-const FontSelect: React.FC<FontSelectProps> = ({ value, onChange }) => {
+const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [initialValue, setInitialValue] = useState(value);
   const [position, setPosition] = useState<ListPosition | null>(null);
@@ -45,6 +47,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange }) => {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hasPreviewRef = useRef(false);
 
   const filteredFonts = !searchQuery
     ? FONT_FAMILIES
@@ -66,8 +69,10 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange }) => {
     key: 'Escape',
     enabled: isOpen,
     mutatesDocument: false,
+    allowInInput: true,
     onKeyDown: () => {
-      onChange(initialValue);
+      if (hasPreviewRef.current) onChange(initialValue, { preview: false });
+      hasPreviewRef.current = false;
       setIsOpen(false);
       setSearchQuery('');
     },
@@ -135,8 +140,10 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange }) => {
       // is a descendant of this component's JSX.
       if (triggerRef.current?.contains(target) || listRef.current?.contains(target)) return;
 
-      onChange(initialValue);
+      if (hasPreviewRef.current) onChange(initialValue, { preview: false });
+      hasPreviewRef.current = false;
       setIsOpen(false);
+      setSearchQuery('');
     };
 
     document.addEventListener('mousedown', handleClickOutside);
@@ -148,19 +155,30 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange }) => {
 
   const handleToggle = () => {
     if (!isOpen) {
+      hasPreviewRef.current = false;
       setInitialValue(value);
+    } else {
+      // Hovering previews a font. Closing through the trigger is a dismissal just
+      // like Escape or an outside click, so keep the preview from becoming an
+      // unsaved selection.
+      if (hasPreviewRef.current) onChange(initialValue, { preview: false });
+      hasPreviewRef.current = false;
+      setSearchQuery('');
     }
     setIsOpen(!isOpen);
   };
 
   const handleSelect = (font: string) => {
     setInitialValue(font);
-    onChange(font);
+    onChange(font, { preview: false });
+    hasPreviewRef.current = false;
+    onCommit?.(font);
     setIsOpen(false);
   };
 
   const handleHover = (font: string) => {
-    onChange(font);
+    hasPreviewRef.current = true;
+    onChange(font, { preview: true });
   };
 
   return (

@@ -95,7 +95,10 @@ vi.mock('../UnsavedChangesContext.tsx', () => ({
   useUnsavedChanges: () => ({ confirmDiscard: vi.fn().mockResolvedValue(true), isDocumentDirty: () => false }),
 }));
 vi.mock('../useCurrentTool.tsx', () => ({
-  useCurrentTool: () => ({ toolArgs: { toolName: 'reposition' } }),
+  useCurrentTool: () => ({
+    toolArgs: { toolName: 'reposition' },
+    getToolArgsForCommit: () => ({ toolName: 'reposition' }),
+  }),
 }));
 vi.mock('../../hooks/useApp.ts', () => ({
   useApp: () => ({ setImageFromUpload: vi.fn().mockResolvedValue(true) }),

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -22,6 +23,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const IS_WINDOWS = process.platform === 'win32';
 const SCRIPT = join(import.meta.dirname, '..', 'check-export-helper-preflight.mjs');
+const VITEST_NODE_MODULES = dirname(dirname(createRequire(import.meta.url).resolve('vitest')));
 const ROOT = resolve('/fake root/with spaces/ph');
 const FILE = join(ROOT, ...EXPORT_HELPER_TEST.split('/'));
 const REPORT_FILE = join(resolve('/fake temp'), 'report.json');
@@ -482,7 +484,7 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
   function fixture(testSource) {
     const root = mkdtempSync(join(tmpdir(), 'export-preflight-fixture-'));
     directories.push(root);
-    symlinkSync(join(import.meta.dirname, '..', '..', 'node_modules'), join(root, 'node_modules'), 'dir');
+    symlinkSync(VITEST_NODE_MODULES, join(root, 'node_modules'), 'dir');
     writeFileSync(
       join(root, 'vitest.e2e.config.ts'),
       "export default { test: { environment: 'node', include: ['e2e/**/__tests__/**/*.unit.test.ts'] } };\n"
