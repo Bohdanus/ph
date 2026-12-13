@@ -26,6 +26,11 @@ const REVIEWED = {
       'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
     patterns: ``,
   },
+  'dispatch-validator-input-integrity.test.mjs': {
+    scope:
+      'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
   'no-stray-backup-files.test.mjs': {
     scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
     patterns: `subprocess:execFileSync=1`,
