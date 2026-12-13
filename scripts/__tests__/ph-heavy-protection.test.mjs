@@ -1,0 +1,169 @@
+/**
+ * PEWORK-268 / PEDEC-30: a main publication must never run its gate unprotected. Exercised through the REAL
+ * `scripts/ph-heavy.mjs` entrypoint and the real lock; the guarded command appends to a counter file, so
+ * "zero heavy starts" is the observed number of times the command ran.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { protectionFailureAction } from '../lib/protection-policy.mjs';
+
+vi.setConfig({ testTimeout: 40_000 });
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
+const HEAVY = path.join(REPO_ROOT, 'scripts/ph-heavy.mjs');
+
+let dir;
+let counter;
+const children = [];
+
+const env = (extra = {}) => ({
+  ...process.env,
+  PH_HEAVY_HELD: '',
+  PH_HEAVY_SLOTS: '1',
+  PH_HEAVY_REQUIRE_PROTECTION: '',
+  PH_LOCK_MAX_WAIT: '',
+  PH_LOCK_DIR: path.join(dir, 'locks'),
+  ...extra,
+});
+const starts = () => (existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(Boolean).length : 0);
+const runHeavy = (extra) =>
+  spawnSync(
+    process.execPath,
+    [
+      HEAVY,
+      'gate:push',
+      '--',
+      process.execPath,
+      '-e',
+      `require('fs').appendFileSync(${JSON.stringify(counter)}, 'start\\n')`,
+    ],
+    { cwd: REPO_ROOT, env: env(extra), encoding: 'utf8', timeout: 30_000 }
+  );
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), 'ph-heavy-prot-'));
+  counter = path.join(dir, 'starts');
+});
+
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill('SIGKILL');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Holds the one heavy slot until killed; resolves once it is actually held. */
+async function holdSlot() {
+  const child = spawn(
+    process.execPath,
+    [HEAVY, 'holder', '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'],
+    {
+      cwd: REPO_ROOT,
+      env: env(),
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }
+  );
+  children.push(child);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('holder never took the slot')), 15_000);
+    child.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('heavy slot held')) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  return child;
+}
+
+describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () => {
+  it('lock facility unavailable: DEFERRED, exit 75, the command is never started', () => {
+    writeFileSync(path.join(dir, 'blocker'), 'not a directory');
+    const result = runHeavy({
+      PH_HEAVY_REQUIRE_PROTECTION: '1',
+      PH_LOCK_DIR: path.join(dir, 'blocker', 'locks'),
+    });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/DEFERRED/);
+    expect(starts()).toBe(0);
+  });
+
+  it('control: the same unavailable lock WITHOUT the requirement still runs unprotected (non-publishing work is unchanged)', () => {
+    writeFileSync(path.join(dir, 'blocker'), 'not a directory');
+    const result = runHeavy({ PH_LOCK_DIR: path.join(dir, 'blocker', 'locks') });
+    expect(result.status).toBe(0);
+    expect(starts()).toBe(1);
+  });
+
+  it('slot busy for the whole bounded wait: DEFERRED with zero starts, not a silent unprotected run', async () => {
+    await holdSlot();
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '1s' });
+    expect(result.status).toBe(75);
+    expect(result.stderr).toMatch(/DEFERRED/);
+    expect(starts()).toBe(0);
+  });
+
+  it('control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)', async () => {
+    await holdSlot();
+    const result = runHeavy({ PH_LOCK_MAX_WAIT: '1s' });
+    expect(result.status).toBe(0);
+    expect(starts()).toBe(1);
+  });
+
+  it('a free slot with the requirement runs the command once and exits 0', () => {
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1' });
+    expect(result.status).toBe(0);
+    expect(starts()).toBe(1);
+    expect(result.stdout).toMatch(/heavy slot held/);
+  });
+});
+
+describe('.husky/pre-push marks only main publications as protection-required', () => {
+  const hook = path.join(REPO_ROOT, '.husky/pre-push');
+
+  function runHook(stdin) {
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    // `node scripts/stale-branch-files.mjs` is stubbed; `npm run gate:push` reports the variable it inherited.
+    writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(
+      path.join(bin, 'npm'),
+      `#!/bin/sh\necho "REQUIRE=[$PH_HEAVY_REQUIRE_PROTECTION]" >> ${JSON.stringify(path.join(dir, 'seen'))}\n`,
+      { mode: 0o755 }
+    );
+    spawnSync('sh', [hook], {
+      cwd: REPO_ROOT,
+      input: stdin,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PH_HEAVY_REQUIRE_PROTECTION: '' },
+      encoding: 'utf8',
+    });
+    return readFileSync(path.join(dir, 'seen'), 'utf8').trim();
+  }
+
+  it('a push updating refs/heads/main requires protection', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/main bbb\n')).toBe('REQUIRE=[1]');
+  });
+
+  it('control: a push of any other ref does not (feature-branch pushes keep today’s behaviour)', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/x bbb\n')).toBe('REQUIRE=[]');
+  });
+
+  it('an inherited value cannot leak into a non-main push', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/other bbb\n')).toBe('REQUIRE=[]');
+  });
+});
+
+describe('protection failure policy (registration failure cannot be induced deterministically through the real lock)', () => {
+  it('a main publication defers; any other run keeps the unprotected fallback', () => {
+    expect(protectionFailureAction({ requireProtection: true })).toBe('defer');
+    expect(protectionFailureAction({ requireProtection: false })).toBe('unprotected');
+  });
+
+  it('ph-heavy routes its registration-failure branch through that policy (guards against a bypass)', () => {
+    const source = readFileSync(HEAVY, 'utf8');
+    expect(source).toMatch(/protectionFailureAction\(\{ requireProtection \}\) === 'defer'/);
+    expect(source).not.toMatch(/if \(requireProtection\) \{\s*deferred = 'process group/);
+  });
+});

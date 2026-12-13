@@ -14,5 +14,18 @@
 # else.
 set -e
 
+# PEWORK-268 / PEDEC-30: a push that updates refs/heads/main is a publication. Its gate must hold the heavy
+# slot or DEFER (exit 75, nothing started); it never "continues unprotected". Git feeds one
+# "<local ref> <local sha> <remote ref> <remote sha>" line per ref on stdin.
+PH_HEAVY_REQUIRE_PROTECTION=
+if [ ! -t 0 ]; then
+	while read -r _local_ref _local_sha remote_ref _remote_sha; do
+		if [ "$remote_ref" = refs/heads/main ]; then
+			PH_HEAVY_REQUIRE_PROTECTION=1
+		fi
+	done
+fi
+export PH_HEAVY_REQUIRE_PROTECTION
+
 node scripts/stale-branch-files.mjs
 npm run --silent gate:push
