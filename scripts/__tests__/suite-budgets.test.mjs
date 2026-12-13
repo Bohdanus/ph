@@ -86,6 +86,7 @@ const BUDGETED = [
   'agents-citations.test.mjs',
   'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',
+  'ci-bisect-hardening.test.mjs',
   'ci-bisect.test.mjs',
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
