@@ -21,9 +21,17 @@
  *  - LEAK AUDIT on the GPU: the wrapped device counts what it creates and destroys; a deliberately
  *    leaked texture is caught, and 200 balanced round trips leak nothing.
  *
- *  - CHAOS, the one injection built: `device.destroy()` on a working device, then `acquireDevice` for a
- *    fresh one that round-trips the ramp again. (Mid-stroke destruction, memory.grow, pointercancel and
- *    quota errors are not built; see the harness document.)
+ *  - CHAOS, the one GPU injection built: `device.destroy()` on a working device, then `acquireDevice` for a
+ *    fresh one that round-trips the ramp again. (Mid-stroke destruction, memory.grow and quota errors are
+ *    not built; the pointercancel cases run on the real application in `gpu-harness-chaos-app.spec.ts`.)
+ *  - WEBGL2, under `playwright.gpu.config.ts` only: a WebGL2 context exists, its renderer matches the
+ *    profile (SwiftShader for `software` and `webgl2`), and an RGBA8 texture drawn through a full-screen
+ *    pass reads back bit-exact. This is the one GPU check the `webgl2` profile can run.
+ *
+ * The `webgl2` profile (`PH_GPU_PROFILE=webgl2`) launches a browser with no WebGPU adapter. There the
+ * smoke test PASSES on "no adapter" (and fails if one exists), every WebGPU-only test below SKIPS with
+ * the reason it needs WebGPU (WGSL compute shaders, rgba16float storage textures, `GPUDevice`), and the
+ * CPU charts and the WebGL2 check run.
  *
  * One summary JSON (`gpu-harness-summary.json`, in this project's output directory) is written per
  * run; a failing check names its chart, its tolerance and the number it measured. The two-tier
@@ -141,6 +149,8 @@ let skipped: SkippedEntry[] = [];
 let adapter: AdapterRecord = { status: 'none', reason: 'not-probed' };
 let userAgent = 'unknown';
 let browserVersion = 'unknown';
+/** Facts learned during the run that belong in the summary's `environment` (the WebGL2 renderer). */
+let environmentExtra: Record<string, string> = {};
 
 /** Evaluates a check, records it, and fails the test softly with the line that names chart, tolerance and value. */
 function check(spec: CheckSpec, measured: number): CheckResult {
@@ -157,8 +167,25 @@ function skipWithReason(name: string, reason: string, testInfo: TestInfo): never
   throw new Error('unreachable: test.skip(true) ends the test');
 }
 
-function requireAdapter(name: string, testInfo: TestInfo): void {
-  if (adapter.status === 'none') skipWithReason(name, `no WebGPU adapter (${adapter.reason})`, testInfo);
+/**
+ * Why each GPU check needs WebGPU and cannot run on WebGL2. Stated beside the skip so a reader of a
+ * `webgl2` run learns what was not covered and why, not just that a number of tests skipped.
+ */
+const WEBGPU_ONLY = {
+  microRamp: 'a copy into and a WGSL compute store of an rgba16float texture (WebGL2 has no compute shaders)',
+  colourFixtures: 'a WGSL compute store of float32 fixtures into an rgba16float storage texture',
+  seam: 'a WGSL tiled-blur compute shader over storage buffers',
+  leakAudit: 'a wrapped GPUDevice that counts the textures and buffers it creates and destroys',
+  chaos: 'GPUDevice.destroy() and acquireDevice() on the WebGPU device',
+} as const;
+
+function requireAdapter(name: string, why: string, testInfo: TestInfo): void {
+  if (adapter.status !== 'none') return;
+  const reason =
+    PROFILE === 'webgl2'
+      ? `WebGPU-only (needs ${why}); the webgl2 profile has no WebGPU adapter (${adapter.reason})`
+      : `no WebGPU adapter (${adapter.reason})`;
+  skipWithReason(name, reason, testInfo);
 }
 
 function writeSummary(testInfo: TestInfo) {
@@ -170,7 +197,7 @@ function writeSummary(testInfo: TestInfo) {
     checks: results,
     skipped,
     notBuilt: [...NOT_BUILT],
-    environment: { userAgent, browserVersion, platform: process.platform, arch: process.arch },
+    environment: { userAgent, browserVersion, platform: process.platform, arch: process.arch, ...environmentExtra },
   });
   const directory = testInfo.project.outputDir;
   mkdirSync(directory, { recursive: true });
@@ -517,6 +544,82 @@ async function runDeviceRecovery(page: Page): Promise<RecoveryRun> {
   }, MODULES);
 }
 
+type Webgl2Run = {
+  available: boolean;
+  renderer: string;
+  glError: number;
+  /** RGBA bytes read back from the framebuffer, row-major, one row. */
+  pixels: number[];
+};
+
+/**
+ * Draws an RGBA8 texture into an RGBA8 framebuffer with a full-screen triangle that fetches each texel
+ * by integer coordinate (no filtering, no blending), and reads the framebuffer back. A conformant
+ * implementation converts 8-bit unorm to float and back without changing a code, so the bytes must come
+ * back identical; any difference is a defect in the context, not noise.
+ */
+async function runWebgl2RoundTrip(page: Page, width: number, texels: number[]): Promise<Webgl2Run> {
+  return page.evaluate(
+    ({ w, data }) => {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: false });
+      if (!gl) return { available: false, renderer: 'no WebGL2', glError: -1, pixels: [] };
+      const debug = gl.getExtension('WEBGL_debug_renderer_info');
+      const renderer = String(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+      const compile = (type: number, source: string) => {
+        const shader = gl.createShader(type)!;
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'shader');
+        return shader;
+      };
+      const program = gl.createProgram()!;
+      gl.attachShader(
+        program,
+        compile(
+          gl.VERTEX_SHADER,
+          '#version 300 es\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }'
+        )
+      );
+      gl.attachShader(
+        program,
+        compile(
+          gl.FRAGMENT_SHADER,
+          '#version 300 es\nprecision highp float; uniform highp sampler2D uTex; out vec4 o; void main(){ o = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0); }'
+        )
+      );
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'link');
+      const source = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(data));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      const target = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, target);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, 1);
+      const framebuffer = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+        throw new Error('framebuffer incomplete');
+      gl.viewport(0, 0, w, 1);
+      gl.disable(gl.BLEND);
+      gl.useProgram(program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      gl.uniform1i(gl.getUniformLocation(program, 'uTex'), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const out = new Uint8Array(w * 4);
+      gl.readPixels(0, 0, w, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      return { available: true, renderer, glError: gl.getError(), pixels: Array.from(out) };
+    },
+    { w: width, data: texels }
+  );
+}
+
 test.describe('GPU verification harness (PEWORK-213)', () => {
   test.describe.configure({ mode: 'serial', timeout: GPU_HARNESS_TEST_TIMEOUT_MS });
 
@@ -524,6 +627,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
     results = [];
     skipped = [];
     adapter = { status: 'none', reason: 'not-probed' };
+    environmentExtra = {};
   });
 
   // Playwright reads the first parameter as a fixture pattern, so it cannot be dropped; no fixture is needed here.
@@ -978,7 +1082,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
   test('micro-ramp on the GPU: a copy and a compute store through rgba16float, read back against the CPU reference', async ({
     page,
   }, testInfo) => {
-    requireAdapter('micro-ramp on the GPU', testInfo);
+    requireAdapter('micro-ramp on the GPU', WEBGPU_ONLY.microRamp, testInfo);
     await openPage(page);
     const run = await runRampOnGpu(page);
     expect(run.status).toBe('ok');
@@ -1108,7 +1212,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
   test('colour fixtures on the GPU: Macbeth, skin ramp, night chart and hair composite through an rgba16float store', async ({
     page,
   }, testInfo) => {
-    requireAdapter('colour fixtures on the GPU', testInfo);
+    requireAdapter('colour fixtures on the GPU', WEBGPU_ONLY.colourFixtures, testInfo);
     await openPage(page);
     const macbeth = macbethLinearRgba();
     const ramp = skinRampLinearRgba();
@@ -1294,7 +1398,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
   test('seam torture on the GPU: a WGSL tiled blur matches the CPU monolithic result, a short halo is caught', async ({
     page,
   }, testInfo) => {
-    requireAdapter('seam torture on the GPU', testInfo);
+    requireAdapter('seam torture on the GPU', WEBGPU_ONLY.seam, testInfo);
     await openPage(page);
     const source = seamSource();
     const reference = monolithicOperation(source);
@@ -1383,7 +1487,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
   test('leak audit on the GPU: a deliberately leaked texture is caught, 200 balanced round trips leak nothing', async ({
     page,
   }, testInfo) => {
-    requireAdapter('leak audit on the GPU', testInfo);
+    requireAdapter('leak audit on the GPU', WEBGPU_ONLY.leakAudit, testInfo);
     await openPage(page);
     const run = await runLeakAudit(page);
     const base = { chart: 'leak-auditor', tier: 'tolerant', ranOn: 'gpu' } as const;
@@ -1514,7 +1618,7 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
   test('chaos: a destroyed device is replaced by acquireDevice and the ramp round-trips again', async ({
     page,
   }, testInfo) => {
-    requireAdapter('chaos: device.destroy then acquireDevice', testInfo);
+    requireAdapter('chaos: device.destroy then acquireDevice', WEBGPU_ONLY.chaos, testInfo);
     await openPage(page);
     const run = await runDeviceRecovery(page);
     const base = { chart: 'chaos-device-destroy', tier: 'tolerant', ranOn: 'gpu' } as const;
@@ -1590,6 +1694,89 @@ test.describe('GPU verification harness (PEWORK-213)', () => {
         tolerance: 1,
       },
       bitDelta(run.afterStoreBits, RAMP_HALF_BITS)
+    );
+  });
+
+  test('webgl2: a context exists on the launched browser, its renderer matches the profile, and an RGBA8 texture round-trips bit-exact', async ({
+    page,
+  }, testInfo) => {
+    // Shared configuration: skipped on every platform on purpose (one reviewed entry in skip-baseline.json). The launch
+    // flags that make a renderer string meaningful exist only under playwright.gpu.config.ts.
+    if (!STRICT) {
+      skipWithReason(
+        'webgl2 context and round trip',
+        'the WebGL2 probe belongs to the GPU harness run (playwright.gpu.config.ts): the shared configuration launches no profile whose renderer could be judged',
+        testInfo
+      );
+    }
+    await openPage(page);
+    // A grey ramp from the chart (codes 26 to 31) in red, the column index in green and blue, alpha alternating: every
+    // byte of every texel is a known value, and alpha is not premultiplied anywhere on this path.
+    const ramp = microRampUnorm8();
+    const texels: number[] = [];
+    for (let column = 0; column < ramp.length; column++) {
+      texels.push(ramp[column]!, column & 255, 255 - (column & 255), column % 2 === 0 ? 255 : 128);
+    }
+    const run = await runWebgl2RoundTrip(page, ramp.length, texels);
+    testInfo.annotations.push({ type: 'gl-renderer', description: run.renderer });
+    console.log(`[gpu-harness] profile=${PROFILE} webgl2 renderer=${run.renderer}`);
+    environmentExtra.webgl2Renderer = run.renderer;
+    expect(run.available, 'WebGL2 must exist: the GPU harness run is strict about GPU facts').toBe(true);
+
+    const flag = (value: boolean) => (value ? 1 : 0);
+    if (PROFILE === 'software' || PROFILE === 'webgl2') {
+      // Both profiles route WebGL2 through ANGLE onto SwiftShader; a hardware renderer means the flags did not take.
+      check(
+        {
+          chart: 'harness',
+          check: `webgl2 renderer is SwiftShader under profile ${PROFILE}: ${run.renderer}`,
+          tier: 'strict',
+          ranOn: 'cpu',
+          metric: 'renderer names SwiftShader (1 = yes)',
+          comparator: '==',
+          tolerance: 1,
+        },
+        flag(/swiftshader/i.test(run.renderer))
+      );
+    }
+    check(
+      {
+        chart: 'webgl2-roundtrip',
+        check: 'GL error after the draw and the readback',
+        tier: 'tolerant',
+        ranOn: 'gpu',
+        metric: 'gl.getError() (0 = NO_ERROR)',
+        comparator: '==',
+        tolerance: 0,
+      },
+      run.glError
+    );
+    check(
+      {
+        chart: 'webgl2-roundtrip',
+        check: 'every texel of the 1311-column RGBA8 ramp is read back, none dropped',
+        tier: 'tolerant',
+        ranOn: 'gpu',
+        metric: 'bytes read back',
+        comparator: '==',
+        tolerance: texels.length,
+      },
+      run.pixels.length
+    );
+    // Tolerance 0 on a tolerant check, on purpose: unorm8 to float and back is exact by the GL conversion rules, so one code of
+    // difference would be a conversion defect to investigate, not rounding to forgive. Measured on SwiftShader and on Metal: 0.
+    check(
+      {
+        chart: 'webgl2-roundtrip',
+        check: 'RGBA8 texture drawn with texelFetch reads back bit-exact',
+        tier: 'tolerant',
+        ranOn: 'gpu',
+        metric: 'max abs 8-bit code delta',
+        comparator: '<=',
+        tolerance: 0,
+        unit: 'codes',
+      },
+      maxAbsDelta(run.pixels, texels)
     );
   });
 

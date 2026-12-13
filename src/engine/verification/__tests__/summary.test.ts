@@ -296,6 +296,8 @@ describe('NOT_BUILT', () => {
       'OPFS',
       'WebGL2-forced',
       'millisecond',
+      'GPU memory',
+      'Linux and Windows',
       'colorimetric',
       'no-corner-halo',
       'application',
@@ -313,8 +315,24 @@ describe('NOT_BUILT', () => {
     expect(text).not.toContain('the cpu reference is built');
   });
 
-  it('keeps the entries the harness still cannot cover: 8 entries, none empty, none repeated', () => {
-    expect(NOT_BUILT).toHaveLength(8);
+  it('does not list what pass 3 built as missing, and says what is still missing about it', () => {
+    const text = NOT_BUILT.join('\n');
+    // Built: the 200-stroke leak audit, pointercancel after four dabs, the WebGL2 profile of the harness.
+    expect(text).not.toContain('leak audit through 200 strokes and 200 undo/redo');
+    expect(text).not.toContain('pointercancel after 4 dabs');
+    expect(text).not.toContain('WebGL2-forced run (the application has no backend switch)');
+    expect(text).toContain(
+      'built: device.destroy then acquireDevice recovery, and pointer chaos on the real brush path'
+    );
+    expect(text).toContain('device.destroy mid-stroke');
+    expect(text).toContain('memory.grow');
+    expect(text).toContain('QuotaExceededError');
+    expect(text).toContain('GPU memory and native backing stores are not measured');
+    expect(text).toContain('resident memory of the browser is advisory only');
+  });
+
+  it('keeps the entries the harness still cannot cover: 9 entries, none empty, none repeated', () => {
+    expect(NOT_BUILT).toHaveLength(9);
     expect(new Set(NOT_BUILT).size).toBe(NOT_BUILT.length);
     for (const entry of NOT_BUILT) expect(entry.trim().length).toBeGreaterThan(10);
   });
