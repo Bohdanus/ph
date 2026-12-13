@@ -263,3 +263,98 @@ describe('sponge sceneLinear: on', () => {
     expect(chroma(out)).toBeLessThan(chroma({ r: 0, g: 0, b: 255, a: 255 }) * 0.2);
   });
 });
+
+// Owner request (13 Dec 2026): skin-tone protection is an option the user can switch on. Off is today's behaviour exactly.
+describe('sponge protectSkin: opt-in, Saturate only, both models', () => {
+  const blue: [number, number, number] = [0x3c, 0x5a, 0xc8];
+  const models = [
+    ['legacy sRGB scale', {}],
+    ['scene-linear', { sceneLinear: true }],
+  ] as const;
+
+  describe.each(models)('%s', (_name, model) => {
+    it('a missing field and false are byte-identical, and only the literal true opts in', () => {
+      const missing = render(fill(skin), args({ ...model, flow: 80 }));
+      expect(Array.from(render(fill(skin), args({ ...model, flow: 80, protectSkin: false })))).toEqual(
+        Array.from(missing)
+      );
+      for (const lookalike of ['true', 1, {}, []]) {
+        const out = render(fill(skin), args({ ...model, flow: 80, protectSkin: lookalike as unknown as boolean }));
+        expect(Array.from(out)).toEqual(Array.from(missing));
+      }
+    });
+
+    it('Saturate on skin adds clearly less chroma with it on, but still saturates', () => {
+      const before = chroma({ r: skin[0], g: skin[1], b: skin[2], a: 255 });
+      const plain = chroma(pixelAt(render(fill(skin), args({ ...model, flow: 80 })), 8, 8));
+      const guarded = chroma(pixelAt(render(fill(skin), args({ ...model, flow: 80, protectSkin: true })), 8, 8));
+      expect(plain).toBeGreaterThan(before);
+      expect(guarded).toBeGreaterThan(before);
+      expect(guarded - before).toBeLessThan((plain - before) * 0.8);
+    });
+
+    it('a colour far from the skin hue is untouched by the option', () => {
+      const plain = render(fill(blue), args({ ...model, flow: 80 }));
+      const guarded = render(fill(blue), args({ ...model, flow: 80, protectSkin: true }));
+      expect(Array.from(guarded)).toEqual(Array.from(plain));
+      expect(Array.from(plain)).not.toEqual(Array.from(fill(blue)));
+    });
+
+    it('Desaturate ignores the option', () => {
+      const plain = render(fill(skin), args({ ...model, mode: 'desaturate', flow: 80 }));
+      const guarded = render(fill(skin), args({ ...model, mode: 'desaturate', flow: 80, protectSkin: true }));
+      expect(Array.from(guarded)).toEqual(Array.from(plain));
+    });
+
+    it('is a pure function of its args, so a replay reproduces the stroke', () => {
+      const once = render(fill(skin), args({ ...model, flow: 60, protectSkin: true }));
+      const again = render(fill(skin), args({ ...model, flow: 60, protectSkin: true }));
+      expect(Array.from(again)).toEqual(Array.from(once));
+    });
+
+    it('composes with Vibrance: never more chroma than Vibrance alone, for skin and for a pale colour', () => {
+      for (const colour of [skin, [250, 180, 150] as [number, number, number]]) {
+        const guardOnly = chroma(pixelAt(render(fill(colour), args({ ...model, vibrance: true, flow: 100 })), 8, 8));
+        const both = chroma(
+          pixelAt(render(fill(colour), args({ ...model, vibrance: true, protectSkin: true, flow: 100 })), 8, 8)
+        );
+        expect(both).toBeLessThanOrEqual(guardOnly + 1e-9);
+      }
+    });
+
+    it('leaves greys, near-greys and fully transparent pixels exactly as without the option', () => {
+      for (const colour of [
+        [128, 128, 128, 255],
+        [128, 129, 128, 255],
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        [194, 150, 130, 0],
+      ] as [number, number, number, number][]) {
+        const plain = render(fill(colour), args({ ...model, flow: 100 }));
+        const guarded = render(fill(colour), args({ ...model, flow: 100, protectSkin: true }));
+        expect(Array.from(guarded)).toEqual(Array.from(plain));
+        expect(Array.from(guarded).every((byte) => Number.isFinite(byte))).toBe(true);
+      }
+    });
+  });
+});
+
+describe('sponge protectSkin: recorded values', () => {
+  // Recorded 13 Dec 2026 from the implementation as landed: skin patch, Saturate, Flow 80, hardness 0, tip centre.
+  // A stroke saved with protectSkin true replays through these constants (SKIN_HUE_CENTER_DEG, SKIN_HUE_SIGMA_DEG and the
+  // 0.65 floor of skinProtection), so changing any of them changes recorded history and must bump the processor version.
+  it('pins the skin patch in both models', () => {
+    expect(pixelAt(render(fill(skin), args({ flow: 80, protectSkin: true })), 8, 8)).toEqual({
+      r: 204,
+      g: 148,
+      b: 122,
+      a: 255,
+    });
+    expect(pixelAt(render(fill(skin), args({ flow: 80, protectSkin: true, sceneLinear: true })), 8, 8)).toEqual({
+      r: 202,
+      g: 146,
+      b: 121,
+      a: 255,
+    });
+  });
+});

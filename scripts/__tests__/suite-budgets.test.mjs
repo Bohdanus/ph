@@ -135,6 +135,7 @@ const BUDGETED = [
   'stale-branch-files.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
+  'tool-cache.test.mjs',
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
 ];

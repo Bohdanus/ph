@@ -239,6 +239,66 @@ describe('atomic reservations', () => {
     expect(budget.reserveAll(wants)).toMatchObject({ ok: false, refusal: { limit: 'total' } });
   });
 
+  it('exceedsRetainedCaps() counts only pooled bytes: releasable use never makes a request permanent', () => {
+    const budget = make({ totalBytes: 600 });
+    const releasable = budget.reserve(req({ 'gpu-atlas': 200 })); // releasable: ignored
+    if (!releasable.ok) throw new Error('refused');
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 500 })).toBeNull();
+    const pool = budget.reserve(req({ 'gpu-atlas': 300 }, { pooled: true }));
+    if (!pool.ok) throw new Error('pool refused');
+    // Class cap: 500 - 300 retained = 200 left for the atlas.
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 200 })).toBeNull();
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 201 })).toMatchObject({
+      code: 'class-cap',
+      limit: 'gpu-atlas',
+      requestedBytes: 201,
+      availableBytes: 200,
+      usedBytes: 300,
+    });
+    // Total cap counts the pool too: 600 - 300 = 300 left, so 200 atlas + 200 tile store (400) is permanent.
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 100, 'cpu-tile-store': 200 })).toBeNull();
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 150, 'cpu-tile-store': 200 })).toMatchObject({
+      code: 'total-cap',
+      availableBytes: 300,
+      usedBytes: 300,
+    });
+    expect(releasable.reservation.release()).toBe(true);
+    // A pool in another class eats the shared total, not this class.
+    const other = budget.reserve(req({ 'cpu-tile-store': 200 }, { pooled: true }));
+    if (!other.ok) throw new Error('pool refused');
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 100 })).toBeNull();
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 101 })).toMatchObject({ code: 'total-cap', availableBytes: 100 });
+    // Releasing a pool makes the same request admissible again.
+    expect(pool.reservation.release()).toBe(true);
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 101 })).toBeNull();
+    expect(codeOf(() => budget.exceedsRetainedCaps({ display: -1 }))).toBe('invalid-request');
+  });
+
+  it('exceedsRetainedCaps() counts a COMMITTED pool, which is how warm pools normally live', () => {
+    const budget = make();
+    const pool = budget.reserve(req({ 'gpu-atlas': 300 }, { pooled: true }));
+    if (!pool.ok) throw new Error('pool refused');
+    expect(pool.reservation.commit()).toBe(true);
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 201 })).toMatchObject({ code: 'class-cap', availableBytes: 200 });
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 200 })).toBeNull();
+  });
+
+  it('exceedsRetainedCaps() respects headroom and ignores a pool that a device loss zeroed', () => {
+    const budget = make({ totalBytes: 1000, headroomBytes: 400 }); // capacity 600
+    const pool = budget.reserve(req({ 'gpu-atlas': 300, 'cpu-tile-store': 100 }, { pooled: true }));
+    if (!pool.ok) throw new Error('pool refused');
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 200 })).toBeNull();
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 201 })).toMatchObject({ code: 'class-cap' });
+    expect(budget.exceedsRetainedCaps({ 'cpu-tile-store': 250 })).toMatchObject({
+      code: 'total-cap',
+      availableBytes: 200,
+    });
+    budget.dropDomains(['gpu']);
+    // The GPU part of the pool is zeroed (the handle is still live and empty); the CPU part stays retained.
+    expect(budget.exceedsRetainedCaps({ 'gpu-atlas': 500 })).toBeNull();
+    expect(budget.exceedsRetainedCaps({ 'cpu-tile-store': 301 })).toMatchObject({ code: 'class-cap' });
+  });
+
   it('exceedsCaps() ignores current use: a permanent refusal only', () => {
     const budget = make({ totalBytes: 600 });
     expect(budget.reserve(req({ 'gpu-atlas': 500 })).ok).toBe(true);

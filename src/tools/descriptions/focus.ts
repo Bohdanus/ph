@@ -450,6 +450,13 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
         appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:163',
       },
       {
+        control: 'Protect skin tones',
+        detail:
+          "Not an Adobe control. Adobe's newer Sponge page says Vibrance also protects skin tones but publishes no algorithm, so this is the app's own opt-in checkbox (off by default, owner request 13 Dec 2026). With it on, Saturate adds less chroma to colours in the skin hue window (0.35 of the amount at its centre, the full amount far from it, the same multiplier the scene-linear vibrance mode uses); Desaturate ignores it; it works in both the legacy and the scene-linear model. It is not claimed to match Photoshop.",
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:202',
+      },
+      {
         control: 'Airbrush',
         detail:
           'Off by default. With it on, the saturation keeps building wherever the brush rests without needing a new stroke. It is listed in community descriptions of the bar rather than in Adobe own enumeration of it.',

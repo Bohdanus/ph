@@ -168,7 +168,7 @@ export type EnsureRequest = Readonly<{
 }>;
 
 export type EnsureRefusalCode =
-  /** Larger than the caps even with nothing else resident: waiting cannot help. */
+  /** Larger than the caps even once every releasable reservation drained, with only retained pools left: waiting cannot help. */
   | 'unsatisfiable'
   /** Would fit if pinned, dirty or in-flight tiles went away: waiting can help. */
   | 'blocked'
@@ -494,7 +494,7 @@ export class ResidencyTable {
         key: null,
         budget: permanent,
         evictableBytes: 0,
-        detail: `${permanent.limit} cannot hold ${permanent.requestedBytes} bytes beside the retained pools`,
+        detail: `${permanent.limit} cannot hold ${permanent.requestedBytes} bytes (${permanent.usedBytes} retained by pools)`,
       };
     }
 

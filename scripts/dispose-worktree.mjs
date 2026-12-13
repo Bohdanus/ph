@@ -307,7 +307,7 @@ const REGENERABLE_IGNORED = [
   { prefix: 'playwright-report', rebuild: 'npm run test:e2e' },
   { prefix: 'blob-report', rebuild: 'npm run test:e2e' },
   { prefix: 'playwright/.cache', rebuild: 'npm run test:e2e' },
-  { prefix: '.vite', rebuild: 'npm run dev' },
+  { prefix: '.vite', rebuild: 'npm test, npm run tsc or npm run dev' },
   { prefix: '.vitest', rebuild: 'npm run test' },
   { prefix: '.kilo', rebuild: 'this worktree is disposable; nothing in it is committed anywhere' },
   { prefix: '.eslintcache', rebuild: 'npm run lint:check' },

@@ -766,7 +766,15 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   ['burn', ['burn-exposure', 'burn-hardness', 'burn-protect-tones', 'burn-range', 'burn-size']],
   [
     'sponge',
-    ['sponge-flow', 'sponge-hardness', 'sponge-mode', 'sponge-scene-linear', 'sponge-size', 'sponge-vibrance'],
+    [
+      'sponge-flow',
+      'sponge-hardness',
+      'sponge-mode',
+      'sponge-protect-skin',
+      'sponge-scene-linear',
+      'sponge-size',
+      'sponge-vibrance',
+    ],
   ],
   [
     'color-replacement',

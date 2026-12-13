@@ -263,6 +263,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     flow: numberBetween(1, 100),
     mode: oneOf('saturate', 'desaturate'),
     sceneLinear: isBoolean,
+    protectSkin: isBoolean,
     vibrance: isBoolean,
   },
   'clone-stamp': {

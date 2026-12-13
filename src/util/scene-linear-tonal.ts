@@ -603,6 +603,13 @@ export type SpongeParams = Readonly<{
    * cannot clip, so the flag changes nothing there. Not the skin-safe `vibrance` mode below.
    */
   avoidClipping?: boolean;
+  /**
+   * Owner-requested option (13 Dec 2026): a Saturate stroke adds less chroma to colours in the skin hue window,
+   * by the same `skinProtection(hue)` multiplier the `vibrance` mode uses (0.35 at the window centre, 1 far from
+   * it). Saturate only; Desaturate ignores it. This is this app's own rule, not a claim about Photoshop's
+   * algorithm, which Adobe does not publish.
+   */
+  protectSkin?: boolean;
 }>;
 
 /** Multiplier on chroma that vibrance leaves at hue `hueDeg`: down to 0.35 in the skin window. */
@@ -628,7 +635,7 @@ export function spongeLinear(rgb: LinearRgb, params: SpongeParams): LinearRgb {
     const vivid = 1 - clamp01(C0 / VIBRANCE_CHROMA_REFERENCE);
     factor = 1 + amount * skinProtection(hue) * vivid * vivid;
   } else if (params.mode === 'saturate') {
-    factor = 1 + amount;
+    factor = 1 + amount * (params.protectSkin === true ? skinProtection(oklabToOklch(lab).h) : 1);
   } else {
     factor = 1 - amount;
   }
