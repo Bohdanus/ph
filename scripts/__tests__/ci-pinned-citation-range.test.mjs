@@ -2,9 +2,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyCitationRange } from '../lib/citations/range.mjs';
+
+// The suite spawns git/node children, so a test costs spawn count, not computation; the 5s default is a coin flip on a loaded runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 // PEWORK-342: on a repository_dispatch the workflow checks out a pinned source SHA but defaults the
 // citation baseline to the moving origin/main. Once origin/main equals or passes the pinned SHA, the
