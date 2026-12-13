@@ -263,8 +263,45 @@ describe('executePlan', () => {
     t += 10_000;
     expect((await acquireRunLock(root, { now: () => t, maxAgeMs: 60_000 })).ok).toBe(false);
     t += 4 * 60 * 60 * 1000;
-    expect((await acquireRunLock(root, { now: () => t })).ok).toBe(true);
+    expect((await acquireRunLock(root, { now: () => t, isAlive: () => false })).ok).toBe(true);
     await a.release();
+  });
+
+  it('an empty lock (holder between create and write) is held, not stolen', async () => {
+    const { writeFile: write } = await import('node:fs/promises');
+    await write(path.join(root, 'run.lock'), '');
+    const result = await acquireRunLock(root);
+    expect(result.ok).toBe(false);
+  });
+
+  it('an empty lock left behind long ago is junk and is replaced', async () => {
+    const { writeFile: write } = await import('node:fs/promises');
+    await write(path.join(root, 'run.lock'), '');
+    const result = await acquireRunLock(root, { graceMs: -1 });
+    expect(result.ok).toBe(true);
+    await result.release();
+  });
+
+  it('a live holder older than the age cap is never displaced', async () => {
+    let t = 1_000;
+    const a = await acquireRunLock(root, { now: () => t, isAlive: () => true });
+    t += 5 * 60 * 60 * 1000;
+    expect((await acquireRunLock(root, { now: () => t, isAlive: () => true })).ok).toBe(false);
+    expect((await acquireRunLock(root, { now: () => t, isAlive: () => true })).ok).toBe(false);
+    await a.release();
+  });
+
+  it('release only removes the lock this run owns', async () => {
+    let t = 1_000;
+    const first = await acquireRunLock(root, { now: () => t, isAlive: () => false });
+    t += 4 * 60 * 60 * 1000;
+    const second = await acquireRunLock(root, { now: () => t, isAlive: () => false });
+    expect(second.ok).toBe(true);
+    await first.release(); // the displaced run finishing late must not delete the new lock
+    const third = await acquireRunLock(root, { now: () => t, isAlive: () => true });
+    expect(third.ok).toBe(false);
+    await second.release();
+    expect((await acquireRunLock(root)).ok).toBe(true);
   });
 
   it('releases the lock even when the runner throws unexpectedly', async () => {

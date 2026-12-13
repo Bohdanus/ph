@@ -38,7 +38,7 @@ A findings file is `[{ "id": "...", "severity": "P0"|"P1", "title": "...", "comm
   cancelled night does not consume the theme.
 - **A stale finding persists**: a finding closes only when a later run of its own check PASSes. FAIL, TIMEOUT,
   CANCELLED, NOT-RUN and "that run did not include it" all leave it open (`openFindingsAfter`).
-- **No overlap**: an exclusive lock file under the receipt root; a lock older than three hours is taken over.
+- **No overlap**: an exclusive lock file under the receipt root carrying a random owner token. An empty lock counts as held for ten seconds (its holder is still writing). A lock is stale only when it is older than three hours **and** its process is gone; a live holder is never displaced. `release()` removes the file only while it still carries this run's token. One window remains between the final re-read of a stale lock and its removal; acceptable for a manual runner.
 - **Unavailable host**: nothing runs, the receipt says `unavailable` with the reason, and every item is debt.
 - **Cancellation** (SIGINT/SIGTERM): the running item is CANCELLED, the rest NOT-RUN and listed as debt.
 - **No push, no repair, no source change**: only `npx vitest run <files>` and `npx tsc -b` (plus a reporter flag)
