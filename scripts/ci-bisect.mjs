@@ -7,6 +7,7 @@
  *
  * Usage:
  *   node scripts/ci-bisect.mjs start --good <commit> --bad <commit> --test-script <script>
+ *       [--no-first-parent] [--verify-endpoints] [--repeat <1-9>] [--auto-run]
  *   node scripts/ci-bisect.mjs continue --good|--bad|--skip
  *   node scripts/ci-bisect.mjs reset
  *   node scripts/ci-bisect.mjs log
@@ -30,6 +31,19 @@ const REPO_ROOT = resolve(__dirname, '..');
  */
 export const BISECT_SKIP_EXIT_CODE = 125;
 export const BISECT_ABORT_MIN_EXIT_CODE = 128;
+
+/** Most times the test script may be repeated per commit; each repeat multiplies the cost of every step. */
+export const MAX_REPEAT = 9;
+
+/** Validate `--repeat`: how many times the test runs at each commit (1 keeps the historical single run). */
+export function normalizeRepeat(value) {
+  if (value === undefined || value === null) return 1;
+  const n = typeof value === 'string' && !/^[1-9]$/.test(value) ? NaN : Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_REPEAT) {
+    throw new Error(`--repeat must be a whole number from 1 to ${MAX_REPEAT}`);
+  }
+  return n;
+}
 
 /** Where one bisect session keeps its files. `root` is the checkout that is being bisected. */
 export function makeContext(root = REPO_ROOT) {
@@ -114,8 +128,32 @@ export function parseFirstBadCommit(text) {
  * else: the test script's own exit status reaches git unchanged, so 0 is good, 125 skips the
  * commit, 128 or more aborts the bisect, and any other code marks the commit bad.
  */
-export function buildBisectScript(testScript) {
-  return `#!/bin/bash\nset -e\n${testScript}\n`;
+export function buildBisectScript(testScript, { repeat = 1 } = {}) {
+  if (repeat === 1) return `#!/bin/bash\nset -e\n${testScript}\n`;
+  // Unanimous or skip: a commit is judged only when every repeat agrees. A pass and a failure at the same commit
+  // is a flaky result, which is skipped (125) instead of guessed. Skip (125) and abort (128+) from the test win.
+  return `#!/bin/bash
+n_pass=0
+n_bad=0
+code_bad=1
+for run in $(seq 1 ${repeat}); do
+  ( set -e
+${testScript}
+  )
+  rc=$?
+  if [ "$rc" -eq 0 ]; then n_pass=$((n_pass + 1))
+  elif [ "$rc" -eq ${BISECT_SKIP_EXIT_CODE} ]; then exit ${BISECT_SKIP_EXIT_CODE}
+  elif [ "$rc" -ge ${BISECT_ABORT_MIN_EXIT_CODE} ]; then exit "$rc"
+  else n_bad=$((n_bad + 1)); code_bad=$rc
+  fi
+  if [ "$n_pass" -gt 0 ] && [ "$n_bad" -gt 0 ]; then
+    echo "ci-bisect: mixed results ($n_pass pass, $n_bad fail): flaky at this commit, skipping it" >&2
+    exit ${BISECT_SKIP_EXIT_CODE}
+  fi
+done
+if [ "$n_bad" -eq 0 ]; then exit 0; fi
+exit "$code_bad"
+`;
 }
 
 function resolveCommit(ref, cwd) {
@@ -196,7 +234,7 @@ function runTestScript(testScript, ctx) {
   console.log(`Running test script: ${testScript}`);
   const startTime = Date.now();
   try {
-    const result = runCommand('bash', ['-c', testScript], { timeout: 600000, cwd: ctx.root });
+    const result = runCommand('bash', ['-c', `set -e\n${testScript}`], { timeout: 600000, cwd: ctx.root });
     const duration = Date.now() - startTime;
     return {
       status: result.status,
@@ -213,6 +251,131 @@ function runTestScript(testScript, ctx) {
   }
 }
 
+/** Run the test `repeat` times at the current commit; unanimous results count, mixed results are skipped as flaky. */
+function runTestScriptRepeated(testScript, ctx, repeat = 1) {
+  if (repeat === 1) return runTestScript(testScript, ctx);
+  let passes = 0;
+  let fails = 0;
+  let lastFail = null;
+  let total = 0;
+  for (let i = 0; i < repeat; i++) {
+    const result = runTestScript(testScript, ctx);
+    total += result.duration;
+    const action = classifyBisectExitCode(result.status);
+    if (action === 'abort' || action === 'skip') return { ...result, duration: total };
+    if (action === 'good') passes++;
+    else {
+      fails++;
+      lastFail = result;
+    }
+    if (passes > 0 && fails > 0) {
+      return {
+        status: BISECT_SKIP_EXIT_CODE,
+        success: false,
+        output: '',
+        error: `mixed results (${passes} pass, ${fails} fail): flaky at this commit, skipping it`,
+        duration: total,
+      };
+    }
+  }
+  return fails > 0
+    ? { ...lastFail, duration: total }
+    : { status: 0, success: true, output: '', error: '', duration: total };
+}
+
+/** `git bisect` moves HEAD, so refuse to start over uncommitted changes to tracked files. */
+export function assertCleanTree(ctx = DEFAULT_CONTEXT) {
+  const result = runCommand('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: ctx.root });
+  if (result.status !== 0) {
+    throw new Error(`Could not read the working tree state (exit ${result.status}): ${result.stderr}`);
+  }
+  if (result.stdout.trim()) {
+    throw new Error(
+      'The working tree has uncommitted changes to tracked files. Bisecting moves HEAD and could discard or mix them; commit or stash them, or bisect in a throwaway clone.'
+    );
+  }
+}
+
+function checkoutDetached(sha, ctx) {
+  const result = runCommand('git', ['checkout', '--quiet', '--force', '--detach', sha], { cwd: ctx.root });
+  if (result.status !== 0) throw new Error(`git checkout ${sha} failed (exit ${result.status}): ${result.stderr}`);
+}
+
+function restoreCheckout(originalCommit, originalBranch, ctx) {
+  const args =
+    originalBranch && originalBranch !== 'detached'
+      ? ['checkout', '--quiet', '--force', originalBranch]
+      : ['checkout', '--quiet', '--force', '--detach', originalCommit];
+  const result = runCommand('git', args, { cwd: ctx.root });
+  if (result.status !== 0) {
+    throw new Error(
+      `Could not restore the original checkout (${args.join(' ')} exit ${result.status}): ${result.stderr}`
+    );
+  }
+}
+
+/**
+ * Run the test at both endpoints before bisecting, so a good commit that already fails, a flaky baseline or a bad
+ * commit that does not reproduce is reported up front instead of producing a confident wrong answer.
+ * Good must pass on every run; bad must fail on a majority of runs. The original checkout is always restored.
+ */
+export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEFAULT_CONTEXT) {
+  const { good: goodSha, bad: badSha } = assertBisectRange(good, bad, { cwd: ctx.root });
+  assertCleanTree(ctx);
+  const originalCommit = getCurrentCommit(ctx);
+  const originalBranch = getCurrentBranch(ctx);
+  const outcomes = {};
+  let failure = null;
+  try {
+    for (const [role, sha] of [
+      ['good', goodSha],
+      ['bad', badSha],
+    ]) {
+      checkoutDetached(sha, ctx);
+      const counts = { good: 0, bad: 0 };
+      for (let i = 0; i < repeat; i++) {
+        const result = runTestScript(testScript, ctx);
+        const action = classifyBisectExitCode(result.status);
+        if (action === 'abort' || action === 'skip') {
+          throw new Error(
+            `The test gave no verdict at the ${role} endpoint ${sha} (exit ${result.status}): ${result.error || 'test infrastructure unavailable or the test skipped itself'}`
+          );
+        }
+        counts[action]++;
+      }
+      outcomes[role] = { sha, ...counts };
+    }
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    // The tree was verified clean, so forcing discards only what the test script itself changed. A restore failure
+    // must not hide the error that ended the verification.
+    try {
+      restoreCheckout(originalCommit, originalBranch, ctx);
+    } catch (restoreError) {
+      if (!failure) throw restoreError;
+      failure.message += ` (and the original checkout could not be restored: ${restoreError.message})`;
+    }
+  }
+  if (outcomes.good.bad > 0) {
+    throw new Error(
+      outcomes.good.good > 0
+        ? `Good endpoint ${goodSha} is flaky (${outcomes.good.bad} of ${repeat} runs failed), so it is not a clean baseline`
+        : `Good endpoint ${goodSha} already fails the test (${outcomes.good.bad} of ${repeat} runs), so it is not a clean baseline`
+    );
+  }
+  if (outcomes.bad.bad * 2 <= repeat) {
+    throw new Error(
+      `Bad endpoint ${badSha} does not reproduce the failure reliably (${outcomes.bad.bad} of ${repeat} runs failed)`
+    );
+  }
+  console.log(
+    `Endpoints verified: good ${goodSha.slice(0, 12)} passed ${outcomes.good.good}/${repeat}, bad ${badSha.slice(0, 12)} failed ${outcomes.bad.bad}/${repeat}`
+  );
+  return outcomes;
+}
+
 /** Map a test exit code to the action Git's bisect protocol expects. */
 export function classifyBisectExitCode(status) {
   if (!Number.isInteger(status) || status < 0) return 'abort';
@@ -225,17 +388,39 @@ export function classifyBisectExitCode(status) {
 function recordCompletion(config, firstBadCommit, ctx, action) {
   console.log(`\n=== BISECT COMPLETE ===`);
   console.log(`First bad commit: ${firstBadCommit}`);
+  const parents = runCommand('git', ['rev-list', '--parents', '-n', '1', firstBadCommit], { cwd: ctx.root })
+    .stdout.split(/\s+/)
+    .filter(Boolean);
+  if (parents.length > 2) {
+    const merged = runCommand(
+      'git',
+      ['log', '--oneline', '--max-count=20', `${firstBadCommit}^1..${firstBadCommit}^2`],
+      {
+        cwd: ctx.root,
+      }
+    );
+    console.log(
+      'This is a merge commit; the change it brought in (inspect these, or bisect that range with --no-first-parent):'
+    );
+    console.log(merged.stdout);
+  }
   appendLog({ action, firstBadCommit }, ctx);
   config.firstBadCommit = firstBadCommit;
   config.completedAt = new Date().toISOString();
   saveConfig(config, ctx);
 }
 
-export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFAULT_CONTEXT) {
+export function bisectStart(
+  { good, bad, testScript, name, autoRun, firstParent = true, verifyEndpoints: verify = false, repeat },
+  ctx = DEFAULT_CONTEXT
+) {
   if (!good || !bad) throw new Error('--good and --bad commits are required');
   if (!testScript) throw new Error('--test-script is required');
+  const runs = normalizeRepeat(repeat);
   assertNoBisectInProgress(ctx);
   assertBisectRange(good, bad, { cwd: ctx.root });
+  assertCleanTree(ctx);
+  const endpointEvidence = verify ? verifyEndpoints({ good, bad, testScript, repeat: runs }, ctx) : null;
 
   console.log(`Starting CI bisect:`);
   console.log(`  Good commit: ${good}`);
@@ -247,7 +432,9 @@ export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFA
 
   let bisectStarted = false;
   try {
-    const start = runCommand('git', ['bisect', 'start'], { cwd: ctx.root });
+    // --first-parent follows the commits that landed on this branch, so the answer is never a side-branch commit
+    // that was never the tip of main and was never tested by CI.
+    const start = runCommand('git', ['bisect', 'start', ...(firstParent ? ['--first-parent'] : [])], { cwd: ctx.root });
     if (start.status !== 0) throw new Error(`git bisect start failed (exit ${start.status}): ${start.stderr}`);
     bisectStarted = true;
 
@@ -279,6 +466,9 @@ export function bisectStart({ good, bad, testScript, name, autoRun }, ctx = DEFA
     originalCommit,
     originalBranch,
     autoRun: !!autoRun,
+    firstParent: !!firstParent,
+    repeat: runs,
+    endpointEvidence,
   };
   saveConfig(config, ctx);
   appendLog({ action: 'start', good, bad, testScript, config }, ctx);
@@ -330,7 +520,7 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
     const currentCommit = getCurrentCommit(ctx);
     console.log(`\n[Auto-run ${iteration}] Testing commit ${currentCommit}`);
 
-    const testResult = runTestScript(config.testScript, ctx);
+    const testResult = runTestScriptRepeated(config.testScript, ctx, config.repeat || 1);
     console.log(`Auto-run test result: ${testResult.success ? 'PASS' : 'FAIL'}`);
     console.log(`Duration: ${testResult.duration}ms`);
     if (!testResult.success) {
@@ -367,7 +557,7 @@ export function bisectRun(ctx = DEFAULT_CONTEXT) {
 
   ensureStateDir(ctx);
   const scriptPath = join(ctx.stateDir, 'bisect-test.sh');
-  writeFileSync(scriptPath, buildBisectScript(config.testScript));
+  writeFileSync(scriptPath, buildBisectScript(config.testScript, { repeat: config.repeat || 1 }));
   chmodSync(scriptPath, 0o755);
 
   const result = runCommand('git', ['bisect', 'run', scriptPath], { timeout: 3600000, cwd: ctx.root });
@@ -420,13 +610,14 @@ function bisectLog(ctx = DEFAULT_CONTEXT) {
   console.log(JSON.stringify(log, null, 2));
 }
 
-function bisectReplay(ctx = DEFAULT_CONTEXT) {
+export function bisectReplay(ctx = DEFAULT_CONTEXT) {
   const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session.');
 
   const log = loadLog(ctx);
   runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
-  runCommand('git', ['bisect', 'start'], { cwd: ctx.root });
+  // A session started with --first-parent must replay over the same commit sequence, or its answers hit other commits.
+  runCommand('git', ['bisect', 'start', ...(config.firstParent ? ['--first-parent'] : [])], { cwd: ctx.root });
   runCommand('git', ['bisect', 'bad', config.bad], { cwd: ctx.root });
   runCommand('git', ['bisect', 'good', config.good], { cwd: ctx.root });
 
@@ -468,6 +659,10 @@ Options for start:
   --test-script <script>  Command to run tests (e.g., "npm run test:e2e")
   --name <name>         Optional session name
   --auto-run            Run the test script at every step during start itself (alternative to "run")
+  --no-first-parent     Bisect every commit instead of the first-parent line (the default follows commits that landed
+                        on the branch, so the answer is never a never-tested side-branch commit)
+  --verify-endpoints    Run the test at --good and --bad first; refuse if good already fails or bad does not reproduce
+  --repeat <1-9>        Run the test this many times per commit; mixed results are skipped as flaky (default 1)
 
 Test script exit codes under "run" (git bisect run): 0 = good, 125 = skip this commit,
 128 or more = abort the bisect, anything else = bad.
@@ -502,6 +697,10 @@ Examples:
           else if (cmdArgs[i] === '--test-script') options.testScript = cmdArgs[++i];
           else if (cmdArgs[i] === '--name') options.name = cmdArgs[++i];
           else if (cmdArgs[i] === '--auto-run') options.autoRun = true;
+          else if (cmdArgs[i] === '--first-parent') options.firstParent = true;
+          else if (cmdArgs[i] === '--no-first-parent') options.firstParent = false;
+          else if (cmdArgs[i] === '--verify-endpoints') options.verifyEndpoints = true;
+          else if (cmdArgs[i] === '--repeat') options.repeat = cmdArgs[++i] ?? '';
         }
         bisectStart(options);
         break;
