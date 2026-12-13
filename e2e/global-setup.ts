@@ -214,6 +214,73 @@ export function checkOwnServer(options: {
   };
 }
 
+/**
+ * `checkOwnServer` for EVERY project of the config, not only the first one that declares a base URL.
+ *
+ * `resolvedBaseUrl` returns the first project's base URL, and the origin check used to look at that one value. A config
+ * with two projects, the first local and the second pointed elsewhere, therefore passed the check while the second
+ * project's whole suite navigated to a foreign origin and reported green. `FullConfig.projects` lists every configured
+ * project, selected or not (Playwright also records the `--project` selection as `FullConfig.filteredProjects`, which
+ * omits the projects a selected one depends on), so this deliberately validates the whole list and fails closed:
+ * every listed project must resolve to an origin this run can prove is its own, or the run is refused. That is the
+ * documented supported shape: all projects of this config share the one dev server, or the operator opts in to remote.
+ *
+ * A project with no `use.baseURL` resolves to `PLAYWRIGHT_BASE_URL`, as `resolvedBaseUrl` always did. The refusal names
+ * the first offending project. With a single project the answer, wording included, is exactly `checkOwnServer`'s.
+ */
+export function checkProjectOrigins(options: {
+  projects: ReadonlyArray<{ name?: string; use?: { baseURL?: unknown } }>;
+  webServerUrl: string | undefined;
+  allowRemote: string | undefined;
+  fallbackBaseUrl?: string | undefined;
+}): OwnServerCheck {
+  const fallback = options.fallbackBaseUrl;
+  const effective = options.projects.map((project, index) => {
+    const declared = project.use?.baseURL;
+    return {
+      name: typeof project.name === 'string' && project.name !== '' ? project.name : `#${index}`,
+      baseUrl: typeof declared === 'string' && declared !== '' ? declared : fallback,
+    };
+  });
+  if (effective.length === 0) {
+    return checkOwnServer({ baseUrl: fallback, webServerUrl: options.webServerUrl, allowRemote: options.allowRemote });
+  }
+
+  const checks = effective.map((entry) => ({
+    entry,
+    check: checkOwnServer({
+      baseUrl: entry.baseUrl,
+      webServerUrl: options.webServerUrl,
+      allowRemote: options.allowRemote,
+    }),
+  }));
+
+  if (options.allowRemote === '1') {
+    const distinct = new Set(effective.map((entry) => (entry.baseUrl ?? '').trim()));
+    if (distinct.size <= 1) return checks[0]!.check;
+    return {
+      permitted: true,
+      reason:
+        `${ALLOW_REMOTE_ENV}=1: the projects test different destinations (` +
+        effective.map((entry) => `${entry.name}: ${entry.baseUrl ?? 'no base URL'}`).join('; ') +
+        '); none is verified as this checkout unless its origin is the dev server this run started',
+    };
+  }
+
+  const refused = checks.find((entry) => !entry.check.permitted);
+  if (refused) {
+    return effective.length === 1
+      ? refused.check
+      : { permitted: false, reason: `project ${JSON.stringify(refused.entry.name)}: ${refused.check.reason}` };
+  }
+  return effective.length === 1
+    ? checks[0]!.check
+    : {
+        permitted: true,
+        reason: `all ${effective.length} projects load the dev server this run started (${checks[0]!.check.reason.replace(/^the tests will load the dev server this run started at /, '')})`,
+      };
+}
+
 function refuseForeignOrigin(check: OwnServerCheck): void {
   if (check.permitted) return;
   throw new Error(
@@ -842,7 +909,12 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
 
   const baseUrl = resolvedBaseUrl(config);
   const webServerUrl = resolvedWebServerUrl(config);
-  const ownServer = checkOwnServer({ baseUrl, webServerUrl, allowRemote: process.env[ALLOW_REMOTE_ENV] });
+  const ownServer = checkProjectOrigins({
+    projects: config.projects,
+    webServerUrl,
+    allowRemote: process.env[ALLOW_REMOTE_ENV],
+    fallbackBaseUrl: process.env.PLAYWRIGHT_BASE_URL,
+  });
   refuseForeignOrigin(ownServer);
   // Logged whether or not it was permitted: a permitted REMOTE run is exactly the
   // case that must be visible in the log afterwards, and this is the only place that
