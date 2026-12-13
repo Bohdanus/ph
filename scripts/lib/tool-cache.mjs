@@ -30,9 +30,10 @@ import path from 'node:path';
  * remains). No config key moves it; only the `--configLoader runner` flag does, and the npm scripts, hooks and a
  * bare `npx vitest` do not pass it. It is a short-lived file, not a cache, and is stated here rather than hidden.
  *
- * A FROZEN CHECKOUT. The designated main checkout is frozen read-only between landings, and its root cannot gain a
- * `.vite`. The landing gates run while it is thawed and create the directory, after which it stays writable
- * (it is untracked), but a `.vite` that has been deleted from a frozen main has to be recreated while it is thawed.
+ * A FROZEN CHECKOUT. The designated main checkout is frozen read-only between landings, and a frozen root cannot gain
+ * a new entry, so `freezeCheckout` (scripts/lib/landing/converge.mjs) creates `.vite` first. That is best-effort and
+ * never fails a freeze: a main frozen before this existed has no `.vite` until its next thaw and freeze, and vitest
+ * run there before then fails creating it, naming the path.
  */
 export const TOOL_CACHE_DIRNAME = '.vite';
 

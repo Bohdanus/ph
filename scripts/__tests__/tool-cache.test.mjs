@@ -69,25 +69,40 @@ describe('where a checkout keeps its tool caches', () => {
   });
 });
 
-describe('every tsconfig that names a buildinfo keeps it in the checkout', () => {
-  // A new project is a decision to make here, not a default to inherit: its buildinfo would otherwise land in the
-  // repository root, or in a shared node_modules if someone copies an old config.
-  const KNOWN = ['tsconfig.app.json', 'tsconfig.e2e.json', 'tsconfig.node.json'];
-  const tsconfigs = readdirSync(REPO_ROOT).filter((name) => /^tsconfig(\..+)?\.json$/.test(name));
-  const withBuildInfo = tsconfigs.filter((name) => {
-    const read = ts.readConfigFile(path.join(REPO_ROOT, name), ts.sys.readFile);
-    return read.config?.compilerOptions?.tsBuildInfoFile !== undefined;
+// Discovery asks git, so a config or a tsconfig added anywhere in the repository, tracked or not yet added, is seen.
+function listedFiles(...pathspecs) {
+  const run = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspecs], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  if (run.status !== 0) throw new Error(`git ls-files failed: ${run.stderr}`);
+  return run.stdout.split('\0').filter(Boolean).sort();
+}
+
+describe('every tsconfig keeps its buildinfo in the checkout', () => {
+  // A new project is a decision to make here, not a default to inherit: without a named buildinfo `tsc -b` writes
+  // `<name>.tsbuildinfo` next to the tsconfig, in the repository root.
+  const PROJECTS = ['tsconfig.app.json', 'tsconfig.e2e.json', 'tsconfig.node.json'];
+  const SOLUTION_STUB = 'tsconfig.json';
+  const read = (name) => {
+    const result = ts.readConfigFile(path.join(REPO_ROOT, name), ts.sys.readFile);
+    expect(result.error, `${name} parses`).toBeUndefined();
+    return result.config;
+  };
+
+  it('is the solution stub plus exactly the three known projects, so a fourth cannot slip in unreviewed', () => {
+    expect(listedFiles(':(glob)**/tsconfig*.json')).toEqual([...PROJECTS, SOLUTION_STUB].sort());
   });
 
-  it('is exactly the three known projects, so a fourth cannot slip in unreviewed', () => {
-    expect(withBuildInfo.sort()).toEqual(KNOWN);
+  it('keeps the stub a stub: it owns no files, so it builds nothing and has no buildinfo of its own', () => {
+    const config = read(SOLUTION_STUB);
+    expect(config.files).toEqual([]);
+    expect(config.compilerOptions?.tsBuildInfoFile).toBeUndefined();
   });
 
-  it.each(tsconfigs)('%s: a named buildinfo is under the agreed directory and outside any node_modules', (name) => {
-    const read = ts.readConfigFile(path.join(REPO_ROOT, name), ts.sys.readFile);
-    expect(read.error, 'the file parses').toBeUndefined();
-    const buildInfo = read.config.compilerOptions?.tsBuildInfoFile;
-    if (buildInfo === undefined) return;
+  it.each(PROJECTS)('%s names its buildinfo under the agreed directory, outside any node_modules', (name) => {
+    const buildInfo = read(name).compilerOptions?.tsBuildInfoFile;
+    expect(buildInfo, `${name} names a tsBuildInfoFile`).toEqual(expect.any(String));
     const resolved = path.resolve(REPO_ROOT, buildInfo);
     expect(hasNodeModulesSegment(resolved), `${buildInfo} avoids node_modules`).toBe(false);
     expect(resolved).toBe(path.join(toolCachePaths(REPO_ROOT).tsc, `${name.replace(/\.json$/, '')}.tsbuildinfo`));
@@ -103,9 +118,8 @@ describe('the vite and vitest configs take their caches from the helper', () => 
     'vitest.e2e.config.ts': vitestE2eConfig,
   };
 
-  it('are exactly the three known config files, so a fourth cannot slip in unreviewed', () => {
-    const discovered = readdirSync(REPO_ROOT).filter((name) => /^vite(st)?(\..+)?\.config\.[cm]?[jt]s$/.test(name));
-    expect(discovered.sort()).toEqual(Object.keys(CONFIGS).sort());
+  it('are exactly the three known config files, anywhere in the repository, so a fourth cannot slip in unreviewed', () => {
+    expect(listedFiles(':(glob)**/*vite*.config.*')).toEqual(Object.keys(CONFIGS).sort());
   });
 
   it.each(Object.entries(CONFIGS))('%s sets a checkout-local cacheDir', (_name, config) => {
@@ -122,21 +136,35 @@ describe('the vite and vitest configs take their caches from the helper', () => 
     expect(isInside(config.test.fsModuleCachePath, config.cacheDir)).toBe(true);
     expect(hasNodeModulesSegment(config.test.fsModuleCachePath)).toBe(false);
   });
+});
 
-  it('is gitignored and ignored by eslint, so a cache is never mistaken for work', () => {
-    const gitignore = readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8')
-      .split(/\r?\n/)
-      .map((line) => line.trim());
-    expect(gitignore).toContain(TOOL_CACHE_DIRNAME);
-    // A later negation would un-ignore it, and `.vite` + `.vite-old` style near misses are not the entry.
-    expect(gitignore.filter((line) => line.startsWith('!') && line.includes(TOOL_CACHE_DIRNAME))).toEqual([]);
-    // eslint.config.js cannot be imported under vitest (it reads import.meta.url as a file: URL), so its
-    // global-ignores entry is read as text: a bare `eslint .` would otherwise lint transformed cache output.
-    // The entry is a quoted list item on its own line; a comment that mentions the name does not count.
-    const eslintLines = readFileSync(path.join(REPO_ROOT, 'eslint.config.js'), 'utf8')
-      .split(/\r?\n/)
-      .map((line) => line.trim());
-    expect(eslintLines).toContain(`'${TOOL_CACHE_DIRNAME}',`);
+describe('a cache is never mistaken for work', () => {
+  // Everything any of the three tools writes lives beneath `.vite`; these are representative.
+  const CACHED = [
+    TOOL_CACHE_DIRNAME,
+    `${TOOL_CACHE_DIRNAME}/vitest-modules/entry`,
+    `${TOOL_CACHE_DIRNAME}/vitest/ab12/results.json`,
+    `${TOOL_CACHE_DIRNAME}/deps/chunk.js`,
+    `${TOOL_CACHE_DIRNAME}/tsc/tsconfig.app.tsbuildinfo`,
+  ];
+
+  it('is ignored by git, asked of git itself so any ignore rule counts and a later re-include is seen', () => {
+    const ignored = (file) =>
+      spawnSync('git', ['check-ignore', '-q', '--', file], { cwd: REPO_ROOT, encoding: 'utf8' }).status;
+    for (const file of CACHED) expect(ignored(file), `${file} is ignored by git`).toBe(0);
+    expect(ignored('package.json'), 'control: a tracked file is not ignored').toBe(1);
+  });
+
+  it('is ignored by eslint, asked of eslint with the real config, so a bare `eslint .` never lints cache output', async () => {
+    const { ESLint } = await import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+    // ESLint ignores by file, so ask about a file beneath each cached directory rather than the directory itself.
+    for (const file of CACHED.slice(1)) {
+      expect(await eslint.isPathIgnored(path.join(REPO_ROOT, `${file}.js`)), `${file} is ignored by eslint`).toBe(true);
+    }
+    expect(await eslint.isPathIgnored(path.join(REPO_ROOT, 'src', 'main.tsx')), 'control: source is linted').toBe(
+      false
+    );
   });
 });
 

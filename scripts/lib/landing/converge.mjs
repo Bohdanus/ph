@@ -146,9 +146,19 @@ export function ensureTaskWorktreeContainer(root) {
  * The checkout's tool cache directory (`.vite`, see scripts/lib/tool-cache.mjs) is untracked, so freezing leaves it
  * writable, but a frozen root cannot gain a new entry: without it, vitest in the frozen main checkout dies creating
  * its module cache. Those caches used to sit in `node_modules`, which the freeze never touches.
+ *
+ * This is a convenience, not a freeze invariant, so it never fails the freeze. It creates the directory only when it
+ * is missing, and says nothing when it cannot: the directory is already there, the root is already frozen (a checkout
+ * frozen before this existed has none until its next thaw and freeze), or the name is taken by something that is not a
+ * directory. In the last two cases the tool that needs the cache fails at its own path, naming it, which is where the
+ * cause is visible; throwing here would instead abort a landing that had already succeeded, or stop `task:start`.
  */
 export function ensureToolCacheDirectory(root) {
-  ensureDirectory(join(root, TOOL_CACHE_DIRNAME));
+  try {
+    mkdirSync(join(root, TOOL_CACHE_DIRNAME), { mode: 0o700 });
+  } catch {
+    // Deliberately ignored; see above.
+  }
 }
 function freezeFilePath(cwd, filePath) {
   const absolute = gitPath(cwd, filePath);

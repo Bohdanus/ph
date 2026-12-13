@@ -825,16 +825,18 @@ MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   the checkout's own gitignored `.vite/` (vite's `cacheDir`, with `vitest-modules/` and
   `tsc/` beneath it, so the dev server's watcher ignores all of it), named by
   `scripts/lib/tool-cache.mjs` and pinned by `scripts/__tests__/tool-cache.test.mjs`,
-  which also fails when a fourth vite/vitest config or a fourth tsconfig with a buildinfo
-  appears. vitest and vite clear their own caches when the installed tree changes, so
+  which also fails when a fourth vite/vitest config or a fourth tsconfig appears
+  anywhere in the repository. vitest and vite clear their own caches when the installed tree changes, so
   nothing else keeps them fresh. The cost is one cold run per checkout and its own cache
   until the worktree is disposed (`.vite` is on the disposal allowlist); a full-suite
-  cache is roughly 100-150 MB per checkout (an estimate from the module count, not a
-  measurement). Two residuals are real and stated, not fixed: vite's config loader still
-  writes a transient bundle of each config into `node_modules/.vite-temp/` while loading
-  it (only `--configLoader runner` avoids that), and a frozen main checkout cannot create
-  `.vite`; the landing gates run thawed and create it, and a deleted one must be recreated
-  while thawed. A new tool that caches by default must be told where to put it in the same
+  cache is a few tens of megabytes (an estimate extrapolated from a sample of modules, not
+  a measurement of a full run). Two residuals are real and stated, not fixed: vite's config
+  loader still writes a transient bundle of each config into `node_modules/.vite-temp/`
+  while loading it (only `--configLoader runner` avoids that), and the frozen main checkout
+  cannot gain a `.vite` of its own. `freezeCheckout` creates it before freezing, as it does
+  `.kilo/worktrees`, and never fails a freeze over it, so a main frozen before this change has
+  none until its next thaw and freeze, and vitest run there fails naming the path. A new
+  tool that caches by default must be told where to put it in the same
   way: this fix is the configs, not the `ph-heavy` wrapper, which only sees the npm
   scripts and not a bare `npx vitest`.
 - **Every worktree's dev server wants :5173, and that used to be the reason e2e lied.** A bare
