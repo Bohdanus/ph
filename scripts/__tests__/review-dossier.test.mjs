@@ -24,12 +24,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLASSIFIER_VERSION,
   DEFAULT_MAX_OUTPUT_BYTES,
   DEFAULT_TIMEOUT_MS,
+  EMPTY_CONFIG_PATH,
   DOSSIER_SCHEMA,
   SAMPLE_LIMIT,
   SCOPE_MAX_ENTRIES,
@@ -60,6 +62,8 @@ import { main as cliMain, parseArgs } from '../review-dossier.mjs';
 vi.setConfig({ testTimeout: 30_000 });
 
 const IS_WINDOWS = process.platform === 'win32';
+// What Git for Windows opens as an empty configuration file (os.devNull, a device path, it cannot).
+const EMPTY_CONFIG = IS_WINDOWS ? 'NUL' : '/dev/null';
 const SCRIPT_DIRECTORY = join(import.meta.dirname, '..', 'lib');
 
 const directories = [];
@@ -82,7 +86,7 @@ function gitEnvironment(extra = {}) {
     GIT_COMMITTER_EMAIL: 'dossier@example.invalid',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
     GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: EMPTY_CONFIG,
     GIT_CONFIG_NOSYSTEM: '1',
     ...extra,
   };
@@ -524,7 +528,7 @@ describe('D02: names, modes, binaries and unusual repositories give exact covera
   it('is a hold, not a guess, in a shallow repository: the tip diff is still exact and the graph is unknown', () => {
     const { repo, F1 } = forkFixture();
     const shallow = temporaryDirectory();
-    execFileSync('git', ['clone', '-q', '--depth', '1', '--no-local', `file://${repo}`, shallow], {
+    execFileSync('git', ['clone', '-q', '--depth', '1', '--no-local', pathToFileURL(repo).href, shallow], {
       env: gitEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -892,6 +896,14 @@ describe('D02: names, modes, binaries and unusual repositories give exact covera
     }
   );
 
+  it('gives git an empty global configuration it can open on this platform, not the operating system null device', () => {
+    expect(EMPTY_CONFIG_PATH).toBe(EMPTY_CONFIG);
+    // On POSIX that is the null device itself; on Windows the null device is a path Git cannot read as a file.
+    expect(EMPTY_CONFIG_PATH).toBe(IS_WINDOWS ? 'NUL' : devNull);
+    const { repo, F1 } = forkFixture();
+    expect(collect(repo, F1, F1).manifest.status).toBe('complete');
+  });
+
   it('has the limits the contract names: 30 s and 32 MiB per command, three sample paths, 8 KiB, 1000 scope entries', () => {
     expect([DEFAULT_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES, SAMPLE_LIMIT, SUMMARY_BYTE_CAP, SCOPE_MAX_ENTRIES]).toEqual([
       30_000, 33_554_432, 3, 8192, 1000,
@@ -1147,6 +1159,10 @@ describe('it changes nothing and runs nothing but read-only git', () => {
         GIT_CONFIG_KEY_0: 'core.pager',
         GIT_CONFIG_VALUE_0: 'false',
         SSH_AUTH_SOCK: '/nonexistent',
+        // Names are exact on this platform: other spellings of the few that are passed on are not those variables.
+        path: '/nonexistent-lowercase',
+        Tmp: '/nonexistent-mixed-case',
+        SystemRoot: '/nonexistent-windows-name',
       };
       const saved = {};
       for (const [key, value] of Object.entries(poison)) {
@@ -1173,7 +1189,7 @@ describe('it changes nothing and runs nothing but read-only git', () => {
       expect(seen.get('GIT_NO_LAZY_FETCH')).toBe('1');
       expect(seen.get('GIT_TERMINAL_PROMPT')).toBe('0');
       expect(seen.get('GIT_CONFIG_NOSYSTEM')).toBe('1');
-      expect(seen.get('GIT_CONFIG_GLOBAL')).toBe(devNull);
+      expect(seen.get('GIT_CONFIG_GLOBAL')).toBe(EMPTY_CONFIG);
     }
   );
 
@@ -1181,7 +1197,7 @@ describe('it changes nothing and runs nothing but read-only git', () => {
     for (const file of ['review-dossier.mjs']) {
       const source = readFileSync(join(SCRIPT_DIRECTORY, file), 'utf8');
       const imports = [...source.matchAll(/^import [^;]*? from '([^']+)';/gms)].map((match) => match[1]);
-      expect(imports.sort()).toEqual(['node:child_process', 'node:crypto', 'node:fs', 'node:os', 'node:path'].sort());
+      expect(imports.sort()).toEqual(['node:child_process', 'node:crypto', 'node:fs', 'node:path'].sort());
       expect(source).not.toMatch(/\b(fetch|XMLHttpRequest|WebSocket)\s*\(/);
       expect(source).not.toMatch(/\brequire\s*\(|\bimport\s*\(/);
       expect(source.match(/import \{([^}]*)\} from 'node:child_process';/)[1].trim()).toBe('spawnSync');
@@ -1568,7 +1584,7 @@ describe('D04: the compact view keeps every mandatory risk, and reports what it 
   it('a hold keeps the entry counts, never an empty page that reads as clean', () => {
     const { repo, F1 } = forkFixture();
     const shallow = temporaryDirectory();
-    execFileSync('git', ['clone', '-q', '--depth', '1', '--no-local', `file://${repo}`, shallow], {
+    execFileSync('git', ['clone', '-q', '--depth', '1', '--no-local', pathToFileURL(repo).href, shallow], {
       env: gitEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
