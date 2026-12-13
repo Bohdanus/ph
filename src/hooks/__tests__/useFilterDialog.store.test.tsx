@@ -607,6 +607,35 @@ describe('the dialog’s preview is a filter draft to the rest of the app', () =
     void background;
   });
 
+  // PEWORK-261: the case above calls the discard by hand; this one places a bitmap through the real createLayerFromBitmap
+  // and pins the behaviour: nothing of the preview is recorded and the session ends. It is a behavioural pin, NOT proof of
+  // the discard call in createLayerFromBitmap: with that call removed this test still passes, because PEWORK-262's skip of
+  // draft previews in commitDirtyTool and the stale-draft cleanup produce the same result. The call there is defensive.
+  it('placing a bitmap as a layer records nothing of the draft preview and ends its session', async () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    const history = actions(result);
+    expect(slot(result, a)).toBeDefined();
+    const bitmap = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(bitmap));
+    try {
+      await act(async () => {
+        await result.current.layers.createLayerFromBitmap({
+          bitmap,
+          name: 'Placed.png',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        });
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+    expect(actions(result).length).toBe(history.length + 1);
+    expect(actions(result).some(([kind]) => kind === TOOL_ACTION)).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('the export flush leaves it out and keeps it previewing; OK then commits it once', async () => {
     const { result, a } = openDialog();
     flushFrame();

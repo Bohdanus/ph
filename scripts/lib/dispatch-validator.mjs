@@ -78,6 +78,112 @@ function validateShape(snapshot) {
   }
 }
 
+/**
+ * The only reading of a dependency list that is safe to trust: the exact string tokens, in a deterministic order,
+ * and a separate list of what is NOT a string. A dependency that is not a string (a number, null, an array, an
+ * object, a hole in a sparse array) is never converted to text: `String(['PEWORK-123'])` is `PEWORK-123`, so a
+ * coercion would let a malformed value satisfy, or hide behind, the legitimate dependency it spells.
+ */
+function readDependencies(dependencies) {
+  const tokens = [];
+  const malformed = [];
+  for (let i = 0; i < dependencies.length; i += 1) {
+    const token = i in dependencies ? dependencies[i] : undefined;
+    if (typeof token === 'string') tokens.push(token);
+    else malformed.push(token);
+  }
+  return { tokens: [...new Set(tokens)].sort(compareCodes), malformed };
+}
+
+/** A short, stable name for the kind of a malformed token. It never contains the token's own text and never throws. */
+function malformedKind(token) {
+  try {
+    if (token === null) return 'null';
+    if (Array.isArray(token)) return 'array';
+    return typeof token;
+  } catch {
+    return 'unreadable'; // a revoked Proxy throws even from Array.isArray
+  }
+}
+
+const CANONICAL_DEPTH = 32;
+
+/**
+ * A canonical, total text for any value, so two different malformed tokens give two different digests and the same
+ * token always gives the same one. Object keys are sorted, numbers keep their sign of zero and their NaN/Infinity,
+ * and every value JSON cannot show is tagged with its kind. It never throws: a getter, a Proxy trap or a cycle ends
+ * in a marker instead.
+ */
+function canonicalText(value, depth = 0, seen = new Set()) {
+  try {
+    if (value === null) return 'null';
+    switch (typeof value) {
+      case 'string':
+        return JSON.stringify(value);
+      case 'boolean':
+        return String(value);
+      case 'number':
+        return Object.is(value, -0) ? '-0' : Number.isFinite(value) ? String(value) : `#${String(value)}`;
+      case 'bigint':
+        return `#${value.toString()}n`;
+      case 'undefined':
+        return '#undefined';
+      case 'symbol':
+        return `#symbol(${JSON.stringify(value.description ?? null)})`;
+      case 'function':
+        return `#function(${JSON.stringify(value.name)})`;
+      default:
+        break;
+    }
+    if (seen.has(value)) return '#cycle';
+    if (depth >= CANONICAL_DEPTH) return '#deep';
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const parts = [];
+        for (let i = 0; i < value.length; i += 1)
+          parts.push(i in value ? canonicalText(value[i], depth + 1, seen) : '#hole');
+        return `[${parts.join(',')}]`;
+      }
+      const keys = Object.keys(value).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalText(value[k], depth + 1, seen)}`).join(',')}}`;
+    } finally {
+      seen.delete(value);
+    }
+  } catch {
+    return '#unreadable';
+  }
+}
+
+/**
+ * A malformed token as it enters the digest: tagged, so it can never collide with a string token, and carrying its
+ * canonical text, so two different malformed lists give two different digests.
+ */
+function digestForm(token) {
+  return { malformedDependency: malformedKind(token), json: canonicalText(token) };
+}
+
+/**
+ * The dependency list as it enters the digest. A list of only strings is exactly what it always was (the strings,
+ * duplicates kept, sorted), so every digest already recorded for a well-formed snapshot is unchanged. Malformed
+ * tokens follow the strings as tagged objects, so a malformed list can never share a digest with a clean one.
+ */
+function digestDependencies(dependencies) {
+  const strings = [];
+  const malformed = [];
+  for (let i = 0; i < dependencies.length; i += 1) {
+    const token = i in dependencies ? dependencies[i] : undefined;
+    if (typeof token === 'string') strings.push(token);
+    else malformed.push(digestForm(token));
+  }
+  malformed.sort((a, b) => {
+    const left = `${a.malformedDependency}:${a.json}`;
+    const right = `${b.malformedDependency}:${b.json}`;
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  return [...strings.sort(), ...malformed];
+}
+
 /** sha256 over the canonical form of everything that can change a result. */
 export function snapshotDigest(snapshot) {
   const canonical = {
@@ -93,7 +199,7 @@ export function snapshotDigest(snapshot) {
         attempt: r.attempt ?? null,
         claimedUntil: r.claimedUntil ?? null,
         evidence: r.evidence ?? null,
-        dependencies: [...r.dependencies].map(String).sort(),
+        dependencies: digestDependencies(r.dependencies),
       }))
       .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id))),
     classification: Object.fromEntries(
@@ -249,10 +355,11 @@ export function validateDispatch(snapshot) {
   const edgeList = [];
   const unknownEdges = [];
   const edgeKindProblems = [];
+  const malformedByCode = new Map();
   for (const code of codes) {
-    for (const token of [
-      ...new Set(rowOf.get(code).dependencies.map((t) => (typeof t === 'string' ? t : String(t)))),
-    ].sort(compareCodes)) {
+    const { tokens, malformed } = readDependencies(rowOf.get(code).dependencies);
+    if (malformed.length > 0) malformedByCode.set(code, [...new Set(malformed.map(malformedKind))].sort());
+    for (const token of tokens) {
       const rawKind = classification[edgeKey(code, token)];
       if (rawKind !== undefined && !EDGE_KINDS.includes(rawKind))
         edgeKindProblems.push({ from: code, to: token, kind: rawKind });
@@ -325,6 +432,10 @@ export function validateDispatch(snapshot) {
         }
       }
     }
+
+    // A malformed dependency blocks whatever its classification could say: it has no code to classify, and it is
+    // reported on any state so a snapshot with such a row is never mistaken for a clean one.
+    for (const kind of malformedByCode.get(code) ?? []) reasons.push(`malformed-dependency:${kind}`);
 
     if (state === 'Proposed') {
       for (const u of unknownEdges.filter((e) => e.from === code)) {

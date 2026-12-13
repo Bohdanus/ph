@@ -91,7 +91,10 @@ export type ReceiptErrorCode =
   | 'kind-rule'
   | 'claim'
   | 'not-plain'
-  | 'json';
+  | 'json'
+  | 'bad-limit'
+  | 'too-large'
+  | 'too-deep';
 
 export type ReceiptError = Readonly<{ path: string; code: ReceiptErrorCode; message: string }>;
 
@@ -538,6 +541,106 @@ export function parseReceipt(text: string): ReceiptValidation {
     };
   }
   return validateReceipt(value);
+}
+
+/**
+ * BOUNDED INTAKE (PEWORK-334). `parseReceipt` hands the whole text to `JSON.parse` and only then applies the node, depth
+ * and array limits, and strings have no length budget at all, so a very large text is fully allocated before anything can
+ * refuse it. `parseReceiptBounded` is the explicit entry point for text that did not come from this process: it refuses,
+ * BEFORE `JSON.parse`, a non-string, an invalid limit, a text over `maxBytes` of UTF-8 and a text that nests deeper than
+ * any receipt can. Everything that survives goes through the one existing `parseReceipt`, so valid bounded receipts are
+ * accepted and canonicalised exactly as before; `parseReceipt` itself is unchanged.
+ *
+ * THE LIMIT. The caller states `maxBytes`. `MAX_RECEIPT_BYTES_CEILING` is the most a caller may state, and
+ * `DEFAULT_MAX_RECEIPT_BYTES` is a suggested limit; both are derived from what a measurement HARNESS emits, not from any
+ * product decoder admission number: a receipt has at most a few dozen phases and metrics and a few hundred runs, and
+ * an observation is about 200 bytes canonical, so the largest plausible harness receipt (200 runs x 16 phases x 8 metrics,
+ * about 5 MB) fits in the 8 MiB default with room to spare, and the ceiling is four times that.
+ */
+export const DEFAULT_MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
+export const MAX_RECEIPT_BYTES_CEILING = 32 * 1024 * 1024;
+const MAX_ERROR_TEXT = 200;
+
+/**
+ * The number of UTF-8 bytes of `text` (as `TextEncoder` would encode it: a lone surrogate is U+FFFD, three bytes), or
+ * `limit + 1` as soon as it is known to exceed `limit`. No copy of the text is made and at most `limit + 1` bytes are
+ * counted, so a huge string costs at most one pass over its first `limit + 1` code units.
+ */
+export function utf8LengthUpTo(text: string, limit: number): number {
+  // Every UTF-16 unit is at least one UTF-8 byte, so a longer string is over the limit without being read.
+  if (text.length > limit) return limit + 1;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    } else bytes += 3;
+    if (bytes > limit) return limit + 1;
+  }
+  return bytes;
+}
+
+/** The deepest bracket nesting of the JSON text outside string literals, stopping as soon as it passes `limit`. */
+function nestingExceeds(text: string, limit: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (inString) {
+      if (unit === 0x5c)
+        i += 1; // a backslash escapes the next unit
+      else if (unit === 0x22) inString = false;
+    } else if (unit === 0x22) inString = true;
+    else if (unit === 0x5b || unit === 0x7b) {
+      depth += 1;
+      if (depth > limit) return true;
+    } else if (unit === 0x5d || unit === 0x7d) depth -= 1;
+  }
+  return false;
+}
+
+const refused = (code: ReceiptErrorCode, message: string): ReceiptValidation => ({
+  ok: false,
+  errors: [{ path: '$', code, message: clipText(message) }],
+});
+
+/** Cut at a code-point boundary: a pair split by the cut would leave a lone surrogate in the error text. */
+const clipText = (value: string): string => {
+  if (value.length <= MAX_ERROR_TEXT) return value;
+  const last = value.charCodeAt(MAX_ERROR_TEXT - 1);
+  const cut = last >= 0xd800 && last <= 0xdbff ? MAX_ERROR_TEXT - 1 : MAX_ERROR_TEXT;
+  return `${value.slice(0, cut)}...`;
+};
+const clip = clipText;
+
+/**
+ * Parse and validate untrusted text with a stated size limit. Never throws. Refusals carry `code` `bad-limit` (the limit
+ * is not a positive safe integer up to `MAX_RECEIPT_BYTES_CEILING`), `type` (not a string), `too-large` (over `maxBytes`
+ * of UTF-8), `too-deep` (bracket nesting beyond what any receipt has), or whatever `parseReceipt` reports. Every message
+ * and path is clipped, so an enormous key or value cannot make the error enormous.
+ */
+export function parseReceiptBounded(text: unknown, maxBytes: number): ReceiptValidation {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_RECEIPT_BYTES_CEILING) {
+    return refused('bad-limit', `maxBytes must be an integer from 1 to ${MAX_RECEIPT_BYTES_CEILING}`);
+  }
+  if (typeof text !== 'string') return refused('type', `receipt text must be a string, got ${typeof text}`);
+  if (utf8LengthUpTo(text, maxBytes) > maxBytes) {
+    return refused('too-large', `receipt text is longer than the ${maxBytes} byte limit`);
+  }
+  // A receipt nests at most MAX_DEPTH + 1 containers; two spare levels keep this a pure early refusal, never a verdict.
+  if (nestingExceeds(text, MAX_DEPTH + 2)) return refused('too-deep', 'receipt text nests too deeply');
+  const result = parseReceipt(text);
+  if (result.ok) return result;
+  return {
+    ok: false,
+    errors: result.errors.map((e) => ({ path: clip(e.path), code: e.code, message: clip(e.message) })),
+  };
 }
 
 type FixtureLike = Readonly<{

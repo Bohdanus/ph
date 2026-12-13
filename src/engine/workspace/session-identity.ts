@@ -236,17 +236,39 @@ export function checkPresentationToken(
   return OK;
 }
 
+/** True for `any`, which no type-level check can say anything about. */
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+/**
+ * The value a synchronous publish callback may return: anything whose type has no `then` member. A callback whose
+ * return type has one (a Promise, a PromiseLike, a hand-written thenable, or a union containing one such as
+ * `void | Promise<void>`) maps to `never`, so passing it is a compile error. Plain values, `void` and `any` pass.
+ * Limits of a type-level check, stated plainly: a callback whose return type is only `void`, `unknown` or `any`
+ * (for example an async function assigned to a variable typed `() => void`, or `publishIfCurrent<void>`) hides its
+ * Promise from the compiler and is accepted; and at run time a Promise that does get through is still invoked and
+ * returned as is.
+ */
+export type SynchronousResult<T> =
+  IsAny<T> extends true ? T : T extends unknown ? ('then' extends keyof T ? never : T) : never;
+
 /**
  * Run `publish` only if the presentation token is still good, and say whether it ran. The callback type admits
  * only a presentation token: a data-only token cannot be passed here (a compile error, and `wrong-kind` at run
  * time for a caller that bypasses the types).
+ *
+ * The check happens once, immediately before `publish` is called, and cannot cover anything that happens after. So
+ * `publish` must be a SYNCHRONOUS commit: it must not return a Promise or other thenable (a compile error). Work that
+ * has to wait (decoding, fetching, any `await`) is done first, with the result held outside; then take a FRESH
+ * observation of the target and call this with it, so the commit is checked against the session as it is now, not as
+ * it was before the wait. A runtime Promise check could only notice the mistake, never undo what the callback had
+ * already started, which is why the contract is in the type and not in a run-time guard.
  */
 export function publishIfCurrent<T>(
   token: PresentationToken,
   observation: SessionObservation | null | undefined,
-  publish: () => T
+  publish: () => T & SynchronousResult<T>
 ): Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: StaleReason }> {
   const check = checkPresentationToken(token, observation);
   if (!check.ok) return check;
-  return { ok: true, value: publish() };
+  return { ok: true, value: publish() as T };
 }

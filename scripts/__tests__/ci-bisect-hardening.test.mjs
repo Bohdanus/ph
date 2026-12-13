@@ -298,7 +298,9 @@ describe('auto-run', () => {
     expect(console.log.mock.calls.flat().join('\n')).toMatch(/mixed results \(1 pass, 1 fail\)/);
     expect(readConfig(ctx)?.firstBadCommit).toBeUndefined();
     bisectReset(ctx);
-  });
+    // 90s per test: this one replays real git bisect steps through bash with --repeat 2, which took over the 30s file
+    // budget on the hosted Windows runner (CI run 49132709192, Windows platform tests) while passing everywhere else.
+  }, 90_000);
 });
 
 describe('auto-run repeat', () => {

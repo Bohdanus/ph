@@ -149,6 +149,9 @@ Three things make it impossible rather than discouraged:
 - `PLAYWRIGHT_REUSE_EXISTING_SERVER` is **refused** by the wrapper, and `PLAYWRIGHT_BASE_URL`
   is refused unless the run explicitly says `E2E_ALLOW_REMOTE=1` — which it logs, so a report
   can never claim a branch was verified against its own checkout when it was not.
+- The origin check covers **every project in the config**, selected by `--project` or not: a config
+  with several projects is supported only when each resolves to the one dev server this run started
+  (or the run opts in to remote); otherwise the run is refused and names the offending project.
 
 The outcome is binary: **you get a server this run started, or you get a red run.** There is no
 third state. Each run also writes its port to `.kilo/e2e-last-run.json` and prints it, so a run
@@ -180,7 +183,7 @@ branch because board identity is the branch and a branch never conflicts with it
 | `E2E_LOCK_POLL`    | `3000`   | Milliseconds between queue re-checks.                                                                                              |
 | `E2E_LOCK_LEASE`   | `30m`    | A DURATION, not milliseconds. See below.                                                                                           |
 | `E2E_SKIP_LOCK`    | unset    | CI only. A local run REFUSES it: the `suite` slot is what keeps two e2e runs, or an e2e and a full unit run, off the same machine. |
-| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL`, and is logged.                                                                                  |
+| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL` (for every project), and is logged.                                                              |
 
 The units are mixed and that is a trap worth naming: **`E2E_LOCK_TIMEOUT` and
 `E2E_LOCK_POLL` are plain millisecond counts** (`E2E_LOCK_TIMEOUT=5000`), while
@@ -543,8 +546,10 @@ Two more consequences of the same geometry, both of which have bitten a spec her
   cheap way to get a full-document layer (`GradientToolArea` also refuses to run
   on the bedrock layer at all).
 
-Only the Photopea PSD round-trip is declared `test.skip`; it depends on the external
-photopea.com. The `viewport-drawing.spec.ts` regression test is active. Its historical
+Only the Photopea PSD round-trip is an unconditional `test.skip`; it depends on the external
+photopea.com. The other `test.skip(...)` calls are conditional on a runtime capability
+(for example WebGPU), platform or device pixel ratio; one that skips on a CI runner must be a
+reviewed `skip-baseline.json` entry. The `viewport-drawing.spec.ts` regression test is active. Its historical
 intermittent capture issue remains open in `TEST-FLAKES.md` §12, but it is not skipped
 or waived.
 CI compares these identities with `skip-baseline.json` after collecting all three

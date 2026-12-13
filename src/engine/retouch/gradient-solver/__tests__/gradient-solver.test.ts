@@ -8,7 +8,7 @@ import {
   uniformDomain,
   type WeightedDomain,
 } from '../operator.ts';
-import { solveWeighted } from '../solve.ts';
+import { DEFAULT_MAX_PIXELS, solveWeighted } from '../solve.ts';
 import { solvePoissonCorrection } from '../../../../util/poisson-blend.ts';
 
 /** Deterministic pseudo-random numbers, so a failing fixture can be reproduced. */
@@ -458,5 +458,55 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
         expect(Math.abs(v1.data[boxIndex * 3]! - v2.field![y * w + x]!)).toBeLessThan(0.05);
       }
     }
+  });
+
+  // PEWORK-325 (review of PEWORK-99): the reviewer's probe. One unknown, finite boundary 1e160: the squared norm
+  // overflowed, the tolerance became Infinity, and the first convergence check admitted a NaN residual with the field at 0.
+  describe('extreme finite input is refused, never admitted with a NaN residual', () => {
+    const oneUnknown = (value: number) => {
+      const unknown = maskOf(3, 3, (x, y) => x === 1 && y === 1);
+      const boundary = new Float64Array(9).fill(value);
+      return { domain: uniformDomain(3, 3, unknown), boundary };
+    };
+
+    it.each([1e160, 1e200, -1e160, 1.7e308])('boundary %s', (value) => {
+      const { domain, boundary } = oneUnknown(value);
+      const result = solveWeighted(domain, { boundary });
+      expect(result.receipt.admitted).toBe(false);
+      expect(result.receipt.status).toBe('refused');
+      expect(result.receipt.reason).toMatch(/not finite/);
+      expect(result.field).toBeNull();
+      expect(Number.isNaN(result.receipt.residualNorm)).toBe(false);
+    });
+
+    it('a boundary near the edge of what squares safely still solves, to the right answer', () => {
+      const { domain, boundary } = oneUnknown(1e100);
+      const result = solveWeighted(domain, { boundary, relativeTolerance: 1e-12 });
+      expect(result.receipt.status).toBe('converged');
+      expect(result.field![4]! / 1e100).toBeCloseTo(1, 6);
+    });
+
+    it('an anchor of extreme size is refused the same way', () => {
+      const unknown = maskOf(3, 3, (x, y) => x === 1 && y === 1);
+      const result = solveWeighted(uniformDomain(3, 3, unknown, 1, 1), {
+        boundary: new Float64Array(9),
+        anchor: 1e200,
+      });
+      expect(result.receipt.admitted).toBe(false);
+      expect(result.receipt.status).toBe('refused');
+    });
+  });
+
+  // PEWORK-325: the unknown-count limit was checked only after analyzeAnchoring had allocated for the whole raster, so
+  // one unknown on a huge raster was not bounded by anything. The raster size is now checked first.
+  it('refuses a raster over maxPixels before looking at the anchoring, however few unknowns it has', () => {
+    const w = 64;
+    const h = 64;
+    const unknown = maskOf(w, h, (x, y) => x === 10 && y === 10);
+    const result = solveWeighted(uniformDomain(w, h, unknown), { boundary: new Float64Array(w * h), maxPixels: 1000 });
+    expect(result.receipt).toMatchObject({ status: 'refused', admitted: false, iterations: 0 });
+    expect(result.receipt.reason).toMatch(/4096 pixels exceed the limit of 1000/);
+    expect(result.field).toBeNull();
+    expect(DEFAULT_MAX_PIXELS).toBe(25_000_000);
   });
 });
