@@ -111,7 +111,12 @@ function trackedTypeScript(root) {
   return parseGitLsFilesZ(output);
 }
 
-export function main(argv, { log = console.log, error = console.error } = {}) {
+/**
+ * `readTracked(root)` returns what `parseGitLsFilesZ` returns. It defaults to the real `git ls-files -z`; a test
+ * passes a reader of recorded bytes where the host cannot create the file name in a working tree (a name with a
+ * newline cannot exist on Windows), so the exact refusal path still runs there.
+ */
+export function main(argv, { log = console.log, error = console.error, readTracked = trackedTypeScript } = {}) {
   const option = (name) => {
     const index = argv.indexOf(name);
     return index === -1 ? null : (argv[index + 1] ?? null);
@@ -125,7 +130,7 @@ export function main(argv, { log = console.log, error = console.error } = {}) {
     );
     return 2;
   }
-  const { paths: tracked, undecodable } = trackedTypeScript(root);
+  const { paths: tracked, undecodable } = readTracked(root);
   const { included, outside } = parseTscList(readFileSync(listFile, 'utf8'), root, { pathMode });
   const { uncovered, unsupported } = compareInventory({ tracked, included });
   for (const hex of undecodable) unsupported.push({ path: `bytes:${hex}`, reason: 'is not valid UTF-8' });

@@ -196,20 +196,81 @@ describe('against a real repository and the old pipeline', () => {
     expect(run.stderr).not.toContain('src/a.ts\n');
   });
 
-  it('refuses a tracked path with a newline with a specific diagnostic and a failing status', () => {
-    const { root } = repository(['src/a.ts', 'src/new\nline.ts']);
-    const listFile = join(root, 'tsc.txt');
-    writeFileSync(listFile, tscLines(root, ['src/a.ts', 'src/new', 'line.ts']));
-    const lines = [];
-    const status = main(['--root', root, '--tsc-list', listFile], { log: () => {}, error: (line) => lines.push(line) });
-    expect(status).toBe(1);
-    expect(lines.join('\n')).toMatch(/cannot verify/);
-    expect(lines.join('\n')).toContain(JSON.stringify('src/new\nline.ts'));
-  });
+  // Windows cannot create a file whose name holds a newline (writing it fails with ENOENT), so this real-repository
+  // case runs where the working tree can hold the name. The same refusal runs on every platform, from the bytes Git
+  // would print, in the describe block after this one.
+  it.skipIf(process.platform === 'win32')(
+    'refuses a tracked path with a newline with a specific diagnostic and a failing status',
+    () => {
+      const { root } = repository(['src/a.ts', 'src/new\nline.ts']);
+      const listFile = join(root, 'tsc.txt');
+      writeFileSync(listFile, tscLines(root, ['src/a.ts', 'src/new', 'line.ts']));
+      const lines = [];
+      const status = main(['--root', root, '--tsc-list', listFile], {
+        log: () => {},
+        error: (line) => lines.push(line),
+      });
+      expect(status).toBe(1);
+      expect(lines.join('\n')).toMatch(/cannot verify/);
+      expect(lines.join('\n')).toContain(JSON.stringify('src/new\nline.ts'));
+    }
+  );
 
   it('fails with usage when arguments are missing', () => {
     const lines = [];
     expect(main([], { error: (line) => lines.push(line) })).toBe(2);
     expect(lines[0]).toMatch(/usage/);
+  });
+});
+
+describe('a tracked path with a newline, on every platform', () => {
+  // The bytes `git ls-files -z` prints, read through the real parser, so no file name has to exist on disk.
+  const readerOf = (names) => () => parseGitLsFilesZ(Buffer.from(names.map((name) => `${name}\0`).join(''), 'utf8'));
+  const included = ['src/a.ts', 'src/café.ts', 'src/with space.tsx'];
+  const withNewline = [...included, 'src/new\nline.ts'];
+
+  function run(trackedNames, listedNames) {
+    const root = mkdtempSync(join(tmpdir(), 'ts-inventory-synthetic-'));
+    directories.push(root);
+    const listFile = join(root, 'tsc.txt');
+    writeFileSync(listFile, tscLines(root, listedNames));
+    const lines = [];
+    const status = main(['--root', root, '--tsc-list', listFile], {
+      log: (line) => lines.push(line),
+      error: (line) => lines.push(line),
+      readTracked: readerOf(trackedNames),
+    });
+    return { status, output: lines.join('\n') };
+  }
+
+  it('refuses it with a specific diagnostic and a failing status, and keeps the Unicode and space controls quiet', () => {
+    // tsc prints the one tracked name as two lines, which is exactly why it cannot be proved covered.
+    const { status, output } = run(withNewline, [...included, 'src/new', 'line.ts']);
+    expect(status).toBe(1);
+    expect(output).toMatch(/cannot verify/);
+    expect(output).toContain(JSON.stringify('src/new\nline.ts'));
+    expect(output).toMatch(/newline/);
+    expect(output).not.toContain('café');
+    expect(output).not.toContain('with space');
+  });
+
+  it('still reports an excluded file next to it, so the refusal does not hide a real gap', () => {
+    const { status, output } = run(withNewline, ['src/a.ts', 'src/with space.tsx', 'src/new', 'line.ts']);
+    expect(status).toBe(1);
+    expect(output).toContain(JSON.stringify('src/new\nline.ts'));
+    expect(output).toContain('Tracked TypeScript files that no tsconfig project includes:');
+    expect(output).toContain('src/café.ts');
+  });
+
+  it('passes the same repository once the newline name is gone (native control)', () => {
+    const { status, output } = run(included, included);
+    expect(status).toBe(0);
+    expect(output).toMatch(/All 3 tracked TypeScript files/);
+  });
+
+  it('is refused for a carriage return too, never read as covered', () => {
+    const { status, output } = run(['src/a.ts', 'src/cr\r.ts'], ['src/a.ts', 'src/cr']);
+    expect(status).toBe(1);
+    expect(output).toContain(JSON.stringify('src/cr\r.ts'));
   });
 });
