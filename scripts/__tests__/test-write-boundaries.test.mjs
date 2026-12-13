@@ -443,6 +443,11 @@ const REVIEWED = {
       'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
     patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
   },
+  'tool-cache.test.mjs': {
+    scope:
+      'Throwaway checkout and toolchain directories (a private symlink farm of the real packages without the cache directories, one per case) are created only inside unique OS temporary directories and removed afterwards; the spawned children are two vitest runs rooted in those directories with --configLoader runner (so a cache write lands in the farm and never in the real node_modules) and read-only git queries (ls-files, check-ignore) against the repository.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=2 filesystem-write:symlinkSync=2 subprocess:spawnSync=3`,
+  },
   'tool-descriptions.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
@@ -547,7 +552,7 @@ const REVIEWED = {
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=5 filesystem-write:linkSync=3 filesystem-write:mkdirSync=12 filesystem-write:mkdtempSync=9 filesystem-write:rmSync=1 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=45 subprocess:execFileSync=4`,
+    patterns: `filesystem-write:chmodSync=7 filesystem-write:linkSync=3 filesystem-write:mkdirSync=13 filesystem-write:mkdtempSync=9 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=47 subprocess:execFileSync=4`,
   },
   'codex-family.test.mjs': {
     scope:

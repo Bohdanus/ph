@@ -3,13 +3,19 @@ import path from 'path';
 import { totalmem } from 'node:os';
 import { isCi } from './scripts/lib/ci-flag.mjs';
 import { resolveVitestMaxWorkers } from './scripts/lib/vitest-worker-policy.mjs';
+import { toolCachePaths } from './scripts/lib/tool-cache.mjs';
 
 const LOW_MEMORY_WORKER_LIMIT = 8 * 1024 ** 3;
 const hostMemoryBytes = totalmem();
+// Caches live in this checkout, never in a `node_modules` that a symlink may share with another worktree.
+const toolCache = toolCachePaths(import.meta.dirname);
 const constrainedWorkerHost =
   isCi(process.env) || process.platform === 'win32' || hostMemoryBytes <= LOW_MEMORY_WORKER_LIMIT;
 export default defineConfig({
+  // Vitest keeps its results cache under this, in `vitest/`.
+  cacheDir: toolCache.vite,
   test: {
+    fsModuleCachePath: toolCache.vitestModules,
     environment: 'jsdom',
     // A wide run (more than a couple of dozen spec files, so every unfiltered run) must go through the suite queue.
     globalSetup: ['./scripts/vitest-suite-guard.mjs'],

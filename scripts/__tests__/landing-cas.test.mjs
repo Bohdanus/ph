@@ -149,12 +149,56 @@ describe('compare-and-swap main landing', () => {
     expect(worktrees.mode & 0o200).toBeTruthy();
     expect(plans.mode & 0o222).toBe(0);
     expect(statSync(trackedPlan).mode & 0o222).toBe(0);
+    // The root is frozen, so the untracked tool cache directory must already exist and stay writable, or vitest
+    // in the frozen main checkout cannot create its module cache.
+    const toolCache = statSync(join(repo.root, '.vite'));
+    expect(toolCache.isDirectory()).toBe(true);
+    expect(toolCache.mode & 0o200).toBeTruthy();
+    expect(statSync(repo.root).mode & 0o222).toBe(0);
 
     const taskPath = join(repo.root, '.kilo', 'worktrees', 'frozen-provisioning');
     repo.git('worktree', 'add', '-q', '-b', 'task/frozen-provisioning', taskPath, 'main');
     expect(repo.git('status', '--porcelain=v1', '--untracked-files=all')).toBe('');
     repo.git('worktree', 'remove', taskPath);
     thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+  });
+
+  it('leaves the tool cache directory and its contents alone across a thaw and a second freeze', () => {
+    const repo = createRepo();
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    const cached = join(repo.root, '.vite', 'vitest-modules', 'entry');
+    mkdirSync(dirname(cached));
+    writeFileSync(cached, 'cached\n');
+
+    thawCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    expect(readFileSync(cached, 'utf8')).toBe('cached\n');
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    expect(readFileSync(cached, 'utf8')).toBe('cached\n');
+    expect(statSync(repo.root).mode & 0o222).toBe(0);
+    expect(statSync(join(repo.root, '.vite')).mode & 0o200).toBeTruthy();
+  });
+
+  it('still freezes a root that was frozen before the tool cache directory existed', () => {
+    const repo = createRepo();
+    freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir });
+    // Reopen the root only long enough to put it back the way an older freeze left it: frozen, with no .vite.
+    chmodSync(repo.root, 0o755);
+    rmSync(join(repo.root, '.vite'), { recursive: true });
+    chmodSync(repo.root, 0o555);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+
+    expect(() => freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).not.toThrow();
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    expect(existsSync(join(repo.root, '.vite'))).toBe(false);
+  });
+
+  it('does not let a .vite that is not a directory stop the freeze', () => {
+    const repo = createRepo();
+    writeFileSync(join(repo.root, '.vite'), 'not a directory\n');
+
+    expect(() => freezeCheckout({ cwd: repo.root, gitDir: repo.mainGitDir })).not.toThrow();
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.mainGitDir })).toBe('frozen');
+    expect(readFileSync(join(repo.root, '.vite'), 'utf8')).toBe('not a directory\n');
   });
 
   it('opens a frozen legacy mirror only during the pinned operation and refreezes a clean result', async () => {

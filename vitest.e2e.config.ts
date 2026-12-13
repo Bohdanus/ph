@@ -1,4 +1,8 @@
 import { configDefaults, defineConfig } from 'vitest/config';
+import { toolCachePaths } from './scripts/lib/tool-cache.mjs';
+
+// Caches live in this checkout, never in a `node_modules` that a symlink may share with another worktree.
+const toolCache = toolCachePaths(import.meta.dirname);
 
 /**
  * Vitest project for the end-to-end suite under `e2e/`.
@@ -24,7 +28,10 @@ import { configDefaults, defineConfig } from 'vitest/config';
  * already cover.
  */
 export default defineConfig({
+  // Vitest keeps its results cache under this, in `vitest/`.
+  cacheDir: toolCache.vite,
   test: {
+    fsModuleCachePath: toolCache.vitestModules,
     root: import.meta.dirname,
     environment: 'node',
     // A wide run must go through the suite queue (`npm run test:e2e:unit`); see scripts/vitest-suite-guard.mjs.
