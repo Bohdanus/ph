@@ -31,6 +31,11 @@ const REVIEWED = {
       'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-local-composite-failure.test.mjs': {
+    scope:
+      'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3`,
+  },
   'no-stray-backup-files.test.mjs': {
     scope: 'Lists tracked files with a read-only `git ls-files`; the test writes nothing.',
     patterns: `subprocess:execFileSync=1`,
