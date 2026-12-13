@@ -16,10 +16,16 @@ exactly the checks listed in its summary and nothing else.
 | GPU round trips    | `gpu-roundtrip.ts` (the micro-ramp), `gpu-rgba16-store.ts` (any float32 RGBA image into rgba16float), `gpu-seam.ts` (a WGSL tiled blur), `gpu-common.ts`                                     |
 | Leak auditor       | `leak-auditor.ts`                                                                                                                                                                            |
 | Run summary        | `summary.ts`; one JSON file per run                                                                                                                                                          |
-| Chaos (one case)   | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                                                                                                           |
+| Chaos (device)     | `device.destroy()` then `acquireDevice`, in `e2e/gpu-verification-harness.spec.ts`                                                                                                           |
+| WebGL2 profile     | `PH_GPU_PROFILE=webgl2` in `launch-profile.ts` and `adapter-record.ts`; a WebGL2 round trip in `e2e/gpu-verification-harness.spec.ts`                                                        |
+| Pointer chaos      | `e2e/gpu-harness-chaos-app.spec.ts`: eight cases on the real application's brush                                                                                                             |
+| 200-stroke leak    | `e2e/gpu-harness-leak-audit.spec.ts` and its pure model, oracle and judges `e2e/helpers/leak-audit.ts`                                                                                       |
 
-Everything except the browser spec is plain TypeScript with unit tests in
-`src/engine/verification/__tests__`. The spec is the only part that needs a browser.
+Everything except the browser specs is plain TypeScript with unit tests, in
+`src/engine/verification/__tests__` and `e2e/helpers/__tests__`. The specs are the only parts that need
+a browser. The two application specs (pointer chaos, leak audit) drive the real application through its
+CPU brush path and run in the shared Playwright configuration with every other spec; they are not part of
+the `playwright.gpu.config.ts` run, which holds the harness spec alone.
 
 ## How to run it
 
@@ -30,6 +36,7 @@ alone and is strict:
 ```text
 PH_GPU_PROFILE=software npm run test:e2e -- --config playwright.gpu.config.ts
 PH_GPU_PROFILE=auto     npm run test:e2e -- --config playwright.gpu.config.ts
+PH_GPU_PROFILE=webgl2   npm run test:e2e -- --config playwright.gpu.config.ts
 ```
 
 `playwright.gpu.config.ts` derives from `playwright.config.ts`, so every guard of the shared
@@ -37,16 +44,19 @@ configuration (headless by default, `forbidOnly`, the global setup, a dev server
 applies. It changes three things: the browser launch flags of the chosen profile, the spec it runs,
 and the strict flag.
 
-| Profile    | Browser launch                                            | Use                                                       |
-| ---------- | --------------------------------------------------------- | --------------------------------------------------------- |
-| `auto`     | as the shared configuration launches it                   | developer machines and hardware runners: records hardware |
-| `software` | adds the four SwiftShader flags (see `launch-profile.ts`) | any machine: repeatable, records software                 |
+| Profile    | Browser launch                                                             | Use                                                                            |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `auto`     | as the shared configuration launches it                                    | developer machines and hardware runners: records hardware                      |
+| `software` | adds the four SwiftShader flags (see `launch-profile.ts`)                  | any machine: repeatable, records software                                      |
+| `webgl2`   | adds two of them: `--enable-unsafe-swiftshader`, `--use-angle=swiftshader` | a browser with WebGL2 and no WebGPU adapter: shows the WebGPU-only checks skip |
 
 An unknown value of `PH_GPU_PROFILE` is an error, not a fallback to `auto`. The strict flag
 (`PH_GPU_HARNESS=strict`, set by the configuration) makes the smoke test **fail** when the page has
 no WebGPU adapter. A machine where only WebGL2 works therefore cannot pass the harness. The
 `software` profile also fails when the adapter it gets is not a software one, because then the
-flags did not take effect and the run would be labelled wrongly.
+flags did not take effect and the run would be labelled wrongly. The `webgl2` profile is the reverse:
+it passes only when `requestAdapter()` returns nothing, and fails when an adapter is offered, because
+then the run would not be the WebGL2-only run it is labelled as.
 
 ## Software and hardware gates
 
@@ -268,6 +278,233 @@ round trips of the micro-ramp, each of which creates and destroys seven resource
 nothing live. A wrapper that recorded nothing would also read as "no leak", so the spec checks that
 the 1400 allocations were seen.
 
+## The webgl2 profile
+
+`PH_GPU_PROFILE=webgl2` launches a browser that has WebGL2 and **no WebGPU adapter**, so the harness can
+be seen to behave on a machine that has only WebGL2. The two switches are
+`--enable-unsafe-swiftshader --use-angle=swiftshader`: the `software` profile without its two WebGPU
+switches. Measured on macOS, Chrome 158.0.8127.108, headless, on a page served from `http://localhost`:
+`navigator.gpu` exists, `requestAdapter()` resolves `null`, and WebGL2 renders on ANGLE over SwiftShader
+(`SwiftShader Device (LLVM 10.0.0)`). Details, including the switches that were tried and did **not**
+remove the adapter, are in the header of `launch-profile.ts`. Two measured facts matter:
+
+- WebGPU needs a secure context, so a probe on `about:blank` shows no `navigator.gpu` whatever the
+  flags are. An earlier probe there proved nothing; the one above was made on `localhost`.
+- With **no** flags at all this machine offers an Apple Metal adapter. The adapter is not something a
+  macOS run lacks by default, so the profile has to remove it, and a unit test pins that
+  `--enable-unsafe-webgpu` and `--use-webgpu-adapter` never enter the profile.
+
+The profile is checked, not trusted: the smoke test passes under `webgl2` only when no adapter comes
+back, and fails with "did not take effect" when one does.
+
+**Which checks are WebGPU-only.** Five tests of the harness spec need a WebGPU device and are skipped
+under `webgl2`, each with the reason written in the summary (`skipped`) and in the Playwright skip
+annotation:
+
+| Skipped under `webgl2`                       | Why it needs WebGPU                                              |
+| -------------------------------------------- | ---------------------------------------------------------------- |
+| micro-ramp on the GPU                        | a copy into, and a WGSL compute store of, an rgba16float texture |
+| colour fixtures on the GPU                   | a WGSL compute store of float32 fixtures into a storage texture  |
+| seam torture on the GPU                      | a WGSL tiled-blur compute shader over storage buffers            |
+| leak audit on the GPU                        | a wrapped `GPUDevice` that counts textures and buffers           |
+| chaos: `device.destroy` then `acquireDevice` | `GPUDevice.destroy()` and `acquireDevice()` on the WebGPU device |
+
+WebGL2 has no compute shaders and no equivalent of a storage texture write, so these have no WebGL2
+form here. What runs under `webgl2`: the adapter verdict, every CPU chart and its negative controls,
+and one new WebGL2 test: a context exists, its renderer names SwiftShader when the profile is `software`
+or `webgl2`, an RGBA8 texture of the 1311-column ramp is drawn with `texelFetch` and read back **bit
+exact** (`maxAbsDelta` 0), and `gl.getError()` is 0. That test is skipped in the shared configuration
+(not strict) and is therefore listed in `e2e/skip-baseline.json`, additively, under its Playwright spec
+id with no `platforms` entry (all three platforms skip it). It is not a check of the application's
+WebGL2 path: the application has no backend switch (see NOT DONE).
+
+## Pointer chaos on the real application
+
+`e2e/gpu-harness-chaos-app.spec.ts`: eight tests on the Draw tool (a CPU 2D-canvas stroke committed as a
+new layer on `pointerup`; the repository has no GPU stroke path). Each uses real mouse events from
+`page.mouse` (the one exception is noted) on the default document with a solid 4 px red brush, so a
+stroke's middle is exactly (255, 0, 0, 255). Every test also asserts: no console error (the shared
+fixture), no uncaught page error, the number of `<canvas>` elements and the preview overlay as predicted,
+the history length as predicted, and that Undo and Redo still work afterwards (the stroke is removed,
+then comes back, and the history returns to the same state).
+
+| Case                                                                                                                                  | What the application does, and what the test asserts                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `pointercancel` after four dabs (mouse moves)                                                                                         | the preview is cleared; no pixel, no history row; the later `pointerup` commits nothing; the next stroke commits exactly one state |
+| `pointercancel` before the first dab, and one with no stroke open                                                                     | nothing changes either way                                                                                                         |
+| `pointerup` outside the window                                                                                                        | pointer capture delivers it: one committed state, the part on the canvas is ink                                                    |
+| window blur mid-stroke (**synthetic**: dispatched `blur` and `visibilitychange` events; headless Chrome cannot be made to lose focus) | the draw path has no blur handler, so the stroke commits on `pointerup` as one state                                               |
+| a second pointer (touch over CDP `Input.dispatchTouchEvent`, ended and cancelled) during a mouse stroke                               | the first pointer wins: one state, no touch ink, the view does not pan or zoom                                                     |
+| a `pointercancel` of another pointer id mid-stroke                                                                                    | ignored: the stroke is not cancelled                                                                                               |
+| a stroke whose `pointerup` never reaches the app (swallowed), and one whose capture is lost and released over the sidebar             | see "App finding A" below; the test asserts what must hold afterwards                                                              |
+
+The cancel semantics come from `DrawToolArea.tsx` `handlePointerCancel` (releases the pointer and the
+document gesture, cancels the frame, clears the points and the overlay, does not commit) and
+`usePointerPosition.ts` (the first pointer wins, `activePointerId`). The window blur case is the weakest
+here, because its trigger is synthetic; it shows that a blur event changes nothing, not what a real
+blur does to the compositor.
+
+**App finding A (not fixed, reported).** If the `pointerup` of a stroke never reaches the draw area,
+the application never learns the stroke ended: there is no `lostpointercapture` or `blur` handler. The
+preview stays on the overlay (656 and 3335 pixels in the two cases), clicking Undo does nothing (the button
+stays enabled), and the **next** press, drag and release commits **one** state that contains both the
+abandoned path and the new one. After that the application is normal again, and that is what the tests
+assert: exactly one new state, no ghost preview, one new layer, Undo and Redo work. The interim state is
+recorded as test annotations and deliberately not asserted, so a fix does not break the tests.
+
+## The 200-stroke leak audit
+
+`e2e/gpu-harness-leak-audit.spec.ts` with `e2e/helpers/leak-audit.ts` (pure model, pixel oracle and
+judges, 55 unit tests). The document is 2400 by 1700 (4.08 MP). The run is 20 blocks of
+**ten strokes, five undos, three redos**: 200 strokes, 160 of them visible at the end (a stroke after
+an undo throws the redo tail away, so 40 are discarded), 163 history states. It takes about 2 to 2.5
+minutes.
+
+**What "leak" means here, and what it does not.** After a forced full garbage collection
+(`HeapProfiler.collectGarbage`) and once the page has stopped changing (two consecutive readings agree
+on every count), the audit reads:
+
+| Quantity                                  | Source                                                | Judged                                                     |
+| ----------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------- |
+| JS heap in use                            | `Runtime.getHeapUsage`                                | bounded (calibrated), see below                            |
+| DOM nodes, JS event listeners             | `Memory.getDOMCounters`                               | bounded: early per-layer rate x 1.05 + 25                  |
+| `<canvas>` elements in the document       | `document.querySelectorAll`                           | exact: baseline + one thumbnail per visible layer          |
+| live `HTMLCanvasElement` objects          | `Runtime.queryObjects` on the prototype               | exact: equal to the in-document count (no detached canvas) |
+| live `OffscreenCanvas`, `ImageBitmap`     | `Runtime.queryObjects`                                | invariance and ceilings, see below                         |
+| history rows and the current-state marker | the History panel                                     | exact against a model of the history                       |
+| every pixel of the canvas                 | `getImageData` of all 4.08 MP, classified in the page | exact against an independent oracle                        |
+
+It does **not** see: GPU memory; the native backing store of a canvas (it is not in the JS heap); memory of
+other processes or workers; anything the page does not reference but the browser keeps. Resident memory of
+the whole browser process tree is sampled from outside (`ProcessTreeSampler`, which uses `ps`, so it is
+not sampled on Windows) and is **advisory only**: it is recorded in the report, never judged. Because the
+application's stroke path is CPU 2D, this is not an audit of a GPU path.
+
+**The pixel oracle** is tri-state, because the pointer lands about 0.05 document pixels off its aim: a
+pixel is _certain ink_ (exactly red), _certain paper_ (exactly white) or in a one-pixel _blend band_
+where any mix of the two is accepted. A stroke that should have been undone, or truncated, and is still
+on the canvas fails; so does a missing stroke, an opaque-alpha violation and any pixel outside the bands.
+It is checked at every block (20 times), after the churn, after the rewind (all paper) and after the replay.
+
+**Phases.** (1) the interleaved run with a checkpoint after each block; (2) **churn**: replay rounds of
+five undos and five redos over states already visited until two readings agree (that is the reference),
+then three batches of ten rounds, one reading after each; (3) rewind to the opening state; (4) replay
+to the newest; (5) discard the document (File > New at the same size, accepting the prompt).
+
+**Calibration, measured on seven runs** (macOS arm64, Chrome 158.0.8127.108, headless): the least-squares
+heap slope over blocks 1 to 10 was 37.6, 35.8, 33.3, 33.4, 34.3, 44.0 and 45.0 KB per visible layer (the last two in
+the final runs, the last after merging main, so the spread of a clean run is 33 to 45), nodes 20 and listeners 6
+per layer exactly, JS heap 11.1 to 11.3 MB empty and 20.3 to 20.6 MB at 160 layers (run 1 stopped at its
+checkpoint 19 under the first, tighter tolerances, which is why they were widened; its slope and heap series
+are used here, its later phases were not reached). Tolerances
+(`LEAK_TOLERANCE`, each pinned by a unit test):
+
+- **per-stroke leak ceiling**: the fitted slope must stay at or under 80 KB per layer (1.8 times the
+  largest measured, 45.0). A leak present from the first stroke raises the slope itself, so this absolute ceiling is
+  what sees it;
+- **growth bound**: from stroke 20 on, heap at each checkpoint must stay under
+  `fitted value at stroke 20 + 1.5 x slope x layers added + 2 MiB`. The anchor is the fitted line's value
+  at stroke 20, not that one reading;
+- **transients**: a checkpoint is a finding only when the **next** checkpoint is over its bound too, and
+  the last one is confirmed by the churn readings (all must be over). Reason: the collected heap has a
+  transient state about **3.7 MB** high (3.3 to 3.7 MB at checkpoint 17 of 20 in run 2, 3.7 MB at
+  checkpoint 19 in run 4, and as a churn reading in runs 2 and 3; 1.6 MB at checkpoint 19 in run 1) that the
+  neighbouring readings do not share; a leak does not go away;
+- **nodes and listeners**: early per-layer rate x 1.05 + 25;
+- **churn** (visited states only): replay rounds of five undos and five redos run until two consecutive readings
+  agree on **every** count, exactly; if they never agree within eight rounds the test fails, because objects
+  are still being added by undo and redo. That zero-tolerance convergence is what sees an object retained per
+  undo or redo. The reference is the agreed reading. Then, after each
+  of three batches of ten rounds: DOM nodes, listeners, canvas elements, live `HTMLCanvasElement` objects,
+  history rows and marker must not move **at all**; live `OffscreenCanvas` objects stay within two per visible
+  layer plus 25 of the reference and `ImageBitmap` within 10; the heap within 40 KB per layer + 1.5 MiB in any
+  reading, and the **lowest** heap reading within **5 MiB** (not less: the heap sits in one of two levels about 3.5
+  MB apart, and in one run the reference was in the lower and all three batches, 3.31, 3.35 and 3.83 MB above
+  it, in the higher; a floor under 4 MB failed there. The heap check of this phase is therefore a coarse net, a leak
+  would have to lift every reading by 5 MiB, about 175 KB per round, to be seen by it; the exact counts are what is
+  sensitive). Only the heap has a lowest-reading test: the
+  `OffscreenCanvas` count after a batch was 0, 157, 159 or 315 above the reference (zero, one or two sets of one
+  per visible layer), and in one run all three batches were 157 or more, so a lowest-reading test on that count
+  flagged a toggle as an accumulation (a false failure found by a mutation run, and removed);
+- **discard**: canvas elements and history return to the empty document exactly, listeners to within 2 (measured 0)
+  and nodes to within 16 (measured 8, in all four runs);
+  what the application keeps is held to the ceilings of `DISCARD_CEILINGS` (below): 10 MiB of heap (the largest
+  measured retention, 5.6 MB, plus the 3.7 MB transient, which a reading after the discard can land in), 2400
+  `OffscreenCanvas` and 80 `ImageBitmap` objects.
+
+**What it can and cannot see (sensitivity).** From the unit tests on the measured shape: a heap leak of
+about **30 to 40 KB per stroke or more from the first stroke** fails (the ceiling; where in that range depends on the
+run's own clean slope, 33 to 45 KB per layer: 40 KB per stroke gave 84 KB per layer against the 80 KB ceiling, 20 KB
+per stroke was not seen); a leak that starts after the
+tenth block fails from about **45 to 60 KB per stroke**; a leak below that is **not seen**, because the heap
+of this application moves by up to 1 MB between quiet readings and has the 3.7 MB transient. A detached
+canvas, an extra canvas element, a history row or a marker off by one, a node or listener beyond the rate,
+and any pixel off the oracle, are seen at the first block where they occur.
+
+**Measured in the four runs that went through every phase (runs 2 to 4 and 6; all four passed under the final tolerances):**
+
+| At the end of the run (160 visible layers)                                     | Run 2             | Run 3       | Run 4       | Run 6       |
+| ------------------------------------------------------------------------------ | ----------------- | ----------- | ----------- | ----------- |
+| JS heap, MB (baseline 11.07 to 11.26)                                          | 20.34             | 20.48       | 20.61       | 20.78       |
+| live OffscreenCanvas / ImageBitmap                                             | 2164 / 52         | 2264 / 52   | 2371 / 57   | 2531 / 60   |
+| DOM nodes / listeners / canvases                                               | 4233 / 1455 / 166 | same        | same        | same        |
+| churn: heap, lowest reading above the reference, KB                            | 187               | 202         | 148         | -3415       |
+| churn: heap, highest reading above the reference, MB                           | 3.77              | 3.76        | 0.34        | -2.34       |
+| rewound (all 163 states stay in the panel): OffscreenCanvas                    | 1610              | 1609        | 1614        | 1613        |
+| replayed to the newest: OffscreenCanvas / heap MB                              | 4308 / 24.0       | 4077 / 26.9 | 4053 / 23.8 | 4219 / 27.3 |
+| after the discard: heap, MB above the empty document                           | 5.50              | 5.60        | 5.37        | 5.37        |
+| after the discard: live OffscreenCanvas / ImageBitmap above the empty document | 1768 / 51         | 1767 / 51   | 1769 / 56   | 1771 / 59   |
+| after the discard: DOM nodes / listeners above the empty document              | 8 / 0             | 8 / 0       | 8 / 0       | 8 / 0       |
+| resident memory of the browser tree, advisory: start to peak, MiB              | 893 to 1194       | 797 to 1215 | 795 to 1176 | 842 to 1170 |
+
+Run 6 is the first under the final reference rule (the agreed reading as it was, not the lower of two): its
+churn readings were **below** the reference, 3.4 MB at the lowest. Run 5 was the other way round: a reference
+at the lower heap level and all three batches 3.31, 3.35 and 3.83 MB above it, which failed a 1.5 MiB floor
+(run 5 stopped there and is not in the table). Together they show that the heap of this application sits in one
+of two levels about 3.5 MB apart and that which one a reading is in cannot be chosen by the test.
+
+**App finding B (not fixed, reported).** Live `OffscreenCanvas` objects grow with the history that has
+been _visited_, not with the layers that exist: 38 at 8 layers, 2164 to 2371 at 160, and a rewind to the
+opening state leaves 1610 of them, while replaying every state doubles them to 4053 to 4308 (about 13 per
+state), with 3 to 6 MB more JS heap. They are bounded by the length of the history, not unbounded in
+time (the churn shows no growth over visited states), so this is a cache that is never trimmed, not a
+climbing leak. After the document is **discarded** the application still holds about 1770
+`OffscreenCanvas`, 51 to 56 `ImageBitmap` and 5.4 to 5.6 MB of JS heap that belong to it. Those, and not the
+canvas elements, listeners or history (which return exactly), are what a fix would release; the ceilings in
+`DISCARD_CEILINGS` (10 MiB, 2400, 80) hold them where they are, so the
+audit fails if the retention grows and passes if it is fixed.
+
+### How the checks were shown to be able to fail
+
+Every judge was run against deliberate defects, each applied to the source, run, and restored byte for byte
+(checked with `cmp`). **63 mutants, 62 killed, one survivor that is the documented limit.**
+
+- **39 on the unit tests** (`e2e/helpers/leak-audit.ts`, `launch-profile.ts`, `adapter-record.ts`, `summary.ts`):
+  the stroke model, the pixel oracle (ink rows, band margin, grey-red blend, opaque paper), every exact check
+  (canvas elements, detached canvases, history rows, marker), the pair rule and the confirmation of the newest
+  checkpoint, each heap, node and listener ceiling and slack, the least-squares fit, a negative slope, the
+  churn limits and floor, the discard checks and ceilings, the profile flags, the adapter judgement, and the
+  `notBuilt` list. 39 killed. One needed a stronger test first (the transient-spike rule survived a 4 MB spike
+  that was inside the bound, so the test spikes 6 MB). A review also found a bound assertion that held by
+  construction; it now compares with a bound worked out by hand.
+- **24 on the real application and the real browser** (each an e2e run): 11 on the leak audit, 10 on the
+  pointer chaos, 3 on the WebGL2 harness run.
+  - Leak audit: a detached canvas, an attached canvas, 6 DOM nodes, 200 KB and 40 KB of JS heap per stroke, an
+    `OffscreenCanvas` per undo, a canvas kept across the discard, a rewind one undo short, one stroke drawn 3 px
+    off, one undo skipped: killed, each by the check meant for it (for example the 40 KB per stroke leak by
+    "early JS heap cost 83949 bytes per visible layer, above the ceiling of 80000"). **20 KB of heap per stroke
+    survives**: it is below what the audit can see and is stated as such.
+  - Chaos: the cancel not sent, sent with another pointer id, the blur replaced by a cancel, the foreign cancel
+    given the stroke's own id, the swallowed `pointerup` not swallowed, the mouse never released, a cancel
+    after the pointer left the window, an expectation reversed, a half transparent brush: all killed.
+  - WebGL2: a shader that reads the wrong texel, a WebGPU-only test that no longer skips, a renderer check
+    that looks for Metal: all killed.
+- A mutation run also found a **real defect in the audit**: the first version of the churn phase flagged the
+  `OffscreenCanvas` toggle as an accumulation ("every reading is above the reference"), which made the mutant
+  for a canvas kept across the discard fail for the wrong reason. The lowest-reading test on that count was
+  removed and the mutant was run again; it is now killed by "7 canvas elements after the discard, the empty
+  document had 6".
+
 ## The run summary
 
 One file per run, `gpu-harness-summary.json` in the project's output directory, version 1. It holds
@@ -281,12 +518,19 @@ does not cover.
 
 macOS 27.2.1 on arm64, Chrome 158.0.8127.108, headless, 2026-12-12.
 
-| Profile    | Adapter recorded                                                                    | Checks passed |
-| ---------- | ----------------------------------------------------------------------------------- | ------------- |
-| `software` | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 87 of 87      |
-| `auto`     | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 87 of 87      |
+The harness spec (13 tests), run with each profile. The adapter column is what `requestAdapter()` gave:
 
-The shared configuration (not strict, `auto`) also passed 87 of 87 here. The two adapters differ on
+| Profile    | Strict                    | Adapter recorded                                                                    | Checks passed | Tests skipped                                           |
+| ---------- | ------------------------- | ----------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------- |
+| `webgl2`   | yes                       | none (`requestAdapter()` resolved `null`); WebGL2 on ANGLE over SwiftShader         | 44 of 44      | 5 (the WebGPU-only ones, each with its reason)          |
+| `software` | yes                       | vendor google, architecture swiftshader, fallback adapter, no `shader-f16`, 8192 px | 91 of 91      | 0                                                       |
+| `auto`     | yes                       | vendor apple, architecture metal-3, hardware, `shader-f16` offered, 16384 px        | 90 of 90      | 0                                                       |
+| `auto`     | no (shared configuration) | as the line above                                                                   | 87 of 87      | 1 (the WebGL2 test, listed in `e2e/skip-baseline.json`) |
+
+Pass 2 reported 87 of 87 for `software`, `auto` and the shared configuration. Pass 3 adds the WebGL2 test: four
+checks under `software` and `webgl2` (the renderer names SwiftShader, no GL error, every byte of the 1311-column
+RGBA8 ramp read back, and the readback bit exact), three under `auto` (all but the renderer one, which a hardware run
+must not make). That is the whole difference, and the shared configuration, which skips the test, is unchanged at 87. The two adapters differ on
 the store route, which is why that check is tolerant:
 
 | Store route, micro-ramp         | SwiftShader (software) | Apple Metal 3 (hardware)      |
@@ -348,16 +592,34 @@ about them, and the rest, is listed in every summary under `notBuilt`:
 - **the night chart is a gradient, not a night photograph.** It has no noise, no tone curve and no
   colour; its clip line is known exactly, which is what makes it a chart;
 - most of the chaos injector. Built: `device.destroy()` on a working device, then `acquireDevice` for a
-  fresh one that round-trips the micro-ramp again. Not built: `device.destroy` mid-stroke (the
-  application has no GPU stroke), `memory.grow` mid-solve, `pointercancel` after four dabs and
-  `QuotaExceededError` at 95 percent arena fill;
+  fresh one that round-trips the micro-ramp again, and (pass 3) pointer chaos on the real application's
+  CPU brush: cancel after four dabs, cancel before the first dab, `pointerup` outside the window, a window
+  blur (**synthetic**), a second touch pointer, a foreign `pointercancel`, and a stroke whose `pointerup`
+  never arrives. Not built, because the code they need does not exist in the repository:
+  `device.destroy` **mid-stroke** (the application has no GPU stroke path), `memory.grow` **mid-solve**
+  (no WASM solver), and `QuotaExceededError` at 95 percent arena fill (no arena);
 - the OPFS slab audit: the repository has no OPFS slab bitmap to audit;
-- the leak audit through 200 strokes and 200 undo and redo steps: the application has no GPU stroke
-  path, so the audit runs the micro-ramp round trip 200 times instead;
-- a WebGL2-forced run: the application has no switch that forces its WebGL2 path;
+- the leak audit is **not an audit of a GPU path** and sees the page only: JS heap, DOM nodes, event
+  listeners and live canvas, OffscreenCanvas and ImageBitmap objects after a forced collection. It does not
+  see GPU memory or the native backing stores of canvases. Resident memory of the browser process tree is
+  sampled but advisory, and not sampled on Windows. Its sensitivity is stated above (about 35 KB per stroke
+  from the first stroke, 45 to 60 KB per stroke when it starts later); smaller leaks are not seen. Three
+  things it records are the application's own and are held at ceilings, not fixed: the OffscreenCanvas
+  cache that grows with the history visited, what the application keeps after a document is discarded, and
+  the abandoned-stroke behaviour of "App finding A";
+- the leak audit ran on one machine and one browser build (macOS arm64, Chrome 158.0.8127.108), in eight
+  runs (six of them through every phase), and its tolerances come from those runs. The heap of this
+  application sits in one of two levels about 3.5 MB apart and the test cannot choose which, so the heap
+  checks are coarse (see their tolerances). Another machine may need them widened;
+- the WebGL2 profile runs **the harness** without WebGPU. The application has no backend switch, so the
+  application's own WebGL2 path is not run and nothing is said about it. Five harness tests are WebGPU-only
+  and are skipped under it, with their reasons in the summary;
+- the window-blur case of the pointer chaos is synthetic: dispatched events, not a real loss of focus;
 - millisecond gates on hardware: only an advisory wall time exists;
-- Linux and Windows hosted runners: the launch flags were measured on macOS only, and the checks
-  that need an adapter are listed in `e2e/skip-baseline.json` as skipped there;
+- Linux and Windows hosted runners: the launch flags (all three profiles) were measured on macOS only, the
+  leak audit and the pointer chaos have only run on macOS, and the checks that need an adapter are listed in
+  `e2e/skip-baseline.json` as skipped there;
+- adapters other than Apple Metal 3 and SwiftShader;
 - Chromium builds other than 158.
 
 The GPU checks have run on two adapters, both on one macOS machine. They have not run on any other

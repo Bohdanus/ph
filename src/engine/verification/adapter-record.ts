@@ -13,11 +13,14 @@
  * `judgeAdapter` is the smoke test's decision. A run that asked for a GPU must not pass because
  * WebGL2 happened to work: with no WebGPU adapter a strict run FAILS, and a run that asked for the
  * `software` profile but got another adapter FAILS too, because every number it would record would
- * carry the wrong label.
+ * carry the wrong label. The `webgl2` profile inverts the first rule: it asks for NO adapter, so
+ * `no-adapter` (or `absent`) passes and any adapter fails, for the same reason (the run's label would
+ * say WebGL2-only while WebGPU ran). Any other way of having no adapter (`device-failed`, `unknown`,
+ * `no-snapshot`) fails too: it does not show WebGPU is off, only that the probe did not finish.
  */
 import { summarizeAdapter } from '../backends/webgpu/f16-fidelity-probe.ts';
 import type { CapabilitySnapshot } from '../capability/snapshot.ts';
-import type { GpuProfile } from './launch-profile.ts';
+import { profileRequiresNoAdapter, type GpuProfile } from './launch-profile.ts';
 
 export type AdapterKind = 'software' | 'hardware';
 
@@ -92,8 +95,28 @@ export type AdapterVerdict =
   /** Only the non-strict policy skips; the reason is recorded with the skip. */
   | { verdict: 'skip'; detail: string };
 
+/** The reasons that show WebGPU is OFF (as opposed to a probe that failed): the API is missing or answered no adapter. */
+const WEBGPU_OFF_REASONS: readonly string[] = ['absent', 'no-adapter'];
+
 /** The smoke test's decision about an adapter record under a policy. */
 export function judgeAdapter(adapter: AdapterRecord, policy: AdapterPolicy): AdapterVerdict {
+  if (profileRequiresNoAdapter(policy.profile)) {
+    if (adapter.status === 'none') {
+      return WEBGPU_OFF_REASONS.includes(adapter.reason)
+        ? {
+            verdict: 'pass',
+            detail: `no WebGPU adapter (${adapter.reason}), as the ${policy.profile} profile requires`,
+          }
+        : {
+            verdict: 'fail',
+            detail: `profile ${policy.profile} needs proof that WebGPU is off, and the probe said ${adapter.reason}, which is a failed probe, not an absent adapter`,
+          };
+    }
+    return {
+      verdict: 'fail',
+      detail: `profile ${policy.profile} was requested but a WebGPU adapter exists (${adapter.vendor || 'unknown vendor'} / ${adapter.architecture || 'unknown architecture'}, ${adapter.kind}): the launch flags did not take effect, so the run would not be WebGL2-only`,
+    };
+  }
   if (adapter.status === 'none') {
     const detail = `no usable WebGPU adapter (${adapter.reason})`;
     return policy.strict

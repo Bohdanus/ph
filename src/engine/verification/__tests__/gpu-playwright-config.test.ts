@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { GPU_HARNESS_ENV, GPU_PROFILE_ENV, SOFTWARE_ADAPTER_ARGS } from '../launch-profile.ts';
+import { GPU_HARNESS_ENV, GPU_PROFILE_ENV, SOFTWARE_ADAPTER_ARGS, WEBGL2_ONLY_ARGS } from '../launch-profile.ts';
 import { GPU_HARNESS_SPEC_GLOB, gpuHarnessConfig } from '../gpu-playwright-config.ts';
 
 /**
@@ -50,6 +50,15 @@ describe('gpuHarnessConfig', () => {
     expect(project.use.channel).toBe('chrome');
     expect(project.use.viewport).toEqual({ width: 1280, height: 720 });
     expect(project.name).toBe('Google Chrome');
+  });
+
+  it('adds the webgl2 launch flags, none of which enable a WebGPU adapter, and records the profile for the worker', () => {
+    const env: Record<string, string | undefined> = { [GPU_PROFILE_ENV]: 'webgl2' };
+    const config = gpuHarnessConfig(base(), env);
+    expect(config.projects[0]!.use.launchOptions.args).toEqual(['--existing', ...WEBGL2_ONLY_ARGS]);
+    expect(env[GPU_PROFILE_ENV]).toBe('webgl2');
+    expect(env[GPU_HARNESS_ENV]).toBe('strict');
+    expect(config.testMatch).toBe(GPU_HARNESS_SPEC_GLOB);
   });
 
   it('adds no flags for the auto profile, and for an unset or empty profile', () => {

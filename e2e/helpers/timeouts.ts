@@ -118,3 +118,13 @@ export const GPU_HARNESS_TEST_TIMEOUT_MS = 120_000;
  * Each is more than 10 s on a quiet machine, so the budget leaves room for a busy one.
  */
 export const STUDIO_FILTER_12MP_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * The 200-stroke undo/redo leak audit on a 4 megapixel document (PEWORK-213, pass 3). It draws 200
+ * strokes (about 90 ms each), runs 160 undos and 160 redos over a history that grows to 163 states
+ * (about 100 ms each at the end), reads the whole 4 MP canvas back and collects garbage at every one of
+ * its 20 checkpoints, then rewinds to the opening state, replays to the end and discards the document.
+ * Measured at 2 to 2.5 minutes on macOS arm64 with Chrome 158 (a stroke or an undo or redo about 0.1 s); it has not been
+ * timed on Linux or Windows, and the budget is four times what was measured.
+ */
+export const LEAK_AUDIT_TEST_TIMEOUT_MS = 600_000;
