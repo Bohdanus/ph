@@ -115,6 +115,13 @@ stores state in `.ci-bisect-state/` inside the checkout being bisected. Run it f
 task worktree, not the protected `main` checkout. The help documents the `run` exit-code contract.
 The detection workflow does not call this interactive helper.
 
+`start` follows the first-parent line by default, so the answer is a commit that landed on the branch and was
+tested, never a side-branch commit (`--no-first-parent` bisects every commit). It refuses to start over uncommitted
+changes to tracked files. For a flaky e2e failure add `--verify-endpoints --repeat 3` and use the single failing spec
+as the test script, not the full suite: the good endpoint must pass every run, the bad one must fail on a majority,
+and a commit whose repeats disagree is skipped as flaky instead of guessed. Each repeat multiplies the cost of every
+step (at most 9).
+
 `npm run ci:prompts -- list` lists the available triage templates. Use `get` or `save` with
 `--var key=value`; `--allow-partial` leaves unspecified placeholders in the prompt. Supply only
 bounded, redacted failure evidence. Treat model output as a proposal and validate each claim
