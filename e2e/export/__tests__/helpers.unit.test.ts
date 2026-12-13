@@ -3154,7 +3154,11 @@ describe('committed export baselines have no orphans', () => {
       );
     }
     const entries = readdirSync(BASELINE_ROOT, { withFileTypes: true });
-    const files = entries.filter((entry) => entry.isFile() && !entry.name.startsWith('.'));
+    // `provenance.json` is the one record that belongs here: `scripts/check-export-baseline-provenance.mjs` reads it
+    // at this exact path (PEWORK-65) and fails the push when it is missing after a pin change. Any other file is an orphan.
+    const files = entries.filter(
+      (entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'provenance.json'
+    );
 
     expect(files, 'stray files at the baseline root would be orphans again').toEqual([]);
   });

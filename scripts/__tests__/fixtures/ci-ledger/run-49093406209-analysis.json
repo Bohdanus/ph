@@ -1,0 +1,161 @@
+{
+  "generatedAt": "2026-12-13T10:09:57.512Z",
+  "analysis": {
+    "run": {
+      "id": "49093406209",
+      "run_attempt": 1,
+      "display_title": "CI 366 @ d60b6a4ed2a7566948a07e814a8e18c079375d18",
+      "conclusion": "failure",
+      "head_sha": "d60b6a4ed2a7566948a07e814a8e18c079375d18",
+      "event": "push",
+      "created_at": "2026-12-13T09:34:41Z",
+      "html_url": "https://github.com/Bohdanus/ph/actions/runs/49093406209",
+      "head_branch": "main",
+      "repository_full_name": "Bohdanus/ph",
+      "head_repository_full_name": "Bohdanus/ph"
+    },
+    "nonSuccessJobs": [
+      {
+        "name": "Windows platform tests",
+        "id": 151014841468,
+        "conclusion": "failure",
+        "labels": ["windows-latest"],
+        "runner_name": "GitHub Actions 1000005529",
+        "started_at": "2026-12-13T09:34:49Z",
+        "completed_at": "2026-12-13T09:42:33Z",
+        "steps": [
+          {
+            "name": "Run script unit tests on Windows",
+            "number": 5,
+            "conclusion": "failure"
+          }
+        ],
+        "failureEvidence": {
+          "status": "captured",
+          "attempts": 1,
+          "excerpt": "mjs > ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication) > slot busy for the whole bounded wait: DEFERRED with zero starts, not a silent unprotected run\n2026-12-13T09:42:30.6043033Z  FAIL  scripts/__tests__/ph-heavy-protection.test.mjs > ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication) > control: the same busy wait WITHOUT the requirement continues unprotected (the defect this closes)\n2026-12-13T09:42:30.6046250Z Error: holder never took the slot\n2026-12-13T09:42:30.6102171Z \n2026-12-13T09:42:30.6103502Z  FAIL  scripts/__tests__/ph-heavy-protection.test.mjs > ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication) > a free slot with the requirement runs the command once and exits 0\n2026-12-13T09:42:30.6104947Z AssertionError: expected 75 to be +0 // Object.is equality\n2026-12-13T09:42:30.6112100Z \n2026-12-13T09:42:30.6117708Z  Test Files  1 failed | 82 passed | 3 skipped (86)\n2026-12-13T09:42:30.6137170Z       Tests  3 failed | 3085 passed | 56 skipped (3144)\n2026-12-13T09:42:30.6137996Z    Start at  09:35:24\n2026-12-13T09:42:30.6177816Z \n2026-12-13T09:42:30.6208215Z ##[error]Error: holder never took the slot\n \u276f scripts/__tests__/ph-heavy-protection.test.mjs:70:43\n2026-12-13T09:42:30.6218437Z \n2026-12-13T09:42:30.6220940Z ##[error]Error: holder never took the slot\n \u276f scripts/__tests__/ph-heavy-protection.test.mjs:70:43\n2026-12-13T09:42:30.6222447Z \n2026-12-13T09:42:30.6224287Z ##[error]AssertionError: expected 75 to be +0 // Object.is equality",
+          "matchedLines": 10,
+          "truncated": false,
+          "strategy": "failure-markers"
+        }
+      },
+      {
+        "name": "e2e (windows, windows-latest, 1, 4, 40, npm run test:e2e:install)",
+        "id": 151014841657,
+        "conclusion": "failure",
+        "labels": ["windows-latest"],
+        "runner_name": "GitHub Actions 1000005535",
+        "started_at": "2026-12-13T09:34:49Z",
+        "completed_at": "2026-12-13T09:47:38Z",
+        "steps": [
+          {
+            "name": "Run Playwright specs",
+            "number": 14,
+            "conclusion": "failure"
+          }
+        ],
+        "failureEvidence": {
+          "status": "captured",
+          "attempts": 1,
+          "excerpt": "  (ratio: 0.0005), encoded by 156.0.8078.80. Do not widen the budget - see the argument above this call.\n        at D:\\a\\ph\\ph\\e2e\\export\\visual-regression.spec.ts:191:9\n2026-12-13T09:41:43.5733084Z ##[error]  6) [Google Chrome] \u203a e2e\\export\\visual-regression.spec.ts:92:5 \u203a Export visual regression \u203a exports to AVIF (.avif) matches visual baseline \n        at D:\\a\\ph\\ph\\e2e\\export\\visual-regression.spec.ts:191:9\n2026-12-13T09:41:43.5740146Z ##[error]  6) [Google Chrome] \u203a e2e\\export\\visual-regression.spec.ts:92:5 \u203a Export visual regression \u203a exports to AVIF (.avif) matches visual baseline \n2026-12-13T09:41:53.9708126Z \u00d7\u00d7F\n2026-12-13T09:41:53.9716305Z ##[error]  7) [Google Chrome] \u203a e2e\\export\\visual-regression.spec.ts:92:5 \u203a Export visual regression \u203a exports to SVG (flattened) (.svg) matches visual baseline \n    Error: Visual mismatch for SVG (flattened): 361 diff pixels  (ratio: 0.0008), encoded by 156.0.8078.80. Do not widen the budget - see the argument above this call.\n        at D:\\a\\ph\\ph\\e2e\\export\\visual-regression.spec.ts:191:9\n2026-12-13T09:41:53.9729790Z ##[error]  7) [Google Chrome] \u203a e2e\\export\\visual-regression.spec.ts:92:5 \u203a Export visual regression \u203a exports to SVG (flattened) (.svg) matches visual baseline \n        at D:\\a\\ph\\ph\\e2e\\export\\visual-regression.spec.ts:191:9\n2026-12-13T09:41:53.9739701Z ##[error]  7) [Google Chrome] \u203a e2e\\export\\visual-regression.spec.ts:92:5 \u203a Export visual regression \u203a exports to SVG (flattened) (.svg) matches visual baseline ",
+          "matchedLines": 21,
+          "truncated": true,
+          "strategy": "failure-markers"
+        }
+      },
+      {
+        "name": "e2e (macos, macos-latest, 1, 2, 55, npm run test:e2e:install)",
+        "id": 151014841678,
+        "conclusion": "failure",
+        "labels": ["macos-latest"],
+        "runner_name": "GitHub Actions 1000005538",
+        "started_at": "2026-12-13T09:34:50Z",
+        "completed_at": "2026-12-13T10:08:48Z",
+        "steps": [
+          {
+            "name": "Run Playwright specs",
+            "number": 14,
+            "conclusion": "failure"
+          }
+        ],
+        "failureEvidence": {
+          "status": "captured",
+          "attempts": 1,
+          "excerpt": "ers/sliced-runner.ts\",\"15 ms MessagePort.onmessage  filters/sliced-runner.ts\"]},{\"start\":861,\"duration\":111,\"scripts\":[\"11 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"11 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"13 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"10 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"15 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"14 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"10 ms MessagePort.onmessage  filters/sliced-runner.ts\"]},{\"start\":973,\"duration\":62,\"scripts\":[\"13 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"13 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"11 ms MessagePort.onmessage  filters/sliced-runner.ts\"]},{\"start\":1136,\"duration\":60,\"scripts\":[\"13 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"12 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"11 ms MessagePort.onmessage  filters/sliced-runner.ts\",\"11 ms MessagePort.onmessage  filters/sliced-runne\n2026-12-13T09:57:41.7196320Z ##[error]  1) [Google Chrome] \u203a e2e/filter-studio-dialog.spec.ts:563:3 \u203a 12 MP: the page stays responsive while a filter runs \u203a Median r=10 and Surface Blur r=3 on 4000 x 3000: no block over 200 ms while it runs ",
+          "matchedLines": 2,
+          "truncated": true,
+          "strategy": "failure-markers"
+        }
+      },
+      {
+        "name": "E2E skip baseline",
+        "id": 151024835821,
+        "conclusion": "failure",
+        "labels": ["ubuntu-latest"],
+        "runner_name": "GitHub Actions 1000005541",
+        "started_at": "2026-12-13T10:08:51Z",
+        "completed_at": "2026-12-13T10:09:17Z",
+        "steps": [
+          {
+            "name": "Enforce the reviewed E2E skip baseline",
+            "number": 5,
+            "conclusion": "failure"
+          }
+        ],
+        "failureEvidence": {
+          "status": "captured",
+          "attempts": 1,
+          "excerpt": "2026-12-13T10:09:14.4365713Z ##[endgroup]\n2026-12-13T10:09:14.6030359Z E2E skip baseline failed: Skipped-test set differs from e2e/skip-baseline.json:\n2026-12-13T10:09:14.6033037Z   Unexpected skip in linux shard 4: webgpu-f16-fidelity.spec.ts :: WebGPU rgba16float bit fidelity (PEWORK-258) \u203a fallback (software) adapter: every half pattern through each path (project \"Google Chrome\", id \"Google Chrome\"; 1c0c93b81fcd353e3185-0a3e2313b3ec25cd5525)\n2026-12-13T10:09:14.6041640Z   Unexpected skip in macos shard 2: webgpu-f16-fidelity.spec.ts :: WebGPU rgba16float bit fidelity (PEWORK-258) \u203a fallback (software) adapter: every half pattern through each path (project \"Google Chrome\", id \"Google Chrome\"; 1c0c93b81fcd353e3185-0a3e2313b3ec25cd5525)\n2026-12-13T10:09:14.6112896Z ##[error]Process completed with exit code 1.\n2026-12-13T10:09:14.6217110Z Post job cleanup.",
+          "matchedLines": 2,
+          "truncated": false,
+          "strategy": "context-fallback"
+        }
+      },
+      {
+        "name": "ci",
+        "id": 151024974301,
+        "conclusion": "failure",
+        "labels": ["ubuntu-latest"],
+        "runner_name": "GitHub Actions 1000005542",
+        "started_at": "2026-12-13T10:09:19Z",
+        "completed_at": "2026-12-13T10:09:23Z",
+        "steps": [
+          {
+            "name": "Enforce required checks",
+            "number": 2,
+            "conclusion": "failure"
+          }
+        ],
+        "failureEvidence": {
+          "status": "captured",
+          "attempts": 1,
+          "excerpt": "2026-12-13T10:09:20.5860792Z set -euo pipefail\n2026-12-13T10:09:20.5862374Z [[ \"$VALIDATE_DISPATCH_RESULT\" == \"success\" ]] || { echo \"::error::Source validation ended with $VALIDATE_DISPATCH_RESULT\"; exit 1; }\n2026-12-13T10:09:20.5864464Z [[ \"$CI_CHECKS_RESULT\" == \"success\" ]] || { echo \"::error::CI checks ended with $CI_CHECKS_RESULT\"; exit 1; }\n2026-12-13T10:09:20.5866536Z [[ \"$E2E_UNIT_RESULT\" == \"success\" ]] || { echo \"::error::E2E unit checks ended with $E2E_UNIT_RESULT\"; exit 1; }\n2026-12-13T10:09:20.5868553Z [[ \"$WINDOWS_PLATFORM_TESTS_RESULT\" == \"success\" ]] || { echo \"::error::Windows platform tests ended with $WINDOWS_PLATFORM_TESTS_RESULT\"; exit 1; }\n2026-12-13T10:09:20.5870649Z [[ \"$E2E_RESULT\" == \"success\" ]] || { echo \"::error::Cross-platform E2E ended with $E2E_RESULT\"; exit 1; }\n2026-12-13T10:09:20.5872692Z [[ \"$E2E_SKIP_BASELINE_RESULT\" == \"success\" ]] || { echo \"::error::E2E skip baseline ended with $E2E_SKIP_BASELINE_RESULT\"; exit 1; }\n2026-12-13T10:09:20.6317872Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}\n2026-12-13T10:09:20.6321681Z ##[endgroup]\n2026-12-13T10:09:20.6524922Z ##[error]Windows platform tests ended with failure",
+          "matchedLines": 7,
+          "truncated": false,
+          "strategy": "failure-markers"
+        }
+      }
+    ],
+    "push": {
+      "headCommit": {
+        "sha": "d60b6a4ed2a7566948a07e814a8e18c079375d18",
+        "parents": ["d96cb0212bf0a4673ec9ea85e94c1a9e0ec93b7a", "81511d944cecf785ae3e1d88809a1af8779ec910"]
+      },
+      "commitsInPush": [
+        "9beb451c6c3cfa87a21236f3c36cce7628433c48",
+        "2dc64d0de188cd8eb1b4dadf66518bfb69136450",
+        "f586204e02526e5bff8cbd840f2db1f3d2890c2e",
+        "d60b6a4ed2a7566948a07e814a8e18c079375d18"
+      ],
+      "baseSha": "f0943dbd04c4aecfdf244eeb0812206cd03bd385",
+      "afterSha": "d60b6a4ed2a7566948a07e814a8e18c079375d18",
+      "rangeStatus": "verified-push-boundary",
+      "rangeError": null,
+      "boundarySource": "github-push-event-receipt"
+    },
+    "bisect": {
+      "status": "skipped",
+      "reason": "No failure-specific reproduction command and literal expected signature were supplied; no attribution was attempted."
+    }
+  }
+}
