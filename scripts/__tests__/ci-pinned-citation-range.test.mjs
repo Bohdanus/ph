@@ -103,18 +103,30 @@ describe('the baseline of a pinned checkout', () => {
     const repo = batch(PROHIBITED);
     const unknown = run(repo, 'origin/does-not-exist', ['--strict-range']);
     expect(unknown.status).toBe(3);
-    expect(unknown.out).toMatch(/UNVERIFIED/);
+    expect(unknown.out).toMatch(/UNVERIFIED.*not a commit in this checkout/);
     expect(run(repo, 'origin/does-not-exist').status).not.toBe(0);
     // An unrelated root commit.
     const orphan = repository();
     orphan.commit('unrelated', { 'z.ts': 'export {};\n' });
-    const fetched = execFileSync('git', ['-C', repo.root, 'fetch', '-q', orphan.root, 'main:refs/heads/unrelated'], {
-      env: repo.env,
-    });
-    expect(fetched).toBeDefined();
+    execFileSync('git', ['-C', repo.root, 'fetch', '-q', orphan.root, 'main:refs/heads/unrelated'], { env: repo.env });
     const unrelated = run(repo, 'unrelated', ['--strict-range']);
     expect(unrelated.status).toBe(3);
+    expect(unrelated.out).toMatch(/no common history/);
     expect(run(repo, 'unrelated').status).not.toBe(0);
+  });
+
+  it('verifies a pull-request merge commit against its base, with the finding intact', () => {
+    // GitHub checks out a merge commit whose first parent is the base tip.
+    const repo = repository();
+    const base = repo.commit('base', { 'a.ts': 'export {};\n' });
+    repo.git('checkout', '-q', '-b', 'feature');
+    const feature = repo.commit('feature', { 'a.ts': `export {};\n${PROHIBITED}` });
+    repo.git('checkout', '-q', '--detach', base);
+    repo.git('merge', '--no-ff', '-q', '-m', 'merge', feature);
+    const result = run(repo, base, ['--strict-range']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('a.ts:2 adds src/other.ts:42');
+    expect(result.out).not.toMatch(/UNVERIFIED/);
   });
 
   it('leaves a push before-sha and a pull-request base exactly as before', () => {

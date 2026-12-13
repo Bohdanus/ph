@@ -7,6 +7,10 @@
  * pinned SHA, the merge base IS `head`, the range is empty, and a prohibited citation in the batch is
  * invisible. That is an unverified comparison, not a clean one.
  *
+ * `verified` means only that the base precedes HEAD, so the range can show additions. It does not prove the base
+ * is the START of the batch: a base inside the batch hides what came before it. Only an attributed batch base
+ * (a dispatch field the workflow would have to supply) can prove that, and this module does not invent one.
+ *
  * `git` is a function from an argument array to stdout, so a test can run it in a disposable repository.
  */
 export function classifyCitationRange(git, base, head = 'HEAD') {

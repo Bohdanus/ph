@@ -33,7 +33,11 @@ if (baseIndex === -1) {
     const message =
       `UNVERIFIED citation comparison: ${range.reason}. ` +
       'Pass the attributed batch base that precedes HEAD; a moving origin/main is not one.\n';
-    writeSync(2, message);
+    try {
+      writeSync(2, message);
+    } catch {
+      console.error(message);
+    }
     if (process.argv.includes('--strict-range')) process.exit(3);
   }
   diff = git(['diff', '--unified=0', '--no-color', '--diff-filter=ACMR', `${base}...HEAD`, '--']);
