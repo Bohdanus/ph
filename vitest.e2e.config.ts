@@ -27,6 +27,8 @@ export default defineConfig({
   test: {
     root: import.meta.dirname,
     environment: 'node',
+    // A wide run must go through the suite queue (`npm run test:e2e:unit`); see scripts/vitest-suite-guard.mjs.
+    globalSetup: ['./scripts/vitest-suite-guard.mjs'],
     // No `globals: true`: every unit file imports describe/it/expect from 'vitest'
     // explicitly, and `vitest/globals` is not in tsconfig.e2e.json `types`, so globals
     // would pass under vitest and then fail `npm run tsc` with no explanation.

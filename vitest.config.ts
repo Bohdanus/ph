@@ -11,6 +11,8 @@ const constrainedWorkerHost =
 export default defineConfig({
   test: {
     environment: 'jsdom',
+    // A wide run (more than a couple of dozen spec files, so every unfiltered run) must go through the suite queue.
+    globalSetup: ['./scripts/vitest-suite-guard.mjs'],
     pool: 'vmThreads',
     // Keep CI and constrained-host limits while preserving explicit worker overrides.
     maxWorkers: resolveVitestMaxWorkers({
