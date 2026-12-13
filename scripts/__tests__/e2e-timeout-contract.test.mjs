@@ -169,12 +169,12 @@ describe('E2E timeout contract', () => {
 
   it('reads the CI timeout values when the expression is formatted across lines', () => {
     const multilineConfig = playwrightConfig.replace(
-      "globalTimeout: ci ? (process.platform === 'darwin' ? 30 : 20) * 60_000 : 45 * 60_000,",
-      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 30\n          : 20) * 60_000\n      : 45 * 60_000,"
+      "globalTimeout: ci ? (process.platform === 'darwin' ? 45 : 20) * 60_000 : 45 * 60_000,",
+      "globalTimeout:\n    ci\n      ? (process.platform === 'darwin'\n          ? 45\n          : 20) * 60_000\n      : 45 * 60_000,"
     );
 
     expect(multilineConfig).not.toBe(playwrightConfig);
-    expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 30, other: 20 });
+    expect(readPlaywrightCiTimeouts(multilineConfig)).toEqual({ macos: 45, other: 20 });
   });
 
   it('uses the shared CI predicate and worker policy in the test runners', () => {
