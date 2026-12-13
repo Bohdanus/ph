@@ -171,6 +171,126 @@ export async function clearAutosave(): Promise<void> {
   });
 }
 
+/**
+ * How a compare-and-delete ended. Reported only once the transaction has finished:
+ *  - `deleted`: the stored record satisfied the predicate, its delete committed.
+ *  - `missing`: there was no record; nothing was deleted.
+ *  - `other-copy`: a record is stored but the predicate did not accept it; nothing was deleted. `current` is what
+ *    the same transaction read, an observation only (it may be replaced the moment the transaction ends).
+ *  - `error`: nothing is known to have been deleted. A delete request that succeeded inside a transaction that then
+ *    aborted is an `error`: the slot is preserved. `cause` carries the underlying failure.
+ */
+export type AutosaveCompareDeleteResult =
+  | { status: 'deleted'; deleted: AutosaveMetadata }
+  | { status: 'missing' }
+  | { status: 'other-copy'; current: AutosaveMetadata }
+  | { status: 'error'; cause: unknown };
+
+/**
+ * Deletes the stored autosave record only if `accepts(record)` says it is the one the caller means, deciding on the
+ * record this same readwrite transaction read, never on an earlier read.
+ *
+ * `accepts` runs inside the IndexedDB request-success handler, so it must be synchronous and cheap: no hashing, no
+ * decode, no await. The delete is issued synchronously from that handler: a transaction goes inactive once control
+ * leaves its callbacks (a macrotask or non-IDB promise), and a delete issued then throws `TransactionInactiveError`,
+ * which this reports as an `error` with nothing deleted. The predicate must not mutate what it is given. A predicate that
+ * throws is treated as "do not delete": the transaction is aborted explicitly and the result is `error`. Whether a
+ * legacy record is "the same copy" is the predicate's call; this function adds no identity definition of its own.
+ *
+ * Unlike `clearAutosave`, an unavailable database is an `error`, not a silent success: nothing was compared or
+ * deleted. This function never rejects.
+ */
+export async function clearAutosaveIfCurrent(
+  accepts: (record: AutosaveRecord) => boolean
+): Promise<AutosaveCompareDeleteResult> {
+  let db: IDBDatabase;
+  try {
+    db = await getDb();
+  } catch (cause) {
+    return { status: 'error', cause };
+  }
+  return new Promise<AutosaveCompareDeleteResult>((resolve) => {
+    let settled = false;
+    const finish = (result: AutosaveCompareDeleteResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let transaction: IDBTransaction;
+    try {
+      transaction = db.transaction(STORE_NAME, 'readwrite');
+    } catch (cause) {
+      finish({ status: 'error', cause });
+      return;
+    }
+    // What the transaction will mean IF it commits. Nothing is reported before that.
+    let intended: AutosaveCompareDeleteResult = {
+      status: 'error',
+      cause: new Error('Autosave compare-delete did not run'),
+    };
+    let failure: unknown;
+    const abort = (cause: unknown) => {
+      failure ??= cause ?? new Error('Autosave compare-delete aborted by a non-error throw');
+      try {
+        transaction.abort();
+      } catch {
+        // Already finished or aborting: the abort/complete handlers below still settle it.
+      }
+    };
+    try {
+      const store = transaction.objectStore(STORE_NAME);
+      const request = store.get(KEY_CURRENT);
+      request.onsuccess = () => {
+        const result = request.result as (AutosaveRecord & { key?: string }) | undefined;
+        if (!result) {
+          intended = { status: 'missing' };
+          return;
+        }
+        // What the result reports is copied BEFORE the predicate runs, so a predicate that mutates its argument cannot
+        // change the reported observation (the store itself is never affected: `request.result` is a clone).
+        const observed = structuredClone(result.metadata as AutosaveMetadata);
+        const record: AutosaveRecord = {
+          metadata: result.metadata as AutosaveMetadata,
+          buffer: result.buffer as ArrayBuffer,
+        };
+        let accepted: boolean;
+        try {
+          accepted = accepts(record) === true;
+        } catch (cause) {
+          abort(cause);
+          return;
+        }
+        if (!accepted) {
+          intended = { status: 'other-copy', current: observed };
+          return;
+        }
+        intended = { status: 'deleted', deleted: observed };
+        try {
+          store.delete(KEY_CURRENT);
+        } catch (cause) {
+          abort(cause);
+        }
+      };
+      request.onerror = () => {
+        failure ??= request.error ?? new Error('Autosave compare-delete read failed');
+      };
+    } catch (cause) {
+      abort(cause);
+    }
+    transaction.oncomplete = () => finish(failure === undefined ? intended : { status: 'error', cause: failure });
+    transaction.onerror = (event) => {
+      // `transaction.error` is still null while a request error bubbles here: the cause is on the failing request.
+      const requestError = (event?.target as IDBRequest | null | undefined)?.error;
+      failure ??= requestError ?? transaction.error ?? new Error('Autosave compare-delete transaction failed');
+    };
+    transaction.onabort = () =>
+      finish({
+        status: 'error',
+        cause: failure ?? transaction.error ?? new Error('Autosave compare-delete transaction aborted'),
+      });
+  });
+}
+
 export async function hasAutosave(): Promise<boolean> {
   try {
     const db = await getDb();

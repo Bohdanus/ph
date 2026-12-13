@@ -209,6 +209,28 @@
         "webgl2: a context exists on the launched browser, its renderer matches the profile, and an RGBA8 texture round-trips bit-exact"
       ],
       "projectName": "Google Chrome"
+    },
+    {
+      "specId": "1c0c93b81fcd353e3185-0a3e2313b3ec25cd5525",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "fallback (software) adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
+      "specId": "1c0c93b81fcd353e3185-3c1cea26169def04714c",
+      "projectId": "Google Chrome",
+      "file": "webgpu-f16-fidelity.spec.ts",
+      "titlePath": [
+        "WebGPU rgba16float bit fidelity (PEWORK-258)",
+        "default adapter: every half pattern through each path"
+      ],
+      "projectName": "Google Chrome",
+      "platforms": ["linux", "windows"]
     }
   ]
 }

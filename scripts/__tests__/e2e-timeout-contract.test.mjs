@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 const testDirectory = import.meta.dirname;
 const ciWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/ci.yml'), 'utf8');
@@ -109,6 +110,77 @@ function readJobBlock(workflow, jobName) {
   const nextJobStart = workflow.slice(jobStart + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
   const jobEnd = nextJobStart < 0 ? workflow.length : jobStart + 1 + nextJobStart;
   return workflow.slice(jobStart + 1, jobEnd);
+}
+
+function hasNonFalseContinueOnError(jobBlock) {
+  const parsedWorkflow = parseYaml(`jobs:\n${jobBlock}`);
+  const jobs = parsedWorkflow?.jobs;
+  const jobNames = jobs && Object.keys(jobs);
+  if (!jobNames || jobNames.length !== 1) throw new Error('Expected exactly one job in the workflow block');
+
+  const job = jobs[jobNames[0]];
+  if (!job || typeof job !== 'object' || Array.isArray(job)) throw new Error('Expected a workflow job mapping');
+  if (Object.hasOwn(job, 'continue-on-error') && job['continue-on-error'] !== false) return true;
+
+  return (
+    Array.isArray(job.steps) &&
+    job.steps.some(
+      (step) =>
+        step &&
+        typeof step === 'object' &&
+        !Array.isArray(step) &&
+        Object.hasOwn(step, 'continue-on-error') &&
+        step['continue-on-error'] !== false
+    )
+  );
+}
+
+function parseJobId(value) {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(?:(["'])([a-z_][a-z0-9_-]*)\1|([a-z_][a-z0-9_-]*))$/i);
+  const jobId = match?.[2] ?? match?.[3];
+  if (!jobId) throw new Error('Expected a workflow job ID');
+  return jobId;
+}
+
+function readJobNeeds(jobBlock) {
+  const activeLines = jobBlock
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('#'));
+  const jobHeader = activeLines.find((line) => line.trim());
+  if (!jobHeader) throw new Error('Expected a workflow job block');
+  const jobIndent = jobHeader.match(/^\s*/)[0].length;
+  const fieldIndent = jobIndent + 2;
+  const needsIndexes = activeLines.flatMap((line, index) => {
+    const lineIndent = line.match(/^\s*/)[0].length;
+    return lineIndent === fieldIndent && /^\s*needs\s*:/.test(line) ? [index] : [];
+  });
+  if (needsIndexes.length !== 1) throw new Error('Expected exactly one active needs field in the workflow job');
+
+  const needsIndex = needsIndexes[0];
+  const needsLine = activeLines[needsIndex];
+  const inlineList = needsLine.match(/^\s*needs\s*:\s*\[([^\]]*)\]\s*(?:#.*)?$/);
+  if (inlineList)
+    return inlineList[1]
+      .split(',')
+      .map((jobName) => jobName.trim())
+      .filter(Boolean)
+      .map(parseJobId);
+  if (!/^\s*needs\s*:\s*(?:#.*)?$/.test(needsLine)) {
+    throw new Error('Expected needs to be a flow list or an indented job list');
+  }
+
+  const dependencies = [];
+  for (const line of activeLines.slice(needsIndex + 1)) {
+    if (!line.trim()) continue;
+    const indent = line.match(/^\s*/)[0].length;
+    if (indent <= fieldIndent) break;
+    const item = line.match(/^\s*-\s*(.*?)\s*(?:#.*)?$/);
+    if (!item) throw new Error('Expected each needs list item to name one workflow job');
+    dependencies.push(parseJobId(item[1]));
+  }
+  return dependencies;
 }
 
 function readFixedJobTimeoutMinutes(jobBlock, jobName) {
@@ -257,6 +329,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/ph-lock.test.mjs': 11,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
+      'scripts/__tests__/suite-exclusion.test.mjs': 1,
       'scripts/__tests__/windows-command-shim.test.mjs': 1,
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
     });
@@ -270,10 +343,60 @@ describe('E2E timeout contract', () => {
 
   it('enforces required checks in the CI gate job', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
-    expect(gate).toContain('if: ${{ always() }}');
-    expect(gate).toMatch(
-      /^    needs: \[validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline\]$/m
-    );
+    const activeLines = gate.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+
+    expect(activeLines.some((line) => /^\s*if:\s*\$\{\{\s*always\(\)\s*\}\}$/.test(line))).toBe(true);
+    expect(readJobNeeds(gate).sort()).toEqual([
+      'ci-checks',
+      'e2e',
+      'e2e-skip-baseline',
+      'e2e-unit',
+      'validate-dispatch',
+      'windows-platform-tests',
+    ]);
+    // A job- or step-level continue-on-error would make a failed guard report green.
+    expect(hasNonFalseContinueOnError(gate)).toBe(false);
+  });
+
+  it.each(['validate-dispatch', 'ci-checks', 'e2e-unit', 'windows-platform-tests', 'e2e', 'e2e-skip-baseline'])(
+    'keeps required dependency job %s failure-sensitive',
+    (jobName) => {
+      const job = readJobBlock(ciWorkflow, jobName);
+
+      expect(hasNonFalseContinueOnError(job)).toBe(false);
+    }
+  );
+
+  it.each([
+    ['  sample:\n    continue-on-error: false', false],
+    ['  sample:\n    continue-on-error: false # explicit failure-sensitive value', false],
+    ['  sample:\n    continue-on-error: False', false],
+    ['  sample:\n    continue-on-error: FALSE', false],
+    ['  sample:\n    continue-on-error: true', true],
+    ['  sample:\n    continue-on-error: ${{ matrix.experimental }}', true],
+    ['  sample:\n    steps: [{name: Check, run: npm test, continue-on-error: false}]', false],
+    ['  sample:\n    steps: [{name: Check, run: npm test, continue-on-error: true}]', true],
+    ['  sample:\n    steps: [{run: npm test, "continue-on-error": true}]', true],
+    [
+      `  sample:\n    steps:\n      - name: "Test continue-on-error: true"\n        run: "echo 'continue-on-error: true'"`,
+      false,
+    ],
+    ['  sample:\n    steps:\n      - uses: example/action@v1\n        with:\n          continue-on-error: true', false],
+  ])('classifies the failure-sensitivity of %s', (jobBlock, expected) => {
+    expect(hasNonFalseContinueOnError(jobBlock)).toBe(expected);
+  });
+
+  it.each([
+    ['  ci:\n    needs: [validate-dispatch, ci-checks]', ['validate-dispatch', 'ci-checks']],
+    ['  ci:\n    needs:\n      - validate-dispatch\n      - ci-checks', ['validate-dispatch', 'ci-checks']],
+    ['  ci:\n    needs: ["validate_dispatch", \'_ci-checks\']', ['validate_dispatch', '_ci-checks']],
+    [
+      '  ci:\n    needs:\n      - _validate_dispatch\n      - ci_checks-1 # required check',
+      ['_validate_dispatch', 'ci_checks-1'],
+    ],
+    ['  ci:\n    # needs: [audit]\n    needs: [ci-checks]', ['ci-checks']],
+  ])('reads active workflow needs from %s', (jobBlock, expected) => {
+    expect(readJobNeeds(jobBlock)).toEqual(expected);
   });
 
   it.each([
@@ -287,10 +410,14 @@ describe('E2E timeout contract', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
 
     expect(gate).toContain(`${resultVariable}: \${{ needs.${jobName}.result }}`);
-    const failureGuard = gate.split('\n').find((line) => line.includes(`[[ "$${resultVariable}" == "success" ]] ||`));
+    const activeFailureGuard = gate
+      .split('\n')
+      .find((line) =>
+        new RegExp(`^\\s*\\[\\[ "\\$${resultVariable}" == "success" \\]\\] \\|\\| \\{.*exit 1;.*\\}$`).test(line)
+      );
 
-    expect(failureGuard).toBeDefined();
-    expect(failureGuard).toContain('exit 1;');
+    // Anchor at the start of the active shell line so a commented-out guard cannot satisfy this check.
+    expect(activeFailureGuard).toBeDefined();
   });
 
   it('parses the CI shard matrix after CRLF checkout conversion', () => {
