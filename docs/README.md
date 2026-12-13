@@ -105,6 +105,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`FREE-REMOTE-COMPUTE.md`](FREE-REMOTE-COMPUTE.md)                                                     | Targeted Linux/ARM64 checks on the project's remote EC2 host                                         |
 | [`LESSONS-LEARNED.md`](LESSONS-LEARNED.md)                                                             | Recurring gotchas with symptom, cause and fix (push gate, fetch refs, docs index, King)              |
 | [`FREE-COMPUTE-OPERATIONS.md`](FREE-COMPUTE-OPERATIONS.md)                                             | Current free-runner setup, safe credential discovery, and provider-specific checks                   |
+| [`NIGHTLY-HARDENING.md`](NIGHTLY-HARDENING.md)                                                         | Bounded manual nightly hardening runner: sentinels, rotating theme, receipts, debt, no-push rules    |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)             | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/skills/parallel-test-hardening/SKILL.md`](../.kilo/skills/parallel-test-hardening/SKILL.md) | The wave-based workflow for hardening tests with small parallel agents                               |
 | [`../.kilo/skills/kilo-chat-history/SKILL.md`](../.kilo/skills/kilo-chat-history/SKILL.md)             | Kilo-local mirror of the chat-history workflow used by Kilo agents; keep identical to the repo skill |
@@ -226,6 +227,10 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -254,6 +259,10 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -281,6 +290,10 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -308,6 +321,10 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
+| `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
+| `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
+| `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
