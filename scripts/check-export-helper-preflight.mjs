@@ -15,7 +15,7 @@
  *
  * It does not take the process exit status as proof. It asks Vitest for a JSON report in a temporary directory and
  * requires the report to name the intended file, to count at least one passing test and no failing one, and to agree
- * with the exit status. It does not touch the repository, run git, use the network, launch a browser, run the root
+ * with the exit status. It does not touch the repository (vitest is told to keep no cache under node_modules), run git, use the network, launch a browser, run the root
  * unit or performance suites, or run Playwright. It is not wired into any gate, hook, workflow or package script.
  */
 import { spawnSync } from 'node:child_process';
@@ -48,6 +48,9 @@ export function buildVitestArgs({ root, reportFile }) {
     '--run',
     '--config',
     E2E_UNIT_CONFIG,
+    // Vitest otherwise keeps a results cache and a transform cache under node_modules/, which worktrees share here.
+    '--no-cache',
+    '--no-fsModuleCache',
     EXPORT_HELPER_TEST,
     '--reporter=json',
     `--outputFile.json=${reportFile}`,

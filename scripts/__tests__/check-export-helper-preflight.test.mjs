@@ -61,6 +61,8 @@ describe('buildVitestArgs', () => {
       '--run',
       '--config',
       'vitest.e2e.config.ts',
+      '--no-cache',
+      '--no-fsModuleCache',
       'e2e/export/__tests__/helpers.unit.test.ts',
       '--reporter=json',
       `--outputFile.json=${REPORT_FILE}`,
@@ -71,9 +73,9 @@ describe('buildVitestArgs', () => {
 
   it('keeps a path with spaces as a single token (no shell splitting is ever involved)', () => {
     const args = buildVitestArgs({ root: '/my repo/a b', reportFile: '/tmp/my report/r.json' });
-    expect(args).toHaveLength(7);
+    expect(args).toHaveLength(9);
     expect(args[0]).toContain('my repo');
-    expect(args[6]).toBe('--outputFile.json=/tmp/my report/r.json');
+    expect(args[8]).toBe('--outputFile.json=/tmp/my report/r.json');
   });
 });
 
