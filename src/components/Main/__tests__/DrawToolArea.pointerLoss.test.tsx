@@ -290,3 +290,41 @@ describe('DrawToolArea: a stroke whose end the application never hears about', (
     expect(isDocumentGestureOpen()).toBe(false);
   });
 });
+
+/**
+ * PEWORK-213 (CI): a press inside a leftover text selection became a native text drag.
+ *
+ * `e2e/gpu-harness-chaos-app.spec.ts` ("capture is lost and the button is released over the sidebar") failed on
+ * the Linux and Windows hosted runners only: the stroke after the abandoned one never started. The abandoned
+ * stroke is dragged with no pointer capture across the sidebar, so the browser extends a text selection from the
+ * draw surface into the sidebar and leaves it there. The next press lands inside that selection; where Chrome
+ * starts a text drag at once (Windows and Linux; macOS waits 150 ms, so a quick drag only restarts the selection),
+ * the first move fires `dragstart`, the browser sends `pointercancel` for the mouse pointer and the stroke is
+ * dropped. Cancelling the `dragstart` on the surface is what keeps the press a press.
+ */
+describe('DrawToolArea: a native text drag must not replace a stroke', () => {
+  beforeEach(() => {
+    containerRef.current = makeContainer();
+    createLayerFromToolMock.mockClear();
+    resetDocumentGestures();
+  });
+
+  it('cancels the dragstart that a text selection under the press would start', () => {
+    const { area } = renderArea();
+
+    // `fireEvent` returns false when a listener called preventDefault on the (cancelable) event.
+    expect(fireEvent.dragStart(area)).toBe(false);
+  });
+
+  it('keeps the stroke when the dragstart arrives between the press and the first move', () => {
+    const { area } = renderArea();
+    press(area, 40, 50);
+
+    expect(fireEvent.dragStart(area)).toBe(false);
+    for (const x of [80, 120, 160, 200]) drag(area, x, 50);
+    release(area, 200, 50);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    expect(committedPoints(0)).toHaveLength(5);
+  });
+});

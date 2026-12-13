@@ -568,6 +568,7 @@ npm run test:e2e:headed              # opt in to a visible window; warns first, 
 npm run test:e2e:ui                  # Playwright UI mode
 npm run test:e2e:debug               # Playwright inspector
 npm run test:e2e:install             # one-time browser install
+npm run test:e2e:leak-audit          # the 200-stroke leak audit (PH_LEAK_AUDIT=1); a default run leaves it out
 
 # helper unit tests
 npm run test:e2e:unit
