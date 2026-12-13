@@ -67,6 +67,11 @@ const REVIEWED = {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
   },
+  'chat-search-zstd-ranking.test.mjs': {
+    scope:
+      'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd and write nothing.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
+  },
   'chat-search.test.mjs': {
     scope:
       'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
