@@ -5,7 +5,8 @@
  * never repairs anything: it executes only commands {@link isAllowedCommand} accepts and writes receipts.
  */
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, rm, writeFile, open } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, rm, stat, writeFile, open } from 'node:fs/promises';
 import path from 'node:path';
 
 import { RECEIPT_SCHEMA, isAllowedCommand } from './plan.mjs';
@@ -60,26 +61,85 @@ export function runThroughHeavySlot(label, command, { cwd, timeoutMs, signal, en
   });
 }
 
-/** A lock that refuses a second run: exclusive create, with a stale-owner check by age. */
-export async function acquireRunLock(dir, { now = () => Date.now(), maxAgeMs = 3 * 60 * 60 * 1000 } = {}) {
+/** True when `pid` names a live process (EPERM means it exists but is not ours). */
+export function processIsAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+/**
+ * A lock that refuses a second run.
+ *
+ * - Exclusive create (`wx`); the body carries a random owner token.
+ * - An empty or unparsable lock is a holder that has not finished writing yet, so it counts
+ *   as held until its file is older than `graceMs`; only then is it junk.
+ * - A lock is stale only when it is older than `maxAgeMs` AND its process is gone. A live
+ *   holder is never displaced, however long it has run.
+ * - `release()` removes the file only while it still carries this run's token, so a run that
+ *   was wrongly displaced cannot delete its successor's lock.
+ * - Breaking a stale lock re-reads it right before the removal; the remaining window is the
+ *   gap between that read and the unlink, which is acceptable for a manual runner.
+ */
+export async function acquireRunLock(
+  dir,
+  {
+    now = () => Date.now(),
+    maxAgeMs = 3 * 60 * 60 * 1000,
+    graceMs = 10_000,
+    isAlive = processIsAlive,
+    pid = process.pid,
+  } = {}
+) {
   await mkdir(dir, { recursive: true });
   const file = path.join(dir, 'run.lock');
-  const body = JSON.stringify({ pid: process.pid, at: now() });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const token = randomBytes(12).toString('hex');
+  const body = JSON.stringify({ pid, at: now(), token });
+  const release = async () => {
+    try {
+      const current = JSON.parse(await readFile(file, 'utf8'));
+      if (current?.token !== token) return;
+    } catch {
+      return;
+    }
+    await rm(file, { force: true });
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const handle = await open(file, 'wx');
-      await handle.writeFile(body);
-      await handle.close();
-      return { ok: true, release: () => rm(file, { force: true }) };
+      try {
+        await handle.writeFile(body);
+      } finally {
+        await handle.close();
+      }
+      return { ok: true, release };
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
+      const raw = await readFile(file, 'utf8').catch(() => null);
+      if (raw === null) continue; // vanished between the two calls: try again
       let holder = null;
       try {
-        holder = JSON.parse(await readFile(file, 'utf8'));
+        holder = JSON.parse(raw);
       } catch {
-        /* unreadable lock: treat as stale below */
+        /* empty or half-written */
       }
-      if (holder && now() - holder.at < maxAgeMs) return { ok: false, holder };
+      if (!holder || typeof holder.at !== 'number') {
+        const modified = await stat(file).then(
+          (info) => info.mtimeMs,
+          () => null
+        );
+        if (modified === null) continue;
+        if (now() - modified < graceMs) return { ok: false, holder: null };
+      } else {
+        const old = now() - holder.at >= maxAgeMs;
+        if (!old || isAlive(holder.pid)) return { ok: false, holder };
+      }
+      const again = await readFile(file, 'utf8').catch(() => null);
+      if (again !== raw) continue; // changed under us: judge it again
       await rm(file, { force: true });
     }
   }
