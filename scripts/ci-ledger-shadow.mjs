@@ -1,0 +1,598 @@
+#!/usr/bin/env node
+// PEWORK-310 (CI-LEDGER-01): shadow replay adapter from the EXISTING CI observer's
+// report (scripts/ci-issue-detect.mjs `analysis` JSON, scripts/ci-reconcile.mjs run
+// list) to the King `ci` ledger RPC contract. It is a PLANNER: pure, deterministic,
+// no network, no database, no credentials. It returns the ordered RPC calls a live
+// writer would make plus coverage findings and a coverage watermark. Wiring those
+// calls to Supabase is a separate, separately authorized activation step and is
+// intentionally absent here (shadow replay, not live activation).
+//
+// What it will not do, by design:
+//  - name a culprit commit. Attribution is a RANGE (last comparable green..head)
+//    until a controlled good/bad comparison exists. A bisect `firstBadCommit` in the
+//    observer report is carried as an unverified claim, never as attribution
+//    (PEMSG-682 and PEMSG-759 are the recorded false-attribution cases).
+//  - treat a cancelled, skipped or unreadable run/job as a pass. Those are
+//    coverage gaps, and the watermark does not advance past one.
+//  - close an episode without job-level proof that the SAME platform and job family
+//    passed in a NEWER run. The observer artifact lists only non-success jobs, so a
+//    skipped job is invisible in it: whole-run `success` alone is not that proof.
+//  - let a pull_request, fork or other-workflow run touch main's ledger.
+//  - guess test vs product vs infrastructure from prose. Classification is a small
+//    closed rule set over anchored literal markers; everything else is `unknown`.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+export const CLASSES = Object.freeze(['cancelled', 'incomplete-coverage', 'infrastructure', 'derived', 'unknown']);
+// Classes that own an episode. cancelled/incomplete are coverage gaps (no verdict);
+// derived is an aggregate job whose cause is another job's failure.
+const EPISODE_CLASSES = new Set(['infrastructure', 'unknown']);
+const NON_SUCCESS = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required']);
+export const DEFAULT_EVENTS = Object.freeze(['push']);
+
+// Anchored to the line shape the runner/Playwright really emit, so a product test
+// title or a config echo that merely contains the words cannot match.
+const INFRA_MARKERS = [
+  /^(?:##\[error\])?\s*Timed out waiting \d+s for the test suite to run/,
+  /^(?:##\[error\])?\s*The runner has received a shutdown signal/i,
+  /^##\[error\](?!\s+\d+\)).*\bNo hosted runner\b/i,
+  /^##\[error\](?!\s+\d+\)).*lost communication with the server/i,
+  /^##\[error\](?!\s+\d+\)).*ENOSPC: no space left on device/,
+];
+
+const ANSI = /\x1b\[[0-9;]*m/g;
+const TS_PREFIX = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/;
+
+export function platformOf(job) {
+  // Runner labels are the authoritative runner data; the name is a fallback.
+  const labels = (job?.labels ?? []).join(' ').toLowerCase();
+  if (/ubuntu|linux/.test(labels)) return 'linux';
+  if (/windows/.test(labels)) return 'windows';
+  if (/macos/.test(labels)) return 'macos';
+  const m = /\b(linux|windows|macos)\b/i.exec(job?.name ?? '');
+  return m ? m[1].toLowerCase() : 'unknown';
+}
+
+// "e2e (macos, macos-latest, 1, 2, 55, ...)" and "e2e-shard-3" -> "e2e": the job
+// family, shard-free.
+export function jobKindOf(job) {
+  const name = String(job?.name ?? '');
+  const kind = name
+    .replace(/\(.*$/s, '')
+    .replace(/[-\s]*shard[-\s]*\d+.*$/i, '')
+    .trim()
+    .toLowerCase();
+  return kind || name.replace(/\d+/g, '#').trim().toLowerCase() || 'unnamed-job';
+}
+
+function evidenceText(job) {
+  return String(job?.failureEvidence?.excerpt ?? '').replace(ANSI, '');
+}
+
+function evidenceLines(job) {
+  return evidenceText(job)
+    .split(/\r?\n/)
+    .map((l) => l.replace(TS_PREFIX, '').trim());
+}
+
+// The most specific literal failure line the evidence carries, normalised so the
+// same failure on another run/shard/commit hashes the same. When no recognised
+// line exists the last non-empty lines stand in, so two unrelated failures of one
+// step do not silently share a fingerprint; `headlineSource` says which was used.
+export function failureHeadline(job) {
+  const lines = evidenceLines(job);
+  const pick =
+    lines.find((l) => INFRA_MARKERS.some((re) => re.test(l))) ??
+    lines.find((l) => /^##\[error\]\s+\d+\)/.test(l)) ??
+    lines.find((l) => /^##\[error\]/.test(l)) ??
+    lines.find((l) => /(?:^|\s)(?:FAIL|Error:|AssertionError)\b/.test(l)) ??
+    lines.find((l) => /failed:|Unexpected skip/i.test(l));
+  if (pick) return { text: normalizeLine(pick), source: 'marker-line' };
+  const tail = lines.filter(Boolean).slice(-3).join(' ⏎ ');
+  return tail ? { text: normalizeLine(tail), source: 'tail-fallback' } : { text: '', source: 'none' };
+}
+
+// Volatile tokens only: timestamps, durations, file line/col, shas and long run ids.
+// Ordinary numbers stay, so "received 500" and "received 404" are different failures.
+export function normalizeLine(line) {
+  return String(line)
+    .replace(ANSI, '')
+    .replace(TS_PREFIX, '')
+    .replace(/^##\[error\]\s*/, '')
+    .replace(/(\.[cm]?[jt]sx?|\.spec\.\w+|\.mjs|\.json):\d+(?::\d+)?/g, '$1:#') // file:line[:col]
+    .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi, '<sha>')
+    .replace(/\b\d{8,}\b/g, '#') // run/job ids
+    .replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|MB|KB)\b/g, '<n>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2000);
+}
+
+export function classifyJob(job) {
+  if (job.conclusion === 'cancelled') return { cls: 'cancelled', basis: 'job-conclusion' };
+  if (job.conclusion === 'startup_failure' || job.conclusion === 'action_required') {
+    return { cls: 'incomplete-coverage', basis: `job-conclusion:${job.conclusion}` };
+  }
+  const status = job.failureEvidence?.status;
+  if (status && status !== 'captured') {
+    return { cls: 'incomplete-coverage', basis: `evidence-${status}` };
+  }
+  const lines = evidenceLines(job);
+  const marker = INFRA_MARKERS.find((re) => lines.some((l) => re.test(l)));
+  if (marker) {
+    const sawTest = lines.some((l) => /^##\[error\]\s+\d+\)/.test(l));
+    return { cls: 'infrastructure', basis: `marker:${marker.source}${sawTest ? ';also-saw-test-failure' : ''}` };
+  }
+  if (jobKindOf(job) === 'ci' && (job.steps ?? []).some((s) => /required checks/i.test(s.name))) {
+    return { cls: 'derived', basis: 'aggregate-required-checks-job' };
+  }
+  // A closed rule set cannot separate test, product and infrastructure causes from
+  // prose. Say so instead of guessing; the next experiment resolves it.
+  return { cls: 'unknown', basis: 'no-deterministic-marker' };
+}
+
+export function fingerprintOf(job, platform) {
+  const step = (job.steps ?? [])[0]?.name ?? 'no-failed-step';
+  const key = [platform, jobKindOf(job), normalizeLine(step), failureHeadline(job).text].join('|');
+  return createHash('sha256').update(key).digest('hex').slice(0, 16);
+}
+
+export function scopeOf(branch, platform, job) {
+  return `${branch}|${platform}|${jobKindOf(job)}`;
+}
+
+function splitScope(scope) {
+  const [branch, platform, ...kind] = String(scope).split('|');
+  return { branch, platform, kind: kind.join('|') };
+}
+
+// ---------------------------------------------------------------------------
+// Observations
+// ---------------------------------------------------------------------------
+
+/**
+ * Wrap a `ci-analysis-<run>.json` artifact (or its `.analysis`) as an observation.
+ * `jobs` (optional, [{name, conclusion, labels}]) is the full job list: it is the only
+ * thing that can prove a particular platform/job passed, so only an observation that
+ * carries it can close an episode.
+ */
+export function observationFromArtifact(artifact, { jobs } = {}) {
+  const a = artifact?.analysis ?? artifact;
+  if (!a?.run?.id) throw new Error('observer artifact has no run.id');
+  const run = a.run;
+  return {
+    run: {
+      id: Number(run.id),
+      attempt: Number(run.run_attempt ?? 1),
+      conclusion: run.conclusion,
+      head_sha: run.head_sha,
+      head_branch: run.head_branch,
+      event: run.event,
+      html_url: run.html_url,
+      workflow_id: run.workflow_id,
+      repository_full_name: run.repository_full_name,
+      head_repository_full_name: run.head_repository_full_name,
+    },
+    jobs,
+    analysis: a,
+  };
+}
+
+const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
+
+function quarantineReason(run, { repo, workflowId, events }) {
+  if (run.workflow_id != null && Number(run.workflow_id) !== Number(workflowId)) return 'other-workflow';
+  if (run.event != null && !events.includes(run.event)) return `event-not-authoritative:${run.event}`;
+  if (run.repository_full_name != null && run.repository_full_name !== repo) return 'other-repository';
+  if (run.head_repository_full_name != null && run.head_repository_full_name !== (run.repository_full_name ?? repo)) {
+    return 'fork-run';
+  }
+  return null;
+}
+
+function baselineFor({ run, knownRuns, cls, bisect, isAncestor }) {
+  // Latest authoritative whole-run success on the branch before this run (mirrors
+  // ci.last_known_good). Run ids are monotonic in time, so they stand in for
+  // first_seen_at in a replay. With ancestry available, a green that is not an
+  // ancestor of the head (rewritten branch) cannot be a lower bound of the range.
+  const candidates = knownRuns
+    .filter((r) => r.branch === run.head_branch && r.conclusion === 'success' && r.run_id < run.id)
+    .sort((a, b) => b.run_id - a.run_id);
+  const lastGood = candidates.find((r) => !isAncestor || isAncestor(r.head_sha, run.head_sha)) ?? null;
+  const unverified = lastGood
+    ? knownRuns.filter(
+        (r) =>
+          r.branch === run.head_branch &&
+          r.run_id > lastGood.run_id &&
+          r.run_id < run.id &&
+          r.conclusion !== 'success' &&
+          r.conclusion !== 'failure'
+      )
+    : [];
+  const claimed = bisect?.firstBadCommit;
+  const nextExperiment =
+    cls === 'infrastructure'
+      ? 'Re-run the same SHA on a fresh runner and compare worker/cpu counts, wall time and the terminal log lines.'
+      : cls === 'unknown'
+        ? 'Controlled A/B: run the failing step at the last green SHA and at the head SHA on the same runner class; bisect only on a failure-specific predicate.'
+        : cls === 'derived'
+          ? 'Resolve the failing source jobs; this aggregate follows them.'
+          : 'Obtain a complete verdict for this job before attributing anything.';
+  return {
+    lastGreenRun: lastGood?.run_id ?? null,
+    lastGreenSha: lastGood?.head_sha ?? null,
+    // The green is a whole-run verdict; that this exact job family ran and passed in
+    // it is NOT established by the observer artifact.
+    greenScope: 'whole-run',
+    candidateRange: lastGood ? `${lastGood.head_sha}..${run.head_sha}` : null,
+    interveningRunsWithoutVerdict: unverified.map((r) => r.run_id),
+    attribution: 'range-only',
+    bisectClaim: claimed ? { sha: claimed, status: 'unverified-observer-claim' } : null,
+    confidence: lastGood ? 'range' : 'none',
+    nextExperiment,
+  };
+}
+
+function classifyAll(analysis) {
+  const rows = (analysis?.nonSuccessJobs ?? []).map((job) => {
+    const platform = platformOf(job);
+    return { job, platform, ...classifyJob(job) };
+  });
+  // An aggregate job is only `derived` when a real source failure with captured
+  // evidence sits beside it in the same run; alone it is a coverage gap.
+  const hasSource = rows.some((r) => r.cls !== 'derived' && r.cls !== 'incomplete-coverage' && r.cls !== 'cancelled');
+  for (const r of rows) {
+    if (r.cls === 'derived' && !hasSource) {
+      r.cls = 'incomplete-coverage';
+      r.basis = 'aggregate-without-source-failure';
+    }
+  }
+  return rows;
+}
+
+function runCoverage(obs, rows) {
+  const { run, analysis } = obs;
+  const reasons = [];
+  if (run.conclusion === 'success') return { complete: true, reasons };
+  if (!NON_SUCCESS.has(run.conclusion)) reasons.push(`non-verdict-conclusion:${run.conclusion ?? 'none'}`);
+  if (run.conclusion === 'cancelled') reasons.push('run-cancelled');
+  if (run.conclusion === 'timed_out') reasons.push('run-timed-out');
+  if (!analysis) {
+    reasons.push('missing-observer-artifact');
+    return { complete: false, reasons };
+  }
+  if (rows.length === 0) reasons.push('no-failed-jobs-listed');
+  for (const r of rows) {
+    if (r.cls === 'cancelled') reasons.push(`job-cancelled:${r.job.name}`);
+    else if (r.cls === 'incomplete-coverage') reasons.push(`job-${r.basis}:${r.job.name}`);
+  }
+  const rs = analysis.push?.rangeStatus;
+  if (rs !== 'verified-push-boundary') reasons.push(`push-range-unverified:${rs ?? 'absent'}`);
+  return { complete: reasons.length === 0, reasons };
+}
+
+/**
+ * @param {object} input
+ * @param {string} input.repo
+ * @param {number} input.workflowId
+ * @param {Array<{run:object, jobs?:Array, analysis?:object}>} input.observations  one per (run, attempt)
+ * @param {{knownRuns?:Array, openEpisodes?:Array}} [input.ledger]  rows already in King
+ *   knownRuns: {run_id, head_sha, branch, conclusion, latest_attempt?, event?, workflow_id?}
+ *   openEpisodes: {id, scope_key, fingerprint, last_seen_run_id?}
+ * @param {number} [input.watermark]  highest run id already covered
+ * @param {Array<number|string>} [input.expectedRunIds]  every run the reconcile scan says exists
+ * @param {(a:string,b:string)=>boolean} [input.isAncestor]  git ancestry, injected
+ * @param {string[]} [input.events]  authoritative events (default push)
+ */
+export function planLedger(input) {
+  const { repo, workflowId } = input;
+  const events = input.events ?? DEFAULT_EVENTS;
+  const isAncestor = input.isAncestor;
+  const ledger = { knownRuns: [], openEpisodes: [], ...(input.ledger ?? {}) };
+  const findings = [];
+  const ops = [];
+
+  const authoritative = (r) =>
+    quarantineReason({ ...r, workflow_id: r.workflow_id, event: r.event }, { repo, workflowId, events }) === null;
+  const knownRuns = ledger.knownRuns.filter((r) => authoritative(r));
+
+  // Quarantine, then dedupe (run, attempt): prefer an observation with a final
+  // conclusion over an in-progress one, otherwise keep the first.
+  const seen = new Map();
+  for (const o of input.observations) {
+    const why = quarantineReason(o.run, { repo, workflowId, events });
+    if (why) {
+      findings.push({ kind: 'quarantined-observation', run: o.run.id, attempt: o.run.attempt, reason: why });
+      continue;
+    }
+    const key = `${o.run.id}/${o.run.attempt}`;
+    const prior = seen.get(key);
+    if (!prior) {
+      seen.set(key, o);
+    } else if (prior.run.conclusion == null && o.run.conclusion != null) {
+      seen.set(key, o);
+      findings.push({ kind: 'duplicate-observation', run: o.run.id, attempt: o.run.attempt, kept: 'final-conclusion' });
+    } else {
+      findings.push({ kind: 'duplicate-observation', run: o.run.id, attempt: o.run.attempt, kept: 'first' });
+    }
+  }
+  const all = [...seen.values()].sort((a, b) => a.run.id - b.run.id || a.run.attempt - b.run.attempt);
+
+  const latestAttempt = new Map(knownRuns.map((r) => [r.run_id, r.latest_attempt ?? 1]));
+  for (const o of all) latestAttempt.set(o.run.id, Math.max(latestAttempt.get(o.run.id) ?? 0, o.run.attempt));
+  const latestObs = new Map(all.filter((o) => o.run.attempt === latestAttempt.get(o.run.id)).map((o) => [o.run.id, o]));
+
+  // Known runs for baselines: the ledger plus this batch's latest attempts.
+  const known = new Map(knownRuns.map((r) => [r.run_id, r]));
+  for (const o of latestObs.values()) {
+    known.set(o.run.id, {
+      run_id: o.run.id,
+      head_sha: o.run.head_sha,
+      branch: o.run.head_branch,
+      conclusion: o.run.conclusion,
+    });
+  }
+  const baselineRuns = [...known.values()];
+
+  // Open episodes, replayed in run order. key -> {id|null, opOrdinal, scope, fp, lastSeen}
+  const open = new Map();
+  for (const e of ledger.openEpisodes) {
+    open.set(`${e.scope_key}\u0000${e.fingerprint}`, {
+      id: e.id,
+      opOrdinal: null,
+      scope: e.scope_key,
+      fp: e.fingerprint,
+      lastSeen: e.last_seen_run_id ?? 0,
+    });
+  }
+  const coverageByRun = new Map();
+
+  for (const obs of all) {
+    const { run, analysis } = obs;
+    const isLatest = run.attempt === latestAttempt.get(run.id);
+    ops.push({
+      fn: 'ci.record_attempt',
+      args: {
+        p_repo: repo,
+        p_workflow: workflowId,
+        p_run: run.id,
+        p_sha: run.head_sha,
+        p_branch: run.head_branch,
+        p_event: run.event,
+        p_attempt: run.attempt,
+        p_conclusion: run.conclusion ?? 'unknown',
+      },
+    });
+    if (!isLatest) findings.push({ kind: 'late-or-superseded-attempt', run: run.id, attempt: run.attempt });
+
+    if (run.conclusion === 'success') {
+      coverageByRun.set(run.id, { complete: true, reasons: [] });
+      if (isLatest) closeRepaired({ run, jobs: obs.jobs, open, ops, findings });
+      continue;
+    }
+    const rows = classifyAll(analysis);
+    const cov = runCoverage(obs, rows);
+    if (isLatest) coverageByRun.set(run.id, cov);
+    if (!analysis) continue;
+
+    for (const { job, platform, cls, basis } of rows) {
+      const scope = scopeOf(run.head_branch, platform, job);
+      const fp = fingerprintOf(job, platform);
+      const head = failureHeadline(job);
+      ops.push({
+        fn: 'ci.record_failure',
+        args: {
+          p_repo: repo,
+          p_workflow: workflowId,
+          p_run: run.id,
+          p_attempt: run.attempt,
+          p_job: job.name,
+          p_step: (job.steps ?? [])[0]?.name ?? '',
+          p_scope: scope,
+          p_fp: fp,
+          p_class: cls,
+          p_evidence: JSON.stringify({
+            jobId: job.id,
+            runUrl: run.html_url ?? null,
+            classBasis: basis,
+            evidenceStatus: job.failureEvidence?.status ?? null,
+            evidenceStrategy: job.failureEvidence?.strategy ?? null,
+            excerptSha256: sha256(evidenceText(job)),
+            headline: head.text.slice(0, 300),
+            headlineSource: head.source,
+          }),
+          p_baseline: JSON.stringify(
+            baselineFor({ run, knownRuns: baselineRuns, cls, bisect: analysis.bisect, isAncestor })
+          ),
+          p_summary: `${platform} ${jobKindOf(job)}: ${cls}`,
+        },
+      });
+      if (head.source === 'none' && EPISODE_CLASSES.has(cls)) {
+        findings.push({ kind: 'no-headline-fingerprint-is-coarse', scope, fingerprint: fp, run: run.id });
+      }
+      if (!EPISODE_CLASSES.has(cls)) continue;
+      if (!isLatest && (latestObs.get(run.id)?.run.conclusion ?? known.get(run.id)?.conclusion) === 'success') {
+        findings.push({ kind: 'superseded-failure-no-episode', run: run.id, attempt: run.attempt, fingerprint: fp });
+        continue;
+      }
+      // A failure older than a known green on a descendant commit is already repaired.
+      const repaired = isAncestor
+        ? baselineRuns.find(
+            (r) =>
+              r.branch === run.head_branch &&
+              r.conclusion === 'success' &&
+              r.run_id > run.id &&
+              !latestObs.has(r.run_id) &&
+              isAncestor(run.head_sha, r.head_sha)
+          )
+        : null;
+      if (repaired) {
+        findings.push({
+          kind: 'late-failure-already-repaired',
+          run: run.id,
+          fingerprint: fp,
+          greenRun: repaired.run_id,
+        });
+        continue;
+      }
+      const ek = `${scope}\u0000${fp}`;
+      const existing = open.get(ek);
+      if (existing) {
+        existing.lastSeen = Math.max(existing.lastSeen, run.id);
+        findings.push({ kind: 'recurring-fingerprint', scope, fingerprint: fp, run: run.id });
+      } else {
+        findings.push({ kind: 'new-signature', scope, fingerprint: fp, run: run.id, class: cls });
+      }
+      // open_episode is idempotent per open (scope, fingerprint): it extends
+      // last_seen_run_id on a recurrence, so it is emitted either way.
+      ops.push({ fn: 'ci.open_episode', args: { p_scope: scope, p_fp: fp, p_run: run.id } });
+      if (!existing) {
+        open.set(ek, { id: null, opOrdinal: ops.length - 1, scope, fp, lastSeen: run.id });
+      }
+    }
+    if (analysis.bisect?.firstBadCommit) {
+      findings.push({
+        kind: 'bisect-claim-not-attributed',
+        run: run.id,
+        sha: analysis.bisect.firstBadCommit,
+        inPushRange: (analysis.push?.commitsInPush ?? []).includes(analysis.bisect.firstBadCommit),
+      });
+    }
+  }
+
+  const watermark = advanceWatermark({
+    from: input.watermark ?? 0,
+    expected: (input.expectedRunIds ?? []).map(Number),
+    latestObs,
+    coverageByRun,
+    knownRuns,
+    isAncestor,
+  });
+  return { ops, findings, coverage: Object.fromEntries(coverageByRun), watermark };
+}
+
+// A repaired green: close an open episode only when this run is NEWER than the last
+// time the episode was seen AND job-level evidence shows the episode's platform and
+// job family succeeded in it. Without job-level evidence it is a candidate only.
+function closeRepaired({ run, jobs, open, ops, findings }) {
+  for (const [key, ep] of [...open]) {
+    const { branch, platform, kind } = splitScope(ep.scope);
+    if (branch !== run.head_branch) continue;
+    if (!(ep.lastSeen < run.id)) {
+      findings.push({
+        kind: 'green-not-newer-than-episode',
+        episode: ep.id ?? ep.fp,
+        run: run.id,
+        lastSeen: ep.lastSeen,
+      });
+      continue;
+    }
+    const proven = (jobs ?? []).some(
+      (j) => j.conclusion === 'success' && platformOf(j) === platform && jobKindOf(j) === kind
+    );
+    if (!proven) {
+      findings.push({
+        kind: 'episode-close-candidate-needs-job-level-evidence',
+        episode: ep.id ?? ep.fp,
+        scope: ep.scope,
+        run: run.id,
+      });
+      continue;
+    }
+    ops.push({
+      fn: 'ci.close_episode',
+      args: {
+        p_id: ep.id ?? { fromOpOrdinal: ep.opOrdinal },
+        p_evidence: `green ${platform} ${kind} in run ${run.id} attempt ${run.attempt} sha ${run.head_sha}`,
+      },
+    });
+    findings.push({ kind: 'episode-closed-by-green', episode: ep.id ?? ep.fp, run: run.id });
+    open.delete(key);
+  }
+}
+
+function advanceWatermark({ from, expected, latestObs, coverageByRun, knownRuns, isAncestor }) {
+  // Verdicts: this batch first, then runs only the ledger knows (their conclusion is
+  // all we have: success is complete, anything else is a gap).
+  const verdicts = new Map();
+  for (const r of knownRuns) {
+    verdicts.set(r.run_id, {
+      id: r.run_id,
+      sha: r.head_sha,
+      branch: r.branch,
+      conclusion: r.conclusion,
+      complete: r.conclusion === 'success',
+      reasons: r.conclusion === 'success' ? [] : [`ledger-known-conclusion:${r.conclusion ?? 'none'}`],
+    });
+  }
+  for (const [id, o] of latestObs) {
+    const cov = coverageByRun.get(id);
+    verdicts.set(id, {
+      id,
+      sha: o.run.head_sha,
+      branch: o.run.head_branch,
+      conclusion: o.run.conclusion,
+      complete: cov.complete,
+      reasons: cov.reasons,
+    });
+  }
+  const ids = [...new Set([...expected, ...verdicts.keys()])].filter((id) => id > from).sort((a, b) => a - b);
+  let mark = from;
+  for (const id of ids) {
+    const v = verdicts.get(id);
+    if (!v) return { runId: mark, blockedBy: { runId: id, reason: 'no-observation' } };
+    if (v.complete) {
+      mark = id;
+      continue;
+    }
+    // A gap is only closed by a LATER complete green run on the same branch whose
+    // head descends from this run's head: the commit's tests were then really run.
+    const covered =
+      isAncestor &&
+      [...verdicts.values()].some(
+        (later) =>
+          later.id > id &&
+          later.branch === v.branch &&
+          later.conclusion === 'success' &&
+          later.complete &&
+          isAncestor(v.sha, later.sha)
+      );
+    if (covered) {
+      mark = id;
+      continue;
+    }
+    return { runId: mark, blockedBy: { runId: id, reason: v.reasons.join(',') } };
+  }
+  return { runId: mark, blockedBy: null };
+}
+
+// ---------------------------------------------------------------------------
+// CLI: plan only. `node scripts/ci-ledger-shadow.mjs plan --repo R --workflow-id N a.json [b.json...]`
+// ---------------------------------------------------------------------------
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (cmd !== 'plan') {
+    process.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
+    return 2;
+  }
+  let repo;
+  let workflowId;
+  const files = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--repo') repo = rest[++i];
+    else if (rest[i] === '--workflow-id') workflowId = Number(rest[++i]);
+    else files.push(rest[i]);
+  }
+  if (!repo || !Number.isFinite(workflowId) || files.length === 0) {
+    process.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
+    return 2;
+  }
+  const observations = files.map((f) => observationFromArtifact(JSON.parse(readFileSync(f, 'utf8'))));
+  process.stdout.write(`${JSON.stringify(planLedger({ repo, workflowId, observations }), null, 2)}\n`);
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(main(process.argv.slice(2)));
+}
