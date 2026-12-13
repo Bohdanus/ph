@@ -17,10 +17,20 @@
  *  - concurrency adapts: +1 after `growAfter` clean completions, halved on a rate limit, bounded by `maxConcurrency`.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  authorConflict,
+  chunkTag,
+  digestOf,
+  mergeChunkVerdicts,
+  parseVerdict,
+  renderPrompt,
+  sha256,
+} from './review-packet.mjs';
+import { ingestInbox } from './review-inbox.mjs';
+import { MAX_AUTO_VOIDS } from './review-journal.mjs';
+import { loadPacket, savePacket } from './review-store.mjs';
 
-import { authorConflict, chunkTag, mergeChunkVerdicts, parseVerdict, renderPrompt, sha256 } from './review-packet.mjs';
+export { loadPacket, savePacket };
 
 export const MIN_CONCURRENCY = 1;
 export const MAX_CONCURRENCY = 16;
@@ -28,34 +38,10 @@ export const DEFAULT_GROW_AFTER = 10;
 export const DEFAULT_BREAKER_MS = 60 * 60 * 1000;
 // Longer than the pool's own hard kill (JOB_HARD_TIMEOUT_MS = 35 min), so the deadline never abandons a child that is still running.
 export const DEFAULT_CALL_TIMEOUT_MS = 36 * 60 * 1000;
-const PACKET_ID = /^[0-9a-f]{64}$/;
 export const RATE_LIMIT_PATTERN =
   /\b(?:429|402)\b|rate.?limit|quota|too many requests|insufficient (?:credit|balance)/i;
 /** A resolved route must at least look free; the pool's own zero-cost guard is the authority and this is a second lock. */
 export const DEFAULT_ROUTE_PATTERN = /(?::free\b|-free\b)/i;
-
-export function savePacket(dir, packet) {
-  const folder = join(dir, 'packets', packet.id);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const file = join(folder, 'packet.json');
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(packet), { mode: 0o600 });
-  renameSync(tmp, file);
-  return file;
-}
-
-export function loadPacket(dir, id, expectedDigest = null) {
-  if (!PACKET_ID.test(String(id))) throw new Error(`packet id ${String(id).slice(0, 20)} is not a sha256`);
-  const packet = JSON.parse(readFileSync(join(dir, 'packets', id, 'packet.json'), 'utf8'));
-  if (sha256(packet.key) !== id) throw new Error(`packet ${id} does not match its key`);
-  if (sha256(JSON.stringify([packet.key, packet.chunks])) !== packet.digest) {
-    throw new Error(`packet ${id} changed on disk (digest mismatch)`);
-  }
-  if (expectedDigest !== null && packet.digest !== expectedDigest) {
-    throw new Error(`packet ${id} does not match the digest the journal recorded (digest mismatch)`);
-  }
-  return packet;
-}
 
 export class Breaker {
   #openUntil = new Map();
@@ -108,14 +94,38 @@ export async function runController({
   }
   const run = { limit: concurrency, active: 0, peak: 0, clean: 0, cursor: 0, aborted: null };
   const intervals = [];
-  const summary = { canary: null, intervals, accepted: 0, failed: 0, discarded: 0, routeUse: {} };
+  const summary = { canary: null, intervals, accepted: 0, failed: 0, discarded: 0, voided: 0, routeUse: {}, inbox: [] };
+  // The controller is the journal's only writer: paid verdicts, adjudications and imported reviews reach it as inbox files.
+  const drainInbox = () => {
+    try {
+      summary.inbox.push(...ingestInbox(journal, dir));
+    } catch (error) {
+      // an unreadable inbox must not stop free reviews: report it and carry on
+      summary.inboxErrors = [...(summary.inboxErrors ?? []), String(error?.message ?? error)];
+    }
+  };
 
   const pickRoute = (packet) => {
+    // Slots of one ticket should not share a model when another is available ("prefer diversity"); the same model is
+    // used only when nothing else is usable, and each slot is still its own call with its own provenance.
+    const siblings = packet?.ticketKey
+      ? [...journal.packets().values()].filter((p) => p.ticketKey === packet.ticketKey && p.id !== packet.id && p.route)
+      : [];
+    const taken = new Set(siblings.map((p) => p.route));
+    let fallback = null;
     for (let i = 0; i < routes.length; i += 1) {
       const route = routes[(run.cursor + i) % routes.length];
       if (breaker.isOpen(route.name) || authorConflict(packet ?? { authors: [] }, route.model ?? route.name)) continue;
+      if (taken.has(route.name)) {
+        fallback ??= { route, index: i };
+        continue;
+      }
       run.cursor = (run.cursor + i + 1) % routes.length;
       return route;
+    }
+    if (fallback) {
+      run.cursor = (run.cursor + fallback.index + 1) % routes.length;
+      return fallback.route;
     }
     return null;
   };
@@ -169,8 +179,14 @@ export async function runController({
     const interval = { id: claim.id, code: claim.code, gen: claim.gen, route: route.name, start, end: null };
     intervals.push(interval);
     summary.routeUse[route.name] = (summary.routeUse[route.name] ?? 0) + 1;
-    journal.launched(claim.id, claim.gen, { route: route.name });
+    journal.launched(claim.id, claim.gen, {
+      route: route.name,
+      model: route.model ?? route.name,
+      costClass: 'free',
+      session: `${journal.agent}/e${journal.epoch}/${claim.id.slice(0, 12)}/g${claim.gen}`,
+    });
     const results = [];
+    const resolved = new Set();
     let failure = null;
     try {
       for (let i = 0; i < packet.chunks.length && !failure; i += 1) {
@@ -200,6 +216,7 @@ export async function runController({
           run.aborted = `route ${route.name} resolved to ${String(answer.route)}, which is not an allowed free route`;
           failure = { reason: 'route-not-free', rateLimited: false };
         } else {
+          resolved.add(answer.route);
           const parsed = parseVerdict(answer.text, packet.chunks[i], chunkTag(packet, i));
           if (!parsed.accepted) failure = { reason: `malformed: ${parsed.reason}`, rateLimited: false };
           else results.push(parsed);
@@ -223,9 +240,25 @@ export async function runController({
       run.clean = 0;
       return { claim, failure, parked: recorded.parked === true };
     }
-    const merged = { ...mergeChunkVerdicts(packet, results), route: route.name, digest: packet.digest };
+    const merged = {
+      ...mergeChunkVerdicts(packet, results),
+      route: route.name,
+      resolvedRoutes: [...resolved],
+      digest: packet.digest,
+    };
     const recorded = journal.recordVerdict(claim.id, claim.gen, merged);
     if (recorded.accepted) summary.accepted += 1;
+    // A free slot's BLOCKED or INCONCLUSIVE answer is not an acceptance and would leave the ticket stuck: run it again, a
+    // bounded number of times, under a new generation. PASS and CHANGES are never voided.
+    const live = recorded.accepted ? journal.packet(claim.id) : null;
+    if (
+      live?.slot &&
+      live.lane === 'free' &&
+      ['BLOCKED', 'INCONCLUSIVE'].includes(merged.verdict) &&
+      (live.voids ?? 0) < MAX_AUTO_VOIDS
+    ) {
+      if (journal.voidVerdict(claim.id, `auto-retry after ${merged.verdict}`).accepted) summary.voided += 1;
+    }
     run.clean += 1;
     if (run.clean >= growAfter && run.limit < maxConcurrency) {
       run.limit += 1;
@@ -237,6 +270,7 @@ export async function runController({
   const tasks = new Set();
   let blockedByBreakers = false;
   const skipped = new Set(); // packets only a currently-withdrawn route could review: left for a later run, not retried in a loop
+  drainInbox();
   for (;;) {
     while (run.active < run.limit && !run.aborted) {
       const claim = journal.claimNext({ exclude: skipped });
@@ -284,6 +318,7 @@ export async function runController({
     }
     if (tasks.size === 0) break;
     await Promise.race(tasks);
+    drainInbox();
   }
 
   const packets = [...journal.packets().values()];

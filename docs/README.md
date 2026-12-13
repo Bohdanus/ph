@@ -108,7 +108,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`FREE-COMPUTE-OPERATIONS.md`](FREE-COMPUTE-OPERATIONS.md)                                                 | Current free-runner setup, safe credential discovery, and provider-specific checks                   |
 | [`NIGHTLY-HARDENING.md`](NIGHTLY-HARDENING.md)                                                             | Bounded manual nightly hardening runner: sentinels, rotating theme, receipts, debt, no-push rules    |
 | [`REVIEW-QUEUE-PROPOSAL.md`](REVIEW-QUEUE-PROPOSAL.md)                                                     | Proposal, not applied: review leases, automatic ticket locks, backpressure, reviewer pool            |
-| [`REVIEW-CONTROLLER.md`](REVIEW-CONTROLLER.md)                                                             | Parallel free-reviewer controller (no schema): packets, journal, receipts                            |
+| [`REVIEW-CONTROLLER.md`](REVIEW-CONTROLLER.md)                                                             | Review controller (no schema): packets, journal, receipts, 4 free + 1 paid per-ticket gate           |
 | [`PUBLICATION-GUARD.md`](PUBLICATION-GUARD.md)                                                             | CI-aware main publication guard: outcomes, lease, anonymous CI reads, protected heavy gate           |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)                 | The problem-focused implementation plan for the durable replay authority cutover                     |
 | [`../.kilo/plans/archived-branches-recovery-index.md`](../.kilo/plans/archived-branches-recovery-index.md) | Archived branches with unreviewed patches: what to recover                                           |
@@ -195,17 +195,18 @@ and remaining unproven work.
 Three homes for an open defect, split by what broke. A defect goes in one of them, not in two —
 `handoffs/` is not one of them; it records a finished review.
 
-| Document                                                                                                                                           | Its one job                                                                           |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [`../HANDOFF.md`](../HANDOFF.md)                                                                                                                   | Open defects in the code                                                              |
-| [`../TEST-FLAKES.md`](../TEST-FLAKES.md)                                                                                                           | Intermittent and unreliable test behaviour                                            |
-| [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md)                                                                                               | Latent defects in the e2e suite's own code — none fails a current run                 |
-| [`handoffs/`](handoffs/)                                                                                                                           | One per branch review-and-merge, named `docs/handoffs/<branch>-<topic>.md`            |
-| [`handoffs/PEWORK-153-report.md`](handoffs/PEWORK-153-report.md)                                                                                   | Report for the filter intake: ADR audit, reproduced failures and the Invert slice     |
-| [`handoffs/loose-ends-audit-20261210.md`](handoffs/loose-ends-audit-20261210.md)                                                                   | Audit of chat loose ends and systemic findings, with the evidence standard used       |
-| [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps             |
-| [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                              |
-| [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch |
+| Document                                                                                                                                           | Its one job                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`../HANDOFF.md`](../HANDOFF.md)                                                                                                                   | Open defects in the code                                                                 |
+| [`../TEST-FLAKES.md`](../TEST-FLAKES.md)                                                                                                           | Intermittent and unreliable test behaviour                                               |
+| [`../e2e/OPEN_PROBLEMS.md`](../e2e/OPEN_PROBLEMS.md)                                                                                               | Latent defects in the e2e suite's own code — none fails a current run                    |
+| [`handoffs/`](handoffs/)                                                                                                                           | One per branch review-and-merge, named `docs/handoffs/<branch>-<topic>.md`               |
+| [`handoffs/PEWORK-153-report.md`](handoffs/PEWORK-153-report.md)                                                                                   | Report for the filter intake: ADR audit, reproduced failures and the Invert slice        |
+| [`handoffs/loose-ends-audit-20261210.md`](handoffs/loose-ends-audit-20261210.md)                                                                   | Audit of chat loose ends and systemic findings, with the evidence standard used          |
+| [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps                |
+| [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                                 |
+| [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch    |
+| [`handoffs/pework-355-review-controller-key-points-20261213.md`](handoffs/pework-355-review-controller-key-points-20261213.md)                     | Key points of the PEWORK-355 review-controller decision memo, and what has changed since |
 
 ## Not maintained here
 
