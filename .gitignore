@@ -73,6 +73,9 @@ playwright/.auth
 !.kilo/skills/ci-failure-mitigation/
 .kilo/skills/ci-failure-mitigation/*
 !.kilo/skills/ci-failure-mitigation/SKILL.md
+!.kilo/skills/claude-code-chat-history/
+.kilo/skills/claude-code-chat-history/*
+!.kilo/skills/claude-code-chat-history/SKILL.md
 !.kilo/skills/copilot-chat-history/
 .kilo/skills/copilot-chat-history/*
 !.kilo/skills/copilot-chat-history/SKILL.md
