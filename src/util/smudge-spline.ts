@@ -122,6 +122,23 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
   }
   const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (maxDabs - 1));
 
+  // The historical walk: no cap on the emitted list beyond the spacing estimate above, no finiteness checks.
+  return walkDabs(control, dabStep, minStep, null) as Dab[];
+};
+
+type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
+
+/**
+ * The arc-length walk shared by `emitStrokeDabs` and `emitStrokeDabsChecked`. With `strict` null it is exactly the
+ * historical walk. With a strict cap it additionally refuses (returns a failure name, never a partial list) when the
+ * next dab, or the final endpoint dab, would exceed `cap`, or when any geometry it computes is not finite.
+ */
+const walkDabs = (
+  control: readonly StrokePoint[],
+  dabStep: number,
+  minStep: number,
+  strict: { cap: number } | null
+): Dab[] | WalkFailure => {
   const first = control[0];
   const second = control[1];
   const last = control[control.length - 1];
@@ -161,9 +178,11 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
       }
 
       const chordLength = Math.hypot(sample[0] - previousX, sample[1] - previousY);
+      if (strict !== null && !Number.isFinite(chordLength)) return 'nonfinite-geometry';
       if (chordLength > 0) {
         const chordStartArc = arc;
         while (nextDabArc <= chordStartArc + chordLength + 1e-9) {
+          if (strict !== null && dabs.length >= strict.cap) return 'dab-cap-exceeded';
           const along = Math.min(1, Math.max(0, (nextDabArc - chordStartArc) / chordLength));
           dabs.push({
             x: previousX + (sample[0] - previousX) * along,
@@ -181,11 +200,91 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
     }
   }
 
+  if (strict !== null && !Number.isFinite(arc)) return 'nonfinite-geometry';
   if (arc - lastDabArc >= minStep * FINAL_DAB_MIN_FRACTION) {
+    if (strict !== null && dabs.length >= strict.cap) return 'dab-cap-exceeded';
     dabs.push({ x: last.x, y: last.y, step: arc - lastDabArc });
   }
 
   return dabs;
+};
+
+export type CheckedDabWalkOptions = DabWalkOptions;
+
+export type CheckedDabWalk =
+  | Readonly<{ kind: 'dabs'; dabs: Dab[] }>
+  | Readonly<{
+      kind: 'unsupported';
+      reason: 'invalid-options' | 'nonfinite-geometry' | 'dab-cap-exceeded';
+      detail: string;
+    }>;
+
+const unsupported = (
+  reason: Extract<CheckedDabWalk, { kind: 'unsupported' }>['reason'],
+  detail: string
+): CheckedDabWalk => ({
+  kind: 'unsupported',
+  reason,
+  detail,
+});
+
+/**
+ * `emitStrokeDabs` with the hard `maxDabs` cap actually enforced, for a caller that must not receive a stroke longer
+ * than it budgeted. The historical function only WIDENS the step from the straight control-polygon length, so a curved
+ * path (whose true arc is longer) or the final endpoint dab can still exceed `maxDabs`, and a non-finite option or a
+ * coordinate whose lengths overflow can make the walk loop forever. This entry point instead:
+ * - validates every option it is given (a bad one is `invalid-options`, not silently replaced by a default);
+ * - never returns more than `maxDabs` dabs, counting the final endpoint, and refuses a `maxDabs` above
+ *   `SMUDGE_MAX_DABS` so the cap is also a bound on memory;
+ * - checks that every length it computes is finite;
+ * - returns a typed `unsupported` result, never a truncated or partial stroke, when any of that fails.
+ * When it returns `dabs` they are exactly what `emitStrokeDabs` returns for the same input. `emitStrokeDabs` itself is
+ * unchanged, so existing strokes replay bit-for-bit.
+ */
+export const emitStrokeDabsChecked = (
+  points: readonly StrokePoint[],
+  options: CheckedDabWalkOptions
+): CheckedDabWalk => {
+  const positive = (value: number | undefined): boolean => value === undefined || (Number.isFinite(value) && value > 0);
+  if (!Number.isFinite(options.diameter)) return unsupported('invalid-options', 'diameter must be a finite number');
+  if (!positive(options.spacing)) return unsupported('invalid-options', 'spacing must be a finite number above 0');
+  if (!positive(options.minStep)) return unsupported('invalid-options', 'minStep must be a finite number above 0');
+  const requestedCap = options.maxDabs ?? SMUDGE_MAX_DABS;
+  if (!Number.isFinite(requestedCap) || requestedCap < 2) {
+    return unsupported('invalid-options', 'maxDabs must be a finite number of at least 2');
+  }
+  // The cap is also the allocation bound, so a caller cannot ask for an unbounded one.
+  if (requestedCap > SMUDGE_MAX_DABS) {
+    return unsupported('invalid-options', `maxDabs must not exceed SMUDGE_MAX_DABS (${SMUDGE_MAX_DABS})`);
+  }
+  const cap = Math.floor(requestedCap);
+
+  const control = sanitizePoints(points);
+  if (control.length === 0) return { kind: 'dabs', dabs: [] };
+  if (control.length === 1) return { kind: 'dabs', dabs: [{ x: control[0].x, y: control[0].y, step: 0 }] };
+
+  const diameter = Math.max(1, options.diameter);
+  const spacing = options.spacing ?? SMUDGE_DEFAULT_SPACING;
+  const minStep = options.minStep ?? SMUDGE_MIN_STEP_PX;
+  let estimatedLength = 0;
+  for (let index = 1; index < control.length; index++) {
+    estimatedLength += Math.hypot(control[index].x - control[index - 1].x, control[index].y - control[index - 1].y);
+  }
+  const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (cap - 1));
+  if (!Number.isFinite(dabStep) || !Number.isFinite(estimatedLength)) {
+    return unsupported('nonfinite-geometry', 'the path length or the dab step is not finite');
+  }
+
+  const walked = walkDabs(control, dabStep, minStep, { cap });
+  if (typeof walked === 'string') {
+    return unsupported(
+      walked,
+      walked === 'dab-cap-exceeded'
+        ? `the walk needs more than ${cap} dabs, including the final endpoint`
+        : 'a length computed along the path is not finite'
+    );
+  }
+  return { kind: 'dabs', dabs: walked };
 };
 
 /**
