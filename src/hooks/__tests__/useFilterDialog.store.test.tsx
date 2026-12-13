@@ -69,7 +69,7 @@ type Probe = {
 type Harness = { current: Probe };
 
 /** What a test passes the dialog besides the fixed options: the GPU probe and the CPU size limit. */
-let dialogOptions: { gpuAvailable?: () => boolean; cpuMaxPixels?: number } = {};
+let dialogOptions: { gpuAvailable?: () => boolean; gpuMaxSide?: () => number | null; cpuMaxPixels?: number } = {};
 /** The filter the dialog opens for: Gaussian Blur unless a test names another. */
 let dialogType: RegisteredFilterType = 'blur.gaussian';
 
@@ -515,6 +515,29 @@ describe('the session owns only the preview it installed', () => {
     expect(runs).toEqual([]);
     expect(actions(result)).toEqual(history);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // PEWORK-325 (review of PEWORK-245): WebGL2 is available, but the layer has a side over the GPU's texture limit, so
+  // the runner would hand it to the CPU reference on the main thread. It is refused like a missing WebGL2.
+  it('with WebGL2 a raster with a side over the GPU texture limit is refused: nothing runs, OK records nothing', async () => {
+    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 50, cpuMaxPixels: 100 };
+    const { result, a } = openDialog({ layerSize: { width: 64, height: 48 } });
+    runs.length = 0;
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status?.code).toBe('needs-gpu');
+    const history = actions(result);
+    expect(codeOf(await ok(result))).toBe('needs-gpu');
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('with WebGL2 a raster whose sides fit the GPU texture limit still previews', () => {
+    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 64, cpuMaxPixels: 100 };
+    const { result, a } = openDialog({ layerSize: { width: 64, height: 48 } });
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    expect(dialog(result).status).toBeNull();
   });
 
   it('without WebGL2 a raster within the CPU limit still previews and commits', async () => {
