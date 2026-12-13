@@ -231,6 +231,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -263,6 +264,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -294,6 +296,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
@@ -325,6 +328,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
 | `engine/export-format-decisions.md`          | Export format decisions (PEWORK-160): TIFF 32-bit float, BigTIFF, alpha, CMYK and JPEG XL verdicts with a measured reader matrix        |
+| `briefs/color-range.md`                      | Color Range brief (PEWORK-129): Lab and legacy metrics, fuzzy coverage, tiled components, label budget                                  |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
