@@ -26,6 +26,18 @@
  * the default 1e-3 does: it fixes the LEVEL (the mean of the prior) and keeps the system positive
  * definite, but L smooths the rest away (measured: a 0.2..0.8 ramp prior comes back nearly flat).
  * Raise `anchorWeight` (0.1 to 1) if the prior itself should survive.
+ * In practice a component is unconstrained only when the trimap has no definite pixel at all: any other
+ * component touches a known pixel. A region bordered only by ONE class is not unconstrained, it is
+ * pulled to that class (alpha = 1 for sky enclosed by hair); `softAnchors` is the remedy for that.
+ *
+ * SOFT ANCHORS (optional, `MattingOptions.softAnchors`). Per unknown pixel a stiffness `weight[u]` and a
+ * `target[u]`: the energy sum weight (alpha - target)^2 is added, i.e. `diag(weight)` on the operator,
+ * the preconditioner diagonal and `weight * target` on the right-hand side. It stays symmetric positive
+ * semidefinite, so CG is unchanged. Interaction with the weak anchor above: a flagged pixel whose soft
+ * weight is positive and at least `anchorWeight` loses its weak anchor (the soft one fixes its level and
+ * the prior does not bias it); a softer one keeps both. `unconstrainedCount` is unaffected. Producing the
+ * arrays (non-local KNN bridging over the Oklab-and-position feature) is `matting-knn.ts`. Without the
+ * option nothing in the solve changes.
  *
  * SOLVER. Diagonal-preconditioned CG with a relative and an absolute residual criterion, an
  * iteration cap and an explicit breakdown status. A non-positive or non-finite p.Ap is reported as
@@ -74,7 +86,24 @@ export interface MattingOptions {
   prior?: ArrayLike<number>;
   /** Weight of the anchor on unconstrained components. Default 1e-3. */
   anchorWeight?: number;
+  /**
+   * Per-unknown-pixel soft anchors (for example from `buildKnnSoftAnchors`). Default none: the code path
+   * and the result are then exactly those of a solve without the option.
+   */
+  softAnchors?: MattingSoftAnchors;
   signal?: AbortSignal;
+}
+
+/**
+ * The energy `sum_u weight[u] * (alpha_u - target[u])^2` added to the matting energy. Both arrays have one
+ * entry per UNKNOWN pixel, in ascending pixel-index order (the order of `MattingOperator.unknown`); the
+ * length is checked against the trimap. `weight` is finite and >= 0, `target` finite (an alpha, so
+ * normally in [0, 1]). It adds `diag(weight)` to the operator and `weight * target` to the right-hand
+ * side, which keeps the system symmetric positive semidefinite for conjugate gradients.
+ */
+export interface MattingSoftAnchors {
+  readonly weight: ArrayLike<number>;
+  readonly target: ArrayLike<number>;
 }
 
 export type MattingStatus = 'converged' | 'max-iterations' | 'breakdown' | 'cancelled' | 'trivial';
@@ -501,6 +530,27 @@ export const createMattingOperator = (
   return { unknown, apply, diagonal, stats };
 };
 
+/** Validated Float64 copies of `MattingOptions.softAnchors`, one entry per unknown pixel. */
+const readSoftAnchors = (
+  soft: MattingSoftAnchors,
+  unknownCount: number
+): { readonly weight: Float64Array; readonly target: Float64Array } => {
+  if (soft.weight.length !== unknownCount || soft.target.length !== unknownCount) {
+    throw new RangeError('matting: softAnchors weight and target length must equal the unknown pixel count');
+  }
+  const weight = new Float64Array(unknownCount);
+  const target = new Float64Array(unknownCount);
+  for (let u = 0; u < unknownCount; u++) {
+    const w = soft.weight[u];
+    const t = soft.target[u];
+    if (!(w >= 0) || !Number.isFinite(w)) throw new RangeError('matting: softAnchors weight must be finite and >= 0');
+    if (!Number.isFinite(t)) throw new RangeError('matting: softAnchors target must be finite');
+    weight[u] = w;
+    target[u] = t;
+  }
+  return { weight, target };
+};
+
 /** Unknown pixels whose connected unknown component (reach 2) has no known pixel within reach 2. */
 const findUnconstrained = (trimap: Uint8Array, width: number, height: number): Uint8Array => {
   const count = width * height;
@@ -568,6 +618,7 @@ export const solveMatting = (input: MattingInput, options: MattingOptions = {}):
     }
   }
   const unknown = Int32Array.from(unknownList);
+  const soft = options.softAnchors ? readSoftAnchors(options.softAnchors, unknown.length) : null;
   if (unknown.length === 0) {
     return { alpha, status: 'trivial', iterations: 0, relativeResidual: 0, unknownCount: 0, unconstrainedCount: 0 };
   }
@@ -580,26 +631,37 @@ export const solveMatting = (input: MattingInput, options: MattingOptions = {}):
     const raw = options.prior ? options.prior[unknown[u]] : 0.5;
     priorValue[u] = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
     if (unconstrainedFlags[unknown[u]]) {
-      anchor[u] = anchorWeight;
+      // A soft anchor at least as stiff as the weak one takes over the level of that pixel, so the weak
+      // pull towards the prior does not bias it. The pixel is still counted: the count describes the
+      // trimap, not the anchors.
+      if (!soft || !(soft.weight[u] > 0 && soft.weight[u] >= anchorWeight)) anchor[u] = anchorWeight;
       unconstrainedCount++;
     }
+  }
+  // Total diagonal stiffness per unknown pixel: the weak anchor plus the soft anchor. Without soft
+  // anchors this IS the `anchor` array, so every operation below is the one that was always there.
+  let pointwise = anchor;
+  if (soft) {
+    pointwise = new Float64Array(unknown.length);
+    for (let u = 0; u < unknown.length; u++) pointwise[u] = anchor[u] + soft.weight[u];
   }
 
   const operator = createMattingOperator(rgb, width, height, unknown, epsilon);
   const rhs = new Float64Array(unknown.length);
   operator.apply(new Float64Array(unknown.length), rhs, known);
   for (let u = 0; u < unknown.length; u++) rhs[u] = -rhs[u] + anchor[u] * priorValue[u];
+  if (soft) for (let u = 0; u < unknown.length; u++) rhs[u] += soft.weight[u] * soft.target[u];
 
   const diag = operator.diagonal();
   const inverseDiagonal = new Float64Array(unknown.length);
   for (let u = 0; u < unknown.length; u++) {
-    const d = diag[u] + anchor[u];
+    const d = diag[u] + pointwise[u];
     inverseDiagonal[u] = d > 0 && Number.isFinite(d) ? 1 / d : 1;
   }
 
   const apply = (x: Float64Array, out: Float64Array): void => {
     operator.apply(x, out);
-    for (let u = 0; u < unknown.length; u++) out[u] += anchor[u] * x[u];
+    for (let u = 0; u < unknown.length; u++) out[u] += pointwise[u] * x[u];
   };
 
   const result = conjugateGradient(apply, rhs, inverseDiagonal, {

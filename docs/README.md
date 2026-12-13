@@ -84,6 +84,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                 | Traps that cost sessions time, and the command that avoids each                                      |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                       | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                         | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
+| [`implementation/ph-matting-knn.md`](implementation/ph-matting-knn.md)                                 | Non-local KNN soft anchors for the matting solver (PEWORK-296): loop baseline, model, cost, audit    |
 | [`implementation/ph-fade.md`](implementation/ph-fade.md)                                               | Fade arithmetic (PEWORK-249a): blend-then-mask utility, mode list, rounding, what is not built       |
 | [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                   | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
 | [`implementation/ph-gpu-verification-harness.md`](implementation/ph-gpu-verification-harness.md)       | Headless GPU harness (PEWORK-213): launch profiles, tolerance tiers, charts, leak audit, gaps        |
