@@ -385,7 +385,7 @@ export class WorkScheduler {
    */
   submit(spec: JobSpec): SubmitResult {
     this.#validateSpec(spec);
-    const tooLarge = this.#budget.exceedsCaps(this.#footprint(spec));
+    const tooLarge = this.#budget.exceedsRetainedCaps(this.#footprint(spec));
     if (tooLarge) return this.#refuse({ code: 'too-large', budget: tooLarge });
 
     const replaced = this.#supersedable(spec);
