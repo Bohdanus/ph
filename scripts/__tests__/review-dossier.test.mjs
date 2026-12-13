@@ -1388,6 +1388,12 @@ describe('D03: the same immutable inputs give the same digest; a changed input o
       reason: null,
     });
     expect(rejection(plain, expected)).toEqual({ ok: false, reason: 'scope-mismatch' });
+    // A cached value whose digest cannot even be recomputed (a hole, a function, a non-finite number) is tampered.
+    for (const unencodable of [[undefined], [() => 1], [Number.NaN]]) {
+      const broken = mutate(() => {});
+      broken.semantic.risks = unencodable;
+      expect(rejection(broken, expected)).toEqual({ ok: false, reason: 'tampered' });
+    }
   });
 });
 
