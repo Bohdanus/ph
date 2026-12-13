@@ -364,7 +364,7 @@ contributors with repository write access as trusted workflow authors.
   and are not all cross-validated on Windows. The script and focused steps set
   `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
-- `e2e`: headless Playwright on Linux (four shards), Windows (four shards), and macOS (two shards),
+- `e2e`: headless Playwright on Linux, Windows and macOS (eight shards each, so a shard stays small on the memory-bound macOS runner),
   with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
   `retries: 2` (three total attempts). `failOnFlakyTests`
   makes a test that passes only after a retry fail the job, so investigate it as a
@@ -377,7 +377,7 @@ contributors with repository write access as trusted workflow authors.
   Playwright retains its default sandbox when launching the browser. Windows CI installs
   under `ProgramFiles` so the sandbox can access the executable; local Windows installs
   use `LOCALAPPDATA`.
-- `e2e-skip-baseline`: downloads all ten Playwright report artifacts and compares
+- `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
