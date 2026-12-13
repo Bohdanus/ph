@@ -370,6 +370,25 @@ describe('anchoring and the failure contract', () => {
     expect(result.receipt.relativeResidual).toBeGreaterThan(1e-9);
   });
 
+  it('the work budget (unknowns x iterations) caps the iterations, and the smaller of it and maxIterations wins', () => {
+    const w = 50;
+    const h = 50;
+    const unknowns = (w - 2) * (h - 2);
+    const domain = uniformDomain(
+      w,
+      h,
+      maskOf(w, h, (x, y) => x > 0 && y > 0 && x < w - 1 && y < h - 1)
+    );
+    const boundary = Float64Array.from({ length: w * h }, (_, i) => (i % w) * 5);
+    const budget = solveWeighted(domain, { boundary, workBudget: unknowns * 3 });
+    expect(budget.receipt.iterations).toBe(3);
+    expect(budget.receipt.status).toBe('nonconverged');
+    const both = solveWeighted(domain, { boundary, workBudget: unknowns * 5, maxIterations: 2 });
+    expect(both.receipt.iterations).toBe(2);
+    // A budget below one iteration still allows one, so the solve always makes progress or says why not.
+    expect(solveWeighted(domain, { boundary, workBudget: 1 }).receipt.iterations).toBe(1);
+  });
+
   it('the receipt residual is the true residual of the returned field', () => {
     const w = 30;
     const h = 30;
