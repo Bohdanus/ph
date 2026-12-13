@@ -85,6 +85,11 @@ const REVIEWED = {
       'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
     patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
   },
+  'ci-bisect-hardening.test.mjs': {
+    scope:
+      'Throwaway git repositories and a bisect wrapper script are written only inside unique OS temporary directories created by the shared fixture and removed afterwards; spawned children are the bisect CLI with fixed arguments and bash running that temporary wrapper.',
+    patterns: `filesystem-write:writeFileSync=4 filesystem-write:chmodSync=1 subprocess:spawnSync=2`,
+  },
   'ci-issue-detect.test.mjs': {
     scope:
       'Report, source-dependency, and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
