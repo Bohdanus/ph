@@ -1,7 +1,13 @@
 import { BRUSH_SPACING_DEFAULT, clampBrushTipSettings, type BrushTipSettings } from '../util/brush-engine.ts';
 import { buildStrokeCoverage } from '../util/stroke-coverage.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
-import { applyToneToRgba8 } from '../util/scene-linear-tonal.ts';
+import {
+  applyToneToRgba8,
+  linearRgbToOklab,
+  oklabToOklch,
+  skinProtection,
+  srgb8ToLinear,
+} from '../util/scene-linear-tonal.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -130,6 +136,16 @@ export type SpongeToolArgs = {
    * document cannot change it. Only the literal `true` opts in; any other value is the legacy path.
    */
   sceneLinear?: boolean;
+  /**
+   * Saturate adds less chroma to colours in the skin hue window (`skinProtection` in
+   * `src/util/scene-linear-tonal.ts`: 0.35 of the amount at the centre of the window, the full amount far from it).
+   * Works in both models. Desaturate ignores it.
+   *
+   * OPTIONAL and OFF by default, for the same replay reason as `sceneLinear`: a stroke recorded before this field
+   * existed has no value, and only the literal `true` turns it on, so replaying an old document cannot change it.
+   * This is the app's own rule; Adobe's Sponge pages mention skin tones but do not publish an algorithm.
+   */
+  protectSkin?: boolean;
 };
 
 export type SpongeToolSettings = Omit<SpongeToolArgs, 'points' | 'selection'>;
@@ -289,10 +305,24 @@ export const chromaHeadroom = (red: number, green: number, blue: number, luma: n
  * mode. `isSpongeMode` guards the `<select>`; nothing guards the persisted value, and this is
  * the guard.
  */
-export const chromaScale = (rgba: Rgba, mode: SpongeMode, amount: number, vibrance: boolean): Rgba => {
-  if (!(amount > 0)) return rgba;
+export const chromaScale = (
+  rgba: Rgba,
+  mode: SpongeMode,
+  rawAmount: number,
+  vibrance: boolean,
+  protectSkin = false
+): Rgba => {
+  if (!(rawAmount > 0)) return rgba;
   if (rgba.a === 0) return rgba;
   if (rgba.r === rgba.g && rgba.g === rgba.b) return rgba;
+
+  let amount = rawAmount;
+  if (protectSkin && mode === 'saturate') {
+    const hue = oklabToOklch(
+      linearRgbToOklab({ r: srgb8ToLinear(rgba.r), g: srgb8ToLinear(rgba.g), b: srgb8ToLinear(rgba.b) })
+    ).h;
+    amount *= skinProtection(hue);
+  }
 
   const luma = spongeLuma(rgba.r, rgba.g, rgba.b);
 
@@ -347,7 +377,7 @@ const scalePaintedChroma = (
     if (!(paint > 0)) return;
 
     const rgba = readRgba(data, x, y, size.width);
-    const next = chromaScale(rgba, args.mode, spongeAmount(args.flow, paint), args.vibrance);
+    const next = chromaScale(rgba, args.mode, spongeAmount(args.flow, paint), args.vibrance, args.protectSkin === true);
     if (next === rgba) return;
 
     writeRgba(data, x, y, size.width, next);
@@ -376,6 +406,7 @@ const scalePaintedChromaLinear = (
     kind: 'sponge',
     mode: args.mode === 'saturate' ? 'saturate' : 'desaturate',
     avoidClipping: args.mode === 'saturate' && args.vibrance,
+    protectSkin: args.mode === 'saturate' && args.protectSkin === true,
     strength,
   });
 };

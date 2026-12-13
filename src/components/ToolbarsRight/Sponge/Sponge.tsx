@@ -136,6 +136,10 @@ const Sponge: React.FC<{}> = () => {
     patch({ vibrance: event.target.checked });
   };
 
+  const handleProtectSkinChange = (event: ChangeEvent<HTMLInputElement>) => {
+    patch({ protectSkin: event.target.checked });
+  };
+
   const handleSceneLinearChange = (event: ChangeEvent<HTMLInputElement>) => {
     patch({ sceneLinear: event.target.checked });
   };
@@ -189,6 +193,20 @@ const Sponge: React.FC<{}> = () => {
           <label className={CHECKBOX_LABEL_CLASS} htmlFor="sponge-vibrance">
             <input id="sponge-vibrance" type="checkbox" checked={args.vibrance} onChange={handleVibranceChange} />
             Vibrance
+          </label>
+        </div>
+      </div>
+
+      <div className={FIELD_CLASS}>
+        <div className={CAPTION_CLASS}>
+          <label className={CHECKBOX_LABEL_CLASS} htmlFor="sponge-protect-skin">
+            <input
+              id="sponge-protect-skin"
+              type="checkbox"
+              checked={args.protectSkin === true}
+              onChange={handleProtectSkinChange}
+            />
+            Protect skin tones
           </label>
         </div>
       </div>

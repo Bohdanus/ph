@@ -208,6 +208,30 @@ describe('Sponge toolbar', () => {
     });
   });
 
+  describe('Protect skin tones checkbox', () => {
+    it('is off when the field is missing or false, and on only for the literal true', () => {
+      const { unmount } = render(<Sponge />);
+      const off = screen.getByLabelText('Protect skin tones') as HTMLInputElement;
+      expect(off).toHaveAttribute('id', 'sponge-protect-skin');
+      expect(off).not.toBeChecked();
+      unmount();
+
+      mockGetToolArgs.mockReturnValue({ ...defaultSpongeArgs, protectSkin: true });
+      render(<Sponge />);
+      expect(screen.getByLabelText('Protect skin tones')).toBeChecked();
+    });
+
+    it('writes protectSkin through setToolArgs and leaves the other fields alone', () => {
+      render(<Sponge />);
+      fireEvent.click(screen.getByLabelText('Protect skin tones'));
+      expect(mockSetToolArgs).toHaveBeenCalledWith({
+        ...defaultSpongeArgs,
+        protectSkin: true,
+        toolName: 'sponge',
+      });
+    });
+  });
+
   describe('Size slider', () => {
     it('renders Size slider with correct bounds', () => {
       render(<Sponge />);
