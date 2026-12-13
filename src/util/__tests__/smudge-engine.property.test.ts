@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { smudgePickupRgba8InPlace } from '../../tools/smudgePickup.ts';
 import { smudgeDabs, type SmudgeBlendMode, type SmudgeEngineParams } from '../smudge-engine.ts';
+import { encodeLinearPremulToSrgb8Pixel } from '../smudge-linear-color.ts';
 import { emitStrokeDabs } from '../smudge-spline.ts';
 
 // Deterministic PRNG so a failing case can be replayed from its seed.
@@ -117,6 +118,36 @@ describe('smudge engine properties (seeded fuzz)', () => {
       void result;
     }
     expect(failures).toEqual([]);
+  }, 30_000);
+
+  it('encodes every smudged pixel to clean 8-bit bytes: no colour under an alpha byte of 0', () => {
+    // Guards the faint-alpha encode fix: a premultiplied alpha that rounds to byte 0 must be written
+    // as 0,0,0,0, never as colour bytes under alpha 0. The fuzz canvases carry alphas from 1e-5 to
+    // 0.004, so strokes leave many pixels in that faint band.
+    let faintEncoded = 0;
+    const dirty: string[] = [];
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const c = makeCase(seed);
+      if (c.params.sceneReferred) continue;
+      const touched = new Uint8Array(c.width * c.height);
+      smudgeDabs(
+        { width: c.width, height: c.height, data: c.data },
+        emitStrokeDabs(c.points, { diameter: c.params.diameter, spacing: 0.04 }),
+        { ...c.params, touched }
+      );
+      const bytes = new Uint8ClampedArray(4);
+      for (let pixel = 0; pixel < c.width * c.height; pixel += 1) {
+        if (touched[pixel] === 0) continue;
+        encodeLinearPremulToSrgb8Pixel(c.data, pixel * 4, bytes, 0);
+        if (bytes[3] !== 0) continue;
+        if (c.data[pixel * 4 + 3] > 0) faintEncoded += 1;
+        if (bytes[0] !== 0 || bytes[1] !== 0 || bytes[2] !== 0)
+          dirty.push(`seed ${seed} pixel ${pixel}: ${Array.from(bytes).join(',')} from alpha ${c.data[pixel * 4 + 3]}`);
+      }
+    }
+    // The property is only meaningful if the strokes really produced faint, non-zero alphas.
+    expect(faintEncoded).toBeGreaterThan(100);
+    expect(dirty.slice(0, 5)).toEqual([]);
   }, 30_000);
 
   it('is deterministic over random strokes', () => {
