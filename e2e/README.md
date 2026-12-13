@@ -543,8 +543,10 @@ Two more consequences of the same geometry, both of which have bitten a spec her
   cheap way to get a full-document layer (`GradientToolArea` also refuses to run
   on the bedrock layer at all).
 
-Only the Photopea PSD round-trip is declared `test.skip`; it depends on the external
-photopea.com. The `viewport-drawing.spec.ts` regression test is active. Its historical
+Only the Photopea PSD round-trip is an unconditional `test.skip`; it depends on the external
+photopea.com. The other `test.skip(...)` calls are conditional on a runtime capability
+(for example WebGPU), platform or device pixel ratio; one that skips on a CI runner must be a
+reviewed `skip-baseline.json` entry. The `viewport-drawing.spec.ts` regression test is active. Its historical
 intermittent capture issue remains open in `TEST-FLAKES.md` §12, but it is not skipped
 or waived.
 CI compares these identities with `skip-baseline.json` after collecting all three
