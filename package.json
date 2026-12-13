@@ -34,6 +34,7 @@
     "test:e2e:raw": "playwright test",
     "test:e2e:ui": "node scripts/e2e-run.mjs --ui",
     "test:e2e:debug": "node scripts/e2e-run.mjs --debug",
+    "test:e2e:leak-audit": "PH_LEAK_AUDIT=1 node scripts/e2e-run.mjs e2e/gpu-harness-leak-audit.spec.ts",
     "test:e2e:headed": "echo 'HEADED: a live window is on screen. Do not touch the mouse, keyboard or focus while it runs - your input reaches the page and shows up as a test failure. Use this to watch a visual/canvas issue, not to gate on a result.' && PLAYWRIGHT_ALLOW_HEADED=1 node scripts/e2e-run.mjs",
     "test:e2e:unit": "node scripts/ph-heavy.mjs test:e2e:unit -- vitest --run --config vitest.e2e.config.ts",
     "test:e2e:unit:coverage": "node scripts/ph-heavy.mjs test:e2e:unit:coverage -- vitest --run --coverage --config vitest.e2e.config.ts",

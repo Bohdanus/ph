@@ -124,7 +124,18 @@ export const STUDIO_FILTER_12MP_TEST_TIMEOUT_MS = 240_000;
  * strokes (about 90 ms each), runs 160 undos and 160 redos over a history that grows to 163 states
  * (about 100 ms each at the end), reads the whole 4 MP canvas back and collects garbage at every one of
  * its 20 checkpoints, then rewinds to the opening state, replays to the end and discards the document.
- * Measured at 2 to 2.5 minutes on macOS arm64 with Chrome 158 (a stroke or an undo or redo about 0.1 s); it has not been
- * timed on Linux or Windows, and the budget is four times what was measured.
+ * Measured at 2 to 2.5 minutes on macOS arm64 with Chrome 158 (a stroke or an undo or redo about 0.1 s). It has
+ * never finished on Linux or Windows: there its first `Runtime.queryObjects` did not return (see
+ * `leak-audit-cdp.ts`), so no timing exists for them.
+ *
+ * Three budgets, nested. `LEAK_AUDIT_CDP_CALL_TIMEOUT_MS` is the longest any one protocol call may take, and it is
+ * what turns a call that never returns into an error that names it. In the 1102 calls of a passing macOS run the
+ * slowest was a `Runtime.queryObjects` at 303 ms (average 160 ms; the next slowest method, a forced collection, took
+ * at most 45 ms), so 30 s is 100 times the worst healthy call, while the Linux CI hang was still pending after 553 s.
+ * `LEAK_AUDIT_BUDGET_MS` is the audit's own clock, three times the whole measured run (126 s) and under a third of
+ * the 20 minute CI shard limit: past it the run stops with an error that says where it was. The test timeout is that
+ * budget plus a minute, so the audit's own, labelled error always arrives before Playwright's anonymous one.
  */
-export const LEAK_AUDIT_TEST_TIMEOUT_MS = 600_000;
+export const LEAK_AUDIT_CDP_CALL_TIMEOUT_MS = 30_000;
+export const LEAK_AUDIT_BUDGET_MS = 360_000;
+export const LEAK_AUDIT_TEST_TIMEOUT_MS = LEAK_AUDIT_BUDGET_MS + 60_000;

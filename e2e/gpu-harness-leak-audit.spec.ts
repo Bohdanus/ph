@@ -23,6 +23,14 @@
  * held to ceilings derived from the measurement, so the test fails if the retention grows. The harness document
  * ("App finding B") shows that, in the Vite development server this audit runs against, most of them are held by
  * React's development-only `_debugStack`, not by an application cache.
+ *
+ * OPT-IN. This spec is not collected by a default `playwright test`: `playwright.config.ts` ignores it unless
+ * `PH_LEAK_AUDIT=1` is set (see `e2e/global-setup/opt-in-specs.ts`). On the pinned Chrome for Testing 156 on Linux
+ * and Windows its first `Runtime.queryObjects` never returned and took a CI shard past its budget; the audit has
+ * only ever been calibrated on macOS arm64. Run it with `npm run test:e2e:leak-audit`, or on a CI runner with
+ * `npm run test:e2e:mirror -- --spec e2e/gpu-harness-leak-audit.spec.ts --platform linux` (the focused workflow sets
+ * the variable). It never retries, and every protocol call, and the whole run, is time-bounded: see
+ * `helpers/leak-audit-cdp.ts`, which also explains what it records when a call does not answer.
  */
 import { writeFileSync } from 'node:fs';
 
@@ -53,83 +61,29 @@ import {
   type AuditStep,
   type RasterVerdict,
 } from './helpers/leak-audit';
+import {
+  WATCHED_CDP_EVENTS,
+  WATCHED_PAGE_EVENTS,
+  blankPageQueryObjectsProbe,
+  createAuditContext,
+  readDocumentCounts,
+  settledSnapshot,
+  watchEvents,
+  type BlankSession,
+  type CdpSend,
+  type EventSource,
+  type StallProbe,
+} from './helpers/leak-audit-cdp';
 import { clickToolButton } from './helpers/toolbar-helpers';
-import { LEAK_AUDIT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { LEAK_AUDIT_BUDGET_MS, LEAK_AUDIT_CDP_CALL_TIMEOUT_MS, LEAK_AUDIT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
-/** How long the page may take to stop changing, and how long the canvas may take to show a state. */
-const SETTLE_TIMEOUT_MS = 20_000;
+/** How long the canvas may take to show a state, and the gap between two looks at it. */
 const SETTLE_POLL_MS = 250;
 const RASTER_TIMEOUT_MS = 10_000;
 /** Undo/redo rounds allowed before the page must have stopped changing, and the size of the measured batches. */
 const MAX_REPLAY_ROUNDS = 8;
 const CHURN_BATCHES = 3;
 const CHURN_ROUNDS_PER_BATCH = 10;
-
-type CdpSession = Awaited<ReturnType<ReturnType<Page['context']>['newCDPSession']>>;
-
-async function liveObjects(cdp: CdpSession, constructorName: string): Promise<number> {
-  const prototype = await cdp.send('Runtime.evaluate', { expression: `${constructorName}.prototype` });
-  const objectId = prototype.result.objectId;
-  if (!objectId) throw new Error(`${constructorName}.prototype has no object id`);
-  try {
-    const instances = await cdp.send('Runtime.queryObjects', { prototypeObjectId: objectId });
-    try {
-      const length = await cdp.send('Runtime.callFunctionOn', {
-        objectId: instances.objects.objectId!,
-        functionDeclaration: 'function() { return this.length; }',
-        returnByValue: true,
-      });
-      return length.result.value as number;
-    } finally {
-      await cdp.send('Runtime.releaseObject', { objectId: instances.objects.objectId! });
-    }
-  } finally {
-    await cdp.send('Runtime.releaseObject', { objectId });
-  }
-}
-
-/** One reading: a forced collection first, so only what is still referenced is counted. */
-async function readSnapshot(page: Page, cdp: CdpSession): Promise<AuditSnapshot> {
-  await cdp.send('HeapProfiler.collectGarbage');
-  const heap = await cdp.send('Runtime.getHeapUsage');
-  const counters = await cdp.send('Memory.getDOMCounters');
-  const dom = await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll('li[title="Click to go back to this state"]'));
-    return {
-      canvases: document.querySelectorAll('canvas').length,
-      rows: rows.length,
-      current: rows.findIndex((row) => row.querySelector('[title="Current state"]') !== null),
-    };
-  });
-  return {
-    heapUsedBytes: heap.usedSize,
-    domNodes: counters.nodes,
-    listeners: counters.jsEventListeners,
-    domCanvases: dom.canvases,
-    liveHtmlCanvas: await liveObjects(cdp, 'HTMLCanvasElement'),
-    liveOffscreenCanvas: await liveObjects(cdp, 'OffscreenCanvas'),
-    liveImageBitmap: await liveObjects(cdp, 'ImageBitmap'),
-    historyRows: dom.rows,
-    currentFromTop: dom.current,
-  };
-}
-
-/** Reads until two consecutive readings agree on everything but the heap size: the page has stopped changing. */
-async function settledSnapshot(page: Page, cdp: CdpSession, what: string): Promise<AuditSnapshot> {
-  const deadline = Date.now() + SETTLE_TIMEOUT_MS;
-  let previous = await readSnapshot(page, cdp);
-  for (;;) {
-    await page.waitForTimeout(SETTLE_POLL_MS);
-    const next = await readSnapshot(page, cdp);
-    if (snapshotKey(next) === snapshotKey(previous)) return next;
-    if (Date.now() > deadline) {
-      throw new Error(
-        `${what}: the page did not stop changing in ${SETTLE_TIMEOUT_MS} ms: ${snapshotKey(previous)} then ${snapshotKey(next)}`
-      );
-    }
-    previous = next;
-  }
-}
 
 /** Runs the oracle over the whole canvas, inside the page: the 16 MB raster never leaves it. */
 async function readRasterVerdict(page: Page, visible: readonly number[]): Promise<RasterVerdict> {
@@ -185,6 +139,10 @@ const report: Record<string, unknown> = {};
 const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 
 test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)', () => {
+  // A hang is deterministic, and failOnFlakyTests makes a pass after a retry a failure anyway: a retry would only
+  // repeat the whole budget. CI retries every other test twice; this one is not run twice.
+  test.describe.configure({ retries: 0 });
+
   // Playwright requires the first parameter of a hook to be an object pattern, even when it takes no fixture.
   // eslint-disable-next-line no-empty-pattern
   test.afterEach(async ({}, testInfo: TestInfo) => {
@@ -221,6 +179,51 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     const cdp = await context.newCDPSession(page);
     await cdp.send('Runtime.enable');
     await cdp.send('HeapProfiler.enable');
+    await cdp.send('Inspector.enable');
+    const send: CdpSend = (method, params) => cdp.send(method as never, params as never);
+
+    // Every reading goes through this: each protocol call is time-bounded and logged, the whole audit has a budget,
+    // and when a call does not answer these probes say whether the page, the call or the browser build is stuck.
+    const openBlankPage = async (): Promise<BlankSession> => {
+      const blank = await context.newPage();
+      const session = await context.newCDPSession(blank);
+      await session.send('Runtime.enable');
+      return { send: (method, params) => session.send(method as never, params as never), close: () => blank.close() };
+    };
+    const stallProbes = (): StallProbe[] => [
+      {
+        name: 'same page, Runtime.evaluate(1 + 1)',
+        run: async () =>
+          (await cdp.send('Runtime.evaluate', { expression: '1 + 1', returnByValue: true })).result.value,
+      },
+      { name: 'same page, page.evaluate(performance.now())', run: () => page.evaluate(() => performance.now()) },
+      { name: 'same page, Runtime.getHeapUsage', run: () => cdp.send('Runtime.getHeapUsage') },
+      {
+        name: 'browser, Browser.getVersion',
+        run: async () => {
+          const session = await browser.newBrowserCDPSession();
+          try {
+            return (await session.send('Browser.getVersion')).product;
+          } finally {
+            await session.detach().catch(() => undefined);
+          }
+        },
+      },
+      blankPageQueryObjectsProbe(openBlankPage, 'Map'),
+      blankPageQueryObjectsProbe(openBlankPage, 'HTMLCanvasElement'),
+    ];
+    const audit = createAuditContext({
+      send,
+      readDom: () => page.evaluate(readDocumentCounts),
+      pause: (ms) => page.waitForTimeout(ms),
+      budgetMs: LEAK_AUDIT_BUDGET_MS,
+      callTimeoutMs: LEAK_AUDIT_CDP_CALL_TIMEOUT_MS,
+      stallProbes,
+    });
+    watchEvents(cdp as unknown as EventSource, WATCHED_CDP_EVENTS, audit.log, 'cdp ');
+    watchEvents(page as unknown as EventSource, WATCHED_PAGE_EVENTS, audit.log, 'page ');
+    // The calls and events are written into the report from the start, so a run that fails or stalls reports them too.
+    Object.assign(report, { cdp: audit.log });
 
     // Resident memory of the whole browser process tree, from outside: ADVISORY. `ps` does not exist on Windows.
     let sampler: ProcessTreeSampler | null = null;
@@ -231,7 +234,7 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
       if (root) sampler = new ProcessTreeSampler(root.id);
     }
 
-    const baseline = await settledSnapshot(page, cdp, 'the empty document');
+    const baseline = await settledSnapshot(audit, 'the empty document');
     Object.assign(report, { chrome: browser.version(), platform: `${process.platform} ${process.arch}`, baseline });
     expect(baseline.historyRows, 'the new document opens with one history row').toBe(1);
     expect(baseline.currentFromTop).toBe(0);
@@ -262,13 +265,14 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     const checkpoints: AuditCheckpoint[] = [];
     const model = new HistoryModel();
     for (let block = 0; block < AUDIT_BLOCK_COUNT; block++) {
+      audit.budget.assertRemaining(`block ${block + 1}`);
       for (const step of blockSteps(block)) {
         await perform(step);
         model.apply(step);
       }
       const prediction = predictAfterBlocks(block + 1);
       expect(model.visible(), `block ${block + 1}: the model and the prediction agree`).toEqual(prediction.visible);
-      const snapshot = await settledSnapshot(page, cdp, `block ${block + 1}`);
+      const snapshot = await settledSnapshot(audit, `block ${block + 1}`);
       await expectRaster(page, prediction.visible, `block ${block + 1}`);
       checkpoints.push({ label: `block ${block + 1}`, visibleLayers: prediction.visible.length, snapshot });
       // Fail at the first bad block rather than after the whole run: these are exact, not statistical.
@@ -299,12 +303,13 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
       for (let i = 0; i < 5; i++) await redo();
     };
     let reference: AuditSnapshot | null = null;
-    let previousRound = await settledSnapshot(page, cdp, 'before the churn');
+    let previousRound = await settledSnapshot(audit, 'before the churn');
     let replayRounds = 0;
     while (reference === null && replayRounds < MAX_REPLAY_ROUNDS) {
       replayRounds++;
+      audit.budget.assertRemaining(`replay round ${replayRounds}`);
       await churnRound();
-      const round = await settledSnapshot(page, cdp, `replay round ${replayRounds}`);
+      const round = await settledSnapshot(audit, `replay round ${replayRounds}`);
       if (snapshotKey(round) === snapshotKey(previousRound)) reference = round;
       previousRound = round;
     }
@@ -315,8 +320,11 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     // Then three batches of ten rapid rounds (100 undos and redos each), one reading after each batch.
     const churnReadings: AuditSnapshot[] = [];
     for (let batch = 0; batch < CHURN_BATCHES; batch++) {
-      for (let round = 0; round < CHURN_ROUNDS_PER_BATCH; round++) await churnRound();
-      churnReadings.push(await settledSnapshot(page, cdp, `churn batch ${batch + 1}`));
+      for (let round = 0; round < CHURN_ROUNDS_PER_BATCH; round++) {
+        audit.budget.assertRemaining(`churn batch ${batch + 1}, round ${round + 1}`);
+        await churnRound();
+      }
+      churnReadings.push(await settledSnapshot(audit, `churn batch ${batch + 1}`));
     }
     const churn = judgeChurn(reference!, churnReadings, end.visible.length);
     Object.assign(report, {
@@ -343,8 +351,11 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     expect(interleaved.findings, 'checkpoints against the model and the early per-layer rate').toEqual([]);
 
     // 3. Rewind to the opening state: every layer gone, canvases back to the baseline, paper everywhere.
-    for (let i = 0; i < end.cursor; i++) await undo();
-    const rewound = await settledSnapshot(page, cdp, 'rewound');
+    for (let i = 0; i < end.cursor; i++) {
+      audit.budget.assertRemaining(`rewind, undo ${i + 1}`);
+      await undo();
+    }
+    const rewound = await settledSnapshot(audit, 'rewound');
     Object.assign(report, { rewound });
     expect(rewound.domCanvases, 'canvas elements after undoing every layer').toBe(baseline.domCanvases);
     expect(rewound.liveHtmlCanvas, 'no detached canvas after undoing every layer').toBe(baseline.domCanvases);
@@ -354,8 +365,11 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     expect(rewoundRaster.inkPixels, 'no ink anywhere').toBe(0);
 
     // 4. Replay to the newest state: the pixels and the canvas elements come back.
-    for (let i = 0; i < end.cursor; i++) await redo();
-    const restored = await settledSnapshot(page, cdp, 'restored');
+    for (let i = 0; i < end.cursor; i++) {
+      audit.budget.assertRemaining(`replay, redo ${i + 1}`);
+      await redo();
+    }
+    const restored = await settledSnapshot(audit, 'restored');
     Object.assign(report, { restored });
     expect(restored.domCanvases).toBe(baseline.domCanvases + 160);
     expect(restored.liveHtmlCanvas).toBe(restored.domCanvases);
@@ -368,7 +382,7 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
 
     // 5. Discard the document: what is countable must go back to the empty document.
     await newDocument(page, true);
-    const discarded = await settledSnapshot(page, cdp, 'after the discard');
+    const discarded = await settledSnapshot(audit, 'after the discard');
     const discard = judgeDiscard(baseline, discarded, DISCARD_CEILINGS);
 
     const peakResident = sampler ? await sampler.stop() : null;
