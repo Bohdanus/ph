@@ -14,6 +14,7 @@ import { usePointerPosition } from '../../../hooks/usePointerPosition.ts';
 import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { savePaintToolPreferences } from '../../../util/settings.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import type { Point } from '../../../contexts/general-types.ts';
 import type { ToolbarRightComponent } from '../types.ts';
@@ -138,12 +139,17 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
       const preset = PAINT_PRESETS[toolName].find((entry) => entry.label === event.target.value);
       if (!preset) return;
 
-      patchToolArgs(toolName, {
+      const presetSettings = {
         lineWidth: preset.lineWidth,
         alpha: preset.alpha,
         smoothing: preset.smoothing,
         blendMode: preset.blendMode,
-      });
+      };
+      // Selecting a preset deliberately replaces the global defaults as a complete
+      // set, even when some values already match this layer. Keep layer-local stroke
+      // state out of the singleton while preserving the live document-backed args.
+      setToolArgs({ ...args, ...presetSettings }, { persistSettings: false });
+      savePaintToolPreferences(toolName, presetSettings);
     };
 
     return (

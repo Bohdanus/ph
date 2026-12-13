@@ -68,6 +68,12 @@ export const MARQUEE_SIZE_MIN = 1;
 export const MARQUEE_SIZE_MAX = 2000;
 export const MARQUEE_SIZE_STEP = 1;
 
+export const isValidMarqueeRatio = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= MARQUEE_RATIO_MIN && value <= MARQUEE_RATIO_MAX;
+
+export const isValidMarqueeSize = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= MARQUEE_SIZE_MIN && value <= MARQUEE_SIZE_MAX;
+
 /**
  * How far the inscribed polygon may sit inside the true ellipse, in pixels.
  *

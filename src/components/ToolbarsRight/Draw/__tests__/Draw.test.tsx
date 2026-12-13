@@ -31,6 +31,12 @@ const pointerScale = vi.hoisted(() => ({ value: 1 }));
 const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
 const mockDispatch = vi.hoisted(() => vi.fn());
+const explicitDrawPresetWrite = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../../util/tool-settings-storage.ts', () => ({
+  scheduleExplicitDrawPresetSettingsStorageWrite: explicitDrawPresetWrite,
+  scheduleToolSettingsStorageWrite: vi.fn(),
+}));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState, mockDispatch],
@@ -188,6 +194,7 @@ describe('Draw toolbar', () => {
     resetState();
     resetToolArgs();
     mockSetToolArgs.mockClear();
+    explicitDrawPresetWrite.mockClear();
     drawSizeMock.mockClear();
     drawCreatorMock.mockClear();
     pointerScale.value = 1;
@@ -489,6 +496,28 @@ describe('Draw toolbar', () => {
       expect(getDashSlider()).toHaveValue('12');
       expect(getGapSlider()).toHaveValue('30');
       expect(screen.getByText('12px')).toBeInTheDocument();
+    });
+
+    it('persists a selected layer option that equals the cached Draw preset', () => {
+      savedDrawPerPen.pen = { alpha: 0.9, lineWidth: 10, lineDash: null };
+      resetToolArgs({ lineWidth: 24 });
+      render(<Draw />);
+
+      changeSize('10');
+
+      expect(savedDrawPerPen.pen.lineWidth).toBe(10);
+      expect(explicitDrawPresetWrite).toHaveBeenCalledWith('pen', { lineWidth: 10 }, {});
+    });
+
+    it('keeps the saved gap when the selected layer supplies a different dash pair', () => {
+      savedDrawPerPen['pen-dashed'] = { alpha: 0.9, lineWidth: 10, lineDash: [5, 30] };
+      resetToolArgs({ penType: 'pen-dashed', lineWidth: 10, alpha: 0.9, lineDash: [7, 44] });
+      render(<Draw />);
+
+      changeDash('8');
+
+      expect(lastToolArgs()).toMatchObject({ lineDash: [8, 44] });
+      expect(savedDrawPerPen['pen-dashed']).toEqual({ alpha: 0.9, lineWidth: 10, lineDash: [8, 30] });
     });
 
     it('replaces the gap component and keeps the dash', () => {

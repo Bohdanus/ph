@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Brush from '../../Brush/Brush.tsx';
 import Pencil from '../../Pencil/Pencil.tsx';
 import { PAINT_BLEND_MODES, PAINT_PRESETS, PAINT_SIZE_MAX, PAINT_SIZE_MIN } from '../../../../tools/brush.ts';
-import { defaultSettings } from '../../../../tools/settings.ts';
+import { defaultSettings, lastSavedSettings } from '../../../../tools/settings.ts';
 import type { PaintToolArgs } from '../../../../tools/draw.ts';
 
 const PREVIEW_WIDTH = 96;
@@ -28,6 +28,12 @@ const toolState = vi.hoisted(() => ({ initial: null as unknown }));
 
 const mockPatchToolArgs = vi.hoisted(() => vi.fn());
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
+const mockScheduleExplicitToolSettingsStorageWrite = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../../util/tool-settings-storage.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../util/tool-settings-storage.ts')>();
+  return { ...actual, scheduleExplicitToolSettingsStorageWrite: mockScheduleExplicitToolSettingsStorageWrite };
+});
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
 const devicePixelRatio = vi.hoisted(() => ({ value: 1 }));
 
@@ -44,8 +50,9 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
       const [toolArgs, setArgs] = useState(toolState.initial);
       return {
         toolArgs,
-        setToolArgs: (next: unknown) => {
-          mockSetToolArgs(next);
+        setToolArgs: (next: unknown, options?: { persistSettings?: boolean }) => {
+          if (options === undefined) mockSetToolArgs(next);
+          else mockSetToolArgs(next, options);
           toolState.initial = next;
           setArgs(next);
         },
@@ -134,8 +141,10 @@ describe.each([
   beforeEach(() => {
     resetState();
     resetToolArgs(toolName);
+    Object.assign(lastSavedSettings[toolName], defaultSettings[toolName]);
     mockPatchToolArgs.mockClear();
     mockSetToolArgs.mockClear();
+    mockScheduleExplicitToolSettingsStorageWrite.mockClear();
   });
 
   afterEach(() => {
@@ -310,15 +319,40 @@ describe.each([
     });
 
     it('applies all four settings of the chosen preset at once', () => {
+      const preset = PAINT_PRESETS[toolName][1];
+      const presetSettings = {
+        lineWidth: preset.lineWidth,
+        alpha: preset.alpha,
+        smoothing: preset.smoothing,
+        blendMode: preset.blendMode,
+      };
+      const savedAlpha = preset.alpha === 1 ? 0.45 : 1;
+      lastSavedSettings[toolName].alpha = savedAlpha;
+      const layerArgs = {
+        ...defaultSettings[toolName],
+        lineWidth: 37,
+        alpha: preset.alpha,
+        smoothing: preset.smoothing,
+        blendMode: preset.blendMode,
+        color: '#123456',
+        points: [{ x: 8, y: 9 }],
+      };
+      resetToolArgs(toolName, layerArgs);
+      storeState.color = '#123456';
       render(<Component />);
 
-      changePreset(PAINT_PRESETS[toolName][1].label);
+      changePreset(preset.label);
 
-      const preset = PAINT_PRESETS[toolName][1];
-      expect(lastPatch()).toEqual([
-        toolName,
-        { lineWidth: preset.lineWidth, alpha: preset.alpha, smoothing: preset.smoothing, blendMode: preset.blendMode },
-      ]);
+      expect(mockPatchToolArgs).not.toHaveBeenCalled();
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(
+        { ...layerArgs, ...presetSettings },
+        { persistSettings: false }
+      );
+      expect(lastSavedSettings[toolName]).toMatchObject(presetSettings);
+      expect(lastSavedSettings[toolName].alpha).not.toBe(savedAlpha);
+      expect(lastSavedSettings[toolName].color).toBe(defaultSettings[toolName].color);
+      expect(lastSavedSettings[toolName].points).toEqual(defaultSettings[toolName].points);
+      expect(mockScheduleExplicitToolSettingsStorageWrite).toHaveBeenCalledExactlyOnceWith(toolName, presetSettings);
       expect(screen.getByText(`${preset.lineWidth}px`)).toBeInTheDocument();
     });
 
@@ -449,6 +483,7 @@ describe('Paint additional coverage', () => {
     resetToolArgs('brush');
     mockPatchToolArgs.mockClear();
     mockSetToolArgs.mockClear();
+    mockScheduleExplicitToolSettingsStorageWrite.mockClear();
   });
 
   afterEach(() => {

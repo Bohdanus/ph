@@ -1,6 +1,12 @@
 import React, { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { isEqual } from 'lodash-es';
 import { draw, type DrawToolArgs, type DrawToolSettings, type PenType } from '../../../tools/draw.ts';
 import { savedDrawPerPen } from '../../../tools/settings.ts';
+import {
+  scheduleExplicitDrawPresetSettingsStorageWrite,
+  scheduleToolSettingsStorageWrite,
+  type LineDashComponentDelta,
+} from '../../../util/tool-settings-storage.ts';
 import { usePointerPosition } from '../../../hooks/usePointerPosition.ts';
 import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
@@ -42,12 +48,66 @@ const Draw: React.FC<{}> = () => {
   }, [args, color, setToolArgs]);
 
   const handleChange = (newArgs: DrawToolSettings) => {
-    savedDrawPerPen[newArgs.penType] = {
-      alpha: newArgs.alpha,
-      lineWidth: newArgs.lineWidth,
-      lineDash: newArgs.lineDash,
-      ...(newArgs.penType === 'spray' ? { flow: newArgs.flow ?? PAINT_FLOW_DEFAULT } : {}),
+    const previousPreset = {
+      ...savedDrawPerPen[newArgs.penType],
+      ...(savedDrawPerPen[newArgs.penType].lineDash
+        ? { lineDash: [...savedDrawPerPen[newArgs.penType].lineDash!] }
+        : {}),
     };
+    const currentPreset = { ...previousPreset };
+    const explicitPresetChanges: Record<string, unknown> = {};
+    let lineDashComponents: LineDashComponentDelta | undefined;
+    // A selected Draw layer can supply document-owned values that differ from the
+    // user's per-pen defaults. Persist only the controls changed in this event so an
+    // unrelated layer alpha or dash does not become a global preset. Record the explicit
+    // field even when it equals this tab's cached preset so concurrent tabs cannot win stale.
+    if (args.penType === newArgs.penType) {
+      if (!isEqual(args.alpha, newArgs.alpha)) {
+        currentPreset.alpha = newArgs.alpha;
+        explicitPresetChanges.alpha = newArgs.alpha;
+      }
+      if (!isEqual(args.lineWidth, newArgs.lineWidth)) {
+        currentPreset.lineWidth = newArgs.lineWidth;
+        explicitPresetChanges.lineWidth = newArgs.lineWidth;
+      }
+      if (!isEqual(args.lineDash, newArgs.lineDash)) {
+        if (Array.isArray(args.lineDash) && Array.isArray(newArgs.lineDash)) {
+          const savedDash = Array.isArray(previousPreset.lineDash) ? previousPreset.lineDash : [5, 30];
+          currentPreset.lineDash = [
+            args.lineDash[0] !== newArgs.lineDash[0] ? newArgs.lineDash[0] : savedDash[0],
+            args.lineDash[1] !== newArgs.lineDash[1] ? newArgs.lineDash[1] : savedDash[1],
+          ];
+          lineDashComponents = {
+            dash: args.lineDash[0] !== newArgs.lineDash[0],
+            gap: args.lineDash[1] !== newArgs.lineDash[1],
+          };
+        } else {
+          currentPreset.lineDash = newArgs.lineDash;
+          lineDashComponents = { dash: true, gap: true, replaceAll: true };
+        }
+        explicitPresetChanges.lineDash = currentPreset.lineDash;
+      }
+      if (newArgs.penType === 'spray' && !isEqual(args.flow, newArgs.flow)) {
+        currentPreset.flow = newArgs.flow ?? PAINT_FLOW_DEFAULT;
+        explicitPresetChanges.flow = currentPreset.flow;
+      }
+    }
+    // Solid Pen and Spray never own a dash pattern. Normalize a contaminated legacy
+    // preset on the same toolbar event that first exposes it.
+    if (newArgs.penType !== 'pen-dashed') currentPreset.lineDash = null;
+    if (!isEqual(previousPreset, currentPreset)) {
+      savedDrawPerPen[newArgs.penType] = currentPreset;
+      scheduleToolSettingsStorageWrite({
+        penType: newArgs.penType,
+        previous: previousPreset,
+        current: currentPreset,
+      });
+    }
+    if (Object.keys(explicitPresetChanges).length > 0) {
+      scheduleExplicitDrawPresetSettingsStorageWrite(newArgs.penType, explicitPresetChanges, {
+        ...(lineDashComponents ? { lineDashComponents } : {}),
+      });
+    }
     setToolArgs(newArgs as DrawToolArgs);
   };
 

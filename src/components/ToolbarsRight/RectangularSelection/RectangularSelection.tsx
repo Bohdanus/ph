@@ -13,6 +13,8 @@ import {
   MARQUEE_SIZE_STEP,
   MARQUEE_STYLES,
   isMarqueeStyle,
+  isValidMarqueeRatio,
+  isValidMarqueeSize,
 } from '../../../tools/rectangularSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 
@@ -46,7 +48,7 @@ const RectangularSelection: React.FC<{}> = () => {
 
   const handleNumberChange = (key: 'fixedRatio' | 'fixedWidth' | 'fixedHeight', value: string) => {
     const next = Number(value);
-    if (!Number.isFinite(next) || next <= 0) return;
+    if (key === 'fixedRatio' ? !isValidMarqueeRatio(next) : !isValidMarqueeSize(next)) return;
     patchToolArgs('rectangular-selection', { [key]: next });
   };
 

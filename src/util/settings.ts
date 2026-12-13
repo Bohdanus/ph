@@ -1,6 +1,14 @@
-import { cloneDeep, omit } from 'lodash-es';
+import { cloneDeep, isEqual, omit } from 'lodash-es';
 import { lastSavedSettings } from '../tools/settings.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
+import type { PaintToolArgs, PaintToolName } from '../tools/draw.ts';
+import {
+  getPersistedToolSettingFields,
+  scheduleExplicitToolSettingsStorageWrite,
+  scheduleToolSettingsStorageWrite,
+  type LineDashComponentDelta,
+  type ToolSettingsChange,
+} from './tool-settings-storage.ts';
 
 import type { TextToolArgs } from '../tools/text.ts';
 import { normalizeFigure, type ShapeToolArgs } from '../tools/shape.ts';
@@ -13,6 +21,7 @@ import type { FilterToolArgs } from '../tools/filter.ts';
 import type { FillToolArgs } from '../tools/fill.ts';
 import type { ColorReplacementToolArgs } from '../tools/colorReplacement.ts';
 import type { RedEyeToolArgs } from '../tools/redEye.ts';
+import type { RectangularSelectionToolArgs } from '../tools/rectangularSelection.ts';
 
 /**
  * Tool args may arrive from an older build that still had dedicated Circle and
@@ -22,11 +31,12 @@ import type { RedEyeToolArgs } from '../tools/redEye.ts';
 const withNormalizedFigure = <T extends ShapeToolArgs>(args: ShapeToolArgs): T =>
   ({ ...args, figure: normalizeFigure(args.figure) }) as T;
 
-export function saveLastSettings(args: ToolArgs) {
+export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDashComponents?: LineDashComponentDelta }) {
   const { toolName } = args;
   if (!toolName) {
     throw new Error('Tool name required');
   }
+  const previous = cloneDeep(lastSavedSettings[toolName]);
 
   if (toolName === 'draw') {
     lastSavedSettings.draw = cloneDeep({ ...args, points: [] });
@@ -41,7 +51,9 @@ export function saveLastSettings(args: ToolArgs) {
     // not, so a restored session arrives with its preset and no crop box; a persisted pre-ratio rect
     // would fill that gap from a different document. Original Ratio is represented separately and
     // resolves against the current document frame, avoiding a stale saved dimension.
-    lastSavedSettings.crop = cloneDeep(omit(args as CropToolArgs, 'rect', 'preRatioRect'));
+    // Rotation belongs to the pending crop gesture just like its rectangle. It is
+    // deliberately reset after navigation/history hydration against another frame.
+    lastSavedSettings.crop = cloneDeep(omit(args as CropToolArgs, 'rect', 'preRatioRect', 'angle'));
   } else if (toolName === 'transform') {
     lastSavedSettings.transform = cloneDeep(args);
   } else if (toolName === 'reposition') {
@@ -103,8 +115,17 @@ export function saveLastSettings(args: ToolArgs) {
     (lastSavedSettings as Record<string, ToolArgs>)[toolName] = cloneDeep({ ...args });
   } else if (toolName === 'red-eye') {
     lastSavedSettings['red-eye'] = cloneDeep(omit(args as RedEyeToolArgs, 'point'));
+  } else if (toolName === 'rectangular-selection') {
+    // The marquee rect is document selection geometry; only its options bar settings
+    // belong in the same-session tool snapshot and durable preference projection.
+    const selectionArgs = args as RectangularSelectionToolArgs;
+    const saved: RectangularSelectionToolArgs = { toolName };
+    if (selectionArgs.style !== undefined) saved.style = selectionArgs.style;
+    if (selectionArgs.fixedRatio !== undefined) saved.fixedRatio = selectionArgs.fixedRatio;
+    if (selectionArgs.fixedWidth !== undefined) saved.fixedWidth = selectionArgs.fixedWidth;
+    if (selectionArgs.fixedHeight !== undefined) saved.fixedHeight = selectionArgs.fixedHeight;
+    lastSavedSettings['rectangular-selection'] = cloneDeep(saved);
   } else if (
-    toolName === 'rectangular-selection' ||
     toolName === 'single-row-marquee' ||
     toolName === 'single-column-marquee' ||
     toolName === 'ruler' ||
@@ -203,4 +224,102 @@ export function saveLastSettings(args: ToolArgs) {
     const _exhaustive: never = toolName;
     void _exhaustive;
   }
+
+  // Text's args also carry existing-layer style and are republished while typing,
+  // applying, and cancelling. Only the Text toolbar's explicit style controls call
+  // saveTextToolPreferences; serializing the whole edit snapshot would turn document
+  // content into a global preference.
+  if (toolName !== 'text') {
+    scheduleToolSettingsStorageWrite({
+      toolName,
+      previous,
+      current: lastSavedSettings[toolName],
+      ...(persistenceOptions?.lineDashComponents ? { lineDashComponents: persistenceOptions.lineDashComponents } : {}),
+    } satisfies ToolSettingsChange);
+  }
+}
+
+/**
+ * Persist only the option fields a user changed while a non-Text layer supplied the
+ * current args. Unchanged fields still belong to that layer and must not overwrite the
+ * user's global defaults just because another toolbar control changed.
+ */
+export function saveDocumentBackedToolSettings(previousArgs: ToolArgs, currentArgs: ToolArgs): void {
+  if (previousArgs.toolName !== currentArgs.toolName || currentArgs.toolName === 'text') return;
+
+  const toolName = currentArgs.toolName;
+  const nextSettings = cloneDeep(lastSavedSettings[toolName]);
+  const settingsRecord = nextSettings as unknown as Record<string, unknown>;
+  const previousRecord = previousArgs as unknown as Record<string, unknown>;
+  const currentRecord = currentArgs as unknown as Record<string, unknown>;
+  let changed = false;
+  let lineDashComponents: LineDashComponentDelta | undefined;
+  const explicitChanges: Record<string, unknown> = {};
+
+  for (const field of getPersistedToolSettingFields(toolName)) {
+    if (field === 'toolName') continue;
+    const hadPrevious = Object.hasOwn(previousRecord, field);
+    const hasCurrent = Object.hasOwn(currentRecord, field);
+    if (hadPrevious === hasCurrent && (!hadPrevious || isEqual(previousRecord[field], currentRecord[field]))) continue;
+
+    if (
+      hasCurrent &&
+      field === 'lineDash' &&
+      hadPrevious &&
+      Array.isArray(previousRecord[field]) &&
+      previousRecord[field].length === 2 &&
+      Array.isArray(currentRecord[field]) &&
+      currentRecord[field].length === 2
+    ) {
+      const saved =
+        Array.isArray(settingsRecord[field]) && settingsRecord[field].length === 2
+          ? (settingsRecord[field] as [number, number])
+          : [10, 10];
+      const before = previousRecord[field] as [number, number];
+      const current = currentRecord[field] as [number, number];
+      lineDashComponents = {
+        dash: before[0] !== current[0],
+        gap: before[1] !== current[1],
+      };
+      settingsRecord[field] = [
+        lineDashComponents.dash ? current[0] : saved[0],
+        lineDashComponents.gap ? current[1] : saved[1],
+      ];
+      explicitChanges[field] = settingsRecord[field];
+    } else if (hasCurrent) {
+      settingsRecord[field] = cloneDeep(currentRecord[field]);
+      explicitChanges[field] = currentRecord[field];
+      if (field === 'lineDash') lineDashComponents = { dash: true, gap: true, replaceAll: true };
+    } else {
+      delete settingsRecord[field];
+      explicitChanges[field] = undefined;
+    }
+    changed = true;
+  }
+
+  if (changed) {
+    saveLastSettings(nextSettings as ToolArgs, { lineDashComponents });
+    scheduleExplicitToolSettingsStorageWrite(toolName, explicitChanges, { lineDashComponents });
+  }
+}
+
+/** Saves only explicitly changed Text toolbar options, never layer-derived args. */
+export function saveTextToolPreferences(changes: Partial<TextToolArgs>): void {
+  Object.assign(lastSavedSettings.text, changes);
+  scheduleExplicitToolSettingsStorageWrite('text', changes);
+}
+
+/** Saves the complete options-bar preset, without importing layer-local stroke data. */
+export function savePaintToolPreferences(
+  toolName: PaintToolName,
+  changes: Pick<PaintToolArgs, 'lineWidth' | 'alpha' | 'smoothing' | 'blendMode'>
+): void {
+  const preferences = {
+    lineWidth: changes.lineWidth,
+    alpha: changes.alpha,
+    smoothing: changes.smoothing,
+    blendMode: changes.blendMode,
+  };
+  Object.assign(lastSavedSettings[toolName], preferences);
+  scheduleExplicitToolSettingsStorageWrite(toolName, preferences);
 }
