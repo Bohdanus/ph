@@ -1942,6 +1942,197 @@ describe('Text draft preservation during history navigation', () => {
   });
 });
 
+/**
+ * PEWORK-275: the Text pre-commit branch of `resetHistoryTo` and `toggleDisabled` when two legacy rows
+ * share one `id`. `architecture-history-identity.test.tsx` pins the plain lookups; these pin the ones that
+ * run AFTER a live Text draft has been committed, which need a Text session and so live in this harness
+ * (only `createLayerSource` is stubbed, so no rasteriser is involved). The contract is the same one:
+ * BASELINE is what the code does today, DESIRED is `it.fails` so it turns red the day the lookups stop
+ * taking the first occurrence and whoever changes them removes the marker.
+ */
+describe('Text draft with duplicate history row IDs', () => {
+  beforeEach(() => {
+    vi.mocked(createLayerSource).mockClear();
+    mockLayerId.counter = 0;
+  });
+
+  /** Rows 1 and 3 share the ID `dup`; row `i` renames the layer `R<i>`, so the layer name says which row it is at. */
+  function installDuplicateIdDocument(result: ReturnType<typeof setupTextToolWithHistory>) {
+    const pos = { x: 0, y: 0, width: 100, height: 50 };
+    const size = { width: 800, height: 600 };
+    const frame = documentFrameFromSize(size);
+    const layer: Layer = {
+      id: 'dup-text-layer',
+      name: 'R4',
+      isBedrock: false,
+      tmpCanvas: new OffscreenCanvas(100, 50),
+      bitmap: null,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      blendMode: 'source-over',
+      order: 0,
+      pos,
+      presentationBounds: null,
+      operations: [],
+      source: {
+        kind: 'tool',
+        args: makeTextArgs({ placeholderUntouched: false }) as TextToolArgs,
+        pos,
+        isBedrock: false,
+      },
+    };
+    const opening = { ...layer, name: 'R0' };
+    const ids = ['text-dup-opening', 'dup', 'text-dup-x', 'dup', 'text-dup-y'];
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'text-history-duplicate-ids',
+          history: ids.map((id, index) =>
+            index === 0
+              ? {
+                  id,
+                  actionName: OPEN_DOCUMENT_ACTION,
+                  layerId: layer.id,
+                  documentSource: { layers: { [layer.id]: opening }, size, frame },
+                }
+              : { id, actionName: RENAME_LAYER_ACTION, layerId: layer.id, args: { name: `R${index}` } }
+          ),
+          historyIndex: 4,
+          updates: { layers: { [layer.id]: layer }, totalSize: size, documentFrame: frame, hasImage: true },
+        },
+      });
+    });
+    return layer;
+  }
+
+  /** A live Text draft that creates a new layer, so committing it appends a row at the tip. */
+  const armDraft = (result: ReturnType<typeof setupTextToolWithHistory>) => {
+    const draft = makeTextArgs({
+      text: 'Draft over duplicate rows',
+      rect: { x1: 220, y1: 120, x2: 340, y2: 180 },
+      placeholderUntouched: false,
+    });
+    act(() => {
+      result.current.store.currentArgs.current = draft;
+    });
+    return draft;
+  };
+
+  const rowIds = (result: ReturnType<typeof setupTextToolWithHistory>) => result.current.store.history.map((h) => h.id);
+
+  function mounted() {
+    const result = setupTextToolWithHistory();
+    const layer = installDuplicateIdDocument(result);
+    // The fixture really mounted these rows at this cursor; otherwise every case below is vacuous.
+    expect(rowIds(result)).toEqual(['text-dup-opening', 'dup', 'text-dup-x', 'dup', 'text-dup-y']);
+    expect(result.current.store.historyIndex).toBe(4);
+    return { result, layer };
+  }
+
+  it('control: a live draft commits before Undo toward a UNIQUE row, and Undo lands on it', async () => {
+    const { result, layer } = mounted();
+    armDraft(result);
+
+    await act(async () => {
+      // Row 2 has a unique ID, so the post-commit lookup has only one row to find.
+      await result.current.history.resetHistoryTo({
+        historyId: 'text-dup-x',
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+
+    // The draft was committed (one appended row, none lost) and navigation then landed on row 2.
+    expect(rowIds(result).slice(0, 5)).toEqual(['text-dup-opening', 'dup', 'text-dup-x', 'dup', 'text-dup-y']);
+    expect(result.current.store.history).toHaveLength(6);
+    expect(result.current.store.history[5]?.actionName).toBe(NEW_LAYER_ACTION);
+    expect(result.current.store.historyIndex).toBe(2);
+    expect(result.current.store.layers[layer.id]?.name).toBe('R2');
+  });
+
+  it('BASELINE: Undo toward a row whose ID repeats commits the draft, then lands on the FIRST occurrence', async () => {
+    const { result, layer } = mounted();
+    armDraft(result);
+
+    // Row 3 (`dup`) is the adjacent row of a cursor at row 4. The re-resolution after the commit looks the
+    // ID up again with the same first-match `findIndex`, so it ends on row 1, two rows from the one asked for.
+    await act(async () => {
+      await result.current.history.undo();
+    });
+
+    expect(result.current.store.history).toHaveLength(6);
+    expect(result.current.store.history[5]?.actionName).toBe(NEW_LAYER_ACTION);
+    expect(result.current.store.historyIndex).toBe(1);
+    expect(result.current.store.layers[layer.id]?.name).toBe('R1');
+  });
+
+  it('BASELINE: toggleDisabled on a repeated ID commits the draft, then disables the FIRST occurrence', async () => {
+    const { result } = mounted();
+    armDraft(result);
+
+    await act(async () => {
+      await result.current.history.toggleDisabled('dup');
+    });
+
+    expect(result.current.store.history).toHaveLength(6);
+    expect(result.current.store.history.map((h) => Boolean(h.disabled))).toEqual([
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it.fails(
+    'DESIRED: Undo with a live draft moves to the adjacent row, not the first occurrence of its ID',
+    async () => {
+      const { result } = mounted();
+      armDraft(result);
+
+      await act(async () => {
+        await result.current.history.undo();
+      });
+
+      expect(result.current.store.historyIndex).toBe(3);
+    }
+  );
+
+  it.fails('DESIRED: an ID-only jump to an ambiguous ID is refused with the draft kept and no row added', async () => {
+    const { result } = mounted();
+    const draft = armDraft(result);
+    const before = [...result.current.store.history];
+
+    await act(async () => {
+      await result.current.history.resetHistoryTo({
+        historyId: 'dup',
+        documentId: result.current.store.documentId,
+        documentRevision: result.current.store.documentRevision,
+      });
+    });
+
+    expect(result.current.store.currentArgs.current).toBe(draft);
+    expect(result.current.store.history).toEqual(before);
+    expect(result.current.store.historyIndex).toBe(4);
+  });
+
+  it.fails('DESIRED: toggleDisabled on an ambiguous ID is refused with the draft kept and no row added', async () => {
+    const { result } = mounted();
+    const draft = armDraft(result);
+    const before = [...result.current.store.history];
+
+    await act(async () => {
+      await result.current.history.toggleDisabled('dup');
+    });
+
+    expect(result.current.store.currentArgs.current).toBe(draft);
+    expect(result.current.store.history).toEqual(before);
+  });
+});
+
 describe('useLayers text commit publishes the cleared draft', () => {
   beforeEach(() => {
     vi.mocked(createLayerSource).mockClear();

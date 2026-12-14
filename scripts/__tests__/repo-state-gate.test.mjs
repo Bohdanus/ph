@@ -1785,4 +1785,30 @@ describe('unmergedPaths returns exactly what `git diff --name-only --diff-filter
     expect(unmergedPaths(repo)).toContain(odd);
     expect(unmergedPaths(join(repo, 'dir'))).toEqual(diffUnmerged(repo));
   });
+
+  // `ls-files --unmerged` prints a mode, an object id, a stage and the path for EVERY conflict
+  // stage (up to three per path), about five times the bytes of the one-path-per-record `diff`
+  // form. `execFileSync` defaults to a 1 MiB `maxBuffer`, which that output outgrows at roughly
+  // 3,200 conflicted paths where the `diff` form needed roughly 18,000; the read then threw
+  // ENOBUFS and every caller treated a big-but-ordinary conflicted merge as an unreadable state.
+  it('returns every path of a conflicted merge whose raw listing is larger than 1 MiB', () => {
+    const paths = Array.from(
+      { length: 4000 },
+      (_, index) => `src/generated/conflict-directory/file-${String(index).padStart(5, '0')}.txt`
+    );
+    const repo = conflictOn(paths);
+
+    // The premise: the raw listing really is past the default buffer, and the `diff` form
+    // (the oracle) would have fit in it. Without this the case would pass on any buffer.
+    const raw = execFileSync('git', ['ls-files', '--unmerged', '--full-name', '-z', '--', ':/'], {
+      cwd: repo,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(Buffer.byteLength(raw)).toBeGreaterThan(1024 * 1024);
+    expect(Buffer.byteLength(diffUnmerged(repo).join('\0'))).toBeLessThan(1024 * 1024);
+
+    expect(unmergedPaths(repo)).toEqual(paths);
+    expect(unmergedPaths(repo)).toEqual(diffUnmerged(repo));
+  });
 });

@@ -26,8 +26,13 @@
  *
  * MOCKED: the encoder only (`savePsd` is a gate the test resolves or rejects by hand; `saveImageToDisk` is a spy);
  * `FileProvider`, `useFile`, the real `SaveDialog` and the real export memory gate are the real code. No browser.
+ * THE ENTRY WINDOW: the identity is captured before the first await, and the PSD path awaits the dynamic import of
+ * `psd-utils` before it reaches the encoder, so 'a reopen in the same tick as Save' presses Save and reopens in one
+ * synchronous act. A capture moved after that import takes the new request's identity and fails those two cases.
  * NOT COVERED: a second reopen before the stale completion beyond the two-generation cases here; the raster (non-PSD)
- * path (same resolver and teardown code); durable eligibility (PEWORK-269).
+ * path (same resolver and teardown code, and no await before its encoder in this harness, so no entry window to test);
+ * durable eligibility (PEWORK-269), which includes the await on `composeDurableDocument` that sits before the PSD
+ * import: a reopen during that window needs a durable document in the store and is not exercised here.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -293,6 +298,59 @@ describe('a stale completion leaves the new request alone, and an independent ex
     expect(third).toHaveBeenCalledExactlyOnceWith({ fileName: 'c (copy)', format: 'psd' });
     expect(first.settled).toHaveBeenCalledExactlyOnceWith(null);
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a reopen in the same tick as Save, before the encode has reached its first long await', () => {
+    // `handleImageSave` captures its request identity on entry, but the PSD path then awaits the dynamic import of
+    // `psd-utils` (a chunk fetch the first time) before it reaches the encoder. A capture moved after that await
+    // would take the NEW request's identity. Every case above waits for the encoder gate before it reopens, so the
+    // old encode is always past that window; here Save and the reopen happen in one synchronous act, so they cannot be.
+    async function saveAndReopenInTheSameTick() {
+      mount();
+      const settledOld = vi.fn();
+      const reopened = vi.fn();
+      act(() => {
+        void filesRef.current!.openSaveImageDialog(inputFor('old.psd')).then(settledOld);
+      });
+      fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+        void filesRef.current!.openSaveImageDialog(inputFor('new.psd')).then(reopened);
+      });
+      // Nothing has been awaited since Save: the old encode cannot have reached the encoder yet.
+      expect(gates).toHaveLength(0);
+      // The replacement settled the old caller once with null, and the new dialog is fresh.
+      await flush();
+      expect(settledOld).toHaveBeenCalledExactlyOnceWith(null);
+      expect(dialogIsOpen()).toBe(true);
+      // The old encode does proceed to the encoder, so what follows is a real stale completion.
+      await waitFor(() => expect(gates).toHaveLength(1));
+      return { settledOld, reopened };
+    }
+
+    it('the old encode SUCCEEDING leaves the new dialog open and its caller pending', async () => {
+      const { settledOld, reopened } = await saveAndReopenInTheSameTick();
+      await act(async () => {
+        gates[0]!.resolve(new ArrayBuffer(8));
+      });
+      await flush();
+      expect(downloadBlob).toHaveBeenCalledTimes(1); // the old completion really ran
+      expect(reopened).not.toHaveBeenCalled();
+      expect(dialogIsOpen()).toBe(true);
+      expect(settledOld).toHaveBeenCalledTimes(1);
+    });
+
+    it('the old encode FAILING leaves the new dialog open and its caller pending', async () => {
+      const { settledOld, reopened } = await saveAndReopenInTheSameTick();
+      await act(async () => {
+        gates[0]!.reject(new Error('old encode failed'));
+      });
+      await flush();
+      expect(console.error).toHaveBeenCalledWith('Failed to save file:', new Error('old encode failed'));
+      expect(reopened).not.toHaveBeenCalled();
+      expect(dialogIsOpen()).toBe(true);
+      expect(settledOld).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('NEGATIVE CONTROL: a stale completion with NO reopen in between behaves as the serial control (so the cases above fail because of the reopen)', async () => {

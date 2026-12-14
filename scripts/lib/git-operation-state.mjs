@@ -210,6 +210,9 @@ export function abortCommand(operation) {
   return `git ${operation.operation} --abort`;
 }
 
+/** 256 MiB: room for several hundred thousand conflicted paths, still a finite ceiling. */
+const UNMERGED_LISTING_MAX_BYTES = 256 * 1024 * 1024;
+
 /**
  * The paths this worktree's INDEX cannot resolve: `git ls-files --unmerged`.
  *
@@ -244,6 +247,14 @@ export function abortCommand(operation) {
  * Each record is `<mode> <object> <stage>\t<path>` and a path appears once per conflict
  * stage (up to three), so the result is de-duplicated in first-seen order.
  *
+ * `maxBuffer` IS RAISED because that listing is about five times the bytes of the
+ * one-path-per-record `diff` form, and `execFileSync` stops at 1 MiB by default. Measured
+ * with 4000 conflicted paths of about 58 characters: `diff --name-only` printed about
+ * 231 kB, `ls-files --unmerged` about 1.29 MB, which threw ENOBUFS here and made every
+ * caller treat an ordinary (if large) conflicted merge as an unreadable state. The
+ * ceiling fell from roughly 18,000 conflicted paths to roughly 3,200 for no reason a
+ * caller could act on.
+ *
  * THROWS on a non-zero exit, deliberately. The caller decides whether that is fatal
  * — `scanRepository` records it and carries on, `readOperationState` records it as a
  * refusal — and a reader that swallowed it here would make those two callers agree
@@ -254,6 +265,7 @@ export function unmergedPaths(cwd) {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: UNMERGED_LISTING_MAX_BYTES,
   });
   // A path may itself contain a tab, so split each record at the FIRST one only.
   const paths = out
