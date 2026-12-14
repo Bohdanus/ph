@@ -132,19 +132,17 @@ describe('durable replay of Sample All Layers strokes', () => {
     expect(keyOf(layerOnly)).not.toBe(keyOf(sampledOverOneStroke));
   });
 
-  it('keeps keys small and fast when strokes on two layers keep sampling each other', () => {
+  it('keeps keys small when strokes on two layers keep sampling each other', () => {
     const registry = new AssetRegistry();
     const items: HistoryItem[] = [];
     for (let index = 0; index < 40; index++) {
       items.push(stroke(`s${index}`, index % 2 === 0 ? 'top' : 'bottom', smudge(5 + (index % 7) * 10, true)));
     }
     const replay = replayDurableDocument(documentWith(...items));
-    const started = performance.now();
     const key = createMaterializationKey(replay.layers.top!, request(registry));
-    const elapsed = performance.now() - started;
     // Each capture names nested keys by id, so the key grows with this layer's own strokes,
     // not with the chain of captures (which doubles roughly every two strokes).
     expect(key.length).toBeLessThan(200_000);
-    expect(elapsed).toBeLessThan(2_000);
+    // Speed is bounded by counted work in durable-replay.sample-all-layers.work-bound.test.ts, not by wall time.
   });
 });
