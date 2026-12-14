@@ -56,6 +56,8 @@ overlay.getContext = ((contextId: string) =>
 const storeState = {
   containerRef: { current: container },
   totalSize: { width: 800, height: 600 },
+  documentId: 'document-a',
+  documentFrame: { x: 0, y: 0, width: 800, height: 600 },
 };
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
@@ -138,6 +140,9 @@ function drag(
 describe('RulerToolArea', () => {
   beforeEach(() => {
     resetRulerMeasurementForTest();
+    storeState.documentId = 'document-a';
+    storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
+    storeState.totalSize = { width: 800, height: 600 };
     strokes.length = 0;
     currentPath.length = 0;
     ctx.beginPath.mockClear();
@@ -236,6 +241,93 @@ describe('RulerToolArea', () => {
     drag(el, { x: 0, y: 0 }, { x: 800, y: 600 });
 
     expect(lineAt(el)).toEqual({ start: { x: 0, y: 0 }, end: { x: 800, y: 600 } });
+  });
+
+  describe('the line belongs to one document and one frame of it (PEWORK-357)', () => {
+    const drawOnA = () => {
+      const view = renderArea();
+      drag(view.container, { x: 10, y: 10 }, { x: 110, y: 60 });
+      expect(lineAt(view.container)).toEqual({ start: { x: 10, y: 10 }, end: { x: 110, y: 60 } });
+      return view;
+    };
+    /** Re-renders the same tree so its effects see the mutated store state. */
+    const rerenderArea = (view: ReturnType<typeof renderArea>) =>
+      view.rerender(
+        <>
+          <RulerToolArea className="test" overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }} />
+          <Probe />
+        </>
+      );
+
+    it('keeps the line while nothing about the document or its frame changes', () => {
+      const view = drawOnA();
+      rerenderArea(view);
+      rerenderArea(view);
+      expect(lineAt(view.container)).not.toBeNull();
+    });
+
+    it('clears the line when a DIFFERENT document of the same size is opened (File New or Open)', () => {
+      const view = drawOnA();
+      storeState.documentId = 'document-b';
+      rerenderArea(view);
+      expect(lineAt(view.container)).toBeNull();
+    });
+
+    it('clears the line when only the frame x origin moves', () => {
+      const view = drawOnA();
+      storeState.documentFrame = { x: 25, y: 0, width: 800, height: 600 };
+      rerenderArea(view);
+      expect(lineAt(view.container)).toBeNull();
+    });
+
+    it('clears the line when only the frame y origin moves', () => {
+      const view = drawOnA();
+      storeState.documentFrame = { x: 0, y: -40, width: 800, height: 600 };
+      rerenderArea(view);
+      expect(lineAt(view.container)).toBeNull();
+    });
+
+    it('clears the line when the frame is resized, in either dimension', () => {
+      for (const frame of [
+        { x: 0, y: 0, width: 801, height: 600 },
+        { x: 0, y: 0, width: 800, height: 599 },
+      ]) {
+        resetRulerMeasurementForTest();
+        storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
+        const view = drawOnA();
+        storeState.documentFrame = frame;
+        storeState.totalSize = { width: frame.width, height: frame.height };
+        rerenderArea(view);
+        expect(lineAt(view.container)).toBeNull();
+        view.unmount();
+      }
+    });
+
+    it('a fresh line can be drawn on the new document and survives re-renders there', () => {
+      const view = drawOnA();
+      storeState.documentId = 'document-b';
+      rerenderArea(view);
+      expect(lineAt(view.container)).toBeNull();
+      drag(view.container, { x: 30, y: 30 }, { x: 130, y: 30 });
+      expect(lineAt(view.container)).toEqual({ start: { x: 30, y: 30 }, end: { x: 130, y: 30 } });
+      rerenderArea(view);
+      expect(lineAt(view.container)).toEqual({ start: { x: 30, y: 30 }, end: { x: 130, y: 30 } });
+    });
+
+    it('a line drawn on A is not resurrected when the tool is hidden, a same-size B is opened, and the tool returns', () => {
+      const first = drawOnA();
+      first.unmount(); // another tool is selected: the tool area is not mounted, so no sync runs
+      storeState.documentId = 'document-b'; // File New, same size
+      const second = renderArea();
+      expect(lineAt(second.container)).toBeNull();
+    });
+
+    it('the same document coming back keeps its own line: the tool being hidden is not a document change', () => {
+      const first = drawOnA();
+      first.unmount();
+      const second = renderArea();
+      expect(lineAt(second.container)).not.toBeNull();
+    });
   });
 
   it('clears the overlay canvas when it unmounts, because the canvas is shared', () => {
