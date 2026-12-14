@@ -22,12 +22,26 @@ export const createAirbrushEmitter = (options: AirbrushEmitterOptions = {}): Air
 
   let debtMs = 0;
 
+  /**
+   * `dt` ms of elapsed time becomes `floor(debt / interval)` dabs, at most `cap` of them; the rest of the whole
+   * intervals are dropped (a long pause is not a burst) and only the fraction of one interval stays as debt.
+   *
+   * The debt must stay finite and less than one interval, whatever the option: an interval so small that
+   * `dt / interval` overflows (Number.MIN_VALUE) made `whole` Infinity, `debt - whole * interval` became -Infinity,
+   * and the emitter never emitted again; a huge interval could overflow `debt + dt` to Infinity, then NaN. So the
+   * elapsed sum is clamped to the largest finite number, and when the subtraction does not leave less than one
+   * interval, the exact remainder (`%`) is used instead. Valid input never takes that branch and is bit-identical.
+   */
   const accumulate = (dt: number): number => {
     if (!Number.isFinite(dt) || dt <= 0) return 0;
-    debtMs += dt;
-    const whole = Math.floor(debtMs / interval);
-    if (whole <= 0) return 0;
-    debtMs -= whole * interval;
+    const total = Math.min(debtMs + dt, Number.MAX_VALUE);
+    const whole = Math.floor(total / interval);
+    if (whole <= 0) {
+      debtMs = total;
+      return 0;
+    }
+    const rest = total - whole * interval;
+    debtMs = rest > -interval && rest < interval ? rest : total % interval;
     return Math.min(whole, cap);
   };
 
