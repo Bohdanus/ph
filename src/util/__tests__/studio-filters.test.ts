@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   DUST_AND_SCRATCHES_MAX_RADIUS,
   MEDIAN_MAX_RADIUS,
+  STUDIO_FILTER_MAX_TILE_SIZE,
   SURFACE_BLUR_MAX_RADIUS,
   dustAndScratches,
   medianFilter,
@@ -237,6 +238,84 @@ describe('shared contract', () => {
         { radius: MEDIAN_MAX_RADIUS }
       )
     ).not.toThrow();
+  });
+});
+
+describe('tileSize bounds and the work a mask lets the filters skip', () => {
+  const tiny = randomImage(92, 6, 5, false);
+  const runs: [string, (tileSize: number) => StudioImage8][] = [
+    ['medianFilter', (tileSize) => medianFilter(tiny, { radius: 1, tileSize })],
+    ['surfaceBlur', (tileSize) => surfaceBlur(tiny, { radius: 1, threshold: 40, tileSize })],
+    ['dustAndScratches', (tileSize) => dustAndScratches(tiny, { radius: 1, threshold: 10, tileSize })],
+  ];
+
+  it.each(runs)('%s accepts tileSize up to STUDIO_FILTER_MAX_TILE_SIZE and rejects anything above it', (_name, run) => {
+    expect(() => run(STUDIO_FILTER_MAX_TILE_SIZE)).not.toThrow();
+    expect(() => run(STUDIO_FILTER_MAX_TILE_SIZE + 1)).toThrow(RangeError);
+    expect(() => run(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+    expect(() => run(Number.NaN)).toThrow(RangeError);
+    expect(() => run(1)).not.toThrow();
+  });
+
+  /** Wraps a pixel buffer so every element read is recorded as the pixel it belongs to (byte offset / 4). */
+  const recordReads = (data: Uint8ClampedArray) => {
+    const reads = new Set<number>();
+    const watched = new Proxy(data, {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads.add(Math.floor(Number(key) / 4));
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return { data: watched as unknown as Uint8ClampedArray, reads };
+  };
+
+  it('computes only the bounding box of the non-zero mask, plus the window it reads, with and without tiling', () => {
+    // Mask pixels at (5,3) and (6,4): the box is x 5..6, y 3..4, and a radius-1 window reaches x 4..7, y 2..5.
+    // Pixels with m = 0 are never computed, so no read may fall outside that 4 x 4 block of the 12 x 12 image.
+    const width = 12;
+    const height = 12;
+    const image = randomImage(93, width, height, false);
+    const mask = new Uint8Array(width * height);
+    mask[3 * width + 5] = 255;
+    mask[4 * width + 6] = 255;
+    const allowed = new Set<number>();
+    for (let y = 2; y <= 5; y++) for (let x = 4; x <= 7; x++) allowed.add(y * width + x);
+    for (const tileSize of [undefined, 3]) {
+      const watched = recordReads(new Uint8ClampedArray(image.data));
+      medianFilter({ width, height, data: watched.data }, { radius: 1, mask, tileSize });
+      const outside = [...watched.reads].filter((pixel) => !allowed.has(pixel));
+      expect(outside, `tileSize ${tileSize}`).toEqual([]);
+      // Not vacuous: the corners of the allowed block really were read.
+      expect(watched.reads.has(2 * width + 4), `tileSize ${tileSize}`).toBe(true);
+      expect(watched.reads.has(5 * width + 7), `tileSize ${tileSize}`).toBe(true);
+    }
+  });
+
+  it('with tiling, a tile that holds no mask pixel is not computed or written back', () => {
+    // 24 x 24 in 3 x 3 cells of 8; mask pixels at (1,1) and (22,22), so the box spans every cell but only the
+    // first and the last hold a selected pixel. Each computed cell writes its interior back one row at a time
+    // with `set`: rows 1..7 for the first cell and rows 16..22 for the last, 14 calls. A skipped-tile check
+    // that were missing would visit all nine cells (66 calls) and change no output byte.
+    const width = 24;
+    const height = 24;
+    const image = randomImage(94, width, height, false);
+    const mask = new Uint8Array(width * height);
+    mask[1 * width + 1] = 255;
+    mask[22 * width + 22] = 255;
+    const monolithic = medianFilter(image, { radius: 1, mask });
+    const typedArrayPrototype = Object.getPrototypeOf(Uint8ClampedArray.prototype) as { set: unknown };
+    const setSpy = vi.spyOn(typedArrayPrototype as { set: (...args: unknown[]) => void }, 'set');
+    try {
+      const tiled = medianFilter(image, { radius: 1, mask, tileSize: 8 });
+      const writtenRows = setSpy.mock.contexts.filter(
+        (target) => target instanceof Uint8ClampedArray && target.length === width * height * 4
+      ).length;
+      expect(writtenRows).toBe(14);
+      expect(bytes(tiled)).toEqual(bytes(monolithic));
+    } finally {
+      setSpy.mockRestore();
+    }
   });
 });
 
@@ -500,6 +579,20 @@ describe('surfaceBlur', () => {
     // Control: with the threshold wide open the same radius smears the edge far beyond the noise.
     const smeared = surfaceBlur(noisy, { radius: 5, threshold: 255 });
     expect(Math.abs(at(smeared, 19, 20)[0] - clean(19))).toBeGreaterThan(3 * NOISE);
+  });
+
+  it('the no-mixing guarantee holds up to threshold H - 2A and not beyond (the documented bound)', () => {
+    // Noiseless step 40 | 140 (H = 100), noise at its extremes: left 46 (+6), right 134 (-6), so A = 6 and the
+    // closest cross-edge pair is H - 2A = 88 apart. A < threshold < H is NOT enough: 95 already mixes.
+    const row = (threshold: number): number[] => {
+      const image = makeImage(8, 1, (x) => (x < 4 ? [46, 46, 46, 255] : [134, 134, 134, 255]));
+      const out = surfaceBlur(image, { radius: 3, threshold });
+      return Array.from({ length: 8 }, (_, x) => out.data[x * 4]);
+    };
+    expect(row(88)).toEqual([46, 46, 46, 46, 134, 134, 134, 134]);
+    expect(row(89)[3]).toBeGreaterThan(46); // one tone above the allowed 40 + 6: mixing has begun
+    expect(row(95)[3]).toBeGreaterThan(46 + 3);
+    expect(row(95)[4]).toBeLessThan(134 - 3);
   });
 
   it('alpha: preserve keeps the alpha plane exactly', () => {
