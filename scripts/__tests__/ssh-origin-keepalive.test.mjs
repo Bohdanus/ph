@@ -8,6 +8,7 @@ import {
   resolveKeepalive,
   sanitizeFailure,
 } from '../lib/ssh-origin-keepalive.mjs';
+import { KEEPALIVE_SSH_COMMAND } from '../lib/ssh-keepalive.mjs';
 
 /**
  * PEWORK-268 P0: per-invocation SSH keepalives for the origin transport of the protected publisher.
@@ -108,6 +109,15 @@ describe('planKeepalive: what is appended, and to what', () => {
   it('ignores trailing whitespace on the base but does not rewrite anything before it', () => {
     const result = plan({ env: { GIT_SSH_COMMAND: 'ssh -4   \t ' } });
     expect(result.env.GIT_SSH_COMMAND).toBe(`ssh -4 ${KEEP}`);
+  });
+
+  it("composes with the gate install's repo-local keepalive command: nothing is added to it", () => {
+    // scripts/lib/ssh-keepalive.mjs writes this as core.sshCommand when none is configured.
+    expect(plan({ configuredSshCommand: KEEPALIVE_SSH_COMMAND })).toEqual({
+      applied: false,
+      code: 'already-configured',
+      reason: expect.stringContaining('ServerAlive'),
+    });
   });
 
   it('does not touch settings the command already carries, in any spelling ssh accepts', () => {

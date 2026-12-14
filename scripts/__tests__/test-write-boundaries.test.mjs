@@ -61,6 +61,11 @@ const REVIEWED = {
       'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'push-gate-stamp.test.mjs': {
+    scope:
+      'Pass-stamp tests over disposable git repositories (and one linked worktree) in unique OS temporary directories, removed after each test; the git children run there with a fixed test identity and nothing is pushed. Stamps (and the stale, in-flight and blocking files the pruning and write-failure tests plant) are written under each throwaway repository git directory, never the real one; the hook tests write stub node and npm scripts and a call log in their own temporary directory, and the CLI tests run the repository stamp script against a throwaway repository; replace refs, index flags and merge conflicts are created with git inside those repositories.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=23 filesystem-write:mkdirSync=2 filesystem-write:utimesSync=1 subprocess:spawnSync=3`,
+  },
   'dispatch-validator.test.mjs': {
     scope:
       'Pure functions and an in-memory command-line harness (injected reader and writers over strings); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
@@ -401,6 +406,11 @@ const REVIEWED = {
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 database-open:DatabaseSync:readOnly=2`,
+  },
+  'ssh-keepalive.test.mjs': {
+    scope:
+      'Git fixtures use a unique temporary repository under the OS temporary directory, removed afterwards; git runs only inside it with global and system config disabled.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1`,
   },
   'stale-branch-files.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',

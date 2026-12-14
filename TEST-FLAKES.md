@@ -72,11 +72,11 @@ still one `npm run test:staged` away. The same
 `vmThreads` pool, the same 4 workers, the same shared machine, still runs the
 full suite in three places:
 
-| where      | command                      | who runs it                                    |
-| ---------- | ---------------------------- | ---------------------------------------------- |
-| `pre-push` | `npm run test`               | `gate:push`, once per push                     |
-| `ci` job   | `npm run test -- --coverage` | GitHub Actions, on every push and PR to `main` |
-| on demand  | `npm run test`               | anyone, any time                               |
+| where      | command                      | who runs it                                               |
+| ---------- | ---------------------------- | --------------------------------------------------------- |
+| `pre-push` | `npm run test`               | `gate:push`, once per tree (a fresh pass stamp is reused) |
+| `ci` job   | `npm run test -- --coverage` | GitHub Actions, on every push and PR to `main`            |
+| on demand  | `npm run test`               | anyone, any time                                          |
 
 The full suite has been observed green repeatedly — 180/180 files, 4142 passed,
 34 expected-fail, across at least seven separate full runs on 2026-09-28, exit 0

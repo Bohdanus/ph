@@ -9,6 +9,8 @@
  * tree, so a push from a dirty or stale checkout (the designated main checkout, an old branch)
  * tests the wrong code and fails on things that are not in the commit. That mistake cost a full
  * suite run and a misleading six-test failure once, so it is refused here before any push.
+ * When the origin push of this same commit (or tree) passed the gate on this machine within two hours,
+ * the hook reuses that pass instead of re-running the suite (scripts/lib/push-gate-stamp.mjs).
  *
  * It refuses when the mirror is not an ancestor of the target (a fast-forward is the only move;
  * mirror-only commits are proposals to land on origin, never to overwrite), prints one line on
