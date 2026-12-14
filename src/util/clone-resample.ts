@@ -560,7 +560,41 @@ export function sampleCloneSource(
   return true;
 }
 
-/** Resample a whole `width x height` destination through `mapping` into new straight-alpha pixels. */
+/**
+ * Exact RGBA byte length of a `width x height` destination, or a `RangeError` naming the offending
+ * extent. Each extent must be a safe integer `>= 0`, which rules out fractions, negatives (so a pair
+ * of negatives cannot multiply into a positive length), NaN, the infinities and non-numbers. The
+ * product `width * height * 4` is then computed in BigInt and must itself be a safe integer, so a
+ * length that doubles cannot represent exactly is refused instead of being rounded into a wrong one.
+ *
+ * EMPTY-RASTER POLICY. A zero extent is ACCEPTED and yields a zero-length buffer, because that is
+ * what the function already returned for it (the loops simply do not run) and a destination that is
+ * clipped away entirely is an ordinary dab, not a caller bug. This differs on purpose from
+ * `ClonePyramid`, which refuses an empty SOURCE: a source with no texels has nothing to sample, a
+ * destination with no pixels has nothing to write. No other cap is applied here; whether the host can
+ * back a very large (but safe) length is the allocator's RangeError, which is raised before any loop.
+ */
+function checkedDestinationByteLength(width: number, height: number): number {
+  for (const [name, extent] of [
+    ['width', width],
+    ['height', height],
+  ] as const) {
+    if (!Number.isSafeInteger(extent) || extent < 0) {
+      throw new RangeError(`resampleClone: ${name} ${String(extent)} is not a non-negative integer`);
+    }
+  }
+  const bytes = BigInt(width) * BigInt(height) * 4n;
+  if (bytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(`resampleClone: ${width}x${height} RGBA destination is too large (${bytes} bytes)`);
+  }
+  return Number(bytes);
+}
+
+/**
+ * Resample a whole `width x height` destination through `mapping` into new straight-alpha pixels.
+ * Throws `RangeError` before allocating for a malformed or unrepresentably large extent; see
+ * {@link checkedDestinationByteLength} (a zero extent is valid and returns an empty buffer).
+ */
 export function resampleClone(
   pyramid: ClonePyramid,
   mapping: Homography,
@@ -568,7 +602,7 @@ export function resampleClone(
   height: number,
   options: CloneResampleOptions = {}
 ): Uint8ClampedArray {
-  const output = new Uint8ClampedArray(width * height * 4);
+  const output = new Uint8ClampedArray(checkedDestinationByteLength(width, height));
   const rgba = new Float64Array(4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
