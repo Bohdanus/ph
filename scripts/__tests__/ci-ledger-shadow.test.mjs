@@ -7,8 +7,10 @@ import {
   failureHeadline,
   fingerprintOf,
   jobKindOf,
+  main as cliMain,
   normalizeLine,
   observationFromArtifact,
+  planFromArtifacts,
   planLedger,
   platformOf,
 } from '../ci-ledger-shadow.mjs';
@@ -311,6 +313,26 @@ describe('coverage and watermark (incomplete is not green)', () => {
     expect(unrelated.watermark.runId).toBe(0);
   });
 
+  it('review findings: only a LATER, GREEN, same-branch descendant covers a gap (PEWORK-310)', () => {
+    const anc = () => true;
+    const gap = { run: run(2, 'cancelled', 'b') };
+    const watermark = (observations) =>
+      planLedger({ repo: REPO, workflowId: WF, observations, isAncestor: anc }).watermark;
+    // positive control
+    expect(watermark([gap, { run: run(3, 'success', 'c') }])).toEqual({ runId: 3, blockedBy: null });
+    // a later run that FAILED, even with complete evidence, proves nothing about the gap
+    const failedLater = obs(run(3, 'failure', 'c'), [job('Unit', 'Run tests', '##[error] x')]);
+    expect(planLedger({ repo: REPO, workflowId: WF, observations: [gap, failedLater] }).coverage[3].complete).toBe(
+      true
+    );
+    expect(watermark([gap, failedLater]).blockedBy).toMatchObject({ runId: 2 });
+    // a green run on another branch proves nothing about this branch
+    const other = { run: run(3, 'success', 'c', { head_branch: 'feature/x' }) };
+    expect(watermark([gap, other]).blockedBy).toMatchObject({ runId: 2 });
+    // an EARLIER green run cannot cover a later gap
+    expect(watermark([{ run: run(1, 'success', 'a') }, gap]).blockedBy).toMatchObject({ runId: 2 });
+  });
+
   it('records the runs without a verdict that sit between the last green and the failure', () => {
     const plan = planLedger({
       repo: REPO,
@@ -385,6 +407,156 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     expect(fns(plan, 'ci.close_episode')).toHaveLength(0);
     expect(plan.findings).toContainEqual(
       expect.objectContaining({ kind: 'episode-close-candidate-needs-job-level-evidence' })
+    );
+  });
+
+  it('review findings: only a SUCCESSFUL job of the same platform AND family on the same branch closes (PEWORK-310)', () => {
+    const closes = (observation) =>
+      fns(
+        planLedger({ repo: REPO, workflowId: WF, observations: [observation], ledger: { openEpisodes: [ep()] } }),
+        'ci.close_episode'
+      ).length;
+    // same platform, different job family
+    expect(closes(greenWith(60, 'g', ['Unit tests (macos, macos-latest)']))).toBe(0);
+    // same platform and family, but the job did not succeed
+    for (const conclusion of ['failure', 'skipped', 'cancelled']) {
+      const o = greenWith(60, 'g', [MAC_E2E]);
+      o.jobs[0].conclusion = conclusion;
+      expect(closes(o)).toBe(0);
+    }
+    // same platform and family on another branch
+    const other = greenWith(60, 'g', [MAC_E2E]);
+    other.run.head_branch = 'feature/x';
+    expect(closes(other)).toBe(0);
+    // positive control: the exact proof closes
+    expect(closes(greenWith(60, 'g', [MAC_E2E]))).toBe(1);
+  });
+
+  it('review findings: the observer fallback receipt is not an observation (PEWORK-310)', () => {
+    const fallback = {
+      generatedAt: 'x',
+      analysis: {
+        status: 'diagnosis-unavailable',
+        run: { id: '77', head_sha: 'abc', run_attempt: '1' },
+        failedStage: 'analysis',
+        reason: 'n/a',
+      },
+    };
+    expect(() => observationFromArtifact(fallback)).toThrow(/diagnosis-unavailable|identity/);
+    const noIdentity = { analysis: { run: { id: '78', run_attempt: 1 }, nonSuccessJobs: [], push: {} } };
+    expect(() => observationFromArtifact(noIdentity)).toThrow(/identity/);
+    const withIdentity = structuredClone(fallback);
+    Object.assign(withIdentity.analysis.run, { conclusion: 'failure', head_branch: 'main', event: 'push' });
+    expect(() => observationFromArtifact(withIdentity)).toThrow(/diagnosis-unavailable/);
+    for (const k of ['conclusion', 'head_sha', 'head_branch', 'event']) {
+      const a = structuredClone(fixture('run-49093406209-analysis.json'));
+      delete (a.analysis ?? a).run[k];
+      expect(() => observationFromArtifact(a)).toThrow(new RegExp(`identity missing: ${k}`));
+    }
+    const full = fixture('run-49093406209-analysis.json');
+    expect(() => observationFromArtifact(full)).not.toThrow();
+  });
+
+  it('review findings: empty-string and whitespace-only identity fields are refused (PEWORK-310)', () => {
+    for (const k of ['conclusion', 'head_sha']) {
+      for (const bad of ['', ' ', '\t\n']) {
+        const a = structuredClone(fixture('run-49093406209-analysis.json'));
+        (a.analysis ?? a).run[k] = bad;
+        expect(() => observationFromArtifact(a), `${k}=${JSON.stringify(bad)}`).toThrow(
+          new RegExp(`identity missing: ${k}`)
+        );
+      }
+    }
+  });
+
+  it('review findings: one refused artifact never aborts or hides in the batch (PEWORK-310)', () => {
+    const good = fixture('run-49093406209-analysis.json');
+    const fallback = {
+      analysis: { status: 'diagnosis-unavailable', run: { id: '77', head_sha: 'abc', run_attempt: '1' } },
+    };
+    const out = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [
+        { name: 'fallback.json', text: JSON.stringify(fallback) },
+        { name: 'good.json', text: JSON.stringify(good) },
+        { name: 'garbage.json', text: '{not json' },
+        { name: 'gone.json', text: null, error: 'unreadable: ENOENT' },
+      ],
+    });
+    expect(out.complete).toBe(false);
+    expect(out.refusedArtifacts.map((r) => r.artifact)).toEqual(['fallback.json', 'garbage.json', 'gone.json']);
+    expect(out.refusedArtifacts[0].reason).toMatch(/diagnosis-unavailable/);
+    expect(out.refusedArtifacts[2].reason).toBe('unreadable: ENOENT');
+    expect(out.findings.filter((f) => f.kind === 'artifact-refused')).toHaveLength(3);
+    expect(out.ops.some((o) => o.fn === 'ci.record_attempt')).toBe(true); // the valid artifact is still planned
+    const clean = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [{ name: 'good.json', text: JSON.stringify(good) }],
+    });
+    expect(clean.complete).toBe(true);
+    expect(clean.refusedArtifacts).toEqual([]);
+  });
+
+  it('review findings: the plan CLI exits 1, names the refused artifact and still plans the rest (PEWORK-310)', () => {
+    const good = join(import.meta.dirname, 'fixtures', 'ci-ledger', 'run-49093406209-analysis.json');
+    const run = (files) => {
+      const io = { stdout: { write: (t) => (io.out += t) }, stderr: { write: (t) => (io.err += t) }, out: '', err: '' };
+      const status = cliMain(['plan', '--repo', REPO, '--workflow-id', String(WF), ...files], io);
+      return { status, out: io.out, err: io.err };
+    };
+    const r = run([good, '/nonexistent/ci-analysis-1.json']);
+    expect(r.status).toBe(1);
+    expect(r.err).toMatch(/refused artifact \/nonexistent\/ci-analysis-1\.json: unreadable/);
+    const out = JSON.parse(r.out);
+    expect(out.complete).toBe(false);
+    expect(out.ops.some((o) => o.fn === 'ci.record_attempt')).toBe(true);
+    const ok = run([good]);
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.out).complete).toBe(true);
+  });
+
+  it('review findings: CLI usage errors exit 2, never 1 (PEWORK-310)', () => {
+    const good = join(import.meta.dirname, 'fixtures', 'ci-ledger', 'run-49093406209-analysis.json');
+    const sink = () => {
+      const io = { stdout: { write: () => {} }, stderr: { write: (t) => (io.err += t) }, err: '' };
+      return io;
+    };
+    for (const argv of [
+      [],
+      ['bogus'],
+      ['plan', '--repo', REPO, '--workflow-id', String(WF)],
+      ['plan', '--repo', REPO, '--workflow-id', 'abc', good],
+      ['plan', '--workflow-id', String(WF), good],
+    ]) {
+      const io = sink();
+      expect(cliMain(argv, io), JSON.stringify(argv)).toBe(2);
+      expect(io.err).toMatch(/usage|plan needs/);
+    }
+  });
+
+  it('review findings: every valid artifact is planned next to a refusal (PEWORK-310)', () => {
+    const mk = (id) => {
+      const a = structuredClone(fixture('run-49093406209-analysis.json'));
+      (a.analysis ?? a).run.id = String(id);
+      return { name: `a${id}.json`, text: JSON.stringify(a) };
+    };
+    const out = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [mk(101), { name: 'bad.json', text: '{' }, mk(102), mk(103)],
+    });
+    expect(out.refusedArtifacts.map((r) => r.artifact)).toEqual(['bad.json']);
+    expect(fns(out, 'ci.record_attempt').map((o) => o.args.p_run)).toEqual([101, 102, 103]);
+  });
+
+  it('review findings: an in-progress duplicate with an empty-string conclusion yields to a final one (PEWORK-310)', () => {
+    const inProgress = obs(run(9, '', 'g'), []);
+    const final = obs(run(9, 'failure', 'g'), [job(LINUX_E2E, 'Run Playwright specs', 'Error: boom')]);
+    const plan = planLedger({ repo: REPO, workflowId: WF, observations: [inProgress, final] });
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'duplicate-observation', kept: 'final-conclusion' })
     );
   });
 
@@ -590,6 +762,28 @@ describe('review findings: fingerprints and classification', () => {
     expect(classifyJob(job(LINUX_E2E, 'Run Playwright specs', text)).cls).toBe('unknown');
     const title = '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › lost communication with the server banner shows';
     expect(classifyJob(job(LINUX_E2E, 'Run Playwright specs', title)).cls).toBe('unknown');
+  });
+
+  it('every infrastructure marker matches its real line and not a title or config echo containing the words (PEWORK-310)', () => {
+    const phrases = [
+      ['Timed out waiting 1800s for the test suite to run', false],
+      ['The runner has received a shutdown signal', false],
+      ['No hosted runner available', true],
+      ['lost communication with the server', true],
+      ['ENOSPC: no space left on device', true],
+    ];
+    const T = '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case';
+    const cls = (text) => classifyJob(job(LINUX_E2E, 'Run Playwright specs', text)).cls;
+    for (const [phrase, needsErrorPrefix] of phrases) {
+      const real = needsErrorPrefix || phrase.startsWith('Timed') ? `##[error]${phrase}` : phrase;
+      expect(cls(`${T}\n${real}`)).toBe('infrastructure');
+      // a numbered test title that merely contains the words
+      expect(cls(`${T} › ${phrase} banner\n##[error]  2) [Chrome] › x › ${phrase}`)).toBe('unknown');
+      // a config / log echo that merely contains the words mid-line
+      expect(cls(`${T}\nconfig echo: ${phrase}`)).toBe('unknown');
+      // the words on a numbered failure line
+      expect(cls(`##[error]  3) ${phrase}`)).toBe('unknown');
+    }
   });
 
   it('platform comes from runner labels before the job name; shard-suffixed names share a kind', () => {
