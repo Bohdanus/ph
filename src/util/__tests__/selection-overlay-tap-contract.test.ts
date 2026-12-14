@@ -255,6 +255,30 @@ describe('PEWORK-381 admitted inputs keep their sampling', () => {
     ]);
   });
 
+  it('an empty screen with a huge safe-integer extent returns at once, without reading the mask or walking the extent', () => {
+    const { mask, reads } = countingMask();
+    expect(antsLineEstimate(mask, view(4), 0, 2 ** 40).length).toBe(0);
+    expect(antsLineEstimate(mask, view(4), 2 ** 40, 0).length).toBe(0);
+    expect(reads()).toBe(0);
+  });
+
+  it('the default tap cap is 64: it is the binding value at zoom 0.02, equal to an explicit 64 and not to 63', () => {
+    // Exact values from the unmodified code: a 40 x 40 mask of a mixed pattern, taps wanted = ceil(2 / 0.02) = 100.
+    const data = new Float32Array(40 * 40);
+    for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) data[j * 40 + i] = ((i * 7 + j * 13) % 11) / 10;
+    const mask: Mask = { data, width: 40, height: 40 };
+    const v = view(0.02, 3, 2);
+    const expected = { value: 0.025841713049620907, gx: -0.1599121076225174, gy: -0.16258239810156283 };
+    expect(sampleScreenPixel(mask, v, 0, 1)).toEqual(expected);
+    expect(sampleScreenPixel(mask, v, 0, 1, 64)).toEqual(expected);
+    expect(sampleScreenPixel(mask, v, 0, 1, 63)).not.toEqual(expected);
+  });
+
+  it('zoom 1e-308 is refused because 2 / zoom is not finite (the box check alone would not name it)', () => {
+    expect(() => sampleScreenPixel(SOFT, view(1e-308), 0, 0)).toThrow(RangeError);
+    expect(() => antsLineEstimate(SOFT, view(1e-308), 2, 2)).toThrow(RangeError);
+  });
+
   it('an empty screen is legal and empty', () => {
     expect(antsLineEstimate(SOFT, view(4), 0, 3).length).toBe(0);
     expect(antsLineEstimate(SOFT, view(4), 3, 0).length).toBe(0);

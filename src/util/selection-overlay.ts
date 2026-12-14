@@ -196,6 +196,8 @@ export function antsLineEstimate(
     assertScreenDomain('antsLineEstimate', view, 0, screenWidth - 1, 0, screenHeight - 1);
   }
   const out = new Float32Array(screenWidth * screenHeight);
+  // An empty screen has nothing to sample: do not walk a huge zero-width (or zero-height) extent row by row.
+  if (out.length === 0) return out;
   for (let sy = 0; sy < screenHeight; sy++) {
     for (let sx = 0; sx < screenWidth; sx++) {
       const s = sampleScreenPixel(mask, view, sx, sy, maxTaps);
