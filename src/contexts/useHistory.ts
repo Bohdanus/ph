@@ -10,6 +10,7 @@ import { requiresDocumentSample } from '../tools/documentSample.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
+  SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -19,7 +20,7 @@ import { updateHistoryTimeline } from './history-timeline.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
-import { durableEntryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
+import { durableEntryTitle, selectionHistoryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -69,6 +70,10 @@ export function getHistoryItemTitle(item: HistoryItem) {
   }
 
   if (actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (actionName === SELECTION_ACTION) {
+    const selectionArgs = args as { nextSelectionState?: unknown } | null | undefined;
+    return selectionHistoryTitle(selectionArgs?.nextSelectionState);
+  }
   if (actionName === SET_LAYER_OPACITY_ACTION) return 'set layer opacity';
   if (actionName === SET_LAYER_FILL_OPACITY_ACTION) return 'set layer fill opacity';
 
