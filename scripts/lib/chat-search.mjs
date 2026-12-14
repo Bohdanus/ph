@@ -146,16 +146,32 @@ export function escapeLike(phrase) {
 const SYMBOL_SUFFIX = /^(.*[\p{L}\p{N}]\p{M}*)(\+\+|#)$/u;
 
 /**
+ * Trim hyphens and dots from the ends of `text` with plain loops. A regex such
+ * as `/[-.]+$/` retries from every start of a long run of hyphens or dots and
+ * is quadratic on one, and a token can be as long as the whole query.
+ */
+function trimDashDot(text, { leading }) {
+  const isDashDot = (code) => code === 0x2d || code === 0x2e;
+  let start = 0;
+  let end = text.length;
+  if (leading) {
+    while (start < end && isDashDot(text.charCodeAt(start))) start++;
+  }
+  while (end > start && isDashDot(text.charCodeAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+/**
  * Reduce one whitespace-delimited token to a term: keep letters, marks,
  * numbers, underscore, dot and hyphen, trim leading and trailing dots and
  * hyphens, and keep a trailing symbol suffix only when what precedes it holds
  * no other `+` or `#`. Returns '' when nothing usable is left.
  */
 function cleanSearchToken(token) {
-  const kept = token.replace(/[^\p{L}\p{M}\p{N}_.+#-]/gu, '').replace(/[-.]+$/g, '');
+  const kept = trimDashDot(token.replace(/[^\p{L}\p{M}\p{N}_.+#-]/gu, ''), { leading: false });
   const match = SYMBOL_SUFFIX.exec(kept);
   const keepSuffix = match !== null && !/[+#]/.test(match[1]);
-  const base = (keepSuffix ? match[1] : kept).replace(/[+#]/g, '').replace(/^[-.]+|[-.]+$/g, '');
+  const base = trimDashDot((keepSuffix ? match[1] : kept).replace(/[+#]/g, ''), { leading: true });
   if (!validateTerm(base)) return '';
   return keepSuffix ? base + match[2] : base;
 }

@@ -130,7 +130,7 @@ const REVIEWED = {
   'chat-search-symbol-terms.test.mjs': {
     scope:
       'In-memory SQLite fixtures for the Kilo, Codex and Copilot searches, plus one per-run temporary directory under /tmp (the rollout reader only opens files under the working directory, HOME or /tmp) holding three small rollout files, removed after the run; no process is spawned and no network is reached.',
-    patterns: `database-open:DatabaseSync:write-capable=3 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+    patterns: `database-open:DatabaseSync:write-capable=4 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
   },
   'chat-search.test.mjs': {
     scope:

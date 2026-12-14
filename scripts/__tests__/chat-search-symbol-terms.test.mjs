@@ -242,6 +242,48 @@ describe('searchTermsFromQuery symbol terms', () => {
   });
 });
 
+describe('searchTermsFromQuery on very long runs of hyphens, dots and plus signs', () => {
+  const RUN = 100_000;
+  const BOUND_MS = 1000;
+
+  function timed(query) {
+    const started = performance.now();
+    const terms = searchTermsFromQuery(query);
+    return { terms, elapsed: performance.now() - started };
+  }
+
+  it.each([
+    ['leading hyphens then c++', '-'.repeat(RUN) + 'c++', ['c++']],
+    ['leading dots then c++', '.'.repeat(RUN) + 'c++', ['c++']],
+    ['leading hyphens then c#', '-'.repeat(RUN) + 'c#', ['c#']],
+    ['trailing alternating dots and hyphens after c++', 'c++' + '-.'.repeat(RUN), ['c++']],
+    ['leading alternating dots and hyphens then a word', '-.'.repeat(RUN) + 'word', ['word']],
+  ])('stays linear and exact for %s', (_label, query, expected) => {
+    const { terms, elapsed } = timed(query);
+    expect(terms).toEqual(expected);
+    expect(elapsed).toBeLessThan(BOUND_MS);
+  });
+
+  it('stays linear for a long run inside a word', () => {
+    const inner = 'a' + '-.'.repeat(RUN / 2) + 'x';
+    const { terms, elapsed } = timed(inner);
+    expect(terms).toEqual([inner]);
+    expect(elapsed).toBeLessThan(BOUND_MS);
+  });
+
+  it('stays linear when removing plus signs joins a long run of hyphens', () => {
+    const { terms, elapsed } = timed('a' + '+-'.repeat(RUN / 2) + 'x');
+    expect(terms).toEqual(['a' + '-'.repeat(RUN / 2) + 'x']);
+    expect(elapsed).toBeLessThan(BOUND_MS);
+  });
+
+  it('a run of hyphens alone keeps the old whole-query fallback of at most 60 characters', () => {
+    const { terms, elapsed } = timed('-'.repeat(RUN) + 'x');
+    expect(terms).toEqual(['-'.repeat(60)]);
+    expect(elapsed).toBeLessThan(BOUND_MS);
+  });
+});
+
 describe('searchTermsFromQuery quoting and operators', () => {
   const hostile = [
     '"c++" AND "c#"',
@@ -301,6 +343,40 @@ describe('symbol terms through the indexed searches', () => {
       expect(searchTermsFromQuery('c language')).toEqual(['language']);
       expect(searchKiloSessions(db, ['c++'], SINCE_MS).map((s) => s.id)).toEqual(['kilo-cpp']);
       expect(searchKiloSessions(db, ['c#'], SINCE_MS).map((s) => s.id)).toEqual(['kilo-csharp']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Kilo escapes LIKE wildcards in a term so an underscore or percent sign matches only itself', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE session (id TEXT, title TEXT, directory TEXT, agent TEXT, time_updated INTEGER, parent_id TEXT);
+      CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE part (message_id TEXT, time_created INTEGER, session_id TEXT, data TEXT);
+    `);
+    const now = Date.now();
+    const rows = [
+      ['literal-underscore', 'the snake_case name'],
+      ['other-letter', 'the snakexcase name'],
+      ['literal-percent', 'coverage was 100% today'],
+      ['other-digits', 'coverage was 1000 today'],
+    ];
+    for (const [id, text] of rows) {
+      db.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?, NULL)').run(id, id, '/x', 'kilo', now);
+      db.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(`${id}-m`, id, now, '{}');
+      db.prepare('INSERT INTO part VALUES (?, ?, ?, ?)').run(
+        `${id}-m`,
+        now,
+        id,
+        JSON.stringify({ type: 'text', text, synthetic: 0, ignored: 0 })
+      );
+    }
+    try {
+      expect(searchTermsFromQuery('snake_case')).toEqual(['snake_case']);
+      expect(searchKiloSessions(db, ['snake_case'], SINCE_MS).map((s) => s.id)).toEqual(['literal-underscore']);
+      expect(searchKiloSessions(db, ['100%'], SINCE_MS).map((s) => s.id)).toEqual(['literal-percent']);
+      expect(searchKiloSessions(db, ['_'], SINCE_MS).map((s) => s.id)).toEqual(['literal-underscore']);
     } finally {
       db.close();
     }
@@ -394,6 +470,30 @@ describe('symbol terms end to end', () => {
     expect(prompts).toContain('template metaprogram in c++');
     expect(prompts).not.toContain('pointers');
     expect(prompts).not.toContain('records');
+  });
+
+  it('the term list used to pick sessions keeps the symbol, so a mixed query finds both sessions', async () => {
+    // The excerpt readers re-derive their terms from the question themselves, so only the
+    // session search can drop `kilo-cpp` here: without `c++` in its term list `pointers`
+    // alone selects `kilo-c`, and the c++ session never reaches an excerpt.
+    const completeImpl = makeMockComplete();
+    const stdout = makeStream();
+    const code = await executeChatSearch({
+      query: 'c++ pointers',
+      providers: 'kilo',
+      quiet: true,
+      stderr: makeStream(),
+      stdout,
+      resolveChatStores: () => ({ kiloDb: 'kilo', codexHome: '/nonexistent-codex-home', copilotDb: 'copilot' }),
+      openReadOnlyDb: (path) => (path === 'kilo' ? makeKiloDb() : null),
+      completeImpl,
+    });
+    expect(code).toBe(0);
+    const prompts = completeImpl.mock.calls.map((call) => call[0]).join('\n');
+    expect(prompts).toContain('template metaprogram in c++');
+    expect(prompts).toContain('pointers');
+    expect(prompts).not.toContain('records');
+    expect(stdout.output).toMatch(/Sessions searched: 2\b/);
   });
 
   it('the Codex rollout fallback reaches synthesis with the c# rollout only', async () => {
