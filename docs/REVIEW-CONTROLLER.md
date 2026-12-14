@@ -17,6 +17,7 @@ database lease design there is Phase B and needs separate owner approval. Nothin
 | `scripts/lib/review-ticket.mjs`       | the per-ticket gate: 4 free + 1 paid qualifying verdicts, blockers per slot, interval overlaps                                 |
 | `scripts/lib/review-inbox.mjs`        | how a paid verdict, an adjudication or an imported earlier review reaches the journal (single writer)                          |
 | `scripts/lib/review-store.mjs`        | packet files, re-checked against key and digest on every read                                                                  |
+| `scripts/lib/mutation-fixture.mjs`    | the disposable independent clone a mutating review step runs in, verified before every start (below)                           |
 | `scripts/review-queue.mjs`            | entry point; `plan` is the original read-only planner, unchanged                                                               |
 
 ## Why these rules
@@ -135,6 +136,37 @@ the ticket, the material is the net diff of the files those commits touched (rea
 names, so no file can be hidden by its name), authors come from `Co-Authored-By` trailers and from a model-named git
 account, and contributors from `Chat:` trailers and the git accounts. When anything is not in the material (too many
 commits, too many files, too many bytes) the spec says `bounded` and every slot packet is truncated: no reviewer can PASS it.
+
+## Mutation isolation (incident 1538)
+
+A reviewer once applied a mutant after its scratch setup had failed, and the command ran in the real repository (three
+designation keys and a marker changed). A temp-directory prefix does not prevent that. `scripts/lib/mutation-fixture.mjs`
+does: any step that must write (a mutant, a build, a test that leaves files) runs through `runInFixture`, which re-verifies
+the fixture first and starts nothing if it cannot.
+
+- **Made here, owned here.** `prepareFixture` creates its own scratch root (`mkdtemp`, mode 0700, never inside a repository)
+  and an independent `git clone --no-hardlinks` of a full 40-character commit, detached. Setup that fails removes what it
+  made and throws `FixtureRefusal`; there is no fallback directory and no retry in the caller's working directory.
+- **Refused, with a stable `code`:** a path that resolves outside the root (a prefix-sharing sibling, a symlink or junction,
+  a dangling link; the root and the repo are compared by realpath, not by string prefix), a linked worktree (`.git` is a
+  file or carries `commondir`), shared object alternates, the production common directory itself or the same directory under
+  another name (device and inode), a root that is or sits inside a production work tree, Git answering with another git
+  dir, common dir or top level, a remote, hooks that are not an empty directory inside the root, and local config that can
+  start a program or reach out (`core.worktree`, `core.fsmonitor`, `core.sshCommand`, `include`, aliases, filter drivers,
+  credential helpers, `url.*.insteadOf`).
+- **No inherited routing.** Children get the caller's environment minus every `GIT_*` variable (`GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object-directory and alternate variables, `GIT_CONFIG_*`), with system and global Git
+  config off and prompts off. Each start has an explicit absolute `cwd` inside the clone and an argv array: never a shell.
+- **Tested only on disposable repositories.** `scripts/__tests__/mutation-fixture.test.mjs` builds a source, a sentinel that
+  stands for the real checkout (hashed byte for byte before and after) and the fixtures; failed or unverifiable setups
+  must start zero mutating children and leave the sentinel identical, and a healthy fixture must still run its mutation.
+  No probe in it touches a real checkout.
+- **Not covered.** This is the verifier and launcher, not a runner: the controller's reviewers are tool-free and never
+  mutate, so nothing in the controller calls it yet; whoever starts a mutating step (a paid reviewer's harness, a
+  mutation-check script) must go through it. A hostile process that already has the user's file access can still write the
+  real checkout directly; the fixture prevents a mistaken start, not an adversary. The tests use POSIX symlinks and `sh`
+  hooks and are skipped on the Windows runner (listed in the inventory in `e2e-timeout-contract.test.mjs`), so junction
+  handling is written but not exercised on a Windows host.
 
 ## Known limits
 
