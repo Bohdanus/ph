@@ -227,6 +227,11 @@ const REVIEWED = {
     scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
   },
+  'e2e-report-outcome.test.mjs': {
+    scope:
+      'Pure outcome-consistency helper driven by in-memory reports; the only filesystem access is a read of the committed e2e-skip-baseline-ci-reports.json fixture. No writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
