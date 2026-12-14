@@ -436,6 +436,53 @@ describe('planReceipt: fail-closed hardening', () => {
     expect(plan({ rules: bad }).current.reasons).toContain('invalid-rule:x');
   });
 
+  it('review findings: throwing injected helpers and a non-array observation list fail closed (PEWORK-285)', () => {
+    const boom = () => {
+      throw new Error('git unavailable');
+    };
+    const rev = plan({ isReverted: boom });
+    expect(rev.current.verdict).toBe('incomplete');
+    expect(rev.current.reasons).toContain('revert-status-unknown');
+    const anc = plan({ isAncestor: boom });
+    expect(anc.current.verdict).toBe('incomplete');
+    expect(anc.current.reasons).toContain('batch-not-published');
+    const desc = plan({
+      isAncestor: boom,
+      observations: [obs({ sha: NEXT })],
+      batch: batch({ originMainSha: NEXT, mirrorMainSha: NEXT }),
+    });
+    expect(desc.current.verdict).toBe('incomplete');
+    const notList = plan({ observations: { 0: obs() } });
+    expect(notList.current.verdict).toBe('incomplete');
+    expect(notList.current.reasons).toContain('observations-invalid');
+  });
+
+  it('review findings: a 9th e2e shard is unexpected-jobs and blocks verification (PEWORK-285)', () => {
+    const ninth = {
+      name: 'e2e (linux, ubuntu-latest, 9, 8, 40, npm run test:e2e:install)',
+      conclusion: 'success',
+      status: 'completed',
+      labels: [],
+    };
+    const r = plan({ observations: [obs({ jobList: jobs({ extra: [ninth] }) })] });
+    expect(r.current.verdict).not.toBe('verified');
+    const statuses = r.receipts[0].invariants.flatMap((i) => i.requires.map((q) => q.status));
+    expect(statuses).toContain('unexpected-jobs');
+  });
+
+  it('review findings: an OLDER in-flight run never gates a newer decided one (PEWORK-285)', () => {
+    const older = obs({ id: 900, status: 'in_progress', conclusion: null });
+    const newer = obs({ id: 1000 });
+    expect(plan({ observations: [older, newer] }).current.verdict).toBe('verified');
+    // an older attempt of the same run still running does not gate a decided newer attempt
+    const a1 = obs({ id: 1000, attempt: 1, status: 'in_progress', conclusion: null });
+    const a2 = obs({ id: 1000, attempt: 2 });
+    expect(plan({ observations: [a1, a2] }).current.verdict).toBe('verified');
+    // control: a NEWER run in flight does gate
+    const later = obs({ id: 1100, status: 'in_progress', conclusion: null });
+    expect(plan({ observations: [newer, later] }).current.verdict).toBe('pending');
+  });
+
   it('malformed input fails closed instead of throwing', () => {
     expect(() => plan({ observations: [obs({ jobList: [null, j('CI checks')] })] })).not.toThrow();
     expect(plan({ observations: [obs({ jobList: [null, j('CI checks')] })] }).current.verdict).not.toBe('verified');
