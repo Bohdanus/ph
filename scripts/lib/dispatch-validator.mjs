@@ -25,9 +25,10 @@
  *  - A `Proposed` row that already carries landed-looking evidence (a commit id) is the RECONCILIATION lane: it
  *    is reported, not dispatched. With `knownShas`, a receipt that is not on the canonical branch is also flagged.
  *    Any 9-40 character hex word counts, an all-digit CI run id included: a false positive only keeps a row out of
- *    dispatch (fails closed), which is the safe direction. One exception: the 40-character commit of a strict
- *    `https://github.com/<owner>/<repo>/blob/<commit>/<path>` link names the source a card was planned against, not a
- *    delivery, so it does not count (see `withoutSourceAnchors`). The same commit anywhere else in the text still does.
+ *    dispatch (fails closed), which is the safe direction. One closed exception (PEWORK-405): evidence that is, as a
+ *    whole, a known source-only planning record (links to the known repositories' `blob/<40 hex>/<path>` plus the fixed
+ *    planning phrases, see `isSourceOnlyRecord`) names the source a card was planned against, not a delivery, so its
+ *    commit does not count. Mixed, extended or unrecognized evidence is held exactly as before.
  *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
  *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
@@ -50,19 +51,37 @@ export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'cl
 const SHA = /\b[0-9a-f]{9,40}\b/g;
 
 /**
- * A reference that reads a FILE at a commit, not a delivery of it: `https://github.com/<owner>/<repo>/blob/<40 hex>/<path>`.
- * Only this exact shape is a source anchor, and only the 40-character commit in it is set aside; the host, the owner,
- * the repository and the path stay in the text and are read like any other words. Everything else keeps counting as
- * a possible receipt (fails closed): a short commit, `http`, another host or letter case, a `/commit/` or `/compare/` or
- * `/actions/runs/` link, a raw-content URL, a blob link without a file path, and the same commit written anywhere
- * outside such a link.
+ * PEWORK-405: the evidence of a card that was only PLANNED against a source file names that file by an immutable link,
+ * `https://github.com/<repo>/blob/<40 hex>/<path>[#Lnn[-Lnn]]`, and says nothing was implemented or run. The commit in
+ * such a link is the version of the file that was read, not a delivery, so it must not hold a clean card back.
+ *
+ * Recognition is WHOLE-RECORD and closed, never a per-URL exemption: the entire evidence text (whitespace collapsed)
+ * has to be one of the known shapes below, built from nothing but links to the two known repositories and the fixed
+ * planning phrases. Anything else, however small (another sentence, a second commit, a numeric run id, a link to
+ * another repository, a query string, a `..` segment, a claim that something was implemented or tested), is not
+ * recognized and every 9-40 character hex word in it counts as before, so it is held in the reconciliation lane.
+ *
+ *   Exact source <link>[ ; <link>]... ; static source reasoning[ and executed arithmetic counterexample]; <tail>[.]
+ *     <tail> = "no test execution in this planning pass" | "actual focused source tests required"
+ *   <link>[ ; <link>]...                                  (a bare source pin that says nothing else)
  */
-const SOURCE_ANCHOR =
-  /(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/blob\/)[0-9a-f]{40}(?=\/[A-Za-z0-9_.@+-])/g;
+const SOURCE_LINK =
+  String.raw`https://github\.com/(?:Bohdanus/ph|drguz69/lightshopy\.com)/blob/[0-9a-f]{40}/` +
+  String.raw`(?:(?!\.{1,2}(?![A-Za-z0-9_.@+-]))[A-Za-z0-9_.@+-]+/)*` +
+  String.raw`(?!\.{1,2}(?![A-Za-z0-9_.@+-]))[A-Za-z0-9_.@+-]+` +
+  String.raw`(?:#L[1-9][0-9]{0,6}(?:-L[1-9][0-9]{0,6})?)?`;
+const SOURCE_LINKS = `${SOURCE_LINK}(?: ; ${SOURCE_LINK})*`;
+const SOURCE_ONLY_RECORD = new RegExp(
+  `^(?:Exact source ${SOURCE_LINKS} ; static source reasoning(?: and executed arithmetic counterexample)?; ` +
+    `(?:no test execution in this planning pass|actual focused source tests required)\\.?|${SOURCE_LINKS})$`
+);
+/** A record this long is never a planning pin; refusing it early also bounds the work of the pattern. */
+const MAX_SOURCE_RECORD_CHARS = 2000;
 
-/** `text` with the commit of every strict source anchor replaced by a space; nothing else is touched. */
-export function withoutSourceAnchors(text) {
-  return String(text ?? '').replace(SOURCE_ANCHOR, '$1 ');
+/** Whether the whole of `text` is a recognized source-only planning record (see above). Non-strings are not. */
+export function isSourceOnlyRecord(text) {
+  if (typeof text !== 'string' || text.length > MAX_SOURCE_RECORD_CHARS) return false;
+  return SOURCE_ONLY_RECORD.test(text.replace(/\s+/g, ' ').trim());
 }
 
 /** Order codes by prefix text, then by the number after the last '-' (PEWORK-9 before PEWORK-10). */
@@ -438,7 +457,8 @@ export function validateDispatch(snapshot) {
     }
 
     if (state === 'Proposed' && lane === 'dispatch') {
-      const receiptsFound = [...withoutSourceAnchors(row.evidence).matchAll(SHA)].map((m) => m[0]);
+      const evidence = String(row.evidence ?? '');
+      const receiptsFound = isSourceOnlyRecord(evidence) ? [] : [...evidence.matchAll(SHA)].map((m) => m[0]);
       if (receiptsFound.length > 0) {
         lane = 'reconciliation';
         reasons.push('proposed-with-landed-evidence');
