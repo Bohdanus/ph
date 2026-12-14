@@ -1,11 +1,20 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { inspectBranch, parseAllowedCommits, runPrePush } from '../stale-branch-files.mjs';
+import { inspectBranch, parseAllowedCommits, refExists, runPrePush } from '../stale-branch-files.mjs';
 import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -308,7 +317,114 @@ describe('PH_STALE_BRANCH_ALLOW and a repository with no local main', () => {
     expect(status).toBe(1);
     expect(text).toContain(`feature at ${branchSha} pushed on PH_STALE_BRANCH_ALLOW`);
     expect(text).toContain('refs/heads/feature2 has "asset with spaces.txt"');
+    expect(text).toContain(`PH_STALE_BRANCH_ALLOW=${second} set`);
+    expect(text).not.toContain(`PH_STALE_BRANCH_ALLOW=${branchSha} set`);
     expect(run(input, { PH_STALE_BRANCH_ALLOW: `${branchSha} ${second}` }).status).toBe(0);
+  });
+
+  it('names the id to allow for every refused ref of a multi-ref push, each with its own commit', () => {
+    const { branchSha } = startStaleBranch();
+    git(['checkout', '-q', 'main']);
+    git(['checkout', '-qb', 'feature2']);
+    write('asset with spaces.txt', 'old version\n');
+    commit('stale again');
+    const second = git(['rev-parse', 'HEAD']);
+
+    const { status, text } = run(pushOf('refs/heads/feature', branchSha) + pushOf('refs/heads/feature2', second));
+    expect(status).toBe(1);
+    expect(text).toContain(`PH_STALE_BRANCH_ALLOW=${branchSha} set`);
+    expect(text).toContain(`PH_STALE_BRANCH_ALLOW=${second} set`);
+  });
+
+  it('allows nothing for an id that merely starts with the real commit id', () => {
+    const { branchSha } = startStaleBranch();
+    const longer = `${branchSha}${'0'.repeat(24)}`;
+    const { status, text } = run(pushOf('refs/heads/feature', branchSha), { PH_STALE_BRANCH_ALLOW: longer });
+
+    expect(status).toBe(1);
+    expect(text).toContain('verify this is intentional');
+  });
+
+  it('does not announce an override for a branch that was never refused', () => {
+    startStaleBranch();
+    git(['checkout', '-q', 'main']);
+    git(['checkout', '-qb', 'clean']);
+    write('new.txt', 'new work\n');
+    commit('clean work');
+    const clean = git(['rev-parse', 'HEAD']);
+
+    const { status, text } = run(pushOf('refs/heads/clean', clean), { PH_STALE_BRANCH_ALLOW: clean });
+    expect(status).toBe(0);
+    expect(text).toBe('');
+  });
+
+  it('honours the override in a repository that uses 64-character object ids', (testContext) => {
+    rmSync(join(cwd, '.git'), { recursive: true, force: true });
+    try {
+      git(['init', '-q', '-b', 'main', '--object-format=sha256']);
+    } catch {
+      testContext.skip();
+      return;
+    }
+    git(['config', 'user.email', 'test@example.com']);
+    git(['config', 'user.name', 'test']);
+    git(['config', 'commit.gpgsign', 'false']);
+    const { branchSha } = startStaleBranch();
+    expect(branchSha).toMatch(/^[0-9a-f]{64}$/);
+
+    expect(run(pushOf('refs/heads/feature', branchSha)).status).toBe(1);
+    expect(run(pushOf('refs/heads/feature', branchSha), { PH_STALE_BRANCH_ALLOW: branchSha }).status).toBe(0);
+    const truncated = run(pushOf('refs/heads/feature', branchSha), { PH_STALE_BRANCH_ALLOW: branchSha.slice(0, 40) });
+    expect(truncated.status).toBe(1);
+  });
+
+  it('still checks a branch when main exists only in packed-refs', () => {
+    const { branchSha } = startStaleBranch();
+    git(['pack-refs', '--all']);
+    expect(existsSync(join(cwd, '.git/refs/heads/main'))).toBe(false);
+
+    expect(refExists('refs/heads/main', cwd)).toBe(true);
+    expect(run(pushOf('refs/heads/feature', branchSha)).status).toBe(1);
+  });
+
+  it('still checks a branch when main is a symbolic ref to an existing branch', () => {
+    const { branchSha } = startStaleBranch();
+    git(['branch', 'trunk', 'main']);
+    git(['symbolic-ref', 'refs/heads/main', 'refs/heads/trunk']);
+
+    expect(run(pushOf('refs/heads/feature', branchSha)).status).toBe(1);
+  });
+
+  it('treats a branch named main/x without a main as no main', () => {
+    const { branchSha } = startStaleBranch();
+    git(['branch', '-m', 'main', 'trunk']);
+    git(['branch', 'main/x', 'trunk']);
+
+    expect(refExists('refs/heads/main', cwd)).toBe(false);
+    expect(run(pushOf('refs/heads/feature', branchSha)).text).toContain('no local main branch');
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'still fails closed when the main ref file exists but cannot be read',
+    () => {
+      const { branchSha } = startStaleBranch();
+      const refFile = join(cwd, '.git/refs/heads/main');
+      chmodSync(refFile, 0o000);
+      try {
+        expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow(/cannot tell whether refs\/heads\/main/);
+      } finally {
+        chmodSync(refFile, 0o644);
+      }
+    }
+  );
+
+  it('reports a repository problem from the existence check instead of treating it as an absent main', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'stale-branch-files-ref-'));
+    try {
+      expect(() => refExists('refs/heads/main', outside)).toThrow(/cannot tell whether refs\/heads\/main exists/);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('skips with a visible notice when there is no local main, and reports why from inspectBranch', () => {
@@ -325,14 +441,18 @@ describe('PH_STALE_BRANCH_ALLOW and a repository with no local main', () => {
     const { branchSha } = startStaleBranch();
     writeFileSync(join(cwd, '.git/refs/heads/main'), `${'1'.repeat(40)}\n`);
 
-    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow();
+    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow(
+      /bad object|Needed a single revision|not a valid/i
+    );
   });
 
   it('still fails closed when the main ref file is damaged, not absent', () => {
     const { branchSha } = startStaleBranch();
     for (const content of ['not-a-commit-id\n', '']) {
       writeFileSync(join(cwd, '.git/refs/heads/main'), content);
-      expect(() => run(pushOf('refs/heads/feature', branchSha)), `main file ${JSON.stringify(content)}`).toThrow();
+      expect(() => run(pushOf('refs/heads/feature', branchSha)), `main file ${JSON.stringify(content)}`).toThrow(
+        /cannot tell whether refs\/heads\/main/
+      );
     }
   });
 
@@ -340,7 +460,7 @@ describe('PH_STALE_BRANCH_ALLOW and a repository with no local main', () => {
     const { branchSha } = startStaleBranch();
     git(['symbolic-ref', 'refs/heads/main', 'refs/heads/nowhere']);
 
-    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow();
+    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow(/cannot tell whether refs\/heads\/main/);
   });
 
   it('still fails closed outside a git repository', () => {

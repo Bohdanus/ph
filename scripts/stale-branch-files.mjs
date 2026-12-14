@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -43,21 +43,43 @@ function changedPaths(base, branch, cwd) {
     .filter(Boolean);
 }
 
+function probeGit(args, cwd) {
+  const result = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function refProbeError(ref, what, result) {
+  const detail = result.stderr.trim() || `exit status ${result.status}`;
+  return new Error(`cannot tell whether ${ref} exists: ${what}: ${detail}`);
+}
+
 /**
- * True when `ref` exists, false only when it is plainly absent: exit status 1 with nothing on stderr. `--quiet`
- * silences a missing ref, but git still warns when the ref file is there and unreadable ("ignoring broken ref", a
- * dangling symref), also with status 1, so any stderr text means a damaged main that must not be skipped. Every other
- * failure, such as a directory that is not a repository (128), is rethrown. A ref that exists but points at a
- * missing object still resolves here and fails in the strict peel that follows.
+ * True when `ref` exists, false only when it is plainly absent. Absent means two independent answers agree:
+ * `rev-parse --verify --quiet` exits 1 with nothing on stderr, and `for-each-ref` exits 0 with nothing on stderr and
+ * does not list the ref. Both are needed. `--quiet` silences a missing ref, but git warns when the ref file is there
+ * and unreadable ("ignoring broken ref", a dangling symref), also with status 1, so any stderr text is a damaged
+ * main that must not be skipped; and a ref file git cannot open (permissions) is silent under `--quiet` while
+ * `for-each-ref` still warns about it. Every other failure, such as a directory that is not a repository (128), is
+ * thrown. A ref that exists but points at a missing object still resolves here and fails in the strict peel that
+ * follows.
  */
-function refExists(ref, cwd) {
-  try {
-    git(['rev-parse', '--verify', '--quiet', '--end-of-options', ref], cwd);
-    return true;
-  } catch (error) {
-    if (error?.status === 1 && String(error.stderr ?? '').trim() === '') return false;
-    throw error;
+export function refExists(ref, cwd) {
+  const found = probeGit(['rev-parse', '--verify', '--quiet', '--end-of-options', ref], cwd);
+  if (found.status === 0) return true;
+  if (found.status !== 1 || found.stderr.trim() !== '') throw refProbeError(ref, 'git rev-parse', found);
+
+  const listed = probeGit(['for-each-ref', '--format=%(refname)', '--', ref], cwd);
+  if (listed.status !== 0 || listed.stderr.trim() !== '') throw refProbeError(ref, 'git for-each-ref', listed);
+  if (listed.stdout.split('\n').includes(ref)) {
+    throw new Error(`cannot tell whether ${ref} exists: it is listed but does not resolve`);
   }
+  return false;
 }
 
 export function inspectBranch({ cwd = process.cwd(), branchSha, mainRef = MAIN_REF } = {}) {
@@ -134,7 +156,7 @@ export function runPrePush(input, { cwd = process.cwd(), stderr = process.stderr
   for (const token of ignored) {
     stderr.write(
       `stale-branch-files: PH_STALE_BRANCH_ALLOW entry ${JSON.stringify(token)} ignored: it must be a full ` +
-        '40-character commit id\n'
+        '40- or 64-character commit id\n'
     );
   }
 
@@ -166,7 +188,8 @@ export function runPrePush(input, { cwd = process.cwd(), stderr = process.stderr
     if (findings.length > 0) {
       stderr.write(
         `stale-branch-files: if ${localRef} is meant to look like this (a revert of a main commit, for example), ` +
-          `push exactly this commit with PH_STALE_BRANCH_ALLOW=${localSha} set; it is read for that commit only\n`
+          `push exactly this commit with PH_STALE_BRANCH_ALLOW=${localSha} set; it is read for that commit only ` +
+          '(to push several stale refs at once, list one id per ref, separated by spaces)\n'
       );
     }
   }
