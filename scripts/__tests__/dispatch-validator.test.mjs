@@ -6,6 +6,7 @@ import {
   snapshotDigest,
   stronglyConnectedComponents,
   validateDispatch,
+  withoutSourceAnchors,
 } from '../lib/dispatch-validator.mjs';
 import { run } from '../king-dispatch-validator.mjs';
 
@@ -298,6 +299,135 @@ describe('identity, claims and evidence', () => {
     expect(r[P(2)]).toMatchObject({ lane: 'review', eligible: false });
     expect(r[P(3)].eligible).toBe(true);
     expect(r[P(4)]).toMatchObject({ lane: 'done', eligible: false });
+  });
+});
+
+describe('a source anchor in evidence is not a delivery receipt', () => {
+  const A = 'b5409e47ddd7ac93e23833ee2e516e0a4d6cfbbc';
+  const B = '2c44eb8bc6e3b3523d128995979dcf73b81f2f7f';
+  const blob = (sha, path = 'src/filters/min-max.ts') => `https://github.com/Bohdanus/ph/blob/${sha}/${path}`;
+  /** The planning evidence the filter cards (PEWORK-376/377/378) carry. */
+  const planning = `Exact source ${blob(A)} ; static source reasoning; no test execution in this planning pass.`;
+  const only = (evidence, extra = {}) =>
+    byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence })], extra)))[P(1)];
+
+  it('a Proposed row whose only commit word is the anchor of a strict blob link stays dispatchable', () => {
+    expect(only(planning)).toMatchObject({ lane: 'dispatch', eligible: true, reasons: [] });
+  });
+
+  it.each([
+    ['a line fragment', `${blob(A)}#L10-L20 and nothing else`],
+    ['markdown link syntax', `[min-max](${blob(A)}) is the source`],
+    ['two anchors at different commits', `${blob(A)} and ${blob(B, 'src/filters/box-blur.ts')}`],
+    ['a path with dots, dashes and an @ scope', blob(A, 'node_modules/@types/node-1.2.3/index.d.ts')],
+    ['the windowed form the documented snapshot query produces', `...Exact source ${blob(A)} ; static sou ... `],
+  ])('stays dispatchable: %s', (_name, evidence) => {
+    expect(only(evidence)).toMatchObject({ lane: 'dispatch', eligible: true, reasons: [] });
+  });
+
+  it('the anchor is not a stale receipt either: knownShas only ever judge real receipts', () => {
+    expect(only(planning, { knownShas: [B] })).toMatchObject({ lane: 'dispatch', eligible: true, reasons: [] });
+    expect(only(`${planning} landed ${B}`, { knownShas: [B] })).toMatchObject({
+      lane: 'reconciliation',
+      eligible: false,
+      reasons: ['proposed-with-landed-evidence'],
+    });
+    expect(only(`${planning} landed ${B}`, { knownShas: [A] }).reasons).toEqual([
+      'proposed-with-landed-evidence',
+      `stale-evidence-sha-not-on-canonical:${B}`,
+    ]);
+  });
+
+  it.each([
+    ['the same commit written bare after the link', `${planning} candidate ${A}`],
+    ['the same commit written bare before the link', `landed ${A}; source ${blob(A)}`],
+    ['a real receipt next to the anchor', `${planning} merged as ${B}`],
+    ['an abbreviated commit in a blob link', blob(A.slice(0, 12))],
+    ['a 39-character commit in a blob link', blob(A.slice(0, 39))],
+    ['an http link', `http://github.com/Bohdanus/ph/blob/${A}/src/a.ts`],
+    ['another host', `https://gitlab.com/Bohdanus/ph/blob/${A}/src/a.ts`],
+    ['a host or path word in another letter case', `https://GitHub.com/Bohdanus/ph/BLOB/${A}/src/a.ts`],
+    ['a commit link', `https://github.com/Bohdanus/ph/commit/${A}`],
+    ['a compare link', `https://github.com/Bohdanus/ph/compare/${B}...${A}`],
+    ['a numeric CI run link', 'https://github.com/Bohdanus/ph/actions/runs/48986694693'],
+    ['a raw-content link', `https://raw.githubusercontent.com/Bohdanus/ph/${A}/src/a.ts`],
+    ['a blob link that ends at the commit', `see https://github.com/Bohdanus/ph/blob/${A}`],
+    ['a blob link with only a slash after the commit', `see https://github.com/Bohdanus/ph/blob/${A}/ now`],
+    ['a link cut off before the host', `ps://github.com/Bohdanus/ph/blob/${A}/src/a.ts`],
+    ['an owner or repository segment that is not a name', `https://github.com/Bohdanus/ph extra/blob/${A}/src/a.ts`],
+    ['a receipt hidden in a query string', `${blob(A)}?ref=${B}`],
+    ['a receipt used as the file name', blob(A, `${B}.ts`)],
+    ['a receipt used as the repository name', `https://github.com/Bohdanus/${B}/blob/${A}/src/a.ts`],
+    ['a bare numeric CI run id', `${planning} CI run 48986694693`],
+  ])('is held in the reconciliation lane: %s', (_name, evidence) => {
+    expect(only(evidence)).toMatchObject({
+      lane: 'reconciliation',
+      eligible: false,
+      reasons: ['proposed-with-landed-evidence'],
+    });
+  });
+
+  it('owners, claims, states and dependencies are decided exactly as before for a row with an anchor', () => {
+    const e = { evidence: planning };
+    const report = byCode(
+      validateDispatch(
+        snap([
+          row(P(1), [P(2)], 'Proposed', e),
+          row(P(2), [], 'Proposed'),
+          row(P(3), [], 'Proposed', { ...e, ownerAgentId: 'x', claimedUntil: '2026-12-12T18:00:00.000Z' }),
+          row(P(4), [], 'Proposed', { ...e, ownerAgentId: 'x' }),
+          row(P(5), [], 'Review', e),
+          row(P(6), [], 'Done', e),
+          row(P(7), [], 'In progress', e),
+          row(P(8), ['PEWORK-404'], 'Proposed', e),
+          row(P(9), [P(10)], 'Proposed', e),
+          row(P(10), [P(9)], 'Proposed', e),
+        ])
+      )
+    );
+    expect(report[P(1)].reasons).toEqual(['unmet-hard-dependency:PEWORK-2(Proposed)']);
+    expect(report[P(2)]).toMatchObject({ lane: 'dispatch', eligible: true });
+    expect(report[P(3)]).toMatchObject({ lane: 'claimed', reasons: ['claimed-lease-active'] });
+    expect(report[P(4)]).toMatchObject({ lane: 'claimed', reasons: ['owned-without-lease'] });
+    expect(report[P(5)]).toMatchObject({ lane: 'review', eligible: false });
+    expect(report[P(6)]).toMatchObject({ lane: 'done', eligible: false });
+    expect(report[P(7)]).toMatchObject({ lane: 'claimed', eligible: false });
+    expect(report[P(8)].reasons).toEqual(['unknown-dependency:PEWORK-404:unknown-code']);
+    expect(report[P(9)].eligible).toBe(false);
+    expect(report[P(10)].eligible).toBe(false);
+  });
+
+  it('withoutSourceAnchors replaces only the 40-character commit of a strict link and tolerates non-strings', () => {
+    expect(withoutSourceAnchors(planning)).toBe(planning.replace(A, ' '));
+    expect(withoutSourceAnchors(`${blob(A)} ${blob(B)}`)).toBe(
+      'https://github.com/Bohdanus/ph/blob/ /src/filters/min-max.ts https://github.com/Bohdanus/ph/blob/ /src/filters/min-max.ts'
+    );
+    expect(withoutSourceAnchors(`landed ${A}`)).toBe(`landed ${A}`);
+    expect(withoutSourceAnchors(blob(A.slice(0, 12)))).toBe(blob(A.slice(0, 12)));
+    expect(withoutSourceAnchors(null)).toBe('');
+    expect(withoutSourceAnchors(undefined)).toBe('');
+    expect(withoutSourceAnchors(42)).toBe('42');
+    const once = withoutSourceAnchors(planning);
+    expect(withoutSourceAnchors(once)).toBe(once);
+  });
+
+  it('the single-card command line agrees: eligible with only an anchor, held with an anchor plus a receipt', () => {
+    const check = (evidence) => {
+      const files = { 'snapshot.json': JSON.stringify(snap([row(P(1), [], 'Proposed', { evidence })])) };
+      const out = [];
+      const err = [];
+      const rc = run(['snapshot.json', '--code', P(1)], {
+        stdout: { write: (x) => out.push(x) },
+        stderr: { write: (x) => err.push(x) },
+        readText: (path) => files[path],
+      });
+      return { rc, out: out.join(''), err: err.join('') };
+    };
+    expect(check(planning)).toEqual({ rc: 0, out: 'PEWORK-1 eligible\n', err: '' });
+    const held = check(`${planning} merged as ${B}`);
+    expect(held).toMatchObject({ rc: 1, out: '' });
+    expect(held.err).toContain('PEWORK-1 not eligible (reconciliation)');
+    expect(held.err).toContain('proposed-with-landed-evidence');
   });
 });
 
