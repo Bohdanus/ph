@@ -1,0 +1,353 @@
+/**
+ * A read-only delivery receipt for one candidate (PEWORK-390).
+ *
+ * "Delivered" is not "landed locally", not "an uploaded patch", not "seen on the mirror" and not "a CI job passed on some
+ * other commit". This module takes what was OBSERVED (the three main refs, the workflow runs) and says, endpoint by
+ * endpoint, what is and is not established, which named results are proven and on which tested revision, and what is still
+ * missing. It decides nothing: it never closes or moves a card, never pushes, reruns or polls, and is not a gate. Every
+ * claim carries the exact full SHA it is about; an observation that cannot be verified is reported as unverified, never as
+ * a pass and never as a failure.
+ *
+ * All inputs are plain data and the ancestry question is injected, so the whole decision table runs offline against
+ * fixtures. `scripts/delivery-receipt.mjs` gathers the observations for real.
+ */
+
+export const DELIVERY_RECEIPT_SCHEMA = 'delivery-receipt/1';
+export const ENDPOINTS = Object.freeze(['local', 'origin', 'mirror']);
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const TICKET = /^[A-Z][A-Z0-9]*-[0-9]+$/;
+
+export const isFullSha = (value) => typeof value === 'string' && FULL_SHA.test(value);
+
+/** Endpoint states that count as the candidate being there. */
+const REACHED = new Set(['at-candidate', 'contains-candidate']);
+/** Endpoint states that are an observed "no". Everything else that is not REACHED is unknown. */
+const NOT_REACHED = new Set(['behind', 'diverged']);
+
+/**
+ * Whether `descendant` has `ancestor` in its history, as `true` / `false` / `null` (cannot be determined: object missing,
+ * private, error). A function that throws is `null`: it must never turn a failure into an answer.
+ */
+function ancestry(isAncestor, ancestor, descendant) {
+  try {
+    const answer = isAncestor(ancestor, descendant);
+    return answer === true ? true : answer === false ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyEndpoint(observation, candidate, isAncestor) {
+  if (observation === null || observation === undefined) {
+    return { state: 'not-observed', reason: 'no observation was supplied' };
+  }
+  const base = {
+    at: observation.at ?? null,
+    source: observation.source ?? 'direct',
+    ...(observation.receipt ? { receipt: observation.receipt } : {}),
+  };
+  if (observation.visibility === 'unavailable') {
+    return { ...base, state: 'unverified-private', reason: 'the endpoint is not visible to this observer' };
+  }
+  if (!isFullSha(observation.sha)) {
+    return { ...base, state: 'unverified', reason: 'the observed revision is not an exact full SHA' };
+  }
+  const withSha = { ...base, sha: observation.sha };
+  if (observation.status === 'held' || observation.status === 'partial') {
+    return { ...withSha, state: observation.status, reason: `the endpoint reported a ${observation.status} update` };
+  }
+  if (observation.sha === candidate) return { ...withSha, state: 'at-candidate' };
+  if (ancestry(isAncestor, candidate, observation.sha) === true) {
+    return { ...withSha, state: 'contains-candidate', reason: 'a different tip that contains the candidate' };
+  }
+  const behind = ancestry(isAncestor, observation.sha, candidate);
+  const contains = ancestry(isAncestor, candidate, observation.sha);
+  if (contains === null || behind === null) {
+    return {
+      ...withSha,
+      state: 'unverified',
+      reason: 'ancestry between the candidate and this tip could not be determined',
+    };
+  }
+  if (behind === true)
+    return { ...withSha, state: 'behind', reason: 'the tip is an ancestor of the candidate: not delivered yet' };
+  return { ...withSha, state: 'diverged', reason: 'the tip neither contains nor precedes the candidate' };
+}
+
+const reach = (endpoint) => (REACHED.has(endpoint.state) ? 'yes' : NOT_REACHED.has(endpoint.state) ? 'no' : 'unknown');
+
+function summarizeDelivery(endpoints) {
+  const [local, origin, mirror] = ENDPOINTS.map((name) => reach(endpoints[name]));
+  const unknown = ['origin', 'mirror'].filter((name) => reach(endpoints[name]) === 'unknown');
+  let status;
+  if (origin === 'yes' && mirror === 'yes') status = 'delivered';
+  else if (unknown.length > 0) status = 'unverified';
+  else if (origin === 'yes') status = 'origin-only';
+  else if (mirror === 'yes') status = 'mirror-only';
+  else status = local === 'yes' ? 'local-only' : 'not-delivered';
+  return { status, unknown };
+}
+
+/**
+ * Whether a run belongs to a workflow, by its file path (`.github/workflows/ci.yml`) or just the file name (`ci.yml`). The
+ * run's own title (for example `CI 402 @ <sha>`) differs from run to run and is never used as the workflow's identity.
+ */
+const workflowIs = (run, expected) =>
+  run.workflow !== null && (run.workflow === expected || run.workflow.split('/').pop() === expected);
+
+/** The run fields the receipt relies on, with anything unusable made explicit instead of guessed. */
+function normalizeRun(run) {
+  return {
+    id: run?.id === undefined || run?.id === null ? null : String(run.id),
+    attempt: Number.isSafeInteger(run?.attempt) ? run.attempt : null,
+    workflow: typeof run?.workflow === 'string' ? run.workflow.replace(/@.*$/s, '') : null,
+    event: typeof run?.event === 'string' ? run.event : null,
+    headSha: isFullSha(run?.headSha) ? run.headSha : null,
+    status: typeof run?.status === 'string' ? run.status : null,
+    conclusion: typeof run?.conclusion === 'string' ? run.conclusion : null,
+    jobs: Array.isArray(run?.jobs)
+      ? run.jobs.map((job) => ({
+          name: typeof job?.name === 'string' ? job.name : null,
+          status: typeof job?.status === 'string' ? job.status : null,
+          conclusion: typeof job?.conclusion === 'string' ? job.conclusion : null,
+        }))
+      : [],
+  };
+}
+
+const FAILURES = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
+
+/**
+ * What one run says about one required name (a job name, or the workflow name for a run-level result), with the relation of
+ * the run's tested revision to the candidate. `outcome` is one of passed | failed | cancelled | pending | skipped | absent.
+ */
+function resultOf(run, name) {
+  const job = run.jobs.find((candidate) => candidate.name === name);
+  const own = job ?? (workflowIs(run, name) ? run : null);
+  if (own === null) return { outcome: 'absent' };
+  if (own.status !== 'completed') return { outcome: 'pending', conclusion: own.conclusion ?? null };
+  if (own.conclusion === 'success') return { outcome: 'passed', conclusion: 'success' };
+  if (own.conclusion === 'cancelled') return { outcome: 'cancelled', conclusion: 'cancelled' };
+  if (own.conclusion === 'skipped' || own.conclusion === 'neutral')
+    return { outcome: 'skipped', conclusion: own.conclusion };
+  if (FAILURES.has(own.conclusion)) return { outcome: 'failed', conclusion: own.conclusion };
+  return { outcome: 'pending', conclusion: own.conclusion ?? null };
+}
+
+const RELATION_RANK = { exact: 0, contains: 1 };
+const OUTCOME_RANK = { passed: 0, failed: 1, cancelled: 2, pending: 3, skipped: 4 };
+
+/** One required name against all the runs: the strongest qualifying evidence, or exactly why there is none. */
+function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, expectation) {
+  if (access === 'unavailable') {
+    return { name, status: 'unavailable', reason: 'CI metadata is not visible to this observer' };
+  }
+  const qualifying = [];
+  const other = [];
+  const misdirected = [];
+  for (const run of runs) {
+    const result = resultOf(run, name);
+    if (result.outcome === 'absent') continue;
+    let relation;
+    if (run.headSha === null) relation = 'unknown';
+    else if (run.headSha === candidate) relation = 'exact';
+    else {
+      const contains = ancestry(isAncestor, candidate, run.headSha);
+      relation = contains === true ? 'contains' : contains === false ? 'unrelated' : 'unknown';
+    }
+    const entry = {
+      runId: run.id,
+      attempt: run.attempt,
+      testedSha: run.headSha,
+      relation,
+      outcome: result.outcome,
+      conclusion: result.conclusion ?? null,
+      runConclusion: run.conclusion,
+      workflow: run.workflow,
+      event: run.event,
+    };
+    if (relation !== 'exact' && relation !== 'contains') other.push(entry);
+    else if (expectation.workflow && !workflowIs(run, expectation.workflow))
+      misdirected.push({ ...entry, excluded: 'workflow' });
+    else if (expectation.event && run.event !== expectation.event) misdirected.push({ ...entry, excluded: 'event' });
+    else qualifying.push(entry);
+  }
+  const byStrength = (a, b) =>
+    OUTCOME_RANK[a.outcome] - OUTCOME_RANK[b.outcome] ||
+    RELATION_RANK[a.relation] - RELATION_RANK[b.relation] ||
+    (b.attempt ?? 0) - (a.attempt ?? 0);
+  qualifying.sort(byStrength);
+  if (qualifying.length > 0) {
+    const best = qualifying[0];
+    const status = best.outcome;
+    return {
+      name,
+      status,
+      ...best,
+      ...(status === 'passed' && best.runConclusion !== 'success' ? { overallRunConclusion: best.runConclusion } : {}),
+      ...(best.relation === 'contains'
+        ? { note: 'tested on a different tip that contains the candidate; not the candidate itself' }
+        : {}),
+    };
+  }
+  const unknownRelation = other.find((entry) => entry.relation === 'unknown');
+  if (unknownRelation) {
+    return {
+      name,
+      status: 'unverified',
+      ...unknownRelation,
+      reason: 'the tested revision cannot be related to the candidate',
+    };
+  }
+  const wrong = other.find((entry) => entry.outcome === 'passed');
+  if (wrong) {
+    return {
+      name,
+      status: 'wrong-sha',
+      ...wrong,
+      reason: 'it passed on a revision that does not contain the candidate',
+    };
+  }
+  const wrongKind = misdirected.find((entry) => entry.outcome === 'passed');
+  if (wrongKind) {
+    return {
+      name,
+      status: `wrong-${wrongKind.excluded}`,
+      ...wrongKind,
+      reason: `it passed in a run whose ${wrongKind.excluded} is not the expected ${expectation[wrongKind.excluded]}`,
+    };
+  }
+  if (other.length > 0 || misdirected.length > 0) {
+    return {
+      name,
+      status: 'missing',
+      reason:
+        'only runs of revisions that do not contain the candidate, or of another workflow or event, carry this result',
+      ...(other[0] ?? misdirected[0]),
+    };
+  }
+  if (truncated) {
+    return {
+      name,
+      status: 'unverified',
+      reason: 'the run list was truncated, so the absence of this result is not established',
+    };
+  }
+  return { name, status: 'missing', reason: 'no run carries this result' };
+}
+
+const NEXT_STEP = {
+  local: 'author: land the candidate on local main',
+  origin: 'sole publisher: publish the candidate to origin',
+  mirror: 'sole publisher: publish to the mirror (or report the mirror hold)',
+};
+
+/**
+ * Build the receipt. `observed` holds `{ local, origin, mirror }` (each `null` or `{ sha, at?, status?, visibility?, source?,
+ * receipt? }`), `isAncestor(ancestor, descendant)` answers `true | false | null`, and `ci` is
+ * `{ access: 'direct' | 'restricted-receipt' | 'unavailable', required: [name], runs: [run], truncated?: boolean }`.
+ */
+export function buildDeliveryReceipt({
+  ticket,
+  attempt = null,
+  candidate,
+  observed = {},
+  isAncestor,
+  ci = {},
+  now = null,
+}) {
+  if (!TICKET.test(String(ticket))) throw new Error('ticket must look like PEWORK-123');
+  if (!isFullSha(candidate)) throw new Error('candidate must be an exact full SHA');
+  if (attempt !== null && !(Number.isSafeInteger(attempt) && attempt >= 1))
+    throw new Error('attempt must be a positive integer or null');
+  if (typeof isAncestor !== 'function') throw new Error('isAncestor must be a function');
+
+  const endpoints = {};
+  for (const name of ENDPOINTS) endpoints[name] = classifyEndpoint(observed[name], candidate, isAncestor);
+  const delivery = summarizeDelivery(endpoints);
+
+  const access = ci.access ?? 'direct';
+  if (!['direct', 'restricted-receipt', 'unavailable'].includes(access))
+    throw new Error(`unknown ci access: ${access}`);
+  const required = [
+    ...new Set(Array.isArray(ci.required) ? ci.required.filter((name) => typeof name === 'string' && name !== '') : []),
+  ];
+  const runs = (Array.isArray(ci.runs) ? ci.runs : []).map(normalizeRun);
+  const expectation = {};
+  for (const key of ['workflow', 'event']) {
+    if (typeof ci.expect?.[key] === 'string' && ci.expect[key] !== '') expectation[key] = ci.expect[key];
+  }
+  const results = required.map((name) =>
+    evaluateRequired(name, runs, candidate, isAncestor, access, ci.truncated === true, expectation)
+  );
+
+  const missing = [];
+  for (const name of ['origin', 'mirror']) {
+    const state = endpoints[name].state;
+    if (!REACHED.has(state)) missing.push({ obligation: name, state, next: NEXT_STEP[name] });
+  }
+  for (const result of results) {
+    if (result.status !== 'passed') {
+      missing.push({
+        obligation: result.name,
+        state: result.status,
+        next:
+          result.status === 'unavailable'
+            ? 'observer with CI access: attach an attributable receipt of the named result'
+            : result.status === 'pending'
+              ? 'wait for the existing run to finish (no rerun)'
+              : 'owner: obtain a green named result on the candidate or a tip containing it',
+      });
+    }
+  }
+  // Anything still missing outranks "nothing was asked for": an undelivered candidate is never reported as merely unproven.
+  let proof;
+  if (missing.length > 0) proof = 'incomplete';
+  else if (required.length === 0) proof = 'no-required-result-named';
+  else proof = 'delivered-and-proven';
+
+  return {
+    schema: DELIVERY_RECEIPT_SCHEMA,
+    reportOnly: true,
+    ticket,
+    attempt,
+    candidate,
+    observedAt: now,
+    endpoints,
+    delivery,
+    ci: {
+      access,
+      expect: expectation,
+      truncated: ci.truncated === true,
+      results,
+    },
+    proof,
+    missing,
+    note: 'Report only: this does not close or move any card, publish, rerun or gate anything.',
+  };
+}
+
+const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 12) : '-');
+
+/** A compact, human-readable rendering of a receipt. */
+export function renderDeliveryReceipt(receipt) {
+  const lines = [
+    `Delivery receipt: ${receipt.ticket}${receipt.attempt ? ` attempt ${receipt.attempt}` : ''} candidate ${receipt.candidate}`,
+    `proof: ${receipt.proof}; delivery: ${receipt.delivery.status}${receipt.delivery.unknown.length ? ` (unknown: ${receipt.delivery.unknown.join(', ')})` : ''}`,
+  ];
+  for (const name of ENDPOINTS) {
+    const endpoint = receipt.endpoints[name];
+    lines.push(
+      `  ${name.padEnd(6)} ${endpoint.state}${endpoint.sha ? ` ${short(endpoint.sha)}` : ''}${endpoint.at ? ` at ${endpoint.at}` : ''}${endpoint.source && endpoint.source !== 'direct' ? ` [${endpoint.source}]` : ''}${endpoint.reason ? ` - ${endpoint.reason}` : ''}`
+    );
+  }
+  for (const result of receipt.ci.results) {
+    lines.push(
+      `  ci ${result.name}: ${result.status}${result.runId ? ` run ${result.runId}${result.attempt ? `#${result.attempt}` : ''}` : ''}${result.workflow || result.event ? ` [${[result.workflow?.split('/').pop(), result.event].filter(Boolean).join('/')}]` : ''}${result.testedSha ? ` tested ${short(result.testedSha)} (${result.relation})` : ''}${result.reason ? ` - ${result.reason}` : ''}${result.note ? ` - ${result.note}` : ''}${result.overallRunConclusion ? ` - overall run ${result.overallRunConclusion}` : ''}`
+    );
+  }
+  if (receipt.ci.truncated) lines.push('  ci: the run list was truncated; absence of a result is not proof of absence');
+  for (const item of receipt.missing) lines.push(`  missing ${item.obligation} (${item.state}): ${item.next}`);
+  lines.push(receipt.note);
+  return lines.join('\n');
+}
