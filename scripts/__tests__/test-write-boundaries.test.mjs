@@ -517,9 +517,10 @@ const REVIEWED = {
   },
   'publish-main-ssh.test.mjs': {
     scope:
-      'Disposable Git repositories, a stub ssh executable and its call log are created only under a unique OS temporary directory that is removed after each test; the spawned children are git (and the publisher itself) and, for the `ssh -G` effectiveness proof, the local OpenSSH client asked to print its configuration, which never connects but, like a real connection, evaluates a `Match exec` of the ssh configuration (the pinned test uses a marker file in its own temp directory). One test compares the destination the policy derives with what real git hands the stub for about forty URL shapes (`git ls-remote` against stub hosts that serve nothing). Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawnSync=5`,
+      'Disposable Git repositories, a stub ssh executable and its call log are created only under a unique OS temporary directory that is removed after each test; the spawned children are git (and the publisher itself) and, as the oracle for the command-line reading of the keepalive, the local OpenSSH client asked with `-G` to print its configuration against a test-owned ssh_config (no Match exec, no connection). Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 subprocess:spawnSync=5`,
   },
+
   'king-agent-client.test.mjs': {
     scope:
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',

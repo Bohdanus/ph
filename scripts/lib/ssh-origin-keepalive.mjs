@@ -15,8 +15,6 @@
  *   - a GIT_SSH wrapper program, any program that is not OpenSSH `ssh`, a variant other than ssh, an SSH command a shell
  *     would not simply extend, and every non-SSH URL (https, git, file, local paths) are left untouched.
  */
-import { spawnSync } from 'node:child_process';
-
 /** The policy. A frozen record so a caller cannot weaken it by accident. */
 export const KEEPALIVE_OPTIONS = Object.freeze({ ServerAliveInterval: 15, ServerAliveCountMax: 6 });
 /** After this long without an answer ssh gives up: one probe per interval, count-max misses, plus the first silence. */
@@ -193,7 +191,7 @@ export function planKeepalive({ url, env = {}, configuredSshCommand = null, conf
  */
 export function resolveKeepalive(input) {
   try {
-    const { remote, operation, cwd, env = {}, gitResult, probe } = input;
+    const { remote, operation, cwd, env = {}, gitResult } = input;
     const options = { cwd, env };
     // `--all`: a remote can have several push URLs and `git push` goes to every one of them.
     const urlArgs =
@@ -219,131 +217,80 @@ export function resolveKeepalive(input) {
       configuredSshCommand: hasEnvCommand ? null : read('core.sshCommand'),
       configuredVariant: read('ssh.variant'),
     });
-    // Only a command we extended or found already configured can be asked what ssh would really use.
+    // Only a command we extended or found already configured has settings to judge.
     const command = plan.applied ? plan.env.GIT_SSH_COMMAND : plan.code === 'already-configured' ? plan.command : null;
-    if (typeof probe !== 'function' || command === null) return plan;
+    if (command === null) return plan;
     const { command: _kept, ...reported } = plan;
-    return {
-      ...reported,
-      effective: verifyEffectiveKeepalive({ command, urls: urls.filter(isSshUrl), env, cwd, probe }),
-    };
+    return { ...reported, effective: commandLineKeepalive(command) };
   } catch (error) {
     return notApplied('resolve-error', `could not determine the SSH command: ${sanitizeFailure(error)}`);
   }
 }
 
-// Characters this module is willing to claim about. Git passes a URL's host through percent-decoding, a split at the
-// first colon, port parsing of its own (`:022` is passed as written, `:99999` stays part of the host name) and
-// verbatim userinfo, and these rules are not those of the URL standard. Whatever is not plainly one of the ordinary
-// shapes below is "cannot tell", never a guess about which Host block ssh would match.
-const DEST_USER = '[A-Za-z0-9][A-Za-z0-9._+-]*';
-const DEST_HOST = '[A-Za-z0-9][A-Za-z0-9.-]*';
-const DEST_V6 = '\\[([0-9A-Fa-f:.]+)\\]';
-const DEST_PORT = '([1-9][0-9]{0,4})';
-const SCP_DESTINATION = new RegExp(`^(?:(${DEST_USER})@)?(?:(${DEST_HOST})|${DEST_V6}):`);
-const URL_AUTHORITY = new RegExp(`^(?:(${DEST_USER})@)?(?:(${DEST_HOST})|${DEST_V6})(?::${DEST_PORT})?$`);
+// OpenSSH's own option string (ssh.c): which single-letter flags stand alone and which take an argument. A flag outside
+// both lists is a shape this module does not read.
+const SSH_FLAGS_ALONE = '1246afgknqstvxACGKMNPTVXYy';
+const SSH_FLAGS_WITH_ARGUMENT = 'bcDEeFIiJLlmOopQRSWwB';
+const KEEPALIVE_KEYS = { serveraliveinterval: 'interval', serveralivecountmax: 'countMax' };
+const NO_VERDICT = Object.freeze({ status: 'unknown', interval: null, countMax: null, basis: 'command line' });
 
 /**
- * What `ssh` itself would be given for a URL: the `[user@]host` Git puts on the command line and, for an `ssh://` URL,
- * its `-p port`. Only the ordinary shapes are answered (alphanumeric user and host, a bracketed IPv6 address, a port
- * from 1 to 65535 written without a leading zero); every other URL is null, because a wrong destination would make the
- * probe describe another `Host` block than the one the push uses. Checked against real Git in publish-main-ssh.test.mjs.
- * @returns {string[] | null} the arguments for `ssh -G`
+ * Is the keepalive in force, judged from the SSH command line alone? Nothing is executed and no ssh_config is read.
+ *
+ * OpenSSH takes the FIRST value it is given for an option, and options given on the command line come before every
+ * configuration file. So the first `ServerAliveInterval` and `ServerAliveCountMax` among the command's own `-o`
+ * options settle what ssh uses, whatever a `Host` or `Match` block says, and a later `-o` cannot change them. That makes
+ * an earlier `-o ServerAliveInterval=0` visible (the appended value loses) without ever asking ssh. (An earlier
+ * `ssh -G` preflight was refused: ssh evaluates a configured `Match exec` for `-G`, which would run the user's own
+ * commands an extra time. The tests use real `ssh -G` as the oracle for this reading instead.)
+ *
+ * Only plain integers are read; `15s`, quoted values, an unknown flag, an option bundled into a cluster the reader does
+ * not know, a destination or `--` before both options were found are not guessed at. A zero among the values found is
+ * decisive on its own: a zero interval or a zero miss count switches the keepalive off.
+ * @param {string} command the SSH command Git will run (GIT_SSH_COMMAND text)
+ * @returns {{ status: 'effective' | 'ineffective' | 'unknown'; interval: number | null; countMax: number | null; basis: 'command line' }}
  */
-export function destinationArgs(url) {
-  if (!isSshUrl(url)) return null;
-  const scheme = URL_SCHEME.exec(url);
-  if (scheme) {
-    if (!SSH_SCHEMES.has(scheme[1])) return null;
-    const rest = url.slice(scheme[0].length);
-    const slash = rest.indexOf('/');
-    // no path: Git does not run ssh for it
-    const match = slash < 0 ? null : URL_AUTHORITY.exec(rest.slice(0, slash));
-    if (match === null) return null;
-    const [, user, host, v6, port] = match;
-    if (port !== undefined && Number(port) > 65535) return null;
-    return [...(port === undefined ? [] : ['-p', port]), `${user === undefined ? '' : `${user}@`}${host ?? v6}`];
-  }
-  const match = SCP_DESTINATION.exec(url);
-  if (match === null) return null;
-  const [, user, host, v6] = match;
-  return [`${user === undefined ? '' : `${user}@`}${host ?? v6}`];
-}
-
-/** One probe, and every probe made for one decision together, are bounded: a hanging `ssh -G` must not hold the lease. */
-const PROBE_TIMEOUT_MS = 10_000;
-const PROBE_BUDGET_MS = 15_000;
-
-/** The two keepalive settings out of `ssh -G` output (lower-case keys, one per line); null when a line is absent. */
-export function parseEffectiveKeepalive(stdout) {
-  const read = (key) => {
-    const match = new RegExp(`^${key}\\s+(\\d+)\\s*$`, 'mi').exec(typeof stdout === 'string' ? stdout : '');
-    return match === null ? null : Number(match[1]);
-  };
-  return { interval: read('serveraliveinterval'), countMax: read('serveralivecountmax') };
-}
-
-/**
- * Ask OpenSSH what it would use, without connecting: the command Git would run, with `-G` and the destination, under
- * the same shell Git uses and from the directory Git runs in (a relative `-F` means the same file). OpenSSH evaluates
- * the user's own `Match exec` commands for `-G` as it would for a connection (checked), and may resolve names when
- * `CanonicalizeHostname` is on; it opens no connection. Never throws; a failure is {status: null}.
- * @returns {{ status: number | null; stdout: string }}
- */
-export function probeSshConfig({
-  command,
-  args,
-  env = process.env,
-  cwd,
-  timeoutMs = PROBE_TIMEOUT_MS,
-  spawn = spawnSync,
-}) {
+export function commandLineKeepalive(command) {
   try {
-    const result = spawn('sh', ['-c', `${command} -G "$@"`, 'sh', ...args], {
-      cwd,
-      env,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return {
-      status: result.error ? null : result.status,
-      stdout: typeof result.stdout === 'string' ? result.stdout : '',
+    const scanned = scanCommand(String(command));
+    if (!scanned.safe) return NO_VERDICT;
+    const { words } = scanned;
+    const found = { interval: null, countMax: null };
+    // the first occurrence of an option decides, even when its value is not understood (`15s`): it is then not read at all
+    const seen = { interval: false, countMax: false };
+    const record = (setting) => {
+      const name = /^\s*([A-Za-z]+)/.exec(setting)?.[1]?.toLowerCase();
+      const key = name === undefined ? undefined : KEEPALIVE_KEYS[name];
+      if (key === undefined || seen[key]) return;
+      seen[key] = true;
+      const value = setting.replace(/^\s*[A-Za-z]+\s*=?\s*/, '').trim();
+      if (/^\d{1,9}$/.test(value)) found[key] = Number(value);
     };
-  } catch {
-    return { status: null, stdout: '' };
-  }
-}
-
-/**
- * Is the keepalive EFFECTIVE for the command Git will run, whatever else configures ssh (an earlier `-o` in the same
- * command, an ssh_config Host block)? OpenSSH keeps the first value it sees, so appending an option proves nothing:
- * `ssh -G` states the result. Effective means a positive interval and a positive miss count for every SSH endpoint;
- * one endpoint without it makes it ineffective; anything that cannot be read is unknown, never a claim.
- * @returns {{ status: 'effective' | 'ineffective' | 'unknown'; interval: number | null; countMax: number | null }}
- */
-export function verifyEffectiveKeepalive({ command, urls, env, cwd, probe, now = Date.now }) {
-  const unknown = { status: 'unknown', interval: null, countMax: null };
-  try {
-    const results = [];
-    const deadline = now() + PROBE_BUDGET_MS;
-    for (const url of [...new Set(urls)].slice(0, 4)) {
-      const args = destinationArgs(url);
-      if (args === null) return unknown;
-      const timeoutMs = Math.min(PROBE_TIMEOUT_MS, deadline - now());
-      if (timeoutMs <= 0) return unknown;
-      const answer = probe({ command, args, env, cwd, timeoutMs });
-      if (answer.status !== 0) return unknown;
-      const { interval, countMax } = parseEffectiveKeepalive(answer.stdout);
-      if (interval === null || countMax === null) return unknown;
-      results.push({ interval, countMax });
+    scan: for (let i = 1; i < words.length; i += 1) {
+      const word = words[i];
+      if (!/^-[A-Za-z0-9]/.test(word)) break;
+      for (let k = 1; k < word.length; k += 1) {
+        const flag = word[k];
+        if (SSH_FLAGS_ALONE.includes(flag)) continue;
+        if (!SSH_FLAGS_WITH_ARGUMENT.includes(flag)) break scan;
+        let argument = word.slice(k + 1);
+        if (argument === '') {
+          i += 1;
+          if (i >= words.length) break scan;
+          argument = words[i];
+        }
+        if (flag === 'o') record(argument);
+        break;
+      }
+      if (seen.interval && seen.countMax) break;
     }
-    if (results.length === 0) return unknown;
-    const worst = results.find((r) => r.interval === 0 || r.countMax === 0) ?? results[0];
-    const off = worst.interval === 0 || worst.countMax === 0;
-    return { status: off ? 'ineffective' : 'effective', interval: worst.interval, countMax: worst.countMax };
+    const { interval, countMax } = found;
+    if (interval === 0 || countMax === 0) return { status: 'ineffective', interval, countMax, basis: 'command line' };
+    if (interval !== null && countMax !== null)
+      return { status: 'effective', interval, countMax, basis: 'command line' };
+    return NO_VERDICT;
   } catch {
-    return unknown;
+    return NO_VERDICT;
   }
 }
 

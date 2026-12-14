@@ -78,18 +78,20 @@ but live connection is never closed by this policy.
   characters, and has URL userinfo, Authorization headers, Bearer values, GitHub tokens and `name=value` secrets
   (`GITHUB_TOKEN=`, `client_secret:`, `"password":"x"`, `--password x`) replaced. It is conservative: prose such as
   `secret: x` is redacted too.
-- The keepalive is PROVED, not assumed: OpenSSH keeps the first value it sees, so an appended option can lose to an
-  earlier one in the same command. After deciding, the publisher runs the effective command with `-G` and the
-  destination Git would pass (`sh -c '<command> -G "$@"'`, from the directory Git runs in, 10 s per probe and 15 s for all
-  of them) and reports `effective per ssh -G (15s x 6)`,
-  `INEFFECTIVE per ssh -G (interval 0s ...)` when an earlier setting wins, or `effectiveness unverified` when ssh cannot
-  say (never a claim). `-G` opens no connection, but OpenSSH evaluates a `Match exec` of the user's configuration for it exactly as it would for
-  a connection (checked with the real client), and may resolve names when `CanonicalizeHostname` is on. The destination is
-  derived only for the ordinary shapes (alphanumeric user and host, a bracketed IPv6 address, a port of 1-65535 without a
-  leading zero); any other URL, such as userinfo with a colon, a percent-encoded or non-ASCII host, `:022` or `:99999`, is
-  `unverified` rather than a guess, because Git builds those arguments by its own rules (compared with real git on 1,550
-  URL shapes: no mismatch). Ineffective is reported, not blocking: the publication was never safer by refusing. Every SSH
-  endpoint is asked (at most four); one without keepalive makes the verdict ineffective.
+- Whether the keepalive is IN FORCE is judged, never assumed, and judged WITHOUT RUNNING ANYTHING. OpenSSH keeps the first
+  value it is given for an option, and `-o` options on the command line come before every configuration file; so the first
+  `ServerAliveInterval` and `ServerAliveCountMax` among the command's own `-o` options decide what ssh uses, whatever a
+  `Host` or `Match` block says, and an earlier `-o ServerAliveInterval=0` in the same command beats the appended value.
+  The publisher reads that off the command text (`commandLineKeepalive`) and reports `effective on the command line
+(15s x 6)`, `INEFFECTIVE on the command line (interval 0s, count 6): an earlier -o wins`, or `effectiveness unverified`
+  when the command line does not settle it (a value such as `15s`, a destination or an unknown flag before both options, a
+  command a shell would not simply extend). Ineffective is reported, not blocking: refusing to publish would not make it
+  safer, and rewriting arbitrary command text is what the policy refuses to do. No process is started to judge: an
+  `ssh -G` preflight was tried and refused (PEMSG-1832), because ssh evaluates a configured `Match exec` for `-G`, which
+  would run the user's own commands an extra time (once per operation and endpoint, each just before the connection that
+  would run them anyway). Real `ssh -G` is used only by the TESTS, as the oracle that the reading above is true: against an
+  ssh_config that contradicts the command on purpose, it never disagrees with the reading over the table and 150
+  generated command lines.
 - On a drop the origin ref is read back once, from the exact PUSH endpoint(s) (`git remote get-url --push --all origin`,
   each URL read with `ls-remote`; never the fetch URL), and decides: accepted (carry on to the mirror, no second push), unchanged
   or moved (the existing errors, now with the sanitized Git text and the phase), or unreadable: `DEFERRED` (exit 75) with

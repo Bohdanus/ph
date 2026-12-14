@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
-import { probeSshConfig, resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
+import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const MAIN_REF = 'refs/heads/main';
@@ -223,7 +223,6 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
           cwd,
           env,
           gitResult: deps.gitResult,
-          probe: dependencies.probe ?? probeSshConfig,
         })),
     git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
     gitResult:
@@ -441,11 +440,12 @@ export function describeError(error) {
 }
 
 function describeEffective(effective) {
-  if (effective.status === 'effective') return `effective per ssh -G (${effective.interval}s x ${effective.countMax})`;
+  if (effective.status === 'effective')
+    return `effective on the command line (${effective.interval}s x ${effective.countMax})`;
   if (effective.status === 'ineffective') {
-    return `INEFFECTIVE per ssh -G (interval ${effective.interval}s, count ${effective.countMax}): an earlier setting wins`;
+    return `INEFFECTIVE on the command line (interval ${effective.interval === null ? 'unread' : `${effective.interval}s`}, count ${effective.countMax ?? 'unread'}): an earlier -o wins`;
   }
-  return 'effectiveness unverified (ssh -G unavailable or unreadable)';
+  return 'effectiveness unverified (not settled by the command line)';
 }
 
 /** One line on whether the SSH keepalive policy was applied to origin, and if not why not. Null when origin never ran. */
