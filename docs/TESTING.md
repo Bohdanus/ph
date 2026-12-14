@@ -275,6 +275,13 @@ out. To restore the gates now, run `npm run prepare`.
   Keep the gate line last in each of those two; `pre-commit`'s
   first two steps are guards.
 
+- **`pre-push` reads git's pushed refs once.** Git writes them on a pipe, which has no second read. The hook
+  reads them into a variable for its own loop and hands the same lines back as stdin, so
+  `stale-branch-files.mjs` receives them (it refuses a feature-branch push whose changed files match an
+  older main ancestor but not the merge base; main, deletions and `<sha>:<ref>` pushes are exempt, and a
+  repository with no local `main` cannot be verified). `stale-branch-files.test.mjs` runs the real hook to
+  prove it.
+
 - **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
   `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
   directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every pushed ref has a tip
