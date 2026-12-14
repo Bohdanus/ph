@@ -8,15 +8,23 @@
  *
  * Passing tests are controls that hold today (matching sizes open; refusals before decode; generic over-cap and zero
  * refusals; a JPEG is not subject to a PNG comparison; decode error; a PNG carrying an eXIf chunk that decodes with
- * swapped axes still opens). The `it.fails` tripwires pin the missing comparison; they pass while the gap exists and
- * fail the day it is closed. When the comparison is added: flip the tripwires to `it`; invert or delete the two
- * `CURRENT:` controls (they pin the gap); and update the existing tests whose Image stubs set only `width`/`height`
- * (a PNG now needs `naturalWidth`/`naturalHeight`). A candidate patch is in the PEWORK-313 evidence. No production file
- * is edited here.
+ * swapped axes, or at its header size, still opens). The `it.fails` tripwires pin the missing comparison; they pass
+ * while the gap exists and fail the day it is closed. When the comparison is added: flip the tripwires to `it`; invert
+ * or delete the two `CURRENT:` controls (they pin the gap); re-point the generic-limits control (below); and update the
+ * existing tests whose Image stubs set only `width`/`height` (a PNG now needs `naturalWidth`/`naturalHeight`). A
+ * candidate patch is in the PEWORK-313 evidence. No production file is edited here.
+ *
+ * ERROR PRECEDENCE, pinned without being obvious: the generic-limits control feeds a 7x5 header with decodes of
+ * 10001x10000 and of 0x0. Both are also header/decode mismatches (a matching over-cap decode cannot exist, because the
+ * header cap equals the generic cap), and the control asserts the GENERIC messages. So it holds only while the generic
+ * check runs before any header comparison; a comparison placed first turns it into a third failing test, and it needs
+ * its expected messages changed (or the comparison moved after the generic check).
  *
  * MEASURED, not in this file: headless Chromium reports swapped `naturalWidth/naturalHeight` for a PNG whose `eXIf`
  * Orientation is 5-8, and unchanged sizes for pHYs at 72 and 300 dpi. A comparison must therefore tolerate swapped axes
- * for PNGs that carry an eXIf chunk (the candidate does, coarsely: any eXIf). Not claimed: WebKit or Firefox behaviour,
+ * for PNGs that carry an eXIf chunk, and ONLY swapped axes: a tolerance that skips the comparison for any eXIf chunk
+ * would let a sender-controlled chunk waive the check, so the tripwires below include an eXIf PNG whose decode is
+ * neither the header size nor its swap. Not claimed: WebKit or Firefox behaviour,
  * the flattened-SVG route (excluded by scope), or that this check prevents the decoder's transient allocation: it
  * detects a mismatch AFTER the decode has already allocated.
  */
@@ -89,6 +97,12 @@ function installDecoder(decoded: Decoded, mode: 'load' | 'error' = 'load') {
   return state;
 }
 
+/** An eXIf chunk with Orientation 6, the kind Chromium reports with swapped `naturalWidth`/`naturalHeight`. */
+const EXIF_ORIENTATION_6 = chunk(
+  'eXIf',
+  [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+);
+
 const outcome = async (promise: Promise<HTMLImageElement>) =>
   promise.then(
     (image) => ({ ok: true as const, image }),
@@ -143,7 +157,7 @@ describe('controls: what holds today', () => {
     expect(await outcome(loadImageFile(pngFile(7, 5)))).toMatchObject({ ok: false, message: 'Failed to load image' });
   });
 
-  it('the generic limits still apply to the decoded size: an over-cap decode is refused, zero everywhere is refused', async () => {
+  it('the generic limits still apply to the decoded size: an over-cap decode is refused, zero everywhere is refused (also pins: generic check before any header comparison)', async () => {
     installDecoder({ naturalWidth: 10_001, naturalHeight: 10_000 });
     expect(await outcome(loadImageFile(pngFile(7, 5)))).toMatchObject({
       ok: false,
@@ -171,11 +185,12 @@ describe('controls: what holds today', () => {
 
   it('a PNG with an eXIf chunk whose decode reports swapped axes (Orientation 5-8, measured in Chromium) opens, and must keep opening', async () => {
     installDecoder({ naturalWidth: 4, naturalHeight: 9 });
-    const exif = chunk(
-      'eXIf',
-      [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
-    );
-    expect((await outcome(loadImageFile(pngFile(9, 4, 'photo.png', [exif])))).ok).toBe(true);
+    expect((await outcome(loadImageFile(pngFile(9, 4, 'photo.png', [EXIF_ORIENTATION_6])))).ok).toBe(true);
+  });
+
+  it('a PNG with an eXIf chunk whose decode reports the header size (Orientation 1-4) opens, and must keep opening', async () => {
+    installDecoder({ naturalWidth: 9, naturalHeight: 4 });
+    expect((await outcome(loadImageFile(pngFile(9, 4, 'photo.png', [EXIF_ORIENTATION_6])))).ok).toBe(true);
   });
 
   it('the decode comparison is for PNG only: a JPEG whose decoded size differs from its SOF header still opens', async () => {
@@ -220,6 +235,21 @@ describe('KNOWN GAP (it.fails tripwires; flip to it when the comparison is added
   it.fails('swapped axes of a non-square PNG with no eXIf chunk are refused', async () => {
     installDecoder({ naturalWidth: 4, naturalHeight: 9 });
     expect((await outcome(loadImageFile(pngFile(9, 4)))).ok).toBe(false);
+  });
+
+  it.fails(
+    'an eXIf chunk tolerates swapped axes only: a decode that is neither the header size nor its swap is refused',
+    async () => {
+      installDecoder({ naturalWidth: 3, naturalHeight: 2 });
+      const result = await outcome(loadImageFile(pngFile(9, 4, 'photo.png', [EXIF_ORIENTATION_6])));
+      expect(result.ok).toBe(false);
+    }
+  );
+
+  it.fails('an eXIf chunk does not waive the check for a much larger decode that still fits the cap', async () => {
+    installDecoder({ naturalWidth: 5000, naturalHeight: 4000 });
+    const result = await outcome(loadImageFile(pngFile(9, 4, 'photo.png', [EXIF_ORIENTATION_6])));
+    expect(result.ok).toBe(false);
   });
 
   it.fails('a larger decoded size that still fits the cap is refused (an underestimated admission)', async () => {
