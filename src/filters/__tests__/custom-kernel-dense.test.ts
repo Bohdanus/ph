@@ -78,6 +78,54 @@ describe('Custom kernel: a sparse or non-numeric weights array is refused, never
     });
   });
 
+  it.each(Array.from({ length: 25 }, (_, i) => i))(
+    'refuses a hole, a bad value and an inherited entry at index %i',
+    (i) => {
+      const hole = identity();
+      delete (hole as (number | undefined)[])[i];
+      expect(() => customKernel(opaque(), kernelOf(hole))).toThrow(RangeError);
+      for (const bad of [undefined, Number.NaN, 1000, 0.5, '0']) {
+        expect(() => customKernel(opaque(), kernelOf(withEntry(i, bad)))).toThrow(RangeError);
+      }
+      // An index the prototype supplies is not an entry of the kernel.
+      Object.defineProperty(Array.prototype, i, { value: 1, configurable: true, writable: true });
+      try {
+        expect(i in hole && !Object.hasOwn(hole, i)).toBe(true);
+        expect(() => customKernel(opaque(), kernelOf(hole))).toThrow(RangeError);
+      } finally {
+        delete (Array.prototype as unknown as Record<number, number>)[i];
+      }
+    }
+  );
+
+  it('keeps the old error order: weights first, then scale, then offset, then the image size', () => {
+    const badImage = { width: 3, height: 3, data: new Uint8ClampedArray(1) };
+    expect(() => customKernel(badImage, kernelOf(holes(), 0, 99999))).toThrow(/weights must be 25 integers/);
+    expect(() => customKernel(badImage, kernelOf(identity(), 0, 99999))).toThrow(/scale must be/);
+    expect(() => customKernel(badImage, kernelOf(identity(), 1, 99999))).toThrow(/offset must be/);
+    expect(() => customKernel(badImage, kernelOf(identity(), 1, 0))).toThrow(/data length must equal/);
+  });
+
+  it('does not accept array-likes that are not arrays or typed arrays, as before (TypeError)', () => {
+    const arrayLike = {
+      length: 25,
+      ...Object.fromEntries(identity().map((w, i) => [i, w])),
+    } as unknown as readonly number[];
+    expect(() => customKernel(opaque(), kernelOf(arrayLike))).toThrow(TypeError);
+    expect(() => customKernel(opaque(), kernelOf('0'.repeat(25) as unknown as readonly number[]))).toThrow(TypeError);
+  });
+
+  it('still accepts a typed array of 25 integers and a frozen array', () => {
+    const image = opaque();
+    const expected = customKernel(image, kernelOf(identity()));
+    expect(
+      Array.from(customKernel(image, kernelOf(Int16Array.from(identity()) as unknown as readonly number[])).data)
+    ).toEqual(Array.from(expected.data));
+    expect(Array.from(customKernel(image, kernelOf(Object.freeze(identity()))).data)).toEqual(
+      Array.from(expected.data)
+    );
+  });
+
   it('refuses a hole that is filled by an inherited index', () => {
     Object.defineProperty(Array.prototype, 12, { value: 1, configurable: true, writable: true });
     try {

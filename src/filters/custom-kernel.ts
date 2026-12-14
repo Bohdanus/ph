@@ -45,13 +45,18 @@ const isIntIn = (v: number, min: number, max: number) => Number.isInteger(v) && 
 function readDenseWeights(weights: readonly number[]): number[] {
   const refusal = () =>
     new RangeError(`weights must be 25 integers in -${CUSTOM_WEIGHT_LIMIT}..${CUSTOM_WEIGHT_LIMIT}`);
+  // The legal types are unchanged: an array or a numeric typed array. Any other array-like (the old code needed
+  // `.every`) is still a TypeError, not a kernel.
+  if (!Array.isArray(weights) && !(ArrayBuffer.isView(weights) && !(weights instanceof DataView))) {
+    throw new TypeError('weights must be an array or a typed array of 25 integers');
+  }
   if (weights.length !== 25) throw refusal();
-  const dense = new Array<number>(25);
+  const dense: number[] = [];
   for (let i = 0; i < 25; i++) {
     if (!Object.hasOwn(weights, i)) throw refusal();
     const w = weights[i];
     if (!isIntIn(w, -CUSTOM_WEIGHT_LIMIT, CUSTOM_WEIGHT_LIMIT)) throw refusal();
-    dense[i] = w;
+    dense.push(w);
   }
   return dense;
 }
