@@ -123,7 +123,9 @@ export function gitCommonDir(cwd) {
   try {
     // Canonical, so the main checkout (which git answers with a relative `.git`) and a linked worktree (an
     // absolute path) name the same directory the same way, whatever symlinks lie on the route.
-    return realpathSync(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])));
+    // `.native` asks the operating system, which on Windows also expands 8.3 short names (RUNNER~1), the form a
+    // relative `.git` resolved against a short temp path keeps; git itself answers a linked worktree with the long form.
+    return realpathSync.native(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])));
   } catch {
     return null;
   }
