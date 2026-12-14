@@ -35,15 +35,39 @@ export const CUSTOM_OFFSET_LIMIT = 9999;
 
 const isIntIn = (v: number, min: number, max: number) => Number.isInteger(v) && v >= min && v <= max;
 
+/**
+ * The 25 weights as a fresh dense array, each read once. `Array.prototype.every` skips the holes of a sparse array, so
+ * `new Array(25)` used to pass; the missing coefficients then read as undefined, undefined * sample is NaN, and a
+ * Uint8ClampedArray writes NaN as 0, which blackened the selected RGB. Every index must be an OWN entry (an index
+ * inherited from the prototype is refused too) holding an integer in range, and the value validated is the value used
+ * (an accessor entry is read exactly once). Nothing is coerced, so a numeric string is still refused.
+ */
+function readDenseWeights(weights: readonly number[]): number[] {
+  const refusal = () =>
+    new RangeError(`weights must be 25 integers in -${CUSTOM_WEIGHT_LIMIT}..${CUSTOM_WEIGHT_LIMIT}`);
+  // The legal types are unchanged: an array or a numeric typed array. Any other array-like (the old code needed
+  // `.every`) is still a TypeError, not a kernel.
+  if (!Array.isArray(weights) && !(ArrayBuffer.isView(weights) && !(weights instanceof DataView))) {
+    throw new TypeError('weights must be an array or a typed array of 25 integers');
+  }
+  if (weights.length !== 25) throw refusal();
+  const dense: number[] = [];
+  for (let i = 0; i < 25; i++) {
+    if (!Object.hasOwn(weights, i)) throw refusal();
+    const w = weights[i];
+    if (!isIntIn(w, -CUSTOM_WEIGHT_LIMIT, CUSTOM_WEIGHT_LIMIT)) throw refusal();
+    dense.push(w);
+  }
+  return dense;
+}
+
 export function customKernel(
   image: CustomKernelImage,
   kernel: CustomKernel,
   mask?: Uint8Array | Uint8ClampedArray
 ): CustomKernelImage {
-  const { weights, scale, offset } = kernel;
-  if (weights.length !== 25 || !weights.every((w) => isIntIn(w, -CUSTOM_WEIGHT_LIMIT, CUSTOM_WEIGHT_LIMIT))) {
-    throw new RangeError(`weights must be 25 integers in -${CUSTOM_WEIGHT_LIMIT}..${CUSTOM_WEIGHT_LIMIT}`);
-  }
+  const { scale, offset } = kernel;
+  const weights = readDenseWeights(kernel.weights);
   if (!isIntIn(scale, 1, CUSTOM_SCALE_MAX)) throw new RangeError(`scale must be an integer in 1..${CUSTOM_SCALE_MAX}`);
   if (!isIntIn(offset, -CUSTOM_OFFSET_LIMIT, CUSTOM_OFFSET_LIMIT)) {
     throw new RangeError(`offset must be an integer in -${CUSTOM_OFFSET_LIMIT}..${CUSTOM_OFFSET_LIMIT}`);
