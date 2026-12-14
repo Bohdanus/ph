@@ -41,7 +41,8 @@
  *
  * FAIL CLOSED to `unknown` (never to `unchanged`) for: a dependency token that is not a string in ANY row of the prior,
  * fresh or recheck snapshot (never coerced: `['PEWORK-11']` is not PEWORK-11 and 42 is not '42'; checked before anything is
- * normalized or digested), a malformed or undigestible snapshot, a digest that does not match
+ * normalized or digested, on a private copy that the later steps also use, so a live object cannot answer differently the
+ * second time; a failure inside the comparison itself is `unknown` too, never an exception), a malformed or undigestible snapshot, a digest that does not match
  * `expectedPriorDigest`, a fresh snapshot older than the prior, a clock or lease that is not a strict ISO instant with a zone,
  * a phase that differs between prior and fresh (closures under different phases are not comparable), a target code absent or duplicated in either snapshot, a
  * duplicated or malformed row in the fresh closure, a gating dependency token that is not exactly one row's code (unknown,
@@ -247,53 +248,103 @@ function soundness(snapshot, index, closure, prefix = '') {
 }
 
 const MAX_MALFORMED_REASONS = 20;
+const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
 
 /**
  * `malformed-dependency:<label>:<row code>` for every row of `snapshot` whose `dependencies` array holds anything but a
- * string (number, null, undefined, object, array, ...), or a hole. A non-string token is never coerced: String() would
- * make `['PEWORK-11']` follow PEWORK-11 and 42 equal '42', so a malformed snapshot could be `unchanged`, or `changed` with
- * no row named. Every row is checked, not only the closure: one malformed row means the snapshot broke its own contract
- * (King's text[] cannot produce it), and the digest covers all rows. A `dependencies` that is not an array is left to the
- * validator's shape check. Work is bounded by the number of present entries, not by an array's length (a sparse array of
- * 2^32 - 1 holes costs one key listing), and at most 20 rows are named, with a count of the rest.
+ * string at an index (number, null, undefined, boolean, object, array, ...), or has a hole or a non-enumerable index
+ * (fewer own enumerable index keys than `length`). A non-string token is never coerced: String() would make
+ * `['PEWORK-11']` follow PEWORK-11 and 42 equal '42', so a malformed snapshot could be `unchanged`, or `changed` with no
+ * row named. Only INDEX keys are judged: a non-index own property (a regex exec result carries `index` and `input`) is
+ * ignored by every consumer here and does not make a valid list malformed, and it cannot hide a hole, because holes are
+ * found by counting index keys against `length`, not by comparing the total key count. Every row is checked, not only the
+ * closure: one malformed row means the snapshot broke its own contract (King's text[] cannot produce it), and the digest
+ * covers all rows. A `dependencies` that is not an array is left to the validator's shape check. Work is bounded by the
+ * present entries, not by an array's length (a sparse array of 2^32 - 1 holes costs one key listing). Rows are named in
+ * sorted order, at most 20 of them, then a count of the rest, so the output does not depend on row order.
  */
 export function malformedDependencyReasons(snapshot, label) {
-  const reasons = [];
-  let more = 0;
+  const names = [];
   try {
     const rows = snapshot?.rows;
-    if (!Array.isArray(rows)) return reasons;
+    if (!Array.isArray(rows)) return [];
     for (const index of Object.keys(rows)) {
+      if (!ARRAY_INDEX.test(index)) continue;
       const row = rows[index];
       const dependencies = row?.dependencies;
       if (!Array.isArray(dependencies)) continue;
-      const present = Object.keys(dependencies);
-      let malformed = present.length !== dependencies.length; // a hole, or an extra property on the array
-      for (let i = 0; !malformed && i < present.length; i++) malformed = typeof dependencies[present[i]] !== 'string';
-      if (!malformed) continue;
-      if (reasons.length >= MAX_MALFORMED_REASONS) more++;
-      else reasons.push(`malformed-dependency:${label}:${isString(row.code) ? row.code.slice(0, 80) : `row#${index}`}`);
+      let indexed = 0;
+      let malformed = false;
+      for (const key of Object.keys(dependencies)) {
+        if (!ARRAY_INDEX.test(key)) continue;
+        indexed++;
+        if (typeof dependencies[key] !== 'string') malformed = true;
+      }
+      if (malformed || indexed !== dependencies.length) {
+        names.push(isString(row.code) ? row.code.slice(0, 80) : `row#${index}`);
+      }
     }
   } catch {
     return [`malformed-dependency:${label}:unreadable`]; // a getter or proxy that throws is a refusal, not a crash
   }
-  if (more > 0) reasons.push(`malformed-dependency:${label}:+${more} more`);
+  names.sort(compareCodes);
+  const reasons = names.slice(0, MAX_MALFORMED_REASONS).map((name) => `malformed-dependency:${label}:${name}`);
+  if (names.length > MAX_MALFORMED_REASONS) {
+    reasons.push(`malformed-dependency:${label}:+${names.length - MAX_MALFORMED_REASONS} more`);
+  }
   return reasons;
 }
 
-/** See the file header. Never throws for a bad input; a bad input is `unknown`. */
+/**
+ * One private copy of each snapshot, scanned again, so the check and every later use read the SAME data: a getter or proxy
+ * that answers differently the second time cannot pass the scan and then be coerced. Returns { copies } or { reasons }.
+ * A snapshot that cannot be copied (a function or symbol anywhere in it, a throwing getter) is refused.
+ */
+function checkedCopies(sources) {
+  const reasons = [];
+  for (const [label, source] of Object.entries(sources)) reasons.push(...malformedDependencyReasons(source, label));
+  if (reasons.length > 0) return { reasons };
+  const copies = {};
+  for (const [label, source] of Object.entries(sources)) {
+    try {
+      copies[label] = structuredClone(source);
+    } catch {
+      return { reasons: [`malformed-snapshot:${label}`] };
+    }
+    reasons.push(...malformedDependencyReasons(copies[label], label));
+  }
+  return reasons.length > 0 ? { reasons } : { copies };
+}
+
+/**
+ * See the file header. Never throws for a bad input; a bad input is `unknown`. A failure inside the comparison itself
+ * (for example a call stack exhausted by an absurdly large dependency list) is also `unknown`, never an exception.
+ */
 export function compareDispatchSnapshots(input) {
+  try {
+    return compareChecked(input);
+  } catch (error) {
+    let code = 'undefined';
+    try {
+      code = String(input?.code);
+    } catch {
+      /* keep the placeholder */
+    }
+    return unknown(code, [`internal-error:${error instanceof Error ? error.name : 'Error'}`]);
+  }
+}
+
+function compareChecked(input) {
   const code = input?.code;
   if (!isString(code)) return unknown(String(code), ['invalid-arguments:code']);
-  const { expectedPriorDigest, prior, fresh, recheck } = input;
+  const { expectedPriorDigest } = input;
   if (!isString(expectedPriorDigest)) return unknown(code, ['invalid-arguments:expectedPriorDigest']);
 
-  const malformedTokens = [
-    ...malformedDependencyReasons(prior, 'prior'),
-    ...malformedDependencyReasons(fresh, 'fresh'),
-    ...(recheck === undefined ? [] : malformedDependencyReasons(recheck, 'recheck')),
-  ];
-  if (malformedTokens.length > 0) return unknown(code, malformedTokens);
+  const sources = { prior: input.prior, fresh: input.fresh };
+  if (input.recheck !== undefined) sources.recheck = input.recheck;
+  const checked = checkedCopies(sources);
+  if (checked.reasons) return unknown(code, checked.reasons);
+  const { prior, fresh, recheck } = checked.copies;
 
   const reasons = [];
   const priorReport = safeValidate(prior);

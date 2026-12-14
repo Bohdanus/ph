@@ -843,6 +843,175 @@ describe('a dependency token that is not a string is never coerced', () => {
   });
 });
 
+/** Findings of the independent paid review of 0e711cc50 (all reproduced before being fixed). */
+describe('review of the token check: bypass, valid extras, order, live objects, huge lists', () => {
+  const eligible = (deps, now = NOW, other = []) =>
+    snap([row('PEWORK-1', deps), row('PEWORK-11', [], 'Done'), row('PEWORK-9', other)], { now });
+  const decide = (priorDeps, freshDeps, overrides = {}) => {
+    const prior = eligible(priorDeps);
+    return compareDispatchSnapshots({
+      code: 'PEWORK-1',
+      expectedPriorDigest: snapshotDigest(prior),
+      prior,
+      fresh: eligible(freshDeps, LATER),
+      ...overrides,
+    });
+  };
+  /** A hole PLUS one extra enumerable property: the key count equals the length, which fooled a total-key-count test. */
+  const holeWithExtra = () => {
+    const a = ['PEWORK-11', ,]; // eslint-disable-line no-sparse-arrays
+    a.length = 2;
+    a.x = 'y';
+    return a;
+  };
+  /** A nested-array token on a NON-enumerable index plus one extra enumerable property: invisible to Object.keys. */
+  const hiddenToken = () => {
+    const a = ['PEWORK-11'];
+    Object.defineProperty(a, '1', { value: ['PEWORK-11'], enumerable: false });
+    a.x = 'y';
+    return a;
+  };
+
+  it('a hole or a non-enumerable index cannot be hidden behind an extra property (it used to read unchanged)', () => {
+    for (const make of [holeWithExtra, hiddenToken]) {
+      expect(malformedDependencyReasons(eligible(make()), 'fresh')).toEqual(['malformed-dependency:fresh:PEWORK-1']);
+      const d = decide(make(), make());
+      expect(d.verdict).toBe('unknown');
+      expect(d.unknownReasons).toEqual(['malformed-dependency:fresh:PEWORK-1', 'malformed-dependency:prior:PEWORK-1']);
+      expect(d.freshEligible).toBe(false);
+      // outside the closure, and in the recheck snapshot only
+      const outside = compareDispatchSnapshots({
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(eligible(['PEWORK-11'])),
+        prior: eligible(['PEWORK-11']),
+        fresh: eligible(['PEWORK-11'], LATER),
+        recheck: eligible(['PEWORK-11'], '2026-12-13T10:06:00.000Z', make()),
+      });
+      expect(outside.verdict).toBe('unknown');
+      expect(outside.unknownReasons).toEqual(['malformed-dependency:recheck:PEWORK-9']);
+    }
+  });
+
+  it('a VALID string-only list is not refused for carrying extra non-index properties (a regex exec result does)', () => {
+    const exec = /(PEWORK-11)/.exec('PEWORK-11'); // ['PEWORK-11', 'PEWORK-11'] with index, input, groups
+    expect(Object.keys(exec)).toEqual(expect.arrayContaining(['0', '1', 'index', 'input']));
+    expect(malformedDependencyReasons(eligible(exec), 'prior')).toEqual([]);
+    expect(decide(exec, exec).verdict).toBe('unchanged');
+    const tagged = ['PEWORK-11'];
+    tagged.index = 5; // a non-string extra property is not a token
+    expect(malformedDependencyReasons(eligible(tagged), 'prior')).toEqual([]);
+    // but a bad token AT AN INDEX is still refused next to those extras
+    const bad = /(PEWORK-11)/.exec('PEWORK-11');
+    bad[1] = 7;
+    expect(malformedDependencyReasons(eligible(bad), 'prior')).toEqual(['malformed-dependency:prior:PEWORK-1']);
+  });
+
+  it('an extra non-index property on the rows array is not a row: a bad row hidden there is ignored, as the validator ignores it', () => {
+    const f = eligible(['PEWORK-11'], LATER);
+    f.rows.foo = row('PEWORK-77', [['PEWORK-11']]);
+    expect(malformedDependencyReasons(f, 'fresh')).toEqual([]);
+    expect(decide(['PEWORK-11'], ['PEWORK-11'], { fresh: f }).verdict).toBe('unchanged');
+    // the same row as a real member of the list is refused
+    const g = eligible(['PEWORK-11'], LATER);
+    g.rows.push(row('PEWORK-77', [['PEWORK-11']]));
+    expect(malformedDependencyReasons(g, 'fresh')).toEqual(['malformed-dependency:fresh:PEWORK-77']);
+  });
+
+  it('the reasons do not depend on the order of the rows', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => row(`PEWORK-${100 + i}`, [i]));
+    const forward = malformedDependencyReasons(snap(rows), 'fresh');
+    const backward = malformedDependencyReasons(snap([...rows].reverse()), 'fresh');
+    const shuffled = malformedDependencyReasons(snap([...rows].sort((a, b) => (a.code < b.code ? 1 : -1))), 'fresh');
+    expect(backward).toEqual(forward);
+    expect(shuffled).toEqual(forward);
+    expect(forward).toHaveLength(21);
+    expect(forward[0]).toBe('malformed-dependency:fresh:PEWORK-100');
+    expect(forward[19]).toBe('malformed-dependency:fresh:PEWORK-119');
+    expect(forward[20]).toBe('malformed-dependency:fresh:+5 more');
+  });
+
+  it('a live object that answers differently the second time is judged on ONE copy, read exactly twice and never again', () => {
+    for (let flipAfter = 0; flipAfter <= 6; flipAfter++) {
+      let reads = 0;
+      const live = ['PEWORK-11'];
+      Object.defineProperty(live, '0', {
+        enumerable: true,
+        get() {
+          reads++;
+          return reads <= flipAfter ? 'PEWORK-11' : ['PEWORK-11'];
+        },
+      });
+      const d = decide(['PEWORK-11'], live);
+      const label = `flip after ${flipAfter} reads`;
+      if (flipAfter < 2) {
+        // the scan or the copy saw the nested array: refused
+        expect(d.verdict, label).toBe('unknown');
+        expect(d.unknownReasons, label).toEqual(['malformed-dependency:fresh:PEWORK-1']);
+      } else {
+        // the scan and the copy both saw the string, and nothing reads the live object after the copy was taken
+        expect(d.verdict, label).toBe('unchanged');
+        expect(reads, label).toBe(2);
+      }
+    }
+  });
+
+  it('a rows getter that flips after the scan cannot swap the rows that are judged', () => {
+    for (const flipAfter of [0, 1, 2, 3]) {
+      let reads = 0;
+      const good = eligible(['PEWORK-11'], LATER);
+      const bad = eligible([['PEWORK-11']], LATER);
+      const live = {
+        now: LATER,
+        get rows() {
+          reads++;
+          return reads <= flipAfter ? good.rows : bad.rows;
+        },
+      };
+      const prior = eligible(['PEWORK-11']);
+      const d = compareDispatchSnapshots({
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh: live,
+      });
+      if (flipAfter < 2) expect(d.verdict, `flip ${flipAfter}`).toBe('unknown');
+      else {
+        expect(d.verdict, `flip ${flipAfter}`).toBe('unchanged');
+        expect(reads, `flip ${flipAfter}`).toBe(2);
+      }
+    }
+  });
+
+  it('a snapshot that cannot be copied (a function in an unrelated field) is refused, not read live', () => {
+    const f = eligible(['PEWORK-11'], LATER);
+    f.rows[2].evidence = () => 'x';
+    const d = decide(['PEWORK-11'], ['PEWORK-11'], { fresh: f });
+    expect(d.verdict).toBe('unknown');
+    expect(d.unknownReasons).toEqual(['malformed-snapshot:fresh']);
+  });
+
+  it('an absurdly large dependency list is unknown, never an exception (it used to exhaust the call stack)', () => {
+    const huge = Array.from({ length: 400_000 }, (_, i) => `PEWORK-X${i}`);
+    let d;
+    expect(() => (d = decide(['PEWORK-11'], huge))).not.toThrow();
+    expect(d.verdict).toBe('unknown');
+    expect(d.authority).toBe('none');
+    expect(d.freshEligible).toBe(false);
+  });
+
+  it('a failure inside the comparison is an unknown with an internal-error reason, not a throw', () => {
+    // A code whose conversion to string throws is the one place an internal failure can be forced deterministically.
+    const hostile = {
+      toString: () => {
+        throw new Error('boom');
+      },
+    };
+    const d = compareDispatchSnapshots({ code: hostile, expectedPriorDigest: 'x', prior: base(), fresh: base() });
+    expect(d.verdict).toBe('unknown');
+    expect(d.unknownReasons).toEqual(['internal-error:Error']);
+  });
+});
+
 /** Boundaries the review found unpinned (mutation survivors in PEMSG-1292). */
 describe('clock and lease boundaries are pinned', () => {
   it('a fresh clock equal to the prior clock is accepted, and so is a recheck equal to the fresh clock', () => {
