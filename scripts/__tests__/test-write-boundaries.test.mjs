@@ -85,10 +85,15 @@ const REVIEWED = {
       'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
     patterns: ``,
   },
+  'nightly-hardening-drain.test.mjs': {
+    scope:
+      'Runs the real scripts/ph-heavy.mjs wrapper and the real heavy-slot lock, isolated in one unique OS temporary lock directory per test (PH_LOCK_DIR, one slot), removed after each test; the guarded commands are node one-liners that print and sleep, started with the repository as cwd, and the lock holder records live only under the temporary directory. macOS and Linux only (skipped on win32).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+  },
   'nightly-hardening.test.mjs': {
     scope:
-      'One unique OS temporary directory per test, removed after each test; the module under test writes its receipts and run lock only under that directory (every call passes it as the receipt root and as cwd), and every command is an injected fake, so nothing is spawned. One test also writes a malformed receipt file there through a dynamic import, which the scanner does not see.',
-    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+      'One unique OS temporary directory per test, removed after each test; the module under test writes its receipts, run lock, break mutex and quarantine marker only under that directory (every call passes it as the receipt root and as cwd), and every command and wrapper is an injected fake, so nothing is spawned. Several tests also write fixture files there (a stale lock, a break mutex, a quarantine marker, a malformed receipt) through a dynamic import, which the scanner does not see, and three remove a break mutex or the quarantine marker the way an operator would after looking (the three extra rm calls).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=4`,
   },
   'report-unreachable-modules.test.mjs': {
     scope:
