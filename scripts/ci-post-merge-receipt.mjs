@@ -50,6 +50,7 @@ const ruleValid = (r) =>
   isObj(r) &&
   typeof r.id === 'string' &&
   Array.isArray(r.match) &&
+  r.match.every((m) => typeof m === 'string') &&
   Array.isArray(r.requires) &&
   r.requires.length > 0 &&
   r.requires.every((q) => isObj(q) && typeof q.kind === 'string' && isCount(q.count));
@@ -61,7 +62,8 @@ export function pathMatches(pattern, path) {
   return pattern === path;
 }
 
-const ruleHits = (rule, path) => Array.isArray(rule.match) && rule.match.some((p) => pathMatches(p, path));
+const ruleHits = (rule, path) =>
+  Array.isArray(rule.match) && rule.match.some((p) => typeof p === 'string' && pathMatches(p, path));
 
 /**
  * Map the batch's changed paths to the invariants they require. Invalid rules never map.
@@ -90,9 +92,13 @@ function observationDigest(obs) {
   return sha256(
     JSON.stringify([
       run.id,
-      run.run_attempt ?? run.attempt ?? 1,
+      run.run_attempt ?? run.attempt ?? null,
       run.head_sha,
       run.head_branch ?? null,
+      run.event ?? null,
+      run.workflow_id ?? null,
+      run.repository_full_name ?? null,
+      run.head_repository_full_name ?? null,
       run.status ?? null,
       run.conclusion ?? null,
       obs.jobsComplete ?? null,
@@ -192,7 +198,7 @@ function evaluateAttempt(obs, ctx) {
 
   const missing = IDENTITY.filter((k) => run[k] === undefined || run[k] === null || run[k] === '');
   if (!Number.isFinite(base.runId)) missing.push('id');
-  if (!Number.isFinite(attempt)) missing.push('run_attempt');
+  if (!Number.isFinite(attempt) || (run.run_attempt ?? run.attempt) == null) missing.push('run_attempt');
   if (missing.length > 0) {
     reasons.push(`run-identity-missing:${[...new Set(missing)].sort(sortStr).join(',')}`);
     return finish('incomplete');
@@ -321,6 +327,13 @@ export function planReceipt(input) {
     blockers.push('changed-paths-invalid');
   else if (changedPaths.length === 0) blockers.push('no-changed-paths');
   for (const p of mapped.unmapped) blockers.push(`unknown-path:${p}`);
+  const seenIds = new Set();
+  for (const r of rules) {
+    if (isObj(r) && typeof r.id === 'string') {
+      if (seenIds.has(r.id)) blockers.push(`duplicate-rule-id:${r.id}`);
+      seenIds.add(r.id);
+    }
+  }
   for (const r of rules)
     if (!ruleValid(r)) blockers.push(`invalid-rule:${isObj(r) && typeof r.id === 'string' ? r.id : 'unnamed'}`);
   if (!batch.originMainSha || !batch.mirrorMainSha) blockers.push('publication-unknown');

@@ -399,6 +399,43 @@ describe('planReceipt: fail-closed hardening', () => {
     expect(plan({ observations: [c1, c2] })).toEqual(plan({ observations: [c2, c1] }));
   });
 
+  it('review findings: duplicates differing only in a judged identity field conflict (PEWORK-285)', () => {
+    for (const over of [
+      { event: 'workflow_dispatch' },
+      { workflow_id: WF + 1 },
+      { repository_full_name: 'other/ph' },
+      { head_repository_full_name: 'fork/ph' },
+    ]) {
+      const a = plan({ observations: [obs(), obs(over)] });
+      const b = plan({ observations: [obs(over), obs()] });
+      expect(a).toEqual(b);
+      expect(a.findings[0].type).toBe('conflicting-duplicate');
+      expect(a.current.verdict).toBe('incomplete');
+    }
+  });
+
+  it('review findings: a duplicate rule id is an invalid contract, never first-wins (PEWORK-285)', () => {
+    const dup = [
+      ...rules,
+      { id: rules[0].id, match: rules[0].match, requires: [{ kind: 'job', name: 'must-exist-job', count: 1 }] },
+    ];
+    const r = plan({ rules: dup });
+    expect(r.current.verdict).toBe('incomplete');
+    expect(r.current.reasons).toContain(`duplicate-rule-id:${rules[0].id}`);
+    expect(plan({ rules }).current.reasons.some((x) => x.startsWith('duplicate-rule-id'))).toBe(false);
+  });
+
+  it('review findings: a run with no attempt field and a non-string rule pattern fail closed (PEWORK-285)', () => {
+    const noAttempt = obs({ attempt: 2 });
+    delete noAttempt.run.run_attempt;
+    const r = plan({ observations: [noAttempt] });
+    expect(r.current.verdict).not.toBe('verified');
+    expect(r.receipts[0].reasons).toContain('run-identity-missing:run_attempt');
+    const bad = [{ id: 'x', match: [5], requires: [{ kind: 'job', name: 'a', count: 1 }] }];
+    expect(() => plan({ rules: bad })).not.toThrow();
+    expect(plan({ rules: bad }).current.reasons).toContain('invalid-rule:x');
+  });
+
   it('malformed input fails closed instead of throwing', () => {
     expect(() => plan({ observations: [obs({ jobList: [null, j('CI checks')] })] })).not.toThrow();
     expect(plan({ observations: [obs({ jobList: [null, j('CI checks')] })] }).current.verdict).not.toBe('verified');
