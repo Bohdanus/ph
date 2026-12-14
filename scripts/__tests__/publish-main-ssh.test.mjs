@@ -6,8 +6,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
-import { publishMain } from '../publish-main.mjs';
-import { resolveKeepalive } from '../lib/ssh-origin-keepalive.mjs';
+import { describeTransport, publishMain } from '../publish-main.mjs';
+import {
+  planKeepalive,
+  probeSshConfig,
+  resolveKeepalive,
+  verifyEffectiveKeepalive,
+} from '../lib/ssh-origin-keepalive.mjs';
 
 vi.setConfig({ testTimeout: 120000 });
 
@@ -27,6 +32,9 @@ const ORIGIN_HOST = 'git@fixture-origin';
 const MIRROR_HOST = 'git@fixture-mirror';
 const KEEP_INTERVAL = 'ServerAliveInterval=15';
 const KEEP_COUNT = 'ServerAliveCountMax=6';
+const SECOND_HOST = 'git@fixture-second';
+const READ_HOST = 'git@fixture-read';
+const HAS_OPENSSH = spawnSync('ssh', ['-V'], { encoding: 'utf8' }).status === 0;
 
 const FAKE_SSH = String.raw`
 const fs = require('node:fs');
@@ -53,7 +61,19 @@ for (let i = 0; i < argv.length; i += 1) {
   break;
 }
 fs.appendFileSync(dir + '/calls.jsonl', JSON.stringify({ argv, host, opts, command }) + '\n');
-if (command === null) process.exit(0); // a -G probe of the variant
+if (argv.includes('-G')) {
+  // Like OpenSSH, the FIRST value given wins. Git's own variant probe and the publisher's effectiveness probe both land here.
+  const first = (re, fallback) => {
+    for (const option of opts) {
+      const match = re.exec(String(option));
+      if (match) return match[1];
+    }
+    return fallback;
+  };
+  process.stdout.write('hostname ' + host + '\nserveraliveinterval ' + first(/^\s*serveraliveinterval[ =]+(\d+)/i, '0') + '\nserveralivecountmax ' + first(/^\s*serveralivecountmax[ =]+(\d+)/i, '3') + '\n');
+  process.exit(0);
+}
+if (command === null) process.exit(0);
 const mode = JSON.parse(fs.readFileSync(dir + '/mode.json', 'utf8'));
 const isPush = command.startsWith('git-receive-pack');
 const isRead = command.startsWith('git-upload-pack');
@@ -194,7 +214,7 @@ const run = (fixture, over = {}) =>
   publishMain(fixture.candidate, {
     cwd: fixture.work,
     env: over.env ?? fixture.env,
-    dependencies: { guard: over.guard ?? fixture.guard },
+    dependencies: { guard: over.guard ?? fixture.guard, ...(over.probe ? { probe: over.probe } : {}) },
   });
 
 const onHost = (calls, host) => calls.filter((call) => call.host === host);
@@ -224,6 +244,75 @@ describe.skipIf(process.platform === 'win32')('resolveKeepalive against a real r
   });
 });
 
+describe.skipIf(process.platform === 'win32' || !HAS_OPENSSH)(
+  'real OpenSSH answers ssh -G (the effectiveness proof)',
+  () => {
+    /** A directory with an ssh_config; the returned verdict is what the REAL ssh on this machine says. */
+    const verdict = (config, command, url = 'git@example.invalid:o/r.git') => {
+      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
+      roots.push(root);
+      const dir = path.join(root, 'dir with space');
+      mkdirSync(dir);
+      const file = path.join(dir, 'config');
+      writeFileSync(file, config);
+      const base = command.replace('<CONFIG>', `"${file}"`);
+      const plan = planKeepalive({ url, env: { GIT_SSH_COMMAND: base } });
+      const effective = plan.applied ? plan.env.GIT_SSH_COMMAND : plan.command;
+      return {
+        plan,
+        verdict: verifyEffectiveKeepalive({ command: effective, urls: [url], env: process.env, probe: probeSshConfig }),
+      };
+    };
+
+    it('a config that turns the keepalive off does not beat the options appended on the command line', () => {
+      const { plan, verdict: v } = verdict(
+        'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\n',
+        'ssh -F <CONFIG>'
+      );
+      expect(plan.applied).toBe(true);
+      expect(v).toEqual({ status: 'effective', interval: 15, countMax: 6 });
+    });
+
+    it('a host-specific config block does not either', () => {
+      const { v } = { v: verdict('Host example.invalid\n  ServerAliveInterval 7\n', 'ssh -F <CONFIG>').verdict };
+      expect(v).toEqual({ status: 'effective', interval: 15, countMax: 6 });
+    });
+
+    it('an EARLIER value in the same command wins over what is appended: proven ineffective, not assumed', () => {
+      const { plan, verdict: v } = verdict('', 'ssh -F <CONFIG> -o ServerAliveInterval=0');
+      expect(plan).toMatchObject({ applied: true, added: [KEEP_COUNT] });
+      expect(v).toEqual({ status: 'ineffective', interval: 0, countMax: 6 });
+    });
+
+    it('the repository-local command the gate install writes is effective as it stands, and nothing is appended', () => {
+      const { plan, verdict: v } = verdict('', 'ssh -F <CONFIG> -o ServerAliveInterval=30 -o ServerAliveCountMax=40');
+      expect(plan).toMatchObject({ applied: false, code: 'already-configured' });
+      expect(v).toEqual({ status: 'effective', interval: 30, countMax: 40 });
+    });
+
+    it('the destination is the one Git passes: user, host and the port of an ssh:// URL', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
+      roots.push(root);
+      const file = path.join(root, 'config');
+      writeFileSync(file, '');
+      const answer = probeSshConfig({
+        command: `ssh -F "${file}"`,
+        args: ['-p', '2222', 'deploy@example.invalid'],
+        env: process.env,
+      });
+      expect(answer.status).toBe(0);
+      expect(answer.stdout).toMatch(/^user deploy$/m);
+      expect(answer.stdout).toMatch(/^hostname example\.invalid$/m);
+      expect(answer.stdout).toMatch(/^port 2222$/m);
+    });
+
+    it('is unknown, not effective, when ssh itself refuses: an unreadable config file', () => {
+      const { v } = { v: verdict('', 'ssh -F "/nonexistent/dir/config"').verdict };
+      expect(v).toEqual({ status: 'unknown', interval: null, countMax: null });
+    });
+  }
+);
+
 describe.skipIf(process.platform === 'win32')('the real publisher against SSH remotes', () => {
   describe('with nothing configured', () => {
     it('gives every origin SSH call, the push included, the keepalives, and leaves every mirror call as it was', async () => {
@@ -246,10 +335,11 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(pushesTo(calls, MIRROR_HOST)).toHaveLength(1);
 
       // The report says what was done, and nothing that could carry a secret.
+      const verdict = { status: 'effective', interval: 15, countMax: 6 };
       expect(result.transport).toEqual({
         origin: {
-          fetch: { applied: true, source: 'default', added: KEEPALIVE },
-          push: { applied: true, source: 'default', added: KEEPALIVE },
+          fetch: { applied: true, source: 'default', added: KEEPALIVE, effective: verdict },
+          push: { applied: true, source: 'default', added: KEEPALIVE, effective: verdict },
         },
       });
       expect(JSON.stringify(result)).not.toContain('GIT_SSH_COMMAND');
@@ -308,7 +398,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(cli.stderr).toBe('');
       expect(cli.stdout.trim().split('\n')).toEqual([
         `ALREADY-DELIVERED: origin/main and mirror/main both contain the reviewed commit (candidate ${fixture.candidate.slice(0, 9)}; pushes: none)`,
-        `ssh keepalive, origin: read applied (${KEEPALIVE.join(', ')}; on default)`,
+        `ssh keepalive, origin: read applied (${KEEPALIVE.join(', ')}; on default), effective per ssh -G (15s x 6)`,
       ]);
     });
   });
@@ -347,7 +437,12 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
         ]);
         expect(keepaliveOptions(call)).toEqual(['ServerAliveInterval=30']);
       }
-      expect(result.transport.origin.push).toEqual({ applied: true, source: 'GIT_SSH_COMMAND', added: [KEEP_COUNT] });
+      expect(result.transport.origin.push).toEqual({
+        applied: true,
+        source: 'GIT_SSH_COMMAND',
+        added: [KEEP_COUNT],
+        effective: { status: 'effective', interval: 30, countMax: 6 },
+      });
     });
 
     it('uses core.sshCommand from the repository when the environment sets none, and still leaves the mirror alone', async () => {
@@ -422,7 +517,9 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(pushResult.transport.origin.fetch).toMatchObject({ applied: false, code: 'not-ssh-url' });
       expect(pushResult.transport.origin.push.applied).toBe(true);
       const pushCalls = onHost(pushOnly.calls(), ORIGIN_HOST);
-      expect(pushCalls.map((call) => call.command.split(' ')[0])).toEqual(['git-receive-pack']);
+      expect(pushCalls.filter((call) => call.command).map((call) => call.command.split(' ')[0])).toEqual([
+        'git-receive-pack',
+      ]);
       expect(keepaliveOptions(pushCalls[0])).toEqual(KEEPALIVE);
 
       const fetchOnly = createFixture();
@@ -431,7 +528,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(fetchResult.outcome).toBe(OUTCOME.PUBLISHED);
       expect(fetchResult.transport.origin.fetch.applied).toBe(true);
       expect(fetchResult.transport.origin.push).toMatchObject({ applied: false, code: 'not-ssh-url' });
-      const reads = onHost(fetchOnly.calls(), ORIGIN_HOST);
+      const reads = onHost(fetchOnly.calls(), ORIGIN_HOST).filter((call) => call.command);
       expect(reads.length).toBeGreaterThan(3);
       for (const call of reads) {
         expect(call.command.startsWith('git-upload-pack'), call.command).toBe(true);
@@ -450,6 +547,59 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(result.outcome).toBe(OUTCOME.PUBLISHED);
       expect(result.transport.origin.push.applied).toBe(true);
       expect(keepaliveOptions(pushesTo(fixture.calls(), ORIGIN_HOST)[0])).toEqual(KEEPALIVE);
+    });
+  });
+
+  describe('whether the keepalive is effective, said by ssh -G (PEMSG-1466/1638)', () => {
+    it('an earlier setting in the same command wins: reported INEFFECTIVE, with the values, and the publication still goes ahead', async () => {
+      const fixture = createFixture();
+
+      const result = await run(fixture, { env: { ...fixture.env, GIT_SSH_COMMAND: 'ssh -o ServerAliveInterval=0' } });
+
+      expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+      expect(result.transport.origin.push).toEqual({
+        applied: true,
+        source: 'GIT_SSH_COMMAND',
+        added: [KEEP_COUNT],
+        effective: { status: 'ineffective', interval: 0, countMax: 6 },
+      });
+      expect(describeTransport(result.transport)).toContain('INEFFECTIVE per ssh -G (interval 0s, count 6)');
+    });
+
+    it('a probe that cannot answer is reported as unverified, never as effective', async () => {
+      const fixture = createFixture();
+
+      const result = await run(fixture, { probe: () => ({ status: 255, stdout: '' }) });
+
+      expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+      expect(result.transport.origin.push.effective).toEqual({ status: 'unknown', interval: null, countMax: null });
+      expect(describeTransport(result.transport)).toContain('effectiveness unverified');
+    });
+
+    it('asks ssh -G with the command Git runs and the destination Git uses, and never connects to do it', async () => {
+      const fixture = createFixture();
+
+      await run(fixture);
+
+      const probes = fixture.calls().filter((call) => call.argv.includes('-G') && call.host === ORIGIN_HOST);
+      expect(probes.length).toBeGreaterThanOrEqual(2);
+      for (const probe of probes) {
+        expect(probe.command).toBeNull();
+        expect(keepaliveOptions(probe)).toEqual(KEEPALIVE);
+      }
+    });
+
+    it('does not ask when a GIT_SSH wrapper runs the transport: nothing was decided about ssh', async () => {
+      const fixture = createFixture();
+      const wrapper = path.join(fixture.bin, 'wrapper.sh');
+      writeFileSync(wrapper, `#!/bin/sh\nexec "$(dirname "$0")/ssh" "$@"\n`);
+      chmodSync(wrapper, 0o755);
+
+      const result = await run(fixture, { env: { ...fixture.env, GIT_SSH: wrapper } });
+
+      expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+      expect(result.transport.origin.push).not.toHaveProperty('effective');
+      for (const call of fixture.calls()) expect(keepaliveOptions(call), call.argv.join(' ')).toEqual([]);
     });
   });
 
@@ -485,6 +635,62 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(fixture.tip('origin')).toBe(fixture.candidate);
       expect(fixture.tip('mirror')).toBe(fixture.candidate);
       expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(1);
+    });
+
+    it('after the update, with a fetch URL that is another endpoint: the readback goes to the PUSH endpoint', async () => {
+      const fixture = createFixture();
+      fixture.git(['remote', 'set-url', 'origin', `${READ_HOST}:${fixture.originGit}`]);
+      fixture.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`]);
+      fixture.setMode({ pushDrop: 'after', pushDropHost: ORIGIN_HOST });
+
+      const result = await run(fixture);
+
+      expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+      const onPushHost = fixture.calls().filter((call) => call.host === ORIGIN_HOST && call.command);
+      const pushAt = onPushHost.findIndex((call) => call.command.startsWith('git-receive-pack'));
+      expect(onPushHost.slice(pushAt + 1).some((call) => call.command.startsWith('git-upload-pack'))).toBe(true);
+      expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(1);
+    });
+
+    it('the endpoint readback carries the keepalive of the PUSH transport, even when the fetch URL is not SSH at all', async () => {
+      const fixture = createFixture();
+      fixture.git(['remote', 'set-url', 'origin', fixture.originGit]);
+      fixture.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`]);
+      fixture.setMode({ pushDrop: 'after', pushDropHost: ORIGIN_HOST });
+
+      const result = await run(fixture);
+
+      expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1 } });
+      const readbacks = onHost(fixture.calls(), ORIGIN_HOST).filter((call) =>
+        call.command?.startsWith('git-upload-pack')
+      );
+      expect(readbacks).toHaveLength(1);
+      expect(keepaliveOptions(readbacks[0])).toEqual(KEEPALIVE);
+    });
+
+    it('with two push endpoints that end up different (one accepted, one dropped before): a split result, deferred, no second push', async () => {
+      const fixture = createFixture();
+      const secondGit = path.join(path.dirname(fixture.work), 'second.git');
+      git(path.dirname(fixture.work), ['init', '-q', '--bare', secondGit], fixture.env);
+      git(fixture.work, ['push', '-q', secondGit, `${fixture.base}:refs/heads/main`], fixture.env);
+      fixture.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`]);
+      fixture.git(['remote', 'set-url', '--add', '--push', 'origin', `${SECOND_HOST}:${secondGit}`]);
+      fixture.setMode({ pushDrop: 'before', pushDropHost: SECOND_HOST });
+
+      const result = await run(fixture);
+
+      expect(result).toMatchObject({
+        outcome: OUTCOME.DEFERRED,
+        origin: null,
+        pushes: { origin: 1, mirror: 0 },
+        phase: 'origin-readback-after-push',
+      });
+      expect(result.reason).toContain('disagree');
+      expect(fixture.tip('origin')).toBe(fixture.candidate);
+      expect(fixture.tip('mirror')).toBe(fixture.base);
+      expect(git(fixture.work, ['--git-dir', secondGit, 'rev-parse', 'main'], fixture.env)).toBe(fixture.base);
+      expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(1);
+      expect(fixture.guard).toMatchObject({ leases: 1, releases: 1 });
     });
 
     it('with credentials in what Git printed, records the failure without them', async () => {

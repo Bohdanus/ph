@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
-import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
+import { probeSshConfig, resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const MAIN_REF = 'refs/heads/main';
@@ -56,9 +56,10 @@ function gitOptionsFor(remote, operation, cwd, dependencies) {
 function transportReport(dependencies) {
   const origin = {};
   for (const [operation, plan] of dependencies.transport) {
-    origin[operation] = plan.applied
+    const decision = plan.applied
       ? { applied: true, source: plan.source, added: plan.added }
       : { applied: false, code: plan.code, reason: plan.reason };
+    origin[operation] = plan.effective === undefined ? decision : { ...decision, effective: plan.effective };
   }
   return Object.keys(origin).length === 0 ? {} : { origin };
 }
@@ -115,6 +116,54 @@ function tryReadRemoteMain(remote, cwd, dependencies) {
   }
 }
 
+/**
+ * Read origin/main back from the exact endpoint(s) the push went to: every URL of `git remote get-url --push --all
+ * origin` (so pushurl and pushInsteadOf count), not the fetch URL, which can be another endpoint. They must all agree;
+ * a URL list that cannot be read, a read that fails, or endpoints that disagree is an error, never a guess.
+ */
+function readPushEndpointsMain(cwd, dependencies) {
+  const listed = dependencies.gitResult(['remote', 'get-url', '--push', '--all', KEEPALIVE_REMOTE], { cwd });
+  if (listed.status !== 0) {
+    throw new Error(`could not list the push URLs of ${KEEPALIVE_REMOTE}: ${sanitizeFailure(listed.stderr)}`);
+  }
+  const urls = [
+    ...new Set(
+      listed.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (urls.length === 0) throw new Error(`${KEEPALIVE_REMOTE} has no push URL to read back`);
+  const tips = urls.map((url) => {
+    const output = dependencies.git(
+      ['ls-remote', '--exit-code', url, MAIN_REF],
+      gitOptionsFor(KEEPALIVE_REMOTE, 'push', cwd, dependencies)
+    );
+    const rows = output.split('\n').filter(Boolean);
+    const [sha, ref] = (rows[0] ?? '').trim().split(/\s+/);
+    if (rows.length !== 1 || ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
+      throw new Error(`a push endpoint of ${KEEPALIVE_REMOTE} did not return exactly one valid ${MAIN_REF} ref`);
+    }
+    return sha.toLowerCase();
+  });
+  if (new Set(tips).size !== 1) {
+    throw new Error(
+      `the ${urls.length} push endpoints of ${KEEPALIVE_REMOTE} disagree about ${MAIN_REF}: ${urls.map((url, i) => `${url} at ${tips[i]}`).join(', ')}`
+    );
+  }
+  return tips[0];
+}
+
+/** The push-endpoint read that reports its failure instead of throwing (see readPushEndpointsMain). */
+function tryReadPushEndpointsMain(cwd, dependencies) {
+  try {
+    return { sha: readPushEndpointsMain(cwd, dependencies) };
+  } catch (error) {
+    return { error };
+  }
+}
+
 /** An error that names the operation phase it happened in, for the one line the operator reads. */
 function phaseError(message, phase, cause) {
   return Object.assign(new Error(message, cause === undefined ? undefined : { cause }), { phase });
@@ -135,7 +184,7 @@ function originUnknown({ normalizedSha, mirrorSha, pushes, pushError, readError 
   return outcomeResult(
     OUTCOME.DEFERRED,
     normalizedSha,
-    `${before}; origin/main then could not be read back (${sanitizeFailure(readError)}), so whether it is at ${normalizedSha} is UNKNOWN. No further push was made and mirror/main was not touched. Check origin/main with git ls-remote origin ${MAIN_REF}, then rerun with the same SHA: the rerun reads the live tips first and does not replay an accepted origin update.`,
+    `${before}; origin/main then could not be read back (${sanitizeFailure(readError)}), so whether it is at ${normalizedSha} is UNKNOWN. No further push was made and mirror/main was not touched. Check every push endpoint (git remote get-url --push --all origin, then git ls-remote <url> ${MAIN_REF}), then rerun with the same SHA: the rerun reads the live tips first and does not replay an accepted origin update.`,
     { origin: null, mirror: mirrorSha, pushes, phase: attempted ? 'origin-readback-after-push' : 'origin-readback' }
   );
 }
@@ -167,7 +216,15 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
     transport: new Map(),
     keepalive:
       dependencies.keepalive ??
-      ((remote, operation) => resolveKeepalive({ remote, operation, cwd, env, gitResult: deps.gitResult })),
+      ((remote, operation) =>
+        resolveKeepalive({
+          remote,
+          operation,
+          cwd,
+          env,
+          gitResult: deps.gitResult,
+          probe: dependencies.probe ?? probeSshConfig,
+        })),
     git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
     gitResult:
       dependencies.gitResult ??
@@ -275,7 +332,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     if (pushError !== null) {
       // The push's own answer is not the verdict: the server may have accepted the update before the connection
       // failed. The origin ref, read back once, decides: accepted, unchanged, moved, or unknown (defer, no new push).
-      const readback = tryReadRemoteMain('origin', cwd, deps);
+      const readback = tryReadPushEndpointsMain(cwd, deps);
       if (readback.error) {
         return originUnknown({ normalizedSha, mirrorSha, pushes, pushError, readError: readback.error });
       }
@@ -383,6 +440,14 @@ export function describeError(error) {
   return `publish-main: ${phase}${error instanceof Error ? error.message : String(error)}`;
 }
 
+function describeEffective(effective) {
+  if (effective.status === 'effective') return `effective per ssh -G (${effective.interval}s x ${effective.countMax})`;
+  if (effective.status === 'ineffective') {
+    return `INEFFECTIVE per ssh -G (interval ${effective.interval}s, count ${effective.countMax}): an earlier setting wins`;
+  }
+  return 'effectiveness unverified (ssh -G unavailable or unreadable)';
+}
+
 /** One line on whether the SSH keepalive policy was applied to origin, and if not why not. Null when origin never ran. */
 export function describeTransport(transport) {
   const parts = [];
@@ -392,11 +457,10 @@ export function describeTransport(transport) {
   ]) {
     const entry = transport?.origin?.[operation];
     if (!entry) continue;
-    parts.push(
-      entry.applied
-        ? `${label} applied (${entry.added.join(', ')}; on ${entry.source})`
-        : `${label} not applied (${entry.code})`
-    );
+    const decision = entry.applied
+      ? `${label} applied (${entry.added.join(', ')}; on ${entry.source})`
+      : `${label} not applied (${entry.code})`;
+    parts.push(entry.effective === undefined ? decision : `${decision}, ${describeEffective(entry.effective)}`);
   }
   return parts.length === 0 ? null : `ssh keepalive, origin: ${parts.join('; ')}`;
 }

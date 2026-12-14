@@ -15,6 +15,7 @@
  *   - a GIT_SSH wrapper program, any program that is not OpenSSH `ssh`, a variant other than ssh, an SSH command a shell
  *     would not simply extend, and every non-SSH URL (https, git, file, local paths) are left untouched.
  */
+import { spawnSync } from 'node:child_process';
 
 /** The policy. A frozen record so a caller cannot weaken it by accident. */
 export const KEEPALIVE_OPTIONS = Object.freeze({ ServerAliveInterval: 15, ServerAliveCountMax: 6 });
@@ -169,7 +170,11 @@ export function planKeepalive({ url, env = {}, configuredSshCommand = null, conf
     .filter(([name]) => !present.has(name.toLowerCase()))
     .map(([name, value]) => `${name}=${value}`);
   if (added.length === 0) {
-    return notApplied('already-configured', `${source} already sets ServerAliveInterval and ServerAliveCountMax`);
+    return {
+      ...notApplied('already-configured', `${source} already sets ServerAliveInterval and ServerAliveCountMax`),
+      // for the effectiveness check only; the command text is never put in a report
+      command: base,
+    };
   }
   return {
     applied: true,
@@ -188,7 +193,7 @@ export function planKeepalive({ url, env = {}, configuredSshCommand = null, conf
  */
 export function resolveKeepalive(input) {
   try {
-    const { remote, operation, cwd, env = {}, gitResult } = input;
+    const { remote, operation, cwd, env = {}, gitResult, probe } = input;
     const options = { cwd, env };
     // `--all`: a remote can have several push URLs and `git push` goes to every one of them.
     const urlArgs =
@@ -208,14 +213,105 @@ export function resolveKeepalive(input) {
       return result.status === 0 ? result.stdout.replace(/\r?\n$/, '') : null;
     };
     const hasEnvCommand = env.GIT_SSH_COMMAND !== undefined && env.GIT_SSH_COMMAND !== null;
-    return planKeepalive({
+    const plan = planKeepalive({
       url,
       env,
       configuredSshCommand: hasEnvCommand ? null : read('core.sshCommand'),
       configuredVariant: read('ssh.variant'),
     });
+    // Only a command we extended or found already configured can be asked what ssh would really use.
+    const command = plan.applied ? plan.env.GIT_SSH_COMMAND : plan.code === 'already-configured' ? plan.command : null;
+    if (typeof probe !== 'function' || command === null) return plan;
+    const { command: _kept, ...reported } = plan;
+    return { ...reported, effective: verifyEffectiveKeepalive({ command, urls: urls.filter(isSshUrl), env, probe }) };
   } catch (error) {
     return notApplied('resolve-error', `could not determine the SSH command: ${sanitizeFailure(error)}`);
+  }
+}
+
+/**
+ * What `ssh` itself would be given for a URL: the `[user@]host` Git puts on the command line and the port of an
+ * `ssh://` URL. Null when it cannot be told.
+ * @returns {string[] | null} the arguments for `ssh -G`
+ */
+export function destinationArgs(url) {
+  if (!isSshUrl(url)) return null;
+  const scheme = URL_SCHEME.exec(url);
+  if (scheme) {
+    if (!SSH_SCHEMES.has(scheme[1])) return null;
+    try {
+      const parsed = new URL(`ssh://${url.slice(scheme[0].length)}`);
+      const host = parsed.hostname.replace(/^\[|\]$/g, '');
+      if (host === '') return null;
+      const user = parsed.username === '' ? '' : `${decodeURIComponent(parsed.username)}@`;
+      return [...(parsed.port === '' ? [] : ['-p', parsed.port]), `${user}${host}`];
+    } catch {
+      return null;
+    }
+  }
+  const bracketed = /^(.*@)?\[([^\]]+)\]:/.exec(url);
+  if (bracketed) return [`${bracketed[1] ?? ''}${bracketed[2]}`];
+  const colon = url.indexOf(':');
+  return colon > 0 ? [url.slice(0, colon)] : null;
+}
+
+/** The two keepalive settings out of `ssh -G` output (lower-case keys, one per line); null when a line is absent. */
+export function parseEffectiveKeepalive(stdout) {
+  const read = (key) => {
+    const match = new RegExp(`^${key}\\s+(\\d+)\\s*$`, 'mi').exec(typeof stdout === 'string' ? stdout : '');
+    return match === null ? null : Number(match[1]);
+  };
+  return { interval: read('serveraliveinterval'), countMax: read('serveralivecountmax') };
+}
+
+/**
+ * Ask OpenSSH what it would use, without connecting: the command Git would run, with `-G` and the destination, under
+ * the same shell Git uses. Never throws; a failure is {status: null}.
+ * @returns {{ status: number | null; stdout: string }}
+ */
+export function probeSshConfig({ command, args, env = process.env, timeoutMs = 10_000, spawn = spawnSync }) {
+  try {
+    const result = spawn('sh', ['-c', `${command} -G "$@"`, 'sh', ...args], {
+      env,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return {
+      status: result.error ? null : result.status,
+      stdout: typeof result.stdout === 'string' ? result.stdout : '',
+    };
+  } catch {
+    return { status: null, stdout: '' };
+  }
+}
+
+/**
+ * Is the keepalive EFFECTIVE for the command Git will run, whatever else configures ssh (an earlier `-o` in the same
+ * command, an ssh_config Host block)? OpenSSH keeps the first value it sees, so appending an option proves nothing:
+ * `ssh -G` states the result. Effective means a positive interval and a positive miss count for every SSH endpoint;
+ * one endpoint without it makes it ineffective; anything that cannot be read is unknown, never a claim.
+ * @returns {{ status: 'effective' | 'ineffective' | 'unknown'; interval: number | null; countMax: number | null }}
+ */
+export function verifyEffectiveKeepalive({ command, urls, env, probe }) {
+  const unknown = { status: 'unknown', interval: null, countMax: null };
+  try {
+    const results = [];
+    for (const url of [...new Set(urls)].slice(0, 4)) {
+      const args = destinationArgs(url);
+      if (args === null) return unknown;
+      const answer = probe({ command, args, env });
+      if (answer.status !== 0) return unknown;
+      const { interval, countMax } = parseEffectiveKeepalive(answer.stdout);
+      if (interval === null || countMax === null) return unknown;
+      results.push({ interval, countMax });
+    }
+    if (results.length === 0) return unknown;
+    const worst = results.find((r) => r.interval === 0 || r.countMax === 0) ?? results[0];
+    const off = worst.interval === 0 || worst.countMax === 0;
+    return { status: off ? 'ineffective' : 'effective', interval: worst.interval, countMax: worst.countMax };
+  } catch {
+    return unknown;
   }
 }
 

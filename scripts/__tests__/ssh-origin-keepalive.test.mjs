@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   DEAD_PEER_SECONDS,
   KEEPALIVE_OPTIONS,
+  destinationArgs,
   isSshUrl,
+  parseEffectiveKeepalive,
   planKeepalive,
   resolveKeepalive,
   sanitizeFailure,
+  verifyEffectiveKeepalive,
 } from '../lib/ssh-origin-keepalive.mjs';
 import { KEEPALIVE_SSH_COMMAND } from '../lib/ssh-keepalive.mjs';
 
@@ -176,6 +179,7 @@ describe('planKeepalive: what is appended, and to what', () => {
       applied: false,
       code: 'already-configured',
       reason: expect.stringContaining('ServerAlive'),
+      command: KEEPALIVE_SSH_COMMAND,
     });
   });
 
@@ -201,6 +205,7 @@ describe('planKeepalive: what is appended, and to what', () => {
       applied: false,
       code: 'already-configured',
       reason: expect.stringContaining('ServerAlive'),
+      command: base,
     });
   });
 });
@@ -524,5 +529,192 @@ describe('sanitizeFailure', () => {
   it('accepts an Error, and tolerates nothing at all', () => {
     expect(sanitizeFailure(new Error('boom: https://u:p@h/r'))).toBe('boom: https://h/r');
     for (const value of [undefined, null, '', 0, {}]) expect(sanitizeFailure(value)).toBe('');
+  });
+});
+
+describe('is the keepalive effective? (PEWORK-268 acceptance: prove it, do not assume it)', () => {
+  const OUT = (interval, count) =>
+    `host x\nserveraliveinterval ${interval}\nserveralivecountmax ${count}\ntcpkeepalive yes\n`;
+  const probeOf = (answers) => {
+    const asked = [];
+    const probe = (input) => {
+      asked.push(input);
+      return typeof answers === 'function' ? answers(input) : answers;
+    };
+    return { probe, asked };
+  };
+
+  it('reads the two settings out of ssh -G output, and says null for a line that is not there', () => {
+    expect(parseEffectiveKeepalive(OUT(15, 6))).toEqual({ interval: 15, countMax: 6 });
+    expect(parseEffectiveKeepalive('ServerAliveInterval 30\r\nServerAliveCountMax 4\r\n')).toEqual({
+      interval: 30,
+      countMax: 4,
+    });
+    expect(parseEffectiveKeepalive('serveraliveinterval 15\n')).toEqual({ interval: 15, countMax: null });
+    for (const bad of ['', 'nothing here', undefined, null, 5, 'serveraliveinterval abc']) {
+      expect(parseEffectiveKeepalive(bad), String(bad)).toEqual({ interval: null, countMax: null });
+    }
+    // a value glued to other text is not a value
+    expect(parseEffectiveKeepalive('xserveraliveinterval 15\nserveralivecountmax 6 extra')).toEqual({
+      interval: null,
+      countMax: null,
+    });
+  });
+
+  it('gives ssh the destination Git would: [user@]host, the port of an ssh:// URL, a bracketed IPv6 host without brackets', () => {
+    expect(destinationArgs('git@github.com:o/r.git')).toEqual(['git@github.com']);
+    expect(destinationArgs('github.com:o/r.git')).toEqual(['github.com']);
+    expect(destinationArgs('git@[2001:db8::1]:o/r.git')).toEqual(['git@2001:db8::1']);
+    expect(destinationArgs('a@b@host:path')).toEqual(['a@b@host']);
+    expect(destinationArgs('ssh://git@github.com/o/r.git')).toEqual(['git@github.com']);
+    expect(destinationArgs('ssh://git@github.com:2222/o/r.git')).toEqual(['-p', '2222', 'git@github.com']);
+    expect(destinationArgs('git+ssh://u%40x@h.example/o/r')).toEqual(['u@x@h.example']);
+    expect(destinationArgs('ssh://[::1]:22/r')).toEqual(['-p', '22', '::1']);
+    for (const none of ['https://h/r', '/tmp/r', 'ext::x', '', undefined, 7, 'ssh:///r']) {
+      expect(destinationArgs(none), String(none)).toBeNull();
+    }
+  });
+
+  it('is effective only when ssh itself reports a positive interval and a positive miss count', () => {
+    const { probe, asked } = probeOf({ status: 0, stdout: OUT(15, 6) });
+    expect(verifyEffectiveKeepalive({ command: 'ssh -4', urls: [SCP], env: { A: '1' }, probe })).toEqual({
+      status: 'effective',
+      interval: 15,
+      countMax: 6,
+    });
+    // what ssh is asked: the command Git will run, the destination, and the environment Git will run it in
+    expect(asked).toEqual([{ command: 'ssh -4', args: ['git@github.com'], env: { A: '1' } }]);
+  });
+
+  it('is INEFFECTIVE when an earlier setting wins: a zero interval, or a zero miss count, whatever was appended', () => {
+    for (const [interval, count] of [
+      [0, 6],
+      [15, 0],
+      [0, 0],
+    ]) {
+      const { probe } = probeOf({ status: 0, stdout: OUT(interval, count) });
+      expect(verifyEffectiveKeepalive({ command: 'ssh', urls: [SCP], env: {}, probe }), `${interval}/${count}`).toEqual(
+        {
+          status: 'ineffective',
+          interval,
+          countMax: count,
+        }
+      );
+    }
+  });
+
+  it('with several endpoints, one without keepalive makes the whole thing ineffective; duplicates are asked once', () => {
+    const urls = [SCP, 'git@second.example:o/r.git', SCP];
+    const { probe, asked } = probeOf(({ args }) => ({
+      status: 0,
+      stdout: args[0] === 'git@second.example' ? OUT(0, 3) : OUT(15, 6),
+    }));
+    expect(verifyEffectiveKeepalive({ command: 'ssh', urls, env: {}, probe })).toMatchObject({
+      status: 'ineffective',
+      interval: 0,
+    });
+    expect(asked.map((a) => a.args[0])).toEqual(['git@github.com', 'git@second.example']);
+
+    // a zero miss count on a LATER endpoint counts as much as a zero interval
+    const later = probeOf(({ args }) => ({
+      status: 0,
+      stdout: args[0] === 'git@second.example' ? OUT(15, 0) : OUT(15, 6),
+    }));
+    expect(
+      verifyEffectiveKeepalive({
+        command: 'ssh',
+        urls: [SCP, 'git@second.example:o/r.git'],
+        env: {},
+        probe: later.probe,
+      })
+    ).toEqual({ status: 'ineffective', interval: 15, countMax: 0 });
+  });
+
+  it('asks about at most four distinct endpoints: the report is a verdict, not an inventory', () => {
+    const urls = Array.from({ length: 7 }, (_, i) => `git@host${i}.example:o/r.git`);
+    const { probe, asked } = probeOf({ status: 0, stdout: OUT(15, 6) });
+    expect(verifyEffectiveKeepalive({ command: 'ssh', urls, env: {}, probe }).status).toBe('effective');
+    expect(asked.map((a) => a.args[0])).toEqual([
+      'git@host0.example',
+      'git@host1.example',
+      'git@host2.example',
+      'git@host3.example',
+    ]);
+  });
+
+  it('is unknown, never a claim, when ssh cannot say: a failed probe, no such lines, no destination, a throw, no endpoints', () => {
+    const unknown = { status: 'unknown', interval: null, countMax: null };
+    const ask = (probe, urls = [SCP]) => verifyEffectiveKeepalive({ command: 'ssh', urls, env: {}, probe });
+    expect(ask(() => ({ status: 255, stdout: OUT(15, 6) }))).toEqual(unknown);
+    expect(ask(() => ({ status: null, stdout: '' }))).toEqual(unknown);
+    expect(ask(() => ({ status: 0, stdout: 'hostname x\n' }))).toEqual(unknown);
+    expect(ask(() => ({ status: 0, stdout: OUT(15, 6) }), ['https://h/r'])).toEqual(unknown);
+    expect(ask(() => ({ status: 0, stdout: OUT(15, 6) }), [])).toEqual(unknown);
+    expect(
+      ask(() => {
+        throw new Error('spawn sh ENOENT');
+      })
+    ).toEqual(unknown);
+  });
+
+  describe('as part of resolveKeepalive', () => {
+    const none = { status: 1, stdout: '', stderr: '' };
+    const answers = (over = {}) => ({
+      'remote get-url --push --all origin': SCP,
+      'config --get core.sshCommand': none,
+      'config --get ssh.variant': none,
+      ...over,
+    });
+    const resolve = (map, extra = {}) =>
+      resolveKeepalive({
+        remote: 'origin',
+        operation: 'push',
+        cwd: '/repo',
+        env: {},
+        gitResult: (args) => {
+          const key = args.join(' ');
+          if (!(key in map)) throw new Error(`unexpected git call: ${key}`);
+          const value = map[key];
+          return typeof value === 'object' ? value : { status: 0, stdout: `${value}\n`, stderr: '' };
+        },
+        ...extra,
+      });
+
+    it('adds the verdict to an extended command, and to one that already had both settings, but never the command text', () => {
+      const { probe, asked } = probeOf({ status: 0, stdout: OUT(15, 6) });
+      const extended = resolve(answers(), { probe });
+      expect(extended).toMatchObject({ applied: true, effective: { status: 'effective', interval: 15, countMax: 6 } });
+      expect(asked[0].command).toBe(`ssh ${KEEP}`);
+
+      const had = resolve(answers({ 'config --get core.sshCommand': KEEPALIVE_SSH_COMMAND }), { probe });
+      expect(had).toMatchObject({ applied: false, code: 'already-configured', effective: { status: 'effective' } });
+      expect(asked[1].command).toBe(KEEPALIVE_SSH_COMMAND);
+      for (const result of [extended, had]) expect('command' in result).toBe(false);
+    });
+
+    it('does not ask ssh anything when nothing was decided about ssh: a non-SSH URL, a wrapper, a variant, no probe given', () => {
+      const { probe, asked } = probeOf({ status: 0, stdout: OUT(15, 6) });
+      expect(
+        resolve(answers({ 'remote get-url --push --all origin': 'https://h/r.git' }), { probe })
+      ).not.toHaveProperty('effective');
+      expect(resolve(answers({ 'config --get ssh.variant': 'putty' }), { probe })).not.toHaveProperty('effective');
+      expect(resolve(answers(), { env: { GIT_SSH: '/w/wrapper' }, probe })).not.toHaveProperty('effective');
+      expect(asked).toEqual([]);
+      expect(resolve(answers())).not.toHaveProperty('effective');
+    });
+
+    it('asks about every SSH push URL, and a probe that throws is an unknown verdict, not a failure', () => {
+      const { probe, asked } = probeOf({ status: 0, stdout: OUT(15, 6) });
+      resolve(answers({ 'remote get-url --push --all origin': `https://h/r.git\n${SCP}\ngit@b.example:o/r.git` }), {
+        probe,
+      });
+      expect(asked.map((a) => a.args[0])).toEqual(['git@github.com', 'git@b.example']);
+      const thrown = resolve(answers(), {
+        probe: () => {
+          throw new Error('boom');
+        },
+      });
+      expect(thrown).toMatchObject({ applied: true, effective: { status: 'unknown' } });
+    });
   });
 });
