@@ -278,9 +278,21 @@ out. To restore the gates now, run `npm run prepare`.
 - **`pre-push` reads git's pushed refs once.** Git writes them on a pipe, which has no second read. The hook
   reads them into a variable for its own loop and hands the same lines back as stdin, so
   `stale-branch-files.mjs` receives them (it refuses a feature-branch push whose changed files match an
-  older main ancestor but not the merge base; main, deletions and `<sha>:<ref>` pushes are exempt, and a
-  repository with no local `main` cannot be verified). `stale-branch-files.test.mjs` runs the real hook to
-  prove it.
+  older main ancestor but not the merge base; main, deletions and `<sha>:<ref>` pushes are exempt).
+  `stale-branch-files.test.mjs` runs the real hook to prove it.
+- **A stale-branch refusal can be overridden for one exact commit.** A branch that is meant to look like an older
+  state (a revert of a main commit, for example) is refused with the line to use:
+  `PH_STALE_BRANCH_ALLOW=<full commit id> git push ...`. The variable takes full 40-character (or 64-character)
+  commit ids separated by spaces or commas, one id per stale ref of a multi-ref push. An abbreviation or a branch
+  name is reported and ignored, and the id of another commit allows only that commit, so one deliberate push never
+  opens the check for the next commit. The override is announced on stderr with the files that matched, and only the
+  stale-branch check is skipped: the pass-stamp check and the full push gate still run. A repository with no local
+  `main` (a single-branch clone, for example) has nothing to compare a branch against, so each non-main ref is
+  reported as not checked and the push goes on to the gate. Only a plainly absent `main` is skipped, and two
+  separate git answers must agree on that. A `main` that exists but cannot be read (a damaged or unreadable ref
+  file, a dangling symbolic ref, a missing object) still refuses the push, as does a directory that is not a
+  repository, and so does any diagnostic git writes to stderr during that check (`GIT_TRACE=1`, for example),
+  because the check cannot then tell an absent `main` from a damaged one.
 
 - **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
   `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git

@@ -48,8 +48,8 @@ const REVIEWED = {
   },
   'review-dossier.test.mjs': {
     scope:
-      'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts that sleep, print, fail or are killed, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
-    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=20 filesystem-write:chmodSync=9 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=1`,
+      'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts and a node wrapper that sleep, print, fail, are killed or cut or garble diff-tree output, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
+    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=22 filesystem-write:chmodSync=10 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=1`,
   },
   'check-export-baseline-provenance.test.mjs': {
     scope:
@@ -147,8 +147,8 @@ const REVIEWED = {
   },
   'ci-bisect.test.mjs': {
     scope:
-      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
-    patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
+      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git, a `git` shim in its own temporary directory that rewrites the wording of real bisect output, and an import-quietness check of the script.',
+    patterns: `filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 subprocess:spawnSync=4`,
   },
   'ci-pinned-citation-range.test.mjs': {
     scope:
@@ -414,8 +414,8 @@ const REVIEWED = {
   },
   'stale-branch-files.test.mjs': {
     scope:
-      'Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it.',
-    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2 filesystem-write:mkdirSync=2`,
+      "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Tests damage or make unreadable that repository's own main ref file (the permission change is restored in a finally block), one removes its `.git` to re-initialise it with 64-character object ids, and two run the check from empty temporary directories that are removed in finally blocks.",
+    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=2`,
   },
   'tsc-guard.test.mjs': {
     scope:

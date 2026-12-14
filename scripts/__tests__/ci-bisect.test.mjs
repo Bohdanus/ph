@@ -124,6 +124,49 @@ describe('parseFirstBadCommit against a real git bisect', () => {
       removeDir(scriptDir);
     }
   });
+
+  // A Git that prints the single-quoted term (2.56 and later) is simulated with a `git` shim on PATH that
+  // rewrites the bare wording of real output, so this runs real bisect state through both parser formats.
+  it.skipIf(process.platform === 'win32')(
+    'finds the commit when git prints the single-quoted wording in `bisect run` and `bisect log`',
+    () => {
+      const scriptDir = makeTempDir('ph-ci-script-');
+      const shimDir = makeTempDir('ph-ci-shim-');
+      try {
+        const script = join(scriptDir, 'bisect-test.sh');
+        writeFileSync(script, buildBisectScript('test ! -f broken'));
+        chmodSync(script, 0o755);
+        const shim = join(shimDir, 'git');
+        writeFileSync(
+          shim,
+          [
+            '#!/bin/sh',
+            'PATH=${PATH#"' + shimDir + ':"}',
+            `git "$@" | sed -e "s/first bad commit/first 'bad' commit/"`,
+            '',
+          ].join('\n')
+        );
+        chmodSync(shim, 0o755);
+        const shimEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH}` };
+        const shimGit = (args) =>
+          spawnSync('git', args, { cwd: repo.dir, encoding: 'utf8', env: shimEnv, windowsHide: true });
+
+        git(repo.dir, ['bisect', 'start', repo.shas[4], repo.shas[0]]);
+        const run = shimGit(['bisect', 'run', script]);
+        const log = shimGit(['bisect', 'log']);
+        git(repo.dir, ['bisect', 'reset']);
+
+        expect(run.stdout).toContain(`${repo.shas[2]} is the first 'bad' commit`);
+        expect(log.stdout).toContain(`# first 'bad' commit: [${repo.shas[2]}]`);
+        expect(parseFirstBadCommit(run.stdout)).toBe(repo.shas[2]);
+        expect(parseFirstBadCommit(log.stdout)).toBe(repo.shas[2]);
+        expect(OLD_LOG_STYLE_PATTERN.exec(log.stdout)?.[1]).toBe(repo.shas[2]);
+      } finally {
+        removeDir(scriptDir);
+        removeDir(shimDir);
+      }
+    }
+  );
 });
 
 describe('buildBisectScript', () => {
