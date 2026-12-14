@@ -77,6 +77,7 @@ describe('computePlaywrightOutcome mirrors the pinned computeTestCaseOutcome', (
     ['passed', ['passed', 'failed'], 'flaky'],
     ['passed', ['skipped'], 'skipped'],
     ['passed', ['interrupted'], 'skipped'],
+    ['passed', ['failed', 'skipped'], 'unexpected'],
     ['passed', ['failed', 'failed', 'interrupted'], 'unexpected'],
     ['passed', ['passed', 'interrupted'], 'expected'],
     ['skipped', ['skipped'], 'skipped'],
@@ -114,6 +115,7 @@ describe('known legitimate outcomes stay distinct', () => {
     ],
     ['only interrupted attempt', test('skipped', 'passed', ['interrupted']), 'interrupted', false],
     ['never started', test('skipped', 'passed', []), 'not-run', false],
+    ['skip expectation with no attempt', test('skipped', 'skipped', []), 'not-run', false],
     ['attempt cut off as skipped', test('skipped', 'passed', ['skipped']), 'not-run', false],
   ];
 
@@ -181,6 +183,7 @@ describe('contradictory aggregate and attempts are unverified, never success', (
     ['flaky with only failing attempts', test('flaky', 'passed', ['failed', 'failed'])],
     ['flaky with a single passing attempt', test('flaky', 'passed', ['passed'])],
     ['flaky with no attempts', test('flaky', 'passed', [])],
+    ['flaky although the second attempt was only skipped', test('flaky', 'passed', ['failed', 'skipped'])],
     ['skipped although an attempt passed', test('skipped', 'passed', ['passed'])],
     ['skipped although an attempt failed', test('skipped', 'passed', ['failed'])],
     ['skipped skip-expectation although an attempt passed', test('skipped', 'skipped', ['passed'])],
@@ -206,6 +209,12 @@ describe('contradictory aggregate and attempts are unverified, never success', (
       }),
     ]);
     expect(c.reasons[0].detail).toContain('"unexpected"');
+  });
+
+  it('names aggregate-contradicts-attempts for a flaky claim backed by failed then skipped', () => {
+    const c = classifyTestOutcome(test('flaky', 'passed', ['failed', 'skipped']));
+    expect(c.derivedStatus).toBe('unexpected');
+    expect(c.reasons.map((r) => r.code)).toEqual(['aggregate-contradicts-attempts']);
   });
 
   it('reports missing execution distinctly from a contradiction', () => {
@@ -493,5 +502,50 @@ describe('real Playwright JSON reports (CI runs #208, #211, #214) as a control',
     const out = classifyReportOutcomes(copy);
     expect(out.ok).toBe(false);
     expect(out.unverified).toHaveLength(1);
+  });
+});
+
+describe('throwing contract', () => {
+  // The helper never throws for anything JSON.parse can produce. It does throw for
+  // pathological nesting depth (RangeError), cyclic suites graphs, and throwing
+  // getters/Proxy traps; none of those can come out of a parsed report.
+  it('treats null and non-object options as no options', () => {
+    const t = test('expected', 'passed', ['passed']);
+    for (const options of [null, 'x', 5, [], true]) {
+      expect(classifyTestOutcome(t, options).kind).toBe('passed');
+      expect(classifyReportOutcomes(report([t]), options).ok).toBe(true);
+    }
+  });
+
+  it('does not throw while formatting a BigInt or circular status into a reason', () => {
+    const circular = {};
+    circular.self = circular;
+    for (const status of [10n, circular, Symbol('s'), () => 1]) {
+      const c = classifyTestOutcome({ ...test('expected', 'passed', ['passed']), status });
+      expect(c.kind).toBe('unverified');
+      expect(c.reasons.map((r) => r.code)).toContain('unknown-aggregate-status');
+      const a = classifyTestOutcome({ ...test('expected', 'passed', ['passed']), expectedStatus: status });
+      expect(a.kind).toBe('unverified');
+      const t = test('expected', 'passed', ['passed']);
+      t.results.push({ status });
+      expect(classifyTestOutcome(t).reasons.map((r) => r.code)).toContain('unknown-attempt-status');
+    }
+    expect(classifyTestOutcome(test('expected', 'passed', ['passed']), { specOk: 1n }).kind).toBe('unverified');
+    const bigAttempt = { ...test('expected', 'passed', ['passed']), results: [{ status: 5n }] };
+    expect(classifyTestOutcome(bigAttempt).kind).toBe('unverified');
+  });
+
+  it('survives a hostile spec title in a missing-execution problem', () => {
+    const r = report([test('expected', 'passed', ['passed'])]);
+    r.suites[0].specs[0].tests = [];
+    r.suites[0].specs[0].title = 10n;
+    expect(classifyReportOutcomes(r).problems.map((p) => p.code)).toContain('missing-execution');
+  });
+
+  it('does not throw for any value JSON.parse produces in test position', () => {
+    for (const raw of ['null', '1', '"x"', '[]', '{}', '{"status":{},"expectedStatus":[],"results":[null,[],1]}']) {
+      expect(() => classifyTestOutcome(JSON.parse(raw))).not.toThrow();
+      expect(classifyTestOutcome(JSON.parse(raw)).success).toBe(false);
+    }
   });
 });

@@ -32,7 +32,16 @@
  *
  * This is a pure report-integrity helper. It does not read files, does not decide
  * baselines, and does not interpret interruptions, test inventory or receipts: callers
- * own those. It never throws on a malformed report; every problem is returned.
+ * own those.
+ *
+ * Throwing contract: for any value `JSON.parse` can produce, structural and value problems
+ * are returned (as `problems` / `reasons`), never thrown, and an `options` of null or a
+ * non-object is treated as no options. Values JSON cannot represent are also tolerated in
+ * reason text (BigInt, circular objects). It DOES still throw, and the caller must treat a
+ * throw as "not verified", in these cases: pathologically deep suite nesting (a
+ * RangeError from the recursive walk, roughly thousands of levels), a cyclic `suites`
+ * graph (same RangeError), and objects whose getters or Proxy traps throw. Those cannot
+ * come out of a parsed report.
  */
 
 export const AGGREGATE_STATUSES = Object.freeze(['expected', 'unexpected', 'flaky', 'skipped']);
@@ -52,6 +61,24 @@ export const OUTCOME_KINDS = Object.freeze([
 
 /** Kinds that count as a verified success. Nothing else ever does. */
 const SUCCESS_KINDS = new Set(['passed', 'flaky-passed']);
+
+/**
+ * JSON.stringify for reason text that cannot throw (BigInt, circular objects, throwing
+ * toJSON) and always returns a string.
+ */
+function show(value) {
+  try {
+    const text = JSON.stringify(value);
+    if (text !== undefined) return text;
+  } catch {
+    // fall through to the String() fallback below
+  }
+  try {
+    return String(value);
+  } catch {
+    return '[unprintable]';
+  }
+}
 
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -114,6 +141,7 @@ function verifiedResult(kind, aggregateStatus, derivedStatus) {
  *   report has it; Playwright serializes it from the spec's first test only.
  */
 export function classifyTestOutcome(test, options = {}) {
+  options = isRecord(options) ? options : {};
   if (!isRecord(test)) {
     return unverifiedResult({
       aggregateStatus: undefined,
@@ -127,7 +155,7 @@ export function classifyTestOutcome(test, options = {}) {
     reasons.push(
       reason(
         'unknown-aggregate-status',
-        `status ${JSON.stringify(aggregateStatus)} is not one of ${AGGREGATE_STATUSES.join(', ')}`
+        `status ${show(aggregateStatus)} is not one of ${AGGREGATE_STATUSES.join(', ')}`
       )
     );
   }
@@ -135,7 +163,7 @@ export function classifyTestOutcome(test, options = {}) {
     reasons.push(
       reason(
         'unknown-expected-status',
-        `expectedStatus ${JSON.stringify(test.expectedStatus)} is not one of ${ATTEMPT_STATUSES.join(', ')}`
+        `expectedStatus ${show(test.expectedStatus)} is not one of ${ATTEMPT_STATUSES.join(', ')}`
       )
     );
   }
@@ -148,7 +176,7 @@ export function classifyTestOutcome(test, options = {}) {
         reasons.push(
           reason(
             'unknown-attempt-status',
-            `results[${index}] status ${JSON.stringify(isRecord(result) ? result.status : result)} is not one of ${ATTEMPT_STATUSES.join(', ')}`
+            `results[${index}] status ${show(isRecord(result) ? result.status : result)} is not one of ${ATTEMPT_STATUSES.join(', ')}`
           )
         );
       } else {
@@ -158,7 +186,7 @@ export function classifyTestOutcome(test, options = {}) {
   }
   const { specOk } = options;
   if (specOk !== undefined && typeof specOk !== 'boolean') {
-    reasons.push(reason('ok-contradicts-outcome', `spec.ok ${JSON.stringify(specOk)} is not a boolean`));
+    reasons.push(reason('ok-contradicts-outcome', `spec.ok ${show(specOk)} is not a boolean`));
   }
   if (reasons.length > 0) return unverifiedResult({ aggregateStatus, reasons });
 
@@ -169,7 +197,7 @@ export function classifyTestOutcome(test, options = {}) {
     return unverifiedResult({
       aggregateStatus,
       derivedStatus,
-      reasons: [reason('missing-execution', `status ${JSON.stringify(aggregateStatus)} reported with no attempts`)],
+      reasons: [reason('missing-execution', `status ${show(aggregateStatus)} reported with no attempts`)],
     });
   }
   if (derivedStatus !== aggregateStatus) {
@@ -179,7 +207,7 @@ export function classifyTestOutcome(test, options = {}) {
       reasons: [
         reason(
           'aggregate-contradicts-attempts',
-          `status ${JSON.stringify(aggregateStatus)} but attempts ${JSON.stringify(attempts)} against expectedStatus ${JSON.stringify(expectedStatus)} give ${JSON.stringify(derivedStatus)}`
+          `status ${show(aggregateStatus)} but attempts ${show(attempts)} against expectedStatus ${show(expectedStatus)} give ${show(derivedStatus)}`
         ),
       ],
     });
@@ -191,7 +219,7 @@ export function classifyTestOutcome(test, options = {}) {
       reasons: [
         reason(
           'ok-contradicts-outcome',
-          `spec.ok is ${specOk} but status ${JSON.stringify(aggregateStatus)} implies ${okForAggregate(aggregateStatus)}`
+          `spec.ok is ${specOk} but status ${show(aggregateStatus)} implies ${okForAggregate(aggregateStatus)}`
         ),
       ],
     });
@@ -224,7 +252,7 @@ export function classifyTestOutcome(test, options = {}) {
         reasons: [
           reason(
             'unsupported-flaky-expectation',
-            `flaky outcome against expectedStatus ${JSON.stringify(expectedStatus)} has no passing attempt to rely on`
+            `flaky outcome against expectedStatus ${show(expectedStatus)} has no passing attempt to rely on`
           ),
         ],
       });
@@ -243,7 +271,7 @@ export function classifyTestOutcome(test, options = {}) {
     reasons: [
       reason(
         'unsupported-expected-status',
-        `no classification for ${JSON.stringify(aggregateStatus)} against ${JSON.stringify(expectedStatus)}`
+        `no classification for ${show(aggregateStatus)} against ${show(expectedStatus)}`
       ),
     ],
   });
@@ -269,6 +297,7 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
  *   that were trimmed to a subset of their tests are legitimate inputs.
  */
 export function classifyReportOutcomes(report, options = {}) {
+  options = isRecord(options) ? options : {};
   const tests = [];
   const problems = [];
   const aggregateCounts = { expected: 0, unexpected: 0, flaky: 0, skipped: 0 };
@@ -316,7 +345,7 @@ export function classifyReportOutcomes(report, options = {}) {
         continue;
       }
       if (spec.tests.length === 0) {
-        problems.push(problem('missing-execution', `${specWhere} (${JSON.stringify(spec.title)}) has no tests`));
+        problems.push(problem('missing-execution', `${specWhere} (${show(spec.title)}) has no tests`));
         continue;
       }
       for (const [testIndex, test] of spec.tests.entries()) {
