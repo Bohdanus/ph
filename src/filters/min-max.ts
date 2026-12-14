@@ -87,7 +87,6 @@ export function minMaxFilter(
   const sentinel = kind === 'minimum' ? 256 : -1;
   const plane = new Int16Array(pixels);
   const rows = new Int16Array(pixels);
-  const filtered = new Int16Array(pixels * 4);
   const result = new Int16Array(pixels);
 
   for (let c = 0; c < 4; c++) {
@@ -96,14 +95,13 @@ export function minMaxFilter(
     }
     slidingPass(plane, rows, height, width, width, 1, radius, pick);
     slidingPass(rows, result, width, height, 1, width, radius, pick);
-    for (let p = 0; p < pixels; p++) filtered[p * 4 + c] = result[p] === sentinel ? data[p * 4 + c] : result[p];
-  }
-
-  for (let p = 0; p < pixels; p++) {
-    const m = mask === undefined ? 255 : mask[p];
-    for (let c = 0; c < 4; c++) {
+    // Blend this channel straight into `out` from the ORIGINAL data (alpha included), so no
+    // full-frame filtered plane is kept and `out` is never read back.
+    for (let p = 0; p < pixels; p++) {
       const o = p * 4 + c;
-      out[o] = Math.floor((data[o] * (255 - m) + filtered[o] * m + 127) / 255);
+      const filtered = result[p] === sentinel ? data[o] : result[p];
+      const m = mask === undefined ? 255 : mask[p];
+      out[o] = Math.floor((data[o] * (255 - m) + filtered * m + 127) / 255);
     }
   }
   return { width, height, data: out };
