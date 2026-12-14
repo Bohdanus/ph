@@ -114,7 +114,8 @@ const read32 = (b: Uint8Array, i: number): number =>
 /** Greedy LZ4 block compressor. `dst` must be at least `lz4MaxCompressedSize(src.length)` long. */
 export const lz4CompressBlock = (src: Uint8Array, dst: Uint8Array, srcLength = src.length): number => {
   const n = srcLength;
-  if (n > src.length) throw new TileCodecError('srcLength exceeds source length');
+  if (!Number.isSafeInteger(n) || n < 0 || n > src.length)
+    throw new TileCodecError('srcLength must be a non-negative safe integer within the source length');
   if (dst.length < lz4MaxCompressedSize(n))
     throw new TileCodecError('lz4 output buffer is smaller than the worst-case bound');
   let op = 0;
@@ -173,8 +174,17 @@ export const lz4DecompressBlock = (
   dst: Uint8Array,
   expected: number
 ): number => {
-  if (dst.length < expected || srcStart < 0 || srcEnd > src.length)
-    throw new TileCodecError('lz4: buffers smaller than declared sizes');
+  if (
+    !Number.isSafeInteger(srcStart) ||
+    !Number.isSafeInteger(srcEnd) ||
+    !Number.isSafeInteger(expected) ||
+    srcStart < 0 ||
+    srcStart > srcEnd ||
+    srcEnd > src.length ||
+    expected < 0 ||
+    expected > dst.length
+  )
+    throw new TileCodecError('lz4: declared ranges must be ordered safe integers within the buffers');
   let ip = srcStart;
   let op = 0;
   const fail = (m: string): never => {

@@ -76,6 +76,11 @@ const REVIEWED = {
       'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'king-agent-client.test.mjs': {
+    scope:
+      'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
   'ci-local-composite-failure.test.mjs': {
     scope:
       'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
