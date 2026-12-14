@@ -945,6 +945,111 @@ describe('the prior and the guard', () => {
   });
 });
 
+describe('compileLasso refuses an invalid prior option at entry (PEWORK-368)', () => {
+  // The card's lasso: a 60 x 60 square in a 100 x 100 document. It compiled with a non-finite prior when priorLogit was NaN.
+  const SQUARE = rect(20, 20, 80, 80);
+  const compile = (priorLogit: unknown) =>
+    compileLasso(SQUARE, 100, 100, { priorLogit } as unknown as Parameters<typeof compileLasso>[3]);
+  const allFinite = (a: Float32Array) => a.every((v) => Number.isFinite(v));
+
+  it('control: the default prior is finite and signed, +6 inside and -6 outside', () => {
+    const c = ok(compileLasso(SQUARE, 100, 100));
+    expect(allFinite(c.prior)).toBe(true);
+    expect(c.prior[at(c, c.points[0]!)]).toBe(6);
+    expect(c.prior[0]).toBe(-6);
+  });
+
+  // Each of these used to compile with ok: true and a prior of NaN, +-Infinity or silent zeros.
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Infinity],
+    ['-Infinity', -Infinity],
+    ['null', null],
+    ['a numeric string', '6'],
+    ['a bigint', 6n],
+    ['an object', {}],
+    ['an array', [6]],
+    ['a double that is finite but not a finite float32 (1e39)', 1e39],
+    ['-1e39', -1e39],
+  ])('defect: priorLogit %s is refused with invalid-option, not compiled', (_name, value) => {
+    expect(compile(value)).toEqual({ ok: false, reason: 'invalid-option' });
+  });
+
+  it('the refusal carries only a reason: no mask, prior or prompts leak out of a refused compile', () => {
+    const r = compile(Number.NaN);
+    expect(Object.keys(r).sort()).toEqual(['ok', 'reason']);
+  });
+
+  it('is checked at entry: before the points are read, and ahead of every other refusal', () => {
+    // A bad option beats a bad lasso, and the points are never touched (a null array would throw if it were read).
+    expect(compileLasso(null as unknown as Point[], 100, 100, { priorLogit: Number.NaN })).toEqual({
+      ok: false,
+      reason: 'invalid-option',
+    });
+    expect(compileLasso([], 100, 100, { priorLogit: Number.NaN })).toEqual({ ok: false, reason: 'invalid-option' });
+    // ...and with a valid option the existing refusals are unchanged.
+    expect(compileLasso([], 100, 100, { priorLogit: 6 })).toEqual({ ok: false, reason: 'too-few-points' });
+    expect(
+      compileLasso(
+        pts([
+          [0, 0],
+          [10, 10],
+          [Number.NaN, 5],
+        ]),
+        100,
+        100,
+        { priorLogit: 6 }
+      )
+    ).toEqual({
+      ok: false,
+      reason: 'non-finite',
+    });
+  });
+
+  it('control: every valid value still compiles, with a finite prior bounded by |priorLogit|', () => {
+    for (const level of [6, 10, 0.5, 1e-9, 100, 3e38]) {
+      const c = ok(compile(level));
+      expect(allFinite(c.prior), String(level)).toBe(true);
+      expect(Math.max(...c.prior.map(Math.abs)), String(level)).toBeLessThanOrEqual(Math.fround(level));
+      expect(c.prior[at(c, c.points[0]!)], String(level)).toBe(Math.fround(level));
+    }
+  });
+
+  it('control: zero still switches the prior off (all zeros), as the module header says', () => {
+    const c = ok(compile(0));
+    expect(c.prior.every((v) => v === 0)).toBe(true);
+    expect(allFinite(c.prior)).toBe(true);
+    expect(ok(compile(-0)).prior.every((v) => v === 0)).toBe(true);
+  });
+
+  it('control: a finite negative value keeps its existing meaning, an inverted prior (unchanged behaviour)', () => {
+    const c = ok(compile(-3));
+    expect(allFinite(c.prior)).toBe(true);
+    expect(c.prior[at(c, c.points[0]!)]).toBe(-3);
+    expect(c.prior[0]).toBe(3);
+  });
+
+  it('control: an omitted or undefined priorLogit uses the default, and nothing else about the compile changed', () => {
+    const base = ok(compileLasso(SQUARE, 100, 100));
+    const undef = ok(compile(undefined));
+    expect(Array.from(undef.prior)).toEqual(Array.from(base.prior));
+    expect(Array.from(base.prior)).toEqual(Array.from(maskPrior(base.phi, PRIOR_LOGIT, PRIOR_RAMP_PX)));
+    const explicit = ok(compile(4));
+    expect(Array.from(explicit.prior)).toEqual(Array.from(maskPrior(base.phi, 4, PRIOR_RAMP_PX)));
+    // The prompts, mask, phi and box do not depend on the prior option at all.
+    expect(explicit.points).toEqual(base.points);
+    expect(Array.from(explicit.mask)).toEqual(Array.from(base.mask));
+    expect(Array.from(explicit.phi)).toEqual(Array.from(base.phi));
+    expect(explicit.box).toEqual(base.box);
+    expect(explicit.insidePixels).toBe(base.insidePixels);
+  });
+
+  it('the other options are untouched by the check: a bad rampPx or minPixels is not turned into invalid-option', () => {
+    expect(compileLasso(SQUARE, 100, 100, { rampPx: 0 }).ok).toBe(true);
+    expect(compileLasso(SQUARE, 100, 100, { minPixels: 1e9 })).toEqual({ ok: false, reason: 'tiny' });
+  });
+});
+
 describe('compileLasso, the whole', () => {
   it('maps the lasso to model space: pixel centres, the box clipped to the image, anisotropic documents', () => {
     const c = ok(compileLasso(rect(1000, 750, 3000, 2250), 4000, 3000));

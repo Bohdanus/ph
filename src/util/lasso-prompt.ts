@@ -59,7 +59,12 @@ export const WHOLE_IMAGE_FRACTION = 0.999;
 
 export type FillRule = 'nonzero' | 'evenodd';
 
-export type Refusal = 'non-finite' | 'too-few-points' | 'outside-image' | 'degenerate' | 'tiny' | 'whole-image';
+/**
+ * Why a compile was refused. `invalid-option` is the caller's fault, not the lasso's: an option (so far only
+ * `priorLogit`) that cannot produce a finite prior. It is checked first, at entry.
+ */
+export type Refusal =
+  'non-finite' | 'too-few-points' | 'outside-image' | 'degenerate' | 'tiny' | 'whole-image' | 'invalid-option';
 
 /** A document coordinate in the model's space (anisotropic, no letterbox). */
 export const toModelSpace = (p: Point, width: number, height: number, size = MODEL_INPUT): Point => ({
@@ -374,6 +379,10 @@ function cropField<T extends Uint8Array | Float32Array>(field: T): T {
   return out;
 }
 
+/** A prior strength the Float32Array prior can hold: a number, and finite as a float32. No coercion. */
+const isFiniteLogit = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(Math.fround(value));
+
 export type LassoOptions = Readonly<{
   rule?: FillRule;
   priorLogit?: number;
@@ -407,6 +416,12 @@ export type CompileResult = Compiled | Readonly<{ ok: false; reason: Refusal }>;
 /**
  * Compile a lasso drawn on a `width` by `height` document into prompts. Vertices are document coordinates and may
  * lie outside the image; the grid clips them.
+ *
+ * `priorLogit` must be a number whose float32 value is finite (the prior is a Float32Array, so 1e39 would become
+ * Infinity there). Anything else (NaN, an infinity, null, a string, a bigint, an object) is refused with
+ * `invalid-option` before the points are read, never compiled into a prior of NaN or infinite logits. Zero still
+ * switches the prior off, and a finite negative value still inverts it, as before. `maskPrior` itself trusts its
+ * `level`; this is the entry check.
  */
 export function compileLasso(
   points: readonly Point[],
@@ -421,6 +436,7 @@ export function compileLasso(
     pocketFraction = POCKET_FRACTION,
   } = options;
   const { maxNegatives = MAX_NEGATIVES, minPixels = MIN_LASSO_PIXELS } = options;
+  if (!isFiniteLogit(priorLogit)) return { ok: false, reason: 'invalid-option' };
   const cleaned = cleanLasso(points);
   if (!cleaned.ok) return cleaned;
   const polygon = cleaned.polygon.map((p) => toModelSpace(p, width, height, PRIOR_SIZE));
