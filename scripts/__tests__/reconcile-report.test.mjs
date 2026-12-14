@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ALLOWED_GIT_COMMANDS,
+  attributionOf,
   call,
   classifyCandidate,
   extractCandidates,
+  namesCodePositively,
   reconcileRows,
   reconcileToCsv,
+  trailerCodes,
+  urlBaseWords,
 } from '../lib/reconcile-report.mjs';
-import { realGit, run } from '../king-reconcile-report.mjs';
+import { INCOMPLETE_EXIT_CODE, realGit, run } from '../king-reconcile-report.mjs';
 
 /**
  * An in-memory model of the few read-only git commands the tool may issue. Commits are created in order, so
@@ -43,8 +47,10 @@ function fakeRepo() {
       const all = [...commits.keys(), ...others.keys()].filter((s) => s.startsWith(prefix)).sort();
       return { status: 0, stdout: all.map((s) => `${s}\n`).join('') };
     }
-    if (cmd === 'rev-parse' && rest[0] === '--verify')
-      return refs[rest[2]] ? { status: 0, stdout: `${refs[rest[2]]}\n` } : { status: 1, stdout: '' };
+    if (cmd === 'rev-parse' && rest[0] === '--verify') {
+      const name = rest[rest.length - 1];
+      return refs[name] ? { status: 0, stdout: `${refs[name]}\n` } : { status: 1, stdout: '' };
+    }
     if (cmd === 'cat-file' && rest[0] === '-t') {
       const t = commits.has(rest[1]) ? 'commit' : others.get(rest[1]);
       return t ? { status: 0, stdout: `${t}\n` } : { status: 128, stdout: '' };
@@ -66,23 +72,44 @@ function fakeRepo() {
     }
     if (cmd === 'log' && rest.includes('-1')) {
       const sha = rest[rest.length - 1];
-      return commits.has(sha) ? { status: 0, stdout: `${commits.get(sha).subject}\n` } : { status: 128, stdout: '' };
+      if (!commits.has(sha)) return { status: 128, stdout: '' };
+      const { subject, body } = commits.get(sha);
+      return { status: 0, stdout: `${subject}\x1f${body}\n` };
     }
     if (cmd === 'log' && rest.some((r) => r.startsWith('--grep='))) {
       const ref = rest[0];
-      const re = new RegExp(rest.find((r) => r.startsWith('--grep=')).slice(7), 'i');
+      if (!refs[ref]) return { status: 128, stdout: '' };
+      // Like git, --grep looks at the WHOLE message (subject and body); several --grep are OR-ed.
+      const fixed = rest.includes('--fixed-strings');
+      const patterns = rest
+        .filter((r) => r.startsWith('--grep='))
+        .map((r) => (fixed ? r.slice(7) : new RegExp(r.slice(7), 'i')));
+      const matches = (message) =>
+        patterns.some((pat) => (typeof pat === 'string' ? message.includes(pat) : pat.test(message)));
+      const limit = Number(rest[rest.indexOf('-n') + 1]) || Infinity;
       const hits = [...ancestors(refs[ref])]
-        .filter((c) => re.test(commits.get(c).subject))
-        .sort((x, y) => commits.get(y).index - commits.get(x).index);
-      return { status: 0, stdout: hits.map((c) => `${c}\t${commits.get(c).subject}\n`).join('') };
+        .filter((c) => matches(`${commits.get(c).subject}\n\n${commits.get(c).body}`))
+        .sort((x, y) => commits.get(y).index - commits.get(x).index)
+        .slice(0, limit);
+      const format = rest[rest.indexOf('--format=%H%x09%s') >= 0 ? rest.indexOf('--format=%H%x09%s') : -1];
+      return {
+        status: 0,
+        stdout: hits
+          .map((c) =>
+            format
+              ? `${c}\t${commits.get(c).subject}\n`
+              : `${c}\x1f${commits.get(c).subject}\x1f${commits.get(c).body}\x1e\n`
+          )
+          .join(''),
+      };
     }
     return { status: 129, stdout: '', stderr: `fake git: unsupported ${args.join(' ')}` };
   };
   return {
     git,
     log,
-    commit(sha, parents, subject) {
-      commits.set(sha, { parents, subject, index: commits.size });
+    commit(sha, parents, subject, body = '') {
+      commits.set(sha, { parents, subject, body, index: commits.size });
       return sha;
     },
     other(sha, type) {
@@ -294,10 +321,17 @@ describe('reconcileRows', () => {
       ['PEWORK-7', 'landed'],
       ['PEWORK-9', 'not-landed'],
       ['PEWORK-12', 'no-candidates'],
-      ['PEWORK-13', 'landed'],
+      // A is in history but its subject ("root") names no card: ancestry alone is not delivery.
+      ['PEWORK-13', 'landed-unattributed'],
       ['PEWORK-14', 'no-candidates'],
     ]);
-    expect(report.counts).toMatchObject({ rows: 6, landed: 2, 'not-landed': 2, 'no-candidates': 2 });
+    expect(report.counts).toMatchObject({
+      rows: 6,
+      landed: 1,
+      'landed-unattributed': 1,
+      'not-landed': 2,
+      'no-candidates': 2,
+    });
   });
 
   it('a row whose evidence SHA is not an ancestor but whose card code appears in a landed commit subject is possibly-landed, with the hit shown', () => {
@@ -353,7 +387,8 @@ describe('reconcileRows', () => {
     reconcileRows({ rows: rows() }, r.git);
     for (const args of r.log) {
       expect(ALLOWED_GIT_COMMANDS.has(args[0]), args.join(' ')).toBe(true);
-      expect(args.join(' ')).not.toMatch(
+      // The search patterns are data (a revert search says "commit"), not git words.
+      expect(args.filter((a) => !a.startsWith('--grep=')).join(' ')).not.toMatch(
         /fetch|checkout|reset|update-ref|push|pull|clean|gc|prune|config|add|commit|merge\b(?!-base)/
       );
     }
@@ -389,6 +424,350 @@ describe('reconcileRows', () => {
   });
 });
 
+/**
+ * PEWORK-293 attribution (review PEMSG-1288, owner PEDEC-31): being an ancestor of origin/main is not the same as being
+ * this card's delivery. Each fixture is a way a row can cite a real, landed commit that does not deliver it.
+ */
+describe('ancestry is not attribution', () => {
+  const [P1, P2, P3] = ['a1', 'a2', 'a3'].map((n) => n.repeat(20));
+  const verdictOf = (r, code, evidence) =>
+    reconcileRows({ rows: [{ code, state: 'Proposed', evidence }] }, r.git).rows[0];
+  const on = (r, tip) => {
+    r.ref('origin/main', tip);
+    r.ref('mirror/main', tip);
+  };
+  const base = () => {
+    const r = fakeRepo();
+    r.commit(A, [], 'root');
+    return r;
+  };
+
+  it('a commit whose subject names the row is landed', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: the thing (PEWORK-30)');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-30', `done in ${P1}`);
+    expect(row.verdict).toBe('landed');
+    expect(row.candidates[0].attribution).toMatchObject({ kind: 'subject', attributed: true });
+  });
+
+  it('valid explicit provenance: a Ticket: trailer names the row even when the subject does not', () => {
+    const r = base();
+    r.commit(P1, [A], 'serialize the stale-lock break', 'Body text.\n\nTicket: PEWORK-31\nChat: x');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-31', P1);
+    expect(row.verdict).toBe('landed');
+    expect(row.candidates[0].attribution).toMatchObject({ kind: 'trailer', attributed: true });
+    // the same commit does not deliver a neighbour
+    expect(verdictOf(r, 'PEWORK-3', P1).candidates[0].attribution.kind).toBe('other-card');
+  });
+
+  it('a Work-Item trailer counts the same way, and several codes on one trailer line each count', () => {
+    const r = base();
+    r.commit(P1, [A], 'one change for two cards', 'Work-Item: PEWORK-40, PEWORK-41');
+    on(r, P1);
+    expect(verdictOf(r, 'PEWORK-40', P1).verdict).toBe('landed');
+    expect(verdictOf(r, 'PEWORK-41', P1).verdict).toBe('landed');
+    expect(verdictOf(r, 'PEWORK-4', P1).verdict).toBe('landed-unattributed');
+  });
+
+  it('only a real trailer line is provenance: prose that contains "Ticket: PEWORK-n", or another key, is not', () => {
+    const r = base();
+    r.commit(P1, [A], 'tidy', 'see the Ticket: PEWORK-50 discussion\nChat: PEWORK-50\nRelated: PEWORK-50');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-50', P1);
+    expect(row.verdict).toBe('landed-unattributed');
+    expect(row.candidates[0].attribution.kind).toBe('none');
+    expect(row.mentions.map((m) => m.sha)).toEqual([P1]); // the mention is shown, it just attributes nothing
+  });
+
+  it('a trailer for PEWORK-5 does not attribute PEWORK-50 or PEWORK-500', () => {
+    const r = base();
+    r.commit(P1, [A], 'tidy', 'Ticket: PEWORK-5');
+    on(r, P1);
+    expect(verdictOf(r, 'PEWORK-50', P1).verdict).toBe('landed-unattributed');
+    expect(verdictOf(r, 'PEWORK-500', P1).verdict).toBe('landed-unattributed');
+    expect(verdictOf(r, 'PEWORK-5', P1).verdict).toBe('landed');
+  });
+
+  it('the merge that introduced the commit can carry the row code (landings are merges whose subject names the card)', () => {
+    const r = base();
+    r.commit(P1, [A], 'work without a tag');
+    r.commit(P2, [A, P1], 'Merge task/pework-32-thing-20261214 into main');
+    on(r, P2);
+    const row = verdictOf(r, 'PEWORK-32', P1);
+    expect(row.verdict).toBe('landed');
+    expect(row.candidates[0].attribution).toMatchObject({ kind: 'merge-subject', attributed: true });
+    expect(verdictOf(r, 'PEWORK-3', P1).verdict).toBe('landed-unattributed');
+  });
+
+  it('BASE URL: a sha that appears only inside a blob URL is a base, never a delivery', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: something unrelated (PEWORK-33)');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-34', `Base: https://github.com/o/r/blob/${P1}/src/a.mjs`);
+    expect(row.verdict).toBe('landed-unattributed');
+    expect(row.candidates[0].attribution).toMatchObject({ kind: 'url-base', attributed: false });
+    expect(row.reasons).toContain('unattributed:url-base');
+    // even if that base commit happens to name the row, it is still a base, not the delivery
+    expect(verdictOf(r, 'PEWORK-33', `https://github.com/o/r/blob/${P1}/x`).verdict).toBe('landed-unattributed');
+  });
+
+  it('a commit link is a citation of the commit, not a base; the same word in prose too is not a base', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: delivered (PEWORK-35)');
+    on(r, P1);
+    expect(verdictOf(r, 'PEWORK-35', `https://github.com/o/r/commit/${P1}`).verdict).toBe('landed');
+    expect(verdictOf(r, 'PEWORK-35', `https://github.com/o/r/tree/${P1}/ and merged as ${P1}`).verdict).toBe('landed');
+  });
+
+  it('WRONG TICKET: a row that cites another card commit or merge is landed-unattributed, and the other cards are named', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: validator (PEWORK-273)');
+    r.commit(P2, [A, P1], 'Merge task/pework-273-validator into main');
+    on(r, P2);
+    const row = verdictOf(r, 'PEWORK-292', `built on the 273 merge ${P2}`);
+    expect(row.verdict).toBe('landed-unattributed');
+    expect(row.candidates[0].attribution).toMatchObject({
+      kind: 'other-card',
+      attributed: false,
+      codes: ['PEWORK-273'],
+    });
+    expect(row.reasons).toContain('unattributed:other-card');
+  });
+
+  it('NEGATED MENTION: "Not related to PEWORK-n" in the subject does not tie the commit to that card', () => {
+    const r = base();
+    r.commit(P1, [A], 'chore: tidy (not related to PEWORK-36)');
+    r.commit(P2, [P1], 'fix: PEWORK-37 only, does not touch PEWORK-38');
+    on(r, P2);
+    expect(verdictOf(r, 'PEWORK-36', P1)).toMatchObject({ verdict: 'landed-unattributed' });
+    expect(verdictOf(r, 'PEWORK-36', P1).candidates[0].attribution.kind).toBe('negated');
+    expect(verdictOf(r, 'PEWORK-37', P2).verdict).toBe('landed');
+    expect(verdictOf(r, 'PEWORK-38', P2).candidates[0].attribution.kind).toBe('negated');
+  });
+
+  it('REVERTED CHANGE: an attributed commit that a later commit reverts is reverted, not landed', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: ledger (PEWORK-39)');
+    r.commit(P2, [P1], 'Revert "feat: ledger (PEWORK-39)"', `This reverts commit ${P1}.`);
+    on(r, P2);
+    const row = verdictOf(r, 'PEWORK-39', P1);
+    expect(row.verdict).toBe('reverted');
+    expect(row.candidates[0].attribution.revertedBy).toMatchObject({ sha: P2 });
+    expect(row.reasons).toContain('attributed-commit-reverted');
+  });
+
+  it('a revert of the MERGE that brought a commit in also reverts the commit', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: stuff (PEWORK-41)');
+    r.commit(P2, [A, P1], 'Merge task/pework-41-stuff into main');
+    r.commit(
+      P3,
+      [P2],
+      'Revert "Merge task/pework-41-stuff into main"',
+      `This reverts commit ${P2}, reversing changes made to ${A}.`
+    );
+    on(r, P3);
+    expect(verdictOf(r, 'PEWORK-41', P1).verdict).toBe('reverted');
+  });
+
+  it('citing the revert commit itself is not a delivery either, even though its subject names the row', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: ledger (PEWORK-42)');
+    r.commit(P2, [P1], 'Revert "feat: ledger (PEWORK-42)"', `This reverts commit ${P1}.`);
+    on(r, P2);
+    const row = verdictOf(r, 'PEWORK-42', P2);
+    expect(row.candidates[0].attribution).toMatchObject({ kind: 'revert-commit', attributed: false });
+    // and the only commit that names the card was reverted, so no delivery survives: not possibly-landed
+    expect(row.cardCommits).toMatchObject([{ sha: P1, revertedBy: { sha: P2 } }]);
+    expect(row.verdict).toBe('reverted');
+    expect(row.reasons).toContain('card-commit-reverted');
+  });
+
+  it('a commit that names the card and was reverted, with a second surviving one, keeps the row possibly-landed', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: first try (PEWORK-57)');
+    r.commit(P2, [P1], 'Revert "feat: first try (PEWORK-57)"', `This reverts commit ${P1}.`);
+    r.commit(P3, [P2], 'feat: second try (PEWORK-57)');
+    on(r, P3);
+    expect(verdictOf(r, 'PEWORK-57', 'lost 8e8e8e8e8e8e')).toMatchObject({ verdict: 'possibly-landed' });
+  });
+
+  it('a commit reverted only on another ref (not on the landing ref) is not reverted here', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: kept (PEWORK-43)');
+    r.commit(P2, [P1], 'Revert "feat: kept (PEWORK-43)"', `This reverts commit ${P1}.`);
+    r.ref('origin/main', P1);
+    r.ref('mirror/main', P2);
+    expect(verdictOf(r, 'PEWORK-43', P1).verdict).toBe('landed');
+  });
+
+  it('BODY MENTION: a commit that only mentions the code in its body does not make the row possibly-landed', () => {
+    const r = base();
+    r.commit(P1, [A], 'squashed work', 'Not related to PEWORK-44.');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-44', 'lost 8e8e8e8e8e8e');
+    expect(row.verdict).toBe('not-landed');
+    expect(row.cardCommits).toEqual([]);
+    expect(row.mentions).toEqual([{ sha: P1, subject: 'squashed work' }]);
+  });
+
+  it('a subject or trailer hit with no cited delivering sha is possibly-landed, and says which it was', () => {
+    const r = base();
+    r.commit(P1, [A], 'squashed: PEWORK-45 reimplemented');
+    r.commit(P2, [P1], 'other squash', 'Ticket: PEWORK-46');
+    on(r, P2);
+    expect(verdictOf(r, 'PEWORK-45', 'lost 8e8e8e8e8e8e')).toMatchObject({
+      verdict: 'possibly-landed',
+      cardCommits: [{ sha: P1, via: 'subject' }],
+    });
+    expect(verdictOf(r, 'PEWORK-46', 'lost 8e8e8e8e8e8e')).toMatchObject({
+      verdict: 'possibly-landed',
+      cardCommits: [{ sha: P2, via: 'trailer' }],
+    });
+  });
+
+  it('a revert commit or a negated subject that names the code is not a delivery signal', () => {
+    const r = base();
+    r.commit(P1, [A], 'Revert "feat (PEWORK-47)"', `This reverts commit ${'e'.repeat(40)}.`);
+    r.commit(P2, [P1], 'chore: unrelated to PEWORK-48');
+    on(r, P2);
+    expect(verdictOf(r, 'PEWORK-47', 'lost 8e8e8e8e8e8e').verdict).toBe('not-landed');
+    expect(verdictOf(r, 'PEWORK-48', 'lost 8e8e8e8e8e8e').verdict).toBe('not-landed');
+  });
+
+  it('the two signals are never merged: an unattributed cited commit and a subject hit are reported side by side', () => {
+    const r = base();
+    r.commit(P1, [A], 'base work');
+    r.commit(P2, [P1], 'feat: PEWORK-49 delivered as a squash');
+    on(r, P2);
+    const row = verdictOf(r, 'PEWORK-49', P1);
+    expect(row.verdict).toBe('possibly-landed');
+    expect(row.candidates[0]).toMatchObject({ classification: 'landed', attribution: { kind: 'none' } });
+    expect(row.cardCommits[0].sha).toBe(P2);
+  });
+
+  it('attributed ancestry beats an unattributed one in the same row', () => {
+    const r = base();
+    r.commit(P1, [A], 'base work');
+    r.commit(P2, [P1], 'feat: delivered (PEWORK-51)');
+    on(r, P2);
+    expect(verdictOf(r, 'PEWORK-51', `base ${P1} then ${P2}`).verdict).toBe('landed');
+  });
+
+  it('an attributed commit that is only on the mirror is mirror-only; an unattributed one is landed-unattributed', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: mirror only (PEWORK-52)');
+    r.commit(P2, [A], 'plain mirror only');
+    r.commit(P3, [P1, P2], 'Merge mirror');
+    r.ref('origin/main', A);
+    r.ref('mirror/main', P3);
+    expect(verdictOf(r, 'PEWORK-52', P1).verdict).toBe('mirror-only');
+    expect(verdictOf(r, 'PEWORK-53', P2).verdict).toBe('landed-unattributed');
+  });
+
+  it('a 32-hex Notion id that no object has is not-a-sha, so a row that cites only ids and run ids is no-candidates', () => {
+    const r = base();
+    on(r, A);
+    const row = verdictOf(r, 'PEWORK-67', 'notion 2f4a9c1e8b7d4a3f9c0e5b6a7d8e9f01 and CI run 48986694693');
+    expect(row.verdict).toBe('no-candidates');
+    expect(row.candidates.map((c) => [c.classification, c.detail])).toEqual([
+      ['not-a-sha', 'notion-id-shaped'],
+      ['not-a-sha', 'ci-run-id'],
+    ]);
+  });
+
+  it('records the tip of every ref it read, null for a ref that is missing', () => {
+    const r = base();
+    r.ref('origin/main', A);
+    const report = reconcileRows({ rows: [] }, r.git, { refs: ['origin/main', 'mirror/main'] });
+    expect(report.refTips).toEqual({ 'origin/main': A, 'mirror/main': null });
+  });
+
+  it('does not search commit messages at all in a shallow clone (an absent hit proves nothing there)', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: x (PEWORK-54)');
+    on(r, P1);
+    r.setShallow(true);
+    const row = verdictOf(r, 'PEWORK-54', 'no sha here');
+    expect(row.verdict).toBe('no-candidates');
+    expect(r.log.filter((args) => args.some((a) => a.startsWith('--grep=')))).toEqual([]);
+  });
+
+  it('says so when the message search hit its limit, so a delivery older than the limit is not silently missed', () => {
+    const r = base();
+    let parent = A;
+    for (let n = 0; n < 55; n++) {
+      const id = `${n.toString(16).padStart(2, '0')}`.repeat(20);
+      r.commit(id, [parent], `chore ${n}`, 'Related to PEWORK-55');
+      parent = id;
+    }
+    on(r, parent);
+    const row = verdictOf(r, 'PEWORK-55', 'no sha');
+    expect(row.reasons).toContain('card-search-truncated');
+    expect(row.mentions.length).toBeLessThanOrEqual(5);
+  });
+
+  it('the CSV shows how each cited commit is attributed', () => {
+    const r = base();
+    r.commit(P1, [A], 'base work');
+    on(r, P1);
+    const report = reconcileRows({ rows: [{ code: 'PEWORK-56', state: 'Proposed', evidence: P1 }] }, r.git);
+    expect(reconcileToCsv(report)).toContain(`${P1}:landed[none]`);
+  });
+});
+
+describe('attribution helpers', () => {
+  it('namesCodePositively matches the whole code, case-insensitively, inside branch names, and not neighbours', () => {
+    expect(namesCodePositively('Merge task/pework-7-thing into main', 'PEWORK-7')).toBe(true);
+    expect(namesCodePositively('feat(x): thing (PEWORK-7)', 'PEWORK-7')).toBe(true);
+    expect(namesCodePositively('PEWORK-70: thing', 'PEWORK-7')).toBe(false);
+    expect(namesCodePositively('xPEWORK-7 thing', 'PEWORK-7')).toBe(false);
+    expect(namesCodePositively('PEWORK-1.2 and PEWORK-1x2', 'PEWORK-1.2')).toBe(true);
+    expect(namesCodePositively('PEWORK-1x2', 'PEWORK-1.2')).toBe(false);
+  });
+
+  it('negation applies within the same clause and the same 48 characters, and a positive mention elsewhere still counts', () => {
+    expect(namesCodePositively('Not related to PEWORK-5', 'PEWORK-5')).toBe(false);
+    expect(namesCodePositively("doesn't change PEWORK-5", 'PEWORK-5')).toBe(false);
+    expect(namesCodePositively('without PEWORK-5', 'PEWORK-5')).toBe(false);
+    expect(namesCodePositively('PEWORK-5: do not touch PEWORK-6', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('PEWORK-5: do not touch PEWORK-6', 'PEWORK-6')).toBe(false);
+    expect(namesCodePositively('not PEWORK-5; PEWORK-5 itself', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('nothing like it happened. PEWORK-5 done', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('', 'PEWORK-5')).toBe(false);
+    expect(namesCodePositively(undefined, 'PEWORK-5')).toBe(false);
+  });
+
+  it('trailerCodes reads only Ticket: and Work-Item: lines, one or many codes, upper-cased and sorted', () => {
+    expect(trailerCodes('x\n\nTicket: pework-9\nChat: PEWORK-3\nWork-Item: PEWORK-2, PEDEC-31\n')).toEqual([
+      'PEDEC-31',
+      'PEWORK-2',
+      'PEWORK-9',
+    ]);
+    expect(trailerCodes('prose Ticket: PEWORK-1 inline')).toEqual([]);
+    expect(trailerCodes(undefined)).toEqual([]);
+  });
+
+  it('urlBaseWords: only words that appear nowhere outside a non-commit URL', () => {
+    const only = 'a'.repeat(12);
+    const both = 'b'.repeat(12);
+    const link = 'c'.repeat(12);
+    const text = `https://x.test/o/r/blob/${only}/f and https://x.test/o/r/tree/${both}/ then ${both} and https://x.test/o/r/commit/${link}`;
+    expect([...urlBaseWords(text)]).toEqual([only]);
+    expect([...urlBaseWords(`https://x.test/o/r/compare/${only}...${both}`)].sort()).toEqual([only, both].sort());
+    expect([...urlBaseWords(undefined)]).toEqual([]);
+  });
+
+  it('attributionOf has no attribution for a word that is not a commit', () => {
+    expect(attributionOf('PEWORK-1', { token: 'abcdef123', classification: 'not-found' })).toMatchObject({
+      kind: 'none',
+      attributed: false,
+    });
+  });
+});
+
 describe('the command line', () => {
   const capture = (files = {}, gitImpl = world().git) => {
     const out = [];
@@ -416,6 +795,30 @@ describe('the command line', () => {
     const b = capture({ 's.json': snapshot });
     expect(run(['s.json', '--csv'], b.io)).toBe(0);
     expect(b.out.join('')).toContain('PEWORK-7,Proposed,landed');
+  });
+
+  it('exits 3 with the report still printed when the repository is shallow or a row is inconclusive, 0 otherwise', () => {
+    const shallow = world();
+    shallow.setShallow(true);
+    const a = capture({ 's.json': snapshot }, shallow.git);
+    expect(run(['s.json'], a.io)).toBe(INCOMPLETE_EXIT_CODE);
+    expect(INCOMPLETE_EXIT_CODE).toBe(3);
+    expect(JSON.parse(a.out.join('')).shallow).toBe(true);
+    // a shallow clone is incomplete even when no row happens to be inconclusive (nothing to resolve, and no search was possible)
+    const quiet = capture(
+      { 'q.json': JSON.stringify({ rows: [{ code: 'PEWORK-7', state: 'Proposed', evidence: 'CI run 48986694693' }] }) },
+      shallow.git
+    );
+    expect(run(['q.json'], quiet.io)).toBe(3);
+    expect(JSON.parse(quiet.out.join('')).counts.inconclusive).toBe(0);
+    const broken = world();
+    broken.failWhen((args) => args[0] === 'merge-base');
+    const b = capture({ 's.json': snapshot }, broken.git);
+    expect(run(['s.json'], b.io)).toBe(3);
+    expect(JSON.parse(b.out.join('')).rows[0].verdict).toBe('inconclusive');
+    const csv = capture({ 's.json': snapshot }, broken.git);
+    expect(run(['s.json', '--csv'], csv.io)).toBe(3);
+    expect(run(['s.json'], capture({ 's.json': snapshot }).io)).toBe(0);
   });
 
   it('returns 2 with nothing on stdout for no arguments, an unknown option, a missing file, bad JSON or a malformed snapshot', () => {

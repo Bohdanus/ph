@@ -296,6 +296,9 @@ describe('the restore path makes room the same way', () => {
 
 describe('a backing that re-enters the store from save()', () => {
   // `ContentBacking` does not forbid it, and a repair that separates saving from dropping must not turn it into corruption.
+  // CAUTION (PEMSG-1232/1279): this test passes only because MemoryBacking.save throws on `payload.slice()` of the released
+  // candidate's null bytes, which turns the put into a spurious refusal. It does NOT show the accounting is sound: see the
+  // non-throwing backing in the next describe block, where the same re-entrancy succeeds and the accounting is wrong.
   it('releasing a later candidate while an earlier one is being saved keeps the accounting consistent', async () => {
     const s = setup();
     const save = s.backing.save.bind(s.backing);
@@ -334,6 +337,83 @@ describe('a backing that re-enters the store from save()', () => {
       s.pin.release();
     }
   );
+});
+
+/**
+ * A backing that keeps the payload it is handed without copying it. That is a legitimate `ContentBacking` (the contract only
+ * says save/has/load/delete) and, unlike MemoryBacking, it does not throw when the payload it is given is null.
+ */
+class ByReferenceBacking extends MemoryBacking {
+  override save(id: ContentId, payload: Uint8Array): void {
+    this.saved.set(id, payload);
+  }
+}
+
+/** Three one-tile contents (p pinned and oldest, a older than b), a store that makes room by evicting a then b. */
+function reentrantSetup() {
+  const backing = new ByReferenceBacking();
+  const store = new ContentStore({ budgetBytes: 3 * TILE, backing });
+  const p = store.put(M, tile(3));
+  const pin = store.tryAcquire(p, 'control')!;
+  const a = store.put(M, tile(1));
+  const b = store.put(M, tile(2));
+  // The backing releases b (the next candidate) while it is saving a.
+  const save = backing.save.bind(backing);
+  backing.save = (id, payload) => {
+    save(id, payload);
+    if (id === a) store.release(b);
+  };
+  return { backing, store, p, pin, a, b };
+}
+
+describe('re-entrant release with a backing that does not throw (PEMSG-1279, finding on PEWORK-316)', () => {
+  // The candidate list is fixed before the first save, and #evictRecord never re-checks whether a candidate was freed (or has
+  // lost its bytes) in the meantime. A backing that releases the next candidate from inside save() therefore gets that
+  // candidate evicted a second time: its bytes leave the resident count twice, and a null payload is saved under its id.
+  it('CURRENT: the put succeeds, b is counted out twice (residentBytes 128 while 192 bytes are resident) and null is saved under b', () => {
+    const s = reentrantSetup();
+    const bigId = s.store.put(BIG, big()); // does not throw: the refusal MemoryBacking produces is absent here
+    expect(s.store.isResident(bigId)).toBe(true);
+    expect(s.store.isResident(s.p)).toBe(true);
+    expect(s.store.has(s.b)).toBe(false); // released by the backing
+    const trulyResident = TILE /* p */ + 2 * TILE; /* the new two-tile content */
+    expect(trulyResident).toBe(192);
+    expect(s.store.stats()).toMatchObject({ evictions: 2, residentBytes: 128, reservedBytes: 0 });
+    expect(s.backing.saved.get(s.b)).toBeNull(); // a null payload was handed to save() for the released candidate
+    s.pin.release();
+  });
+
+  it.fails(
+    'residentBytes equals the bytes that are actually resident after a candidate was released during an earlier save',
+    () => {
+      const s = reentrantSetup();
+      let outcome = 'put';
+      let bigId: ContentId | null = null;
+      try {
+        bigId = s.store.put(BIG, big());
+      } catch {
+        outcome = 'refused'; // a safe refusal is also a correct repair
+      }
+      const actual =
+        [s.a, s.b, s.p].filter((id) => s.store.has(id) && s.store.isResident(id)).length * TILE +
+        (bigId !== null && s.store.isResident(bigId) ? 2 * TILE : 0);
+      expect(['put', 'refused']).toContain(outcome);
+      expect(s.store.stats().residentBytes).toBe(actual);
+      expect(s.store.stats().residentBytes).toBeLessThanOrEqual(s.store.budgetBytes);
+      s.pin.release();
+    }
+  );
+
+  it.fails('no payload is saved under an id whose bytes are gone', () => {
+    const s = reentrantSetup();
+    try {
+      s.store.put(BIG, big());
+    } catch {
+      /* refusal is acceptable */
+    }
+    expect([...s.backing.saved.values()].every((bytes) => bytes !== null)).toBe(true);
+    s.pin.release();
+  });
 });
 
 describe('ALTERNATIVE contract (owner decision): a refused put changes residency not at all', () => {
