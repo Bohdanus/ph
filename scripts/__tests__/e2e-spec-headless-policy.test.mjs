@@ -253,7 +253,7 @@ describe('dynamic overrides are diagnosed as unresolved, never clean', () => {
     'a computed member call on the test binding': `const m = 'use';\ntest[m]({ headless: false });\n`,
     'a use reference that escapes': `[{ headless: false }].forEach(test.use);\n`,
     'use.apply': `test.use.apply(test, [{ headless: false }]);\n`,
-    'a headless fixture function in test.extend': `export const t = test.extend({ headless: async ({}, use) => { await use(false); } });\n`,
+    'a headless fixture function that passes a computed value': `export const t = test.extend({ headless: async ({}, use) => { await use(pick()); } });\n`,
     'a self-referential const chain': `const a = b;\nconst b = a;\ntest.use({ headless: a });\n`,
   };
 
@@ -322,7 +322,7 @@ describe('result shape and report', () => {
 });
 
 describe('hostile forms are never clean', () => {
-  const NS = `import * as pw from '@playwright/test';\nimport { test } from '@playwright/test';\ndeclare const other: any;\ndeclare const flag: boolean;\ndeclare function register(x: unknown): void;\ndeclare function mutate(x: unknown): void;\ndeclare function makeArgs(): string[];\ndeclare function makeIgnore(): string[];\n`;
+  const NS = `import * as pw from '@playwright/test';\nimport { test } from '@playwright/test';\ndeclare const other: any;\ndeclare const flag: boolean;\ndeclare function register(x: unknown): void;\ndeclare function mutate(x: unknown): void;\ndeclare function makeArgs(): string[];\ndeclare function makeIgnore(): string[];\ndeclare const fx: any;\ndeclare const key: string;\ndeclare const page: any;\ndeclare const app: any;\ndeclare function makeFixtures(): any;\ndeclare function tag(s: TemplateStringsArray, ...v: unknown[]): void;\n`;
   const H = '{ headless: false }';
   // [label, source after the NS preamble, verdict]. `violation`: a literal headed override is found.
   // `unresolved`: the checker cannot follow it and says so. No row may be clean.
@@ -455,6 +455,200 @@ describe('hostile forms are never clean', () => {
       `const args = ['--no-sandbox'];\nargs.push('--headed');\ntest.use({ launchOptions: { args } });`,
       'unresolved',
     ],
+
+    // ---- test.extend fixtures that set the browser's headedness ----
+    [
+      'launchOptions fixture tuple',
+      `export const t = test.extend({ launchOptions: [{ headless: false }, { option: true }] });`,
+      'violation',
+    ],
+    [
+      'launchOptions fixture plain',
+      `export const t = test.extend({ launchOptions: { headless: false } });`,
+      'violation',
+    ],
+    [
+      'launchOptions fixture ignoreDefaultArgs',
+      `export const t = test.extend({ launchOptions: [{ ignoreDefaultArgs: true }, { option: true }] });`,
+      'violation',
+    ],
+    [
+      'launchOptions fixture args --headed',
+      `export const t = test.extend({ launchOptions: { args: ['--headed'] } });`,
+      'violation',
+    ],
+    [
+      'launchOptions fixture function',
+      `export const t = test.extend({ launchOptions: async ({}, use) => { await use({ headless: false }); } });`,
+      'violation',
+    ],
+    [
+      'launchOptions fixture method',
+      `export const t = test.extend({ async launchOptions({}, use) { await use({ headless: false }); } });`,
+      'violation',
+    ],
+    [
+      'headless fixture function',
+      `export const t = test.extend({ headless: async ({}, use) => { await use(false); } });`,
+      'violation',
+    ],
+    [
+      'extend with a const fixture object',
+      `const fixtures = { headless: [false, { option: true }] };\nexport const t = test.extend(fixtures);`,
+      'violation',
+    ],
+    [
+      'extend with a spread const fixture object',
+      `const fixtures = { launchOptions: { headless: false } };\nexport const t = test.extend({ ...fixtures });`,
+      'violation',
+    ],
+    [
+      'browser fixture launch headless false',
+      `export const t = test.extend({ browser: async ({ playwright }, use) => { const b = await playwright.chromium.launch({ headless: false }); await use(b); } });`,
+      'violation',
+    ],
+    [
+      'browser fixture launch --headed',
+      `export const t = test.extend({ browser: async ({ playwright }, use) => { await use(await playwright.chromium.launch({ args: ['--headed'] })); } });`,
+      'violation',
+    ],
+    [
+      'browser fixture method',
+      `export const t = test.extend({ async browser({ playwright }, use) { await use(await playwright.chromium.launch({ headless: false })); } });`,
+      'violation',
+    ],
+    [
+      'browser fixture tuple',
+      `export const t = test.extend({ browser: [async ({ playwright }, use) => { await use(await playwright.chromium.launch({ headless: false })); }, { scope: 'worker' }] });`,
+      'violation',
+    ],
+    ['extend with an unseen argument', `export const t = test.extend(fx);`, 'unresolved'],
+    ['extend with an unseen spread', `export const t = test.extend({ ...fx });`, 'unresolved'],
+    ['extend with a call result', `export const t = test.extend(makeFixtures());`, 'unresolved'],
+    ['extend with a computed fixture name', `export const t = test.extend({ [key]: 1 });`, 'unresolved'],
+    ['extend with a spread argument', `export const t = test.extend(...[{}]);`, 'unresolved'],
+    ['launchOptions fixture from elsewhere', `export const t = test.extend({ launchOptions: fx });`, 'unresolved'],
+    [
+      'launchOptions fixture function without a value',
+      `export const t = test.extend({ launchOptions: async ({}, use) => { await use(makeFixtures()); } });`,
+      'unresolved',
+    ],
+    [
+      'launchOptions fixture function without use',
+      `export const t = test.extend({ launchOptions: async () => ({}) });`,
+      'unresolved',
+    ],
+    [
+      'browser fixture launch with a non-literal argument',
+      `export const t = test.extend({ browser: async ({ playwright, launchOptions }, use) => { await use(await playwright.chromium.launch(launchOptions)); } });`,
+      'unresolved',
+    ],
+    // ---- direct headed launches anywhere in the file ----
+    [
+      'chromium.launch headless false',
+      `async function open() {\n  return pw.chromium.launch({ headless: false });\n}`,
+      'violation',
+    ],
+    [
+      'launchPersistentContext headless false',
+      `async function open() {\n  return pw.chromium.launchPersistentContext('', { headless: false });\n}`,
+      'violation',
+    ],
+    [
+      'launchServer headless false in beforeAll',
+      `test.beforeAll(async () => {\n  await pw.chromium.launchServer({ headless: false });\n});`,
+      'violation',
+    ],
+    [
+      'launch with args --headed',
+      `async function open() {\n  return pw.chromium.launch({ args: ['--headed'] });\n}`,
+      'violation',
+    ],
+    // ---- more spellings of the test module ----
+    ['sibling ./extended-test', `import { test as e } from './extended-test';\ne.use(${H});`, 'violation'],
+    ['extended-test.tsx', `import { test as e } from '../fixtures/extended-test.tsx';\ne.use(${H});`, 'violation'],
+    ['@playwright/test/index', `import { test as e } from '@playwright/test/index';\ne.use(${H});`, 'violation'],
+    ['playwright/test.js', `import { test as e } from 'playwright/test.js';\ne.use(${H});`, 'violation'],
+    ['non-null assertion', `test!.use(${H});`, 'violation'],
+    // ---- namespace members and extend results used as values ----
+    ['pw.test as an argument', `register(pw.test);`, 'unresolved'],
+    ['pw.default as an argument', `register(pw.default);`, 'unresolved'],
+    ['pw.test in an object', `const holder = { t: pw.test };\nregister(holder);`, 'unresolved'],
+    ['extend result as an argument', `register(test.extend({}));`, 'unresolved'],
+    ['extend result in an object', `const holder = { t: test.extend({}) };\nregister(holder);`, 'unresolved'],
+    ['extend result returned from an arrow', `const make = () => test.extend({});\nregister(make);`, 'unresolved'],
+    // ---- options objects reached through more than a name-based write ----
+    ['spread into an array passed on', `const o = { headless: true };\nmutate(...[o]);\ntest.use(o);`, 'unresolved'],
+    ['array holding the options', `const o = { headless: true };\n[o].forEach(mutate);\ntest.use(o);`, 'unresolved'],
+    ['object holding the options', `const o = { headless: true };\nmutate({ o });\ntest.use(o);`, 'unresolved'],
+    [
+      'object holding the options under another key',
+      `const o = { headless: true };\nmutate({ keep: o });\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'tagged template with the options',
+      `const o = { headless: true };\ntag\`${'$'}{o}\`;\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'alias then write',
+      `const o = { headless: true };\nconst p = o;\np.headless = false;\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'alias used for the options',
+      `const o = { headless: true };\nconst p = o;\np.headless = false;\ntest.use(p);`,
+      'unresolved',
+    ],
+    [
+      'nested alias then write',
+      `const o = { launchOptions: { headless: true } };\nconst inner = o.launchOptions;\ninner.headless = false;\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'destructure then write',
+      `const o = { launchOptions: { headless: true } };\nconst { launchOptions } = o;\nlaunchOptions.headless = false;\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'destructuring assignment target',
+      `const o = { headless: true };\n({ a: o.headless } = { a: false });\ntest.use(o);`,
+      'unresolved',
+    ],
+    [
+      'array destructuring assignment target',
+      `const o = { headless: true };\n[o.headless] = [false];\ntest.use(o);`,
+      'unresolved',
+    ],
+    ['for-of write target', `const o = { headless: true };\nfor (o.headless of [false]);\ntest.use(o);`, 'unresolved'],
+    ['for-in write target', `const o = { headless: true };\nfor (o.headless in { x: 1 });\ntest.use(o);`, 'unresolved'],
+    [
+      'method call on the options array',
+      `const args = ['--no-sandbox'];\nargs.map(register);\ntest.use({ launchOptions: { args } });`,
+      'unresolved',
+    ],
+    // ---- the browser-callback exemption is narrow ----
+    [
+      'eval inside a page callback',
+      `test('x', async () => {\n  await page.evaluate(() => eval('1'));\n});`,
+      'unresolved',
+    ],
+    [
+      'require inside a page callback',
+      `test('x', async () => {\n  await page.evaluate(() => require(key));\n});`,
+      'unresolved',
+    ],
+    [
+      'createRequire inside a page callback',
+      `test('x', async () => {\n  await page.evaluate(() => createRequire('x'));\n});`,
+      'unresolved',
+    ],
+    [
+      'dynamic import in a callback of a non-page receiver',
+      `test('x', async () => {\n  await app.evaluate(() => import(key));\n});`,
+      'unresolved',
+    ],
     // ---- values the checker cannot read ----
     ['args from elsewhere', `test.use({ launchOptions: { args: other } });`, 'unresolved'],
     ['args from a call result', `test.use({ launchOptions: { args: makeArgs() } });`, 'unresolved'],
@@ -482,8 +676,8 @@ describe('hostile forms are never clean', () => {
     }
   });
 
-  it('has at least 60 rows, every one clean-free by construction', () => {
-    expect(rows.length).toBeGreaterThanOrEqual(60);
+  it('has at least 120 rows, every one clean-free by construction', () => {
+    expect(rows.length).toBeGreaterThanOrEqual(120);
     expect(new Set(rows.map(([label]) => label)).size).toBe(rows.length);
   });
 
@@ -512,6 +706,30 @@ type T = typeof test;
     expect(result.violations).toEqual([]);
   });
 
+  it('leaves ordinary options objects and computed launch options alone', () => {
+    const source = `${NS}
+const o = { headless: true, viewport: { width: 1, height: 1 } };
+const lo = { args: ['--no-sandbox'] };
+if (o.headless) register(o.viewport.width === 1);
+test.use(o);
+test.use({ launchOptions: lo, ...o });
+test.use.call(test, o);
+async function open() {
+  return pw.chromium.launch({ headless: flag });
+}
+export const t = test.extend({ launchOptions: [{ headless: true }, { option: true }] });
+`;
+    const result = analyze(source);
+    expect(result.violations).toEqual([]);
+    // `register(o.viewport.width === 1)` is a comparison, so `o` is not handed over; nothing else is diagnosed.
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it('does not diagnose a browser fixture that launches headless', () => {
+    const source = `${NS}export const t = test.extend({ browser: async ({ playwright }, use) => { await use(await playwright.chromium.launch({ headless: true })); } });\n`;
+    expect(analyze(source).clean).toBe(true);
+  });
+
   it('does not diagnose dynamic imports and Function inside page callbacks, which run in the browser', () => {
     const source = `${NS}
 test('x', async ({ page }) => {
@@ -523,6 +741,11 @@ test('x', async ({ page }) => {
 });
 `;
     expect(analyze(source).clean).toBe(true);
+    const detachedFunction = `${NS}test('x', async () => {\n  await page.evaluate(() => {\n    const F = Function;\n    return F;\n  });\n});\n`;
+    expect(analyze(detachedFunction).clean).toBe(true);
+    expect(analyze(`${NS}const F = Function;\nregister(F);\n`).clean).toBe(false);
+    const viaLocator = `${NS}test('x', async () => {\n  await page.locator('canvas').evaluate((el, url) => import(url));\n});\n`;
+    expect(analyze(viaLocator).clean).toBe(true);
     // The same text outside a page callback runs in Node and is diagnosed.
     expect(analyze(`${NS}const m = await import(urlFromElsewhere);\n`).clean).toBe(false);
   });

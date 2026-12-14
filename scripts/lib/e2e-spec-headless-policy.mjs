@@ -13,9 +13,9 @@ import * as ts from 'typescript';
  *   today (PEWORK-343), so this is preventive: a parser-based check that fails the day one does.
  *
  * WHAT IT RECOGNISES (AST, never text)
- *   A Playwright test binding is a local name bound to the `test` export of `@playwright/test`,
- *   `playwright/test`, `@playwright/experimental-ct-*` or the repo's `fixtures/extended-test`
- *   re-export, however it is spelled: a named import (`test`, `test as t`, `default as t`), the
+ *   A Playwright test binding is a local name bound to the `test` export of `@playwright/test`
+ *   (also `.../index`), `playwright/test` (also `.js`), `@playwright/experimental-ct-*` or the repo's
+ *   `extended-test` re-export (`./extended-test`, `../fixtures/extended-test.tsx`), however it is spelled: a named import (`test`, `test as t`, `default as t`), the
  *   default import, a namespace import (`pw.test`), `import x = require`, `require()` /
  *   `await import()` results, a same-file `const`/`let` alias, destructuring, `a || b`, `a ?? b`,
  *   `c ? a : b` or `(0, a)` of any of those, and the result of `.extend(...)` on one. Wherever such
@@ -29,6 +29,16 @@ import * as ts from 'typescript';
  *     - `launchOptions` that put the browser in view another way are violations: `ignoreDefaultArgs`
  *       of `true` or an array holding a `--headless...` entry (the flag Playwright adds is dropped),
  *       and `args` holding `--headed` or `--headless=false|0|off|no`;
+ *     - `test.extend({...})` fixtures are read too: `headless`, `launchOptions` and `browser`, as a
+ *       value, as `[value, { option: true }]`, or as a fixture function / method (what it passes to
+ *       `use(...)`). A `browser` fixture that calls `.launch(...)` with a headed option is a
+ *       violation, with options it cannot read it is unresolved. An `extend` argument that is not
+ *       an object literal or a same-file const object (`extend(fx)`, `extend(make())`, a spread
+ *       or computed name it cannot see) is unresolved;
+ *     - a literal headed option in any `.launch(...)`, `.launchPersistentContext(...)` or
+ *       `.launchServer(...)` call anywhere in a file (`chromium.launch({ headless: false })` in a
+ *       spec or a `beforeAll`) is a violation; a launch whose options are computed is NOT diagnosed
+ *       (see LIMITS);
  *     - `headless: true` and options that never mention it are accepted.
  *   Comments, strings, templates and regular expressions are not code to a parser, so text that
  *   merely spells the override is ignored, as are `use` functions that are not a test binding's
@@ -42,7 +52,8 @@ import * as ts from 'typescript';
  *   `use.apply`, a `use` reference that escapes, a same-name `const` declared twice, and a file
  *   that does not parse. Four more families are UNRESOLVED by rule, because each hands the test
  *   object, or the options, to code the checker does not read:
- *     - ESCAPE: a test binding, a namespace of one, or a detached `use` that appears anywhere
+ *     - ESCAPE: a test binding, a namespace of one, a namespace member (`pw.test`, `pw.default`),
+ *       an `.extend(...)` result, or a detached `use` that appears anywhere
  *       except as the receiver of a static member (`test.describe`, `pw.test`), a call target, the
  *       tracked initialiser of a `const`/`let` alias or well-formed destructuring, an `export`, or a
  *       comparison/negation. That catches `{ test }`, `[test]`, `fn(test)`, `x = test`,
@@ -52,12 +63,23 @@ import * as ts from 'typescript';
  *       by a tracked declaration (`import('@playwright/test').then(...)`), a non-literal
  *       `require(x)` / `import(x)`, `require` used as a value (`const r = require`), `eval`,
  *       `Function(...)`, `new Function(...)`, `createRequire(...)`, and a string that names a test
- *       module anywhere other than an import, export-from, import type or tracked require.
- *     - MUTATION: an options object resolved through a same-file const that is assigned to
- *       (`o.headless = false`, `o.a.b = 1`, `o.x++`, `delete o.x`, `o.x ||= y`), changed through
- *       `Object.assign/defineProperty/defineProperties/setPrototypeOf` or `Reflect.set/...`, or
- *       handed to any other call. This is reported UNRESOLVED, not as a violation, because the
- *       order and value of the write are not evaluated.
+ *       module anywhere other than an import, export-from, import type or tracked require. The one
+ *       exemption: a non-literal `import(x)` and `Function` / `new Function` inside a function passed
+ *       to `evaluate`, `evaluateHandle`, `evaluateAll`, `$eval`, `$$eval`, `waitForFunction` or
+ *       `addInitScript` on a page/frame/locator/handle/worker/context-like receiver, because that code
+ *       runs in the browser (the real corpus needs it in capability-snapshot, render-worker-harness,
+ *       selection-paint and gpu-harness-leak-audit). `require`, `createRequire` and `eval` get no
+ *       exemption.
+ *     - MUTATION: an options object or array resolved through a same-file const that is written to
+ *       (`o.headless = false`, `o.a.b = 1`, `o.x++`, `delete o.x`, `o.x ||= y`, `args.push(...)`,
+ *       a destructuring-assignment or for-in/of target, `Object.assign/defineProperty/...`,
+ *       `Reflect.set/...`), or REFERENCED in any value position other than: the direct options
+ *       argument of `test.use` (or `.call(this, o)`), the value of a `launchOptions` key, a spread,
+ *       or a member read whose result is only compared or negated. So an alias (`const p = o`), a
+ *       destructure, an argument to another call, an array/object literal holding it, a tagged
+ *       template, a method call on it, or `o.launchOptions` bound elsewhere makes it UNSAFE. This is
+ *       reported UNRESOLVED, not as a violation, because the order and value of the write are not
+ *       evaluated.
  *   `clean` is true only with no violation and no unresolved diagnostic.
  *
  * FILE UNIVERSE (what `checkE2eCorpus` scans)
@@ -75,16 +97,29 @@ import * as ts from 'typescript';
  *     than the ones above (or a package that wraps Playwright, or a `export default test` /
  *     `export { test }` a spec exposes to another file) is not followed; extend `testModules` to
  *     name another recognised module. `export` forms are accepted silently for that reason.
+ *   - Module recognition is by specifier. A path alias, a package or a wrapper module that
+ *     re-exports Playwright's `test` (other than the names above) is not followed, and a `test`
+ *     imported from an unrecognised module is treated as not Playwright's (clean).
+ *     Namespace-in-namespace (`const { pw } = ns; pw.test`) is not followed.
  *   - Scope is by name across the whole file, not by lexical scope: a parameter or inner variable
  *     that shadows a binding is treated as the binding (a false positive, never a false negative),
  *     and a same-name `const` declared twice is reported unresolved instead of guessed.
+ *   - The mutation and unsafe-reference rules are by NAME and by syntax: a write by that name
+ *     anywhere in the file counts (a false positive when it is another variable), and a change the
+ *     syntax does not show is invisible: a write through a getter or Proxy, through `with`, or by a
+ *     function in another module that was handed the object only inside a value the rule treats as
+ *     safe (for example `test.use({ launchOptions: o })` after the module that created `o` stored it).
+ *   - Direct headed launches are flagged only when the headed option is a LITERAL in the call
+ *     (`chromium.launch({ headless: false })`). `launch({ headless: flag })`, `launch(options)` with
+ *     an unseen `options`, and a launch through a helper in another module are not diagnosed
+ *     outside a `browser` fixture.
+ *   - `globalThis.eval`, `window.Function` and similar member forms of the dynamic-code escapes
+ *     are not recognised; only the bare identifiers are.
  *   - Not scanned: files outside `e2e/` (the config files, `scripts/`, `src/`), the Playwright
  *     CLI, environment variables such as `PWDEBUG`, and project `use` blocks. A headed run requested
  *     through the CLI or the config is `global-setup.ts`'s job, and `playwright.config.ts` is
  *     guarded by its own tests. A second `playwright*.config.ts` with another `testDir` would add
  *     files this walk does not see.
- *   - `globalThis.eval`, `window.Function` and similar member forms of the dynamic-code escapes
- *     are not recognised; only the bare identifiers are.
  *
  * EXIT CODES of the command line (`main`)
  *   0  every scanned file is clean
@@ -98,9 +133,10 @@ import * as ts from 'typescript';
 
 /** Module specifiers whose `test` export is the Playwright test object. */
 export const DEFAULT_TEST_MODULES = [
-  (specifier) => specifier === '@playwright/test' || specifier === 'playwright/test',
+  (specifier) => /^(?:@playwright|playwright)\/test(?:\/index)?(?:\.[cm]?js)?$/.test(specifier),
   (specifier) => /^@playwright\/experimental-ct-[\w-]+$/.test(specifier),
-  (specifier) => /(?:^|\/)fixtures\/extended-test(?:\.[cm]?[jt]s)?$/.test(specifier),
+  // The repo's re-export, from any depth and from a sibling: `./extended-test`, `../fixtures/extended-test.tsx`.
+  (specifier) => /(?:^|\/)extended-test(?:\.[cm]?[jt]sx?)?$/.test(specifier),
 ];
 
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
@@ -368,7 +404,28 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
   ]);
   const OBJECT_READERS = new Set(['keys', 'values', 'entries', 'freeze', 'isFrozen', 'hasOwn', 'getOwnPropertyNames']);
   const mutatedRoots = new Set();
-  const handedOffRoots = new Set();
+  const unsafeNames = new Set();
+  // Write targets inside a destructuring assignment or a for-in/of head: `({ a: o.headless } = x)`,
+  // `[o.headless] = x`, `for (o.headless of xs)`.
+  const collectPatternTargets = (expression) => {
+    if (!expression || ts.isVariableDeclarationList(expression)) return;
+    const node = unwrap(expression);
+    if (isMemberAccess(node)) {
+      const name = rootName(node);
+      if (name !== null) mutatedRoots.add(name);
+    } else if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties) {
+        if (ts.isPropertyAssignment(property)) collectPatternTargets(property.initializer);
+        else if (ts.isSpreadAssignment(property)) collectPatternTargets(property.expression);
+      }
+    } else if (ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements) {
+        collectPatternTargets(ts.isSpreadElement(element) ? element.expression : element);
+      }
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      collectPatternTargets(node.left);
+    }
+  };
   const collectMutations = (node) => {
     const addRoot = (set, expression) => {
       const name = rootName(expression);
@@ -378,6 +435,9 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       const operator = node.operatorToken.kind;
       const assigns = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
       if (assigns && isMemberAccess(unwrap(node.left))) addRoot(mutatedRoots, node.left);
+      if (operator === ts.SyntaxKind.EqualsToken) collectPatternTargets(node.left);
+    } else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      collectPatternTargets(node.initializer);
     } else if (
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
@@ -403,9 +463,6 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
           return;
         }
         if (owner === 'Object' && OBJECT_READERS.has(member)) return;
-      }
-      for (const argument of args) {
-        if (!ts.isSpreadElement(argument)) addRoot(handedOffRoots, argument);
       }
     }
   };
@@ -488,7 +545,7 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       if (visiting.has(node.text)) return addUnresolved(node, `\`${node.text}\` refers to itself`);
       const resolved = constDeclarationOf(node.text);
       if (resolved.reason) return addUnresolved(node, `options argument: ${resolved.reason}`);
-      if (mutatedRoots.has(node.text) || handedOffRoots.has(node.text)) {
+      if (mutatedRoots.has(node.text) || unsafeNames.has(node.text)) {
         addUnresolved(
           node,
           `\`${node.text}\` is written to or handed to other code, so the literal it was declared with is not what reaches the browser`
@@ -553,7 +610,7 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
         addUnresolved(reportNode, resolved.reason);
         return null;
       }
-      if (mutatedRoots.has(node.text) || handedOffRoots.has(node.text)) {
+      if (mutatedRoots.has(node.text) || unsafeNames.has(node.text)) {
         addUnresolved(reportNode, `\`${node.text}\` is written to or handed to other code before use`);
       }
       node = unwrap(resolved.expression);
@@ -601,23 +658,121 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     }
   };
 
-  const readExtendFixtures = (argument) => {
-    const node = argument ? unwrap(argument) : null;
-    if (!node || !ts.isObjectLiteralExpression(node)) return;
-    for (const property of node.properties) {
-      if (ts.isSpreadAssignment(property)) continue;
-      const key = literalName(property.name);
-      if (key !== 'headless') continue;
-      if (!ts.isPropertyAssignment(property)) {
-        addUnresolved(property, '`headless` fixture is defined by a method or accessor');
+  // ---- test.extend({ ... }) fixtures: `headless`, `launchOptions` and `browser` ----
+  const LAUNCH_APIS = new Set(['launch', 'launchPersistentContext', 'launchServer']);
+  const isFunctionLike = (node) =>
+    ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node);
+  const strictLaunchCalls = new Set();
+
+  /** Calls inside `node`, in source order, for which `matches(call)` holds. */
+  const callsWithin = (node, matches) => {
+    const found = [];
+    const walk = (current) => {
+      if (ts.isCallExpression(current) && matches(current)) found.push(current);
+      ts.forEachChild(current, walk);
+    };
+    ts.forEachChild(node, walk);
+    return found;
+  };
+
+  /**
+   * What a fixture can supply: its value, the first element of `[value, { option: true }]`, or what
+   * a fixture function hands to `use(...)`. `unresolved` is set when no value can be named.
+   */
+  const fixtureValues = (property) => {
+    let node = ts.isPropertyAssignment(property)
+      ? unwrap(property.initializer)
+      : ts.isShorthandPropertyAssignment(property)
+        ? property.name
+        : property;
+    if (ts.isArrayLiteralExpression(node)) {
+      if (node.elements.length === 0) return { values: [] };
+      if (ts.isSpreadElement(node.elements[0])) return { values: [], unresolved: 'fixture tuple starts with a spread' };
+      node = unwrap(node.elements[0]);
+    }
+    if (isFunctionLike(node)) {
+      const useParameter = node.parameters[1];
+      if (!useParameter || !ts.isIdentifier(useParameter.name)) {
+        return { values: [], unresolved: 'fixture function has no `use` parameter to read the value from' };
+      }
+      const useName = useParameter.name.text;
+      const calls = callsWithin(node, (call) => ts.isIdentifier(call.expression) && call.expression.text === useName);
+      const values = calls.map((call) => call.arguments[0]).filter(Boolean);
+      return values.length === 0
+        ? { values: [], unresolved: 'fixture function never passes a value to `use`' }
+        : { values };
+    }
+    return { values: [node], isFunction: false };
+  };
+
+  /** Read the arguments of a `.launch*(...)` call; `strict` diagnoses what it cannot read. */
+  const readLaunchCall = (call, strict) => {
+    for (const argument of call.arguments) {
+      if (ts.isSpreadElement(argument)) {
+        if (strict) addUnresolved(argument, 'spread into a launch call, so its options are not visible');
         continue;
       }
-      const value = unwrap(property.initializer);
-      if (ts.isArrayLiteralExpression(value)) {
-        if (value.elements.length === 0) continue;
-        judgeHeadless(value.elements[0], property, 'test.extend');
+      const node = unwrap(argument);
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) continue;
+      if (strict) {
+        readOptions(node, 'launchOptions');
       } else {
-        judgeHeadless(value, property, 'test.extend');
+        // Anywhere else only a literal `headless: false`-style option is reported: a launch whose
+        // options are computed is common (`global-setup.ts`) and is not diagnosed.
+        const kept = unresolved.length;
+        readOptions(node, 'launchOptions');
+        unresolved.splice(kept);
+      }
+    }
+  };
+
+  const readExtendFixtures = (argument, visiting = new Set()) => {
+    if (!argument) return;
+    if (ts.isSpreadElement(argument))
+      return addUnresolved(argument, 'spread argument to extend, so fixtures are not visible');
+    const node = unwrap(argument);
+    if (ts.isIdentifier(node)) {
+      const resolved = resolveValue(node, node);
+      if (resolved === null) return;
+      if (visiting.has(resolved)) return;
+      visiting.add(resolved);
+      return readExtendFixtures(resolved, visiting);
+    }
+    if (!ts.isObjectLiteralExpression(node)) {
+      return addUnresolved(node, `extend argument is ${describeKind(node)}, so its fixtures cannot be read`);
+    }
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        readExtendFixtures(property.expression, visiting);
+        continue;
+      }
+      const key = literalName(property.name);
+      if (key === null) {
+        addUnresolved(
+          property,
+          'computed fixture name in extend, so it could be `headless`, `launchOptions` or `browser`'
+        );
+        continue;
+      }
+      if (key !== 'headless' && key !== 'launchOptions' && key !== 'browser') continue;
+      const { values, unresolved: reason } = fixtureValues(property);
+      if (reason) addUnresolved(property, `\`${key}\` fixture: ${reason}`);
+      for (const value of values) {
+        if (key === 'headless') judgeHeadless(value, property, 'test.extend');
+        else if (key === 'launchOptions') readOptions(value, 'launchOptions');
+      }
+      if (key === 'browser') {
+        const source = ts.isPropertyAssignment(property) ? unwrap(property.initializer) : property;
+        const body = ts.isArrayLiteralExpression(source) && source.elements[0] ? unwrap(source.elements[0]) : source;
+        if (isFunctionLike(body)) {
+          for (const call of callsWithin(body, (candidate) => {
+            const callee = unwrap(candidate.expression);
+            return isMemberAccess(callee) && LAUNCH_APIS.has(memberOf(callee).name ?? '');
+          })) {
+            strictLaunchCalls.add(call);
+            readLaunchCall(call, true);
+          }
+        }
       }
     }
   };
@@ -776,6 +931,16 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     'waitForFunction',
     'addInitScript',
   ]);
+  // The receiver must look like a page, frame, locator, handle, worker or context, so `app.evaluate(...)`
+  // or `helper.waitForFunction(...)` does not buy the exemption.
+  const PAGE_LIKE_RECEIVER = /page|frame|locator|handle|popup|worker|context|canvas/i;
+  const receiverName = (expression) => {
+    const node = unwrap(expression);
+    if (ts.isIdentifier(node)) return node.text;
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isCallExpression(node)) return receiverName(node.expression);
+    return '';
+  };
   const insideBrowserCallback = (node) => {
     for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
       if (!ts.isArrowFunction(ancestor) && !ts.isFunctionExpression(ancestor)) continue;
@@ -783,13 +948,39 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       while (holder && isTransparent(holder)) holder = holder.parent;
       if (holder && ts.isCallExpression(holder)) {
         const callee = unwrap(holder.expression);
-        if (isMemberAccess(callee) && BROWSER_CALLBACK_APIS.has(memberOf(callee).name)) return true;
+        if (
+          isMemberAccess(callee) &&
+          BROWSER_CALLBACK_APIS.has(memberOf(callee).name) &&
+          PAGE_LIKE_RECEIVER.test(receiverName(callee.expression))
+        ) {
+          return true;
+        }
       }
     }
     return false;
   };
 
+  /** `test.extend(...)`: a call whose result is a new test object. */
+  const isExtendCall = (node) => {
+    if (!ts.isCallExpression(node)) return false;
+    const callee = unwrap(node.expression);
+    return isMemberAccess(callee) && memberOf(callee).name === 'extend' && classify(callee.expression) === 'test';
+  };
+
   const visitSpecial = (node) => {
+    if (
+      (isMemberAccess(node) && classify(node) === 'test' && classify(node.expression) === 'namespace') ||
+      isExtendCall(node)
+    ) {
+      // `pw.test` / `pw.default` / `test.extend({...})` used as a value, not as a receiver, call target or alias.
+      const reason = escapeReason(node, 'test');
+      if (reason) {
+        addUnresolved(
+          node,
+          `a Playwright test object (${isExtendCall(node) ? 'an `extend` result' : 'a namespace member'}) escapes: ${reason}`
+        );
+      }
+    }
     if (ts.isIdentifier(node)) {
       const kind = classifyName(node.text, new Set());
       if (kind && isValueReference(node)) {
@@ -803,7 +994,7 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       if (
         (node.text === 'require' || node.text === 'eval' || node.text === 'Function') &&
         isValueReference(node) &&
-        !insideBrowserCallback(node)
+        !(node.text === 'Function' && insideBrowserCallback(node))
       ) {
         const parent = node.parent;
         const calledOrNew = (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node;
@@ -822,7 +1013,7 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
         const argument = node.arguments[0] ? unwrap(node.arguments[0]) : null;
         const literal = argument && (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument));
         if (!literal) {
-          if (insideBrowserCallback(node)) return;
+          if (isImportCall && insideBrowserCallback(node)) return;
           addUnresolved(
             node,
             `${isRequire ? 'require' : 'import'}() with a specifier that is not a string literal can load a test module`
@@ -834,7 +1025,7 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       } else if (
         ts.isIdentifier(callee) &&
         ['eval', 'Function', 'createRequire'].includes(callee.text) &&
-        !insideBrowserCallback(node)
+        !(callee.text === 'Function' && insideBrowserCallback(node))
       ) {
         addUnresolved(node, `\`${callee.text}\` can build or load code the checker cannot read`);
       }
@@ -860,6 +1051,79 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     }
   };
 
+  // ---- which same-file object/array consts are used in a way the checker cannot follow ----
+  // A reference is SAFE only as the direct options argument of `test.use` (or `.call(this, o)`), as
+  // the value of a `launchOptions` key, in a spread, or as the receiver of a member read whose result
+  // is only compared or negated. Anything else (an argument to another call, an array or object
+  // literal, an alias, a destructure, a tagged template, a method call) may let other code write to
+  // it, so a name used that way is UNSAFE and is reported where it reaches `test.use`.
+  const isInertContext = (parent, child) => {
+    if (ts.isPrefixUnaryExpression(parent) || ts.isTypeOfExpression(parent) || ts.isVoidExpression(parent)) return true;
+    if (ts.isExpressionStatement(parent) || ts.isIfStatement(parent) || ts.isWhileStatement(parent)) return true;
+    if (ts.isConditionalExpression(parent)) return child === parent.condition;
+    if (ts.isBinaryExpression(parent)) {
+      const operator = parent.operatorToken.kind;
+      const assigns = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
+      const logical =
+        operator === ts.SyntaxKind.BarBarToken ||
+        operator === ts.SyntaxKind.QuestionQuestionToken ||
+        operator === ts.SyntaxKind.AmpersandAmpersandToken;
+      return !assigns && !logical;
+    }
+    return false;
+  };
+  const isInertMemberRead = (member) => {
+    let child = member;
+    let parent = member.parent;
+    while (parent && isTransparent(parent) && !ts.isAwaitExpression(parent)) {
+      child = parent;
+      parent = parent.parent;
+    }
+    if (!parent) return true;
+    if (isMemberAccess(parent) && parent.expression === child) return isInertMemberRead(parent);
+    return isInertContext(parent, child);
+  };
+  const isSafeReference = (id) => {
+    let child = id;
+    let parent = id.parent;
+    while (parent && isTransparent(parent) && !ts.isAwaitExpression(parent)) {
+      child = parent;
+      parent = parent.parent;
+    }
+    if (!parent) return true;
+    if (ts.isCallExpression(parent)) {
+      const callee = unwrap(parent.expression);
+      if (parent.arguments[0] === child && classify(callee) === 'use') return true;
+      return (
+        isMemberAccess(callee) &&
+        memberOf(callee).name === 'call' &&
+        classify(callee.expression) === 'use' &&
+        parent.arguments[1] === child
+      );
+    }
+    if (ts.isPropertyAssignment(parent) && parent.initializer === child)
+      return literalName(parent.name) === 'launchOptions';
+    if (ts.isShorthandPropertyAssignment(parent)) return id.text === 'launchOptions';
+    if (ts.isSpreadAssignment(parent)) return true;
+    if (isMemberAccess(parent) && parent.expression === child) return isInertMemberRead(parent);
+    return isInertContext(parent, child);
+  };
+  const objectConsts = new Set();
+  for (const [name, records] of declarations) {
+    for (const record of records) {
+      if (record.from !== 'expression') continue;
+      const value = unwrap(record.expression);
+      if (ts.isObjectLiteralExpression(value) || ts.isArrayLiteralExpression(value)) objectConsts.add(name);
+    }
+  }
+  const collectUnsafeReferences = (node) => {
+    if (ts.isIdentifier(node) && objectConsts.has(node.text) && isValueReference(node) && !isSafeReference(node)) {
+      unsafeNames.add(node.text);
+    }
+    ts.forEachChild(node, collectUnsafeReferences);
+  };
+  collectUnsafeReferences(sourceFile);
+
   const visit = (node) => {
     visitSpecial(node);
     if (ts.isCallExpression(node)) {
@@ -881,6 +1145,9 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
         }
       } else if (calleeKind === 'use') {
         readUseCall(node, node.arguments);
+      }
+      if (isMemberAccess(callee) && LAUNCH_APIS.has(memberOf(callee).name ?? '') && !strictLaunchCalls.has(node)) {
+        readLaunchCall(node, false);
       }
     } else if (isMemberAccess(node) && classify(node.expression) === 'test' && memberOf(node).name === 'use') {
       // A reference to test.use that is not simply called, aliased or `.call`ed escapes the analysis.
