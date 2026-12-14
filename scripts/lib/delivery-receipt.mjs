@@ -115,6 +115,17 @@ function normalizeRun(run) {
   };
 }
 
+/** A single short line for a person: no control characters, no token-shaped text, bounded. Never trusted as structure. */
+export function oneLineReason(value, limit = 200) {
+  if (typeof value !== 'string') return null;
+  const text = value
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '[redacted-token]')
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text === '' ? null : text.slice(0, limit);
+}
+
 const FAILURES = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 
 /**
@@ -136,6 +147,33 @@ function resultOf(run, name) {
 
 const RELATION_RANK = { exact: 0, contains: 1 };
 const OUTCOME_RANK = { passed: 0, failed: 1, cancelled: 2, pending: 3, skipped: 4 };
+
+const DIGITS = /^[0-9]+$/;
+
+/** Run ids are positive integers that only grow; compared as digit strings so a long id never loses precision. */
+function isNewerRunId(candidate, reference) {
+  if (typeof candidate !== 'string' || typeof reference !== 'string') return false;
+  if (!DIGITS.test(candidate) || !DIGITS.test(reference)) return false;
+  const a = candidate.replace(/^0+/, '');
+  const b = reference.replace(/^0+/, '');
+  return a.length === b.length ? a > b : a.length > b.length;
+}
+
+/**
+ * The newest run that FAILED this same name on the very revision `best` passed on. The best-evidence rule still reports the
+ * pass (it is real evidence for that run), but a later red run of the same revision is something the reader must see.
+ */
+function newestFailureAfter(best, qualifying) {
+  let newest = null;
+  for (const entry of qualifying) {
+    if (entry === best || entry.outcome !== 'failed') continue;
+    // Qualifying entries always carry a tested revision (an unknown one is never qualifying), so equality is enough.
+    if (entry.testedSha !== best.testedSha) continue;
+    if (!isNewerRunId(entry.runId, best.runId)) continue;
+    if (newest === null || isNewerRunId(entry.runId, newest.runId)) newest = entry;
+  }
+  return newest;
+}
 
 /** One required name against all the runs: the strongest qualifying evidence, or exactly why there is none. */
 function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, expectation) {
@@ -180,10 +218,21 @@ function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, 
   if (qualifying.length > 0) {
     const best = qualifying[0];
     const status = best.outcome;
+    const newerFailure = status === 'passed' ? newestFailureAfter(best, qualifying) : null;
     return {
       name,
       status,
       ...best,
+      ...(newerFailure
+        ? {
+            newerFailedRun: {
+              runId: newerFailure.runId,
+              attempt: newerFailure.attempt,
+              conclusion: newerFailure.conclusion,
+              testedSha: newerFailure.testedSha,
+            },
+          }
+        : {}),
       ...(status === 'passed' && best.runConclusion !== 'success' ? { overallRunConclusion: best.runConclusion } : {}),
       ...(best.relation === 'contains'
         ? { note: 'tested on a different tip that contains the candidate; not the candidate itself' }
@@ -301,6 +350,16 @@ export function buildDeliveryReceipt({
     }
   }
   // Anything still missing outranks "nothing was asked for": an undelivered candidate is never reported as merely unproven.
+  const warnings = results
+    .filter((result) => result.newerFailedRun)
+    .map((result) => ({
+      obligation: result.name,
+      warning: 'newer-failed-run',
+      passedRunId: result.runId,
+      failedRunId: result.newerFailedRun.runId,
+      text: `run ${result.runId} passed, but a newer run ${result.newerFailedRun.runId} of the same revision failed this result`,
+    }));
+  const unavailableReason = access === 'unavailable' ? oneLineReason(ci.unavailableReason) : null;
   let proof;
   if (missing.length > 0) proof = 'incomplete';
   else if (required.length === 0) proof = 'no-required-result-named';
@@ -319,10 +378,12 @@ export function buildDeliveryReceipt({
       access,
       expect: expectation,
       truncated: ci.truncated === true,
+      ...(unavailableReason ? { unavailableReason } : {}),
       results,
     },
     proof,
     missing,
+    warnings,
     note: 'Report only: this does not close or move any card, publish, rerun or gate anything.',
   };
 }
@@ -343,9 +404,10 @@ export function renderDeliveryReceipt(receipt) {
   }
   for (const result of receipt.ci.results) {
     lines.push(
-      `  ci ${result.name}: ${result.status}${result.runId ? ` run ${result.runId}${result.attempt ? `#${result.attempt}` : ''}` : ''}${result.workflow || result.event ? ` [${[result.workflow?.split('/').pop(), result.event].filter(Boolean).join('/')}]` : ''}${result.testedSha ? ` tested ${short(result.testedSha)} (${result.relation})` : ''}${result.reason ? ` - ${result.reason}` : ''}${result.note ? ` - ${result.note}` : ''}${result.overallRunConclusion ? ` - overall run ${result.overallRunConclusion}` : ''}`
+      `  ci ${result.name}: ${result.status}${result.runId ? ` run ${result.runId}${result.attempt ? `#${result.attempt}` : ''}` : ''}${result.workflow || result.event ? ` [${[result.workflow?.split('/').pop(), result.event].filter(Boolean).join('/')}]` : ''}${result.testedSha ? ` tested ${short(result.testedSha)} (${result.relation})` : ''}${result.reason ? ` - ${result.reason}` : ''}${result.note ? ` - ${result.note}` : ''}${result.overallRunConclusion ? ` - overall run ${result.overallRunConclusion}` : ''}${result.newerFailedRun ? ` - WARNING: a newer run ${result.newerFailedRun.runId} of the same revision failed` : ''}`
     );
   }
+  if (receipt.ci.unavailableReason) lines.push(`  ci: unavailable - ${receipt.ci.unavailableReason}`);
   if (receipt.ci.truncated) lines.push('  ci: the run list was truncated; absence of a result is not proof of absence');
   for (const item of receipt.missing) lines.push(`  missing ${item.obligation} (${item.state}): ${item.next}`);
   lines.push(receipt.note);
