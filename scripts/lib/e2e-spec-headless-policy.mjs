@@ -66,10 +66,13 @@ import * as ts from 'typescript';
  *       module anywhere other than an import, export-from, import type or tracked require. The one
  *       exemption: a non-literal `import(x)` and `Function` / `new Function` inside a function passed
  *       to `evaluate`, `evaluateHandle`, `evaluateAll`, `$eval`, `$$eval`, `waitForFunction` or
- *       `addInitScript` on a page/frame/locator/handle/worker/context-like receiver, because that code
- *       runs in the browser (the real corpus needs it in capability-snapshot, render-worker-harness,
- *       selection-paint and gpu-harness-leak-audit). `require`, `createRequire` and `eval` get no
- *       exemption.
+ *       `addInitScript` on a receiver whose NAME looks like page, frame, locator, handle, popup,
+ *       worker, context or canvas (matched by name only; the receiver is not type-checked, so a user
+ *       object with such a name gets the same exemption), because that code runs in the browser. The
+ *       real corpus needs it in 25 files (24 with a non-literal `import()`, 2 with `Function`, one in
+ *       both; mostly bench, filter and webgpu specs, among them capability-snapshot,
+ *       render-worker-harness, selection-paint and gpu-harness-leak-audit). `require`,
+ *       `createRequire` and `eval` get no exemption.
  *     - MUTATION: an options object or array resolved through a same-file const that is written to
  *       (`o.headless = false`, `o.a.b = 1`, `o.x++`, `delete o.x`, `o.x ||= y`, `args.push(...)`,
  *       a destructuring-assignment or for-in/of target, `Object.assign/defineProperty/...`,
