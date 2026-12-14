@@ -18,7 +18,9 @@
  *
  * TRIPWIRES (`it.fails`) describe the required end state in terms of the OBSERVABLE contract (caller settlements, the
  * store, downloads), not of a mechanism, because the settlement policy is an owner decision (see below). They pass today
- * only because the behaviour is missing; flip them to `it` when a repair lands.
+ * only because the behaviour is missing; flip them to `it` when a repair lands. A tripwire makes no assertion about the
+ * settlements BEFORE the successful retry (when a failed attempt settles the caller is the policy choice below, and is
+ * pinned by the CONTROLs), so each one fails today only on the missing acknowledgment and passes under either repair.
  *
  * OWNER DECISION (not made here). Two compatible repairs: (A) per-attempt settlement: a successful retry notifies a
  * fresh per-attempt acknowledgment path owned by the useFile writer; (B) per-dialog settlement: the promise stays
@@ -300,7 +302,8 @@ describe('a successful retry after a failed attempt is acknowledged', () => {
       await mountDirtyDocument();
       const gate1 = await startExport();
       await fail(gate1);
-      expect(settlements).toEqual([null]);
+      // No assertion on the settlements here: when the first failure settles the caller is the owner's policy choice
+      // (A: at once, B: not until the dialog ends), pinned by the CONTROLs. The tripwire states the end state only.
 
       const gate2 = await pressSave();
       await succeed(gate2);
@@ -384,6 +387,22 @@ describe('a real edit between the captured export and its acknowledgment', () =>
     return rasterFinishers[before]!;
   };
 
+  it('CONTROL (raster): a failed attempt settles the caller once with null, downloads and acknowledges nothing, keeps the dialog', async () => {
+    await mountDirtyDocument();
+    const nameBefore = harness.store.fileName;
+    const finisher = await startRasterExport();
+    await act(async () => {
+      finisher.reject(new Error('raster encode failed'));
+    });
+    await flush();
+
+    expect(settlements).toEqual([null]);
+    expect(rasterFinishers).toHaveLength(1); // attempts
+    expect(harness.store.fileName).toBe(nameBefore);
+    expect(harness.store.hasUnsavedChanges).toBe(true);
+    expect(dialogIsOpen()).toBe(true);
+  });
+
   it('CONTROL (PSD): a real edit while the encode runs makes the export fail closed: caller null, nothing downloaded, still dirty', async () => {
     await mountDirtyDocument();
     markClean();
@@ -448,7 +467,8 @@ describe('a real edit between the captured export and its acknowledgment', () =>
         first.reject(new Error('raster encode failed'));
       });
       await flush();
-      expect(settlements).toEqual([null]);
+      // No assertion on the settlements here, for the reason given in the PSD tripwire above; the raster CONTROL
+      // pins what the first failure does today.
       const second = await retryRaster();
       await act(async () => {
         second.resolve();
