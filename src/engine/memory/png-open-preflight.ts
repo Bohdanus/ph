@@ -18,7 +18,8 @@
  * OUTCOMES (never a throw for any byte content, never a zero cost for anything that is not a complete header):
  *  - `png`          a complete, well-formed IHDR: width, height, `rgba8Bytes`.
  *  - `incomplete`   the bytes seen so far are a correct prefix of a PNG header; more are needed (`need` = 33).
- *  - `unsupported`  the bytes are not a PNG (a signature byte differs, or the file is empty-and-decided elsewhere).
+ *  - `unsupported`  the bytes are not a PNG: a signature byte that is present differs. An empty view is not decided
+ *                   here: it is `incomplete` (`have` 0), because no byte contradicts a PNG yet.
  *  - `invalid`      a PNG signature followed by a header that cannot be one (see `InvalidReason`).
  *
  * VALIDATION. This is the importer's header check: `src/contexts/png-header-check.ts` delegates to it, and PEWORK-289
