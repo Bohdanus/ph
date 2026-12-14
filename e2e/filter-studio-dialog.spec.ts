@@ -483,6 +483,8 @@ type Phase = {
   longestTaskMs: number;
   longTaskCount: number;
   longestFrameGapMs: number;
+  /** Where the longest gap began, in ms after OK, so the long animation frames around it can be read. */
+  longestFrameGapAtMs: number;
   frames: number;
   worst: string[];
 };
@@ -518,6 +520,9 @@ async function readProbe(page: Page) {
       longestTaskMs: Math.max(0, ...tasks.map((task) => task.duration)),
       longTaskCount: tasks.length,
       longestFrameGapMs: Math.max(0, ...gaps.map((gap) => gap.gap)),
+      longestFrameGapAtMs: Math.round(
+        gaps.reduce((a, b) => (b.gap > a.gap ? b : a), { start: probe.ok, gap: 0 }).start - probe.ok
+      ),
       frames: gaps.length,
       worst: [...tasks]
         .sort((a, b) => b.duration - a.duration)
@@ -539,10 +544,25 @@ async function readProbe(page: Page) {
   };
 }
 
+/**
+ * The long animation frames that explain a failure, short enough for a CI annotation to keep: the five longest in
+ * the whole run and every one that touches the worst gap between frames (a 333 ms gap whose neighbours are all
+ * slices of about 60 ms is then visibly not ours).
+ */
+function aroundWorstGap(slow: { start: number; duration: number; scripts: string[] }[], phase: Phase) {
+  const from = phase.longestFrameGapAtMs - 150;
+  const to = phase.longestFrameGapAtMs + phase.longestFrameGapMs + 150;
+  const compact = (entry: { start: number; duration: number; scripts: string[] }) =>
+    `+${entry.start} ms for ${entry.duration} ms (${entry.scripts.length} scripts, longest ${Math.max(0, ...entry.scripts.map((script) => Number.parseInt(script, 10)))} ms)`;
+  const longest = [...slow].sort((a, b) => b.duration - a.duration).slice(0, 5);
+  const near = slow.filter((entry) => entry.start + entry.duration >= from && entry.start <= to);
+  return `${slow.length} long animation frames; longest five: ${longest.map(compact).join('; ')}; around the worst gap: ${near.length ? near.map(compact).join('; ') : 'none'}`;
+}
+
 const summary = (name: string, phase: Phase) =>
   `${name} +${phase.startMs}..${phase.endMs} ms: longest long task ${Math.round(phase.longestTaskMs)} ms ` +
   `(${phase.longTaskCount} over 50 ms${phase.worst.length ? `: ${phase.worst.join(', ')}` : ''}), ` +
-  `longest gap between animation frames ${Math.round(phase.longestFrameGapMs)} ms over ${phase.frames} frames`;
+  `longest gap between animation frames ${Math.round(phase.longestFrameGapMs)} ms (began at +${phase.longestFrameGapAtMs} ms) over ${phase.frames} frames`;
 
 /** Cancel to the run stopped: a slice is about 10 ms, so this is loose for a machine that is busy. */
 const CANCEL_STOPS_WITHIN_MS = 3_000;
@@ -612,7 +632,7 @@ test.describe('12 MP: the page stays responsive while a filter runs', () => {
       });
       expect(seen.run.frames, `${run.label}: the page kept drawing frames while it ran`).toBeGreaterThan(20);
       const detail = (name: string, phase: Phase) =>
-        `${run.label}: ${summary(name, phase)}; long animation frames ${JSON.stringify(seen.slow)}`;
+        `${run.label}: ${summary(name, phase)}; ${aroundWorstGap(seen.slow, phase)}`;
       expect(seen.run.longestTaskMs, detail('run', seen.run)).toBeLessThan(BLOCK_LIMIT_MS);
       expect(seen.run.longestFrameGapMs, detail('run', seen.run)).toBeLessThan(BLOCK_LIMIT_MS);
       expect(seen.commit.longestTaskMs, detail('commit', seen.commit)).toBeLessThan(COMMIT_BLOCK_LIMIT_MS);
