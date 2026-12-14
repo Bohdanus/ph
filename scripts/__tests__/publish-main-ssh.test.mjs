@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
 import { describeTransport, publishMain } from '../publish-main.mjs';
 import {
+  destinationArgs,
   planKeepalive,
   probeSshConfig,
   resolveKeepalive,
@@ -244,6 +245,93 @@ describe.skipIf(process.platform === 'win32')('resolveKeepalive against a real r
   });
 });
 
+describe.skipIf(process.platform === 'win32')(
+  'the destination the probe asks about is the one Git passes to ssh (real git)',
+  () => {
+    /** What Git put on ssh's command line for this URL, between its own `-o SendEnv=GIT_PROTOCOL` and the remote command. */
+    const gitDestination = (fixture, url) => {
+      const before = fixture.calls().length;
+      spawnSync('git', ['-c', 'ssh.variant=ssh', 'ls-remote', url], {
+        cwd: fixture.work,
+        env: fixture.env,
+        encoding: 'utf8',
+      });
+      const made = fixture.calls().slice(before);
+      if (made.length === 0) return null; // Git refused the URL before any ssh call
+      const argv = [...made.at(-1).argv];
+      if (argv[0] === '-o' && argv[1] === 'SendEnv=GIT_PROTOCOL') argv.splice(0, 2);
+      return argv.slice(0, -1); // the last word is the remote command
+    };
+
+    const COMMON = [
+      'git@github.com:o/r.git',
+      'github.com:o/r.git',
+      'git@[2001:db8::1]:o/r.git',
+      '[::1]:r',
+      'ssh://git@github.com/o/r.git',
+      'ssh://git@github.com:2222/o/r.git',
+      'ssh://github.com/o/r.git',
+      'ssh://[::1]:2200/r',
+      'ssh://u@[2001:db8::1]/r',
+      'git+ssh://deploy@h.example:2022/r',
+      'ssh+git://h.example/r',
+      'user@host.example.com:path/to/repo.git',
+    ];
+    // Shapes where the WHATWG URL parser, or a naive split, disagrees with what Git hands to ssh.
+    const AWKWARD = [
+      'ssh://u:pw@host/r',
+      'ssh://u:pw@host:2200/r',
+      'ssh://u:@host/r',
+      'ssh://:pw@host/r',
+      'ssh://@host/r',
+      'ssh://u@/r',
+      'ssh://host:022/r',
+      'ssh://host:+22/r',
+      'ssh://host:0/r',
+      'ssh://host:/r',
+      'ssh://host:99999/r',
+      'ssh://host:65536/r',
+      'ssh://host:22:33/r',
+      'ssh://host%2e/r',
+      'ssh://u%40x@host/r',
+      'ssh://u%3Ap@host/r',
+      'ssh://host%00/r',
+      'ssh://host%0a/r',
+      'ssh://h\u00e9st/r',
+      'ssh://ho st/r',
+      'ssh://[::1/r',
+      'ssh://[fe80::1%25en0]/r',
+      'ssh://-x/r',
+      'ssh://-x@host/r',
+      'ssh://x@-host/r',
+      'ssh://HOST.Example:2200/r',
+      'ssh://host',
+      'ssh://u@h@host/r',
+      'a@b@host:p',
+      'host:',
+      'u:@host:p',
+      '[::1]:',
+    ];
+
+    it('is the very destination Git builds, or says nothing: never another one (the probe must ask about the real Host block)', () => {
+      const fixture = createFixture();
+      for (const url of [...COMMON, ...AWKWARD]) {
+        const mine = destinationArgs(url);
+        if (mine === null) continue;
+        expect(mine, url).toEqual(gitDestination(fixture, url));
+      }
+    });
+
+    it('still answers for every ordinary URL shape: the property above is not satisfied by saying nothing', () => {
+      const fixture = createFixture();
+      for (const url of COMMON) {
+        expect(destinationArgs(url), url).not.toBeNull();
+        expect(gitDestination(fixture, url), url).not.toBeNull();
+      }
+    });
+  }
+);
+
 describe.skipIf(process.platform === 'win32' || !HAS_OPENSSH)(
   'real OpenSSH answers ssh -G (the effectiveness proof)',
   () => {
@@ -304,6 +392,27 @@ describe.skipIf(process.platform === 'win32' || !HAS_OPENSSH)(
       expect(answer.stdout).toMatch(/^user deploy$/m);
       expect(answer.stdout).toMatch(/^hostname example\.invalid$/m);
       expect(answer.stdout).toMatch(/^port 2222$/m);
+    });
+
+    it('runs from the directory Git runs in: a relative -F names the same file, from anywhere else it names none', () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
+      roots.push(root);
+      writeFileSync(path.join(root, 'rel.cfg'), 'Host *\n  ServerAliveCountMax 9\n');
+      const input = { command: 'ssh -F rel.cfg', args: ['git@example.invalid'], env: process.env };
+      expect(probeSshConfig({ ...input, cwd: root }).status).toBe(0);
+      expect(probeSshConfig({ ...input, cwd: tmpdir() }).status).not.toBe(0);
+    });
+
+    it("evaluates the user's own Match exec for -G, as a connection would: said in the docs, so pinned here", () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
+      roots.push(root);
+      const marker = path.join(root, 'ran');
+      const file = path.join(root, 'config');
+      writeFileSync(file, `Match exec "touch ${marker}"\n  ServerAliveInterval 3\n`);
+      expect(
+        probeSshConfig({ command: `ssh -F "${file}"`, args: ['git@example.invalid'], env: process.env }).status
+      ).toBe(0);
+      expect(existsSync(marker)).toBe(true);
     });
 
     it('is unknown, not effective, when ssh itself refuses: an unreadable config file', () => {

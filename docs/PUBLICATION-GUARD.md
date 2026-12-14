@@ -80,9 +80,15 @@ but live connection is never closed by this policy.
   `secret: x` is redacted too.
 - The keepalive is PROVED, not assumed: OpenSSH keeps the first value it sees, so an appended option can lose to an
   earlier one in the same command. After deciding, the publisher runs the effective command with `-G` and the
-  destination Git would pass (`sh -c '<command> -G "$@"'`, offline, 10 s bound) and reports `effective per ssh -G (15s x 6)`,
+  destination Git would pass (`sh -c '<command> -G "$@"'`, from the directory Git runs in, 10 s per probe and 15 s for all
+  of them) and reports `effective per ssh -G (15s x 6)`,
   `INEFFECTIVE per ssh -G (interval 0s ...)` when an earlier setting wins, or `effectiveness unverified` when ssh cannot
-  say (never a claim). Ineffective is reported, not blocking: the publication was never safer by refusing. Every SSH
+  say (never a claim). `-G` opens no connection, but OpenSSH evaluates a `Match exec` of the user's configuration for it exactly as it would for
+  a connection (checked with the real client), and may resolve names when `CanonicalizeHostname` is on. The destination is
+  derived only for the ordinary shapes (alphanumeric user and host, a bracketed IPv6 address, a port of 1-65535 without a
+  leading zero); any other URL, such as userinfo with a colon, a percent-encoded or non-ASCII host, `:022` or `:99999`, is
+  `unverified` rather than a guess, because Git builds those arguments by its own rules (compared with real git on 1,550
+  URL shapes: no mismatch). Ineffective is reported, not blocking: the publication was never safer by refusing. Every SSH
   endpoint is asked (at most four); one without keepalive makes the verdict ineffective.
 - On a drop the origin ref is read back once, from the exact PUSH endpoint(s) (`git remote get-url --push --all origin`,
   each URL read with `ls-remote`; never the fetch URL), and decides: accepted (carry on to the mirror, no second push), unchanged

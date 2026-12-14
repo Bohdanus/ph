@@ -565,13 +565,48 @@ describe('is the keepalive effective? (PEWORK-268 acceptance: prove it, do not a
     expect(destinationArgs('git@github.com:o/r.git')).toEqual(['git@github.com']);
     expect(destinationArgs('github.com:o/r.git')).toEqual(['github.com']);
     expect(destinationArgs('git@[2001:db8::1]:o/r.git')).toEqual(['git@2001:db8::1']);
-    expect(destinationArgs('a@b@host:path')).toEqual(['a@b@host']);
     expect(destinationArgs('ssh://git@github.com/o/r.git')).toEqual(['git@github.com']);
     expect(destinationArgs('ssh://git@github.com:2222/o/r.git')).toEqual(['-p', '2222', 'git@github.com']);
-    expect(destinationArgs('git+ssh://u%40x@h.example/o/r')).toEqual(['u@x@h.example']);
+    expect(destinationArgs('git+ssh://deploy@h.example:2022/o/r')).toEqual(['-p', '2022', 'deploy@h.example']);
+    expect(destinationArgs('ssh+git://h.example/r')).toEqual(['h.example']);
+    expect(destinationArgs('ssh://u@[2001:db8::1]:65535/r')).toEqual(['-p', '65535', 'u@2001:db8::1']);
     expect(destinationArgs('ssh://[::1]:22/r')).toEqual(['-p', '22', '::1']);
     for (const none of ['https://h/r', '/tmp/r', 'ext::x', '', undefined, 7, 'ssh:///r']) {
       expect(destinationArgs(none), String(none)).toBeNull();
+    }
+  });
+
+  it('says nothing, rather than something else, for every shape where Git builds the destination in its own way', () => {
+    // each of these was found to differ between the URL standard's reading and what Git hands to ssh (real git, 1550 shapes)
+    for (const odd of [
+      'ssh://u:pw@host/r', // userinfo with a colon is passed whole, not split
+      'ssh://u:pw@host:2200/r',
+      'ssh://:pw@host/r',
+      'ssh://@host/r', // an empty user is kept as `@host`
+      'ssh://u@/r',
+      'ssh://host:022/r', // a port with a leading zero is passed as written
+      'ssh://host:0/r',
+      'ssh://host:+22/r',
+      'ssh://host:/r',
+      'ssh://host:99999/r', // not a port: part of the host name
+      'ssh://host:65536/r',
+      'ssh://host:22:33/r',
+      'ssh://host%2e/r', // percent-decoded by Git
+      'ssh://u%40x@host/r',
+      'ssh://host%00/r',
+      'ssh://host%0a/r',
+      'ssh://h\u00e9st/r', // not ASCII
+      'ssh://ho st/r',
+      'ssh://[::1/r',
+      'ssh://[fe80::1%25en0]/r', // a zone
+      'ssh://-x/r', // Git refuses these before running ssh
+      'ssh://-x@host/r',
+      'ssh://x@-host/r',
+      'ssh://host', // no path: Git does not run ssh
+      'a@b@host:p', // scp-like with two @
+      '-x@host:p',
+    ]) {
+      expect(destinationArgs(odd), odd).toBeNull();
     }
   });
 
@@ -583,7 +618,9 @@ describe('is the keepalive effective? (PEWORK-268 acceptance: prove it, do not a
       countMax: 6,
     });
     // what ssh is asked: the command Git will run, the destination, and the environment Git will run it in
-    expect(asked).toEqual([{ command: 'ssh -4', args: ['git@github.com'], env: { A: '1' } }]);
+    expect(asked).toEqual([
+      { command: 'ssh -4', args: ['git@github.com'], env: { A: '1' }, cwd: undefined, timeoutMs: 10_000 },
+    ]);
   });
 
   it('is INEFFECTIVE when an earlier setting wins: a zero interval, or a zero miss count, whatever was appended', () => {
@@ -628,6 +665,22 @@ describe('is the keepalive effective? (PEWORK-268 acceptance: prove it, do not a
         probe: later.probe,
       })
     ).toEqual({ status: 'ineffective', interval: 15, countMax: 0 });
+  });
+
+  it('asks from the directory Git runs in, and gives every probe what is left of one shared budget: a hang cannot hold the lease', () => {
+    const urls = Array.from({ length: 4 }, (_, i) => `git@host${i}.example:o/r.git`);
+    let clock = 1_000;
+    const asked = [];
+    const probe = (input) => {
+      asked.push(input);
+      clock += 6_000; // each answer takes six seconds
+      return { status: 0, stdout: OUT(15, 6) };
+    };
+    const result = verifyEffectiveKeepalive({ command: 'ssh', urls, env: {}, cwd: '/repo', probe, now: () => clock });
+    // 15 s in all: 10 s for the first (the per-probe bound), 9 s, 3 s, and none for the fourth, which is not asked
+    expect(asked.map((a) => a.timeoutMs)).toEqual([10_000, 9_000, 3_000]);
+    expect(asked.every((a) => a.cwd === '/repo')).toBe(true);
+    expect(result).toEqual({ status: 'unknown', interval: null, countMax: null });
   });
 
   it('asks about at most four distinct endpoints: the report is a verdict, not an inventory', () => {
@@ -685,6 +738,7 @@ describe('is the keepalive effective? (PEWORK-268 acceptance: prove it, do not a
       const extended = resolve(answers(), { probe });
       expect(extended).toMatchObject({ applied: true, effective: { status: 'effective', interval: 15, countMax: 6 } });
       expect(asked[0].command).toBe(`ssh ${KEEP}`);
+      expect(asked[0].cwd).toBe('/repo');
 
       const had = resolve(answers({ 'config --get core.sshCommand': KEEPALIVE_SSH_COMMAND }), { probe });
       expect(had).toMatchObject({ applied: false, code: 'already-configured', effective: { status: 'effective' } });

@@ -223,15 +223,31 @@ export function resolveKeepalive(input) {
     const command = plan.applied ? plan.env.GIT_SSH_COMMAND : plan.code === 'already-configured' ? plan.command : null;
     if (typeof probe !== 'function' || command === null) return plan;
     const { command: _kept, ...reported } = plan;
-    return { ...reported, effective: verifyEffectiveKeepalive({ command, urls: urls.filter(isSshUrl), env, probe }) };
+    return {
+      ...reported,
+      effective: verifyEffectiveKeepalive({ command, urls: urls.filter(isSshUrl), env, cwd, probe }),
+    };
   } catch (error) {
     return notApplied('resolve-error', `could not determine the SSH command: ${sanitizeFailure(error)}`);
   }
 }
 
+// Characters this module is willing to claim about. Git passes a URL's host through percent-decoding, a split at the
+// first colon, port parsing of its own (`:022` is passed as written, `:99999` stays part of the host name) and
+// verbatim userinfo, and these rules are not those of the URL standard. Whatever is not plainly one of the ordinary
+// shapes below is "cannot tell", never a guess about which Host block ssh would match.
+const DEST_USER = '[A-Za-z0-9][A-Za-z0-9._+-]*';
+const DEST_HOST = '[A-Za-z0-9][A-Za-z0-9.-]*';
+const DEST_V6 = '\\[([0-9A-Fa-f:.]+)\\]';
+const DEST_PORT = '([1-9][0-9]{0,4})';
+const SCP_DESTINATION = new RegExp(`^(?:(${DEST_USER})@)?(?:(${DEST_HOST})|${DEST_V6}):`);
+const URL_AUTHORITY = new RegExp(`^(?:(${DEST_USER})@)?(?:(${DEST_HOST})|${DEST_V6})(?::${DEST_PORT})?$`);
+
 /**
- * What `ssh` itself would be given for a URL: the `[user@]host` Git puts on the command line and the port of an
- * `ssh://` URL. Null when it cannot be told.
+ * What `ssh` itself would be given for a URL: the `[user@]host` Git puts on the command line and, for an `ssh://` URL,
+ * its `-p port`. Only the ordinary shapes are answered (alphanumeric user and host, a bracketed IPv6 address, a port
+ * from 1 to 65535 written without a leading zero); every other URL is null, because a wrong destination would make the
+ * probe describe another `Host` block than the one the push uses. Checked against real Git in publish-main-ssh.test.mjs.
  * @returns {string[] | null} the arguments for `ssh -G`
  */
 export function destinationArgs(url) {
@@ -239,21 +255,24 @@ export function destinationArgs(url) {
   const scheme = URL_SCHEME.exec(url);
   if (scheme) {
     if (!SSH_SCHEMES.has(scheme[1])) return null;
-    try {
-      const parsed = new URL(`ssh://${url.slice(scheme[0].length)}`);
-      const host = parsed.hostname.replace(/^\[|\]$/g, '');
-      if (host === '') return null;
-      const user = parsed.username === '' ? '' : `${decodeURIComponent(parsed.username)}@`;
-      return [...(parsed.port === '' ? [] : ['-p', parsed.port]), `${user}${host}`];
-    } catch {
-      return null;
-    }
+    const rest = url.slice(scheme[0].length);
+    const slash = rest.indexOf('/');
+    // no path: Git does not run ssh for it
+    const match = slash < 0 ? null : URL_AUTHORITY.exec(rest.slice(0, slash));
+    if (match === null) return null;
+    const [, user, host, v6, port] = match;
+    if (port !== undefined && Number(port) > 65535) return null;
+    return [...(port === undefined ? [] : ['-p', port]), `${user === undefined ? '' : `${user}@`}${host ?? v6}`];
   }
-  const bracketed = /^(.*@)?\[([^\]]+)\]:/.exec(url);
-  if (bracketed) return [`${bracketed[1] ?? ''}${bracketed[2]}`];
-  const colon = url.indexOf(':');
-  return colon > 0 ? [url.slice(0, colon)] : null;
+  const match = SCP_DESTINATION.exec(url);
+  if (match === null) return null;
+  const [, user, host, v6] = match;
+  return [`${user === undefined ? '' : `${user}@`}${host ?? v6}`];
 }
+
+/** One probe, and every probe made for one decision together, are bounded: a hanging `ssh -G` must not hold the lease. */
+const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_BUDGET_MS = 15_000;
 
 /** The two keepalive settings out of `ssh -G` output (lower-case keys, one per line); null when a line is absent. */
 export function parseEffectiveKeepalive(stdout) {
@@ -266,12 +285,22 @@ export function parseEffectiveKeepalive(stdout) {
 
 /**
  * Ask OpenSSH what it would use, without connecting: the command Git would run, with `-G` and the destination, under
- * the same shell Git uses. Never throws; a failure is {status: null}.
+ * the same shell Git uses and from the directory Git runs in (a relative `-F` means the same file). OpenSSH evaluates
+ * the user's own `Match exec` commands for `-G` as it would for a connection (checked), and may resolve names when
+ * `CanonicalizeHostname` is on; it opens no connection. Never throws; a failure is {status: null}.
  * @returns {{ status: number | null; stdout: string }}
  */
-export function probeSshConfig({ command, args, env = process.env, timeoutMs = 10_000, spawn = spawnSync }) {
+export function probeSshConfig({
+  command,
+  args,
+  env = process.env,
+  cwd,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  spawn = spawnSync,
+}) {
   try {
     const result = spawn('sh', ['-c', `${command} -G "$@"`, 'sh', ...args], {
+      cwd,
       env,
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -293,14 +322,17 @@ export function probeSshConfig({ command, args, env = process.env, timeoutMs = 1
  * one endpoint without it makes it ineffective; anything that cannot be read is unknown, never a claim.
  * @returns {{ status: 'effective' | 'ineffective' | 'unknown'; interval: number | null; countMax: number | null }}
  */
-export function verifyEffectiveKeepalive({ command, urls, env, probe }) {
+export function verifyEffectiveKeepalive({ command, urls, env, cwd, probe, now = Date.now }) {
   const unknown = { status: 'unknown', interval: null, countMax: null };
   try {
     const results = [];
+    const deadline = now() + PROBE_BUDGET_MS;
     for (const url of [...new Set(urls)].slice(0, 4)) {
       const args = destinationArgs(url);
       if (args === null) return unknown;
-      const answer = probe({ command, args, env });
+      const timeoutMs = Math.min(PROBE_TIMEOUT_MS, deadline - now());
+      if (timeoutMs <= 0) return unknown;
+      const answer = probe({ command, args, env, cwd, timeoutMs });
       if (answer.status !== 0) return unknown;
       const { interval, countMax } = parseEffectiveKeepalive(answer.stdout);
       if (interval === null || countMax === null) return unknown;
