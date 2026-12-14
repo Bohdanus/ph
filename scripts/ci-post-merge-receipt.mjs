@@ -50,7 +50,7 @@ const ruleValid = (r) =>
   isObj(r) &&
   typeof r.id === 'string' &&
   Array.isArray(r.match) &&
-  r.match.every((m) => typeof m === 'string') &&
+  r.match.every((m) => typeof m === 'string' && m !== '') &&
   Array.isArray(r.requires) &&
   r.requires.length > 0 &&
   r.requires.every((q) => isObj(q) && typeof q.kind === 'string' && isCount(q.count));
@@ -198,9 +198,13 @@ function evaluateAttempt(obs, ctx) {
 
   const missing = IDENTITY.filter((k) => run[k] === undefined || run[k] === null || run[k] === '');
   if (!Number.isFinite(base.runId)) missing.push('id');
-  if (!Number.isFinite(attempt) || (run.run_attempt ?? run.attempt) == null) missing.push('run_attempt');
+  if ((run.run_attempt ?? run.attempt) == null) missing.push('run_attempt');
   if (missing.length > 0) {
     reasons.push(`run-identity-missing:${[...new Set(missing)].sort(sortStr).join(',')}`);
+    return finish('incomplete');
+  }
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    reasons.push('run-attempt-invalid');
     return finish('incomplete');
   }
   const q = quarantineReason(run, ctx);
