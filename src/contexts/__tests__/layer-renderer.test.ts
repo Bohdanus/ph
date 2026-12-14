@@ -712,6 +712,83 @@ describe('drawLayerSource', () => {
     );
   });
 
+  // The scale is the DESTINATION's (the context being painted into carries it), not the one the layer recorded when it
+  // was committed. History replay builds a layer at `source.backingScale ?? dpr`, so the two agree only when the layer
+  // is painted at the DPR it was committed at; after a browser zoom or a monitor change they differ, and this path
+  // follows the canvas. The pairs are [destination, recorded]: 1 and 2 plus the fractional DPRs where a canvas sized
+  // with Math.ceil(size * scale) is not what rounding the scale would give.
+  it.each([
+    [1, 2],
+    [2, 1],
+    [1.25, 2],
+    [1.5, 1],
+    [1.75, 1.5],
+    [3, 2],
+  ])(
+    'rematerializes a promoted text layer at destination scale %s, whatever scale it recorded (%s)',
+    (destination, recorded) => {
+      const processor = vi
+        .spyOn(toolProcessors.text, 'imageProcessor')
+        .mockImplementation(({ size, backingScale = 1 }) => () => [
+          {
+            width: Math.ceil(size.width * backingScale),
+            height: Math.ceil(size.height * backingScale),
+          } as OffscreenCanvas,
+        ]);
+      const ctx = {
+        save: vi.fn(),
+        restore: vi.fn(),
+        drawImage: vi.fn(),
+        filter: 'none',
+      } as unknown as CanvasRenderingContext2D;
+      const position = { x: 4, y: 6, width: 245, height: 87 };
+      const layer: Layer = {
+        id: 'text',
+        name: 'Text',
+        isBedrock: false,
+        bitmap: { width: 1, height: 1 } as ImageBitmap,
+        tmpCanvas: null,
+        visible: true,
+        opacity: 1,
+        locked: false,
+        blendMode: 'source-over',
+        order: 1,
+        pos: position,
+        presentationBounds: null,
+        operations: [],
+        source: {
+          kind: 'tool',
+          pos: position,
+          backingScale: recorded,
+          args: {
+            toolName: 'text',
+            align: 'left',
+            bold: false,
+            color: '#000000',
+            fontFamily: 'Arial',
+            fontSize: 24,
+            italic: false,
+            lineHeight: 1.2,
+            rect: { x1: 10, y1: 5, x2: 90, y2: 35 },
+          },
+        },
+      };
+
+      expect(drawLayerSource(ctx, layer, position, undefined, false, destination)).toBe(true);
+      expect(processor).toHaveBeenCalledExactlyOnceWith({ size: position, backingScale: destination });
+      expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          width: Math.ceil(245 * destination),
+          height: Math.ceil(87 * destination),
+        }),
+        4,
+        6,
+        245,
+        87
+      );
+    }
+  );
+
   it('renders a committed shape at its preview bounds through a non-zero frame', () => {
     const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor');
     const ctx = makeMockCtx();
