@@ -86,6 +86,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                             | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
 | [`implementation/ph-matting-knn.md`](implementation/ph-matting-knn.md)                                     | Non-local KNN soft anchors for the matting solver (PEWORK-296): loop baseline, model, cost, audit    |
 | [`implementation/ph-fade.md`](implementation/ph-fade.md)                                                   | Fade arithmetic (PEWORK-249a): blend-then-mask utility, mode list, rounding, what is not built       |
+| [`implementation/ph-tonal-preview-cost.md`](implementation/ph-tonal-preview-cost.md)                       | Measured live-preview cost of the tonal tools and Sponge (PEWORK-397); decision deferred             |
 | [`implementation/ph-decode-entrypoints.md`](implementation/ph-decode-entrypoints.md)                       | Decode audit (PEWORK-211): 8-bit decode sites by open, drop and paste; what a 16-bit file meets      |
 | [`implementation/ph-gpu-verification-harness.md`](implementation/ph-gpu-verification-harness.md)           | Headless GPU harness (PEWORK-213): launch profiles, tolerance tiers, charts, leak audit, gaps        |
 | [`implementation/ph-budget-profiles.md`](implementation/ph-budget-profiles.md)                             | Configured memory budgets, bounded residency, reservations and work scheduling (first slice, no GPU) |
