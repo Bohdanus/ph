@@ -35,6 +35,9 @@ import { assertPsf, psfOrigin, type Psf } from './psf.ts';
 export type BoundaryMode = 'periodic' | 'replicate' | 'reflect' | 'zero';
 export type ConvolutionMode = 'convolution' | 'correlation';
 
+const BOUNDARY_MODES: readonly BoundaryMode[] = ['periodic', 'replicate', 'reflect', 'zero'];
+const CONVOLUTION_MODES: readonly ConvolutionMode[] = ['convolution', 'correlation'];
+
 /**
  * Maps any integer index to an in-range index for the boundary model, or -1 for `zero` outside the
  * image. `n` must be >= 1.
@@ -54,6 +57,10 @@ export const resolveBoundaryIndex = (i: number, n: number, boundary: BoundaryMod
       const m = ((i % period) + period) % period;
       return m < n ? m : period - 1 - m;
     }
+    default:
+      // Not one of the four models (a JavaScript caller, a cast, a stale string): refuse it. Returning undefined would be
+      // stored as 0 by an Int32Array and silently read column 0 / row 0 for every pixel past the edge.
+      throw new RangeError(`unknown boundary model ${String(boundary)}`);
   }
 };
 
@@ -91,12 +98,19 @@ export interface Convolve2dOptions {
   readonly passthroughChannels?: readonly number[];
 }
 
-/** Direct 2-D convolution or correlation of an interleaved Float32 image with a PSF. */
+/**
+ * Direct 2-D convolution or correlation of an interleaved Float32 image with a PSF. An omitted `boundary` or `mode` takes
+ * its default; any other value outside the supported sets (null and the empty string included) is a RangeError.
+ */
 export const convolve2d = (img: FloatImage, psf: Psf, opts: Convolve2dOptions = {}): FloatImage => {
   assertImageShape(img);
   assertPsf(psf);
-  const boundary = opts.boundary ?? 'periodic';
-  const mode = opts.mode ?? 'convolution';
+  // Only an omitted option (undefined) takes the default; null, '' and any other value are refused, before any flag,
+  // index table or output is built.
+  const boundary = opts.boundary === undefined ? 'periodic' : opts.boundary;
+  const mode = opts.mode === undefined ? 'convolution' : opts.mode;
+  if (!BOUNDARY_MODES.includes(boundary)) throw new RangeError(`unknown boundary ${String(boundary)}`);
+  if (!CONVOLUTION_MODES.includes(mode)) throw new RangeError(`unknown mode ${String(mode)}`);
   const { width, height, channels } = img;
   const flags = passthroughFlags(channels, opts.passthroughChannels);
   const ox = psfOrigin(psf.width);

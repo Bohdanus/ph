@@ -447,6 +447,20 @@ describe('describeCoverage: what a green run actually verified (PEWORK-366)', ()
     expect(report.class).toBe('gpu');
     expect(report.gpuEvidence).toContain('no adapter record');
     expect(report.gpuEvidence).toContain('no-adapter');
+    // the note must not claim an adapter that the run does not have (PEMSG-1882)
+    expect(report.note).toContain('no adapter record');
+    expect(report.note).toContain('unverified');
+    expect(report.note).toContain('nothing here is a hardware claim');
+    expect(report.note).not.toContain('adapter named here');
+    // with a record the same class keeps the note that points at it
+    expect(coverage([gpu()]).note).toContain('adapter named here');
+    expect(coverage([gpu()]).note).not.toContain('unverified');
+  });
+
+  it('a missing adapter record changes the note only of a run whose required checks include a GPU one', () => {
+    for (const checks of [[], [advisory(1)], [cpu()], [cpu(), cpu(1, { check: 'broken' })], [gpu(1)]]) {
+      expect(coverage(checks, { adapter: NO_ADAPTER }).note).toBe(coverage(checks).note);
+    }
   });
 
   it('says in one line what the class means, and the line never promises more than the class', () => {

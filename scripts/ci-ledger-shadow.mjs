@@ -161,6 +161,11 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
   const a = artifact?.analysis ?? artifact;
   if (!a?.run?.id) throw new Error('observer artifact has no run.id');
   const run = a.run;
+  // The observer's fallback receipt carries only an id, sha and attempt: it is not an observation.
+  if (a.status === 'diagnosis-unavailable')
+    throw new Error('observer artifact is a diagnosis-unavailable fallback receipt');
+  const missing = ['conclusion', 'head_sha', 'head_branch', 'event'].filter((k) => String(run[k] ?? '').trim() === '');
+  if (missing.length > 0) throw new Error(`observer artifact run identity missing: ${missing.join(',')}`);
   return {
     run: {
       id: Number(run.id),
@@ -310,7 +315,7 @@ export function planLedger(input) {
     const prior = seen.get(key);
     if (!prior) {
       seen.set(key, o);
-    } else if (prior.run.conclusion == null && o.run.conclusion != null) {
+    } else if (!prior.run.conclusion && Boolean(o.run.conclusion)) {
       seen.set(key, o);
       findings.push({ kind: 'duplicate-observation', run: o.run.id, attempt: o.run.attempt, kept: 'final-conclusion' });
     } else {
@@ -570,10 +575,10 @@ function advanceWatermark({ from, expected, latestObs, coverageByRun, knownRuns,
 // ---------------------------------------------------------------------------
 // CLI: plan only. `node scripts/ci-ledger-shadow.mjs plan --repo R --workflow-id N a.json [b.json...]`
 // ---------------------------------------------------------------------------
-function main(argv) {
+export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   const [cmd, ...rest] = argv;
   if (cmd !== 'plan') {
-    process.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
+    io.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
     return 2;
   }
   let repo;
@@ -585,12 +590,45 @@ function main(argv) {
     else files.push(rest[i]);
   }
   if (!repo || !Number.isFinite(workflowId) || files.length === 0) {
-    process.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
+    io.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
     return 2;
   }
-  const observations = files.map((f) => observationFromArtifact(JSON.parse(readFileSync(f, 'utf8'))));
-  process.stdout.write(`${JSON.stringify(planLedger({ repo, workflowId, observations }), null, 2)}\n`);
+  const artifacts = files.map((f) => {
+    try {
+      return { name: f, text: readFileSync(f, 'utf8') };
+    } catch (e) {
+      return { name: f, text: null, error: `unreadable: ${e.code ?? e.message}` };
+    }
+  });
+  const result = planFromArtifacts({ repo, workflowId, artifacts });
+  io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (result.refusedArtifacts.length > 0) {
+    for (const r of result.refusedArtifacts) io.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
+    return 1;
+  }
   return 0;
+}
+
+/**
+ * Plan from raw artifact texts. An artifact that cannot be an observation (unreadable,
+ * not JSON, the observer's fallback receipt, missing identity) is refused by name and
+ * reason, the valid ones are still planned, and the plan is marked `complete: false`.
+ * @param {{repo:string, workflowId:number, artifacts:Array<{name:string, text:string|null, error?:string}>}} input
+ */
+export function planFromArtifacts({ repo, workflowId, artifacts }) {
+  const observations = [];
+  const refusedArtifacts = [];
+  for (const a of artifacts) {
+    try {
+      if (a.text == null) throw new Error(a.error ?? 'unreadable');
+      observations.push(observationFromArtifact(JSON.parse(a.text)));
+    } catch (e) {
+      refusedArtifacts.push({ artifact: a.name, reason: e.message });
+    }
+  }
+  const plan = planLedger({ repo, workflowId, observations });
+  for (const r of refusedArtifacts) plan.findings.push({ kind: 'artifact-refused', ...r });
+  return { ...plan, complete: refusedArtifacts.length === 0, refusedArtifacts };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

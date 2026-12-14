@@ -754,6 +754,85 @@ describe('D02: names, modes, binaries and unusual repositories give exact covera
     }
   );
 
+  /**
+   * A `git` that runs the real one and rewrites only the output of `diff-tree --raw` (or `--numstat`), so the dossier
+   * meets a cut or garbled stream exactly as it would from a git whose output was cut short.
+   */
+  function gitRewritingDiffTree(rewrite) {
+    const directory = temporaryDirectory();
+    const script = join(directory, 'rewrite.mjs');
+    writeFileSync(
+      script,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        'const args = process.argv.slice(2);',
+        "const result = spawnSync('git', args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });",
+        "const kind = args.includes('diff-tree') ? (args.includes('--raw') ? 'raw' : args.includes('--numstat') ? 'numstat' : null) : null;",
+        `const rewrite = ${rewrite};`,
+        'process.stdout.write(kind === null ? result.stdout : rewrite(kind, result.stdout));',
+        'process.stderr.write(result.stderr);',
+        'process.exit(result.status ?? 1);',
+        '',
+      ].join('\n')
+    );
+    const wrapper = join(directory, 'git-rewriting-diff-tree');
+    writeFileSync(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    return wrapper;
+  }
+
+  describe.skipIf(IS_WINDOWS)('a diff-tree stream that is cut short or malformed', () => {
+    it('a good stream through the same wrapper stays complete with no hold (the control)', () => {
+      const { repo, F1, M1 } = forkFixture();
+      const result = collect(repo, M1, F1, { gitPath: gitRewritingDiffTree('(kind, bytes) => bytes') });
+      expect(result.manifest.status).toBe('complete');
+      expect(holdCodes(result)).toEqual([]);
+      expect(semanticOf(result).tipDelta.status).toBe('complete');
+      expect(semanticOf(result).featureDelta.status).toBe('complete');
+    });
+
+    it('a raw stream that lost its last byte is an inventory-mismatch hold, never a complete dossier', () => {
+      const { repo, F1, M1 } = forkFixture();
+      const cut = gitRewritingDiffTree(
+        "(kind, bytes) => (kind === 'raw' ? bytes.subarray(0, bytes.length - 1) : bytes)"
+      );
+      const result = collect(repo, M1, F1, { gitPath: cut });
+      expect(result.manifest.status).toBe('hold');
+      expect(semanticOf(result).holds).toContainEqual({
+        code: 'inventory-mismatch',
+        detail: 'git output is not NUL-terminated, so it was cut short',
+      });
+      expect(semanticOf(result).tipDelta.status).toBe('unknown');
+      expect(semanticOf(result).featureDelta.status).toBe('unknown');
+    });
+
+    it('a numstat stream that is not a numstat record is an inventory-mismatch hold', () => {
+      const { repo, F1, M1 } = forkFixture();
+      const garbled = gitRewritingDiffTree(
+        "(kind, bytes) => (kind === 'numstat' ? Buffer.from('not a record\\0') : bytes)"
+      );
+      const result = collect(repo, M1, F1, { gitPath: garbled });
+      expect(result.manifest.status).toBe('hold');
+      expect(semanticOf(result).holds).toContainEqual({
+        code: 'inventory-mismatch',
+        detail: 'unexpected numstat record at token 0',
+      });
+      expect(semanticOf(result).tipDelta.status).toBe('unknown');
+      expect(semanticOf(result).featureDelta.status).toBe('unknown');
+    });
+
+    it('a stream that parses but disagrees between raw and numstat is an inventory-mismatch hold', () => {
+      const { repo, F1, M1 } = forkFixture();
+      const empty = gitRewritingDiffTree("(kind, bytes) => (kind === 'numstat' ? Buffer.alloc(0) : bytes)");
+      const result = collect(repo, M1, F1, { gitPath: empty });
+      expect(result.manifest.status).toBe('hold');
+      expect(semanticOf(result).holds).toContainEqual({
+        code: 'inventory-mismatch',
+        detail: 'raw and numstat disagree on the number of entries',
+      });
+    });
+  });
+
   it('a scope never covers a path that is not text: it is outside, by its exact bytes', () => {
     const { repo, base, candidate } = unusualFixture();
     const everythingElse = collect(repo, base, candidate)

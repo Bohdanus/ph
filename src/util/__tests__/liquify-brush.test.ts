@@ -860,6 +860,20 @@ describe('push work budget', () => {
     expect(fieldHash(field)).toBe('1:70c9e3e2');
   });
 
+  it('pins the work limit at exactly 2^27 and admits a plan of exactly that many window pixels', () => {
+    expect(LIQUIFY_MAX_PUSH_WORK_PIXELS).toBe(2 ** 27);
+    // Radius 1019: ceil(2038) + 2 * 4 + 2 = 2048 px a side, so 32 substeps plan exactly 2^27 pixels.
+    const exact = pushDab({ x: -1e6, y: 0 }, stepFor(31.5, 1019), 1019);
+    expect(planLiquifyPush(exact)).toEqual({ substeps: 32, workPixels: 2 ** 27 });
+    // The drag is far outside the 8 px document, so every window is skipped and the call is cheap.
+    const field = new SparseDisplacementField();
+    expect(() => applyLiquifyDab(field, exact, { bounds: { width: 8, height: 8 } })).not.toThrow();
+    // One more substep plans 2^27 + 2^22 pixels and is refused.
+    const over = pushDab({ x: -1e6, y: 0 }, stepFor(32.5, 1019), 1019);
+    expect(planLiquifyPush(over)).toEqual({ substeps: 33, workPixels: 2 ** 27 + 2 ** 22 });
+    expect(() => applyLiquifyDab(field, over, { bounds: { width: 8, height: 8 } })).toThrow(LiquifyPushBudgetError);
+  });
+
   it.each([
     ['one substep over LIQUIFY_MAX_PUSH_SUBSTEPS', { x: 10.25, y: 20 }, LIQUIFY_MAX_PUSH_SUBSTEPS + 0.5, 0.5],
     ['one substep over LIQUIFY_MAX_PUSH_WORK_PIXELS', { x: -60000, y: 32 }, 3043.5, 100],

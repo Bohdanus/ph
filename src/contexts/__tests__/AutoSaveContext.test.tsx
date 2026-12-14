@@ -1172,6 +1172,22 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(saveAutosaveMock).not.toHaveBeenCalled();
   });
 
+  it('PEWORK-66: the saving indicator stays down while the recovery hold blocks the write', async () => {
+    vi.useFakeTimers();
+    loadAutosaveMock.mockReturnValueOnce(new Promise(() => {}));
+    const { api } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    // Well past the debounce and the minimum interval: nothing is being saved, so nothing may say it is.
+    for (let second = 0; second < 6; second += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(api.pendingAutosave).toBe(false);
+    }
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+  });
+
   it('PEWORK-66 liveness: work made during the check is saved once the check finds no copy', async () => {
     vi.useFakeTimers();
     const check = deferredCheck();

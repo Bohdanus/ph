@@ -399,6 +399,103 @@ describe('planReceipt: fail-closed hardening', () => {
     expect(plan({ observations: [c1, c2] })).toEqual(plan({ observations: [c2, c1] }));
   });
 
+  it('review findings: duplicates differing only in a judged identity field conflict (PEWORK-285)', () => {
+    for (const over of [
+      { event: 'workflow_dispatch' },
+      { workflow_id: WF + 1 },
+      { repository_full_name: 'other/ph' },
+      { head_repository_full_name: 'fork/ph' },
+    ]) {
+      const a = plan({ observations: [obs(), obs(over)] });
+      const b = plan({ observations: [obs(over), obs()] });
+      expect(a).toEqual(b);
+      expect(a.findings[0].type).toBe('conflicting-duplicate');
+      expect(a.current.verdict).toBe('incomplete');
+    }
+  });
+
+  it('review findings: a duplicate rule id is an invalid contract, never first-wins (PEWORK-285)', () => {
+    const dup = [
+      ...rules,
+      { id: rules[0].id, match: rules[0].match, requires: [{ kind: 'job', name: 'must-exist-job', count: 1 }] },
+    ];
+    const r = plan({ rules: dup });
+    expect(r.current.verdict).toBe('incomplete');
+    expect(r.current.reasons).toContain(`duplicate-rule-id:${rules[0].id}`);
+    expect(plan({ rules }).current.reasons.some((x) => x.startsWith('duplicate-rule-id'))).toBe(false);
+  });
+
+  it('review findings: a run with no attempt field and a non-string rule pattern fail closed (PEWORK-285)', () => {
+    const noAttempt = obs({ attempt: 2 });
+    delete noAttempt.run.run_attempt;
+    const r = plan({ observations: [noAttempt] });
+    expect(r.current.verdict).not.toBe('verified');
+    expect(r.receipts[0].reasons).toContain('run-identity-missing:run_attempt');
+    const bad = [{ id: 'x', match: [5], requires: [{ kind: 'job', name: 'a', count: 1 }] }];
+    expect(() => plan({ rules: bad })).not.toThrow();
+    expect(plan({ rules: bad }).current.reasons).toContain('invalid-rule:x');
+  });
+
+  it('review findings: throwing injected helpers and a non-array observation list fail closed (PEWORK-285)', () => {
+    const boom = () => {
+      throw new Error('git unavailable');
+    };
+    const rev = plan({ isReverted: boom });
+    expect(rev.current.verdict).toBe('incomplete');
+    expect(rev.current.reasons).toContain('revert-status-unknown');
+    const anc = plan({ isAncestor: boom });
+    expect(anc.current.verdict).toBe('incomplete');
+    expect(anc.current.reasons).toContain('batch-not-published');
+    const desc = plan({
+      isAncestor: boom,
+      observations: [obs({ sha: NEXT })],
+      batch: batch({ originMainSha: NEXT, mirrorMainSha: NEXT }),
+    });
+    expect(desc.current.verdict).toBe('incomplete');
+    const notList = plan({ observations: { 0: obs() } });
+    expect(notList.current.verdict).toBe('incomplete');
+    expect(notList.current.reasons).toContain('observations-invalid');
+  });
+
+  it('review findings: a 9th e2e shard is unexpected-jobs and blocks verification (PEWORK-285)', () => {
+    const ninth = {
+      name: 'e2e (linux, ubuntu-latest, 9, 8, 40, npm run test:e2e:install)',
+      conclusion: 'success',
+      status: 'completed',
+      labels: [],
+    };
+    const r = plan({ observations: [obs({ jobList: jobs({ extra: [ninth] }) })] });
+    expect(r.current.verdict).not.toBe('verified');
+    const statuses = r.receipts[0].invariants.flatMap((i) => i.requires.map((q) => q.status));
+    expect(statuses).toContain('unexpected-jobs');
+  });
+
+  it('review findings: an OLDER in-flight run never gates a newer decided one (PEWORK-285)', () => {
+    const older = obs({ id: 900, status: 'in_progress', conclusion: null });
+    const newer = obs({ id: 1000 });
+    expect(plan({ observations: [older, newer] }).current.verdict).toBe('verified');
+    // an older attempt of the same run still running does not gate a decided newer attempt
+    const a1 = obs({ id: 1000, attempt: 1, status: 'in_progress', conclusion: null });
+    const a2 = obs({ id: 1000, attempt: 2 });
+    expect(plan({ observations: [a1, a2] }).current.verdict).toBe('verified');
+    // control: a NEWER run in flight does gate
+    const later = obs({ id: 1100, status: 'in_progress', conclusion: null });
+    expect(plan({ observations: [newer, later] }).current.verdict).toBe('pending');
+  });
+
+  it('review findings: only an integer attempt >= 1 can verify, and an empty rule pattern is invalid (PEWORK-285)', () => {
+    for (const bad of [0, '', -1, 1.5, 'abc', ' ', true, '1.0', ' 2 ', '0x2', [2], '01', '+2']) {
+      const r = plan({ observations: [obs({ attempt: bad })] });
+      expect(r.current.verdict, `attempt ${JSON.stringify(bad)}`).not.toBe('verified');
+      expect(r.receipts[0].reasons).toContain('run-attempt-invalid');
+    }
+    expect(plan({ observations: [obs({ attempt: 3 })] }).current.verdict).toBe('verified');
+    expect(plan({ observations: [obs({ attempt: '2' })] }).current.verdict).toBe('verified');
+    expect(plan({ observations: [obs({ attempt: '10' })] }).current.verdict).toBe('verified');
+    const empty = [{ id: 'e', match: [''], requires: [{ kind: 'job', name: 'a', count: 1 }] }];
+    expect(plan({ rules: empty }).current.reasons).toContain('invalid-rule:e');
+  });
+
   it('malformed input fails closed instead of throwing', () => {
     expect(() => plan({ observations: [obs({ jobList: [null, j('CI checks')] })] })).not.toThrow();
     expect(plan({ observations: [obs({ jobList: [null, j('CI checks')] })] }).current.verdict).not.toBe('verified');

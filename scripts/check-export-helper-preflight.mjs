@@ -9,7 +9,7 @@
  *
  *   node scripts/check-export-helper-preflight.mjs [--root <repository>] [--timeout-ms <milliseconds>]
  *
- * Exit status: 0 proved green; 1 ran and did not prove green (a test failed, the file was not discovered, no test ran,
+ * Exit status: 0 proved green; 1 ran and did not prove green (a test failed, the file could not be loaded, the file was not discovered, no test ran,
  * the report was unreadable or contradicted the exit status); 2 could not run at all (Vitest missing, could not start,
  * timed out or was killed), which is no evidence either way; 3 usage error.
  *
@@ -136,6 +136,15 @@ export function evaluateReport(report, { root, platform = process.platform, real
     return notProved(
       'inconsistent-report',
       `the totals (${report.numPassedTests} passed, ${report.numFailedTests} failed, ${report.numTotalTests} total) disagree with the ${file.assertionResults.length} test results of the file (${passed} passed, ${failed} failed)`
+    );
+  }
+  if (failed === 0 && file.status === 'failed' && file.assertionResults.length === 0) {
+    // The file failed with no test result at all: it could not be loaded (syntax error, missing import, no suite).
+    // Vitest keeps the cause in the file-level message, so say that instead of "0 test(s) failed".
+    const cause = typeof file.message === 'string' ? tail(file.message) : '';
+    return notProved(
+      'file-failed-to-load',
+      `${EXPORT_HELPER_TEST} failed before any test ran${cause ? `: ${cause}` : ' (the report carries no message)'}`
     );
   }
   if (failed > 0 || file.status === 'failed' || report.success === false) {
