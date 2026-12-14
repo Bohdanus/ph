@@ -414,17 +414,26 @@ export async function readReceipts(dir) {
   return receipts;
 }
 
+/**
+ * The quarantine marker, or null when there is none. Fails closed: only "no such file" means absent. A marker that
+ * cannot be read (permissions, I/O error, a directory in its place) or is not a JSON object (empty, `null`, `0`,
+ * `false`, an array, junk) still refuses the night, because the file is the only thing holding it.
+ */
 async function readQuarantine(root) {
+  let raw;
   try {
-    const raw = await readFile(path.join(root, QUARANTINE_FILE), 'utf8');
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return { reason: 'unreadable quarantine marker' }; // present but junk is still a refusal
-    }
-  } catch {
-    return null;
+    raw = await readFile(path.join(root, QUARANTINE_FILE), 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    return { reason: `the quarantine marker could not be read (${error?.code ?? 'error'})` };
   }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    /* falls through */
+  }
+  return { reason: 'unreadable quarantine marker' };
 }
 
 /**
@@ -494,12 +503,13 @@ export async function executePlan(plan, deps) {
 
   if (plan.duplicate) return { ...base, outcome: 'duplicate', results: [], written: false };
 
-  const quarantine = await readQuarantine(receiptRoot);
-  if (quarantine) {
-    return refuseAll(
+  const refuseQuarantined = (quarantine) =>
+    refuseAll(
       `quarantined: ${quarantine.reason ?? 'an earlier command could not be proven to have exited'}; remove ${QUARANTINE_FILE} after checking the machine`
     );
-  }
+  const early = await readQuarantine(receiptRoot);
+  if (early) return refuseQuarantined(early);
+  await deps.afterQuarantineCheck?.(); // test seam: the gap in which another run can write the marker
 
   const lock = await acquireRunLock(receiptRoot);
   if (!lock.ok) {
@@ -511,6 +521,9 @@ export async function executePlan(plan, deps) {
     });
   }
   try {
+    // Another run writes the marker while it holds this lock, so a look taken now cannot be stale.
+    const underLock = await readQuarantine(receiptRoot);
+    if (underLock) return await refuseQuarantined(underLock);
     const host_ = await hostAvailable();
     if (!host_.ok) {
       return await write({

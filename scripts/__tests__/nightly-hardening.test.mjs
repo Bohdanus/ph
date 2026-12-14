@@ -910,6 +910,52 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
       expect(await readdir(root)).not.toContain(QUARANTINE_FILE);
     });
 
+    it('a marker that cannot be read or understood refuses the night instead of being treated as absent', async () => {
+      const fsp = await import('node:fs/promises');
+      const marker = path.join(root, QUARANTINE_FILE);
+      // unreadable for a reason other than "missing": the marker path is a directory
+      await fsp.mkdir(marker);
+      for (const content of [null, 'null', 'false', '0', '[]', '"x"', '{not json', '']) {
+        if (content !== null) {
+          await fsp.rm(marker, { recursive: true, force: true });
+          await fsp.writeFile(marker, content);
+        }
+        let ran = 0;
+        const receipt = await executePlan(
+          planNight({ sha: SHA, now: NOW }),
+          deps({
+            runCommand: async () => {
+              ran++;
+              return { exitCode: 0 };
+            },
+          })
+        );
+        expect(ran, String(content)).toBe(0);
+        expect(receipt.outcome, String(content)).toBe('unavailable');
+        expect(receipt.reason, String(content)).toMatch(/quarantined/);
+      }
+    });
+
+    it('a quarantine written by another run after this one looked, and before it took the lock, still stops it', async () => {
+      let ran = 0;
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          // the seam sits between the first look at the marker and taking the lock: the other run's whole life fits there
+          afterQuarantineCheck: async () =>
+            writeFileLater(path.join(root, QUARANTINE_FILE), '{"reason":"written meanwhile"}'),
+          runCommand: async () => {
+            ran++;
+            return { exitCode: 0 };
+          },
+        })
+      );
+      expect(ran).toBe(0);
+      expect(receipt).toMatchObject({ outcome: 'unavailable' });
+      expect(receipt.reason).toMatch(/quarantined: written meanwhile/);
+      expect(await readdir(root)).not.toContain('run.lock'); // and it let go of the lock
+    });
+
     it('the status command says when the night is quarantined', async () => {
       const sink = { out: [], err: [], log: (m) => sink.out.push(m), error: (m) => sink.err.push(m) };
       await main(['status', '--sha', SHA, '--receipts', root], sink, { cwd: root });
