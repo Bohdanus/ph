@@ -825,6 +825,35 @@ describe('loadPsd with the autosave Background marker', () => {
     expect(shape(again.layers)).toEqual(shape(loaded.layers));
   });
 
+  it('keeps a hidden Background hidden: Recover does not bring back what the Layers panel hid', async () => {
+    // The Layers panel offers Hide layer on a Background, and the Background is built on its own
+    // path in `loadPsd`, apart from the ordinary-layer path whose visibility tests cover leaves.
+    const layers = { background: { ...backgroundLayer(), visible: false }, top: topLayer() };
+    const marker = psdBackgroundMarker(layers);
+    expect(marker).toEqual({ version: 1, layerCount: 2, backgroundIndex: 0 });
+
+    const loaded = await loadPsd(await savePsd(layers, SIZE), { background: marker });
+
+    const [background, top] = Object.values(loaded.layers).sort((a, b) => a.order - b.order);
+    expect(background).toMatchObject({ name: 'landscape.jpg', isBedrock: true, visible: false });
+    expect(pixelsOf(background!)).toEqual(BACKGROUND_PIXELS);
+    // The other layer stays visible, so the Background's flag is its own and not a document-wide one.
+    expect(top).toMatchObject({ name: 'Top', isBedrock: false, visible: true });
+
+    // A visible Background still loads visible, so the assertion above is not a constant.
+    const shown = await loadPsd(await savePsd({ background: backgroundLayer(), top: topLayer() }, SIZE), {
+      background: marker,
+    });
+    expect(shape(shown.layers)[0]).toMatchObject({ isBedrock: true, visible: true });
+
+    // A second autosave of the recovered document keeps it hidden.
+    const again = await loadPsd(await savePsd(loaded.layers, loaded.size), {
+      background: psdBackgroundMarker(loaded.layers),
+    });
+    expect(shape(again.layers)).toEqual(shape(loaded.layers));
+    expect(shape(again.layers)[0]).toMatchObject({ isBedrock: true, visible: false });
+  });
+
   it('loads the same bytes without the marker as before: no Background (an older record, or File > Open)', async () => {
     const layers = { background: backgroundLayer(), top: topLayer() };
     const buffer = await savePsd(layers, SIZE);

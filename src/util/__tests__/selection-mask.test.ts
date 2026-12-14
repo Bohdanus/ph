@@ -134,6 +134,28 @@ describe('packed raster selection masks', () => {
       return btoa(String.fromCharCode(...bytes));
     }
 
+    const BASE64_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+    /**
+     * `data` with one UNUSED Base64 padding bit set, or null when it has no padding. One `=`
+     * leaves the low 2 bits of the third sextet unused, `==` the low 4 bits of the second.
+     * The decoded bytes are identical either way, which is exactly why only the padding
+     * check can tell the two strings apart.
+     */
+    function withJunkPaddingBit(data: string, bit: number): string | null {
+      const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+      if (padding === 0) return null;
+      expect(bit, `${data} has ${padding === 2 ? 4 : 2} unused bits`).toBeLessThan(padding === 2 ? 4 : 2);
+      const index = data.length - padding - 1;
+      const junk = BASE64_CHARACTERS[BASE64_CHARACTERS.indexOf(data[index]!) | (1 << bit)]!;
+      return `${data.slice(0, index)}${junk}${data.slice(index + 1)}`;
+    }
+
+    /** How many unused padding bits `data` has: 4 for `==`, 2 for `=`, 0 for none. */
+    function unusedPaddingBits(data: string) {
+      return data.endsWith('==') ? 4 : data.endsWith('=') ? 2 : 0;
+    }
+
     it('round-trips every rectangle from 1x1 to 20x20 through encode, validation, and decode', () => {
       for (let height = 1; height <= MAX_SIZE; height += 1) {
         for (let width = 1; width <= MAX_SIZE; width += 1) {
@@ -178,6 +200,27 @@ describe('packed raster selection masks', () => {
       }
     });
 
+    it('does not let a junk Base64 padding bit turn an empty selection into a non-empty one', () => {
+      // The empty check looks only for a character other than `A` and `=`, so a junk padding
+      // bit (`AI==` is an all-zero byte whose second sextet is `I`) makes an empty payload
+      // LOOK selected. The padding check is the only thing that still rejects it.
+      let checked = 0;
+      for (let height = 1; height <= MAX_SIZE; height += 1) {
+        for (let width = 1; width <= MAX_SIZE; width += 1) {
+          const emptyData = toBase64(new Uint8Array(Math.ceil((width * height) / 8)));
+          for (let bit = 0; bit < unusedPaddingBits(emptyData); bit += 1) {
+            const data = withJunkPaddingBit(emptyData, bit)!;
+            const label = `${width}x${height} ${data} (padding bit ${bit})`;
+            expect(data, label).not.toBe(emptyData);
+            expect(isCanonicalRasterSelectionMask({ width, height, data }), label).toBe(false);
+            expect(decodeRasterSelectionMask({ width, height, data }), label).toBeNull();
+            checked += 1;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(0);
+    });
+
     it('regression: a fully selected 2x9 mask (packed byte count multiple of 3) is canonical', () => {
       const mask = { width: 2, height: 9, data: '//8D' };
       expect(isCanonicalRasterSelectionMask(mask)).toBe(true);
@@ -212,6 +255,31 @@ describe('packed raster selection masks', () => {
       // 4x4 -> two bytes, "//8=": the low two bits of the third sextet are unused.
       expect(isCanonicalRasterSelectionMask({ width: 4, height: 4, data: '//8=' })).toBe(true);
       expect(isCanonicalRasterSelectionMask({ width: 4, height: 4, data: '//9=' })).toBe(false);
+    });
+
+    it('rejects every single unused Base64 padding bit at every rectangle size', () => {
+      // One example per padding length misses a check that covers only some of the unused
+      // bits (`& 7` for `& 15`, `& 1` for `& 3`), so set each one in turn on a valid payload.
+      const seen = new Set<number>();
+      for (let height = 1; height <= MAX_SIZE; height += 1) {
+        for (let width = 1; width <= MAX_SIZE; width += 1) {
+          const data = toBase64(pack(build(width, height, 'full')));
+          const unused = unusedPaddingBits(data);
+          if (unused === 0) continue;
+          expect(isCanonicalRasterSelectionMask({ width, height, data }), `${width}x${height} baseline`).toBe(true);
+          for (let bit = 0; bit < unused; bit += 1) {
+            const junk = withJunkPaddingBit(data, bit)!;
+            const label = `${width}x${height} ${junk} (padding bit ${bit} of ${unused})`;
+            expect(junk, label).not.toBe(data);
+            expect(atob(junk), `${label} decodes to the same bytes`).toBe(atob(data));
+            expect(isCanonicalRasterSelectionMask({ width, height, data: junk }), label).toBe(false);
+            expect(decodeRasterSelectionMask({ width, height, data: junk }), label).toBeNull();
+            seen.add(unused * 10 + bit);
+          }
+        }
+      }
+      // All four bits of the `==` tail (4 * 10 + 0..3) and both of the `=` tail (2 * 10 + 0..1).
+      expect([...seen].sort((a, b) => a - b)).toEqual([20, 21, 40, 41, 42, 43]);
     });
   });
 });
