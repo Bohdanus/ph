@@ -12,14 +12,24 @@ import {
 
 /**
  * PEWORK-291: CALL-SITE INVENTORY of hand-written identity comparisons against the session-identity tokens
- * (PEWORK-283), at origin/main ab19c4fa5. The verdict is "documented, no adoption of the tokens": no site is
- * equivalent to a token, and replacing any of them would drop checks. One site is a plain duplicate of another
- * and was folded into it (render-client now calls sameIdentity).
+ * (PEWORK-283), at origin/main ab19c4fa5. The verdict, for the sites LISTED BELOW, is "documented, no adoption of
+ * the tokens": no listed site is equivalent to a token, and replacing any of them would drop checks. One site is a
+ * plain duplicate of another and was folded into it (render-client now calls sameIdentity).
+ *
+ * SCOPE OF THE INVENTORY. It covers the places under src/engine where a worker message or an edit is matched to the
+ * identity it was issued under: the worker protocol, the render worker and client, and edit admission. It is NOT an
+ * inventory of the repository, and the verdict says nothing about what it did not examine: hand-written document,
+ * revision and branch comparisons also exist outside src/engine (a result refused against the current state of its
+ * document in useFilterDialog, useHistory, useFile, the paste path of AppKeyboardShortcuts, useSelectionClipboard,
+ * the colour-replacement, patch and quick-selection tool areas, StoreContext, AutoSaveContext and history-append),
+ * and engine counters that are not session identity (the per-operation generation check in render-client
+ * receive(), the entry generations of the raster work scheduler, residency). Whether tokens fit any of those is
+ * open. The list is a hand-kept snapshot: no test enumerates the sites, so it goes stale without a failure.
  *
  *   site                                       compares                                  on mismatch          token?
  *   worker-protocol.ts sameIdentity            sessionId, documentId, generation (===)   returns false        no
- *   render-worker-core.ts :597 and :611        (uses sameIdentity)                       error reply          no
- *                                                                                        wrong-identity
+ *   render-worker-core.ts (the initialize      (uses sameIdentity)                       error reply          no
+ *   branch and the check before the switch)                                              wrong-identity
  *   render-client.ts receive()                 the same triple (was inline, now uses     drops the message,   no
  *                                              sameIdentity)                             counts staleIdentity
  *   history/edit-admission.ts sameEditIdentity documentId, documentRevision,             operation is stale   partial
@@ -28,7 +38,7 @@ import {
  *                                              algorithmVersion, sourceRevision (Object.is)
  *   history/edit-admission.ts Operation.sessionId  a label stamped on each operation     never compared       n/a
  *
- * WHY NO SITE MAPS. `generation` is the worker RESTART counter (a reply from an older worker is stale), not a
+ * WHY NO LISTED SITE MAPS. `generation` is the worker RESTART counter (a reply from an older worker is stale), not a
  * content revision; the tokens have no generation and no documentId. The edit identity's first three fields
  * (documentId, documentRevision, branchRevision) are what a data token covers, but it checks six more (history
  * cursor, layer, layer and selection revisions, algorithm, source), compares opaque values with Object.is, and

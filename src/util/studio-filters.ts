@@ -34,11 +34,12 @@
  *    copy and m = 255 is the full result. Pixels with m = 0 are never computed: the filter runs only
  *    over the bounding box of the non-zero mask (and, when tiled, only over tiles that hold some).
  *    Mask length must equal width*height, otherwise RangeError.
- *  - Tiling, `tileSize` (optional integer >= 1): the image is processed in tileSize x tileSize cells.
- *    Each cell is copied together with an APRON of `radius` pixels on every side (clamp-replicated at
- *    the image border), filtered as a standalone buffer, and only its interior is written back. Since
- *    every window of an interior pixel lies inside the apron, the result is IDENTICAL, byte for byte,
- *    to the monolithic result at every tile seam. `studioFilterApron(radius)` is the apron width.
+ *  - Tiling, `tileSize` (optional integer 1..STUDIO_FILTER_MAX_TILE_SIZE = 65536, RangeError outside it): the
+ *    image is processed in tileSize x tileSize cells. Each cell is copied together with an APRON of `radius`
+ *    pixels on every side (clamp-replicated at the image border), filtered as a standalone buffer, and only
+ *    its interior is written back. Since every window of an interior pixel lies inside the apron, the result
+ *    is IDENTICAL, byte for byte, to the monolithic result at every tile seam. `studioFilterApron(radius)` is
+ *    the apron width.
  *
  * MEDIAN (`medianFilter`)
  *  Per channel, the LOWER median of the window values (rank floor((n - 1) / 2) of n values; n is odd
@@ -65,10 +66,16 @@
  *  1, so the weight sum is never 0. Under 'independent' the output is the weighted mean of each
  *  channel; otherwise colour is the alpha-weighted mean (weight * neighbour alpha) and alpha the plain
  *  weighted mean.
- *  EDGE-PRESERVATION METRIC, verified by the tests: for a step edge of height H with additive noise of
- *  amplitude A < threshold < H, every output pixel stays within A of the noiseless step (no cross-edge
- *  mixing at all) while the noise standard deviation inside each flat side drops by at least 40%; an
- *  unthresholded blur (threshold 255) on the same input moves pixels beside the edge by far more than A.
+ *  EDGE-PRESERVATION METRIC, verified by the tests: take a step edge of height H with additive noise of
+ *  amplitude A (every pixel within A of its noiseless value), so two pixels on opposite sides of the edge are
+ *  at least H - 2A apart in tone. A threshold of at most H - 2A gives every cross-edge neighbour weight exactly
+ *  0: no cross-edge mixing at all, every output pixel stays within A of the noiseless step, and (threshold
+ *  above 2A, so same-side neighbours are not cut off either) the noise standard deviation inside each flat side
+ *  drops by at least 40% (the test uses H = 160, A = 6, threshold 60). Between H - 2A and H the guarantee is
+ *  gone, not merely weaker: noiseless step 40|140 (H = 100) with the noise at its extremes (left 46, right 134,
+ *  A = 6), radius 3, gives 46|134 untouched at threshold 88 (= H - 2A), but threshold 95 moves the pixels
+ *  beside the edge to 50 and 130, outside the allowed 34..46 and 134..146. An unthresholded blur (threshold
+ *  255) on the same input moves pixels beside the edge by far more than A.
  *  Not a constant-time bilateral grid (Chen, Paris, Durand 2007): this is the O(r^2) per-pixel exact
  *  form that a grid implementation must be compared against.
  *
@@ -127,7 +134,7 @@ export interface StudioFilterOptions {
   alphaMode?: StudioAlphaMode;
   /** Coverage 0..255 per pixel (length width*height). Default: everywhere 255. */
   mask?: Uint8Array | Uint8ClampedArray;
-  /** Process in tileSize x tileSize cells with an apron of `radius`. Default: one monolithic pass. */
+  /** Integer 1..STUDIO_FILTER_MAX_TILE_SIZE: process in tileSize x tileSize cells with an apron of `radius`. Default: one monolithic pass. */
   tileSize?: number;
 }
 

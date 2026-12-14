@@ -57,6 +57,25 @@ function makeDatabase(initial?: AutosaveRecord) {
     events: [] as string[],
     transactions: 0,
   };
+  // Tests wait on the fake's own state (an event logged, a transaction created), never on wall-clock time: a sleep
+  // races against a chain of dependent timer tasks and loses when the event loop stalls.
+  const waiters: Array<{ predicate: () => boolean; resolve: () => void }> = [];
+  const settleWaiters = () => {
+    for (const waiter of [...waiters]) {
+      if (!waiter.predicate()) continue;
+      waiters.splice(waiters.indexOf(waiter), 1);
+      waiter.resolve();
+    }
+  };
+  const log = (event: string) => {
+    state.events.push(event);
+    settleWaiters();
+  };
+  const until = (predicate: () => boolean) =>
+    new Promise<void>((resolve) => {
+      waiters.push({ predicate, resolve });
+      settleWaiters();
+    });
   const task = (fn: () => void) => {
     setTimeout(fn, 0);
   };
@@ -65,6 +84,7 @@ function makeDatabase(initial?: AutosaveRecord) {
     transaction(_name: string, mode: string) {
       if (state.faults.transactionThrows) throw state.faults.transactionThrows;
       const id = ++state.transactions;
+      settleWaiters();
       const tx: any = { error: null, oncomplete: null, onerror: null, onabort: null };
       let working: Map<string, any>;
       let pending = 0;
@@ -92,7 +112,7 @@ function makeDatabase(initial?: AutosaveRecord) {
       const finish = (kind: 'complete' | 'abort', error?: Error) => {
         if (finished) return;
         finished = true;
-        state.events.push(`${kind}#${id}`);
+        log(`${kind}#${id}`);
         if (kind === 'complete') {
           state.data = working;
           tx.oncomplete?.({});
@@ -153,7 +173,7 @@ function makeDatabase(initial?: AutosaveRecord) {
         task(tx.__step);
       };
       tx.abort = () => {
-        state.events.push(`explicit-abort#${id}`);
+        log(`explicit-abort#${id}`);
         task(() => finish('abort', tx.error ?? new Error('aborted')));
       };
       tx.objectStore = () => ({
@@ -161,7 +181,7 @@ function makeDatabase(initial?: AutosaveRecord) {
           requireActive();
           if (state.faults.getThrows) throw state.faults.getThrows;
           return request((req) => {
-            state.events.push(`get#${id}`);
+            log(`get#${id}`);
             if (state.faults.getError) {
               req.error = state.faults.getError;
               settleRequest(req, false);
@@ -185,7 +205,7 @@ function makeDatabase(initial?: AutosaveRecord) {
           if (mode === 'readonly') throw new Error('ReadOnlyError');
           requireActive();
           return request((req) => {
-            state.events.push(`put#${id}`);
+            log(`put#${id}`);
             working.set(value.key, value);
             settleRequest(req, true);
           });
@@ -195,7 +215,7 @@ function makeDatabase(initial?: AutosaveRecord) {
           requireActive();
           if (state.faults.deleteThrows) throw state.faults.deleteThrows;
           return request((req) => {
-            state.events.push(`delete#${id}`);
+            log(`delete#${id}`);
             if (state.faults.deleteError) {
               req.error = state.faults.deleteError;
               settleRequest(req, false);
@@ -232,7 +252,7 @@ function makeDatabase(initial?: AutosaveRecord) {
       return req;
     },
   });
-  return { state, connection };
+  return { state, connection, until };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -427,16 +447,13 @@ describe('a second connection writing at the same time', () => {
   it('a put queued AFTER the compare-delete is not erased by it: the serial order is delete then put', async () => {
     const f = await load(record(100));
     const pendingResult = f.storage.clearAutosaveIfCurrent(sameSavedAt(100));
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    }); // let the compare-delete transaction get created
+    await f.until(() => f.state.transactions === 1); // the compare-delete transaction exists; ours is created after it
     const b = f.connection().open().result as { transaction: (n: string, m: string) => TxLike };
     const tx = b.transaction('documents', 'readwrite');
     tx.objectStore().put({ key: 'current', ...record(300) });
     expect(await pendingResult).toEqual({ status: 'deleted', deleted: meta(100) });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
+    await f.until(() => f.state.events.includes('complete#2')); // the later put has committed: no sleep to lose a race
+    expect(f.state.events).toEqual(['get#1', 'delete#1', 'complete#1', 'put#2', 'complete#2']);
     expect(f.state.data.get('current')?.metadata.savedAt).toBe(300);
   });
 });
