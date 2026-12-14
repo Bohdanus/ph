@@ -11,7 +11,19 @@ import { findToolProcessor } from '../tools/toolProcessors.ts';
  * `takePrecomputedFilterResult` finds the two rasters equal. Throws what staging or the canvas
  * throws (a layer over the budget, no 2D context); the caller reports it as a refusal.
  */
-export function readLayerFilterRaster(layer: Layer): FilterRaster {
+/** Pixels read back per task by {@link readLayerFilterRasterInBands}: about 4 MB, a few milliseconds even on a slow runner. */
+export const READ_BAND_PIXELS = 1 << 20;
+
+/**
+ * The staged, drawn layer: the one OffscreenCanvas both readers read back from. Everything that has to see
+ * the layer as it is now (staging, the draw) happens here, in one task, so a read in bands afterwards reads
+ * a private copy that later edits cannot change.
+ */
+function drawLayerForFilter(layer: Layer): {
+  context: OffscreenCanvasRenderingContext2D;
+  width: number;
+  height: number;
+} {
   const bitmap = layer.tmpCanvas ?? layer.bitmap;
   const processor = findToolProcessor('filter');
   if (!bitmap || !processor) throw new Error('This layer has no pixels to filter.');
@@ -21,6 +33,37 @@ export function readLayerFilterRaster(layer: Layer): FilterRaster {
   const context = canvas.getContext('2d');
   if (!context) throw new Error('A 2D canvas context is required to read the layer.');
   context.drawImage(staged.bitmap, 0, 0, width, height);
-  const { data } = context.getImageData(0, 0, width, height);
+  return { context, width, height };
+}
+
+/** The one readback of the file (the decode-site inventory counts it once): rows `y..y + rows` of the drawn layer. */
+function readRows(context: OffscreenCanvasRenderingContext2D, width: number, y: number, rows: number) {
+  return context.getImageData(0, y, width, rows).data;
+}
+
+export function readLayerFilterRaster(layer: Layer): FilterRaster {
+  const { context, width, height } = drawLayerForFilter(layer);
+  return { width, height, data: readRows(context, width, 0, height) };
+}
+
+/**
+ * The same raster as {@link readLayerFilterRaster}, read back a band of whole rows at a time with `yieldBetween`
+ * awaited after each band, so no single task holds the page for the whole readback of a 12 MP layer (a 48 MB
+ * `getImageData` measured at over 200 ms in one task on a shared macOS runner; CI run 49239384203). The bytes are
+ * identical: a band is a rectangle of the same canvas, and the bands tile it exactly.
+ */
+export async function readLayerFilterRasterInBands(
+  layer: Layer,
+  yieldBetween: () => Promise<void>,
+  bandPixels: number = READ_BAND_PIXELS
+): Promise<FilterRaster> {
+  const { context, width, height } = drawLayerForFilter(layer);
+  const data = new Uint8ClampedArray(width * height * 4);
+  const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
+  for (let y = 0; y < height; y += rows) {
+    const bandHeight = Math.min(rows, height - y);
+    data.set(readRows(context, width, y, bandHeight), y * width * 4);
+    if (y + bandHeight < height) await yieldBetween();
+  }
   return { width, height, data };
 }

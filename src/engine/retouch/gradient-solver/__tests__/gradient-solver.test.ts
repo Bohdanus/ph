@@ -481,6 +481,28 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
 
   // PEWORK-325 (review of PEWORK-99): the reviewer's probe. One unknown, finite boundary 1e160: the squared norm
   // overflowed, the tolerance became Infinity, and the first convergence check admitted a NaN residual with the field at 0.
+  it.each([
+    ['NaN width', NaN, 3],
+    ['NaN height', 3, NaN],
+    ['negative width', -3, 3],
+    ['infinite width', Infinity, 3],
+  ])('refuses a %s raster instead of admitting an empty field (paid review of PEWORK-99)', (_name, width, height) => {
+    const domain = {
+      ...uniformDomain(
+        3,
+        3,
+        maskOf(3, 3, (x, y) => x === 1 && y === 1)
+      ),
+      width,
+      height,
+    };
+    const result = solveWeighted(domain, { boundary: new Float64Array(9) });
+    expect(result.receipt.status).toBe('refused');
+    expect(result.receipt.admitted).toBe(false);
+    expect(result.field).toBeNull();
+    expect(result.receipt.reason).toMatch(/not an admissible raster size/);
+  });
+
   describe('extreme finite input is refused, never admitted with a NaN residual', () => {
     const oneUnknown = (value: number) => {
       const unknown = maskOf(3, 3, (x, y) => x === 1 && y === 1);
