@@ -63,6 +63,28 @@ describe('a direct local composite action', () => {
     expect(r).toMatchObject({ ok: true, findings: [], unverified: [], inspected: [act] });
   });
 
+  it('a masked step with no usable name is located as steps[index], not as the text "undefined"', () => {
+    const root = tree({
+      [act]: composite(
+        [
+          '    - name: Fine',
+          '      run: ./ok.sh',
+          '      shell: bash',
+          '    - run: ./risky.sh',
+          '      shell: bash',
+          '      continue-on-error: true',
+          '    - name: 42',
+          '      run: ./risky2.sh',
+          '      shell: bash',
+          '      continue-on-error: true',
+        ].join('\n')
+      ),
+    });
+    const r = inspect(root, workflowOf(USE('./.github/actions/check')));
+    // The unnamed `- run:` step is the common shape; a non-string name is no name either.
+    expect(r.findings.map((f) => f.step)).toEqual(['steps[1]', 'steps[2]']);
+  });
+
   it('an input NAMED continue-on-error, a comment and a string that mentions it are not findings', () => {
     const root = tree({
       [act]: composite(
