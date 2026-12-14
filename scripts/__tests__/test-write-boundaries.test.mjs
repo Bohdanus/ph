@@ -127,6 +127,11 @@ const REVIEWED = {
       'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd and write nothing.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
   },
+  'chat-search-symbol-terms.test.mjs': {
+    scope:
+      'In-memory SQLite fixtures for the Kilo, Codex and Copilot searches, plus one per-run temporary directory under /tmp (the rollout reader only opens files under the working directory, HOME or /tmp) holding three small rollout files, removed after the run; no process is spawned and no network is reached.',
+    patterns: `database-open:DatabaseSync:write-capable=3 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+  },
   'chat-search.test.mjs': {
     scope:
       'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
