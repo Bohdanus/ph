@@ -29,6 +29,11 @@
  *    whole, a known source-only planning record (links to the known repositories' `blob/<40 hex>/<path>` plus the fixed
  *    planning phrases, see `isSourceOnlyRecord`) names the source a card was planned against, not a delivery, so its
  *    commit does not count. Mixed, extended or unrecognized evidence is held exactly as before.
+ *    Fail-closed holds only for that false-positive direction. A miss is NOT closed: a commit named by an abbreviation
+ *    shorter than 9 characters (git's default is 7), in upper case, or as a 41+ character hex run is not seen, and
+ *    such a row stays in the dispatch lane. The evidence test is a guard against offering landed work again, not
+ *    proof that a Proposed row is undelivered; widening it changes which cards are parked, so it is a decision for
+ *    the owner (the test "the evidence test sees only lowercase hex words of 9 to 40 characters" pins today's range).
  *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
  *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
@@ -37,6 +42,10 @@
  *  - A hard dependency that is not Done blocks, unless an explicit partial receipt names that dependency, a
  *    non-empty slice, and this very row in `acceptedBy`.
  *  - A row in a hard cycle (a strongly connected component of more than one row, or a self-loop) is blocked.
+ *  - Identity defects are reported on the row that has them. A duplicated CODE removes the row from the graph (it is
+ *    not a dependency target at all, so the token is unknown). A duplicated or missing row ID keeps the row in the
+ *    graph, but its `Done` is never trusted: a dependent that would be satisfied only by such a row is blocked with
+ *    `unusable-dependency:<code>:<defects>`, never silently released.
  *
  * OUTPUT is fully deterministic: rows sorted by code (prefix, then number), every list sorted, no timestamps of
  * its own, and a sha256 digest of the canonical input so a result can be tied to the snapshot it came from.
@@ -98,6 +107,9 @@ export function compareCodes(a, b) {
 }
 
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+
+/** Code-unit order, the same on every host. `localeCompare` follows the process locale, so it must not decide an order. */
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function fail(message) {
   throw new TypeError(`dispatch-validator: ${message}`);
@@ -238,13 +250,13 @@ export function snapshotDigest(snapshot) {
         evidence: r.evidence ?? null,
         dependencies: digestDependencies(r.dependencies),
       }))
-      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id))),
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id))),
     classification: Object.fromEntries(
       Object.entries(snapshot.classification ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
     ),
     partialReceipts: [...(snapshot.partialReceipts ?? [])]
       .map((p) => ({ code: p.code, slice: p.slice, acceptedBy: [...(p.acceptedBy ?? [])].sort() }))
-      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.slice).localeCompare(String(b.slice))),
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.slice), String(b.slice))),
     knownShas: [...(snapshot.knownShas ?? [])].sort(),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -331,6 +343,16 @@ function graphOf(codes, edgeList, keep) {
   return edges;
 }
 
+/**
+ * Whether the hard graph has no cycle once the edges whose `from>to` key is in `demoted` stop being hard. Exported so the
+ * check itself can be tested: with deltas chosen by code order it is true by construction, and a check that is true
+ * for every input would go unnoticed.
+ */
+export function hardGraphAcyclicWithout(codes, edgeList, demoted) {
+  const after = graphOf(codes, edgeList, (e) => e.kind === 'hard' && !demoted.has(edgeKey(e.from, e.to)));
+  return cyclicComponents(stronglyConnectedComponents(codes, after), after).length === 0;
+}
+
 /** The typed edge deltas that would make the hard graph acyclic: hard edges that point to a later code, inside a cycle. */
 function proposeDeltas(codes, edgeList, hardCycles) {
   const inCycle = new Map();
@@ -351,9 +373,7 @@ function proposeDeltas(codes, edgeList, hardCycles) {
   }
   deltas.sort((a, b) => compareCodes(a.from, b.from) || compareCodes(a.to, b.to));
   const demoted = new Set(deltas.map((d) => edgeKey(d.from, d.to)));
-  const after = graphOf(codes, edgeList, (e) => e.kind === 'hard' && !demoted.has(edgeKey(e.from, e.to)));
-  const stillCyclic = cyclicComponents(stronglyConnectedComponents(codes, after), after);
-  return { deltas, hardAcyclicAfterDeltas: stillCyclic.length === 0 };
+  return { deltas, hardAcyclicAfterDeltas: hardGraphAcyclicWithout(codes, edgeList, demoted) };
 }
 
 /** Validate a snapshot; see the file header. Pure: the same input always gives the same output. */
@@ -365,7 +385,8 @@ export function validateDispatch(snapshot) {
   const receipts = snapshot.partialReceipts ?? [];
   const knownShas = snapshot.knownShas ? new Set(snapshot.knownShas) : null;
 
-  // Identity: duplicate codes and row ids are reported on every row that shares them; such a row is never usable.
+  // Identity: duplicate codes and row ids are reported on every row that shares them. A duplicate code makes the row
+  // unusable (it leaves the graph); a duplicate or missing id keeps it, but its Done never satisfies a dependent.
   const byCode = new Map();
   const byId = new Map();
   const rowDefects = new Map();
@@ -486,7 +507,12 @@ export function validateDispatch(snapshot) {
         const done = dep.state === 'Done';
         if (e.kind === 'related') continue;
         if (e.kind === 'verification' && phase === 'dispatch') continue;
-        if (done) continue;
+        if (done) {
+          // A Done row whose own identity is defective (a shared or missing row id) is not trusted as satisfied.
+          const identity = [...(rowDefects.get(dep) ?? [])].sort();
+          if (identity.length > 0) reasons.push(`unusable-dependency:${e.to}:${identity.join('+')}`);
+          continue;
+        }
         if (e.kind === 'decision') {
           reasons.push(`unresolved-decision:${e.to}(${dep.state})`);
           continue;
@@ -531,7 +557,7 @@ export function validateDispatch(snapshot) {
       });
     }
   }
-  unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id)));
+  unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id)));
 
   const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hardCycles);
   const manifest = order.filter((c) => rows.find((r) => r.code === c)?.eligible);
