@@ -736,6 +736,9 @@ describe('hardening', () => {
     expect(viaNull).toEqual(attributePhaseEvidence([task(1500, 100)], PHASES, undefined));
     expect(() => attributePhaseEvidence([], PHASES, 'x' as never)).toThrow(/options must be an object/);
     expect(() => attributePhaseEvidence([], PHASES, 5 as never)).toThrow(/options must be an object/);
+    for (const falsy of [0, '', false]) {
+      expect(() => attributePhaseEvidence([], PHASES, falsy as never)).toThrow(/options must be an object/);
+    }
   });
 
   it('rejects an event whose end is not finite even though start and duration each are', () => {
