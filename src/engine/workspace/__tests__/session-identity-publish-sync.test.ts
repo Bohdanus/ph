@@ -69,6 +69,41 @@ describe('synchronous callbacks are accepted, value and void alike', () => {
   });
 });
 
+describe('results that merely have a `then` key are not thenables and still compile', () => {
+  // The compile-time contract refuses a callable `then`, not the word. Each of these was refused by a key-presence test
+  // (PEWORK-337 review): a dictionary, a `then` that is data, and an absent `then`. They are type-checked by `tsc -b`
+  // (no @ts-expect-error: a regression is a compile error) and run here for their values.
+  it('a dictionary, a non-callable then and an absent then pass through unchanged', () => {
+    const o = observation();
+    const t = tokenFor(o);
+    expect(publishIfCurrent(t, o, (): Record<string, number> => ({ a: 1 }))).toEqual({ ok: true, value: { a: 1 } });
+    expect(publishIfCurrent(t, o, (): { [k: string]: unknown } => ({ b: 2 }))).toEqual({ ok: true, value: { b: 2 } });
+    expect(publishIfCurrent(t, o, (): Readonly<Record<string, string>> => ({ c: 'x' }))).toEqual({
+      ok: true,
+      value: { c: 'x' },
+    });
+    expect(publishIfCurrent(t, o, (): Record<string, number> | null => null)).toEqual({ ok: true, value: null });
+    expect(publishIfCurrent(t, o, (): { id: string; then: number } => ({ id: 'a', then: 3 }))).toEqual({
+      ok: true,
+      value: { id: 'a', then: 3 },
+    });
+    expect(publishIfCurrent(t, o, (): { then?: undefined; id: string } => ({ id: 'b' }))).toEqual({
+      ok: true,
+      value: { id: 'b' },
+    });
+  });
+
+  it('an optional callable then may be a thenable, so it is still refused', () => {
+    const o = observation();
+    const t = tokenFor(o);
+    const never = (): void => {
+      // @ts-expect-error the member may be a function: it could be awaited
+      publishIfCurrent(t, o, (): { then?: () => void } => ({}));
+    };
+    expect(typeof never).toBe('function');
+  });
+});
+
 describe('asynchronous and thenable callbacks are rejected at compile time', () => {
   // Each expression is type-checked but never given a stale/current outcome that matters: the point is that the
   // compiler refuses the call. They are wrapped in a function that is not run, so no callback executes.
