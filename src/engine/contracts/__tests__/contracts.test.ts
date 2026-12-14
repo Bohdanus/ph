@@ -193,6 +193,61 @@ describe('descriptor ownership', () => {
     expect(() => parseRasterDescriptor({ ...rasterInput(), format: 'rgb8', color: null })).toThrow(RasterContractError);
   });
 
+  it('parseRasterDescriptor reads each top-level field once, so a getter cannot change after validation', () => {
+    const reads = { version: 0, width: 0, height: 0, format: 0, color: 0 };
+    const input = {
+      get version() {
+        reads.version += 1;
+        return reads.version === 1 ? 1 : 2;
+      },
+      get width() {
+        reads.width += 1;
+        return reads.width === 1 ? 4 : 999;
+      },
+      get height() {
+        reads.height += 1;
+        return reads.height === 1 ? 2 : -1;
+      },
+      get format() {
+        reads.format += 1;
+        return reads.format === 1 ? 'rgba16f' : 'rgba8-unorm';
+      },
+      get color() {
+        reads.color += 1;
+        return reads.color === 1 ? { ...LINEAR_SRGB_WORKING } : { ...LEGACY_CANVAS_COLOR };
+      },
+    };
+    const parsed = parseRasterDescriptor(input);
+    expect(reads).toEqual({ version: 1, width: 1, height: 1, format: 1, color: 1 });
+    expect(parsed).toEqual({ version: 1, width: 4, height: 2, format: 'rgba16f', color: LINEAR_SRGB_WORKING });
+  });
+
+  it('parseRasterDescriptor validates the nested colour snapshot again, so a changing colour getter is rejected', () => {
+    // Count how often one validation pass reads `transfer`, then stay valid for exactly that many reads.
+    let reads = 0;
+    let validReads = Infinity;
+    const color = {
+      ...LINEAR_SRGB_WORKING,
+      get transfer() {
+        reads += 1;
+        return reads <= validReads ? 'linear' : 'gamma';
+      },
+    };
+    assertColorDescriptor(color);
+    validReads = reads;
+    reads = 0;
+    // The raster assertion passes on those reads; only the colour snapshot's later read sees 'gamma'.
+    expect(() => parseRasterDescriptor({ ...rasterInput(), color })).toThrow(ColorContractError);
+    expect(reads).toBeGreaterThan(validReads);
+  });
+
+  it('parseRasterDescriptor drops unknown nested colour members and snapshots them', () => {
+    const color = { ...LINEAR_SRGB_WORKING, extra: 'dropped' };
+    const parsed = parseRasterDescriptor({ ...rasterInput(), color });
+    expect(Object.keys(parsed.color).sort()).toEqual(Object.keys(LINEAR_SRGB_WORKING).sort());
+    expect(Object.isFrozen(parsed.color)).toBe(true);
+  });
+
   it('holds no typed arrays: unknown members, typed arrays included, are not carried over', () => {
     // A typed array with elements cannot be frozen, which is why a future buffer member would have
     // to be documented as shared rather than frozen.
