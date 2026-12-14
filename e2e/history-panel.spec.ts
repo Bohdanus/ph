@@ -66,7 +66,9 @@ const disableButton = (row: Locator): Locator => row.getByTitle('Disable history
 const enableButton = (row: Locator): Locator => row.getByTitle('Enable history item');
 
 /** Rows for selection entries. Currently all labeled "selection" (lowercase, CSS capitalize only affects visual) per HANDOFF item 32. */
-const selectionRows = (page: Page): Locator => historyRows(page).filter({ hasText: /selection/ });
+// Selection history rows are titled 'change selection' when a selection is made and 'deselect' when it is cleared
+// (selectionHistoryTitle), so the clear row does not contain the word "selection".
+const selectionRows = (page: Page): Locator => historyRows(page).filter({ hasText: /selection|deselect/ });
 
 test.describe('History panel', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
@@ -282,7 +284,7 @@ test.describe('History panel', () => {
       await waitForNoCommittedAnts(page, 'the selection to be cleared');
       // Verify new selection row appears (the deselect)
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first()).toContainText('selection');
+      await expect(selectionRows(page).first()).toContainText('deselect');
       await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
     });
 
@@ -303,7 +305,7 @@ test.describe('History panel', () => {
       await waitForNoCommittedAnts(page, 'the selection to be cleared');
       // Verify new selection row appears (the clear)
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first()).toContainText('selection');
+      await expect(selectionRows(page).first()).toContainText('deselect');
       await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
     });
   });
