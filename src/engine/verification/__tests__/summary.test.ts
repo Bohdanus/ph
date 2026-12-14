@@ -4,6 +4,7 @@ import type { AdapterRecord } from '../adapter-record.ts';
 import {
   buildRunSummary,
   describeCheck,
+  describeCoverage,
   evaluateCheck,
   GPU_HARNESS_SUMMARY_SCHEMA,
   GPU_HARNESS_SUMMARY_VERSION,
@@ -335,5 +336,166 @@ describe('NOT_BUILT', () => {
     expect(NOT_BUILT).toHaveLength(9);
     expect(new Set(NOT_BUILT).size).toBe(NOT_BUILT.length);
     for (const entry of NOT_BUILT) expect(entry.trim().length).toBeGreaterThan(10);
+  });
+});
+
+describe('describeCoverage: what a green run actually verified (PEWORK-366)', () => {
+  const cpu = (measured = 0, over: Partial<CheckSpec> = {}) =>
+    evaluateCheck(spec({ tier: 'strict', ranOn: 'cpu', comparator: '<=', tolerance: 0, ...over }), measured);
+  const gpu = (measured = 0, over: Partial<CheckSpec> = {}) =>
+    evaluateCheck(spec({ tier: 'tolerant', ranOn: 'gpu', comparator: '<=', tolerance: 0.01, ...over }), measured);
+  const advisory = (measured: number, over: Partial<CheckSpec> = {}) =>
+    evaluateCheck(
+      spec({ tier: 'advisory', ranOn: 'gpu', metric: 'ms', comparator: '<=', tolerance: 5, ...over }),
+      measured
+    );
+  const NO_ADAPTER: AdapterRecord = { status: 'none', reason: 'no-adapter' };
+  const coverage = (checks: RunSummaryInput['checks'], extra: Partial<RunSummaryInput> = {}) =>
+    describeCoverage({ checks, adapter: ADAPTER, ...extra });
+
+  it('a run with no check at all, and one where everything was skipped, verified nothing required', () => {
+    expect(coverage([])).toMatchObject({
+      class: 'no-required-check',
+      required: { total: 0, cpu: 0, gpu: 0, failed: 0 },
+      advisory: { total: 0, missed: 0 },
+      skipped: 0,
+      gpuEvidence: null,
+    });
+    const skipped = [
+      { name: 'micro-ramp', reason: 'no WebGPU adapter' },
+      { name: 'seam torture', reason: 'no WebGPU adapter' },
+    ];
+    expect(coverage([], { skipped })).toMatchObject({ class: 'no-required-check', skipped: 2 });
+  });
+
+  it('an advisory-only run, passing or failing, is NOT correctness: the existing `passed` is true, the class says why that is thin', () => {
+    for (const measured of [1, 50]) {
+      const checks = [advisory(measured)];
+      const summary = buildRunSummary(input(checks));
+      // the case this slice exists for: the run "passed" with only a timing that may even have missed
+      expect(summary.passed).toBe(true);
+      expect(coverage(checks)).toMatchObject({
+        class: 'no-required-check',
+        required: { total: 0, cpu: 0, gpu: 0, failed: 0 },
+        advisory: { total: 1, missed: measured > 5 ? 1 : 0 },
+      });
+    }
+    // while the same inputs with NO check are a failed run: the two never looked alike in `passed`
+    expect(buildRunSummary(input([])).passed).toBe(false);
+  });
+
+  it('required checks that all ran on the CPU are cpu-only: no GPU evidence, none claimed', () => {
+    const report = coverage([cpu(), cpu(0, { check: 'second' }), advisory(1)]);
+    expect(report).toMatchObject({
+      class: 'cpu-only',
+      required: { total: 2, cpu: 2, gpu: 0, failed: 0 },
+      advisory: { total: 1, missed: 0 },
+      gpuEvidence: null,
+    });
+  });
+
+  it('a passing GPU required check is gpu, labelled with the adapter that really ran it, and nothing more', () => {
+    const report = coverage([cpu(), gpu()]);
+    expect(report).toMatchObject({ class: 'gpu', required: { total: 2, cpu: 1, gpu: 1, failed: 0 } });
+    expect(report.gpuEvidence).toContain('software adapter');
+    expect(report.gpuEvidence).toContain('google swiftshader');
+    expect(report.gpuEvidence).toContain('fallback-flag');
+    // the label comes from the record given, so a hardware record gives a hardware label, never an invented device
+    const hardware: AdapterRecord = {
+      ...(ADAPTER as Extract<AdapterRecord, { status: 'available' }>),
+      kind: 'hardware',
+      kindBasis: 'not-labelled-software',
+      isFallbackAdapter: false,
+      vendor: 'apple',
+      architecture: 'metal-3',
+      description: 'Apple M2',
+    };
+    const labelled = coverage([gpu()], { adapter: hardware }).gpuEvidence ?? '';
+    expect(labelled).toContain('hardware adapter');
+    expect(labelled).toContain('apple metal-3 Apple M2');
+    expect(labelled).not.toContain('software adapter');
+    expect(labelled).toContain('not-labelled-software');
+  });
+
+  it('a failed required check is failed-required, whatever else passed, GPU evidence included', () => {
+    expect(coverage([cpu(), gpu(), cpu(1, { check: 'broken' })])).toMatchObject({
+      class: 'failed-required',
+      required: { total: 3, cpu: 2, gpu: 1, failed: 1 },
+    });
+    expect(coverage([gpu(1)])).toMatchObject({
+      class: 'failed-required',
+      required: { total: 1, cpu: 0, gpu: 1, failed: 1 },
+    });
+  });
+
+  it('a passing advisory timing does not rescue a failed required check, and a missed one does not fail a good run', () => {
+    expect(coverage([advisory(1), cpu(1)]).class).toBe('failed-required');
+    expect(coverage([advisory(99), cpu(), gpu()])).toMatchObject({ class: 'gpu', advisory: { total: 1, missed: 1 } });
+  });
+
+  it('judges the results the harness really produces: a NaN, an invalid tier or a bad tolerance is a failed required check', () => {
+    expect(coverage([cpu(Number.NaN)]).class).toBe('failed-required');
+    // a strict tier on the GPU is refused by evaluateCheck itself: it counts as a failed GPU requirement
+    const strictOnGpu = evaluateCheck(spec({ tier: 'strict', ranOn: 'gpu' }), 0);
+    expect(strictOnGpu.passed).toBe(false);
+    expect(coverage([strictOnGpu])).toMatchObject({ class: 'failed-required', required: { gpu: 1, failed: 1 } });
+    expect(coverage([gpu(0, { tolerance: Number.NaN })]).class).toBe('failed-required');
+  });
+
+  it('flags GPU checks recorded with no adapter record instead of labelling an adapter that is not there', () => {
+    const report = coverage([gpu()], { adapter: NO_ADAPTER });
+    expect(report.class).toBe('gpu');
+    expect(report.gpuEvidence).toContain('no adapter record');
+    expect(report.gpuEvidence).toContain('no-adapter');
+  });
+
+  it('says in one line what the class means, and the line never promises more than the class', () => {
+    const notes = {
+      none: coverage([]).note,
+      cpu: coverage([cpu()]).note,
+      gpu: coverage([gpu()]).note,
+      failed: coverage([cpu(1)]).note,
+    };
+    expect(notes.none).toMatch(/no required check/i);
+    expect(notes.cpu).toMatch(/CPU/);
+    expect(notes.cpu).not.toMatch(/GPU (was|were) verified/i);
+    expect(notes.gpu).toMatch(/GPU/);
+    // the GPU note must not borrow the CPU-only wording, and the CPU-only note must say what it does not verify
+    expect(notes.gpu).not.toMatch(/CPU/);
+    expect(notes.cpu).toMatch(/nothing here verifies a GPU/);
+    expect(notes.failed).toMatch(/failed/i);
+    expect(new Set(Object.values(notes)).size).toBe(4);
+    for (const note of Object.values(notes)) expect(note).not.toContain('\n');
+  });
+
+  it('is pure, total and JSON-safe: the input is not changed and the same input gives the same report', () => {
+    const run = { checks: Object.freeze([cpu(), gpu(), advisory(9)]), adapter: ADAPTER, skipped: Object.freeze([]) };
+    const first = describeCoverage(run);
+    expect(describeCoverage(run)).toEqual(first);
+    expect(JSON.parse(JSON.stringify(first))).toEqual(first);
+  });
+
+  it('adds nothing to the summary document and changes no exit behaviour: the existing report is what it was', () => {
+    const summary = buildRunSummary(input([cpu(), advisory(99)]));
+    expect(Object.keys(summary).sort()).toEqual(
+      [
+        'adapter',
+        'advisoryMisses',
+        'checks',
+        'environment',
+        'failures',
+        'generatedAt',
+        'notBuilt',
+        'passed',
+        'profile',
+        'schema',
+        'skipped',
+        'strictAdapter',
+        'totals',
+        'version',
+      ].sort()
+    );
+    expect(summary.passed).toBe(true);
+    expect(summary.advisoryMisses).toHaveLength(1);
   });
 });

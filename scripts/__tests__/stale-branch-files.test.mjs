@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -115,6 +115,83 @@ describe('pre-push stale branch detection', () => {
 
     expect(hook).toContain('node scripts/stale-branch-files.mjs');
     expect(hook.at(-1)).toBe('npm run --silent gate:push');
+  });
+
+  describe('through the real tracked hook', () => {
+    const HOOK = resolve(import.meta.dirname, '../../.husky/pre-push');
+
+    /**
+     * Runs `.husky/pre-push` with git-style stdin in the fixture repository. `node` is the real one, because the
+     * point is the input the check really receives; only `npm` is a stub, so reaching the gate is observable and
+     * costs nothing. The hook's own text is not what this reads: the earlier tests looked at the hook's lines and
+     * never ran it, which is how a loop that drained git's stdin before this check ran went unseen.
+     */
+    function runHook(input, { stubNode = '' } = {}) {
+      const bin = join(cwd, '.hook-bin');
+      const log = join(cwd, '.hook-log');
+      mkdirSync(join(cwd, 'scripts/lib'), { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      for (const file of ['stale-branch-files.mjs', 'lib/entrypoint.mjs']) {
+        writeFileSync(join(cwd, 'scripts', file), readFileSync(resolve(import.meta.dirname, '..', file)));
+      }
+      writeFileSync(
+        join(bin, 'npm'),
+        `#!/bin/sh\necho "npm $*" >> ${JSON.stringify(log)}\necho "env PH_PUSH_INPUT=\${PH_PUSH_INPUT-unset}" >> ${JSON.stringify(log)}\n`,
+        { mode: 0o755 }
+      );
+      if (stubNode) writeFileSync(join(bin, 'node'), stubNode.replaceAll('$LOG', JSON.stringify(log)), { mode: 0o755 });
+      const result = spawnSync('sh', [HOOK], {
+        cwd,
+        input,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      return { status: result.status, stderr: result.stderr, log: existsSync(log) ? readFileSync(log, 'utf8') : '' };
+    }
+
+    it('refuses a stale branch snapshot, and never reaches the gate', () => {
+      const { branchSha, mergeBase } = startStaleBranch();
+      const { status, stderr, log } = runHook(`refs/heads/feature ${branchSha} refs/heads/feature ${mergeBase}\n`);
+
+      expect(stderr).toContain('"asset with spaces.txt"');
+      expect(status).not.toBe(0);
+      expect(log).not.toContain('gate:push');
+    });
+
+    it('lets a branch with its own content through to the gate', () => {
+      write('asset.txt', 'old version\n');
+      commit('old version');
+      write('asset.txt', 'main version\n');
+      commit('main update');
+      const mergeBase = git(['rev-parse', 'HEAD']);
+      git(['checkout', '-qb', 'feature']);
+      write('new.txt', 'new feature\n');
+      commit('new feature');
+      const { status, stderr, log } = runHook(
+        `refs/heads/feature ${git(['rev-parse', 'HEAD'])} refs/heads/feature ${mergeBase}\n`
+      );
+
+      expect(stderr).not.toContain('stale-branch-files:');
+      expect(status).toBe(0);
+      expect(log).toContain('npm run --silent gate:push');
+      // The captured refs are a shell variable of the hook, not part of what the gate's children inherit.
+      expect(log).toContain('env PH_PUSH_INPUT=unset');
+    });
+
+    it('hands the check every pushed line exactly once, with or without a final newline', () => {
+      // `node` records what `stale-branch-files.mjs` reads on stdin and answers 1 to every other script, so the
+      // stamp check says "no reusable pass" and the stub `npm` is reached.
+      const stubNode = '#!/bin/sh\ncase "$1" in *stale-branch-files.mjs) cat > "$LOG.stale"; exit 0;; esac\nexit 1\n';
+      const lines = [
+        `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${'0'.repeat(40)}`,
+        `refs/heads/main ${'b'.repeat(40)} refs/heads/main ${'c'.repeat(40)}`,
+      ];
+      for (const input of [`${lines.join('\n')}\n`, lines.join('\n')]) {
+        const { status } = runHook(input, { stubNode });
+        expect(status).toBe(0);
+        expect(readFileSync(join(cwd, '.hook-log.stale'), 'utf8').trim().split('\n')).toEqual(lines);
+      }
+    });
   });
 
   it('runs unit tests and the single-worker performance suite in the push gate', () => {

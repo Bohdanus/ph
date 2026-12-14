@@ -20,13 +20,22 @@ set -e
 PH_HEAVY_REQUIRE_PROTECTION=
 PH_PUSHED_SHAS=
 if [ ! -t 0 ]; then
+	# Git writes the push lines once; a pipe has no second read. Read them into a variable and give them back
+	# as stdin below, because `scripts/stale-branch-files.mjs` reads the same lines from stdin and, run after a
+	# loop that had drained the pipe, saw nothing and could never refuse a stale branch.
+	PH_PUSH_INPUT=$(cat)
 	# `|| [ -n ... ]`: a last line without a newline still fills the variables but makes `read` fail.
 	while read -r _local_ref _local_sha remote_ref _remote_sha || [ -n "$_local_ref" ]; do
 		PH_PUSHED_SHAS="$PH_PUSHED_SHAS $_local_sha"
 		if [ "$remote_ref" = refs/heads/main ]; then
 			PH_HEAVY_REQUIRE_PROTECTION=1
 		fi
-	done
+	done <<PH_PUSH_INPUT_EOF
+$PH_PUSH_INPUT
+PH_PUSH_INPUT_EOF
+	exec 0<<PH_PUSH_INPUT_EOF
+$PH_PUSH_INPUT
+PH_PUSH_INPUT_EOF
 fi
 export PH_HEAVY_REQUIRE_PROTECTION
 

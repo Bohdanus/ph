@@ -175,6 +175,83 @@ export function buildRunSummary(input: RunSummaryInput): RunSummary {
   };
 }
 
+/** What a run verified that can fail it (PEWORK-366). */
+export type CoverageClass =
+  /** No non-advisory check: only advisory measurements, or none, or everything skipped. */
+  | 'no-required-check'
+  /** At least one non-advisory check failed. */
+  | 'failed-required'
+  /** Every non-advisory check passed and every one of them ran on the CPU. */
+  | 'cpu-only'
+  /** Every non-advisory check passed and at least one of them ran on the GPU. */
+  | 'gpu';
+
+export type CoverageReport = {
+  class: CoverageClass;
+  /** The non-advisory checks, which are the ones that gate the run. */
+  required: { total: number; cpu: number; gpu: number; failed: number };
+  /** The advisory measurements: listed, never gating. */
+  advisory: { total: number; missed: number };
+  skipped: number;
+  /** The adapter the GPU checks ran on, as the record states it; null when no required GPU check ran. */
+  gpuEvidence: string | null;
+  /** One line saying what the class does and does not mean. */
+  note: string;
+};
+
+const COVERAGE_NOTES: Record<CoverageClass, string> = {
+  'no-required-check':
+    'no required check ran (only advisory measurements, none, or everything skipped): `passed` here says no gating check failed, not that anything was verified',
+  'failed-required': 'a required check failed: the run did not verify what it was asked to',
+  'cpu-only':
+    'every required check passed, and all of them ran on the CPU: nothing here verifies a GPU output or a GPU adapter',
+  gpu: 'every required check passed and at least one ran on the GPU, on the adapter named here (the evidence for that adapter only, not for any other device)',
+};
+
+function describeGpuEvidence(adapter: AdapterRecord): string {
+  if (adapter.status !== 'available') {
+    return `GPU checks are recorded but the run has no adapter record (${adapter.reason})`;
+  }
+  const device = [adapter.vendor, adapter.architecture, adapter.description].filter((part) => part !== '').join(' ');
+  return `${adapter.kind} adapter (${device || 'unnamed'}), classified by ${adapter.kindBasis}`;
+}
+
+/**
+ * What a run's `passed` really rests on. `passed` is true for a run whose only checks are advisory timings (even
+ * missed ones), while a run with no check at all is false; so `passed` alone says "no gating check failed", not "a
+ * required check ran". This separates the cases: no required check, a failed required check, CPU-only required
+ * checks, and required checks on the GPU, and labels GPU evidence with the adapter the record names. It is a
+ * separate pure view: the summary document, `passed` and the exit behaviour are unchanged, and advisory results stay
+ * non-gating.
+ */
+export function describeCoverage(run: {
+  checks: readonly CheckResult[];
+  adapter: AdapterRecord;
+  skipped?: readonly SkippedEntry[];
+}): CoverageReport {
+  const required = run.checks.filter(gating);
+  const advisory = run.checks.filter((check) => !gating(check));
+  const counts = {
+    total: required.length,
+    cpu: required.filter((check) => check.ranOn === 'cpu').length,
+    gpu: required.filter((check) => check.ranOn === 'gpu').length,
+    failed: required.filter((check) => !check.passed).length,
+  };
+  let coverage: CoverageClass;
+  if (counts.total === 0) coverage = 'no-required-check';
+  else if (counts.failed > 0) coverage = 'failed-required';
+  else if (counts.gpu === 0) coverage = 'cpu-only';
+  else coverage = 'gpu';
+  return {
+    class: coverage,
+    required: counts,
+    advisory: { total: advisory.length, missed: advisory.filter((check) => !check.passed).length },
+    skipped: (run.skipped ?? []).length,
+    gpuEvidence: counts.gpu > 0 ? describeGpuEvidence(run.adapter) : null,
+    note: COVERAGE_NOTES[coverage],
+  };
+}
+
 /**
  * What this version of the harness does not cover. Listed in every summary so a green run is not read as complete.
  * Pass 2 built the Siemens star, the Macbeth fixture and skin ramp, the 5x clipped night chart, the hair over cyan and
