@@ -294,6 +294,21 @@ const REVIEWED = {
       'Git/hook fixtures use temporary repositories; process environment changes are restored and PATH changes are explicit.',
     patterns: `filesystem-write:chmodSync=29 filesystem-write:copyFileSync=2 filesystem-write:mkdirSync=23 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=7 filesystem-write:writeFileSync=58 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:GIT_REFLOG_ACTION=1 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 subprocess:execFileSync=17 subprocess:spawnSync=5`,
   },
+  'landing-attempt-fence.test.mjs': {
+    scope:
+      'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, and no real repository, remote or board is touched (skipped on Windows).',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+  },
+  'mutation-fixture.test.mjs': {
+    scope:
+      'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
+    patterns: `filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=10 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=4`,
+  },
+  'delivery-receipt.test.mjs': {
+    scope:
+      'Unit tests drive the receipt builder and CLI through injected spawn, git and gh fakes (vi.fn); no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'mirror-e2e.test.mjs': {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=12 filesystem-write:writeFileSync=8 subprocess:spawnSync=3`,
