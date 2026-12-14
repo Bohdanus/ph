@@ -105,6 +105,23 @@ export const gatInverse = (d: number, p: GatParams = ANSCOMBE_PARAMS, kind: GatI
   return p.alpha * anscombeInverseClosedForm(d) + p.mu;
 };
 
+/**
+ * The entries to read while writing `out`. A typed-array view that shares bytes with `out` without being the very
+ * same view (same buffer, byte ranges that overlap, but not identical) would be overwritten while it is still being
+ * read, so it is copied first. The identical view is safe as it is (entry i is read before entry i is written), and
+ * every other source is returned untouched, so the ordinary path makes no copy. The byte ranges are compared, not
+ * the buffers alone: disjoint views of one buffer stay on the no-copy path, and views of different element widths
+ * are caught by the same test.
+ */
+const readableSource = (src: ArrayLike<number>, out: Float32Array): ArrayLike<number> => {
+  if (!ArrayBuffer.isView(src) || src.buffer !== out.buffer) return src;
+  const srcEnd = src.byteOffset + src.byteLength;
+  const outEnd = out.byteOffset + out.byteLength;
+  if (src.byteOffset >= outEnd || out.byteOffset >= srcEnd) return src;
+  if (src.byteOffset === out.byteOffset && src.byteLength === out.byteLength) return src;
+  return Float64Array.from(src as unknown as ArrayLike<number>);
+};
+
 /** Elementwise forward transform of any numeric array (Uint8 input is fine). */
 export const gatForwardArray = (
   src: ArrayLike<number>,
@@ -113,7 +130,8 @@ export const gatForwardArray = (
 ): Float32Array => {
   assertParams(p);
   if (out.length !== src.length) throw new RangeError('output length mismatch');
-  for (let i = 0; i < src.length; i++) out[i] = gatForwardUnchecked(src[i], p);
+  const read = readableSource(src, out);
+  for (let i = 0; i < read.length; i++) out[i] = gatForwardUnchecked(read[i], p);
   return out;
 };
 
@@ -125,7 +143,8 @@ export const gatInverseArray = (
 ): Float32Array => {
   assertParams(p);
   if (out.length !== src.length) throw new RangeError('output length mismatch');
-  for (let i = 0; i < src.length; i++) out[i] = gatInverse(src[i], p, kind);
+  const read = readableSource(src, out);
+  for (let i = 0; i < read.length; i++) out[i] = gatInverse(read[i], p, kind);
   return out;
 };
 
