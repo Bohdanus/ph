@@ -388,6 +388,62 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     );
   });
 
+  it('review findings: only a SUCCESSFUL job of the same platform AND family on the same branch closes (PEWORK-310)', () => {
+    const closes = (observation) =>
+      fns(
+        planLedger({ repo: REPO, workflowId: WF, observations: [observation], ledger: { openEpisodes: [ep()] } }),
+        'ci.close_episode'
+      ).length;
+    // same platform, different job family
+    expect(closes(greenWith(60, 'g', ['Unit tests (macos, macos-latest)']))).toBe(0);
+    // same platform and family, but the job did not succeed
+    for (const conclusion of ['failure', 'skipped', 'cancelled']) {
+      const o = greenWith(60, 'g', [MAC_E2E]);
+      o.jobs[0].conclusion = conclusion;
+      expect(closes(o)).toBe(0);
+    }
+    // same platform and family on another branch
+    const other = greenWith(60, 'g', [MAC_E2E]);
+    other.run.head_branch = 'feature/x';
+    expect(closes(other)).toBe(0);
+    // positive control: the exact proof closes
+    expect(closes(greenWith(60, 'g', [MAC_E2E]))).toBe(1);
+  });
+
+  it('review findings: the observer fallback receipt is not an observation (PEWORK-310)', () => {
+    const fallback = {
+      generatedAt: 'x',
+      analysis: {
+        status: 'diagnosis-unavailable',
+        run: { id: '77', head_sha: 'abc', run_attempt: '1' },
+        failedStage: 'analysis',
+        reason: 'n/a',
+      },
+    };
+    expect(() => observationFromArtifact(fallback)).toThrow(/diagnosis-unavailable|identity/);
+    const noIdentity = { analysis: { run: { id: '78', run_attempt: 1 }, nonSuccessJobs: [], push: {} } };
+    expect(() => observationFromArtifact(noIdentity)).toThrow(/identity/);
+    const withIdentity = structuredClone(fallback);
+    Object.assign(withIdentity.analysis.run, { conclusion: 'failure', head_branch: 'main', event: 'push' });
+    expect(() => observationFromArtifact(withIdentity)).toThrow(/diagnosis-unavailable/);
+    for (const k of ['conclusion', 'head_sha', 'head_branch', 'event']) {
+      const a = structuredClone(fixture('run-49093406209-analysis.json'));
+      delete (a.analysis ?? a).run[k];
+      expect(() => observationFromArtifact(a)).toThrow(new RegExp(`identity missing: ${k}`));
+    }
+    const full = fixture('run-49093406209-analysis.json');
+    expect(() => observationFromArtifact(full)).not.toThrow();
+  });
+
+  it('review findings: an in-progress duplicate with an empty-string conclusion yields to a final one (PEWORK-310)', () => {
+    const inProgress = obs(run(9, '', 'g'), []);
+    const final = obs(run(9, 'failure', 'g'), [job(LINUX_E2E, 'Run Playwright specs', 'Error: boom')]);
+    const plan = planLedger({ repo: REPO, workflowId: WF, observations: [inProgress, final] });
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'duplicate-observation', kept: 'final-conclusion' })
+    );
+  });
+
   it('a whole-run green with no job list is only a candidate, never a close', () => {
     const plan = planLedger({
       repo: REPO,

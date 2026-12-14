@@ -161,6 +161,11 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
   const a = artifact?.analysis ?? artifact;
   if (!a?.run?.id) throw new Error('observer artifact has no run.id');
   const run = a.run;
+  // The observer's fallback receipt carries only an id, sha and attempt: it is not an observation.
+  if (a.status === 'diagnosis-unavailable')
+    throw new Error('observer artifact is a diagnosis-unavailable fallback receipt');
+  const missing = ['conclusion', 'head_sha', 'head_branch', 'event'].filter((k) => run[k] == null || run[k] === '');
+  if (missing.length > 0) throw new Error(`observer artifact run identity missing: ${missing.join(',')}`);
   return {
     run: {
       id: Number(run.id),
@@ -310,7 +315,7 @@ export function planLedger(input) {
     const prior = seen.get(key);
     if (!prior) {
       seen.set(key, o);
-    } else if (prior.run.conclusion == null && o.run.conclusion != null) {
+    } else if (!prior.run.conclusion && Boolean(o.run.conclusion)) {
       seen.set(key, o);
       findings.push({ kind: 'duplicate-observation', run: o.run.id, attempt: o.run.attempt, kept: 'final-conclusion' });
     } else {
