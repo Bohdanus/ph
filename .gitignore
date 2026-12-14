@@ -1,0 +1,147 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+.vitest
+.vite
+node_modules
+dist
+dist-ssr
+*.local
+
+# Test coverage
+coverage
+coverage-e2e
+
+# Playwright (e2e)
+# NOTE: the committed visual-regression baselines under
+# `e2e/export/visual-regression.spec.ts-snapshots/` are TRACKED on purpose.
+# Only per-run generated output is ignored here.
+test-results
+playwright-report
+blob-report
+playwright/.cache
+playwright/.auth
+.playwright-mcp
+
+.eslintcache
+
+# The worktree inventory, and only the one at the repository root.
+#
+# `scripts/worktree-inventory.mjs` writes a document about THIS machine: session
+# ids, chat ids, absolute worktree paths, swarm claims and a `generatedAt`
+# timestamp. None of it describes the repository, so tracking it bought churn —
+# every agent that regenerated it produced a diff, and two agents regenerating it
+# concurrently produced a merge conflict in a file that carries no reviewable
+# meaning. A worktree's own copy lives under `.kilo/worktrees/` and is already
+# covered by the `.kilo` line below.
+#
+# It is untracked, and a test enforces that: `worktree-inventory.test.mjs` fails
+# if this file is tracked or if this rule is deleted. The generator, the curated
+# table, and every finding are all still tracked — only the output is not.
+/WORKTREES.json
+
+.kilo
+!.kilo/
+.kilo/*
+!.kilo/plans/
+.kilo/plans/*
+!.kilo/agent/
+.kilo/agent/*
+!.kilo/agent/read-only-research.md
+# The local and repository skill catalogs must stay synchronized.
+!.kilo/skills/
+.kilo/skills/*
+!.kilo/skills/adr-tracking/
+.kilo/skills/adr-tracking/*
+!.kilo/skills/adr-tracking/SKILL.md
+!.kilo/skills/broad-test-improvement/
+.kilo/skills/broad-test-improvement/*
+!.kilo/skills/broad-test-improvement/SKILL.md
+!.kilo/skills/chat-history-query/
+.kilo/skills/chat-history-query/*
+!.kilo/skills/chat-history-query/SKILL.md
+!.kilo/skills/chat-loose-end-scan/
+.kilo/skills/chat-loose-end-scan/*
+!.kilo/skills/chat-loose-end-scan/SKILL.md
+!.kilo/skills/chat-loose-end-scan/scan.py
+!.kilo/skills/ci-failure-mitigation/
+.kilo/skills/ci-failure-mitigation/*
+!.kilo/skills/ci-failure-mitigation/SKILL.md
+!.kilo/skills/claude-code-chat-history/
+.kilo/skills/claude-code-chat-history/*
+!.kilo/skills/claude-code-chat-history/SKILL.md
+!.kilo/skills/copilot-chat-history/
+.kilo/skills/copilot-chat-history/*
+!.kilo/skills/copilot-chat-history/SKILL.md
+!.kilo/skills/copilot-subagent-launch/
+.kilo/skills/copilot-subagent-launch/*
+!.kilo/skills/copilot-subagent-launch/SKILL.md
+!.kilo/skills/e2e-hardening-cron/
+.kilo/skills/e2e-hardening-cron/*
+!.kilo/skills/e2e-hardening-cron/SKILL.md
+!.kilo/skills/e2e-hardening-overnight/
+.kilo/skills/e2e-hardening-overnight/*
+!.kilo/skills/e2e-hardening-overnight/SKILL.md
+!.kilo/skills/free-model-agent-rotation/
+.kilo/skills/free-model-agent-rotation/*
+!.kilo/skills/free-model-agent-rotation/SKILL.md
+!.kilo/skills/free-model-chat-sweep/
+.kilo/skills/free-model-chat-sweep/*
+!.kilo/skills/free-model-chat-sweep/SKILL.md
+!.kilo/skills/hard-merge/
+.kilo/skills/hard-merge/*
+!.kilo/skills/hard-merge/SKILL.md
+!.kilo/skills/kilo-chat-history/
+.kilo/skills/kilo-chat-history/*
+!.kilo/skills/kilo-chat-history/SKILL.md
+!.kilo/skills/main-branch-sync/
+.kilo/skills/main-branch-sync/*
+!.kilo/skills/main-branch-sync/SKILL.md
+!.kilo/skills/merge-preparation-research/
+.kilo/skills/merge-preparation-research/*
+!.kilo/skills/merge-preparation-research/SKILL.md
+!.kilo/skills/overnight-sweep/
+.kilo/skills/overnight-sweep/*
+!.kilo/skills/overnight-sweep/SKILL.md
+!.kilo/skills/parallel-test-hardening/
+.kilo/skills/parallel-test-hardening/*
+!.kilo/skills/parallel-test-hardening/SKILL.md
+!.kilo/skills/pipeline-health/
+.kilo/skills/pipeline-health/*
+!.kilo/skills/pipeline-health/SKILL.md
+!.kilo/skills/photoshop-tool-creation/
+.kilo/skills/photoshop-tool-creation/*
+!.kilo/skills/photoshop-tool-creation/SKILL.md
+!.kilo/skills/stale-worktree-reclaim/
+.kilo/skills/stale-worktree-reclaim/*
+!.kilo/skills/stale-worktree-reclaim/SKILL.md
+!.kilo/skills/worktree-merge-harvest/
+.kilo/skills/worktree-merge-harvest/*
+!.kilo/skills/worktree-merge-harvest/SKILL.md
+# This implementation plan is an explicit, tracked handoff for the durable replay cutover.
+!.kilo/plans/durable-replay-authority.md
+.serena
+
+# CI Issue Detection
+.ci-bisect-state
+.ci-reports
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+!.vscode/mcp.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+/tsconfig.tsbuildinfo
+!.kilo/plans/test-hardening-plan.md

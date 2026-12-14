@@ -1,0 +1,782 @@
+name: CI
+run-name: CI ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || github.run_number }} @ ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.source_sha || github.sha }}
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  repository_dispatch:
+    types: [mirror-e2e-full]
+
+# Superseded automatic runs are pointless work. Branch updates enter through pull_request;
+# direct push runs are limited to main. Mirror repository dispatches are never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name != 'repository_dispatch' }}
+
+# Read-only by default. No job in this workflow needs to write to the repository,
+# and an un-scoped GITHUB_TOKEN inherits whatever the org default happens to be.
+permissions:
+  contents: read
+
+jobs:
+  validate-dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      source_sha: ${{ steps.validate.outputs.source_sha }}
+    steps:
+      - name: Validate repository dispatch source
+        id: validate
+        env:
+          INPUT_REQUEST_ID: ${{ github.event.client_payload.request_id }}
+          INPUT_SOURCE_SHA: ${{ github.event.client_payload.source_sha }}
+          EXPECTED_WORKFLOW_SHA: ${{ github.event.client_payload.expected_workflow_sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "repository_dispatch" ]]; then
+            [[ "$GITHUB_REPOSITORY" == "Bohdanus/ph" ]] || { echo "Refusing mirror validation outside Bohdanus/ph" >&2; exit 1; }
+            [[ "$REF" == "refs/heads/main" ]] || { echo "Refusing mirror validation outside trusted main" >&2; exit 1; }
+            [[ "$INPUT_REQUEST_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "request_id must be 32 hexadecimal characters" >&2; exit 1; }
+            [[ "$INPUT_SOURCE_SHA" =~ ^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$ ]] || { echo "source_sha must be a full Git object ID" >&2; exit 1; }
+            [[ "$WORKFLOW_SHA" == "$EXPECTED_WORKFLOW_SHA" ]] || { echo "Mirror main advanced after workflow preflight" >&2; exit 1; }
+            source_sha="$INPUT_SOURCE_SHA"
+          else
+            source_sha="$GITHUB_SHA"
+          fi
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+
+  # Best-effort provenance receipt for a main push. It stays outside the blocking
+  # CI gates, so an artifact-service failure cannot turn a product pass red.
+  # ci-push-boundary-rollout:v1
+  capture-push-boundary:
+    name: Capture main push boundary
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    permissions: {}
+    steps:
+      - name: Write push event receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+          const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+          if (
+            process.env.GITHUB_EVENT_NAME !== 'push' ||
+            process.env.GITHUB_REF !== 'refs/heads/main' ||
+            event.ref !== 'refs/heads/main' ||
+            event.repository?.full_name !== process.env.GITHUB_REPOSITORY ||
+            !shaPattern.test(event.before ?? '') ||
+            !shaPattern.test(event.after ?? '') ||
+            event.after.toLowerCase() !== process.env.GITHUB_SHA?.toLowerCase() ||
+            !/^\d{1,20}$/.test(process.env.GITHUB_RUN_ID ?? '') ||
+            !Number.isSafeInteger(attempt) ||
+            attempt < 1
+          ) {
+            throw new Error('GitHub push event did not contain a valid main-push boundary.');
+          }
+
+          const directory = join(process.env.RUNNER_TEMP, 'ci-push-boundary');
+          mkdirSync(directory, { recursive: true });
+          const receipt = {
+            schemaVersion: 1,
+            source: 'github-push-event',
+            repository: event.repository.full_name,
+            event: process.env.GITHUB_EVENT_NAME,
+            ref: event.ref,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: attempt,
+            before: event.before.toLowerCase(),
+            after: event.after.toLowerCase(),
+          };
+          writeFileSync(join(directory, 'ci-push-boundary.json'), `${JSON.stringify(receipt)}\n`, {
+            encoding: 'utf8',
+            mode: 0o600,
+          });
+          NODE
+      - name: Upload source push boundary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-push-boundary-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-push-boundary/ci-push-boundary.json
+          if-no-files-found: error
+          retention-days: 30
+
+  ci-checks:
+    name: CI checks
+    needs: validate-dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          # The citation guard compares additions against the PR/push base commit below.
+          fetch-depth: 0
+          # Nothing in this workflow pushes, tags or reads a private ref, so the
+          # token the checkout leaves in .git/config is a credential with no job
+          # that needs it. Combined with the read-only `permissions` above, a
+          # compromised step cannot exfiltrate a usable token.
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          # Read from .nvmrc rather than repeated here, so the runner and every
+          # developer resolve the same major from one file.
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Reject new line-number citations
+        env:
+          CITATION_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+        shell: bash
+        run: |
+          if [[ "$CITATION_DIFF_BASE" =~ ^0+$ ]]; then CITATION_DIFF_BASE=origin/main; fi
+          node scripts/check-new-line-citations.mjs --base "$CITATION_DIFF_BASE"
+
+      - name: Verify export baseline provenance
+        # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
+        # touches a local push gate. Decided from the pushed commit: an existing provenance.json is always
+        # verified; without one it fails if the pin differs from the first pin or a baseline PNG changed
+        # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
+        if: ${{ github.event_name == 'push' }}
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        shell: bash
+        run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
+
+      - name: Lint
+        run: npm run lint:check
+
+      - name: Type-check
+        # `tsc -b` builds tsconfig.app.json, tsconfig.node.json and tsconfig.e2e.json,
+        # so this also type-checks the Playwright specs and their helper unit tests.
+        run: npm run tsc
+
+      - name: Assert every tracked TypeScript file is in a project
+        # A `.ts`/`.tsx` that no project's `include` reaches is type-checked by
+        # nothing: there is no error, and the file can sit there indefinitely. This
+        # is the durable form of that check.
+        #
+        # Note the scope: `tsc -b --listFiles` reports the whole program, so this
+        # fails for a file no project reaches at all. It does NOT fail for a file
+        # that only some other file imports — such a file IS in the program, so
+        # being reachable only through its importers stays invisible here. The
+        # `toolbar-mapping.ts` case was that shape, and the fix for it is the
+        # explicit `include` entry in tsconfig.app.json, not this step.
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          # A non-zero exit here fails the step, so a type error or a broken build
+          # can never leave the comparison below running on a partial file list.
+          npx tsc -b --listFiles > "$dir/all"
+          # Strip the repo prefix without a regex: a checkout path containing a sed
+          # metacharacter would otherwise corrupt every line. Anything not under the
+          # repo root is reported on stderr rather than silently dropped.
+          grep -v '/node_modules/' "$dir/all" \
+            | awk -v root="$PWD/" \
+                'index($0, root) == 1 { print substr($0, length(root) + 1); next } \
+                 { print "!UNPREFIXED " $0 > "/dev/stderr" }' \
+            | sort -u > "$dir/included"
+          uncovered="$(comm -23 <(git ls-files '*.ts' '*.tsx' | sort -u) "$dir/included")"
+          if [ -n "$uncovered" ]; then
+            echo "::error::Tracked TypeScript files that no tsconfig project includes:"
+            echo "$uncovered"
+            exit 1
+          fi
+          echo "All $(git ls-files '*.ts' '*.tsx' | wc -l | tr -d ' ') tracked TypeScript files are type-checked by some project."
+
+      - name: Test
+        run: npm run test -- --coverage
+
+      - name: Flood-fill scaling guard
+        run: npm run test:performance
+
+      - name: Upload app coverage
+        # The `Test` step above enforces the app coverage floors in vitest.config.ts.
+        # This artifact preserves the report so coverage changes that remain above
+        # those floors are reviewable after
+        # the run. `reportOnFailure` keeps partial results available for failures.
+        #
+        # `always()` rather than `!cancelled()`, for the reason the `e2e` job's
+        # report upload below states in full: `cancel-in-progress: true` at the top
+        # makes a SUPERSESSION a cancellation, so `!cancelled()` is false in exactly
+        # the case that throws evidence away.
+        #
+        # This upload only preserves the report; it adds no threshold of its own
+        # and fails when the report is missing.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            coverage/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Build
+        run: npm run build
+
+  # The blocking gate for everything under e2e/.
+  #
+  # A separate job rather than a step in `ci`, so that a break anywhere in the app
+  # pipeline cannot silently remove the only gate on this code: within one job a
+  # failed step aborts the rest, and a step ordered after a failing one simply never
+  # runs while the workflow still reads as if it were covered.
+  #
+  # Needs no browser and no application instance.
+  e2e-unit:
+    needs: validate-dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit test the e2e helpers
+        run: npm run test:e2e:unit
+
+      - name: Cover the e2e helpers
+        # LAST, and deliberately still a gate. `test:e2e:unit:coverage` re-runs the
+        # same suite with Istanbul's explicit include list and reports into ./coverage-e2e. Ordered
+        # after the real gate so it cannot be skipped or obscured by it: a failure here
+        # is reported against a job whose tests already passed, and a failure in the gate
+        # above aborts this step rather than letting coverage output stand in for it. It
+        # is not `continue-on-error` — an untested change to these helpers would otherwise
+        # ship the moment the coverage run broke for an unrelated reason.
+        #
+        # No type-check step: the `ci` job's `npm run tsc` is `tsc -b`, which builds
+        # tsconfig.e2e.json along with the app and node projects, so a second scoped run
+        # here could only repeat it.
+        #
+        # Per-file floors use the reviewed Istanbul baseline: statements 50%, branches
+        # 50%, functions 35%, lines 50%. The pure re-export barrel has no executable code
+        # and remains enforced by the separate module-reachability gate.
+        run: npm run test:e2e:unit:coverage
+
+      - name: Upload e2e helper coverage
+        # `always()`, for the reason the `e2e` job's report upload states in full.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-helper-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            coverage-e2e/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Linux skips Win32-only cases, so run the Windows-compatible script and E2E helper
+  # tests on Windows for platform-specific path/process coverage. The broad script
+  # pass excludes mixed host-specific integration suites; focused steps below retain
+  # selected Windows file-ID, hook-dispatch, and process-tree contracts.
+  windows-platform-tests:
+    name: Windows platform tests
+    needs: validate-dispatch
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The excluded suites mix POSIX locks/process groups with Windows-specific
+      # and platform-independent assertions; focused Windows contracts run below.
+      - name: Run script unit tests on Windows
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
+
+      - name: Keep Windows process-tree cleanup covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/e2e-run.test.mjs -t "signals the whole process tree so a dev server cannot outlive the runner"
+
+      - name: Keep Windows file-ID contract covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "compares Windows file IDs without rounding unsafe JavaScript numbers"
+
+      - name: Keep Windows Git hook dispatch covered
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
+
+      - name: Run E2E helper unit tests on Windows
+        run: npm run test:e2e:unit
+
+  # Dependency licence terms are not checked by CI. The `npm audit` job below
+  # checks vulnerability advisories only; see the README's dependency licensing note.
+  # It runs as a separate non-blocking job so external advisories cannot block the
+  # main pipeline.
+  audit:
+    needs: validate-dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit
+        run: npm audit --audit-level=high
+
+  # ---------------------------------------------------------------------------
+  # Cross-platform e2e
+  #
+  # A GATE, and the only one for the e2e specs themselves. A matrix runs the
+  # same headless suite on Linux (Linux export baselines), Windows and macOS.
+  #
+  # It was `continue-on-error: true` on the stated grounds that "5 of the 97 tests
+  # fail": 2 CDP capture-size specs, 2 `levels.spec.ts` canvas-lookup specs, and a
+  # sidebar keyboard flyout race. All three of those groups are fixed in this
+  # repository, and are recorded as fixed in `e2e/OPEN_PROBLEMS.md` ("Observed
+  # failures") and in `e2e/README.md`. The specs declare no `test.fail`, no
+  # `test.fixme` and no `describe.skip`; the only unconditional skip is the
+  # `test.skip` declaration in `e2e/export/photopea.spec.ts` (viewport-drawing is
+  # active). Every other `test.skip(...)` call is conditional on a runtime
+  # capability, platform or device pixel ratio, and a conditional skip that fires
+  # on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. Nothing in
+  # the tree marks a test as failing, so the stated justification had stopped
+  # describing the suite, and the job went on reporting a state the suite no
+  # longer had. The comment kept its number alive long after the failures behind
+  # it were gone.
+  #
+  # It does not replace the `e2e-unit` job, which stays the gate for the helpers:
+  # this one proves the specs pass, that one proves the helpers the specs call are
+  # tested.
+  #
+  # This is the job's first run as a gate, and its first run on a Linux runner at
+  # all, so a red first run is a real finding to investigate rather than a reason
+  # to put `continue-on-error` back. What the job no longer rests on: the CDP
+  # capture assertions are mode- and host-independent by construction -- they no
+  # longer name a scale -- so the disjoint per-mode failing sets the old comment
+  # described are empty by design rather than by observation. See
+  # `e2e/OPEN_PROBLEMS.md`, "Verified and still unverified".
+  #
+  # The suite runs headless here, and that is not incidental: `playwright.config.ts`
+  # defaults to headless so that no operator's mouse, keyboard or focus can reach
+  # the page mid-run. A CI runner has no such input, but keeping the same default
+  # locally is what stops that class of failure from being misread as flakiness.
+  #
+  # Linux baselines are captured on ubuntu-latest and committed only by the
+  # isolated promotion job in capture-linux-baselines.yml. Missing images remain
+  # a hard failure; do not skip the visual-regression spec.
+  e2e:
+    strategy:
+      # One platform failing must not cancel the others; each runner can expose
+      # platform-specific rasterisation regressions independently.
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            shard: 1
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 1
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 1
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 2
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 2
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 2
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 3
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 3
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 3
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 4
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 4
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 4
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 5
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 5
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 5
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 6
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 6
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 6
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 7
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 7
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 7
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: linux
+            os: ubuntu-latest
+            shard: 8
+            shards: 8
+            timeout: 35
+            install-command: npx playwright install-deps chromium && npm run test:e2e:install
+          - platform: windows
+            os: windows-latest
+            shard: 8
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+          - platform: macos
+            os: macos-latest
+            shard: 8
+            shards: 8
+            timeout: 40
+            install-command: npm run test:e2e:install
+    needs: validate-dispatch
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted helper on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted pinned-browser patcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Preserve trusted pinned-browser patcher
+        shell: bash
+        run: |
+          cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          rm -rf -- trusted-workflow
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install pinned Chrome for Testing
+        # `scripts/chrome-for-testing.ts` holds one reviewed version for all
+        # platforms; the installer verifies the executable version before Playwright
+        # launches it. Linux also installs Chromium's shared system dependencies.
+        # Windows reads the executable version resource without starting Chrome.
+        # Windows CI installs under ProgramFiles so the sandbox can access the executable.
+        run: ${{ matrix.install-command }}
+
+      - name: Export pinned Chrome executable path
+        shell: bash
+        run: |
+          node --input-type=module -e 'import { getChromeForTestingExecutablePath } from "./scripts/chrome-for-testing.ts"; console.log(`PLAYWRIGHT_CHROME_PATH=${getChromeForTestingExecutablePath()}`)' >> "$GITHUB_ENV"
+
+      - name: Apply trusted pinned-browser override
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply
+
+      - name: Verify resolved pinned browser
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
+
+      - name: Record exact E2E shard provenance
+        env:
+          E2E_PROVENANCE_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
+          E2E_PROVENANCE_WORKFLOW_SHA: ${{ github.sha }}
+          E2E_PROVENANCE_PLATFORM: ${{ matrix.platform }}
+          E2E_PROVENANCE_SHARD: ${{ matrix.shard }}
+          E2E_PROVENANCE_TOTAL_SHARDS: ${{ matrix.shards }}
+        run: node scripts/e2e-skip-baseline.mjs --write-provenance
+
+      - name: Collect full-platform test inventory
+        if: ${{ matrix.shard == 1 }}
+        shell: bash
+        run: |
+          mkdir -p test-inventory
+          npx playwright test --list --reporter=json > test-inventory/results.json
+
+      - name: Run Playwright specs
+        # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
+        # `scripts/e2e-run.mjs`, which takes an advisory swarm lock and gives each
+        # run a private port and output directory — correct for a machine where
+        # several agents run suites at once, and wrong here: this job owns its
+        # checkout outright, and the wrapper's per-run output directory is not where
+        # this job's artifacts are collected from. The own-server guarantee is NOT
+        # skipped with the wrapper: `e2e/global-setup.ts` enforces it for every
+        # invocation, including this one.
+        #
+        # playwright.config.ts declares a `webServer` running `npm run dev`, and
+        # `reuseExistingServer` is an unconditional `false` with `--strictPort` on
+        # the server command, so the job always starts its own server on :5173 and a
+        # port clash is a hard failure rather than a silent attach.
+        #
+        # No --grep-invert: this job reports the true state of the suite. A failure
+        # here is a new defect unless e2e/OPEN_PROBLEMS.md says otherwise, and
+        # filtering failures out would hide the one signal this job now exists to
+        # give.
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+
+      - name: Restore checked-out Playwright config
+        if: ${{ always() }}
+        shell: bash
+        run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" restore
+
+      - name: Upload Playwright report
+        # `always()`, and NOT `!cancelled()`. `cancel-in-progress: true` at the top
+        # of this file means the most common cancellation is a SUPERSESSION — this
+        # run was replaced by a newer push — and `!cancelled()` is false in exactly
+        # that case. The old gate therefore discarded the evidence of precisely the
+        # runs most worth reading: one cancelled mid-suite, whose `test-results/`
+        # already holds the failing screenshot and the first-retry trace of whatever
+        # was running when it was superseded. `always()` is the only status function
+        # that is true under a cancellation; `success() || failure()` is
+        # `!cancelled()` spelled out.
+        #
+        # It does NOT rescue a job GitHub killed for exceeding `timeout-minutes`:
+        # the remaining steps do not run at all, whatever their `if:` says. That is
+        # why `playwright.config.ts` carries a `globalTimeout` STRICTLY BELOW this
+        # job's `timeout-minutes` — Playwright trips its own deadline first,
+        # writes the report, and exits 1, so a hang arrives here as an ordinary
+        # failed step with its artifacts already on disk. The two settings are ONE
+        # mechanism and neither is sufficient alone.
+        #
+        # The cost, stated rather than discovered later: a superseded run that had not
+        # yet failed anything has only EMPTY per-test directories under
+        # `test-results/`, and no `playwright-report/` either, because the HTML
+        # reporter writes in `onEnd` at the very end of a run. With
+        # `if-no-files-found: error` below, that step goes red. The RUN's conclusion
+        # is still `cancelled` — GitHub decides that, not the step — and a superseded
+        # run is by definition not the latest run, which is the one a required status
+        # check reads. So the new red lands on a run nobody reads, and it is a true
+        # statement about it: that run produced no report.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            e2e-provenance.json
+            playwright-report/
+            test-results/
+            test-inventory/
+          retention-days: 7
+          # `error`, NOT `ignore`. `ignore` makes a run that wrote NO report at all a
+          # GREEN upload step, which is the same hole `failOnFlakyTests` closes on the
+          # exit code: the evidence is missing and nothing says so. The report is the
+          # only record of what the suite actually did, and the other uploads in
+          # this workflow already treat a missing report as an error.
+          if-no-files-found: error
+
+  # Every platform runs eight shards (the macOS runner is memory-bound, so a shard must stay small
+  # rather than run long; GitHub queues what exceeds its concurrent macOS limit). Compare all
+  # twenty-four reports and each platform's full test inventory so a missing or duplicated
+  # identity cannot produce false green.
+  e2e-skip-baseline:
+    name: E2E skip baseline
+    needs: [validate-dispatch, e2e]
+    if: ${{ always() && needs.validate-dispatch.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Download Playwright reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: playwright-report-*-shard-*-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: playwright-artifacts
+          merge-multiple: false
+
+      - name: Enforce the reviewed E2E skip baseline
+        env:
+          E2E_EXPECTED_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
+          E2E_EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
+          E2E_EXPECTED_RUN_ID: ${{ github.run_id }}
+          E2E_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
+
+  # Keep the existing `ci` status check as a final gate. The expensive jobs run
+  # in parallel; this small job propagates any failure into the same check that
+  # branch protection already uses, including Windows unit tests and the cross-shard skip baseline.
+  ci:
+    needs: [validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Enforce required checks
+        env:
+          VALIDATE_DISPATCH_RESULT: ${{ needs.validate-dispatch.result }}
+          CI_CHECKS_RESULT: ${{ needs.ci-checks.result }}
+          E2E_UNIT_RESULT: ${{ needs.e2e-unit.result }}
+          WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          E2E_SKIP_BASELINE_RESULT: ${{ needs.e2e-skip-baseline.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VALIDATE_DISPATCH_RESULT" == "success" ]] || { echo "::error::Source validation ended with $VALIDATE_DISPATCH_RESULT"; exit 1; }
+          [[ "$CI_CHECKS_RESULT" == "success" ]] || { echo "::error::CI checks ended with $CI_CHECKS_RESULT"; exit 1; }
+          [[ "$E2E_UNIT_RESULT" == "success" ]] || { echo "::error::E2E unit checks ended with $E2E_UNIT_RESULT"; exit 1; }
+          [[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]] || { echo "::error::Windows platform tests ended with $WINDOWS_PLATFORM_TESTS_RESULT"; exit 1; }
+          [[ "$E2E_RESULT" == "success" ]] || { echo "::error::Cross-platform E2E ended with $E2E_RESULT"; exit 1; }
+          [[ "$E2E_SKIP_BASELINE_RESULT" == "success" ]] || { echo "::error::E2E skip baseline ended with $E2E_SKIP_BASELINE_RESULT"; exit 1; }
