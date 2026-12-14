@@ -517,6 +517,40 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     expect(JSON.parse(ok.out).complete).toBe(true);
   });
 
+  it('review findings: CLI usage errors exit 2, never 1 (PEWORK-310)', () => {
+    const good = join(import.meta.dirname, 'fixtures', 'ci-ledger', 'run-49093406209-analysis.json');
+    const sink = () => {
+      const io = { stdout: { write: () => {} }, stderr: { write: (t) => (io.err += t) }, err: '' };
+      return io;
+    };
+    for (const argv of [
+      [],
+      ['bogus'],
+      ['plan', '--repo', REPO, '--workflow-id', String(WF)],
+      ['plan', '--repo', REPO, '--workflow-id', 'abc', good],
+      ['plan', '--workflow-id', String(WF), good],
+    ]) {
+      const io = sink();
+      expect(cliMain(argv, io), JSON.stringify(argv)).toBe(2);
+      expect(io.err).toMatch(/usage|plan needs/);
+    }
+  });
+
+  it('review findings: every valid artifact is planned next to a refusal (PEWORK-310)', () => {
+    const mk = (id) => {
+      const a = structuredClone(fixture('run-49093406209-analysis.json'));
+      (a.analysis ?? a).run.id = String(id);
+      return { name: `a${id}.json`, text: JSON.stringify(a) };
+    };
+    const out = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [mk(101), { name: 'bad.json', text: '{' }, mk(102), mk(103)],
+    });
+    expect(out.refusedArtifacts.map((r) => r.artifact)).toEqual(['bad.json']);
+    expect(fns(out, 'ci.record_attempt').map((o) => o.args.p_run)).toEqual([101, 102, 103]);
+  });
+
   it('review findings: an in-progress duplicate with an empty-string conclusion yields to a final one (PEWORK-310)', () => {
     const inProgress = obs(run(9, '', 'g'), []);
     const final = obs(run(9, 'failure', 'g'), [job(LINUX_E2E, 'Run Playwright specs', 'Error: boom')]);
