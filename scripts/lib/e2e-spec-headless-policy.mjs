@@ -13,17 +13,22 @@ import * as ts from 'typescript';
  *   today (PEWORK-343), so this is preventive: a parser-based check that fails the day one does.
  *
  * WHAT IT RECOGNISES (AST, never text)
- *   A Playwright test binding is a local name bound to the `test` export of `@playwright/test` or
- *   of the repo's `fixtures/extended-test` re-export, however it is spelled: a named import, an
- *   alias (`test as t`), the default import, a namespace import (`pw.test`), `import x = require`,
- *   `require()` / `await import()` results, a same-file `const` alias or destructuring of any of
- *   those, and the result of `.extend(...)` on one. Wherever such a binding's `use` is CALLED, in
- *   any block of the file and through any of `test.use(...)`, `test['use'](...)`,
- *   `const { use } = test`, `const u = test.use` or `.call(...)`, the options argument is read:
+ *   A Playwright test binding is a local name bound to the `test` export of `@playwright/test`,
+ *   `playwright/test`, `@playwright/experimental-ct-*` or the repo's `fixtures/extended-test`
+ *   re-export, however it is spelled: a named import (`test`, `test as t`, `default as t`), the
+ *   default import, a namespace import (`pw.test`), `import x = require`, `require()` /
+ *   `await import()` results, a same-file `const`/`let` alias, destructuring, `a || b`, `a ?? b`,
+ *   `c ? a : b` or `(0, a)` of any of those, and the result of `.extend(...)` on one. Wherever such
+ *   a binding's `use` is CALLED, in any block of the file and through any of `test.use(...)`,
+ *   `test['use'](...)`, `test?.use?.(...)`, `const { use } = test`, `const u = test.use` or
+ *   `.call(...)`, the options argument is read:
  *     - `headless: false` (also `!1`, a same-file `const` that is false, `as const`, parentheses,
- *       a conditional with a false branch) is a VIOLATION;
+ *       a conditional with a false arm) is a VIOLATION;
  *     - the same under `launchOptions`, and a `headless` option fixture in `test.extend({...})`,
  *       are violations too;
+ *     - `launchOptions` that put the browser in view another way are violations: `ignoreDefaultArgs`
+ *       of `true` or an array holding a `--headless...` entry (the flag Playwright adds is dropped),
+ *       and `args` holding `--headed` or `--headless=false|0|off|no`;
  *     - `headless: true` and options that never mention it are accepted.
  *   Comments, strings, templates and regular expressions are not code to a parser, so text that
  *   merely spells the override is ignored, as are `use` functions that are not a test binding's
@@ -33,29 +38,76 @@ import * as ts from 'typescript';
  * WHAT IT REFUSES TO CALL CLEAN
  *   An override it cannot decide is an UNRESOLVED diagnostic, not a pass: `headless: someVariable`,
  *   a `let`, a call result, a spread of something it cannot see, a computed key, a getter or
- *   method, a non-literal options argument, `test[name](...)`, `use.apply`, a `use` reference that
- *   escapes into other code, a same-name `const` declared twice, and a file that does not parse.
+ *   method, a non-literal options argument or `args` / `ignoreDefaultArgs` value, `test[name](...)`,
+ *   `use.apply`, a `use` reference that escapes, a same-name `const` declared twice, and a file
+ *   that does not parse. Four more families are UNRESOLVED by rule, because each hands the test
+ *   object, or the options, to code the checker does not read:
+ *     - ESCAPE: a test binding, a namespace of one, or a detached `use` that appears anywhere
+ *       except as the receiver of a static member (`test.describe`, `pw.test`), a call target, the
+ *       tracked initialiser of a `const`/`let` alias or well-formed destructuring, an `export`, or a
+ *       comparison/negation. That catches `{ test }`, `[test]`, `fn(test)`, `x = test`,
+ *       `() => test`, `Reflect.get(test, 'use')`, `class { static t = test }`, `{ test: { use } } = pw`,
+ *       `{ ...pw }`, `{ test, ...rest } = pw` and `test.extend` / `test[key]` that is not called.
+ *     - DYNAMIC LOAD: a `require(...)` / `import(...)` of a test module whose result is not bound
+ *       by a tracked declaration (`import('@playwright/test').then(...)`), a non-literal
+ *       `require(x)` / `import(x)`, `require` used as a value (`const r = require`), `eval`,
+ *       `Function(...)`, `new Function(...)`, `createRequire(...)`, and a string that names a test
+ *       module anywhere other than an import, export-from, import type or tracked require.
+ *     - MUTATION: an options object resolved through a same-file const that is assigned to
+ *       (`o.headless = false`, `o.a.b = 1`, `o.x++`, `delete o.x`, `o.x ||= y`), changed through
+ *       `Object.assign/defineProperty/defineProperties/setPrototypeOf` or `Reflect.set/...`, or
+ *       handed to any other call. This is reported UNRESOLVED, not as a violation, because the
+ *       order and value of the write are not evaluated.
  *   `clean` is true only with no violation and no unresolved diagnostic.
  *
+ * FILE UNIVERSE (what `checkE2eCorpus` scans)
+ *   Every `*.ts|tsx|js|jsx|mjs|cjs|mts|cts` file under `e2e/`, except `.d.ts`, `node_modules`,
+ *   `*-snapshots` and `__tests__` directories. A file Playwright's default testMatch collects
+ *   (`*.spec.*` or `*.test.*`) and the project's testIgnore keeps (not `*.unit.spec|test.ts`, not
+ *   under `__tests__`) is a SPEC. Everything else under `e2e/` is a SUPPORT module, scanned the
+ *   same way: that is what covers `e2e/fixtures/extended-test.ts`, where a `headless: false`
+ *   fixture or `test.use` would apply to every spec, and the helpers and global-setup. Opt-in specs
+ *   (the leak audit) are scanned although a default run leaves them out.
+ *
  * LIMITS (stated so nobody reads "clean" as more than it is)
- *   - One file at a time. A helper module that a spec passes `test` to, or a `test` re-exported
- *     from a module other than the two above, is not followed; extend `testModules` to add one.
+ *   - One file at a time. A helper module a spec passes `test` to is reported by the ESCAPE rule at
+ *     the call, but what it does with it is not read. A `test` re-exported from some module other
+ *     than the ones above (or a package that wraps Playwright, or a `export default test` /
+ *     `export { test }` a spec exposes to another file) is not followed; extend `testModules` to
+ *     name another recognised module. `export` forms are accepted silently for that reason.
  *   - Scope is by name across the whole file, not by lexical scope: a parameter or inner variable
  *     that shadows a binding is treated as the binding (a false positive, never a false negative),
  *     and a same-name `const` declared twice is reported unresolved instead of guessed.
- *   - It checks the source, not the run: a headed run requested through the CLI or the project
- *     config is `global-setup.ts`'s job.
+ *   - Not scanned: files outside `e2e/` (the config files, `scripts/`, `src/`), the Playwright
+ *     CLI, environment variables such as `PWDEBUG`, and project `use` blocks. A headed run requested
+ *     through the CLI or the config is `global-setup.ts`'s job, and `playwright.config.ts` is
+ *     guarded by its own tests. A second `playwright*.config.ts` with another `testDir` would add
+ *     files this walk does not see.
+ *   - `globalThis.eval`, `window.Function` and similar member forms of the dynamic-code escapes
+ *     are not recognised; only the bare identifiers are.
+ *
+ * EXIT CODES of the command line (`main`)
+ *   0  every scanned file is clean
+ *   1  at least one violation (a literal headed override)
+ *   2  no violation, at least one unresolved diagnostic
+ *   3  the scan did not happen: the directory is missing or unreadable, no spec file was found
+ *      under it, or the scan threw. Never read as a pass.
  *
  * Nothing here writes a file, spawns a process or starts a browser.
  */
 
 /** Module specifiers whose `test` export is the Playwright test object. */
 export const DEFAULT_TEST_MODULES = [
-  (specifier) => specifier === '@playwright/test',
+  (specifier) => specifier === '@playwright/test' || specifier === 'playwright/test',
+  (specifier) => /^@playwright\/experimental-ct-[\w-]+$/.test(specifier),
   (specifier) => /(?:^|\/)fixtures\/extended-test(?:\.[cm]?[jt]s)?$/.test(specifier),
 ];
 
-const SPEC_FILE = /\.spec\.[cm]?[jt]sx?$/;
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+/** Playwright's default testMatch, `**\/*.@(spec|test).?(c|m)[jt]s?(x)`. */
+const TEST_MATCH = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
+/** The `*.unit.spec.ts` / `*.unit.test.ts` entries of playwright.config.ts's testIgnore. */
+const UNIT_IGNORED = /\.unit\.(?:spec|test)\.ts$/;
 
 function scriptKindFor(fileName) {
   if (fileName.endsWith('.tsx')) return ts.ScriptKind.TSX;
@@ -117,7 +169,8 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
     return { line: line + 1, column: character + 1 };
   };
-  const addViolation = (node, via) => violations.push({ kind: 'headless-false', via, ...where(node) });
+  const addViolation = (node, via, detail = 'headless is false') =>
+    violations.push({ kind: 'headless-false', via, detail, ...where(node) });
   const addUnresolved = (node, reason) => unresolved.push({ reason, ...where(node) });
   const finish = (testBindingCount) => ({
     fileName,
@@ -259,10 +312,23 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       return null;
     }
     if (ts.isConditionalExpression(node)) {
-      const whenTrue = classify(node.whenTrue, visiting);
-      const whenFalse = classify(node.whenFalse, visiting);
-      return whenTrue === 'test' || whenFalse === 'test' ? 'test' : (whenTrue ?? whenFalse);
+      return strongest(classify(node.whenTrue, visiting), classify(node.whenFalse, visiting));
     }
+    if (ts.isBinaryExpression(node)) {
+      const operator = node.operatorToken.kind;
+      if (operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken) {
+        return strongest(classify(node.left, visiting), classify(node.right, visiting));
+      }
+      if (operator === ts.SyntaxKind.AmpersandAmpersandToken || operator === ts.SyntaxKind.CommaToken) {
+        return classify(node.right, visiting);
+      }
+    }
+    return null;
+  }
+
+  /** `test` outranks `use` outranks `namespace`: the conservative reading when two arms differ. */
+  function strongest(a, b) {
+    for (const kind of ['test', 'use', 'namespace']) if (a === kind || b === kind) return kind;
     return null;
   }
 
@@ -277,6 +343,77 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       }
     }
   }
+
+  // ---- mutation and hand-off of same-file objects ----
+  // `rootName` of `a.b[c].d` is `a`. A write through any member chain, an Object/Reflect mutator on
+  // the object, or passing it to some other call (which may write to it) means the literal that
+  // `const a = {...}` shows is not necessarily what reaches `test.use`.
+  const rootName = (expression) => {
+    let node = unwrap(expression);
+    while (isMemberAccess(node)) node = unwrap(node.expression);
+    return ts.isIdentifier(node) ? node.text : null;
+  };
+  const OBJECT_MUTATORS = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf']);
+  const REFLECT_MUTATORS = new Set(['set', 'defineProperty', 'deleteProperty', 'setPrototypeOf']);
+  const ARRAY_MUTATORS = new Set([
+    'push',
+    'pop',
+    'shift',
+    'unshift',
+    'splice',
+    'sort',
+    'reverse',
+    'fill',
+    'copyWithin',
+  ]);
+  const OBJECT_READERS = new Set(['keys', 'values', 'entries', 'freeze', 'isFrozen', 'hasOwn', 'getOwnPropertyNames']);
+  const mutatedRoots = new Set();
+  const handedOffRoots = new Set();
+  const collectMutations = (node) => {
+    const addRoot = (set, expression) => {
+      const name = rootName(expression);
+      if (name !== null) set.add(name);
+    };
+    if (ts.isBinaryExpression(node)) {
+      const operator = node.operatorToken.kind;
+      const assigns = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
+      if (assigns && isMemberAccess(unwrap(node.left))) addRoot(mutatedRoots, node.left);
+    } else if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
+      isMemberAccess(unwrap(node.operand))
+    ) {
+      addRoot(mutatedRoots, node.operand);
+    } else if (ts.isDeleteExpression(node) && isMemberAccess(unwrap(node.expression))) {
+      addRoot(mutatedRoots, node.expression);
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const callee = unwrap(node.expression);
+      const args = node.arguments ?? [];
+      if (isMemberAccess(callee) && ARRAY_MUTATORS.has(memberOf(callee).name)) addRoot(mutatedRoots, callee.expression);
+      if (ts.isCallExpression(node) && classify(callee) === 'use') return;
+      if (ts.isCallExpression(node) && isMemberAccess(callee) && classify(callee.expression) === 'use') return;
+      if (isMemberAccess(callee) && ts.isIdentifier(unwrap(callee.expression))) {
+        const owner = unwrap(callee.expression).text;
+        const member = memberOf(callee).name;
+        if (
+          (owner === 'Object' && OBJECT_MUTATORS.has(member)) ||
+          (owner === 'Reflect' && REFLECT_MUTATORS.has(member))
+        ) {
+          if (args[0]) addRoot(mutatedRoots, args[0]);
+          return;
+        }
+        if (owner === 'Object' && OBJECT_READERS.has(member)) return;
+      }
+      for (const argument of args) {
+        if (!ts.isSpreadElement(argument)) addRoot(handedOffRoots, argument);
+      }
+    }
+  };
+  const collectAllMutations = (node) => {
+    collectMutations(node);
+    ts.forEachChild(node, collectAllMutations);
+  };
+  collectAllMutations(sourceFile);
 
   // ---- evaluating a `headless` value ----
   // An outcome list: 'true', 'false', or { unknown: reason }. A conditional contributes both arms.
@@ -351,6 +488,12 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
       if (visiting.has(node.text)) return addUnresolved(node, `\`${node.text}\` refers to itself`);
       const resolved = constDeclarationOf(node.text);
       if (resolved.reason) return addUnresolved(node, `options argument: ${resolved.reason}`);
+      if (mutatedRoots.has(node.text) || handedOffRoots.has(node.text)) {
+        addUnresolved(
+          node,
+          `\`${node.text}\` is written to or handed to other code, so the literal it was declared with is not what reaches the browser`
+        );
+      }
       visiting.add(node.text);
       readOptions(resolved.expression, via, visiting);
       visiting.delete(node.text);
@@ -385,16 +528,77 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     if (key === null) {
       return addUnresolved(property, 'computed property key, so it could be `headless`');
     }
-    if (key !== 'headless' && key !== 'launchOptions') return;
-    if (ts.isShorthandPropertyAssignment(property)) {
-      if (key === 'headless') return judgeHeadless(property.name, property, via);
-      return readOptions(property.name, 'launchOptions', visiting);
-    }
-    if (!ts.isPropertyAssignment(property)) {
+    const inLaunchOptions = via === 'launchOptions';
+    const interesting = inLaunchOptions ? ['headless', 'ignoreDefaultArgs', 'args'] : ['headless', 'launchOptions'];
+    if (!interesting.includes(key)) return;
+    if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) {
       return addUnresolved(property, `\`${key}\` is defined by a method or accessor, so its value is not a literal`);
     }
-    if (key === 'headless') return judgeHeadless(property.initializer, property, via);
-    readOptions(property.initializer, 'launchOptions', visiting);
+    const value = ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer;
+    if (key === 'headless') return judgeHeadless(value, property, via);
+    if (key === 'launchOptions') return readOptions(value, 'launchOptions', visiting);
+    if (key === 'ignoreDefaultArgs') return judgeIgnoreDefaultArgs(value, property);
+    judgeLaunchArgs(value, property);
+  };
+
+  // The expression behind a same-file const name, or the expression itself; null when unresolvable.
+  const resolveValue = (expression, reportNode) => {
+    let node = unwrap(expression);
+    const seen = new Set();
+    while (ts.isIdentifier(node)) {
+      if (seen.has(node.text)) return null;
+      seen.add(node.text);
+      const resolved = constDeclarationOf(node.text);
+      if (resolved.reason) {
+        addUnresolved(reportNode, resolved.reason);
+        return null;
+      }
+      if (mutatedRoots.has(node.text) || handedOffRoots.has(node.text)) {
+        addUnresolved(reportNode, `\`${node.text}\` is written to or handed to other code before use`);
+      }
+      node = unwrap(resolved.expression);
+    }
+    return node;
+  };
+
+  const judgeIgnoreDefaultArgs = (expression, reportNode) => {
+    const node = resolveValue(expression, reportNode);
+    if (node === null) return;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return;
+    if (node.kind === ts.SyntaxKind.TrueKeyword) {
+      return addViolation(reportNode, 'launchOptions', 'ignoreDefaultArgs: true drops the --headless flag');
+    }
+    if (!ts.isArrayLiteralExpression(node)) {
+      return addUnresolved(reportNode, `\`ignoreDefaultArgs\` is ${describeKind(node)}, so it may drop --headless`);
+    }
+    for (const element of node.elements) {
+      const entry = unwrap(element);
+      if (ts.isStringLiteral(entry) || ts.isNoSubstitutionTemplateLiteral(entry)) {
+        if (/^--headless/.test(entry.text)) {
+          addViolation(reportNode, 'launchOptions', 'ignoreDefaultArgs drops the --headless flag');
+        }
+      } else {
+        addUnresolved(reportNode, '`ignoreDefaultArgs` has an entry that is not a string literal');
+      }
+    }
+  };
+
+  const judgeLaunchArgs = (expression, reportNode) => {
+    const node = resolveValue(expression, reportNode);
+    if (node === null) return;
+    if (!ts.isArrayLiteralExpression(node)) {
+      return addUnresolved(reportNode, `\`args\` is ${describeKind(node)}, so it may hold a headed flag`);
+    }
+    for (const element of node.elements) {
+      const entry = unwrap(element);
+      if (ts.isStringLiteral(entry) || ts.isNoSubstitutionTemplateLiteral(entry)) {
+        if (/^--headed$/i.test(entry.text) || /^--headless=(?:false|0|off|no)$/i.test(entry.text)) {
+          addViolation(reportNode, 'launchOptions', `args contains ${entry.text}`);
+        }
+      } else {
+        addUnresolved(reportNode, '`args` has an entry that is not a string literal');
+      }
+    }
   };
 
   const readExtendFixtures = (argument) => {
@@ -443,7 +647,221 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
     return { parent, child };
   };
 
+  // ---- ESCAPE, DYNAMIC LOAD and string rules ----
+  const isTransparent = (node) =>
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isAwaitExpression(node);
+
+  /** Is `node` (through parentheses and casts) the callee of a call? */
+  const isCallee = (node) => {
+    let child = node;
+    let parent = node.parent;
+    while (parent && isTransparent(parent) && !ts.isAwaitExpression(parent)) {
+      child = parent;
+      parent = parent.parent;
+    }
+    return Boolean(parent) && ts.isCallExpression(parent) && parent.expression === child;
+  };
+
+  /** Why a `const`/`let` initialiser's name pattern is not one the declarations table tracked, or null. */
+  const declarationShapeProblem = (declaration) => {
+    const name = declaration.name;
+    if (ts.isIdentifier(name)) return null;
+    if (!ts.isObjectBindingPattern(name)) return 'it is destructured as an array';
+    for (const element of name.elements) {
+      if (element.dotDotDotToken) return 'it is destructured with a rest element';
+      if (!ts.isIdentifier(element.name)) return 'it is destructured into a nested pattern';
+      if (element.propertyName && literalName(element.propertyName) === null)
+        return 'it is destructured by a computed key';
+    }
+    return null;
+  };
+
+  /** True when `id` names a value, not a declaration, property name, label, export name or type. */
+  const isValueReference = (id) => {
+    const parent = id.parent;
+    if (!parent) return false;
+    if (ts.isExportSpecifier(parent) || ts.isImportSpecifier(parent) || ts.isNamespaceExport(parent)) return false;
+    if (ts.isShorthandPropertyAssignment(parent)) return parent.name === id;
+    if (ts.isBindingElement(parent) && (parent.propertyName === id || parent.name === id)) return false;
+    if (parent.name === id) return false;
+    if ((ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) && parent.label === id) return false;
+    for (let ancestor = parent; ancestor; ancestor = ancestor.parent) {
+      if (ts.isTypeNode(ancestor) && !ts.isExpressionWithTypeArguments(ancestor)) return false;
+    }
+    return true;
+  };
+
+  /** A reason this reference to a test binding leaves the analysis, or null when the checker follows it. */
+  const escapeReason = (id, kind) => {
+    let child = id;
+    let parent = id.parent;
+    for (;;) {
+      if (!parent) return null;
+      if (isTransparent(parent)) {
+        child = parent;
+        parent = parent.parent;
+      } else if (ts.isConditionalExpression(parent)) {
+        if (child === parent.condition) return null;
+        child = parent;
+        parent = parent.parent;
+      } else if (ts.isBinaryExpression(parent)) {
+        const operator = parent.operatorToken.kind;
+        const isAssignment = operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
+        if (isAssignment) {
+          return child === parent.left ? null : 'it is assigned to something the checker does not track';
+        }
+        const flows = operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken;
+        const rightFlows = operator === ts.SyntaxKind.AmpersandAmpersandToken || operator === ts.SyntaxKind.CommaToken;
+        if (flows || (rightFlows && child === parent.right)) {
+          child = parent;
+          parent = parent.parent;
+        } else {
+          return null;
+        }
+      } else {
+        break;
+      }
+    }
+    if (ts.isPrefixUnaryExpression(parent) || ts.isTypeOfExpression(parent) || ts.isVoidExpression(parent)) return null;
+    if (ts.isExpressionStatement(parent) || ts.isExportAssignment(parent)) return null;
+    if (isMemberAccess(parent) && parent.expression === child) {
+      const member = memberOf(parent);
+      if (member.dynamic) return isCallee(parent) ? null : 'a computed member of it is read, which could be `use`';
+      if (kind === 'test' && member.name === 'extend')
+        return isCallee(parent) ? null : '`extend` is read but not called';
+      return null;
+    }
+    if (ts.isCallExpression(parent) && parent.expression === child) {
+      return kind === 'namespace' ? 'the module namespace object is called' : null;
+    }
+    if (ts.isCallExpression(parent) && parent.arguments[0] === child) {
+      // `test.use.call(test, options)`: the receiver handed to `use` as `this` is not a leak.
+      const callee = unwrap(parent.expression);
+      if (isMemberAccess(callee) && ['call', 'apply', 'bind'].includes(memberOf(callee).name ?? '')) {
+        if (classify(callee.expression) === 'use') return null;
+      }
+    }
+    if (ts.isVariableDeclaration(parent) && parent.initializer === child) {
+      const problem = declarationShapeProblem(parent);
+      return problem ? `it is bound by a declaration the checker does not track: ${problem}` : null;
+    }
+    return `it flows into a ${ts.SyntaxKind[parent.kind]}, which the checker does not follow`;
+  };
+
+  const loadProblem = (call) => {
+    let child = call;
+    let parent = call.parent;
+    while (parent && isTransparent(parent)) {
+      child = parent;
+      parent = parent.parent;
+    }
+    if (!parent || ts.isExpressionStatement(parent)) return null;
+    if (ts.isVariableDeclaration(parent) && parent.initializer === child) return declarationShapeProblem(parent);
+    return `the loaded module flows into a ${ts.SyntaxKind[parent.kind]}, which the checker does not follow`;
+  };
+
+  // Code inside a function handed to a page-evaluation API runs in the browser, which has no Node
+  // `require` and cannot load `@playwright/test`; dynamic loading there is not a route to a test object.
+  const BROWSER_CALLBACK_APIS = new Set([
+    'evaluate',
+    'evaluateHandle',
+    'evaluateAll',
+    '$eval',
+    '$$eval',
+    'waitForFunction',
+    'addInitScript',
+  ]);
+  const insideBrowserCallback = (node) => {
+    for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+      if (!ts.isArrowFunction(ancestor) && !ts.isFunctionExpression(ancestor)) continue;
+      let holder = ancestor.parent;
+      while (holder && isTransparent(holder)) holder = holder.parent;
+      if (holder && ts.isCallExpression(holder)) {
+        const callee = unwrap(holder.expression);
+        if (isMemberAccess(callee) && BROWSER_CALLBACK_APIS.has(memberOf(callee).name)) return true;
+      }
+    }
+    return false;
+  };
+
+  const visitSpecial = (node) => {
+    if (ts.isIdentifier(node)) {
+      const kind = classifyName(node.text, new Set());
+      if (kind && isValueReference(node)) {
+        const reason = escapeReason(node, kind);
+        if (reason)
+          addUnresolved(
+            node,
+            `\`${node.text}\` (a Playwright ${kind === 'namespace' ? 'module namespace' : kind === 'use' ? '`use` function' : 'test object'}) escapes: ${reason}`
+          );
+      }
+      if (
+        (node.text === 'require' || node.text === 'eval' || node.text === 'Function') &&
+        isValueReference(node) &&
+        !insideBrowserCallback(node)
+      ) {
+        const parent = node.parent;
+        const calledOrNew = (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node;
+        if (!calledOrNew && !ts.isTypeOfExpression(parent)) {
+          addUnresolved(
+            node,
+            `\`${node.text}\` is used as a value, so a test module could be loaded or code run through it`
+          );
+        }
+      }
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const callee = node.expression;
+      const isRequire = ts.isCallExpression(node) && ts.isIdentifier(callee) && callee.text === 'require';
+      const isImportCall = ts.isCallExpression(node) && callee.kind === ts.SyntaxKind.ImportKeyword;
+      if (isRequire || isImportCall) {
+        const argument = node.arguments[0] ? unwrap(node.arguments[0]) : null;
+        const literal = argument && (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument));
+        if (!literal) {
+          if (insideBrowserCallback(node)) return;
+          addUnresolved(
+            node,
+            `${isRequire ? 'require' : 'import'}() with a specifier that is not a string literal can load a test module`
+          );
+        } else if (isTestModule(argument.text)) {
+          const problem = loadProblem(node);
+          if (problem) addUnresolved(node, `a Playwright test module is loaded and ${problem}`);
+        }
+      } else if (
+        ts.isIdentifier(callee) &&
+        ['eval', 'Function', 'createRequire'].includes(callee.text) &&
+        !insideBrowserCallback(node)
+      ) {
+        addUnresolved(node, `\`${callee.text}\` can build or load code the checker cannot read`);
+      }
+    } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      if (isTestModule(node.text)) {
+        const parent = node.parent;
+        const call = ts.isCallExpression(parent) ? parent : null;
+        const allowed =
+          ts.isImportDeclaration(parent) ||
+          ts.isExportDeclaration(parent) ||
+          ts.isExternalModuleReference(parent) ||
+          ts.isLiteralTypeNode(parent) ||
+          (call !== null &&
+            call.arguments[0] === node &&
+            ((ts.isIdentifier(call.expression) && call.expression.text === 'require') ||
+              call.expression.kind === ts.SyntaxKind.ImportKeyword));
+        if (!allowed)
+          addUnresolved(
+            node,
+            `the test module name "${node.text}" appears outside an import, so something may load it`
+          );
+      }
+    }
+  };
+
   const visit = (node) => {
+    visitSpecial(node);
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression);
       const calleeKind = classify(callee);
@@ -482,32 +900,63 @@ export function analyzeSpecSource(source, fileName = 'spec.ts', options = {}) {
   return finish(testBindingCount);
 }
 
-/** Spec files under `root`, sorted: `*.spec.{ts,tsx,js,jsx,mjs,cjs}`, skipping node_modules and snapshot folders. */
-export function collectSpecFiles(root) {
+/**
+ * `spec` for a file Playwright's default testMatch collects and the project's testIgnore keeps,
+ * `support` for any other source file, `null` for a file that is not source (or is a `.d.ts`).
+ */
+export function roleOfFile(name) {
+  if (!SOURCE_FILE.test(name) || /\.d\.[cm]?ts$/.test(name)) return null;
+  return TEST_MATCH.test(name) && !UNIT_IGNORED.test(name) ? 'spec' : 'support';
+}
+
+/**
+ * Every source file under `root` a Playwright run could execute or import, sorted, as
+ * `{ file, role }`. `role` is `spec` for what the default testMatch collects and testIgnore keeps,
+ * else `support`. See FILE UNIVERSE in the header for the exclusions.
+ */
+export function collectE2eFiles(root) {
   const found = [];
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== 'node_modules' && !entry.name.endsWith('-snapshots')) walk(path);
-      } else if (SPEC_FILE.test(entry.name)) {
-        found.push(path);
+        const skipped =
+          entry.name === 'node_modules' || entry.name === '__tests__' || entry.name.endsWith('-snapshots');
+        if (!skipped) walk(path);
+      } else {
+        const role = roleOfFile(entry.name);
+        if (role !== null) found.push({ file: path, role });
       }
     }
   };
   walk(root);
-  return found.sort();
+  return found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-/** Analyse `[{ file, source }]`; the run is `ok` only with no violation and no unresolved diagnostic. */
+/** The spec files only, sorted. */
+export function collectSpecFiles(root) {
+  return collectE2eFiles(root)
+    .filter(({ role }) => role === 'spec')
+    .map(({ file }) => file);
+}
+
+/**
+ * Analyse `[{ file, source, role? }]`; the run is `ok` only with no violation and no unresolved
+ * diagnostic. `role` defaults to `spec`; `specs` and `support` count the two roles.
+ */
 export function checkSpecFiles(entries, options = {}) {
-  const results = entries.map(({ file, source }) => analyzeSpecSource(source, file, options));
+  const results = entries.map(({ file, source, role = 'spec' }) => ({
+    ...analyzeSpecSource(source, file, options),
+    role,
+  }));
   const withFile = (key) =>
     results.flatMap((result) => result[key].map((entry) => ({ file: result.fileName, ...entry })));
   const violations = withFile('violations');
   const unresolved = withFile('unresolved');
   return {
     files: results.length,
+    specs: results.filter((result) => result.role === 'spec').length,
+    support: results.filter((result) => result.role !== 'spec').length,
     results,
     violations,
     unresolved,
@@ -516,7 +965,7 @@ export function checkSpecFiles(entries, options = {}) {
 }
 
 export function checkE2eCorpus(root = join(import.meta.dirname, '..', '..', 'e2e'), options = {}) {
-  const entries = collectSpecFiles(root).map((file) => ({ file, source: readFileSync(file, 'utf8') }));
+  const entries = collectE2eFiles(root).map(({ file, role }) => ({ file, role, source: readFileSync(file, 'utf8') }));
   return checkSpecFiles(entries, options);
 }
 
@@ -524,22 +973,39 @@ export function formatReport(run) {
   const lines = [];
   for (const entry of run.violations) {
     lines.push(
-      `${entry.file}:${entry.line}:${entry.column} violation: headless is false (${entry.via}); specs must stay headless`
+      `${entry.file}:${entry.line}:${entry.column} violation: ${entry.detail ?? 'headless is false'} (${entry.via}); specs must stay headless`
     );
   }
   for (const entry of run.unresolved) {
     lines.push(`${entry.file}:${entry.line}:${entry.column} unresolved: ${entry.reason}`);
   }
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const support = run.support === undefined ? '' : ` + ${count(run.support, 'support module')}`;
   lines.push(
-    `e2e-spec-headless-policy: ${count(run.files, 'spec')} scanned, ${count(run.violations.length, 'violation')}, ${run.unresolved.length} unresolved`
+    `e2e-spec-headless-policy: ${count(run.specs ?? run.files, 'spec')}${support} scanned, ${count(run.violations.length, 'violation')}, ${run.unresolved.length} unresolved`
   );
   return lines.join('\n');
 }
 
-/** `node scripts/lib/e2e-spec-headless-policy.mjs [e2e-dir]`: exit 0 clean, 1 violation, 2 unresolved only. */
-export function main(argv = process.argv.slice(2), write = (text) => process.stdout.write(text)) {
-  const run = checkE2eCorpus(argv[0] ?? undefined);
+/**
+ * `node scripts/lib/e2e-spec-headless-policy.mjs [e2e-dir]`. Exit codes are in the header: 0 clean,
+ * 1 violation, 2 unresolved only, 3 the scan did not happen (missing or unreadable directory, no
+ * spec found, or the scan threw). `deps.check` replaces the scan, for tests.
+ */
+export function main(argv = process.argv.slice(2), write = (text) => process.stdout.write(text), deps = {}) {
+  const check = deps.check ?? checkE2eCorpus;
+  let run;
+  try {
+    run = check(argv[0] ?? undefined);
+  } catch (error) {
+    write(`e2e-spec-headless-policy: could not scan: ${error instanceof Error ? error.message : String(error)}\n`);
+    return 3;
+  }
+  if (!run || !(run.specs > 0)) {
+    write(`${run ? formatReport(run) : 'e2e-spec-headless-policy: no result'}\n`);
+    write('e2e-spec-headless-policy: no spec file was scanned, which is not a pass\n');
+    return 3;
+  }
   write(`${formatReport(run)}\n`);
   if (run.violations.length > 0) return 1;
   return run.unresolved.length > 0 ? 2 : 0;

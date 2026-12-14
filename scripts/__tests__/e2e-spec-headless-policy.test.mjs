@@ -5,8 +5,11 @@ import {
   analyzeSpecSource,
   checkE2eCorpus,
   checkSpecFiles,
+  collectE2eFiles,
   collectSpecFiles,
   formatReport,
+  main,
+  roleOfFile,
 } from '../lib/e2e-spec-headless-policy.mjs';
 
 /**
@@ -318,6 +321,336 @@ describe('result shape and report', () => {
   });
 });
 
+describe('hostile forms are never clean', () => {
+  const NS = `import * as pw from '@playwright/test';\nimport { test } from '@playwright/test';\ndeclare const other: any;\ndeclare const flag: boolean;\ndeclare function register(x: unknown): void;\ndeclare function mutate(x: unknown): void;\ndeclare function makeArgs(): string[];\ndeclare function makeIgnore(): string[];\n`;
+  const H = '{ headless: false }';
+  // [label, source after the NS preamble, verdict]. `violation`: a literal headed override is found.
+  // `unresolved`: the checker cannot follow it and says so. No row may be clean.
+  const rows = [
+    // ---- the test object reached through an expression the checker follows ----
+    ['test || x alias', `const t = test || other;\nt.use(${H});`, 'violation'],
+    ['test ?? x alias', `const t = test ?? other;\nt.use(${H});`, 'violation'],
+    ['(test || x).use', `(test || other).use(${H});`, 'violation'],
+    ['(test ?? x).use', `(test ?? other).use(${H});`, 'violation'],
+    ['conditional alias', `const t = flag ? test : other;\nt.use(${H});`, 'violation'],
+    ['comma alias', `const t = (0, test);\nt.use(${H});`, 'violation'],
+    ['&& alias', `const t = flag && test;\nt.use(${H});`, 'violation'],
+    ['optional call chain', `test?.use?.(${H});`, 'violation'],
+    ['.call with a null this', `test.use.call(null, ${H});`, 'violation'],
+    ['extend chain', `const t = test.extend({}).extend({});\nt.use(${H});`, 'violation'],
+    ['await import destructure', `const { test: t } = await import('@playwright/test');\nt.use(${H});`, 'violation'],
+    ['literal false beside an unseen spread', `test.use({ headless: false, ...other });`, 'violation'],
+    ['double negation of zero', `test.use({ headless: !!0 });`, 'violation'],
+    ['spread of a parenthesised conditional', `test.use({ ...(flag ? ${H} : {}) });`, 'violation'],
+    ['duplicate keys', `test.use({ headless: false, headless: true });`, 'violation'],
+    [
+      'headless fixture option on extend',
+      `export const t = test.extend({}).extend({ headless: [false, { option: true }] });`,
+      'violation',
+    ],
+    // ---- more test modules ----
+    ['playwright/test', `import { test as pt } from 'playwright/test';\npt.use(${H});`, 'violation'],
+    [
+      'experimental-ct-react',
+      `import { test as ct } from '@playwright/experimental-ct-react';\nct.use(${H});`,
+      'violation',
+    ],
+    [
+      'experimental-ct-vue',
+      `import { test as ct } from '@playwright/experimental-ct-vue';\nct.use(${H});`,
+      'violation',
+    ],
+    ['default as alias', `import { default as d } from '@playwright/test';\nd.use(${H});`, 'violation'],
+    // ---- the browser shown another way ----
+    ['ignoreDefaultArgs true', `test.use({ launchOptions: { ignoreDefaultArgs: true } });`, 'violation'],
+    [
+      'ignoreDefaultArgs --headless',
+      `test.use({ launchOptions: { ignoreDefaultArgs: ['--headless'] } });`,
+      'violation',
+    ],
+    [
+      'ignoreDefaultArgs --headless=new',
+      `test.use({ launchOptions: { ignoreDefaultArgs: ['--headless=new'] } });`,
+      'violation',
+    ],
+    ['args --headed', `test.use({ launchOptions: { args: ['--no-sandbox', '--headed'] } });`, 'violation'],
+    ['args --headless=false', `test.use({ launchOptions: { args: ['--headless=false'] } });`, 'violation'],
+    ['args through a const', `const args = ['--headed'];\ntest.use({ launchOptions: { args } });`, 'violation'],
+    ['launchOptions through a const', `const lo = { headless: false };\ntest.use({ launchOptions: lo });`, 'violation'],
+    // ---- the test object escapes into code the checker does not read ----
+    ['object holding test', `const h = { test };\nh.test.use(${H});`, 'unresolved'],
+    ['destructure from an object holding test', `const { test: t } = { test };\nt.use(${H});`, 'unresolved'],
+    ['array holding test', `[test][0].use(${H});`, 'unresolved'],
+    ['assigned after declaration', `let t: any;\nt = test;\nt.use(${H});`, 'unresolved'],
+    ['returned from an arrow', `const f = () => test;\nf().use(${H});`, 'unresolved'],
+    ['forEach over [test]', `[test].forEach((t) => t.use(${H}));`, 'unresolved'],
+    ['for-of over [test]', `for (const t of [test]) t.use(${H});`, 'unresolved'],
+    ['class static field', `class Holder {\n  static t = test;\n}\nHolder.t.use(${H});`, 'unresolved'],
+    ['Reflect.get', `Reflect.get(test, 'use')(${H});`, 'unresolved'],
+    ['argument to a function', `register(test);`, 'unresolved'],
+    ['default parameter value', `export function apply(t = test) {\n  t.use(${H});\n}`, 'unresolved'],
+    ['returned from a function', `export default function pick() {\n  return test;\n}`, 'unresolved'],
+    ['assigned to globalThis', `Object.assign(globalThis, { test });`, 'unresolved'],
+    ['nested destructure of the namespace', `const { test: { use } } = pw;\nuse(${H});`, 'unresolved'],
+    ['rest of the namespace', `const { test: t, ...rest } = pw;\nregister(rest);`, 'unresolved'],
+    ['spread of the namespace', `const copy = { ...pw };\ncopy.test.use(${H});`, 'unresolved'],
+    ['namespace values', `Object.values(pw).forEach(register);`, 'unresolved'],
+    ['detached use passed to Reflect.apply', `const { use } = test;\nReflect.apply(use, test, [${H}]);`, 'unresolved'],
+    ['use handed to a timer', `const u = test.use;\nsetTimeout(u, 0, ${H});`, 'unresolved'],
+    ['Reflect.apply of test.use', `Reflect.apply(test.use, test, [${H}]);`, 'unresolved'],
+    ['test.use.bind', `test.use.bind(test)(${H});`, 'unresolved'],
+    ['extend read, not called', `const e = test.extend;\ne({ headless: [false, { option: true }] });`, 'unresolved'],
+    ['computed member call', `const k = 'use';\ntest[k](${H});`, 'unresolved'],
+    ['computed member read', `const k = 'use';\nconst fn = test[k];\nregister(fn);`, 'unresolved'],
+    ['spread argument list', `test.use(...[${H}]);`, 'unresolved'],
+    // ---- loading a test module dynamically ----
+    ['import().then', `import('@playwright/test').then(({ test: t }) => t.use(${H}));`, 'unresolved'],
+    ['require aliased', `const r = require;\nconst { test: t } = r('@playwright/test');\nt.use(${H});`, 'unresolved'],
+    [
+      'require of a non-literal',
+      `const m = '@playwright/test';\nconst loaded = require(m);\nloaded.test.use(${H});`,
+      'unresolved',
+    ],
+    [
+      'import of a non-literal',
+      `const m = '@playwright/test';\nconst loaded = await import(m);\nloaded.test.use(${H});`,
+      'unresolved',
+    ],
+    ['module name as a bare string', `const name = '@playwright/test';\nregister(name);`, 'unresolved'],
+    ['eval', `eval('test.use(${H})');`, 'unresolved'],
+    ['new Function', `new Function('test', 'test.use(${H})')(test);`, 'unresolved'],
+    ['Function call', `Function('return 1')();`, 'unresolved'],
+    ['eval as a value', `const e = eval;\nregister(e);`, 'unresolved'],
+    [
+      'createRequire',
+      `import { createRequire } from 'node:module';\nconst r = createRequire(import.meta.url);\nregister(r);`,
+      'unresolved',
+    ],
+    // ---- a same-file options object changed before use ----
+    ['property assigned', `const o = { headless: true };\no.headless = false;\ntest.use(o);`, 'unresolved'],
+    ['element assigned', `const o = { headless: true };\no['headless'] = false;\ntest.use(o);`, 'unresolved'],
+    [
+      'nested property assigned',
+      `const o = { launchOptions: { headless: true } };\no.launchOptions.headless = false;\ntest.use(o);`,
+      'unresolved',
+    ],
+    ['compound assignment', `const o = { headless: true };\no.headless ||= false;\ntest.use(o);`, 'unresolved'],
+    ['increment', `const o = { retries: 0 };\no.retries++;\ntest.use(o);`, 'unresolved'],
+    ['delete', `const o: { headless?: boolean } = { headless: true };\ndelete o.headless;\ntest.use(o);`, 'unresolved'],
+    ['Object.assign', `const o = { headless: true };\nObject.assign(o, ${H});\ntest.use(o);`, 'unresolved'],
+    [
+      'Object.defineProperty',
+      `const o = { headless: true };\nObject.defineProperty(o, 'headless', { value: false });\ntest.use(o);`,
+      'unresolved',
+    ],
+    ['Reflect.set', `const o = { headless: true };\nReflect.set(o, 'headless', false);\ntest.use(o);`, 'unresolved'],
+    ['handed to another function', `const o = { headless: true };\nmutate(o);\ntest.use(o);`, 'unresolved'],
+    [
+      'launchOptions const mutated',
+      `const lo = { headless: true };\nlo.headless = false;\ntest.use({ launchOptions: lo });`,
+      'unresolved',
+    ],
+    [
+      'args const mutated',
+      `const args = ['--no-sandbox'];\nargs.push('--headed');\ntest.use({ launchOptions: { args } });`,
+      'unresolved',
+    ],
+    // ---- values the checker cannot read ----
+    ['args from elsewhere', `test.use({ launchOptions: { args: other } });`, 'unresolved'],
+    ['args from a call result', `test.use({ launchOptions: { args: makeArgs() } });`, 'unresolved'],
+    [
+      'ignoreDefaultArgs from a call result',
+      `test.use({ launchOptions: { ignoreDefaultArgs: makeIgnore() } });`,
+      'unresolved',
+    ],
+    ['args with an unseen entry', `test.use({ launchOptions: { args: ['--x', other] } });`, 'unresolved'],
+    ['ignoreDefaultArgs from elsewhere', `test.use({ launchOptions: { ignoreDefaultArgs: other } });`, 'unresolved'],
+    ['null headless', `test.use({ headless: null as never });`, 'unresolved'],
+    ['void 0 headless', `test.use({ headless: void 0 });`, 'unresolved'],
+    ['numeric headless', `test.use({ headless: 0 as unknown as boolean });`, 'unresolved'],
+    ['function headless', `test.use({ headless: () => false } as never);`, 'unresolved'],
+  ];
+
+  it.each(rows)('%s', (_label, body, verdict) => {
+    const result = analyze(`${NS}${body}\n`);
+    expect(result.clean, body).toBe(false);
+    if (verdict === 'violation') {
+      expect(result.violations.length, body).toBeGreaterThan(0);
+    } else {
+      expect(result.violations, body).toEqual([]);
+      expect(result.unresolved.length, body).toBeGreaterThan(0);
+    }
+  });
+
+  it('has at least 60 rows, every one clean-free by construction', () => {
+    expect(rows.length).toBeGreaterThanOrEqual(60);
+    expect(new Set(rows.map(([label]) => label)).size).toBe(rows.length);
+  });
+
+  it('does not report harmless uses of the test object', () => {
+    const source = `${NS}
+test.describe('a', () => {
+  test.beforeEach(async ({ page }) => {});
+  test.skip(flag, 'reason');
+  test.setTimeout(5_000);
+  test('x', async ({ page }) => {
+    await test.step('s', async () => {});
+    test.info().annotations.push({ type: 'a' });
+  });
+});
+const t = test;
+const { describe } = test;
+const e = pw.test.extend({});
+export { t };
+export default test;
+test.use.call(test, { headless: true });
+if (!test) throw new Error('missing');
+type T = typeof test;
+`;
+    const result = analyze(source);
+    expect(result.unresolved).toEqual([]);
+    expect(result.violations).toEqual([]);
+  });
+
+  it('does not diagnose dynamic imports and Function inside page callbacks, which run in the browser', () => {
+    const source = `${NS}
+test('x', async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const m = await import(/* @vite-ignore */ url);
+    const f = new Function('return 1');
+    return [m, f];
+  }, 'a');
+});
+`;
+    expect(analyze(source).clean).toBe(true);
+    // The same text outside a page callback runs in Node and is diagnosed.
+    expect(analyze(`${NS}const m = await import(urlFromElsewhere);\n`).clean).toBe(false);
+  });
+});
+
+describe('conditional arms, imports and tie-breaks', () => {
+  it('reads both arms of a headless conditional', () => {
+    expect(analyze(`${PW}test.use({ headless: process.env.X ? true : false });\n`).violations).toHaveLength(1);
+    expect(analyze(`${PW}test.use({ headless: process.env.X ? false : true });\n`).violations).toHaveLength(1);
+    expect(analyze(`${PW}test.use({ headless: process.env.X ? true : true });\n`).violations).toEqual([]);
+  });
+
+  it('reads both arms of a conditional options argument', () => {
+    expect(analyze(`${PW}test.use(process.env.X ? {} : { headless: false });\n`).violations).toHaveLength(1);
+    expect(analyze(`${PW}test.use(process.env.X ? { headless: false } : {});\n`).violations).toHaveLength(1);
+  });
+
+  it('reads both sides of || and ?? in an options argument, and only the right of &&', () => {
+    expect(analyze(`${PW}test.use({ headless: true } || { headless: false });\n`).violations).toHaveLength(1);
+    expect(analyze(`${PW}test.use({ headless: false } ?? {});\n`).violations).toHaveLength(1);
+    expect(analyze(`${PW}test.use(process.env.X && { headless: false });\n`).violations).toHaveLength(1);
+  });
+
+  it('recognises `default as t` and the default import of the test modules', () => {
+    expect(
+      analyze(`import { default as t } from '@playwright/test';\nt.use({ headless: false });\n`).violations
+    ).toHaveLength(1);
+    expect(
+      analyze(`import { default as t } from './fixtures/extended-test';\nt.use({ headless: false });\n`).violations
+    ).toHaveLength(1);
+  });
+
+  it('lets a name that is the test object in one scope and the namespace in another count as the test object', () => {
+    const source = [
+      `import * as pw from '@playwright/test';`,
+      `import { test } from '@playwright/test';`,
+      `function a() {`,
+      `  const x = test;`,
+      `  x.use({ headless: false });`,
+      `}`,
+      `function b() {`,
+      `  const x = pw;`,
+      `  void x;`,
+      `}`,
+      ``,
+    ].join('\n');
+    expect(analyze(source).violations).toHaveLength(1);
+    // And a name that is the test object's `use` in one scope and the namespace in another is `use`.
+    const useSource = [
+      `import * as pw from '@playwright/test';`,
+      `import { test } from '@playwright/test';`,
+      `function a() {`,
+      `  const x = test.use;`,
+      `  x({ headless: false });`,
+      `}`,
+      `function b() {`,
+      `  const x = pw;`,
+      `  void x;`,
+      `}`,
+      ``,
+    ].join('\n');
+    expect(analyze(useSource).violations).toHaveLength(1);
+  });
+
+  it('lets the test object outrank the namespace and `use` when two arms of a conditional differ', () => {
+    const NSP = `import * as pw from '@playwright/test';\nimport { test } from '@playwright/test';\ndeclare const flag: boolean;\n`;
+    expect(analyze(`${NSP}const t = flag ? pw : test;\nt.use({ headless: false });\n`).violations).toHaveLength(1);
+    expect(analyze(`${NSP}const t = flag ? test : pw;\nt.use({ headless: false });\n`).violations).toHaveLength(1);
+    expect(analyze(`${NSP}const u = flag ? pw : test.use;\nu({ headless: false });\n`).violations).toHaveLength(1);
+  });
+
+  it('does not treat the `this` handed to test.use.call as a leak', () => {
+    expect(analyze(`${PW}test.use.call(test, { headless: true });\n`).clean).toBe(true);
+  });
+});
+
+describe('command line exit codes', () => {
+  const E2E = join(import.meta.dirname, '..', '..', 'e2e');
+  const run = (check, argv = []) => {
+    const out = [];
+    const code = main(argv, (text) => out.push(text), { check });
+    return { code, text: out.join('') };
+  };
+  const scan = (source, role) => () => checkSpecFiles([{ file: 'e2e/a.spec.ts', source, role }]);
+
+  it('exits 0 for a clean scan and prints the summary', () => {
+    const result = run(scan(`${PW}test.use({ headless: true });\n`));
+    expect(result.code).toBe(0);
+    expect(result.text).toMatch(/1 spec \+ 0 support modules scanned, 0 violations, 0 unresolved/);
+  });
+
+  it('exits 1 for a violation, even when unresolved diagnostics exist too', () => {
+    expect(run(scan(`${PW}test.use({ headless: false });\n`)).code).toBe(1);
+    expect(run(scan(`${PW}test.use({ headless: false, ...unknownOptions });\n`)).code).toBe(1);
+  });
+
+  it('exits 2 when only unresolved diagnostics remain', () => {
+    const result = run(scan(`${PW}test.use({ headless: flag });\n`));
+    expect(result.code).toBe(2);
+    expect(result.text).toMatch(/unresolved:/);
+  });
+
+  it('exits 3, never 0, when nothing was scanned', () => {
+    expect(run(() => checkSpecFiles([])).code).toBe(3);
+    // Only support modules found: still no spec, still not a pass.
+    expect(run(scan(`${PW}\n`, 'support')).code).toBe(3);
+    expect(run(() => undefined).code).toBe(3);
+  });
+
+  it('exits 3 when the scan throws or the directory is missing or is not a directory', () => {
+    const thrown = run(() => {
+      throw new Error('EACCES: permission denied');
+    });
+    expect(thrown.code).toBe(3);
+    expect(thrown.text).toMatch(/could not scan: EACCES/);
+    const out = [];
+    expect(main([join(E2E, 'definitely-not-here')], (text) => out.push(text))).toBe(3);
+    expect(out.join('')).toMatch(/could not scan/);
+    expect(main([join(E2E, 'README.md')], () => {})).toBe(3);
+  });
+
+  it('exits 0 on the real e2e directory', { timeout: 30_000 }, () => {
+    const out = [];
+    expect(main([E2E], (text) => out.push(text))).toBe(0);
+    expect(out.join('')).toMatch(/0 violations, 0 unresolved/);
+  });
+});
+
 describe('real e2e corpus control', () => {
   const E2E_DIRECTORY = join(import.meta.dirname, '..', '..', 'e2e');
 
@@ -327,22 +660,66 @@ describe('real e2e corpus control', () => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name !== 'node_modules' && !entry.name.endsWith('-snapshots')) found.push(...walk(path));
-      } else if (/\.spec\.[cm]?[jt]sx?$/.test(entry.name)) {
-        found.push(path);
+        if (entry.name === 'node_modules' || entry.name === '__tests__' || entry.name.endsWith('-snapshots')) continue;
+        found.push(...walk(path));
+      } else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) {
+        const spec = /\.(spec|test)\.[cm]?[jt]sx?$/.test(entry.name) && !/\.unit\.(spec|test)\.ts$/.test(entry.name);
+        found.push({ file: path, role: spec ? 'spec' : 'support' });
       }
     }
-    return found.sort();
+    return found.sort((a, b) => (a.file < b.file ? -1 : 1));
   }
+  const specsOf = (files) => files.filter(({ role }) => role === 'spec').map(({ file }) => file);
 
-  it('finds exactly the spec files an independent walk finds', () => {
-    expect(collectSpecFiles(E2E_DIRECTORY)).toEqual(walk(E2E_DIRECTORY));
+  it('finds exactly the files an independent walk finds, and every spec Playwright would collect', () => {
+    const expected = walk(E2E_DIRECTORY);
+    expect(collectE2eFiles(E2E_DIRECTORY)).toEqual(expected);
+    expect(collectSpecFiles(E2E_DIRECTORY)).toEqual(specsOf(expected));
     expect(collectSpecFiles(E2E_DIRECTORY).length).toBeGreaterThan(100);
   });
 
-  it('has no headed override and no unresolved dynamic override in any spec', { timeout: 30_000 }, () => {
+  it('classifies file names the way Playwright collects them', () => {
+    for (const name of [
+      'a.spec.ts',
+      'a.test.ts',
+      'a.spec.tsx',
+      'a.test.mjs',
+      'a.spec.cjs',
+      'a.test.jsx',
+      'a.spec.mts',
+    ]) {
+      expect(roleOfFile(name), name).toBe('spec');
+    }
+    // testIgnore: `*.unit.spec.ts` and `*.unit.test.ts` are never collected, so they are support files.
+    for (const name of [
+      'a.unit.spec.ts',
+      'a.unit.test.ts',
+      'helper.ts',
+      'extended-test.ts',
+      'global-setup.ts',
+      'x.js',
+    ]) {
+      expect(roleOfFile(name), name).toBe('support');
+    }
+    for (const name of ['a.d.ts', 'a.d.mts', 'a.json', 'a.md', 'a.spec.ts.snap', 'a.png', 'a']) {
+      expect(roleOfFile(name), name).toBeNull();
+    }
+  });
+
+  it('includes the shared fixture module and excludes vitest unit directories', () => {
+    const files = collectE2eFiles(E2E_DIRECTORY);
+    const fixture = files.find(({ file }) => file.endsWith(join('fixtures', 'extended-test.ts')));
+    expect(fixture?.role).toBe('support');
+    expect(files.some(({ file }) => file.includes(`${join('e2e', 'helpers', '__tests__')}`))).toBe(false);
+    expect(files.every(({ file }) => !file.split('/').includes('__tests__'))).toBe(true);
+  });
+
+  it('has no headed override and no unresolved diagnostic in any spec or support module', { timeout: 30_000 }, () => {
     const run = checkE2eCorpus(E2E_DIRECTORY);
-    expect(run.files, 'spec files scanned').toBe(walk(E2E_DIRECTORY).length);
+    const expected = walk(E2E_DIRECTORY);
+    expect(run.files, 'files scanned').toBe(expected.length);
+    expect(run.specs, 'specs scanned').toBe(specsOf(expected).length);
+    expect(run.support, 'support modules scanned').toBe(expected.length - specsOf(expected).length);
     expect(run.violations, formatReport(run)).toEqual([]);
     expect(run.unresolved, formatReport(run)).toEqual([]);
     expect(run.ok).toBe(true);
@@ -364,9 +741,8 @@ describe('real e2e corpus control', () => {
   it('catches an override injected into every real spec import form', { timeout: 30_000 }, () => {
     // Takes real corpus files, appends the offending call under the binding the file imports, and
     // requires exactly one violation, so the control proves the checker bites on the repo's imports.
-    const specs = walk(E2E_DIRECTORY);
     let injected = 0;
-    for (const file of specs) {
+    for (const file of specsOf(walk(E2E_DIRECTORY))) {
       const source = readFileSync(file, 'utf8');
       const named = source.match(
         /import\s*\{[^}]*\btest\b(?:\s+as\s+(\w+))?[^}]*\}\s*from\s*'(?:@playwright\/test|[./]+\/fixtures\/extended-test)'/
@@ -378,6 +754,17 @@ describe('real e2e corpus control', () => {
       injected += 1;
     }
     expect(injected).toBeGreaterThan(100);
+  });
+
+  it('catches a headed fixture injected into the shared fixture module', () => {
+    const file = join(E2E_DIRECTORY, 'fixtures', 'extended-test.ts');
+    const source = readFileSync(file, 'utf8');
+    expect(analyze(source, file).clean).toBe(true);
+    expect(
+      analyze(`${source}\nexport const headed = test.extend({ headless: [false, { option: true }] });\n`, file)
+        .violations
+    ).toHaveLength(1);
+    expect(analyze(`${source}\nbase.use({ headless: false });\n`, file).violations).toHaveLength(1);
   });
 
   it('reads only when the e2e directory exists', () => {
