@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,11 @@ import {
   stampEnvironment,
   treeOfCommit,
 } from '../lib/push-gate-stamp.mjs';
+
+// Spawn-bound: the git-backed and real-hook tests start git and node processes, and the
+// slowest measured at 2.2s against Vitest's 5s default. scripts/__tests__/suite-budgets.test.mjs
+// pins this declaration, so the number is held here and not tidied away.
+vi.setConfig({ testTimeout: 30_000 });
 
 const SCRIPTS = join(import.meta.dirname, '..');
 const HOOK = join(import.meta.dirname, '../../.husky/pre-push');
