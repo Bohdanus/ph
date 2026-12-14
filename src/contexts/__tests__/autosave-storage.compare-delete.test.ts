@@ -453,8 +453,80 @@ describe('a second connection writing at the same time', () => {
     tx.objectStore().put({ key: 'current', ...record(300) });
     expect(await pendingResult).toEqual({ status: 'deleted', deleted: meta(100) });
     await f.until(() => f.state.events.includes('complete#2')); // the later put has committed: no sleep to lose a race
+    // Every readwrite transaction created so far has settled, including one the clear started while the queue drained: a
+    // trailing unconditional delete issued at completion would be a third transaction in this queue. A transaction scheduled
+    // for a later task is out of its reach; the scheduler-controlled tests below drain the whole queue for that.
+    await f.state.tail;
     expect(f.state.events).toEqual(['get#1', 'delete#1', 'complete#1', 'put#2', 'complete#2']);
     expect(f.state.data.get('current')?.metadata.savedAt).toBe(300);
+  });
+});
+
+describe('with the scheduler under the test’s control', () => {
+  // The fake runs on setTimeout tasks. Here the test decides when each one runs, so "nothing was reported yet" is observed with
+  // the scheduler paused and "nothing happens afterwards" is observed by draining every remaining task: no wall-clock wait.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const settleMicrotasks = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  it('a put queued AFTER the compare-delete: nothing is reported while paused, and the newer copy survives a full drain', async () => {
+    const f = await load(record(100));
+    let reported: unknown;
+    const pending = f.storage.clearAutosaveIfCurrent(sameSavedAt(100)).then((result) => {
+      reported = result;
+    });
+    for (let step = 0; step < 50 && f.state.transactions < 1; step += 1) await vi.advanceTimersToNextTimerAsync();
+    expect(f.state.transactions).toBe(1);
+    const b = f.connection().open().result as { transaction: (n: string, m: string) => TxLike };
+    b.transaction('documents', 'readwrite')
+      .objectStore()
+      .put({ key: 'current', ...record(300) });
+
+    await settleMicrotasks();
+    // Paused: no task has run since both transactions exist, so nothing can have been reported, stored or erased.
+    expect(reported).toBeUndefined();
+    expect(f.state.data.get('current')?.metadata.savedAt).toBe(100);
+
+    await vi.runAllTimersAsync();
+    expect(vi.getTimerCount()).toBe(0);
+    await pending;
+    expect(reported).toEqual({ status: 'deleted', deleted: meta(100) });
+    expect(f.state.events).toEqual(['get#1', 'delete#1', 'complete#1', 'put#2', 'complete#2']);
+    expect(f.state.data.get('current')?.metadata.savedAt).toBe(300);
+  });
+
+  it('a put queued BEFORE the compare-delete: nothing is reported while paused, the compare sees the newer copy, and a full drain leaves it', async () => {
+    const f = await load(record(100));
+    const b = f.connection().open().result as { transaction: (n: string, m: string) => TxLike };
+    b.transaction('documents', 'readwrite')
+      .objectStore()
+      .put({ key: 'current', ...record(200) });
+    let reported: unknown;
+    const pending = f.storage.clearAutosaveIfCurrent(sameSavedAt(100)).then((result) => {
+      reported = result;
+    });
+
+    // Paused right after the compare's read: it has seen the newer copy, but its transaction has not committed, so nothing may
+    // have been reported yet (a result announced at detection, before the commit, would show here).
+    for (let step = 0; step < 50 && !f.state.events.includes('get#2'); step += 1)
+      await vi.advanceTimersToNextTimerAsync();
+    expect(f.state.events).toContain('get#2');
+    await settleMicrotasks();
+    expect(reported).toBeUndefined();
+    expect(f.state.data.get('current')?.metadata.savedAt).toBe(200);
+
+    await vi.runAllTimersAsync();
+    expect(vi.getTimerCount()).toBe(0);
+    await pending;
+    expect(reported).toEqual({ status: 'other-copy', current: meta(200) });
+    expect(f.state.data.get('current')?.metadata.savedAt).toBe(200);
   });
 });
 
