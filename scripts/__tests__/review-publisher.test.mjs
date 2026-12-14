@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ const UUID_B = '8d36bb8a-0cc8-4bc8-9d67-cec7ddceb87b';
 
 let t = 1_700_000_000_000;
 const accepted = (n, verdict = 'PASS', extra = {}) => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-pub-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-pub-'));
   dirs.push(dir);
   return { dir, ...setupAccepted(dir, n, verdict, extra) };
 };
@@ -89,7 +90,7 @@ describe('buildReceipt', () => {
   });
 
   it('refuses a packet that has no accepted verdict', () => {
-    const dir = mkdtempSync(join('/tmp', 'rvq-pub-'));
+    const dir = mkdtempSync(join(tmpdir(), 'rvq-pub-'));
     dirs.push(dir);
     const journal = new ReviewJournal({ dir, host: 'h', pidAlive: () => true }).open();
     const packet = buildPacket({
@@ -150,7 +151,7 @@ describe('publishReceipts', () => {
   });
 
   it('one failing packet does not stop the others (separate journals share nothing, so use two packets)', async () => {
-    const dir = mkdtempSync(join('/tmp', 'rvq-pub-'));
+    const dir = mkdtempSync(join(tmpdir(), 'rvq-pub-'));
     dirs.push(dir);
     const journal = new ReviewJournal({ dir, host: 'h', pidAlive: () => true }).open();
     for (const n of [1, 2]) {
@@ -256,7 +257,7 @@ describe('metrics', () => {
   });
 
   it('flags more than 10 PASS waiting', () => {
-    const dir = mkdtempSync(join('/tmp', 'rvq-pub-'));
+    const dir = mkdtempSync(join(tmpdir(), 'rvq-pub-'));
     dirs.push(dir);
     const journal = new ReviewJournal({ dir, host: 'h', pidAlive: () => true, clock: () => t }).open();
     for (let n = 1; n <= 11; n += 1) {

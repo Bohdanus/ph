@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +23,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const dirs = [];
 const repo = () => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-bld-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-bld-'));
   dirs.push(dir);
   const git = (...args) =>
     execFileSync(

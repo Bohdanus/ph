@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import { main as planMain } from '../review-queue.mjs';
 
 const dirs = [];
 const tmp = () => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-cli-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-cli-'));
   dirs.push(dir);
   return dir;
 };
