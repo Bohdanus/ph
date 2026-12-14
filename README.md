@@ -74,7 +74,9 @@ GitHub Actions, read-only (`permissions: contents: read`, `persist-credentials: 
 | Workflow job             | Purpose                                                                                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `validate-dispatch`      | Validates repository-dispatch payloads and pins the source SHA used by the jobs.                                                                              |
-| `ci-checks`              | ESLint, Prettier, `tsc -b` (including the E2E TypeScript project), tracked TypeScript project assertion, full unit/performance suite, and production build.   |
+| `ci-checks`              | ESLint, Prettier, `tsc -b` (including the E2E TypeScript project), tracked TypeScript project assertion, flood-fill performance guard, and production build.  |
+| `unit-tests`             | App unit tests in four shards with v8 coverage written as blob reports (floors are enforced after the merge, not per shard).                                  |
+| `unit-coverage`          | Merges the shard reports and enforces the app coverage floors on the whole suite; **blocking**.                                                               |
 | `e2e-unit`               | E2E helper unit tests and coverage; **blocking** gate for `e2e/`; reuses `ci-checks` type-checking.                                                           |
 | `windows-platform-tests` | Script tests and E2E helper tests on Windows; **blocking** platform coverage.                                                                                 |
 | `audit`                  | `npm audit --audit-level=high`; separate `continue-on-error` job, so vulnerability findings are **non-blocking**. It does not check dependency license terms. |
