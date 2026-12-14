@@ -175,6 +175,180 @@ describe('createStabilizer', () => {
   });
 });
 
+describe('createStabilizer clock samples (PEWORK-370)', () => {
+  // Window of one sample (0 percent), so a dab is the newest sample, and a 10 ms interval.
+  // The default clock here is UNUSABLE (NaN): a bad explicit time then has no fallback and must be ignored.
+  const make = (now: () => number = () => Number.NaN) => createStabilizer({ intervalMs: 10, now });
+  const P = (x: number): Point => ({ x, y: 0 });
+  const BAD = [Number.NaN, Infinity, -Infinity];
+  const grid = Array.from({ length: 40 }, (_, i) => 100 + i * 3); // 100, 103, ... 217
+  const emittedAt = (s: ReturnType<typeof createStabilizer>, ticks: number[]) =>
+    ticks.filter((t) => s.tick(t).length > 0);
+  const anchored = () => {
+    const ref = make();
+    ref.push(P(1), 100);
+    return ref;
+  };
+
+  it('control: the first tick after the first push emits at once, then once per interval, aligned to the clock', () => {
+    const s = make();
+    s.push(P(1), 100);
+    expect(s.tick(100)).toEqual([P(1)]);
+    expect(s.tick(105)).toEqual([]);
+    s.push(P(2), 106);
+    expect(s.tick(110)).toEqual([P(2)]);
+  });
+
+  it('control: an irregular tick keeps the phase, one dab per tick, never a burst', () => {
+    const s = make();
+    s.push(P(1), 100);
+    s.tick(100);
+    expect(s.tick(137)).toHaveLength(1); // a 37 ms gap is one dab, and the cadence moves to 130
+    expect(s.tick(139)).toEqual([]);
+    expect(s.tick(140)).toHaveLength(1);
+  });
+
+  it('control: flush returns the last sample, and a flushed or reset stabilizer starts a fresh cadence', () => {
+    const s = make();
+    s.push(P(1), 100);
+    s.push(P(2), 101);
+    expect(s.flush()).toEqual([P(2)]);
+    expect(s.tick(102)).toEqual([]); // nothing is buffered
+    s.push(P(3), 500);
+    expect(s.tick(500)).toEqual([P(3)]);
+    s.reset();
+    expect(s.tick(510)).toEqual([]);
+  });
+
+  it('control: an explicit finite time never consults the clock; an omitted one consults it exactly once', () => {
+    let calls = 0;
+    const s = make(() => {
+      calls++;
+      return 100;
+    });
+    s.push(P(1), 100);
+    s.tick(100);
+    expect(calls).toBe(0);
+    s.push(P(2));
+    expect(calls).toBe(1);
+    s.tick();
+    expect(calls).toBe(2);
+  });
+
+  it('control: extreme but finite times are real times and are not rejected', () => {
+    const s = make();
+    s.push(P(1), 0);
+    expect(s.tick(Number.MAX_VALUE)).toHaveLength(1);
+    expect(s.tick(Number.MAX_VALUE)).toEqual([]); // the cadence moved with it: no second dab at the same instant
+  });
+
+  it("defect: the card's probe (first push at NaN, then ticks 1, 2, 3) no longer emits the same sample every tick", () => {
+    const s = make(); // the clock is unusable too
+    s.push(P(7), Number.NaN);
+    expect(s.tick(1)).toEqual([]);
+    expect(s.tick(2)).toEqual([]);
+    expect(s.tick(3)).toEqual([]);
+    expect(s.tick(10)).toEqual([P(7)]); // the first full interval from the unanchored start
+    expect(s.tick(11)).toEqual([]);
+  });
+
+  it.each(BAD)(
+    'defect: a first push at %s with an unusable clock does not anchor the cadence, and the dabs follow the interval',
+    (bad) => {
+      // +Infinity used to freeze the stabilizer for good (lastEmit became Infinity), NaN and -Infinity to flood it.
+      const s = make();
+      s.push(P(1), bad);
+      const times = emittedAt(s, grid);
+      expect(times).toEqual(emittedAt(anchored(), grid));
+      expect(times.length).toBeGreaterThan(5);
+      // Never more than one dab per interval boundary (the cadence is aligned, so two dabs can be under 10 ms apart).
+      expect(times.length).toBeLessThanOrEqual(Math.floor((grid[grid.length - 1]! - grid[0]!) / 10) + 1);
+    }
+  );
+
+  it.each(BAD)(
+    'defect: a %s tick with an unusable clock is ignored: no dab, and the cadence and the next ordinary dab are unchanged',
+    (bad) => {
+      // NaN and +Infinity used to emit and then poison lastEmit, so every later tick emitted.
+      const s = anchored();
+      const ref = anchored();
+      for (const t of grid) {
+        expect(s.tick(bad), `bad tick before ${t}`).toEqual([]);
+        expect(s.tick(t), `tick ${t}`).toEqual(ref.tick(t));
+      }
+    }
+  );
+
+  it.each(BAD)('defect: a %s time falls back to the clock, exactly like an omitted time', (bad) => {
+    let clock = 1000;
+    const s = make(() => clock);
+    const ref = make();
+    s.push(P(1), bad); // anchors at the clock, 1000
+    ref.push(P(1), 1000);
+    for (let step = 0; step < 30; step++) {
+      clock += 4;
+      expect(s.tick(bad), `step ${step}`).toEqual(ref.tick(clock));
+    }
+  });
+
+  it.each(BAD)('control: a bad time on a later push never moves the cadence (only the first push reads it)', (bad) => {
+    const s = anchored();
+    const ref = anchored();
+    for (const t of grid) {
+      s.push(P(t), bad);
+      ref.push(P(t), t);
+      expect(s.tick(t), `tick ${t}`).toEqual(ref.tick(t));
+    }
+  });
+
+  it('defect: finite times whose difference overflows are one long gap (one dab, re-anchored), not a poisoned cadence', () => {
+    // t - lastEmit is Infinity here, and Infinity % interval is NaN: lastEmit became NaN and every later tick emitted.
+    const s = make();
+    s.push(P(1), -1e308);
+    s.push(P(2), 0);
+    expect(s.tick(1e308)).toEqual([P(2)]);
+    expect(s.tick(1e308)).toEqual([]); // the same instant is not a second dab
+    expect(s.tick(Number.MAX_VALUE)).toHaveLength(1);
+    expect(s.tick(Number.MAX_VALUE)).toEqual([]);
+  });
+
+  it('defect: an interval so large that the anchor itself overflows does not poison the cadence either', () => {
+    const s = createStabilizer({ intervalMs: 1e308, now: () => Number.NaN });
+    s.push(P(1), -Number.MAX_VALUE); // -MAX_VALUE - 1e308 is -Infinity
+    expect(s.tick(5)).toEqual([P(1)]);
+    expect(s.tick(5)).toEqual([]);
+  });
+
+  it('flush and reset after bad samples carry no poison into the next stroke', () => {
+    const s = make();
+    s.push(P(1), Number.NaN);
+    s.push(P(2), Infinity);
+    expect(s.flush()).toEqual([P(2)]);
+    s.push(P(3), 200);
+    expect(s.tick(200)).toEqual([P(3)]);
+    expect(s.tick(205)).toEqual([]);
+    expect(s.tick(210)).toEqual([P(3)]);
+    s.push(P(4), Number.NaN);
+    s.reset();
+    s.push(P(5), 300);
+    expect(s.tick(300)).toEqual([P(5)]);
+    expect(s.tick(303)).toEqual([]);
+  });
+
+  it('a clock that is unusable only some of the time never wedges the stabilizer', () => {
+    let clock: number = Number.NaN;
+    const s = make(() => clock);
+    s.push(P(1)); // NaN from the clock: the cadence is not anchored
+    expect(s.tick()).toEqual([]);
+    clock = 50;
+    expect(s.tick()).toHaveLength(1); // the first usable tick
+    clock = 53;
+    expect(s.tick()).toEqual([]);
+    clock = 60;
+    expect(s.tick()).toHaveLength(1);
+  });
+});
+
 describe('createExponentialSmoother', () => {
   const flatTau = { smoothingPercent: 50, tauMinMs: 100, tauMaxMs: 100 };
 
