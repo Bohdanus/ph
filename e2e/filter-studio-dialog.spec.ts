@@ -513,7 +513,17 @@ async function readProbe(page: Page) {
     const within = <T extends { start: number }>(entries: T[]) =>
       entries.filter((entry) => entry.start >= from - 20 && entry.start < to);
     const tasks = within(probe.longTasks);
-    const gaps = within(probe.frameGaps);
+    // A gap between two frames belongs to the phase it was spent in. Counting it by where it STARTED put the commit's
+    // own stall in the run: the last frame of the run is drawn a few ms before the progress bar goes away, and the
+    // commit then holds the main thread for ~300 ms, so a 317 ms gap "began at +12224 ms" of a run that ended at
+    // +12227 ms (CI run 49370896024, and the 333 ms gap of 49305168904). Each gap is cut to this phase's window, so a
+    // stall inside the run still counts in full and the commit's share is judged against the commit's limit.
+    const gaps = probe.frameGaps
+      .map((gap) => {
+        const start = Math.max(gap.start, from);
+        return { start, gap: Math.min(gap.start + gap.gap, to) - start };
+      })
+      .filter((gap) => gap.gap > 0);
     return {
       startMs: Math.round(from - probe.ok),
       endMs: Math.round(to - probe.ok),
