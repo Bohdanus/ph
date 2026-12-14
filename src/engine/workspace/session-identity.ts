@@ -240,7 +240,7 @@ export function checkPresentationToken(
 type IsAny<T> = 0 extends 1 & T ? true : false;
 
 /**
- * The value a synchronous publish callback may return: anything whose type has no `then` member. A callback whose
+ * The value a synchronous publish callback may return: anything whose type has no callable `then` member. A callback whose
  * return type has one (a Promise, a PromiseLike, a hand-written thenable, or a union containing one such as
  * `void | Promise<void>`) maps to `never`, so passing it is a compile error. Plain values, `void` and `any` pass.
  * Limits of a type-level check, stated plainly: a callback whose return type is only `void`, `unknown` or `any`
@@ -249,7 +249,20 @@ type IsAny<T> = 0 extends 1 & T ? true : false;
  * returned as is.
  */
 export type SynchronousResult<T> =
-  IsAny<T> extends true ? T : T extends unknown ? ('then' extends keyof T ? never : T) : never;
+  IsAny<T> extends true ? T : T extends unknown ? (HasCallableThen<T> extends true ? never : T) : never;
+
+/**
+ * True when `T` has a `then` member that could be called, which is what makes a value awaitable. Key presence alone is
+ * the wrong test: a string index signature (`Record<string, number>`) or a plain `then: number` has the key and is not
+ * thenable, and an absent `then?: undefined` is not either. An optional callable `then` still counts: it may be one.
+ */
+type HasCallableThen<T> = 'then' extends keyof T
+  ? [NonNullable<T['then' & keyof T]>] extends [never]
+    ? false
+    : [NonNullable<T['then' & keyof T]>] extends [(...args: never[]) => unknown]
+      ? true
+      : false
+  : false;
 
 /**
  * Run `publish` only if the presentation token is still good, and say whether it ran. The callback type admits
