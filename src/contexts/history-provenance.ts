@@ -1,4 +1,5 @@
 import {
+  SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -8,10 +9,19 @@ import type { DurableEntryProvenance, DurableOperation } from './history-model.t
 import type { HistoryItem } from './history-types.ts';
 import { getFilterDefinition, isRegisteredFilterType } from '../filters/filter-registry.ts';
 
+const SELECTION_HISTORY_TITLE = 'selection';
+
 function readDataProperty(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object') return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor?.enumerable && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+}
+
+export function selectionHistoryTitle(snapshot: unknown): string {
+  if (!snapshot || typeof snapshot !== 'object') return SELECTION_HISTORY_TITLE;
+  const selections = readDataProperty(snapshot, 'selections');
+  if (!Array.isArray(selections)) return SELECTION_HISTORY_TITLE;
+  return selections.length === 0 ? 'deselect' : 'change selection';
 }
 
 /**
@@ -69,6 +79,10 @@ export function durableEntryTitle(
   }
   if (provenance.actionName === TOOL_ACTION) return undefined;
   if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (provenance.actionName === SELECTION_ACTION) {
+    if (operation?.kind === 'set-selection') return selectionHistoryTitle(operation.after);
+    return SELECTION_HISTORY_TITLE;
+  }
   if (provenance.actionName === SET_LAYER_OPACITY_ACTION) return 'set layer opacity';
   if (provenance.actionName === SET_LAYER_FILL_OPACITY_ACTION) return 'set layer fill opacity';
   return provenance.actionName;

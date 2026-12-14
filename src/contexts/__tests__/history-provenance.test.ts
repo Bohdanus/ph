@@ -223,9 +223,42 @@ describe('durableEntryProvenance - legacy action name mapping', () => {
       expect(provenance.actionName).toBe(SELECTION_ACTION);
     });
 
+    it('durableEntryTitle distinguishes selection changes and clears', () => {
+      expect(
+        durableEntryTitle(
+          { actionName: SELECTION_ACTION },
+          {
+            kind: 'set-selection',
+            before: {
+              selections: [{ id: 'sel-1', points: [], isActive: true, pos: { x: 0, y: 0, width: 1, height: 1 } }],
+              activeSelectionId: 'sel-1',
+            },
+            after: { selections: [], activeSelectionId: null },
+          }
+        )
+      ).toBe('deselect');
+      expect(
+        durableEntryTitle(
+          { actionName: SELECTION_ACTION },
+          {
+            kind: 'set-selection',
+            before: { selections: [], activeSelectionId: null },
+            after: {
+              selections: [{ id: 'sel-1', points: [], isActive: true, pos: { x: 0, y: 0, width: 1, height: 1 } }],
+              activeSelectionId: 'sel-1',
+            },
+          }
+        )
+      ).toBe('change selection');
+    });
+
+    it('uses the generic selection title for a non-selection durable operation', () => {
+      expect(durableEntryTitle({ actionName: SELECTION_ACTION }, createDurableEntry().operation)).toBe('selection');
+    });
+
     it('durableEntryTitle returns actionName for SELECTION_ACTION', () => {
       const provenance = { actionName: SELECTION_ACTION } as ReturnType<typeof durableEntryProvenance>;
-      expect(durableEntryTitle(provenance)).toBe(SELECTION_ACTION);
+      expect(durableEntryTitle(provenance)).toBe('selection');
     });
   });
 
