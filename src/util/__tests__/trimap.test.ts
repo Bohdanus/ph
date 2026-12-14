@@ -227,6 +227,142 @@ describe('paintTrimap (Refine Hair brush)', () => {
   });
 });
 
+describe('paintTrimap refuses an invalid radius before it writes (PEWORK-367)', () => {
+  // 3x3, left column definite foreground, the rest definite background: nothing is Unknown yet.
+  const W = 3;
+  const H = 3;
+  const phi3 = Float32Array.from([-3, 3, 3, -3, 3, 3, -3, 3, 3]);
+  const fresh = () => buildTrimap(phi3, W, H, 0.5);
+  const allUnknown = () => new Uint8Array(W * H).fill(TRIMAP_UNKNOWN);
+  const centre = 1.5;
+
+  it('control: a one-pixel brush (radius 0.6) at the middle paints only the middle cell', () => {
+    const trimap = fresh();
+    const dirty = paintTrimap(trimap, phi3, W, H, centre, centre, 0.6, 'unknown');
+    expect(dirty).toEqual({ x0: 1, y0: 1, x1: 2, y1: 2 });
+    expect(trimap.filter((v) => v === TRIMAP_UNKNOWN)).toHaveLength(1);
+    expect(trimap[1 * W + 1]).toBe(TRIMAP_UNKNOWN);
+  });
+
+  it('control: a genuinely large finite brush clips to the raster and covers it, with the exact bounds', () => {
+    for (const radius of [100, 1e6, 1e200]) {
+      const trimap = fresh();
+      const dirty = paintTrimap(trimap, phi3, W, H, centre, centre, radius, 'unknown');
+      expect(dirty, String(radius)).toEqual({ x0: 0, y0: 0, x1: W, y1: H });
+      expect(Array.from(trimap), String(radius)).toEqual(new Array(W * H).fill(TRIMAP_UNKNOWN));
+    }
+  });
+
+  // Refused before this change as well: kept as CONTROLS so the retained null refusal cannot regress.
+  it.each([
+    ['-Infinity', -Infinity],
+    ['NaN', NaN],
+    ['negative', -2],
+    ['zero', 0],
+    ['negative zero', -0],
+  ])('control (refused before this change too): radius %s writes nothing in either mode', (_name, radius) => {
+    for (const mode of ['unknown', 'restore'] as const) {
+      const trimap = mode === 'unknown' ? fresh() : allUnknown();
+      const before = Uint8Array.from(trimap);
+      expect(paintTrimap(trimap, phi3, W, H, centre, centre, radius, mode), `${mode} ${_name}`).toBeNull();
+      expect(Array.from(trimap), `${mode} ${_name}`).toEqual(Array.from(before)); // byte-exact
+    }
+  });
+
+  // THE DEFECT: this value passed `radius > 0`, clipped the box to the raster and repainted every cell.
+  it('defect: radius Infinity writes nothing in either mode and reports no bounds', () => {
+    for (const mode of ['unknown', 'restore'] as const) {
+      const trimap = mode === 'unknown' ? fresh() : allUnknown();
+      const before = Uint8Array.from(trimap);
+      const phiBefore = Float32Array.from(phi3);
+      expect(paintTrimap(trimap, phi3, W, H, centre, centre, Infinity, mode), mode).toBeNull();
+      expect(Array.from(trimap), mode).toEqual(Array.from(before)); // byte-exact
+      expect(Array.from(phi3)).toEqual(Array.from(phiBefore));
+    }
+  });
+
+  it('an infinite brush used to paint the whole raster: the card probe, pinned as refused', () => {
+    const trimap = fresh();
+    expect(paintTrimap(trimap, phi3, W, H, centre, centre, Infinity, 'unknown')).toBeNull();
+    expect(trimap.some((v) => v === TRIMAP_UNKNOWN)).toBe(false);
+  });
+
+  // Coerced into a working radius (string, array) or thrown (bigint) before this change.
+  it.each([
+    ['a numeric string', '3'],
+    ['an array', [3]],
+    ['a bigint', 3n],
+  ])('defect: a radius that is %s is not a number and is refused without a write', (_name, radius) => {
+    const trimap = fresh();
+    const before = Uint8Array.from(trimap);
+    expect(paintTrimap(trimap, phi3, W, H, centre, centre, radius as unknown as number, 'unknown')).toBeNull();
+    expect(Array.from(trimap)).toEqual(Array.from(before));
+  });
+
+  // Already refused through NaN / `> 0` before this change.
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['an object', {}],
+  ])('control (refused before this change too): a radius that is %s writes nothing', (_name, radius) => {
+    const trimap = fresh();
+    const before = Uint8Array.from(trimap);
+    expect(paintTrimap(trimap, phi3, W, H, centre, centre, radius as unknown as number, 'unknown')).toBeNull();
+    expect(Array.from(trimap)).toEqual(Array.from(before));
+  });
+
+  it('a refused radius does not change what a following valid dab does (no hidden state)', () => {
+    const trimap = fresh();
+    paintTrimap(trimap, phi3, W, H, centre, centre, Infinity, 'unknown');
+    expect(paintTrimap(trimap, phi3, W, H, centre, centre, 0.6, 'unknown')).toEqual({ x0: 1, y0: 1, x1: 2, y1: 2 });
+  });
+
+  it('control: the disc is inclusive, so a cell exactly one radius from the centre is painted (a plus of five)', () => {
+    const trimap = fresh();
+    const dirty = paintTrimap(trimap, phi3, W, H, centre, centre, 1, 'unknown');
+    expect(dirty).toEqual({ x0: 0, y0: 0, x1: W, y1: H });
+    const unknown = Array.from(trimap, (v, i) => (v === TRIMAP_UNKNOWN ? i : -1)).filter((i) => i >= 0);
+    expect(unknown).toEqual([1, 3, 4, 5, 7]); // the corners are sqrt(2) away and stay as they were
+  });
+
+  it('control: painting values that are already there is still a no-op with no bounds', () => {
+    const trimap = allUnknown();
+    expect(paintTrimap(trimap, phi3, W, H, centre, centre, 5, 'unknown')).toBeNull();
+    expect(Array.from(trimap)).toEqual(Array.from(allUnknown()));
+  });
+
+  // For a NUMBER centre this guard is redundant with the loop bounds (NaN and +-Infinity give empty bounds for a finite
+  // radius; a 1,024-case differential found no difference without it). For a NON-number centre it is load-bearing:
+  // without it a null centre paints at x = 0 and a bigint throws. Both are pinned below.
+  it('a non-finite centre is still refused (unchanged behaviour)', () => {
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      const trimap = fresh();
+      expect(paintTrimap(trimap, phi3, W, H, bad, centre, 1, 'unknown')).toBeNull();
+      expect(paintTrimap(trimap, phi3, W, H, centre, bad, 1, 'unknown')).toBeNull();
+      expect(Array.from(trimap)).toEqual(Array.from(fresh()));
+    }
+  });
+
+  it('control: a centre that is not a number is refused without a write (null used to paint at x = 0 without the guard)', () => {
+    for (const bad of [null, 1n, '1.5', [1.5], {}]) {
+      for (const axis of ['x', 'y'] as const) {
+        const trimap = fresh();
+        const cx = (axis === 'x' ? bad : centre) as unknown as number;
+        const cy = (axis === 'y' ? bad : centre) as unknown as number;
+        expect(paintTrimap(trimap, phi3, W, H, cx, cy, 0.6, 'unknown'), `${String(bad)} on ${axis}`).toBeNull();
+        expect(Array.from(trimap), `${String(bad)} on ${axis}`).toEqual(Array.from(fresh()));
+      }
+    }
+  });
+
+  it('a buffer whose shape is wrong still throws before the radius is looked at (shape checks retained)', () => {
+    expect(() => paintTrimap(new Uint8Array(8), phi3, W, H, centre, centre, Infinity, 'unknown')).toThrow(RangeError);
+    expect(() => paintTrimap(fresh(), new Float32Array(8), W, H, centre, centre, Infinity, 'unknown')).toThrow(
+      RangeError
+    );
+  });
+});
+
 describe('trimap into the matting solver', () => {
   it('a soft-edged disc is recovered from its own coarse selection', () => {
     const width = 48;
