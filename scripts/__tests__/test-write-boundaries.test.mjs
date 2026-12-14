@@ -511,6 +511,15 @@ const REVIEWED = {
       'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'ssh-origin-keepalive.test.mjs': {
+    scope: 'Pure policy and text-handling tests; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
+  'publish-main-ssh.test.mjs': {
+    scope:
+      'Disposable Git repositories, a stub ssh executable and its call log are created only under a unique OS temporary directory that is removed after each test; the spawned children are git (and the publisher itself), never a network client. Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5 subprocess:spawnSync=3`,
+  },
   'process-identity.test.mjs': {
     scope: 'Unit tests with mocked procfs; no actual filesystem mutations, subprocesses, or database access.',
     patterns: '',
