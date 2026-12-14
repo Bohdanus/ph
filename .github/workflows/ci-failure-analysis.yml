@@ -26,7 +26,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout trusted main history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/heads/main
           fetch-depth: 0
@@ -93,7 +93,7 @@ jobs:
     steps:
       - name: Checkout
         id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # workflow_run has a privileged token; keep analyzer code on the trusted default branch.
           # The failed run's head SHA is fetched as data through the Actions API, never checked out.

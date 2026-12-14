@@ -120,7 +120,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           # The citation guard compares additions against the PR/push base commit below.
@@ -223,7 +223,7 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
@@ -270,7 +270,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
@@ -335,7 +335,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
@@ -442,7 +442,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
@@ -656,7 +656,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
@@ -817,7 +817,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
