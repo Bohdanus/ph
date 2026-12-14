@@ -106,6 +106,7 @@ const BUDGETED = [
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',
   'gated-command.test.mjs',
+  'git-operation-marker-status.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
   'landing-crash.test.mjs',
