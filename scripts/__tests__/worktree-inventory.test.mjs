@@ -1704,6 +1704,32 @@ describe('classify: a curated legacy claim', () => {
     expect(v.reasons.join(' ')).toContain('legacy');
   });
 
+  it('preserves the history timing sample ref indefinitely without offering it for merge', () => {
+    const curated = curatedFor('history-timing-samples-20261202');
+    expect(curated).toMatchObject({
+      summary: expect.stringContaining('ancestor of origin/main'),
+      legacy: true,
+      note: expect.stringContaining('fix/history-timing-samples-wsl-20261202'),
+    });
+    const v = of(wt({ ahead: 0, mergedIntoBase: true }), curated);
+    expect(v.action).toBe(ACTION.LEGACY);
+    expect(v.prunable).toBe(false);
+  });
+
+  it('keeps the specifically protected checkout non-prunable while dirty', () => {
+    const curated = curatedFor('history-timing-samples-20261202');
+    const v = of(
+      wt({
+        ahead: 0,
+        mergedIntoBase: true,
+        workingTree: { modified: 1, untracked: 0, paths: ['src/unsaved.ts'] },
+      }),
+      curated
+    );
+    expect(v.action).toBe(ACTION.AT_RISK);
+    expect(v.prunable).toBe(false);
+  });
+
   it('suppresses a clean merge verdict, because legacy means do not merge it either', () => {
     const v = of(wt({ ahead: 3, mergedIntoBase: false, merge: { conflict: false } }), LEGACY);
     expect(v.action).toBe(ACTION.LEGACY);
