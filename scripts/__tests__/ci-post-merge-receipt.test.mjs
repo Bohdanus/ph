@@ -484,13 +484,14 @@ describe('planReceipt: fail-closed hardening', () => {
   });
 
   it('review findings: only an integer attempt >= 1 can verify, and an empty rule pattern is invalid (PEWORK-285)', () => {
-    for (const bad of [0, '', -1, 1.5, 'abc', ' ']) {
+    for (const bad of [0, '', -1, 1.5, 'abc', ' ', true, '1.0', ' 2 ', '0x2', [2], '01', '+2']) {
       const r = plan({ observations: [obs({ attempt: bad })] });
       expect(r.current.verdict, `attempt ${JSON.stringify(bad)}`).not.toBe('verified');
       expect(r.receipts[0].reasons).toContain('run-attempt-invalid');
     }
     expect(plan({ observations: [obs({ attempt: 3 })] }).current.verdict).toBe('verified');
     expect(plan({ observations: [obs({ attempt: '2' })] }).current.verdict).toBe('verified');
+    expect(plan({ observations: [obs({ attempt: '10' })] }).current.verdict).toBe('verified');
     const empty = [{ id: 'e', match: [''], requires: [{ kind: 'job', name: 'a', count: 1 }] }];
     expect(plan({ rules: empty }).current.reasons).toContain('invalid-rule:e');
   });

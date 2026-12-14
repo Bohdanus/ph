@@ -203,7 +203,10 @@ function evaluateAttempt(obs, ctx) {
     reasons.push(`run-identity-missing:${[...new Set(missing)].sort(sortStr).join(',')}`);
     return finish('incomplete');
   }
-  if (!Number.isInteger(attempt) || attempt < 1) {
+  const rawAttempt = run.run_attempt ?? run.attempt;
+  const attemptShapeOk =
+    typeof rawAttempt === 'number' || (typeof rawAttempt === 'string' && /^[1-9]\d*$/.test(rawAttempt));
+  if (!attemptShapeOk || !Number.isInteger(attempt) || attempt < 1) {
     reasons.push('run-attempt-invalid');
     return finish('incomplete');
   }
