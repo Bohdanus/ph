@@ -220,6 +220,13 @@ export function runThroughHeavySlot(label, command, options = {}) {
               drained = true;
               break;
             }
+            // BEFORE the deadline check, so a poll that was delayed past the deadline (a loaded runner) still sends
+            // the SIGKILL once before giving up. With the order the other way round such a poll reported the group
+            // as alive without ever trying to end it (CI run 49386006944: expected 'group:777:SIGKILL').
+            if (!escalated && Date.now() >= deadline - drainGraceMs / 2) {
+              escalated = true;
+              for (const pgid of alive) signalGroup(pgid, 'SIGKILL');
+            }
             if (Date.now() >= deadline) {
               drainReason = [
                 alive.length ? `process group(s) still alive: ${alive.join(', ')}` : null,
@@ -228,10 +235,6 @@ export function runThroughHeavySlot(label, command, options = {}) {
                 .filter(Boolean)
                 .join('; ');
               break;
-            }
-            if (!escalated && Date.now() >= deadline - drainGraceMs / 2) {
-              escalated = true;
-              for (const pgid of alive) signalGroup(pgid, 'SIGKILL');
             }
             await sleep(pollMs);
           }
