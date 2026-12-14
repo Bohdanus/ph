@@ -114,6 +114,39 @@ disagree after a drop are a split result and defer.
 The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
 AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.
 
+## Delivery receipt (PEWORK-390, read only)
+
+"Delivered" is none of: landed on local main, an uploaded patch, a mirror-only sighting, or a CI job on another SHA.
+`node scripts/delivery-receipt.mjs --ticket PEWORK-n --candidate <full sha> [--attempt n] [--github OWNER/REPO --run ID
+--require "<job name or workflow file>" --workflow ci.yml --event push]` prints, for one candidate, what each endpoint (local main, origin, mirror) was
+observed to hold and when, and for each required name the strongest result with its run, attempt and tested revision.
+
+- Endpoint states: `at-candidate`, `contains-candidate` (a different tip that contains it: a superseding fast-forward,
+  reported as such and never as the candidate itself), `behind`, `diverged`, `held`, `partial`, `unverified` (ancestry
+  or the revision could not be established), `unverified-private` (not visible to this observer) and `not-observed`.
+  Only the first two count as reached. An unknown is never turned into a pass or a failure.
+- Delivery is `delivered` only when origin and mirror both reached it; otherwise `local-only`, `origin-only`,
+  `mirror-only`, `not-delivered` or `unverified` (which endpoint is named).
+- A named result is `passed` only from a run whose tested revision is the candidate or contains it. A pass on any other
+  revision is `wrong-sha`. `failed`, `cancelled`, `pending`, `skipped`, `missing`, `unverified` (a truncated run list
+  cannot show absence; a revision that cannot be related to the candidate) and `unavailable` (CI metadata not visible;
+  attach an attributable restricted-origin receipt, marked as such, via `--observations`) are reported as they are.
+  A required job that passed inside a red run says so.
+- `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used) and `--event`
+  name the run that counts: a pass in a run of another workflow or event is `wrong-workflow` or `wrong-event`, with the
+  run shown, and is never a pass.
+- It never fetches, so a remote tip whose objects this clone does not have cannot be related to the candidate and is
+  reported `unverified`, not guessed; fetch first when that matters.
+- `proof` is `delivered-and-proven`, `incomplete` (with every missing obligation and who acts next) or
+  `no-required-result-named`.
+- It only runs `git rev-parse`, `git ls-remote` and `git merge-base --is-ancestor`, and `gh api` GETs. It never
+  fetches, pushes, reruns, polls or moves a card, it is not a gate, and its exit code does not depend on the result.
+  The sole publisher and the observer owners keep their own paths; this is a report beside them.
+- `--observations file.json` replays recorded endpoint observations, an ancestry table and CI runs with no git and no
+  gh (the offline fixture the tests use).
+- Code: `scripts/lib/delivery-receipt.mjs` (the decision table, no I/O), `scripts/delivery-receipt.mjs` (collectors and
+  CLI), `scripts/__tests__/delivery-receipt.test.mjs`.
+
 ## Tests (real entrypoints, counters)
 
 - `scripts/__tests__/publication-guard.test.mjs`: the real `publishMain` against disposable bare origin and
