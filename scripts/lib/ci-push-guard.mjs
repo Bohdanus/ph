@@ -1,5 +1,5 @@
 // PEWORK-268 hardening of the standalone candidate in King document 38.
-// Read-only wait helper, NOT a push/lock implementation and not integrated into publish-main.mjs.
+// Read-only wait helper, NOT a push/lock implementation. scripts/lib/publication-guard.mjs calls it before any main ref write.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { performance } from 'node:perf_hooks';
