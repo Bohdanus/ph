@@ -134,14 +134,16 @@ describe('the builder never drops part of the change without saying so', () => {
     const r = repo();
     commit(r, 'base.txt', 'base\n', 'chore: base');
     writeFileSync(join(r.dir, 'café.js'), 'eval(process.env.CAFE_SECRET);\n');
-    writeFileSync(join(r.dir, ':(exclude)danger.js'), 'export const shadow = 1;\n');
+    // A file name with a colon cannot exist on Windows, so the pathspec-magic file is only created where it can.
+    const magicName = process.platform !== 'win32';
+    if (magicName) writeFileSync(join(r.dir, ':(exclude)danger.js'), 'export const shadow = 1;\n');
     writeFileSync(join(r.dir, 'danger.js'), 'eval(process.env.DANGER_SECRET);\n');
     r.git('add', '-A');
     r.git('commit', '-q', '-m', 'feat: odd names (PEWORK-30)');
     const spec = buildTicketSpec(r.run, 'PEWORK-30');
     expect(spec.material).toContain('CAFE_SECRET');
     expect(spec.material).toContain('DANGER_SECRET');
-    expect(spec.material).toContain('export const shadow = 1;');
+    if (magicName) expect(spec.material).toContain('export const shadow = 1;');
     expect(spec.bounded).toBe(false);
   });
 
