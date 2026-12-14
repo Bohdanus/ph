@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { inspectBranch } from '../stale-branch-files.mjs';
+import { inspectBranch, parseAllowedCommits, runPrePush } from '../stale-branch-files.mjs';
 import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -126,7 +126,7 @@ describe('pre-push stale branch detection', () => {
      * costs nothing. The hook's own text is not what this reads: the earlier tests looked at the hook's lines and
      * never ran it, which is how a loop that drained git's stdin before this check ran went unseen.
      */
-    function runHook(input, { stubNode = '' } = {}) {
+    function runHook(input, { stubNode = '', env = {} } = {}) {
       const bin = join(cwd, '.hook-bin');
       const log = join(cwd, '.hook-log');
       mkdirSync(join(cwd, 'scripts/lib'), { recursive: true });
@@ -144,7 +144,7 @@ describe('pre-push stale branch detection', () => {
         cwd,
         input,
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        env: { ...process.env, PH_STALE_BRANCH_ALLOW: '', PATH: `${bin}:${process.env.PATH}`, ...env },
       });
       return { status: result.status, stderr: result.stderr, log: existsSync(log) ? readFileSync(log, 'utf8') : '' };
     }
@@ -178,6 +178,37 @@ describe('pre-push stale branch detection', () => {
       expect(log).toContain('env PH_PUSH_INPUT=unset');
     });
 
+    it('pushes a stale branch whose exact commit is named in PH_STALE_BRANCH_ALLOW, and says so', () => {
+      const { branchSha, mergeBase } = startStaleBranch();
+      const input = `refs/heads/feature ${branchSha} refs/heads/feature ${mergeBase}\n`;
+      const { status, stderr, log } = runHook(input, { env: { PH_STALE_BRANCH_ALLOW: branchSha } });
+
+      expect(stderr).toContain('pushed on PH_STALE_BRANCH_ALLOW');
+      expect(stderr).toContain('"asset with spaces.txt"');
+      expect(status).toBe(0);
+      expect(log).toContain('npm run --silent gate:push');
+    });
+
+    it('does not let PH_STALE_BRANCH_ALLOW for another commit through', () => {
+      const { branchSha, oldCommit, mergeBase } = startStaleBranch();
+      const input = `refs/heads/feature ${branchSha} refs/heads/feature ${mergeBase}\n`;
+      const { status, stderr, log } = runHook(input, { env: { PH_STALE_BRANCH_ALLOW: oldCommit } });
+
+      expect(stderr).toContain('verify this is intentional');
+      expect(status).not.toBe(0);
+      expect(log).not.toContain('gate:push');
+    });
+
+    it('lets a repository with no local main reach the gate, with a visible notice', () => {
+      const { branchSha, mergeBase } = startStaleBranch();
+      git(['branch', '-D', 'main']);
+      const { status, stderr, log } = runHook(`refs/heads/feature ${branchSha} refs/heads/feature ${mergeBase}\n`);
+
+      expect(stderr).toContain('no local main branch');
+      expect(status).toBe(0);
+      expect(log).toContain('npm run --silent gate:push');
+    });
+
     it('hands the check every pushed line exactly once, with or without a final newline', () => {
       // `node` records what `stale-branch-files.mjs` reads on stdin and answers 1 to every other script, so the
       // stamp check says "no reusable pass" and the stub `npm` is reached.
@@ -206,5 +237,127 @@ describe('pre-push stale branch detection', () => {
     expect(scripts['test:performance']).toContain(
       '--pool=forks --maxWorkers=1 src/util/__tests__/floodFill.performance.test.ts'
     );
+  });
+});
+
+describe('PH_STALE_BRANCH_ALLOW and a repository with no local main', () => {
+  const FULL = 'a'.repeat(40);
+
+  function run(input, env = {}) {
+    const lines = [];
+    const status = runPrePush(input, { cwd, stderr: { write: (line) => lines.push(line) }, env });
+    return { status, text: lines.join('') };
+  }
+
+  const pushOf = (ref, sha) => `${ref} ${sha} ${ref} ${'0'.repeat(40)}\n`;
+
+  it('parses full commit ids separated by spaces or commas, case-insensitively, and reports everything else', () => {
+    const upper = 'B'.repeat(40);
+    const { allowed, ignored } = parseAllowedCommits(
+      ` ${FULL},${upper}\n${'c'.repeat(64)} abc123 feature/x ${'d'.repeat(39)} `
+    );
+
+    expect([...allowed].sort()).toEqual([FULL, 'b'.repeat(40), 'c'.repeat(64)].sort());
+    expect(ignored).toEqual(['abc123', 'feature/x', 'd'.repeat(39)]);
+    expect(parseAllowedCommits(undefined)).toEqual({ allowed: new Set(), ignored: [] });
+    expect(parseAllowedCommits('')).toEqual({ allowed: new Set(), ignored: [] });
+  });
+
+  it('refuses a stale branch and names the exact override in the refusal', () => {
+    const { branchSha } = startStaleBranch();
+    const { status, text } = run(pushOf('refs/heads/feature', branchSha));
+
+    expect(status).toBe(1);
+    expect(text).toContain('"asset with spaces.txt"');
+    expect(text).toContain(`PH_STALE_BRANCH_ALLOW=${branchSha}`);
+  });
+
+  it('lets exactly the allowed commit through, and says which files matched', () => {
+    const { branchSha } = startStaleBranch();
+    const { status, text } = run(pushOf('refs/heads/feature', branchSha), {
+      PH_STALE_BRANCH_ALLOW: branchSha.toUpperCase(),
+    });
+
+    expect(status).toBe(0);
+    expect(text).toContain(`feature at ${branchSha} pushed on PH_STALE_BRANCH_ALLOW`);
+    expect(text).toContain('"asset with spaces.txt"');
+    expect(text).not.toContain('verify this is intentional');
+  });
+
+  it('does not let a different commit, an abbreviation or a branch name through, and reports the bad entries', () => {
+    const { branchSha, oldCommit } = startStaleBranch();
+    for (const allow of [oldCommit, branchSha.slice(0, 12), 'feature', `${branchSha.slice(0, 39)}`]) {
+      const { status, text } = run(pushOf('refs/heads/feature', branchSha), { PH_STALE_BRANCH_ALLOW: allow });
+      expect(status, `allow list ${allow}`).toBe(1);
+      expect(text).toContain('verify this is intentional');
+    }
+    const { text } = run(pushOf('refs/heads/feature', branchSha), { PH_STALE_BRANCH_ALLOW: 'feature' });
+    expect(text).toContain('PH_STALE_BRANCH_ALLOW entry "feature" ignored');
+  });
+
+  it('allows one ref of a multi-ref push without allowing the other stale one', () => {
+    const { branchSha } = startStaleBranch();
+    git(['checkout', '-q', 'main']);
+    git(['checkout', '-qb', 'feature2']);
+    write('asset with spaces.txt', 'old version\n');
+    commit('stale again');
+    const second = git(['rev-parse', 'HEAD']);
+    const input = pushOf('refs/heads/feature', branchSha) + pushOf('refs/heads/feature2', second);
+
+    const { status, text } = run(input, { PH_STALE_BRANCH_ALLOW: branchSha });
+    expect(status).toBe(1);
+    expect(text).toContain(`feature at ${branchSha} pushed on PH_STALE_BRANCH_ALLOW`);
+    expect(text).toContain('refs/heads/feature2 has "asset with spaces.txt"');
+    expect(run(input, { PH_STALE_BRANCH_ALLOW: `${branchSha} ${second}` }).status).toBe(0);
+  });
+
+  it('skips with a visible notice when there is no local main, and reports why from inspectBranch', () => {
+    const { branchSha } = startStaleBranch();
+    git(['branch', '-D', 'main']);
+
+    expect(inspectBranch({ cwd, branchSha })).toEqual({ mergeBase: null, skipped: 'no local main', findings: [] });
+    const { status, text } = run(pushOf('refs/heads/feature', branchSha));
+    expect(status).toBe(0);
+    expect(text).toContain('refs/heads/feature not checked: this repository has no local main branch');
+  });
+
+  it('still fails closed when main exists but points at a missing object', () => {
+    const { branchSha } = startStaleBranch();
+    writeFileSync(join(cwd, '.git/refs/heads/main'), `${'1'.repeat(40)}\n`);
+
+    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow();
+  });
+
+  it('still fails closed when the main ref file is damaged, not absent', () => {
+    const { branchSha } = startStaleBranch();
+    for (const content of ['not-a-commit-id\n', '']) {
+      writeFileSync(join(cwd, '.git/refs/heads/main'), content);
+      expect(() => run(pushOf('refs/heads/feature', branchSha)), `main file ${JSON.stringify(content)}`).toThrow();
+    }
+  });
+
+  it('still fails closed when main is a symbolic ref to a branch that does not exist', () => {
+    const { branchSha } = startStaleBranch();
+    git(['symbolic-ref', 'refs/heads/main', 'refs/heads/nowhere']);
+
+    expect(() => run(pushOf('refs/heads/feature', branchSha))).toThrow();
+  });
+
+  it('still fails closed outside a git repository', () => {
+    const { branchSha } = startStaleBranch();
+    const outside = mkdtempSync(join(tmpdir(), 'stale-branch-files-outside-'));
+    try {
+      const script = resolve(import.meta.dirname, '../stale-branch-files.mjs');
+      const result = spawnSync(process.execPath, [script], {
+        cwd: outside,
+        input: pushOf('refs/heads/feature', branchSha),
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('cannot verify pushed branches');
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

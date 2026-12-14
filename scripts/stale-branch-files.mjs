@@ -43,9 +43,29 @@ function changedPaths(base, branch, cwd) {
     .filter(Boolean);
 }
 
+/**
+ * True when `ref` exists, false only when it is plainly absent: exit status 1 with nothing on stderr. `--quiet`
+ * silences a missing ref, but git still warns when the ref file is there and unreadable ("ignoring broken ref", a
+ * dangling symref), also with status 1, so any stderr text means a damaged main that must not be skipped. Every other
+ * failure, such as a directory that is not a repository (128), is rethrown. A ref that exists but points at a
+ * missing object still resolves here and fails in the strict peel that follows.
+ */
+function refExists(ref, cwd) {
+  try {
+    git(['rev-parse', '--verify', '--quiet', '--end-of-options', ref], cwd);
+    return true;
+  } catch (error) {
+    if (error?.status === 1 && String(error.stderr ?? '').trim() === '') return false;
+    throw error;
+  }
+}
+
 export function inspectBranch({ cwd = process.cwd(), branchSha, mainRef = MAIN_REF } = {}) {
   if (!branchSha) throw new Error('a pushed commit is required');
   const branch = gitText(['rev-parse', '--verify', '--end-of-options', `${branchSha}^{commit}`], cwd);
+  // A single-branch or shallow clone has no local main to compare against. That is "nothing to check", said out
+  // loud by the caller, not "cannot verify": the check cannot refuse what it has no base for.
+  if (!refExists(mainRef, cwd)) return { mergeBase: null, skipped: 'no local main', findings: [] };
   const main = gitText(['rev-parse', '--verify', '--end-of-options', `${mainRef}^{commit}`], cwd);
   const base = gitText(['merge-base', main, branch], cwd);
   const merges = gitText(['rev-list', '--first-parent', '--merges', `${base}..${branch}`], cwd);
@@ -87,20 +107,67 @@ function parsePushInput(input) {
     });
 }
 
-export function runPrePush(input, { cwd = process.cwd(), stderr = process.stderr } = {}) {
+const FULL_COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/**
+ * `PH_STALE_BRANCH_ALLOW`: full commit ids, separated by spaces or commas, that may be pushed although the check would
+ * refuse them. It names exact commits and nothing else, so one deliberate push never switches the check off for the
+ * next commit, and an abbreviation or a branch name is not accepted because it could name something else tomorrow.
+ */
+export function parseAllowedCommits(value) {
+  const allowed = new Set();
+  const ignored = [];
+  for (const token of String(value ?? '')
+    .split(/[\s,]+/)
+    .filter(Boolean)) {
+    if (FULL_COMMIT_ID.test(token.toLowerCase())) allowed.add(token.toLowerCase());
+    else ignored.push(token);
+  }
+  return { allowed, ignored };
+}
+
+export function runPrePush(input, { cwd = process.cwd(), stderr = process.stderr, env = process.env } = {}) {
   const zeroSha = /^0+$/;
+  const { allowed, ignored } = parseAllowedCommits(env.PH_STALE_BRANCH_ALLOW);
   let failed = false;
+
+  for (const token of ignored) {
+    stderr.write(
+      `stale-branch-files: PH_STALE_BRANCH_ALLOW entry ${JSON.stringify(token)} ignored: it must be a full ` +
+        '40-character commit id\n'
+    );
+  }
 
   for (const { localRef, localSha } of parsePushInput(input)) {
     if (!localRef.startsWith('refs/heads/') || localRef === MAIN_REF || zeroSha.test(localSha)) continue;
 
-    const { findings } = inspectBranch({ cwd, branchSha: localSha });
+    const { findings, skipped } = inspectBranch({ cwd, branchSha: localSha });
+    if (skipped === 'no local main') {
+      stderr.write(
+        `stale-branch-files: ${localRef} not checked: this repository has no local main branch to compare it against\n`
+      );
+      continue;
+    }
+    if (findings.length > 0 && allowed.has(localSha.toLowerCase())) {
+      stderr.write(
+        `stale-branch-files: ${localRef} at ${localSha} pushed on PH_STALE_BRANCH_ALLOW although ` +
+          `${findings.length} changed file(s) match an older ancestor: ` +
+          `${findings.map((finding) => JSON.stringify(finding.path)).join(', ')}\n`
+      );
+      continue;
+    }
     for (const finding of findings) {
       stderr.write(
         `stale-branch-files: ${localRef} has ${JSON.stringify(finding.path)} matching ancestor ` +
           `${finding.ancestor.slice(0, 12)}, but not merge-base; verify this is intentional before pushing\n`
       );
       failed = true;
+    }
+    if (findings.length > 0) {
+      stderr.write(
+        `stale-branch-files: if ${localRef} is meant to look like this (a revert of a main commit, for example), ` +
+          `push exactly this commit with PH_STALE_BRANCH_ALLOW=${localSha} set; it is read for that commit only\n`
+      );
     }
   }
 

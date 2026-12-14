@@ -414,8 +414,8 @@ const REVIEWED = {
   },
   'stale-branch-files.test.mjs': {
     scope:
-      'Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it.',
-    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2 filesystem-write:mkdirSync=2`,
+      "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Two tests damage that repository's own main ref file, and one runs the check from a second empty temporary directory that is removed in a finally block.",
+    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 subprocess:spawnSync=3 filesystem-write:mkdirSync=2`,
   },
   'tsc-guard.test.mjs': {
     scope:
