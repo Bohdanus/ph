@@ -211,13 +211,32 @@ export function main(
     let ci = { access: 'unavailable', required: flags.require, runs: [], expect };
     if (flags.github) {
       const fetch = getJson ?? ((endpoint) => runGhApi(endpoint, flags.github));
-      const collected = collectRuns({
-        github: flags.github,
-        runIds: flags.run,
-        candidate: flags.candidate,
-        getJson: fetch,
-      });
-      ci = { access: 'direct', required: flags.require, runs: collected.runs, truncated: collected.truncated, expect };
+      try {
+        const collected = collectRuns({
+          github: flags.github,
+          runIds: flags.run,
+          candidate: flags.candidate,
+          getJson: fetch,
+        });
+        ci = {
+          access: 'direct',
+          required: flags.require,
+          runs: collected.runs,
+          truncated: collected.truncated,
+          expect,
+        };
+      } catch (error) {
+        // A repository this observer cannot read (404, private, no auth, no gh, a run that is not visible) says nothing
+        // about the candidate: report CI as unavailable, with the one-line reason, and still print the git half of the
+        // receipt. Partial runs are dropped on purpose: a list that stopped half way would read as "no run carries this".
+        ci = {
+          access: 'unavailable',
+          required: flags.require,
+          runs: [],
+          expect,
+          unavailableReason: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
     input = { ...base, observed, isAncestor: gitAncestry(run), ci };
   }

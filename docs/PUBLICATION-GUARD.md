@@ -132,6 +132,16 @@ observed to hold and when, and for each required name the strongest result with 
   cannot show absence; a revision that cannot be related to the candidate) and `unavailable` (CI metadata not visible;
   attach an attributable restricted-origin receipt, marked as such, via `--observations`) are reported as they are.
   A required job that passed inside a red run says so.
+- Several runs on one revision: the best evidence still wins (a pass is a real pass of that run), but when a NEWER run of
+  the very same revision failed the same name, the result carries `newerFailedRun`, the receipt lists it under `warnings`
+  (`newer-failed-run`) and the text rendering prints `WARNING`. `proof` does not change; the reader decides what a
+  flaky revision is worth. Only a failure counts (not a cancelled or pending run), only on the same tested revision, and
+  run ids are compared as numbers.
+- `--github` on a repository this observer cannot read (404, private, no `gh`, no authentication, a run that is not
+  visible, a response that is not JSON) still prints the receipt: every required name is `unavailable`, `ci.access` is
+  `unavailable` and `ci.unavailableReason` holds one short sanitized line (control characters removed, token-shaped text
+  redacted, at most 200 characters). Runs read before the failure are dropped on purpose: a list that stopped half way
+  would read as "no run carries this result".
 - `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used) and `--event`
   name the run that counts: a pass in a run of another workflow or event is `wrong-workflow` or `wrong-event`, with the
   run shown, and is never a pass.

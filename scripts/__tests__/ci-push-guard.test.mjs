@@ -347,3 +347,39 @@ test('a prior push run older than the lookback window costs ONE extra request, n
   await reader();
   assert.equal(urls.length - afterFirst, 2, 'one request per later poll');
 });
+
+// ---- registration is a per-reader latch (PEMSG-1971: the latch had no test of its own) ----
+test('registration latches per reader: once the prior main push run was seen, a later poll that no longer lists it stays registered', async () => {
+  const live = [run({ id: 7 })];
+  const reader = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: fakeGh(live) });
+  assert.equal((await reader()).registered, true);
+  live.length = 0; // aged out of every listing, or deleted
+  assert.equal((await reader()).registered, true, 'a registered push run cannot unregister');
+  // The latch belongs to the reader: a new reader, or the same history seen for another prior SHA, starts unregistered.
+  const fresh = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: fakeGh(live) });
+  assert.equal((await fresh()).registered, false);
+  const other = createCiReader({ workflow: 'ci.yml', priorHead: B, gh: fakeGh([run({ id: 7 })]) });
+  assert.equal((await other()).registered, false, 'a push run of A does not register B');
+});
+test('the latch is set only by a main PUSH run at the prior SHA, never by a pull_request or dispatch run of that SHA', async () => {
+  const live = [
+    run({ id: 8, event: 'pull_request', head_branch: 'feature' }),
+    run({ id: 9, event: 'repository_dispatch' }),
+  ];
+  const reader = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: fakeGh(live) });
+  assert.equal((await reader()).registered, false);
+  assert.equal((await reader()).registered, false, 'still not registered on the second poll');
+  live.push(run({ id: 10 })); // the real push run appears
+  assert.equal((await reader()).registered, true);
+});
+test('a server that ignores the branch filter cannot register the prior SHA with a push run of another branch', async () => {
+  const unfiltered = async (_cmd, args) => {
+    const url = new URL(args.at(-1), 'https://api.github.com/');
+    if (!url.pathname.endsWith('/runs')) return { stdout: JSON.stringify(WORKFLOW) };
+    const rows = [run({ id: 11, head_branch: 'feature' })]; // a push run at A, but of a feature branch, whatever was asked for
+    return { stdout: JSON.stringify([{ total_count: rows.length, workflow_runs: rows }]) };
+  };
+  const reader = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: unfiltered });
+  assert.equal((await reader()).registered, false);
+  assert.equal((await reader()).registered, false);
+});

@@ -329,6 +329,23 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
     expect(read.result).toMatchObject({ applied: false, code: 'not-ssh-url' });
   });
 
+  it('hands the configured core.sshCommand on byte for byte: only the one final newline Git prints is removed', () => {
+    const answered = (stdout) => ({
+      'remote get-url --push --all origin': SCP,
+      'config --get core.sshCommand': { status: 0, stdout, stderr: '' },
+      'config --get ssh.variant': none,
+    });
+    // A last word that ends in an escaped blank keeps it: trimming would let the backslash escape the space that follows.
+    expect(run(answered('ssh -i /k/with\\ \n')).result.env.GIT_SSH_COMMAND).toBe(`ssh -i /k/with\\  ${KEEP}`);
+    // Leading blanks are the user's too, and a Windows line ending counts as one newline.
+    expect(run(answered('  ssh -p 2\n')).result.env.GIT_SSH_COMMAND).toBe(`  ssh -p 2 ${KEEP}`);
+    expect(run(answered('ssh -i /k\r\n')).result.env.GIT_SSH_COMMAND).toBe(`ssh -i /k ${KEEP}`);
+    // Only ONE trailing newline goes: a second one is a newline INSIDE the value, which is not a plain command line.
+    expect(run(answered('ssh -i /k\n\n')).result).toMatchObject({ applied: false, code: 'unsafe-command' });
+    // An empty (blank) value is "empty", not a command.
+    expect(run(answered('   \n')).result).toMatchObject({ applied: false, code: 'ssh-command-empty' });
+  });
+
   it('reads core.sshCommand and ssh.variant from the repository, but not when the environment already decides', () => {
     const answers = {
       'remote get-url --push --all origin': SCP,
@@ -609,6 +626,19 @@ describe('is the keepalive in force? judged from the command line alone, executi
     const source = readFileSync(join(import.meta.dirname, '..', 'lib', 'ssh-origin-keepalive.mjs'), 'utf8');
     expect(source).not.toMatch(/child_process|\bspawn|\bexecFile|\bexecSync|node:fs|node:net|node:http/);
   });
+
+  it.each([...'bcDEeFIiJLlmOpQRSWwB'])(
+    'an argument of -%s that merely looks like a keepalive setting is not one (only -o carries options)',
+    (flag) => {
+      for (const command of [
+        `ssh -${flag} ServerAliveInterval=0 ${KEEP}`,
+        `ssh -${flag}ServerAliveInterval=0 ${KEEP}`,
+        `ssh -${flag} ServerAliveCountMax=0 ${KEEP}`,
+      ]) {
+        expect(verdictOf(command), command).toMatchObject({ status: 'effective', ...KEPT });
+      }
+    }
+  );
 
   describe('as part of resolveKeepalive', () => {
     const none = { status: 1, stdout: '', stderr: '' };
