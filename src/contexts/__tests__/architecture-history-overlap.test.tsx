@@ -217,16 +217,19 @@ describe('overlapping Undo with a refused draw: CONTRACT (was it.fails under PEW
     expect(view(p)).toEqual([3, 3, 0.7]);
   });
 
-  it('after the refused overlap the next Undo goes from C to B, one step from what the user last saw', async () => {
-    const p = mount();
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    await overlappingUndos(p, 'false');
-    draw('ok');
-    await act(async () => {
-      await p().a.undo();
-    });
-    expect(view(p)).toEqual([2, 2, 0.8]);
-  });
+  it.each(['false', 'throw'] as const)(
+    'after the refused overlap (draw %s) the next Undo goes from C to B, one step from what the user last saw',
+    async (mode) => {
+      const p = mount();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await overlappingUndos(p, mode);
+      draw('ok');
+      await act(async () => {
+        await p().a.undo();
+      });
+      expect(view(p)).toEqual([2, 2, 0.8]);
+    }
+  );
 
   it('three rapid Undos with the last draw refused still roll back to C', async () => {
     const p = mount();
