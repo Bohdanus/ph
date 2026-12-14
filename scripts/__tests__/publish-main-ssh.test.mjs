@@ -7,13 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
 import { describeTransport, publishMain } from '../publish-main.mjs';
-import {
-  destinationArgs,
-  planKeepalive,
-  probeSshConfig,
-  resolveKeepalive,
-  verifyEffectiveKeepalive,
-} from '../lib/ssh-origin-keepalive.mjs';
+import { commandLineKeepalive, resolveKeepalive } from '../lib/ssh-origin-keepalive.mjs';
 
 vi.setConfig({ testTimeout: 120000 });
 
@@ -62,18 +56,6 @@ for (let i = 0; i < argv.length; i += 1) {
   break;
 }
 fs.appendFileSync(dir + '/calls.jsonl', JSON.stringify({ argv, host, opts, command }) + '\n');
-if (argv.includes('-G')) {
-  // Like OpenSSH, the FIRST value given wins. Git's own variant probe and the publisher's effectiveness probe both land here.
-  const first = (re, fallback) => {
-    for (const option of opts) {
-      const match = re.exec(String(option));
-      if (match) return match[1];
-    }
-    return fallback;
-  };
-  process.stdout.write('hostname ' + host + '\nserveraliveinterval ' + first(/^\s*serveraliveinterval[ =]+(\d+)/i, '0') + '\nserveralivecountmax ' + first(/^\s*serveralivecountmax[ =]+(\d+)/i, '3') + '\n');
-  process.exit(0);
-}
 if (command === null) process.exit(0);
 const mode = JSON.parse(fs.readFileSync(dir + '/mode.json', 'utf8'));
 const isPush = command.startsWith('git-receive-pack');
@@ -215,7 +197,7 @@ const run = (fixture, over = {}) =>
   publishMain(fixture.candidate, {
     cwd: fixture.work,
     env: over.env ?? fixture.env,
-    dependencies: { guard: over.guard ?? fixture.guard, ...(over.probe ? { probe: over.probe } : {}) },
+    dependencies: { guard: over.guard ?? fixture.guard },
   });
 
 const onHost = (calls, host) => calls.filter((call) => call.host === host);
@@ -245,179 +227,134 @@ describe.skipIf(process.platform === 'win32')('resolveKeepalive against a real r
   });
 });
 
-describe.skipIf(process.platform === 'win32')(
-  'the destination the probe asks about is the one Git passes to ssh (real git)',
-  () => {
-    /** What Git put on ssh's command line for this URL, between its own `-o SendEnv=GIT_PROTOCOL` and the remote command. */
-    const gitDestination = (fixture, url) => {
-      const before = fixture.calls().length;
-      spawnSync('git', ['-c', 'ssh.variant=ssh', 'ls-remote', url], {
-        cwd: fixture.work,
-        env: fixture.env,
-        encoding: 'utf8',
-      });
-      const made = fixture.calls().slice(before);
-      if (made.length === 0) return null; // Git refused the URL before any ssh call
-      const argv = [...made.at(-1).argv];
-      if (argv[0] === '-o' && argv[1] === 'SendEnv=GIT_PROTOCOL') argv.splice(0, 2);
-      return argv.slice(0, -1); // the last word is the remote command
-    };
-
-    const COMMON = [
-      'git@github.com:o/r.git',
-      'github.com:o/r.git',
-      'git@[2001:db8::1]:o/r.git',
-      '[::1]:r',
-      'ssh://git@github.com/o/r.git',
-      'ssh://git@github.com:2222/o/r.git',
-      'ssh://github.com/o/r.git',
-      'ssh://[::1]:2200/r',
-      'ssh://u@[2001:db8::1]/r',
-      'git+ssh://deploy@h.example:2022/r',
-      'ssh+git://h.example/r',
-      'user@host.example.com:path/to/repo.git',
-    ];
-    // Shapes where the WHATWG URL parser, or a naive split, disagrees with what Git hands to ssh.
-    const AWKWARD = [
-      'ssh://u:pw@host/r',
-      'ssh://u:pw@host:2200/r',
-      'ssh://u:@host/r',
-      'ssh://:pw@host/r',
-      'ssh://@host/r',
-      'ssh://u@/r',
-      'ssh://host:022/r',
-      'ssh://host:+22/r',
-      'ssh://host:0/r',
-      'ssh://host:/r',
-      'ssh://host:99999/r',
-      'ssh://host:65536/r',
-      'ssh://host:22:33/r',
-      'ssh://host%2e/r',
-      'ssh://u%40x@host/r',
-      'ssh://u%3Ap@host/r',
-      'ssh://host%00/r',
-      'ssh://host%0a/r',
-      'ssh://h\u00e9st/r',
-      'ssh://ho st/r',
-      'ssh://[::1/r',
-      'ssh://[fe80::1%25en0]/r',
-      'ssh://-x/r',
-      'ssh://-x@host/r',
-      'ssh://x@-host/r',
-      'ssh://HOST.Example:2200/r',
-      'ssh://host',
-      'ssh://u@h@host/r',
-      'a@b@host:p',
-      'host:',
-      'u:@host:p',
-      '[::1]:',
-    ];
-
-    it('is the very destination Git builds, or says nothing: never another one (the probe must ask about the real Host block)', () => {
-      const fixture = createFixture();
-      for (const url of [...COMMON, ...AWKWARD]) {
-        const mine = destinationArgs(url);
-        if (mine === null) continue;
-        expect(mine, url).toEqual(gitDestination(fixture, url));
-      }
-    });
-
-    it('still answers for every ordinary URL shape: the property above is not satisfied by saying nothing', () => {
-      const fixture = createFixture();
-      for (const url of COMMON) {
-        expect(destinationArgs(url), url).not.toBeNull();
-        expect(gitDestination(fixture, url), url).not.toBeNull();
-      }
-    });
-  }
-);
-
 describe.skipIf(process.platform === 'win32' || !HAS_OPENSSH)(
-  'real OpenSSH answers ssh -G (the effectiveness proof)',
+  'the reading of the command line, against real OpenSSH as the oracle',
   () => {
-    /** A directory with an ssh_config; the returned verdict is what the REAL ssh on this machine says. */
-    const verdict = (config, command, url = 'git@example.invalid:o/r.git') => {
+    // The module judges from the command line alone and executes nothing. Here, and only here, the real ssh is run with
+    // `-G` against an ssh_config of the test's own (no Match exec) that contradicts the command on purpose, to see whether
+    // that reading is true: the first value on the command line is what ssh uses.
+    const HOSTILE =
+      'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\nHost example.invalid\n  ServerAliveInterval 7\n';
+    const config = () => {
       const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
       roots.push(root);
       const dir = path.join(root, 'dir with space');
       mkdirSync(dir);
       const file = path.join(dir, 'config');
-      writeFileSync(file, config);
-      const base = command.replace('<CONFIG>', `"${file}"`);
-      const plan = planKeepalive({ url, env: { GIT_SSH_COMMAND: base } });
-      const effective = plan.applied ? plan.env.GIT_SSH_COMMAND : plan.command;
-      return {
-        plan,
-        verdict: verifyEffectiveKeepalive({ command: effective, urls: [url], env: process.env, probe: probeSshConfig }),
-      };
+      writeFileSync(file, HOSTILE);
+      return file;
+    };
+    /** What the real ssh reports for the command, or null when it refuses it. */
+    const asked = (command) => {
+      const result = spawnSync('sh', ['-c', `${command} -G "$@"`, 'sh', 'git@example.invalid'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      if (result.status !== 0) return null;
+      const read = (key) => Number(new RegExp(`^${key} (\\d+)$`, 'm').exec(result.stdout)?.[1]);
+      return { interval: read('serveraliveinterval'), countMax: read('serveralivecountmax') };
+    };
+    /** What the module says and what ssh says; the module must never say anything ssh does not bear out. */
+    const compare = (file, body) => {
+      const command = `ssh -F "${file}" ${body}`;
+      const verdict = commandLineKeepalive(command);
+      const truth = asked(command);
+      if (truth !== null) {
+        if (verdict.interval !== null) expect(truth.interval, command).toBe(verdict.interval);
+        if (verdict.countMax !== null) expect(truth.countMax, command).toBe(verdict.countMax);
+        if (verdict.status === 'effective') expect(truth.interval > 0 && truth.countMax > 0, command).toBe(true);
+        if (verdict.status === 'ineffective') expect(truth.interval === 0 || truth.countMax === 0, command).toBe(true);
+      }
+      return { verdict, truth };
     };
 
-    it('a config that turns the keepalive off does not beat the options appended on the command line', () => {
-      const { plan, verdict: v } = verdict(
-        'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\n',
-        'ssh -F <CONFIG>'
-      );
-      expect(plan.applied).toBe(true);
-      expect(v).toEqual({ status: 'effective', interval: 15, countMax: 6 });
+    it.each([
+      [
+        'both on the command line: no Host block of the configuration can override them',
+        '-o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+        'effective',
+      ],
+      ['glued to -o', '-oServerAliveInterval=15 -oServerAliveCountMax=6', 'effective'],
+      ['in the space and spaced = forms', `-o "ServerAliveInterval 15" -o 'ServerAliveCountMax = 6'`, 'effective'],
+      ['in any case', '-o serveraliveinterval=9 -o SERVERALIVECOUNTMAX=2', 'effective'],
+      [
+        'behind other flags',
+        '-4 -vq -i /dev/null -p 22 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+        'effective',
+      ],
+      [
+        'an earlier zero wins over what is appended',
+        '-o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+        'ineffective',
+      ],
+      [
+        'the first value wins in the other order too',
+        '-o ServerAliveInterval=15 -o ServerAliveInterval=0 -o ServerAliveCountMax=6',
+        'effective',
+      ],
+      [
+        'an earlier zero miss count',
+        '-o ServerAliveCountMax=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+        'ineffective',
+      ],
+      [
+        'an earlier zero inside a flag cluster',
+        '-4o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+        'ineffective',
+      ],
+      ['a lone zero interval', '-o ServerAliveInterval=0', 'ineffective'],
+      [
+        'only the interval: the configuration still decides the miss count, so nothing is claimed',
+        '-o ServerAliveInterval=15',
+        'unknown',
+      ],
+      ['nothing: the configuration decides', '', 'unknown'],
+      [
+        'a time with a unit, which ssh accepts and the reader does not read',
+        '-o ServerAliveInterval=15s -o ServerAliveCountMax=6',
+        'unknown',
+      ],
+    ])('%s', (_name, body, status) => {
+      const { verdict, truth } = compare(config(), body);
+      expect(verdict.status).toBe(status);
+      expect(truth).not.toBeNull();
     });
 
-    it('a host-specific config block does not either', () => {
-      const { v } = { v: verdict('Host example.invalid\n  ServerAliveInterval 7\n', 'ssh -F <CONFIG>').verdict };
-      expect(v).toEqual({ status: 'effective', interval: 15, countMax: 6 });
+    it('the configuration does decide what the command line leaves open (so unknown was the honest answer)', () => {
+      const { verdict, truth } = compare(config(), '-o ServerAliveInterval=15');
+      expect(verdict.status).toBe('unknown');
+      expect(truth).toEqual({ interval: 15, countMax: 1 });
     });
 
-    it('an EARLIER value in the same command wins over what is appended: proven ineffective, not assumed', () => {
-      const { plan, verdict: v } = verdict('', 'ssh -F <CONFIG> -o ServerAliveInterval=0');
-      expect(plan).toMatchObject({ applied: true, added: [KEEP_COUNT] });
-      expect(v).toEqual({ status: 'ineffective', interval: 0, countMax: 6 });
-    });
-
-    it('the repository-local command the gate install writes is effective as it stands, and nothing is appended', () => {
-      const { plan, verdict: v } = verdict('', 'ssh -F <CONFIG> -o ServerAliveInterval=30 -o ServerAliveCountMax=40');
-      expect(plan).toMatchObject({ applied: false, code: 'already-configured' });
-      expect(v).toEqual({ status: 'effective', interval: 30, countMax: 40 });
-    });
-
-    it('the destination is the one Git passes: user, host and the port of an ssh:// URL', () => {
-      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
-      roots.push(root);
-      const file = path.join(root, 'config');
-      writeFileSync(file, '');
-      const answer = probeSshConfig({
-        command: `ssh -F "${file}"`,
-        args: ['-p', '2222', 'deploy@example.invalid'],
-        env: process.env,
-      });
-      expect(answer.status).toBe(0);
-      expect(answer.stdout).toMatch(/^user deploy$/m);
-      expect(answer.stdout).toMatch(/^hostname example\.invalid$/m);
-      expect(answer.stdout).toMatch(/^port 2222$/m);
-    });
-
-    it('runs from the directory Git runs in: a relative -F names the same file, from anywhere else it names none', () => {
-      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
-      roots.push(root);
-      writeFileSync(path.join(root, 'rel.cfg'), 'Host *\n  ServerAliveCountMax 9\n');
-      const input = { command: 'ssh -F rel.cfg', args: ['git@example.invalid'], env: process.env };
-      expect(probeSshConfig({ ...input, cwd: root }).status).toBe(0);
-      expect(probeSshConfig({ ...input, cwd: tmpdir() }).status).not.toBe(0);
-    });
-
-    it("evaluates the user's own Match exec for -G, as a connection would: said in the docs, so pinned here", () => {
-      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
-      roots.push(root);
-      const marker = path.join(root, 'ran');
-      const file = path.join(root, 'config');
-      writeFileSync(file, `Match exec "touch ${marker}"\n  ServerAliveInterval 3\n`);
-      expect(
-        probeSshConfig({ command: `ssh -F "${file}"`, args: ['git@example.invalid'], env: process.env }).status
-      ).toBe(0);
-      expect(existsSync(marker)).toBe(true);
-    });
-
-    it('is unknown, not effective, when ssh itself refuses: an unreadable config file', () => {
-      const { v } = { v: verdict('', 'ssh -F "/nonexistent/dir/config"').verdict };
-      expect(v).toEqual({ status: 'unknown', interval: null, countMax: null });
+    it('is never contradicted by ssh over 150 generated command lines, and says something about most of them', () => {
+      const file = config();
+      let seed = 20261214;
+      const random = (n) => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed % n;
+      };
+      const number = () => ['0', '1', '5', '15', '30', '40'][random(6)];
+      const parts = [
+        () => `-o ServerAliveInterval=${number()}`,
+        () => `-oServerAliveCountMax=${number()}`,
+        () => `-o "ServerAliveInterval ${number()}"`,
+        () => `-o serveralivecountmax=${number()}`,
+        () => `-4o ServerAliveInterval=${number()}`,
+        () => `-o ServerAliveInterval=${number()}s`,
+        () => '-4',
+        () => '-vq',
+        () => '-i /dev/null',
+        () => '-p 22',
+        () => '-o StrictHostKeyChecking=no',
+        () => '-oBatchMode=yes',
+      ];
+      let said = 0;
+      for (let n = 0; n < 150; n += 1) {
+        const body = Array.from({ length: 1 + random(5) }, () => parts[random(parts.length)]()).join(' ');
+        const { verdict } = compare(file, body);
+        if (verdict.status !== 'unknown') said += 1;
+      }
+      expect(said).toBeGreaterThan(30);
     });
   }
 );
@@ -444,7 +381,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(pushesTo(calls, MIRROR_HOST)).toHaveLength(1);
 
       // The report says what was done, and nothing that could carry a secret.
-      const verdict = { status: 'effective', interval: 15, countMax: 6 };
+      const verdict = { status: 'effective', interval: 15, countMax: 6, basis: 'command line' };
       expect(result.transport).toEqual({
         origin: {
           fetch: { applied: true, source: 'default', added: KEEPALIVE, effective: verdict },
@@ -507,7 +444,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(cli.stderr).toBe('');
       expect(cli.stdout.trim().split('\n')).toEqual([
         `ALREADY-DELIVERED: origin/main and mirror/main both contain the reviewed commit (candidate ${fixture.candidate.slice(0, 9)}; pushes: none)`,
-        `ssh keepalive, origin: read applied (${KEEPALIVE.join(', ')}; on default), effective per ssh -G (15s x 6)`,
+        `ssh keepalive, origin: read applied (${KEEPALIVE.join(', ')}; on default), effective on the command line (15s x 6)`,
       ]);
     });
   });
@@ -550,7 +487,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
         applied: true,
         source: 'GIT_SSH_COMMAND',
         added: [KEEP_COUNT],
-        effective: { status: 'effective', interval: 30, countMax: 6 },
+        effective: { status: 'effective', interval: 30, countMax: 6, basis: 'command line' },
       });
     });
 
@@ -659,7 +596,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
     });
   });
 
-  describe('whether the keepalive is effective, said by ssh -G (PEMSG-1466/1638)', () => {
+  describe('whether the keepalive is effective, judged from the command line (PEMSG-1466/1638, 1832)', () => {
     it('an earlier setting in the same command wins: reported INEFFECTIVE, with the values, and the publication still goes ahead', async () => {
       const fixture = createFixture();
 
@@ -670,31 +607,50 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
         applied: true,
         source: 'GIT_SSH_COMMAND',
         added: [KEEP_COUNT],
-        effective: { status: 'ineffective', interval: 0, countMax: 6 },
+        effective: { status: 'ineffective', interval: 0, countMax: 6, basis: 'command line' },
       });
-      expect(describeTransport(result.transport)).toContain('INEFFECTIVE per ssh -G (interval 0s, count 6)');
+      expect(describeTransport(result.transport)).toContain('INEFFECTIVE on the command line (interval 0s, count 6)');
     });
 
-    it('a probe that cannot answer is reported as unverified, never as effective', async () => {
+    it('says "unread" for a value the command line did not reach, never null or undefined', () => {
+      const transport = {
+        origin: {
+          push: {
+            applied: true,
+            source: 'GIT_SSH_COMMAND',
+            added: [],
+            effective: { status: 'ineffective', interval: null, countMax: 0, basis: 'command line' },
+          },
+        },
+      };
+      expect(describeTransport(transport)).toContain('INEFFECTIVE on the command line (interval unread, count 0)');
+    });
+
+    it('a command line that does not settle it is reported as unverified, never as effective', async () => {
       const fixture = createFixture();
 
-      const result = await run(fixture, { probe: () => ({ status: 255, stdout: '' }) });
+      const result = await run(fixture, { env: { ...fixture.env, GIT_SSH_COMMAND: 'ssh -Z' } });
 
       expect(result.outcome).toBe(OUTCOME.PUBLISHED);
-      expect(result.transport.origin.push.effective).toEqual({ status: 'unknown', interval: null, countMax: null });
+      expect(result.transport.origin.push.effective).toEqual({
+        status: 'unknown',
+        interval: null,
+        countMax: null,
+        basis: 'command line',
+      });
       expect(describeTransport(result.transport)).toContain('effectiveness unverified');
     });
 
-    it('asks ssh -G with the command Git runs and the destination Git uses, and never connects to do it', async () => {
+    it('judges without running ssh: every ssh call of the whole publication is an operation of its own, none a -G or a bare probe', async () => {
       const fixture = createFixture();
 
       await run(fixture);
 
-      const probes = fixture.calls().filter((call) => call.argv.includes('-G') && call.host === ORIGIN_HOST);
-      expect(probes.length).toBeGreaterThanOrEqual(2);
-      for (const probe of probes) {
-        expect(probe.command).toBeNull();
-        expect(keepaliveOptions(probe)).toEqual(KEEPALIVE);
+      const calls = fixture.calls();
+      expect(calls.length).toBeGreaterThan(4);
+      for (const call of calls) {
+        expect(call.argv, call.argv.join(' ')).not.toContain('-G');
+        expect(call.command, call.argv.join(' ')).not.toBeNull();
       }
     });
 
