@@ -259,6 +259,8 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
   }
 
   const pushes = { origin: 0, mirror: 0 };
+  // Set only when a failed push was read back and found accepted: that read is the fresh one, so it is not repeated.
+  let acceptedTip = null;
   if (originSha !== normalizedSha) {
     if (readRemoteMain('origin', cwd, deps) !== originSha) {
       throw new Error('origin/main moved during preflight; no refs were published');
@@ -279,6 +281,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
       }
       if (readback.sha === normalizedSha) {
         // Accepted: the update landed although the push reported a failure.
+        acceptedTip = readback.sha;
       } else if (readback.sha !== originSha) {
         throw phaseError(
           `origin/main changed from ${originSha} to ${readback.sha} while publishing ${normalizedSha}; this command could not confirm the requested publication and did not update mirror/main. Fetch, review the live tip, and rerun with its accepted SHA. Git error: ${sanitizeFailure(pushError)}`,
@@ -295,7 +298,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     }
   }
 
-  const published = tryReadRemoteMain('origin', cwd, deps);
+  const published = acceptedTip === null ? tryReadRemoteMain('origin', cwd, deps) : { sha: acceptedTip };
   if (published.error)
     return originUnknown({ normalizedSha, mirrorSha, pushes, pushError: null, readError: published.error });
   const publishedOriginSha = published.sha;

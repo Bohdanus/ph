@@ -261,6 +261,33 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
     expect(harness.pushes).toHaveLength(2);
   });
 
+  it('reads the origin ref back once after a push that failed but was accepted, and carries on from that read', async () => {
+    const harness = createHarness();
+    let pushed = false;
+    let readsAfterPush = 0;
+    const git = (args, options) => {
+      if (args[0] === 'push' && args[1] === 'origin') {
+        harness.git(args, options);
+        pushed = true;
+        throw new Error('connection lost after the update');
+      }
+      if (pushed && args[0] === 'ls-remote' && args[2] === 'origin') {
+        readsAfterPush += 1;
+        // The first read after the push is the readback; the next one is the ordinary check before the mirror leg.
+        if (readsAfterPush === 2) throw new Error('origin ls-remote down');
+      }
+      return harness.git(args, options);
+    };
+
+    // The readback already proved the update was accepted, so a failure of the NEXT read is not "unknown whether the
+    // push worked" and is not reported as a push that "reported success": it is the plain read failure it always was.
+    await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, git } })).rejects.toThrow(
+      /origin ls-remote down/
+    );
+    expect(harness.pushes.map(({ remote }) => remote)).toEqual(['origin']);
+    expect(harness.remoteTips).toEqual({ origin: REVIEWED, mirror: ORIGIN });
+  });
+
   it('reports the outcome with the pushes that actually ran, and the phase when there is one', () => {
     const base = { sha: REVIEWED, reason: 'why' };
     expect(describeOutcome({ ...base, outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } })).toBe(
