@@ -386,7 +386,12 @@ contributors with repository write access as trusted workflow authors.
 - `validate-dispatch`: verifies manual mirror dispatches use `Bohdanus/ph` and a
   full commit SHA, then passes that exact SHA to every checkout. Automatic runs
   use the event SHA.
-- `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
+- `ci-checks`: lint, typecheck, TS-project coverage assertion, flood-fill scaling guard, build.
+- `unit-tests`: the app unit tests in four shards (`vitest --shard=N/4`), each with v8 coverage written as a blob
+  report. The coverage floors are zeroed on the command line here because a slice cannot meet them.
+- `unit-coverage`: downloads the four blob reports, merges them (`vitest --merge-reports --coverage`) and enforces
+  the coverage floors in `vitest.config.ts` on the whole suite; fails unless exactly four reports arrived. It runs
+  no test. Why shards and not a longer budget: one runner took about 26 of its 30 minutes and timed out.
 - `e2e-unit`: e2e helper tests and coverage.
 - `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
   Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
@@ -416,7 +421,7 @@ contributors with repository write access as trusted workflow authors.
   use `LOCALAPPDATA`.
 - `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
-- `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
+- `ci`: lightweight summary check that fails unless `ci-checks`, `unit-tests`, `unit-coverage`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
   existing `ci` status context.
