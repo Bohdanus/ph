@@ -362,7 +362,7 @@ describe('ticket commands: enqueue-ticket, ticket-status, paid-brief, submit, in
     writeFileSync(file, JSON.stringify({ packetId: 'a'.repeat(64), session: 's', text: '{}' }));
     const submitted = capture();
     expect(await runCli(['submit', '--dir', dir, '--kind', 'paid-verdict', '--file', file], submitted)).toBe(0);
-    expect(submitted.json().inbox).toContain('/inbox/');
+    expect(submitted.json().inbox.replaceAll('\\', '/')).toContain('/inbox/');
     const ingested = capture();
     expect(await runCli(['ingest', '--dir', dir], ingested)).toBe(1);
     expect(ingested.json().outcomes[0]).toMatchObject({ accepted: false });
