@@ -68,15 +68,78 @@ export function sampleMask(mask: Mask, x: number, y: number, out: MaskSample = {
 }
 
 /**
+ * The largest `maxTaps` admitted: the greatest integer whose square (the taps per pixel, `n` below) is still an
+ * exactly representable integer. It is a numeric-safety bound only, not a visual-quality cap: no caller passes
+ * `maxTaps` (the default 64 is the only value in the tree), so there is no approved work ceiling to enforce.
+ * REMAINING LIMITATION (PEWORK-381): a huge but admitted `maxTaps` at a tiny `zoom` costs `maxTaps^2` samples per
+ * pixel and is slow rather than rejected; a caller that needs one must approve a bound (or pass its own).
+ */
+export const MAX_TAPS_PER_AXIS = Math.floor(Math.sqrt(Number.MAX_SAFE_INTEGER));
+
+const DEFAULT_MAX_TAPS = 64;
+
+/**
+ * Reject, before any loop or allocation, the view and tap count that cannot be sampled: `zoom` finite and positive
+ * (and `2 / zoom` finite, so the tap count and the per-pixel gradient scale stay finite), finite origins, and
+ * `maxTaps` a positive integer no larger than `MAX_TAPS_PER_AXIS` (so 0, fractional, NaN and Infinity are
+ * refused; 1..3 stay legal and give that many taps). Fails closed with a `RangeError`.
+ */
+function assertTapContract(who: string, view: View, maxTaps: number): void {
+  const { zoom, originX, originY } = view;
+  if (!(Number.isFinite(zoom) && zoom > 0 && Number.isFinite(2 / zoom))) {
+    throw new RangeError(`${who}: view.zoom must be a finite number > 0 with a finite 2 / zoom, got ${zoom}`);
+  }
+  if (!Number.isFinite(originX) || !Number.isFinite(originY)) {
+    throw new RangeError(`${who}: view origin must be finite, got (${originX}, ${originY})`);
+  }
+  if (!Number.isInteger(maxTaps) || maxTaps < 1 || maxTaps > MAX_TAPS_PER_AXIS) {
+    throw new RangeError(`${who}: maxTaps must be an integer in 1..${MAX_TAPS_PER_AXIS}, got ${maxTaps}`);
+  }
+}
+
+/**
+ * Reject screen pixels whose tap positions leave the finite range. The document position of a tap is
+ * `originX + (sx - 1/2 + 2 (i + 1/2) / taps) / zoom`, monotone in `sx` and `i`, so the finiteness of its two
+ * extremes over the box (`sx - 1/2` and `sx + 3/2`) decides the whole box. A nonfinite position would make
+ * `sampleMask` return NaN (floor(Infinity) - Infinity). Fail closed, not "treat as outside the mask": at such a
+ * zoom or coordinate the line is not representable, and a silent zero would hide the caller's bug.
+ */
+function assertScreenDomain(who: string, view: View, minSx: number, maxSx: number, minSy: number, maxSy: number): void {
+  const { zoom, originX, originY } = view;
+  const finite = (origin: number, lo: number, hi: number): boolean =>
+    Number.isFinite(lo) &&
+    Number.isFinite(hi) &&
+    Number.isFinite(origin + (lo - 0.5) / zoom) &&
+    Number.isFinite(origin + (hi + 1.5) / zoom);
+  if (!finite(originX, minSx, maxSx) || !finite(originY, minSy, maxSy)) {
+    throw new RangeError(
+      `${who}: screen pixel (${minSx}..${maxSx}, ${minSy}..${maxSy}) maps outside the finite document range at zoom ${zoom}`
+    );
+  }
+}
+
+/**
  * The filtered mask of one screen pixel `(sx, sy)`: the mean of the bilinear taps inside a box two screen
  * pixels wide centred on the pixel, and the mean of their gradients, converted to per screen pixel.
  *
  * The box is two pixels wide, not one, so that a boundary falling exactly between two pixels (or on a texel
  * node) still gives both neighbours a nonzero gradient and the same distance. With one-pixel footprints such a
  * boundary measured half a pixel wide at 100% and not at all at 6%. Taps per axis: enough to place about one
- * per document pixel across the box, at least 4 and at most `maxTaps`.
+ * per document pixel across the box, at least 4 and at most `maxTaps` (so a `maxTaps` of 1..3 gives that many).
+ *
+ * Throws a `RangeError`, before sampling, for a nonpositive or nonfinite zoom, nonfinite origin or screen
+ * coordinate, a `maxTaps` that is not an integer in 1..`MAX_TAPS_PER_AXIS`, or a pixel whose taps would land at a
+ * nonfinite document position (zoom so small that `1 / zoom` overflows).
  */
-export function sampleScreenPixel(mask: Mask, view: View, sx: number, sy: number, maxTaps = 64): MaskSample {
+export function sampleScreenPixel(
+  mask: Mask,
+  view: View,
+  sx: number,
+  sy: number,
+  maxTaps = DEFAULT_MAX_TAPS
+): MaskSample {
+  assertTapContract('sampleScreenPixel', view, maxTaps);
+  assertScreenDomain('sampleScreenPixel', view, sx, sx, sy, sy);
   const taps = Math.min(maxTaps, Math.max(4, Math.ceil(2 / view.zoom)));
   const tap: MaskSample = { value: 0, gx: 0, gy: 0 };
   let value = 0;
@@ -114,8 +177,27 @@ export function antsLineEstimate(
 ): Float32Array {
   const lineWidth = options.lineWidth ?? ANTS_LINE_WIDTH;
   const level = options.level ?? 0.5;
-  const maxTaps = options.maxTaps ?? 64;
+  const maxTaps = options.maxTaps ?? DEFAULT_MAX_TAPS;
+  assertTapContract('antsLineEstimate', view, maxTaps);
+  if (
+    !Number.isSafeInteger(screenWidth) ||
+    screenWidth < 0 ||
+    !Number.isSafeInteger(screenHeight) ||
+    screenHeight < 0
+  ) {
+    throw new RangeError(
+      `antsLineEstimate: screen extents must be non-negative safe integers, got ${screenWidth} x ${screenHeight}`
+    );
+  }
+  if (!Number.isSafeInteger(screenWidth * screenHeight)) {
+    throw new RangeError(`antsLineEstimate: screen area ${screenWidth} x ${screenHeight} is not a safe integer`);
+  }
+  if (screenWidth > 0 && screenHeight > 0) {
+    assertScreenDomain('antsLineEstimate', view, 0, screenWidth - 1, 0, screenHeight - 1);
+  }
   const out = new Float32Array(screenWidth * screenHeight);
+  // An empty screen has nothing to sample: do not walk a huge zero-width (or zero-height) extent row by row.
+  if (out.length === 0) return out;
   for (let sy = 0; sy < screenHeight; sy++) {
     for (let sx = 0; sx < screenWidth; sx++) {
       const s = sampleScreenPixel(mask, view, sx, sy, maxTaps);
