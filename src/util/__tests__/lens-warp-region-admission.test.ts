@@ -90,6 +90,7 @@ describe('warpLensCorrected region admission', () => {
     ['unsafe width', { x: 0, y: 0, width: 2 ** 53, height: 1 }, /safe/i],
     ['unsafe height', { x: 0, y: 0, width: 1, height: 1e300 }, /safe/i],
     ['end coordinate past the safe range', { x: MAX_SAFE, y: 0, width: 1, height: 1 }, /safe/i],
+    ['end coordinate past the safe range on y', { x: 0, y: MAX_SAFE, width: 1, height: 1 }, /safe/i],
     ['pixel product past the safe range', { x: 0, y: 0, width: 2 ** 30, height: 2 ** 30 }, /safe|too large|exceed/i],
     ['RGB sample count past the safe range', { x: 0, y: 0, width: 2 ** 51, height: 2 }, /safe|too large|exceed/i],
   ])('refuses %s before any allocation, for every method', (_name, region, message) => {
