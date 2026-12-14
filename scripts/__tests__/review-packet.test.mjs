@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_SCAN_CHARS,
+  MAX_SCAN_STARTS,
   PacketError,
   authorConflict,
   buildPacket,
@@ -419,10 +421,32 @@ describe('second review: header anchors, overlapping anchors, families, bounded 
   });
 
   it('a garbled megabyte of braces is scanned in bounded time and yields no answer', () => {
+    // The work is fixed by construction: at most MAX_SCAN_CHARS x MAX_SCAN_STARTS (about 16 million) steps, which costs
+    // roughly 0.1 s for this whole body on a laptop and does not grow with the input. Scanning the megabyte without that
+    // cap is about 5e11 steps, minutes. 10 s keeps a wide margin over a loaded shared runner (CI took 2.09 s for this
+    // body once, about 20x the local cost) and still sits more than 100x below an unbounded scan. The two pins that
+    // follow check the mechanism exactly, with no clock.
     const started = Date.now();
     expect(extractJsonObjects('{'.repeat(1_000_000))).toEqual([]);
     expect(extractJsonObjects('{"a":'.repeat(200_000))).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it('scans only the last MAX_SCAN_CHARS characters, exactly', () => {
+    const answer = '{"packet":"x","verdict":"PASS"}';
+    // Total length == MAX_SCAN_CHARS: the answer is the first thing inside the window.
+    expect(extractJsonObjects(answer + ' '.repeat(MAX_SCAN_CHARS - answer.length))).toEqual([
+      { packet: 'x', verdict: 'PASS' },
+    ]);
+    // One character longer pushes its opening brace out of the window, so nothing is found.
+    expect(extractJsonObjects(answer + ' '.repeat(MAX_SCAN_CHARS - answer.length + 1))).toEqual([]);
+  });
+
+  it('tries at most MAX_SCAN_STARTS opening braces, exactly', () => {
+    const answer = '{"packet":"x","verdict":"PASS"}';
+    // Each unbalanced opener is one start; the answer is the next start after them.
+    expect(extractJsonObjects('{'.repeat(MAX_SCAN_STARTS - 1) + answer)).toEqual([{ packet: 'x', verdict: 'PASS' }]);
+    expect(extractJsonObjects('{'.repeat(MAX_SCAN_STARTS) + answer)).toEqual([]);
   });
 
   it('still finds a real answer at the end of a long completion', () => {
