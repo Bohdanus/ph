@@ -61,6 +61,11 @@
  *     mode this probe does not report on.
  *   - A missing `gitDir` argument (undefined, null, empty, not a string) is `unknown`
  *     (`not-provided`); `readOperations` returns `[]`.
+ *     A truthy non-string `gitDir` (for example `5`) is the same `unknown`, where
+ *     `readOperations` throws `ERR_INVALID_ARG_TYPE`.
+ *   - A `gitDir` whose OWN stat fails with anything but ENOENT is `unknown` (`permission`
+ *     for EACCES/EPERM, e.g. the parent directory is mode 000; `io` for ENOTDIR, ELOOP,
+ *     a NUL byte in the path, ENAMETOOLONG); `readOperations` returns `[]` for them.
  *   - A git directory that does not exist is `unknown` (`missing`), and so is a
  *     DANGLING SYMLINK `gitDir`, whose stat is ENOENT; `readOperations` returns `[]`.
  *   - A `gitDir` that is a regular file is `unknown` (`not-a-directory`). That is the
