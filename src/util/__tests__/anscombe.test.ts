@@ -170,6 +170,22 @@ describe('array helpers on typed-array views that share a buffer', () => {
       expect(Array.from(out)).toEqual(Array.from(expected([1, 4, 9, 16])));
     });
 
+    it('gives the independent-snapshot result when a narrow source starts inside the output and when its values need full precision', () => {
+      const buffer = new ArrayBuffer(32);
+      const bytes = new Uint8Array(buffer, 10, 4);
+      bytes.set([1, 4, 9, 16]);
+      const out = new Float32Array(buffer, 8, 4);
+      run(bytes, out);
+      expect(Array.from(out)).toEqual(Array.from(expected([1, 4, 9, 16])));
+
+      const wide = new ArrayBuffer(32);
+      const doubles = new Float64Array(wide, 0, 3);
+      doubles.set([16777217, 33554433, 50331649]);
+      const target = new Float32Array(wide, 4, 3);
+      run(doubles, target);
+      expect(Array.from(target)).toEqual(Array.from(run(Float64Array.of(16777217, 33554433, 50331649))));
+    });
+
     it('returns the output it was given', () => {
       const base = Float32Array.from([1, 4, 9, 16]);
       const out = base.subarray(1, 4);
