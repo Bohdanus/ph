@@ -15,10 +15,11 @@ const script = (source) => ({ command: node, args: ['-e', source] });
 describe('defaultSpawnZstd reads a real child process', () => {
   it('returns the child output as text, including multi-byte characters split across chunks', async () => {
     const text = 'héllo — 😀 end\n'.repeat(5000);
+    // The child builds the text itself: 5000 copies in the argument list is about 90 KB, past the Windows command-line limit (ENAMETOOLONG).
     const result = await defaultSpawnZstd(
       '/ignored',
       undefined,
-      script(`process.stdout.write(Buffer.from(${JSON.stringify(text)}, 'utf8'))`)
+      script(`process.stdout.write(Buffer.from('héllo — 😀 end\\n'.repeat(5000), 'utf8'))`)
     );
     expect(result).toEqual({ text });
   });
