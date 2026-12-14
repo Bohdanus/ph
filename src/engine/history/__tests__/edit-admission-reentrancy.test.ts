@@ -4,7 +4,7 @@
  *
  * The contract asserted is only what `edit-admission.ts` already promises in its own header: rule 1 ("`commit` is
  * idempotent: a second call ... returns the first outcome and appends nothing"), rule 3 (an aborted operation never
- * publishes), rule 4 ("a session has one pending operation: beginning another supersedes the first", and a disposed
+ * publishes; asserted only as a known defect, when a host identity read aborts the operation from inside `preview`), rule 4 ("a session has one pending operation: beginning another supersedes the first", and a disposed
  * session refuses to begin any more), and "`committed` / `aborted`: each is reached once, runs `onSettled` once".
  * Where the header does not say who wins a nested `begin`, the tests assert the INVARIANT (at most one pending operation,
  * nothing live after dispose, never two appends) and not a winner.
@@ -133,18 +133,58 @@ describe('serial positive controls (the contract holds without re-entrancy)', ()
     expect(admission.begin()).toBeNull();
   });
 
-  it('a throwing preview publisher that begins a new operation leaves one pending operation and appends nothing', async () => {
+  it('a preview publisher that begins a new operation and then throws leaves one pending operation, one abort and no append', async () => {
     const admission = new EditAdmission(host);
     const log = newLog();
     const old = admission.begin(logging(log))!;
-    old.preview(() => {
-      admission.begin();
-    });
+    // The nested begin supersedes `old`; the throw then reaches the catch, whose abort('failed') finds it terminal.
+    expect(
+      old.preview(() => {
+        admission.begin();
+        throw new Error('boom');
+      })
+    ).toBe(false);
+    expect(old.state()).toBe('aborted');
+    expect(log.aborts).toEqual(['superseded']); // not a second onAbort for 'failed'
+    expect(log.settled).toHaveLength(1);
+    expect(admission.pendingCount).toBe(1);
+    const outcome = await old.outcome;
+    expect(outcome).toMatchObject({ status: 'aborted', reason: 'superseded' });
+    expect(outcome).not.toHaveProperty('error'); // the thrown error did not become the outcome
+    expect(log.appends).toEqual([]);
+  });
+
+  it('a preview publisher that begins a new operation without throwing returns true and the old operation is superseded', () => {
+    const admission = new EditAdmission(host);
+    const log = newLog();
+    const old = admission.begin(logging(log))!;
+    expect(
+      old.preview(() => {
+        admission.begin();
+      })
+    ).toBe(true);
     expect(old.state()).toBe('aborted');
     expect(log.aborts).toEqual(['superseded']);
     expect(admission.pendingCount).toBe(1);
-    expect(await old.outcome).toMatchObject({ status: 'aborted', reason: 'superseded' });
-    expect(log.appends).toEqual([]);
+  });
+
+  it('a host whose identity read is re-entrant but quiet lets a preview publish once (control for the rule 3 tripwire)', () => {
+    const armed = { on: false };
+    const ref: { op?: EditOperation } = {};
+    const admission = new EditAdmission({
+      readIdentity: () => {
+        if (armed.on) {
+          armed.on = false;
+          ref.op!.abort('cancelled');
+        }
+        return identity;
+      },
+    });
+    ref.op = admission.begin()!;
+    let published = 0;
+    expect(ref.op.preview(() => void (published += 1))).toBe(true);
+    expect(published).toBe(1);
+    expect(ref.op.state()).toBe('preview');
   });
 
   it('a begin made from inside the append boundary cannot interrupt it: two are pending DURING the append, one after (rule 4 holds outside the boundary only)', async () => {
@@ -246,6 +286,28 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when edit-admission.ts i
       expect(next!.isCurrent()).toBe(true);
     }
   );
+
+  it.fails('a host identity read that aborts the operation from inside preview cannot make it publish (rule 3)', () => {
+    const armed = { on: false };
+    const ref: { op?: EditOperation } = {};
+    const abortingHost: EditAdmissionHost = {
+      readIdentity: () => {
+        if (armed.on) {
+          armed.on = false;
+          ref.op!.abort('cancelled');
+        }
+        return identity;
+      },
+    };
+    const admission = new EditAdmission(abortingHost);
+    ref.op = admission.begin()!;
+    armed.on = true;
+    let published = false;
+    const result = ref.op.preview(() => void (published = true));
+    expect(ref.op.state()).toBe('aborted');
+    expect(published).toBe(false);
+    expect(result).toBe(false);
+  });
 
   it.fails(
     'dispose from inside the superseded operation onAbort leaves nothing live and begins nothing (rule 4)',

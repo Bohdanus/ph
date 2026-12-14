@@ -8,6 +8,7 @@ import {
   checkedAdd,
   checkedBytes,
   checkedMul,
+  describeValue,
   rgba8Bytes,
   type LedgerErrorCode,
   type LedgerSnapshot,
@@ -69,6 +70,33 @@ describe('checked arithmetic', () => {
       expect(codeOf(() => checkedBytes(value))).toBe('invalid-size');
     }
   );
+});
+
+describe('a value with no string form is still a refusal, not a TypeError', () => {
+  const noPrototype = Object.create(null) as unknown;
+  const hostileToString = {
+    toString() {
+      throw new Error('no string form');
+    },
+  };
+
+  it('describeValue is String(value) where that works and a fixed phrase where it throws', () => {
+    expect(describeValue(5)).toBe('5');
+    expect(describeValue(undefined)).toBe('undefined');
+    expect(describeValue(Symbol('s'))).toBe('Symbol(s)');
+    expect(describeValue(noPrototype)).toBe('[object with no string form]');
+    expect(describeValue(hostileToString)).toBe('[object with no string form]');
+  });
+
+  it.each([
+    ['an object with no prototype', noPrototype],
+    ['an object whose toString throws', hostileToString],
+  ])('%s is invalid-size at every size check and invalid-budget at the constructor', (_label, value) => {
+    expect(codeOf(() => checkedBytes(value))).toBe('invalid-size');
+    expect(codeOf(() => rgba8Bytes(value as number, 5))).toBe('invalid-size');
+    expect(codeOf(() => rgba8Bytes(5, value as number))).toBe('invalid-size');
+    expect(codeOf(() => new WorkspaceMemoryLedger(value as number))).toBe('invalid-budget');
+  });
 });
 
 describe('the budget', () => {

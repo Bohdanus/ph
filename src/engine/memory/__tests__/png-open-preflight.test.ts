@@ -369,6 +369,43 @@ describe('admission against caller limits', () => {
     }
   });
 
+  it('an invalid header names the failing check in `detail`, so a caller can log or branch on it', () => {
+    expect(admitPngHeader(header(0, 4))).toEqual({ ok: false, reason: 'invalid', detail: 'zero-dimension' });
+    expect(admitPngHeader(header(4, 4, { length: 12 }))).toEqual({
+      ok: false,
+      reason: 'invalid',
+      detail: 'first-chunk-length',
+    });
+    expect(admitPngHeader(header(4, 4, { depth: 7 }))).toEqual({ ok: false, reason: 'invalid', detail: 'ihdr-fields' });
+    expect(admitPngHeader(header(PNG_MAX_DIMENSION, PNG_MAX_DIMENSION))).toEqual({
+      ok: false,
+      reason: 'invalid',
+      detail: 'rgba8-overflow',
+    });
+    // The other refusals carry no `detail`.
+    expect(admitPngHeader(new Uint8Array(0))).toEqual({ ok: false, reason: 'incomplete' });
+    expect(admitPngHeader(Uint8Array.from([1, 2, 3]))).toEqual({ ok: false, reason: 'unsupported' });
+  });
+
+  it('when several limits are exceeded at once the refusal names width first, then height, then bytes', () => {
+    // 5000 x 4000 is over every one of these limits.
+    const big = header(5000, 4000);
+    const all = { maxWidth: 100, maxHeight: 100, maxRgba8Bytes: 10 };
+    expect(admitPngHeader(big, all)).toEqual({ ok: false, reason: 'over-width', declared: 5000, limit: 100 });
+    expect(admitPngHeader(big, { maxHeight: 100, maxRgba8Bytes: 10 })).toEqual({
+      ok: false,
+      reason: 'over-height',
+      declared: 4000,
+      limit: 100,
+    });
+    expect(admitPngHeader(big, { maxRgba8Bytes: 10 })).toEqual({
+      ok: false,
+      reason: 'over-bytes',
+      declared: 80_000_000,
+      limit: 10,
+    });
+  });
+
   it('unsupported, truncated and invalid headers are refused whatever the limits, and carry no size', () => {
     const generous = { maxWidth: 2 ** 31, maxHeight: 2 ** 31, maxRgba8Bytes: Number.MAX_SAFE_INTEGER };
     for (const [bytes, reason] of [

@@ -16,8 +16,9 @@
  *
  * Test values are chosen to be exact in the format, so comparison is exact, never approximate:
  * floats are multiples of 1/8 in [-2, 2] (exact in half and single), UNORM8 values are compared
- * as integer codes, and r32uint values include 16,777,216 and 16,777,217 (which collapse in f32)
- * plus the high bit (flags).
+ * as integer codes, and r32uint values are 16,777,216 + k for texel k with the high bit (flags) set on
+ * odd texels. 16,777,217 itself is not a value; the odd high-bit ones (0x81000001, 0x81000003, ...) need
+ * 32 significant bits and so collapse in f32, which is what would expose a uint path routed through float.
  */
 
 export const SELF_TEST_FORMATS = [

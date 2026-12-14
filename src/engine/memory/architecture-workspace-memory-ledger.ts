@@ -71,10 +71,22 @@ export class LedgerError extends Error {
 const isByteCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+/**
+ * `String(value)` that cannot throw, for a refusal message about a value of unknown type: `String` throws on an
+ * object with no prototype (`Object.create(null)`) or whose `toString` throws, and a refusal that throws is no refusal.
+ */
+export const describeValue = (value: unknown): string => {
+  try {
+    return String(value);
+  } catch {
+    return `[${typeof value} with no string form]`;
+  }
+};
+
 /** A byte count: a non-negative safe integer, or `invalid-size`. */
 export const checkedBytes = (value: unknown, label = 'bytes'): number => {
   if (!isByteCount(value)) {
-    throw new LedgerError('invalid-size', `${label} must be a non-negative safe integer, got ${String(value)}`);
+    throw new LedgerError('invalid-size', `${label} must be a non-negative safe integer, got ${describeValue(value)}`);
   }
   return value;
 };
@@ -100,10 +112,10 @@ export const checkedMul = (a: number, b: number): number => {
  */
 export const rgba8Bytes = (width: number, height: number): number => {
   if (!Number.isSafeInteger(width) || width < 1) {
-    throw new LedgerError('invalid-size', `width must be a positive safe integer, got ${String(width)}`);
+    throw new LedgerError('invalid-size', `width must be a positive safe integer, got ${describeValue(width)}`);
   }
   if (!Number.isSafeInteger(height) || height < 1) {
-    throw new LedgerError('invalid-size', `height must be a positive safe integer, got ${String(height)}`);
+    throw new LedgerError('invalid-size', `height must be a positive safe integer, got ${describeValue(height)}`);
   }
   return checkedMul(checkedMul(width, height), 4);
 };
@@ -237,7 +249,7 @@ export class WorkspaceMemoryLedger {
     if (!isByteCount(budgetBytes)) {
       throw new LedgerError(
         'invalid-budget',
-        `the budget must be a non-negative safe integer, got ${String(budgetBytes)}`
+        `the budget must be a non-negative safe integer, got ${describeValue(budgetBytes)}`
       );
     }
     this.budgetBytes = budgetBytes;

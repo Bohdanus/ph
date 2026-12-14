@@ -1860,7 +1860,10 @@ export const useLayers = () => {
     // for the Eraser). Extending with only the appended segment re-applies the shared endpoint dab
     // and every overlap, and restarts the dab spacing at the segment start, so the preview drifts from
     // the commit and snaps back on release. Every preview re-renders the whole stroke from the
-    // committed raster, which is exactly what the commit does.
+    // committed raster, which is exactly what the commit does. The price is work proportional to the
+    // stroke length on EVERY pointer move (so quadratic over a stroke) plus a full-raster read-back
+    // and write-back; no cap or throttle is chosen, see docs/implementation/ph-tonal-preview-cost.md
+    // (PEWORK-397) for the measurements and the open decision.
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap && (processor.commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
@@ -1972,8 +1975,9 @@ export const useLayers = () => {
 
       const previewLayerIds = Object.keys(previewLayersRef.current);
       const hasPreview = previewLayerIds.length > 0;
-      // Live gestures stay on the legacy base: incremental tools depend on the
-      // preview layer's temporary canvas and are published only after commit.
+      // Live gestures stay on the legacy base: while any preview layer exists the frame is composed from the live
+      // layer record plus the preview layers, never from the durable projection, which holds committed state only and
+      // is published after the gesture commits.
       const durableProjection =
         !hasPreview &&
         renderSelector.source === 'durable' &&

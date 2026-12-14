@@ -216,6 +216,27 @@ describe('refusals are distinct and never a zero cost', () => {
       { terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', fixed: -1, fromPhase: 0, toPhase: 0 })] },
     ],
     [
+      'a negative per-pixel multiplier',
+      { terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', perPixel: -1, fromPhase: 0, toPhase: 0 })] },
+    ],
+    [
+      'a negative per-encoded-byte multiplier (it would understate the phase)',
+      { terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', perEncodedByte: -1, fromPhase: 0, toPhase: 0 })] },
+    ],
+    [
+      'a fractional per-encoded-byte multiplier',
+      { terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', perEncodedByte: 0.5, fromPhase: 0, toPhase: 0 })] },
+    ],
+    [
+      'an unsafe per-encoded-byte multiplier',
+      {
+        terms: [
+          ...PNG_TERMS,
+          term({ name: 'x', kind: 'transient', perEncodedByte: 2 ** 53, fromPhase: 0, toPhase: 0 }),
+        ],
+      },
+    ],
+    [
       'a fractional multiplier',
       { terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', perPixel: 0.5, fromPhase: 0, toPhase: 0 })] },
     ],
@@ -229,6 +250,114 @@ describe('refusals are distinct and never a zero cost', () => {
     ],
   ] as const)('an invalid profile is refused: %s', (_name, over) => {
     expect(planDecodePeak(request(), profile(over as Partial<DecodeProfile>)).kind).toBe('invalid-profile');
+  });
+
+  it.each([
+    ['a fractional start', { fromPhase: 0.5, toPhase: 1 }],
+    ['a fractional end', { fromPhase: 0, toPhase: 1.5 }],
+    ['a NaN start', { fromPhase: Number.NaN, toPhase: 1 }],
+    ['a NaN end', { fromPhase: 0, toPhase: Number.NaN }],
+    ['an infinite end', { fromPhase: 0, toPhase: Number.POSITIVE_INFINITY }],
+  ] as const)('a term phase index must be a whole number in range: %s', (_name, indexes) => {
+    const outcome = planDecodePeak(
+      request(),
+      profile({ terms: [...PNG_TERMS, term({ name: 'x', kind: 'transient', fixed: 5, ...indexes })] })
+    );
+    expect(outcome).toMatchObject({
+      kind: 'invalid-profile',
+      detail: expect.stringMatching(/term x: phases .* not within/),
+    });
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['a number', 42],
+    ['an object', {}],
+    ['an array of one string', ['run-0']],
+    ['an object with no prototype', Object.create(null)],
+  ])('a measurement reference that is %s is unqualified, not a TypeError from trim()', (_name, measurementRef) => {
+    const outcome = planDecodePeak(request(), { ...profile(), measurementRef } as unknown as DecodeProfile);
+    expect(outcome.kind).toBe('unqualified');
+  });
+});
+
+describe('the checks run in the documented order, so a refusal names the first thing wrong', () => {
+  const asRequest = (value: unknown) => value as DecodeRequest;
+  const unqualified = profile({ qualification: 'unqualified' });
+  // A request with every request-side fault at once, against a profile with every profile-side fault at once.
+  const huge = term({ name: 'huge', kind: 'transient', perPixel: Number.MAX_SAFE_INTEGER, fromPhase: 1, toPhase: 1 });
+  const bogusKind = { ...term({ name: 'bogus', kind: 'transient', fromPhase: 0, toPhase: 0 }), kind: 'bogus' };
+
+  it.each([
+    [
+      'the format beats everything below it',
+      request({ format: 'jpeg', animated: true, width: 0 }),
+      { ...unqualified, phases: [] },
+      'unsupported',
+      /format/,
+    ],
+    ['qualification beats animation', request({ animated: true }), unqualified, 'unqualified', /measured/],
+    [
+      'qualification beats a bad animated value',
+      asRequest({ ...request(), animated: 'no' }),
+      unqualified,
+      'unqualified',
+      /measured/,
+    ],
+    ['qualification beats a bad dimension', request({ width: 0 }), unqualified, 'unqualified', /measured/],
+    ['qualification beats a bad encoded size', request({ encodedBytes: -1 }), unqualified, 'unqualified', /measured/],
+    [
+      'animation beats a bad dimension',
+      request({ animated: true, width: 0 }),
+      profile(),
+      'animated',
+      /animated is true/,
+    ],
+    [
+      'animation beats a bad encoded size',
+      request({ animated: 'unknown', encodedBytes: -1 }),
+      profile(),
+      'animated',
+      /animated is unknown/,
+    ],
+    [
+      'a bad animated value beats a bad dimension',
+      asRequest({ ...request(), animated: 'no', width: 0 }),
+      profile(),
+      'invalid-input',
+      /animated/,
+    ],
+    [
+      'a bad dimension beats a malformed profile',
+      request({ width: 0 }),
+      profile({ phases: [] }),
+      'invalid-input',
+      /width/,
+    ],
+    [
+      'a bad encoded size beats a malformed profile',
+      request({ encodedBytes: -1 }),
+      profile({ terms: [] }),
+      'invalid-input',
+      /encodedBytes/,
+    ],
+    [
+      'the phase list is judged before the terms',
+      request(),
+      profile({ phases: [], terms: [] }),
+      'invalid-profile',
+      /phases/,
+    ],
+    [
+      'the shape of every term is judged before the arithmetic of any',
+      request(),
+      profile({ terms: [...PNG_TERMS, huge, bogusKind as unknown as DecodeTerm] }),
+      'invalid-profile',
+      /term bogus: kind/,
+    ],
+  ] as const)('%s', (_name, req, prof, kind, detail) => {
+    expect(planDecodePeak(req, prof)).toMatchObject({ kind, detail: expect.stringMatching(detail) });
   });
 });
 
@@ -285,6 +414,52 @@ describe('malformed untyped input is a refusal, never a throw', () => {
     ],
   ] as const)('%s', (_name, req, prof, kind) => {
     expect(planDecodePeak(asRequest(req), asProfile(prof)).kind).toBe(kind);
+  });
+
+  const noPrototype = Object.create(null) as unknown;
+  const hostileToString = {
+    toString() {
+      throw new Error('no string form');
+    },
+  };
+
+  it.each([
+    ['a Symbol', Symbol('s')],
+    ['an object with no prototype', noPrototype],
+    ['an object whose toString throws', hostileToString],
+  ])('%s as a term phase index is a refusal that names the term, not a TypeError', (_name, value) => {
+    for (const indexes of [{ fromPhase: value }, { toPhase: value }, { fromPhase: value, toPhase: value }]) {
+      const outcome = planDecodePeak(
+        request(),
+        asProfile({
+          ...profile(),
+          terms: [
+            ...PNG_TERMS,
+            { ...term({ name: 'x', kind: 'transient', fixed: 1, fromPhase: 0, toPhase: 0 }), ...indexes },
+          ],
+        })
+      );
+      expect(outcome).toMatchObject({ kind: 'invalid-profile', detail: expect.stringMatching(/^term x: phases /) });
+    }
+  });
+
+  it.each([
+    ['a Symbol', Symbol('s')],
+    ['an object with no prototype', noPrototype],
+    ['an object whose toString throws', hostileToString],
+  ])('%s as the encoded size, the width or the height is a refusal, not a TypeError', (_name, value) => {
+    expect(planDecodePeak(asRequest({ ...request(), encodedBytes: value }), profile())).toMatchObject({
+      kind: 'invalid-input',
+      detail: expect.stringMatching(/^encodedBytes must be/),
+    });
+    expect(planDecodePeak(asRequest({ ...request(), width: value }), profile())).toMatchObject({
+      kind: 'invalid-input',
+      detail: expect.stringMatching(/^width must be/),
+    });
+    expect(planDecodePeak(asRequest({ ...request(), height: value }), profile())).toMatchObject({
+      kind: 'invalid-input',
+      detail: expect.stringMatching(/^height must be/),
+    });
   });
 
   it('a whitespace-only measurement reference is not a measurement', () => {
