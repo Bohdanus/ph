@@ -10,10 +10,12 @@
  *
  * WHAT IT PROMISES. It reads files and parses YAML; it never executes anything, never follows a path out of the
  * repository, and never calls a thing it could not read "verified": every reference it cannot inspect is listed
- * under `unverified` with a reason (external action, missing, ambiguous, malformed, escape, cycle, not a composite
- * action, local reusable workflow, depth), so the caller can fail closed or print the gap. `ok` is true only when
- * there is no finding and nothing is unverified except external actions, which are reported but are not a local
- * file this module could ever read.
+ * under `unverified` with a reason (`external`, `missing`, `ambiguous`, `malformed`, `escape`, `cycle`,
+ * `not-composite`, `local-reusable-workflow`, `depth`, and two that name a spelling the module will not guess at:
+ * `unrecognised-key` for a `uses` or `continue-on-error` key written in another letter case, and `unrecognised-ref`
+ * for a `uses` value that starts with a dot but not with `./`), so the caller can fail closed or print the gap.
+ * `ok` is true only when there is no finding and nothing is unverified except `external` actions, which are reported
+ * but are not a local file this module could ever read. Every other reason, those two included, makes `ok` false.
  *
  * Input names are NOT a signal: `with: { continue-on-error: true }` is an input, not the step key.
  */

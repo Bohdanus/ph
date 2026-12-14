@@ -94,6 +94,26 @@ describe('a dense valid profile is planned exactly as before', () => {
   });
 });
 
+describe('a canonical-numeric key that is not an element of the list', () => {
+  // 2^32 - 1 is the first canonical-numeric key that is not an array index: assigning it adds a property and leaves
+  // `length` alone. The list is dense, so it must still be planned; only the `Number(key) < length` bound separates
+  // this key from a real index.
+  it.each([
+    ['2^32 - 1, the first non-index', '4294967295'],
+    ['a key far past any array length', '9007199254740993'],
+  ])('%s does not count as an element of a dense list', (_name, key) => {
+    const phases = Object.assign(['read', 'decode', 'adopt'], { [key]: 'x' });
+    expect(phases.length).toBe(3);
+    expect(Object.keys(phases)).toContain(key);
+    expect(planDecodePeak(request(), profile({ phases })).kind).toBe('planned');
+  });
+
+  it('does not fill a hole of a sparse list either', () => {
+    const phases = Object.assign(sparse(3, { 0: 'read', 2: 'adopt' }), { '4294967295': 'decode' });
+    refused(planDecodePeak(request(), profile({ phases })));
+  });
+});
+
 describe('a sparse phase list is refused whole', () => {
   it.each([
     ['a hole at the first index', sparse(3, { 1: 'decode', 2: 'adopt' })],

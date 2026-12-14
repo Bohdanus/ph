@@ -497,6 +497,72 @@ export type LensWarpResult = Readonly<{
   coverage: Float32Array;
 }>;
 
+/** Exact element and byte totals of the buffers a warp of one region allocates. */
+export type LensWarpRegionBudget = Readonly<{ pixels: number; samples: number; bytes: number }>;
+
+function checkedLensProduct(a: number, b: number, what: string): number {
+  const product = a * b;
+  if (!Number.isSafeInteger(product)) {
+    throw new RangeError(`The output region ${what} is too large to count exactly`);
+  }
+  return product;
+}
+
+function checkedLensSum(a: number, b: number, what: string): number {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) {
+    throw new RangeError(`The output region ${what} is too large to count exactly`);
+  }
+  return sum;
+}
+
+/**
+ * Admits the output region of `warpLensCorrected` from its fields alone, allocating nothing. Origin and size
+ * must be safe integers (a negative origin is legal: the output may pad past the sensor and read virtual
+ * samples), the far corner must be a safe integer, and the pixel, RGB sample and byte totals of the output,
+ * the coverage plane and, for `difference-spec`, the two sensor-sized difference planes must each be exact
+ * safe integers. There is no caller policy for a smaller envelope, so no cap beyond exact arithmetic is set.
+ */
+export function admitLensWarpRegion(
+  region: CropRect,
+  sensor: Readonly<{ width: number; height: number }>,
+  method: LensWarpMethod
+): LensWarpRegionBudget {
+  const { x, y, width, height } = region;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(width) || !Number.isInteger(height)) {
+    throw new RangeError('The output region must use integer pixels');
+  }
+  if (width < 1 || height < 1) {
+    throw new RangeError('The output region must be at least one pixel wide and high');
+  }
+  if (
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(y) ||
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(x + width) ||
+    !Number.isSafeInteger(y + height)
+  ) {
+    throw new RangeError('The output region origin and size must be safe integers');
+  }
+  const pixels = checkedLensProduct(width, height, 'pixel count');
+  const samples = checkedLensProduct(pixels, 3, 'RGB sample count');
+  let bytes = checkedLensSum(
+    checkedLensProduct(samples, Float32Array.BYTES_PER_ELEMENT, 'byte total'),
+    checkedLensProduct(pixels, Float32Array.BYTES_PER_ELEMENT, 'byte total'),
+    'byte total'
+  );
+  if (method === 'difference-spec') {
+    const planes = checkedLensProduct(
+      checkedLensProduct(sensor.width, sensor.height, 'difference plane'),
+      2 * Float32Array.BYTES_PER_ELEMENT,
+      'difference plane'
+    );
+    bytes = checkedLensSum(bytes, planes, 'byte total');
+  }
+  return { pixels, samples, bytes };
+}
+
 /** CPU reference of the single-pass lens, lateral CA and vignette resample. */
 export function warpLensCorrected(
   source: LensRgbImage,
@@ -509,18 +575,11 @@ export function warpLensCorrected(
   const frame = frameOf(g);
   const method = options.method ?? 'difference-aligned';
   const region = options.region ?? { x: 0, y: 0, width: g.width, height: g.height };
-  if (
-    !Number.isInteger(region.x) ||
-    !Number.isInteger(region.y) ||
-    !Number.isInteger(region.width) ||
-    !Number.isInteger(region.height)
-  ) {
-    throw new RangeError('The output region must use integer pixels');
-  }
-  if (region.width < 1 || region.height < 1) {
-    throw new RangeError('The output region must be at least one pixel wide and high');
-  }
+  // Admit the exact output geometry before the first allocation, including the difference planes below.
+  admitLensWarpRegion(region, g, method);
 
+  const out = new Float32Array(region.width * region.height * 3);
+  const coverage = new Float32Array(region.width * region.height);
   const plane = (offset: number): Plane => ({ width: g.width, height: g.height, data: source.data, stride: 3, offset });
   const red = plane(0);
   const green = plane(1);
@@ -538,8 +597,6 @@ export function warpLensCorrected(
     differenceBlue = { width: g.width, height: g.height, data: db, stride: 1, offset: 0 };
   }
 
-  const out = new Float32Array(region.width * region.height * 3);
-  const coverage = new Float32Array(region.width * region.height);
   const inside = (p: Vec2): boolean => p[0] >= 0 && p[0] <= g.width && p[1] >= 0 && p[1] <= g.height;
 
   for (let j = 0; j < region.height; j += 1) {

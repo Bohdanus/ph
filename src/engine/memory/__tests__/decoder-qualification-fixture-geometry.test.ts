@@ -215,6 +215,45 @@ describe('impossible geometry is refused before anything is allocated or compres
     refuses(() => makeSyntheticPng(spec, { ...options, maxBytes: 16 * 65 - 1 }), /the scanlines need 1040/);
   });
 
+  it('a stored stream that cannot fit one PNG chunk is refused before the scanlines are allocated', () => {
+    // These specs need about 2 GiB of scanlines. maxPixels admits them and so does an unbounded envelope: only the PNG
+    // chunk limit (2^31 - 1) speaks. The stored size is raw + 5 * ceil(raw / 65535) + 6, which steps over 2^31 - 1
+    // without landing on it, so the boundary is a pair: 1 x 429 463 962 stores 2 147 483 646 bytes (fits) and the next
+    // raw size that any width and height can make, 3 x 165 178 447, stores 2 147 483 652 (does not).
+    // No spec stores exactly 2^31 - 1, which is why `>` and `>=` cannot be told apart by a test.
+    for (let raw = 2_147_300_000; raw < 2_147_340_000; raw += 1) {
+      expect(raw + 5 * Math.ceil(raw / 65_535) + 6).not.toBe(PNG_MAX_DIMENSION);
+    }
+    const NativeUint8Array = Uint8Array;
+    class Allocation extends Error {}
+    // Any allocation of a gigabyte or more throws instead of happening, so a missing refusal fails fast and cheaply.
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(NativeUint8Array, {
+        construct(target, args, newTarget) {
+          if (typeof args[0] === 'number' && args[0] >= 1_000_000_000) throw new Allocation(`allocated ${args[0]}`);
+          return Reflect.construct(target, args, newTarget);
+        },
+      })
+    );
+    const options = { maxPixels: 600_000_000, maxBytes: Number.MAX_SAFE_INTEGER };
+    try {
+      refuses(
+        () => makeSyntheticPng({ width: 3, height: 165_178_447, pattern: 'flat' }, options),
+        /the stored stream does not fit one PNG chunk/
+      );
+      refuses(
+        () => makeSyntheticPng({ width: 1, height: 430_000_000, pattern: 'flat' }, options),
+        /the stored stream does not fit one PNG chunk/
+      );
+      // One row fewer fits one chunk, so nothing refuses it here and it goes on to allocate its scanlines: the
+      // allocation guard above is what stops this test from really doing that.
+      expect(() => makeSyntheticPng({ width: 1, height: 429_463_962, pattern: 'flat' }, options)).toThrow(Allocation);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a compressor result too long for one PNG chunk is refused', () => {
     const fake = new Uint8Array(8);
     fake.set([0x78, 0x01]);

@@ -120,6 +120,14 @@ describe('checkProjectOrigins: several projects', () => {
     expect(foreign.reason).toContain('"Inherit"');
   });
 
+  it('a FIRST project with no base URL is refused even when a later project declares one', () => {
+    // resolvedBaseUrl alone would have resolved this config to the later project's value and passed it.
+    const result = check([project('Bare'), project('Chrome', LOCAL)]);
+    expect(result.permitted).toBe(false);
+    expect(result.reason).toContain('"Bare"');
+    expect(check([project('Bare'), project('Chrome', LOCAL)], { fallbackBaseUrl: LOCAL }).permitted).toBe(true);
+  });
+
   it('an unnamed project (missing or empty name) is named by its position', () => {
     expect(check([project('Chrome', LOCAL), { use: { baseURL: 'https://x.example.com' } }]).reason).toContain('"#1"');
     expect(check([project('Chrome', LOCAL), project('', 'https://x.example.com')]).reason).toContain('"#1"');
@@ -232,6 +240,49 @@ describe('globalSetup refuses before any warm-up or browser work', () => {
       log.mockRestore();
     }
     expect(lines.some((line) => line.includes('none is verified as this checkout'))).toBe(true);
+  });
+
+  // The env fallback is read at the globalSetup call site, so only a run through globalSetup can pin it: the
+  // unit cases above hand `fallbackBaseUrl` to checkProjectOrigins directly.
+  it('a project with no base URL resolves to PLAYWRIGHT_BASE_URL: the dev server origin is permitted', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(
+        async () => new Response('export {}', { status: 200, headers: { 'content-type': 'text/javascript' } })
+      )
+    );
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', LOCAL);
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      lines.push(args.join(' '));
+    });
+    try {
+      await globalSetup(config([{ name: 'Google Chrome', use: { headless: true } }]));
+    } finally {
+      log.mockRestore();
+    }
+    expect(
+      lines.some((line) =>
+        line.includes('the tests will load the dev server this run started at http://localhost:5173')
+      )
+    ).toBe(true);
+    expect(lines.some((line) => line.includes('no base URL is configured'))).toBe(false);
+  });
+
+  it('a project with no base URL resolves to PLAYWRIGHT_BASE_URL: a foreign value is refused by its origin', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', 'https://x.example.com');
+    await expect(globalSetup(config([{ name: 'Google Chrome', use: { headless: true } }]))).rejects.toThrow(
+      /the tests will load https:\/\/x\.example\.com/
+    );
+  });
+
+  it('with several projects, each project with no base URL is checked against PLAYWRIGHT_BASE_URL', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', 'https://x.example.com');
+    await expect(globalSetup(config([chrome(LOCAL), { name: 'Inherit', use: {} }]))).rejects.toThrow(
+      /project "Inherit": the tests will load https:\/\/x\.example\.com/
+    );
   });
 
   it('the single-project control still passes and logs the origin it checked', async () => {
