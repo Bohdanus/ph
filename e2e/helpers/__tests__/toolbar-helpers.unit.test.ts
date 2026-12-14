@@ -40,6 +40,8 @@ const {
   accessibleNameChecks,
   attributeChecks,
   pollClock,
+  polls,
+  EXPECT_TIMEOUT_MS,
 } = vi.hoisted(() => {
   type Target = {
     __elements: Array<{
@@ -73,6 +75,11 @@ const {
   // helper that sleeps instead of polling cannot survive.
   const pollStepMs = 25;
   const poller = { advance: (_ms: number) => {} };
+  // The suite's expect timeout, which `expect.poll` inherits when it is given none: Playwright's
+  // default. A named number so a test can say "within the bound" and "never settled" against it.
+  const expectTimeoutMs = 5000;
+  /** One entry per `expect.poll(...).not.toBe(...)`, so a test can prove whether a wait happened. */
+  const recordedPolls: Array<{ message: string | undefined; reads: number; spentMs: number; timedOut: boolean }> = [];
 
   const locatorLabel = (target: Target): string => {
     const testId = target.__elements[0]?.testId;
@@ -136,7 +143,36 @@ const {
     }),
   }));
 
+  // `expect.poll(read, { message }).not.toBe(value)`: Playwright re-reads until the value differs
+  // from `value` or the expect timeout is spent, and a fake cannot sleep, so each unsuccessful
+  // read advances the modeled clock one step (letting scheduled page changes come due), exactly as
+  // `toHaveAttribute` above does. The first read is immediate, as in Playwright.
+  Object.assign(hoistedExpect, {
+    poll: (read: () => Promise<unknown>, options?: { message?: string; timeout?: number }) => ({
+      not: {
+        toBe: async (unexpected: unknown): Promise<void> => {
+          const budget = options?.timeout ?? expectTimeoutMs;
+          const entry = { message: options?.message, reads: 0, spentMs: 0, timedOut: false };
+          recordedPolls.push(entry);
+          for (;;) {
+            entry.reads++;
+            if ((await read()) !== unexpected) return;
+            if (entry.spentMs >= budget) {
+              entry.timedOut = true;
+              throw new Error(`Timed out ${budget}ms waiting for expect.poll: ${options?.message ?? ''}`);
+            }
+            const slice = Math.min(pollStepMs, budget - entry.spentMs);
+            poller.advance(slice);
+            entry.spentMs += slice;
+          }
+        },
+      },
+    }),
+  });
+
   return {
+    polls: recordedPolls,
+    EXPECT_TIMEOUT_MS: expectTimeoutMs,
     playwrightExpect: hoistedExpect,
     visibilityChecks: recordedVisibilityChecks,
     hiddenChecks: recordedHiddenChecks,
@@ -195,6 +231,8 @@ interface FakeElement {
   longPressDelayMs: number;
   attributes: Record<string, string>;
   throwOnDispatch: string | null;
+  /** The element's layout box where it must differ from the default (40px square, or empty when hidden). */
+  box: { width: number; height: number } | null;
 }
 
 interface FakeElementSpec {
@@ -212,6 +250,8 @@ interface FakeElementSpec {
   longPressDelayMs?: number;
   attributes?: Record<string, string>;
   throwOnDispatch?: string;
+  /** Override the layout box: CSS can say visible while a collapsed slot has an empty box. */
+  box?: { width: number; height: number };
 }
 
 type MockLocator = {
@@ -273,6 +313,10 @@ interface FakeDom {
   pressState: Array<{ type: string; flyoutAlreadyOpen: boolean }>;
   /** Is a long-press timer armed right now? The app's `longPressFlyoutTimeoutRef !== null`. */
   timerPending: () => boolean;
+  /** Runs `change` once the modeled clock has moved `delayMs` on from now: the page changing by itself. */
+  at: (delayMs: number, change: () => void) => void;
+  /** The modeled clock, in ms since the fake was made. */
+  now: () => number;
   /** The app's `ignoreNextClickRef` — the swallow that a following real click consumes. */
   ignoreNextClick: () => boolean;
   focused: FakeElement[];
@@ -334,12 +378,25 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
     element.onLongPress?.();
   };
 
-  /** Move the modeled clock forward, letting any timer that comes due fire on the way. */
+  /** Page changes that happen at a modeled time (a rail that mounts late), in the order they come due. */
+  const scheduled: Array<{ atMs: number; run: () => void }> = [];
+
+  /** Move the modeled clock forward, letting any timer or scheduled change that comes due fire on the way. */
   const advanceClock = (ms: number): void => {
     const target = elapsedMs + ms;
-    while (pendingTimer !== null && pendingTimer.firesAtMs <= target) {
-      elapsedMs = pendingTimer.firesAtMs;
-      firePendingTimer();
+    for (;;) {
+      const change = scheduled.filter((entry) => entry.atMs <= target).sort((a, b) => a.atMs - b.atMs)[0];
+      const timerDue = pendingTimer !== null && pendingTimer.firesAtMs <= target;
+      if (change && (!timerDue || change.atMs <= pendingTimer!.firesAtMs)) {
+        scheduled.splice(scheduled.indexOf(change), 1);
+        elapsedMs = change.atMs;
+        change.run();
+      } else if (timerDue) {
+        elapsedMs = pendingTimer!.firesAtMs;
+        firePendingTimer();
+      } else {
+        break;
+      }
     }
     elapsedMs = target;
     holdMs += ms;
@@ -369,6 +426,7 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
     longPressDelayMs: spec.longPressDelayMs ?? LONG_PRESS_THRESHOLD_MS,
     attributes: { ...(spec.attributes ?? {}) },
     throwOnDispatch: spec.throwOnDispatch ?? null,
+    box: spec.box ?? null,
   });
 
   const root = createElement({ role: 'document' });
@@ -485,7 +543,7 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
   const domLike = (element: FakeElement) => ({
     getAttribute: (name: string): string | null =>
       name === 'data-testid' ? element.testId : (element.attributes[name] ?? null),
-    getBoundingClientRect: () => ({ width: element.visible ? 40 : 0, height: element.visible ? 40 : 0 }),
+    getBoundingClientRect: () => element.box ?? { width: element.visible ? 40 : 0, height: element.visible ? 40 : 0 },
     checkVisibility: () => element.visible,
   });
 
@@ -594,6 +652,10 @@ function createFakeDom(domOptions: { scrollOnClick?: boolean } = {}): FakeDom {
     dispatched,
     pressState,
     timerPending: () => pendingTimer !== null,
+    at: (delayMs, run) => {
+      scheduled.push({ atMs: elapsedMs + delayMs, run });
+    },
+    now: () => elapsedMs,
     ignoreNextClick: () => ignoreNextClick,
     focused,
     focusElement,
@@ -2273,6 +2335,198 @@ describe('Toolbar Helpers', () => {
         expect(Number.isFinite(x)).toBe(true);
         expect(Number.isFinite(y)).toBe(true);
       });
+    });
+  });
+});
+
+describe('the wait for the tool rail to settle (PEWORK-70)', () => {
+  // The routing rows below pin what a rail snapshot MEANS. These pin what the helpers DO with a
+  // rail that is not ready: read once, and only when the answer is `pending` keep reading under
+  // `expect.poll`, bounded by the suite's expect timeout, with no fixed sleep. That wait is the
+  // fix for the transform.spec.ts Draw race, and without these rows only the browser spec would
+  // notice it going missing. The fake's `at` makes the page change by itself at a modeled time.
+  const RAIL = 'left-toolbar-tools';
+  const OVERFLOW = 'tool-overflow-tile';
+  const PLAN = 'data-toolbar-fit-plan-visible';
+  const PENCIL = { name: 'pencil', label: 'Pencil Tool' };
+
+  beforeEach(() => {
+    polls.length = 0;
+  });
+
+  it('waits for a rail that mounts late, then clicks the tile, with no fixed sleep', async () => {
+    const dom = createFakeDom();
+    let tile: FakeElement | undefined;
+    dom.at(300, () => {
+      dom.add({ testId: RAIL });
+      tile = dom.add({ testId: 'tool-button-brush' });
+    });
+
+    await clickToolButton(dom.page, 'brush');
+
+    expect(tile).toBeDefined();
+    expect(dom.clicked).toEqual([tile]);
+    // One wait, begun because the first read could not answer, and it ended at the first read that could.
+    expect(polls).toEqual([
+      { message: 'the tool rail to settle and offer tool "brush"', reads: 13, spentMs: 300, timedOut: false },
+    ]);
+    expect(dom.now()).toBeLessThan(EXPECT_TIMEOUT_MS);
+    // The wait is the poll's, never a sleep of the helper's own.
+    expect(dom.mocks.waitForTimeout).not.toHaveBeenCalled();
+  });
+
+  it('does not wait at all for a rail that is ready on the first read', async () => {
+    const dom = createFakeDom();
+    dom.add({ testId: RAIL });
+    const tile = dom.add({ testId: 'tool-button-brush', attributes: { [PLAN]: 'true' } });
+
+    await clickToolButton(dom.page, 'brush');
+
+    expect(dom.clicked).toEqual([tile]);
+    expect(polls).toEqual([]);
+    expect(dom.now()).toBe(0);
+  });
+
+  it('waits out a fit plan that disagrees with the CSS, and clicks once the two agree', async () => {
+    const dom = createFakeDom();
+    dom.add({ testId: RAIL });
+    // Shown by CSS, still claimed hidden by the plan: the half-settled state a resize leaves.
+    const tile = dom.add({ testId: 'tool-button-brush', attributes: { [PLAN]: 'false' } });
+    dom.at(200, () => {
+      tile.attributes[PLAN] = 'true';
+    });
+
+    await clickToolButton(dom.page, 'brush');
+
+    expect(dom.clicked).toEqual([tile]);
+    expect(polls).toHaveLength(1);
+    expect(polls[0]).toMatchObject({ spentMs: 200, timedOut: false });
+  });
+
+  it('gives up exactly at the expect timeout, and the failure names the tool, the rail state and the poll', async () => {
+    const dom = createFakeDom();
+    dom.add({ testId: RAIL });
+    dom.add({ testId: 'tool-button-brush', attributes: { [PLAN]: 'false' } });
+
+    const failure = await clickToolButton(dom.page, 'brush').then(
+      () => null,
+      (error: Error) => error
+    );
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure?.message).toContain('no clickable button found for tool "brush"');
+    expect(failure?.message).toContain('The tool rail never settled within the wait.');
+    expect(failure?.message).toContain('tool-button-brush (visible, fit plan false)');
+    expect((failure?.cause as Error).message).toContain(`Timed out ${EXPECT_TIMEOUT_MS}ms`);
+    expect(polls).toEqual([
+      {
+        message: 'the tool rail to settle and offer tool "brush"',
+        reads: EXPECT_TIMEOUT_MS / 25 + 1,
+        spentMs: EXPECT_TIMEOUT_MS,
+        timedOut: true,
+      },
+    ]);
+    // It never guessed: the tile the plan still hides was not clicked.
+    expect(dom.clicked).toEqual([]);
+  });
+
+  it('fails at once, without a wait, for a tool a mounted rail plainly does not offer', async () => {
+    const dom = createFakeDom();
+    dom.add({ testId: RAIL });
+    dom.add({ testId: 'tool-button-brush', attributes: { [PLAN]: 'true' } });
+
+    await expect(clickToolButton(dom.page, 'lasso')).rejects.toThrow('no clickable button found for tool "lasso"');
+
+    expect(polls).toEqual([]);
+    expect(dom.now()).toBe(0);
+  });
+
+  it('a rail that has decided the tool is not on it still tries the accessible-name fallback, without a wait', async () => {
+    const dom = createFakeDom();
+    dom.add({ testId: RAIL });
+    dom.add({ testId: 'tool-button-brush', attributes: { [PLAN]: 'true' } });
+    const legacy = dom.add({ testId: 'legacy-lasso', name: 'Lasso Select' });
+
+    await clickToolButton(dom.page, 'lasso');
+
+    expect(dom.clicked).toEqual([legacy]);
+    expect(polls).toEqual([]);
+    expect(dom.now()).toBe(0);
+  });
+
+  it('waits for a rail that mounts late before opening the three-dots flyout for a collapsed tool', async () => {
+    const dom = createFakeDom();
+    let overflow: ReturnType<typeof addOverflowTile> | undefined;
+    dom.at(150, () => {
+      dom.add({ testId: RAIL });
+      overflow = addOverflowTile(dom, [PENCIL]);
+    });
+
+    await openToolFlyout(dom.page, 'pencil');
+
+    expect(dom.clicked).toEqual([overflow?.tile]);
+    expect(polls).toEqual([
+      {
+        message: 'the tool rail to settle and offer a flyout holding tool "pencil"',
+        reads: 7,
+        spentMs: 150,
+        timedOut: false,
+      },
+    ]);
+  });
+
+  describe('a tile CSS shows but whose box is empty is not on the rail', () => {
+    // `readRailElements` calls an element visible only when CSS shows it AND its box has area,
+    // which is Playwright's own rule. A collapsed slot keeps the tile mounted and CSS-visible
+    // with a zero-height or zero-width box; clicking it would hit nothing.
+    it.each([
+      ['no height', { width: 40, height: 0 }],
+      ['no width', { width: 0, height: 40 }],
+      ['neither', { width: 0, height: 0 }],
+    ])('routes to the three-dots tile when the tile has %s', async (_label, box) => {
+      const dom = createFakeDom();
+      dom.add({ testId: RAIL });
+      const collapsed = dom.add({ testId: 'tool-button-pencil', box });
+      const overflow = addOverflowTile(dom, [PENCIL]);
+
+      await clickToolButton(dom.page, 'pencil');
+
+      expect(dom.clicked).toEqual([overflow.tile, overflow.items[0]]);
+      expect(dom.clicked).not.toContain(collapsed);
+    });
+
+    it('treats a tile CSS hides as absent even where its box still has area (visibility: hidden keeps the box)', async () => {
+      const dom = createFakeDom();
+      dom.add({ testId: RAIL });
+      const hidden = dom.add({ testId: 'tool-button-pencil', visible: false, box: { width: 40, height: 40 } });
+      const overflow = addOverflowTile(dom, [PENCIL]);
+
+      await clickToolButton(dom.page, 'pencil');
+
+      expect(dom.clicked).toEqual([overflow.tile, overflow.items[0]]);
+      expect(dom.clicked).not.toContain(hidden);
+    });
+
+    it('still clicks a tile with a real box, so the rule is not simply "never the tile"', async () => {
+      const dom = createFakeDom();
+      dom.add({ testId: RAIL });
+      const tile = dom.add({ testId: 'tool-button-pencil', box: { width: 40, height: 40 } });
+      addOverflowTile(dom, [PENCIL]);
+
+      await clickToolButton(dom.page, 'pencil');
+
+      expect(dom.clicked).toEqual([tile]);
+    });
+
+    it('treats an overflow tile with an empty box as absent too', async () => {
+      const dom = createFakeDom();
+      dom.add({ testId: RAIL });
+      const overflow = addOverflowTile(dom, [PENCIL]);
+      overflow.tile.box = { width: 40, height: 0 };
+
+      await expect(clickToolButton(dom.page, 'pencil')).rejects.toThrow('no clickable button found for tool "pencil"');
+      expect(dom.clicked).toEqual([]);
+      expect(overflow.tile.testId).toBe(OVERFLOW);
     });
   });
 });
