@@ -133,6 +133,7 @@ const BUDGETED = [
   'review-dossier.test.mjs',
   'report-unreachable-modules.test.mjs',
   'secrets.test.mjs',
+  'ssh-keepalive.test.mjs',
   'stale-branch-files.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
