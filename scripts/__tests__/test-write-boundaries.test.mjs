@@ -402,6 +402,11 @@ const REVIEWED = {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 database-open:DatabaseSync:readOnly=2`,
   },
+  'ssh-keepalive.test.mjs': {
+    scope:
+      'Git fixtures use a unique temporary repository under the OS temporary directory, removed afterwards; git runs only inside it with global and system config disabled.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1`,
+  },
   'stale-branch-files.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
     patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
