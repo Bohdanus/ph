@@ -39,7 +39,9 @@
  * partial receipts that name that row. NOT a change: `now`, `version`, row order, array order, rows outside the closure,
  * rows reachable only over `related` edges, and `verification` edges outside the closure phase.
  *
- * FAIL CLOSED to `unknown` (never to `unchanged`) for: a malformed or undigestible snapshot, a digest that does not match
+ * FAIL CLOSED to `unknown` (never to `unchanged`) for: a dependency token that is not a string in ANY row of the prior,
+ * fresh or recheck snapshot (never coerced: `['PEWORK-11']` is not PEWORK-11 and 42 is not '42'; checked before anything is
+ * normalized or digested), a malformed or undigestible snapshot, a digest that does not match
  * `expectedPriorDigest`, a fresh snapshot older than the prior, a clock or lease that is not a strict ISO instant with a zone,
  * a phase that differs between prior and fresh (closures under different phases are not comparable), a target code absent or duplicated in either snapshot, a
  * duplicated or malformed row in the fresh closure, a gating dependency token that is not exactly one row's code (unknown,
@@ -244,12 +246,54 @@ function soundness(snapshot, index, closure, prefix = '') {
   return reasons;
 }
 
+const MAX_MALFORMED_REASONS = 20;
+
+/**
+ * `malformed-dependency:<label>:<row code>` for every row of `snapshot` whose `dependencies` array holds anything but a
+ * string (number, null, undefined, object, array, ...), or a hole. A non-string token is never coerced: String() would
+ * make `['PEWORK-11']` follow PEWORK-11 and 42 equal '42', so a malformed snapshot could be `unchanged`, or `changed` with
+ * no row named. Every row is checked, not only the closure: one malformed row means the snapshot broke its own contract
+ * (King's text[] cannot produce it), and the digest covers all rows. A `dependencies` that is not an array is left to the
+ * validator's shape check. Work is bounded by the number of present entries, not by an array's length (a sparse array of
+ * 2^32 - 1 holes costs one key listing), and at most 20 rows are named, with a count of the rest.
+ */
+export function malformedDependencyReasons(snapshot, label) {
+  const reasons = [];
+  let more = 0;
+  try {
+    const rows = snapshot?.rows;
+    if (!Array.isArray(rows)) return reasons;
+    for (const index of Object.keys(rows)) {
+      const row = rows[index];
+      const dependencies = row?.dependencies;
+      if (!Array.isArray(dependencies)) continue;
+      const present = Object.keys(dependencies);
+      let malformed = present.length !== dependencies.length; // a hole, or an extra property on the array
+      for (let i = 0; !malformed && i < present.length; i++) malformed = typeof dependencies[present[i]] !== 'string';
+      if (!malformed) continue;
+      if (reasons.length >= MAX_MALFORMED_REASONS) more++;
+      else reasons.push(`malformed-dependency:${label}:${isString(row.code) ? row.code.slice(0, 80) : `row#${index}`}`);
+    }
+  } catch {
+    return [`malformed-dependency:${label}:unreadable`]; // a getter or proxy that throws is a refusal, not a crash
+  }
+  if (more > 0) reasons.push(`malformed-dependency:${label}:+${more} more`);
+  return reasons;
+}
+
 /** See the file header. Never throws for a bad input; a bad input is `unknown`. */
 export function compareDispatchSnapshots(input) {
   const code = input?.code;
   if (!isString(code)) return unknown(String(code), ['invalid-arguments:code']);
   const { expectedPriorDigest, prior, fresh, recheck } = input;
   if (!isString(expectedPriorDigest)) return unknown(code, ['invalid-arguments:expectedPriorDigest']);
+
+  const malformedTokens = [
+    ...malformedDependencyReasons(prior, 'prior'),
+    ...malformedDependencyReasons(fresh, 'fresh'),
+    ...(recheck === undefined ? [] : malformedDependencyReasons(recheck, 'recheck')),
+  ];
+  if (malformedTokens.length > 0) return unknown(code, malformedTokens);
 
   const reasons = [];
   const priorReport = safeValidate(prior);

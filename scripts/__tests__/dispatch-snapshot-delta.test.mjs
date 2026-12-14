@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
-import { compareDispatchSnapshots, summarizeDelta } from '../lib/dispatch-snapshot-delta.mjs';
+import {
+  compareDispatchSnapshots,
+  malformedDependencyReasons,
+  strictInstant,
+  summarizeDelta,
+} from '../lib/dispatch-snapshot-delta.mjs';
 
 const NOW = '2026-12-13T10:00:00.000Z';
 const LATER = '2026-12-13T10:05:00.000Z';
@@ -594,15 +599,11 @@ describe('reuse and purity', () => {
     expect(JSON.stringify(p)).toBe(JSON.stringify(base()));
   });
 
-  it('odd dependency values do not throw and fail closed as unknown dependencies', () => {
+  it('odd dependency values do not throw and fail closed as a malformed dependency (they are no longer coerced to strings)', () => {
     const f = fresh((s) => rowOf(s, 'PEWORK-1').dependencies.push(null, 42, {}));
     const d = compare(base(), f);
     expect(d.verdict).toBe('unknown');
-    expect(d.unknownReasons).toEqual([
-      'unknown-dependency:PEWORK-1>42',
-      'unknown-dependency:PEWORK-1>[object Object]',
-      'unknown-dependency:PEWORK-1>null',
-    ]);
+    expect(d.unknownReasons).toEqual(['malformed-dependency:fresh:PEWORK-1']);
   });
 
   it('object-valued fields are summarized without throwing', () => {
@@ -674,4 +675,212 @@ describe('negative control: a comparator that ignores owner or dependency change
       expect(compare(base(), f).verdict).toBe('changed');
     });
   }
+});
+
+/**
+ * PEWORK-306 review PEMSG-1292 (and PEWORK-335's finding, which the validator fixed but this module did not inherit):
+ * a dependency token that is not a string must never be coerced and followed. `['PEWORK-11']` was read as PEWORK-11,
+ * 42 equalled '42', so a malformed snapshot could be `unchanged` (or `changed` with no row named). It is `unknown`.
+ */
+describe('a dependency token that is not a string is never coerced', () => {
+  const NESTED = ['PEWORK-11'];
+  const eligible = (deps, now = NOW) =>
+    snap([row('PEWORK-1', deps), row('PEWORK-11', [], 'Done'), row('PEWORK-9')], { now });
+  const decide = (priorDeps, freshDeps, overrides = {}) => {
+    const prior = eligible(priorDeps);
+    let digest;
+    try {
+      digest = snapshotDigest(prior);
+    } catch {
+      digest = 'not-a-digest';
+    }
+    return compareDispatchSnapshots({
+      code: 'PEWORK-1',
+      expectedPriorDigest: digest,
+      prior,
+      fresh: eligible(freshDeps, LATER),
+      ...overrides,
+    });
+  };
+  const refused = (d, reasons) => {
+    expect(d).toMatchObject({
+      verdict: 'unknown',
+      authority: 'none',
+      freshEligible: false,
+      priorDigest: null,
+      freshDigest: null,
+      rows: [],
+    });
+    expect(d.unknownReasons).toEqual(reasons);
+  };
+
+  it('present in BOTH snapshots (it used to read unchanged): unknown, naming each snapshot and the row', () => {
+    refused(decide([NESTED], [NESTED]), ['malformed-dependency:fresh:PEWORK-1', 'malformed-dependency:prior:PEWORK-1']);
+  });
+
+  it('present only in the fresh snapshot (it used to read changed, with no row attributed): unknown', () => {
+    refused(decide(['PEWORK-11'], [NESTED]), ['malformed-dependency:fresh:PEWORK-1']);
+  });
+
+  it('present only in the prior snapshot: unknown, even when the expected digest was taken from it', () => {
+    refused(decide([NESTED], ['PEWORK-11']), ['malformed-dependency:prior:PEWORK-1']);
+  });
+
+  it('every non-string kind is refused: number, null, undefined, boolean, object, array, bigint, function, symbol', () => {
+    for (const token of [
+      42,
+      0,
+      null,
+      undefined,
+      true,
+      {},
+      { code: 'PEWORK-11' },
+      [],
+      [[]],
+      10n,
+      () => 'PEWORK-11',
+      Symbol('x'),
+    ]) {
+      const d = decide(['PEWORK-11'], [token]);
+      expect(d.verdict, String(typeof token)).toBe('unknown');
+      expect(d.unknownReasons, String(typeof token)).toEqual(['malformed-dependency:fresh:PEWORK-1']);
+    }
+  });
+
+  it('the number 42 does not equal the string "42": the number is refused instead of compared', () => {
+    refused(decide(['42'], [42]), ['malformed-dependency:fresh:PEWORK-1']);
+    refused(decide([42], ['42']), ['malformed-dependency:prior:PEWORK-1']);
+  });
+
+  it('an empty string token is a string and is left to the existing unknown-dependency rule', () => {
+    const d = decide(['PEWORK-11'], ['']);
+    expect(d.unknownReasons.some((r) => r.startsWith('malformed-dependency'))).toBe(false);
+  });
+
+  it('a malformed token in the recheck snapshot is refused too', () => {
+    const f = eligible(['PEWORK-11'], LATER);
+    const re = eligible([NESTED], '2026-12-13T10:06:00.000Z');
+    refused(compare(eligible(['PEWORK-11']), f, { recheck: re }), ['malformed-dependency:recheck:PEWORK-1']);
+  });
+
+  it('a malformed token on a row OUTSIDE the closure still refuses: the snapshot as a whole is not trustworthy', () => {
+    const prior = base();
+    const f = fresh((s) => (rowOf(s, 'PEWORK-9').dependencies = [NESTED]));
+    refused(compare(prior, f), ['malformed-dependency:fresh:PEWORK-9']);
+  });
+
+  it('a hole in a sparse array is not a string, and a huge sparse array costs nothing to refuse', () => {
+    const holes = new Array(4_294_967_295);
+    const started = performance.now();
+    const d = decide(['PEWORK-11'], holes);
+    expect(performance.now() - started).toBeLessThan(1000);
+    refused(d, ['malformed-dependency:fresh:PEWORK-1']);
+    // a small hole too
+    const small = ['PEWORK-11', , 'PEWORK-9']; // eslint-disable-line no-sparse-arrays
+    refused(decide(['PEWORK-11'], small), ['malformed-dependency:fresh:PEWORK-1']);
+  });
+
+  it('a hostile getter or revoked proxy is a refusal, never a throw', () => {
+    const hostileRow = {
+      ...row('PEWORK-1'),
+      get dependencies() {
+        throw new Error('boom');
+      },
+    };
+    const { proxy, revoke } = Proxy.revocable([], {});
+    revoke();
+    for (const bad of [hostileRow, { ...row('PEWORK-1'), dependencies: proxy }]) {
+      const prior = eligible(['PEWORK-11']);
+      const d = compareDispatchSnapshots({
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh: snap([bad, row('PEWORK-11', [], 'Done')], { now: LATER }),
+      });
+      expect(d.verdict).toBe('unknown');
+      expect(d.freshEligible).toBe(false);
+      expect(d.unknownReasons).toEqual(['malformed-dependency:fresh:unreadable']);
+    }
+  });
+
+  it('many malformed rows give a bounded reason list, and the count is not lost', () => {
+    const rows = Array.from({ length: 100 }, (_, i) => row(`PEWORK-${i + 100}`, [i]));
+    const reasons = malformedDependencyReasons(snap(rows), 'fresh');
+    expect(reasons.length).toBe(21);
+    expect(reasons[20]).toBe('malformed-dependency:fresh:+80 more');
+    expect(reasons[0]).toBe('malformed-dependency:fresh:PEWORK-100');
+  });
+
+  it('a row without a usable code is named by its position', () => {
+    expect(
+      malformedDependencyReasons(snap([{ dependencies: [1] }, null, row('PEWORK-1', ['PEWORK-2'])]), 'prior')
+    ).toEqual(['malformed-dependency:prior:row#0']);
+  });
+
+  it('valid string dependencies, reordered or duplicated, are untouched by the new check', () => {
+    expect(malformedDependencyReasons(base(), 'prior')).toEqual([]);
+    expect(decide(['PEWORK-11', 'PEWORK-11'], ['PEWORK-11']).verdict).toBe('unchanged');
+  });
+
+  it('does not modify its input', () => {
+    const prior = eligible(['PEWORK-11']);
+    const f = eligible([NESTED], LATER);
+    const before = JSON.stringify([prior, f]);
+    compareDispatchSnapshots({ code: 'PEWORK-1', expectedPriorDigest: snapshotDigest(prior), prior, fresh: f });
+    expect(JSON.stringify([prior, f])).toBe(before);
+  });
+
+  it('negative control: coercing the token (the old behaviour) would have said unchanged', () => {
+    const coerced = eligible(['PEWORK-11']);
+    const d = compareDispatchSnapshots({
+      code: 'PEWORK-1',
+      expectedPriorDigest: snapshotDigest(coerced),
+      prior: coerced,
+      fresh: eligible(['PEWORK-11'], LATER),
+    });
+    expect(d.verdict).toBe('unchanged'); // the same shape with a real string is fine; only the non-string differs
+    expect(decide([NESTED], [NESTED]).verdict).not.toBe('unchanged');
+  });
+});
+
+/** Boundaries the review found unpinned (mutation survivors in PEMSG-1292). */
+describe('clock and lease boundaries are pinned', () => {
+  it('a fresh clock equal to the prior clock is accepted, and so is a recheck equal to the fresh clock', () => {
+    const p = base();
+    const sameClock = fresh(() => {}, { now: NOW });
+    expect(compare(p, sameClock).verdict).toBe('unchanged');
+    const f = fresh(() => {});
+    expect(compare(p, f, { recheck: clone(f) }).verdict).toBe('unchanged');
+  });
+
+  it('the date fields: hour 24, minute 60 and second 60 are not instants; the last valid second is', () => {
+    for (const bad of [
+      '2026-12-13T24:00:00Z',
+      '2026-12-13T10:60:00Z',
+      '2026-12-13T10:00:60Z',
+      '2026-12-13T10:00:00+24:00',
+    ]) {
+      expect(Number.isNaN(strictInstant(bad)), bad).toBe(true);
+    }
+    for (const good of ['2026-12-13T23:59:59Z', '2026-12-13T00:00:00Z', '2026-12-13T10:59:00.999Z']) {
+      expect(Number.isNaN(strictInstant(good)), good).toBe(false);
+    }
+    // and a snapshot whose own clock is not an instant is refused by the validator before any comparison
+    const f = fresh(() => {}, { now: '2026-12-13T10:00:60Z' });
+    expect(compare(base(), f).verdict).toBe('unknown');
+    expect(compare(base(), f).unknownReasons).toEqual(['malformed-snapshot:fresh']);
+  });
+
+  it('a lease exactly equal to the fresh clock is treated as expired; one millisecond later is not', () => {
+    // The King function release_expired_leases treats a lease as expired only when claimed_until < now(), so at this exact
+    // instant the guard says `unknown` where King still counts the lease live: the safe direction (it can only withhold a
+    // dispatch), and one millisecond wide. Pinned so that a change either way is a decision, not an accident.
+    const at = (lease) =>
+      compare(
+        base(),
+        fresh((s) => Object.assign(rowOf(s, 'PEWORK-2'), { state: 'In progress', claimedUntil: lease }))
+      );
+    expect(at(LATER).unknownReasons).toEqual(['attempt-expired:PEWORK-2']);
+    expect(at('2026-12-13T10:05:00.001Z').unknownReasons).not.toContain('attempt-expired:PEWORK-2');
+  });
 });
