@@ -39,9 +39,16 @@ export async function copyRectToClipboard({
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
 
-  ctx.drawImage(sourceCanvas, x, y, width, height, 0, 0, width, height);
-
-  const blob = await canvasToBlob(canvas);
+  // `drawImage` (a source canvas in a bad state) and `toBlob` (a tainted canvas throws synchronously) can throw in a
+  // real browser. The result of this function is "did it copy", so those are `false`, like a refused write below.
+  // Only these two platform calls are guarded: the crop above and the argument handling are not.
+  let blob: Blob | null;
+  try {
+    ctx.drawImage(sourceCanvas, x, y, width, height, 0, 0, width, height);
+    blob = await canvasToBlob(canvas);
+  } catch {
+    return false;
+  }
   if (!blob) return false;
 
   try {
