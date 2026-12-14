@@ -876,3 +876,170 @@ describe('dirty tiles of a stroke', () => {
     expect(dirtyTileRange({ x0: -50, y0: -50, x1: -10, y1: -10 }, TILE, [], W, H)).toBeNull();
   });
 });
+
+describe('dirty tiles of an empty stroke (PEWORK-360)', () => {
+  const TILE = 64;
+  const W = 1024;
+  const H = 1024;
+  type Range = ReturnType<typeof dirtyTileRange>;
+  const tilesIn = (r: Range): number => (r === null ? 0 : (r.tx1 - r.tx0 + 1) * (r.ty1 - r.ty0 + 1));
+
+  /** The function as it was before this change, verbatim, as the reference for every stroke that has an extent. */
+  const legacy = (
+    stroke: { x0: number; y0: number; x1: number; y1: number },
+    tileSize: number,
+    above: readonly { radius: number; halo?: number }[],
+    width: number,
+    height: number
+  ): Range => {
+    const reach = above.reduce((sum, above1) => sum + above1.radius + (above1.halo ?? 0), 0);
+    const x0 = Math.max(0, Math.min(stroke.x0, stroke.x1) - reach);
+    const y0 = Math.max(0, Math.min(stroke.y0, stroke.y1) - reach);
+    const x1 = Math.min(width, Math.max(stroke.x0, stroke.x1) + reach);
+    const y1 = Math.min(height, Math.max(stroke.y0, stroke.y1) + reach);
+    if (!(x1 > x0) || !(y1 > y0)) return null;
+    return {
+      tx0: Math.floor(x0 / tileSize),
+      ty0: Math.floor(y0 / tileSize),
+      tx1: Math.ceil(x1 / tileSize) - 1,
+      ty1: Math.ceil(y1 / tileSize) - 1,
+    };
+  };
+
+  const REACHES: { label: string; above: { radius: number; halo?: number }[] }[] = [
+    { label: 'no layer above', above: [] },
+    { label: 'a pointwise layer', above: [{ radius: 0 }] },
+    { label: 'a halo of 1', above: [{ radius: 0, halo: 1 }] },
+    { label: 'a radius of 1', above: [{ radius: 1 }] },
+    { label: 'a radius of 30', above: [{ radius: 30 }] },
+    { label: 'radius 10 and halo 2 on two layers', above: [{ radius: 10 }, { radius: 0, halo: 2 }] },
+    { label: 'a radius of 500', above: [{ radius: 500 }] },
+  ];
+
+  it("defect: the card's probe: an empty stroke on a tile junction is null with no reach but marked four tiles with a halo of 1", () => {
+    const junction = { x0: 64, y0: 64, x1: 64, y1: 64 };
+    expect(dirtyTileRange(junction, TILE, [], W, H)).toBeNull();
+    expect(dirtyTileRange(junction, TILE, [{ radius: 0, halo: 1 }], W, H)).toBeNull();
+    expect(dirtyTileRange(junction, TILE, [{ radius: 1 }], W, H)).toBeNull();
+  });
+
+  it.each(REACHES)(
+    'defect: an empty stroke invalidates nothing with $label, on a junction and inside a tile',
+    ({ above }) => {
+      for (const [x, y] of [
+        [64, 64],
+        [128, 192],
+        [100, 100],
+        [0, 0],
+        [1024, 1024],
+        [500.5, 20.25],
+      ] as const) {
+        expect(dirtyTileRange({ x0: x, y0: y, x1: x, y1: y }, TILE, above, W, H), `point ${x},${y}`).toBeNull();
+      }
+    }
+  );
+
+  it.each(REACHES)(
+    'defect: a stroke empty in only one direction invalidates nothing with $label (width and height independently)',
+    ({ above }) => {
+      // Zero width, positive height, and the other way round; one on a junction and one inside a tile.
+      for (const stroke of [
+        { x0: 64, y0: 10, x1: 64, y1: 200 },
+        { x0: 100, y0: 10, x1: 100, y1: 200 },
+        { x0: 10, y0: 64, x1: 200, y1: 64 },
+        { x0: 10, y0: 100, x1: 200, y1: 100 },
+      ]) {
+        expect(dirtyTileRange(stroke, TILE, above, W, H), JSON.stringify(stroke)).toBeNull();
+      }
+    }
+  );
+
+  it('defect: an empty stroke outside the document, within reach of it, invalidates nothing instead of the border tiles', () => {
+    expect(dirtyTileRange({ x0: 1030, y0: 500, x1: 1030, y1: 500 }, TILE, [{ radius: 20 }], W, H)).toBeNull();
+    expect(dirtyTileRange({ x0: -5, y0: -5, x1: -5, y1: -5 }, TILE, [{ radius: 20 }], W, H)).toBeNull();
+  });
+
+  it('control: the positive control of the card: a one pixel stroke grows from one tile to four with a halo of 1', () => {
+    const onePixel = { x0: 64, y0: 64, x1: 65, y1: 65 };
+    expect(dirtyTileRange(onePixel, TILE, [], W, H)).toEqual({ tx0: 1, ty0: 1, tx1: 1, ty1: 1 });
+    const grown = dirtyTileRange(onePixel, TILE, [{ radius: 0, halo: 1 }], W, H);
+    expect(grown).toEqual({ tx0: 0, ty0: 0, tx1: 1, ty1: 1 });
+    expect(tilesIn(grown)).toBe(4);
+  });
+
+  it('control: a stroke with an extent in both directions, in either corner order, keeps its tiles', () => {
+    for (const { above } of REACHES) {
+      const a = dirtyTileRange({ x0: 100, y0: 90, x1: 140, y1: 130 }, TILE, above, W, H);
+      const b = dirtyTileRange({ x0: 140, y0: 130, x1: 100, y1: 90 }, TILE, above, W, H);
+      const c = dirtyTileRange({ x0: 140, y0: 90, x1: 100, y1: 130 }, TILE, above, W, H);
+      expect(a).not.toBeNull();
+      expect(b).toEqual(a);
+      expect(c).toEqual(a);
+    }
+  });
+
+  it('control: a stroke that only touches the document border, or lies wholly outside it, is still clipped to nothing with no reach', () => {
+    expect(dirtyTileRange({ x0: 1024, y0: 100, x1: 1100, y1: 200 }, TILE, [], W, H)).toBeNull();
+    expect(dirtyTileRange({ x0: -100, y0: 100, x1: 0, y1: 200 }, TILE, [], W, H)).toBeNull();
+    // With reach it grows back into the document: a stroke WITH an extent outside it is not empty (unchanged).
+    expect(dirtyTileRange({ x0: 1030, y0: 100, x1: 1040, y1: 200 }, TILE, [{ radius: 20 }], W, H)).toEqual(
+      legacy({ x0: 1030, y0: 100, x1: 1040, y1: 200 }, TILE, [{ radius: 20 }], W, H)
+    );
+  });
+
+  it('control: not-a-number coordinates are still nothing, and an infinite extent is still clamped to the document', () => {
+    expect(dirtyTileRange({ x0: Number.NaN, y0: 0, x1: 10, y1: 10 }, TILE, [{ radius: 5 }], W, H)).toBeNull();
+    expect(dirtyTileRange({ x0: 0, y0: 0, x1: 10, y1: Number.NaN }, TILE, [{ radius: 5 }], W, H)).toBeNull();
+    expect(dirtyTileRange({ x0: 0, y0: 0, x1: Infinity, y1: 10 }, TILE, [], W, H)).toEqual(
+      legacy({ x0: 0, y0: 0, x1: Infinity, y1: 10 }, TILE, [], W, H)
+    );
+  });
+
+  it('control: every stroke with an extent in both directions gives exactly the old range, over 6000 random strokes, reaches, tiles and documents', () => {
+    let seed = 20261214;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+    let nonEmpty = 0;
+    for (let i = 0; i < 6000; i++) {
+      const tile = pick([16, 32, 64, 128, 256]);
+      const width = pick([100, 513, 1024, 4000]);
+      const height = pick([100, 700, 1024, 3000]);
+      const ax =
+        pick([0, 1, 63, 64, 65, 100, 513, width - 1, width, width + 40, -20]) + (next() < 0.3 ? next() * 3 : 0);
+      const ay =
+        pick([0, 1, 63, 64, 65, 100, 700, height - 1, height, height + 40, -20]) + (next() < 0.3 ? next() * 3 : 0);
+      const w = pick([0.5, 1, 2, 31, 64, 200]);
+      const h = pick([0.5, 1, 2, 31, 64, 200]);
+      const stroke =
+        next() < 0.5 ? { x0: ax, y0: ay, x1: ax + w, y1: ay + h } : { x0: ax + w, y0: ay + h, x1: ax, y1: ay };
+      const above = pick(REACHES).above;
+      expect(
+        dirtyTileRange(stroke, tile, above, width, height),
+        JSON.stringify({ stroke, tile, above, width, height })
+      ).toEqual(legacy(stroke, tile, above, width, height));
+      if (legacy(stroke, tile, above, width, height) !== null) nonEmpty++;
+    }
+    expect(nonEmpty).toBeGreaterThan(2500);
+  });
+
+  it('defect: over 2000 random empty strokes, every reach, tile size and position gives null (nothing is invalidated that nothing painted)', () => {
+    let seed = 99;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    for (let i = 0; i < 2000; i++) {
+      const tile = [16, 64, 256][Math.floor(next() * 3)]!;
+      const x = Math.floor(next() * 1100) - 20 + (next() < 0.3 ? next() : 0);
+      const y = Math.floor(next() * 1100) - 20 + (next() < 0.3 ? next() : 0);
+      const above = REACHES[Math.floor(next() * REACHES.length)]!.above;
+      const emptyWidth = { x0: x, y0: y, x1: x, y1: y + next() * 200 };
+      const emptyHeight = { x0: x, y0: y, x1: x + next() * 200, y1: y };
+      expect(dirtyTileRange(emptyWidth, tile, above, W, H), JSON.stringify(emptyWidth)).toBeNull();
+      expect(dirtyTileRange(emptyHeight, tile, above, W, H), JSON.stringify(emptyHeight)).toBeNull();
+    }
+  });
+});

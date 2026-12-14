@@ -112,7 +112,9 @@ for more than 256 layers (open).
 A stroke on layer k invalidates the output tiles its rectangle touches (half open), grown by the sum of the
 neighbourhoods of every layer above it that reads neighbours (the reaches add), clamped to the document. Layers
 below k are untouched. A stroke on the bottom layer also changes what a Deep knockout above shows, but only at the
-same pixels. The rule is in `dirtyTileRange`.
+same pixels. A stroke with no extent (equal corners on either axis of the half-open rectangle) painted nothing and
+invalidates nothing, whatever the reach: it is judged before the reach grows the rectangle. The rule is in
+`dirtyTileRange`.
 
 ## Acceptance
 
