@@ -9,7 +9,7 @@ import { RULER_ENDPOINT_HIT_RADIUS, constrainRulerAngle, type RulerMeasurement }
 import {
   clearRulerMeasurement,
   setRulerMeasurement,
-  syncRulerFrameSize,
+  syncRulerFrame,
   useRulerMeasurement,
 } from '../../tools/ruler-measurement-store.ts';
 
@@ -145,7 +145,7 @@ export const drawRulerRule = (ctx: CanvasRenderingContext2D, measurement: RulerM
  * constraint while Shift is held, and pointer-up leaves the line standing.
  */
 export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) => {
-  const [{ containerRef, totalSize }] = useStore();
+  const [{ containerRef, totalSize, documentId, documentFrame: frame }] = useStore();
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
@@ -154,11 +154,11 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   const draftRef = useRef<RulerDraft | null>(null);
 
-  // A size change is the signal that the document under this line is a different one, so the line
-  // is dropped rather than measured against an origin that has moved. See the store's own doc.
+  // Another document, or another origin or size of this one: the line is dropped rather than shown on
+  // a document it was not drawn on. See the store's own doc.
   useEffect(() => {
-    syncRulerFrameSize(totalSize);
-  }, [totalSize]);
+    syncRulerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
+  }, [documentId, frame.x, frame.y, frame.width, frame.height]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
