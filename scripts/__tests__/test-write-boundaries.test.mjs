@@ -279,8 +279,8 @@ const REVIEWED = {
   },
   'git-operation-marker-status.test.mjs': {
     scope:
-      'Marker probe cases run against an injected fake filesystem, plus disposable git repositories created only under unique OS temporary directories and removed after each test; git runs there with global and system config disabled and inherited GIT_* variables dropped, and the one unlinkSync deletes MERGE_HEAD inside a fixture repository git directory to leave a lone AUTO_MERGE; the probe under test only reads.',
-    patterns: `filesystem-write:rmSync=1 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:unlinkSync=1`,
+      'Marker probe cases run against an injected fake filesystem, plus disposable git repositories created only under unique OS temporary directories and removed after each test; git runs there with global and system config disabled and inherited GIT_* variables dropped; the one unlinkSync deletes MERGE_HEAD inside a fixture repository git directory to leave a lone AUTO_MERGE; two permission controls chmod that fixture git directory (modes 0400 and 0100) and a finally block restores it to 0700 before cleanup, and they return early when running as root or on win32; the probe under test only reads.',
+    patterns: `filesystem-write:rmSync=1 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:unlinkSync=1 filesystem-write:chmodSync=2`,
   },
   'handoff-import-wiring.test.mjs': {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',

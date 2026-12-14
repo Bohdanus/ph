@@ -23,7 +23,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPERATION_MARKERS, readOperations } from '../lib/git-operation-state.mjs';
@@ -188,8 +188,6 @@ describe('probeOperationMarkers with an injected filesystem', () => {
       ['stat EPERM', { statGitDirError: 'EPERM' }, 'permission', 'EPERM'],
       ['stat ENOENT', { statGitDirError: 'ENOENT' }, 'missing', 'ENOENT'],
       ['stat EIO', { statGitDirError: 'EIO' }, 'io', 'EIO'],
-      ['readdir EACCES', { readdirError: 'EACCES' }, 'permission', 'EACCES'],
-      ['readdir EIO', { readdirError: 'EIO' }, 'io', 'EIO'],
       ['not a directory', { gitDirIsFile: true }, 'not-a-directory', null],
     ])('%s makes every answer UNKNOWN, including ENOENT markers', (_label, options, reason, code) => {
       const fs = fakeFs(options);
@@ -206,6 +204,162 @@ describe('probeOperationMarkers with an injected filesystem', () => {
         expect(result.state).toBe('unknown');
         expect(result.gitDirStatus).toEqual({ state: 'unknown', reason: 'not-provided', code: null });
       }
+    });
+  });
+
+  describe('when the git dir is a directory that cannot be listed (mode 0111 / 0311)', () => {
+    it.each([
+      ['EACCES', 'permission'],
+      ['EPERM', 'permission'],
+      ['EIO', 'io'],
+    ])('keeps a present marker present when readdir fails with %s', (code, reason) => {
+      const result = probe({ readdirError: code, markers: { MERGE_HEAD: 'file' } });
+      expect(result.gitDirStatus).toEqual({ state: 'unknown', reason, code });
+      expect(result.operations).toEqual([{ operation: 'merge', marker: 'MERGE_HEAD', type: 'file', state: 'present' }]);
+      expect(result.state).toBe('present');
+    });
+
+    it('reports an ENOENT marker as UNKNOWN (git-dir-unreadable), never absent', () => {
+      const result = probe({ readdirError: 'EACCES', markers: { MERGE_HEAD: 'file' } });
+      const bisect = result.unknown.find((entry) => entry.marker === 'BISECT_LOG');
+      expect(bisect).toEqual({
+        operation: 'bisect',
+        marker: 'BISECT_LOG',
+        type: 'file',
+        state: 'unknown',
+        reason: 'git-dir-unreadable',
+        code: 'ENOENT',
+      });
+      expect(result.unknown.map((entry) => entry.marker)).not.toContain('MERGE_HEAD');
+    });
+
+    it('is UNKNOWN, not absent, when nothing is present and the listing failed', () => {
+      const result = probe({ readdirError: 'EACCES' });
+      expect(result.state).toBe('unknown');
+      expect(result.operations).toEqual([]);
+      expect(result.unknown.length).toBe(OPERATION_MARKERS.length + 1); // every row plus AUTO_MERGE
+      expect(result.unknown.every((entry) => entry.reason === 'git-dir-unreadable')).toBe(true);
+    });
+
+    it('still reports a marker whose own stat fails as unknown with that error', () => {
+      const result = probe({ readdirError: 'EACCES', markers: { MERGE_HEAD: 'EIO' } });
+      expect(result.unknown.find((entry) => entry.marker === 'MERGE_HEAD')).toMatchObject({
+        reason: 'io',
+        code: 'EIO',
+      });
+    });
+
+    it('probes AUTO_MERGE as present in a listing gap when no primary marker is present', () => {
+      const result = probe({ readdirError: 'EACCES', markers: { AUTO_MERGE: 'file' } });
+      expect(names(result)).toEqual(['AUTO_MERGE']);
+      expect(result.state).toBe('present');
+    });
+  });
+
+  describe('malformed filesystems and marker tables never throw out of a probe', () => {
+    const unknownReasons = (result) => result.unknown.map((entry) => entry.reason);
+
+    it('turns a missing existsSync into unknown, not a throw', () => {
+      const fs = { ...fakeFs({ markers: { MERGE_HEAD: 'file' } }), existsSync: undefined };
+      const result = probeOperationMarkers(GIT_DIR, { fs });
+      expect(result.state).toBe('unknown');
+      expect(result.operations).toEqual([]);
+      expect(new Set(unknownReasons(result))).toEqual(new Set(['io']));
+    });
+
+    it('turns a throwing existsSync into unknown with its error code', () => {
+      const fs = fakeFs({ markers: { MERGE_HEAD: 'file' } });
+      fs.existsSync = () => {
+        throw fsError('EIO');
+      };
+      const result = probeOperationMarkers(GIT_DIR, { fs });
+      expect(result.state).toBe('unknown');
+      expect(result.unknown[0]).toMatchObject({ marker: 'MERGE_HEAD', reason: 'io', code: 'EIO' });
+    });
+
+    it('turns a statSync that returns undefined for a marker into unknown (inconsistent)', () => {
+      const fs = fakeFs({ markers: { MERGE_HEAD: 'file' } });
+      const stat = fs.statSync;
+      fs.statSync = (path) => (path.endsWith('/MERGE_HEAD') ? undefined : stat(path));
+      const result = probeOperationMarkers(GIT_DIR, { fs });
+      expect(result.operations).toEqual([]);
+      expect(result.unknown[0]).toMatchObject({ marker: 'MERGE_HEAD', reason: 'inconsistent' });
+    });
+
+    it.each([
+      ['undefined', () => undefined],
+      ['null', () => null],
+      ['an object without isDirectory', () => ({})],
+      ['a string', () => 'directory'],
+    ])('turns a git dir statSync returning %s into unknown (inconsistent)', (_label, result) => {
+      const fs = { ...fakeFs(), statSync: result };
+      const probed = probeOperationMarkers(GIT_DIR, { fs });
+      expect(probed.state).toBe('unknown');
+      expect(probed.gitDirStatus).toEqual({ state: 'unknown', reason: 'inconsistent', code: null });
+      expect(probed.operations).toEqual([]);
+    });
+
+    it('turns a throwing isDirectory into unknown (io)', () => {
+      const fs = {
+        ...fakeFs(),
+        statSync: () => ({
+          isDirectory: () => {
+            throw fsError('EIO');
+          },
+        }),
+      };
+      const probed = probeOperationMarkers(GIT_DIR, { fs });
+      expect(probed.gitDirStatus).toEqual({ state: 'unknown', reason: 'io', code: 'EIO' });
+    });
+
+    it.each([
+      ['a non-object fs', 'not-an-fs'],
+      ['a null fs', null],
+    ])('falls back to the real filesystem for %s', (_label, fs) => {
+      const result = probeOperationMarkers('/definitely/not/a/real/git/dir', { fs });
+      expect(result.gitDirStatus).toMatchObject({ state: 'unknown', reason: 'missing', code: 'ENOENT' });
+    });
+
+    it('accepts null options as no options', () => {
+      expect(probeOperationMarkers('/definitely/not/a/real/git/dir', null).state).toBe('unknown');
+    });
+
+    it.each([
+      ['null', null],
+      ['a string', 'MERGE_HEAD'],
+      ['an object', { file: 'MERGE_HEAD' }],
+      ['a number', 7],
+    ])('throws a TypeError for a markers option that is %s', (_label, markers) => {
+      expect(() => probeOperationMarkers(GIT_DIR, { fs: fakeFs(), markers })).toThrow(TypeError);
+    });
+
+    it.each([
+      ['null', null],
+      ['a string', 'MERGE_HEAD'],
+      ['a row with neither file nor dir', { operation: 'merge' }],
+      ['a row with both file and dir', { operation: 'merge', file: 'MERGE_HEAD', dir: 'x' }],
+      ['a row with a non-string name', { operation: 'merge', file: 7 }],
+      ['a row with an empty name', { operation: 'merge', file: '' }],
+    ])('reports %s in the markers table as an unknown row and keeps going', (_label, row) => {
+      const markers = [row, { operation: 'bisect', file: 'BISECT_LOG' }];
+      const result = probeOperationMarkers(GIT_DIR, { fs: fakeFs({ markers: { BISECT_LOG: 'file' } }), markers });
+      expect(result.state).toBe('present');
+      expect(names(result)).toEqual(['BISECT_LOG']);
+      expect(result.unknown).toEqual([
+        {
+          operation: typeof row?.operation === 'string' ? row.operation : null,
+          marker: null,
+          type: null,
+          state: 'unknown',
+          reason: 'inconsistent',
+          code: null,
+        },
+      ]);
+    });
+
+    it('reports a lone malformed row as UNKNOWN overall, never absent', () => {
+      const result = probeOperationMarkers(GIT_DIR, { fs: fakeFs(), markers: [{ operation: 'merge' }] });
+      expect(result.state).toBe('unknown');
     });
   });
 
@@ -369,6 +523,55 @@ describe('probeOperationMarkers against real disposable git repositories', () =>
     unlinkSync(join(gitDirOf(root), 'MERGE_HEAD'));
     const result = expectParity(root, ['AUTO_MERGE']);
     expect(result.operations[0]).toEqual({ operation: null, marker: 'AUTO_MERGE', type: 'file', state: 'present' });
+  });
+
+  /**
+   * Permission controls need a user who can actually be denied. Root bypasses mode bits
+   * and win32 has no POSIX modes, so those runs return early at RUNTIME instead of
+   * using `skipIf(win32)`: the early return is the explicit self-skip.
+   */
+  const canBeDenied = () => process.platform !== 'win32' && process.getuid?.() !== 0;
+
+  /** Run `fn` with the git directory at `mode`, and ALWAYS put it back before cleanup. */
+  function withGitDirMode(gitDir, mode, fn) {
+    chmodSync(gitDir, mode);
+    try {
+      return fn();
+    } finally {
+      chmodSync(gitDir, 0o700);
+    }
+  }
+
+  it('chmod 400 on the git dir of a merge in progress makes every marker UNKNOWN (permission)', () => {
+    if (!canBeDenied()) return; // self-skip: root or win32 cannot be denied by mode bits
+    const root = conflictingRepo();
+    git(root, ['merge', 'side'], { allowFailure: true });
+    const gitDir = gitDirOf(root);
+    withGitDirMode(gitDir, 0o400, () => {
+      const result = probeOperationMarkers(gitDir);
+      expect(result.gitDirStatus.state).toBe('readable'); // listing needs only read
+      expect(result.operations).toEqual([]);
+      expect(result.state).toBe('unknown');
+      expect(result.unknown.length).toBe(OPERATION_MARKERS.length + 1);
+      expect(result.unknown.every((entry) => entry.reason === 'permission' && entry.code === 'EACCES')).toBe(true);
+      // The bug being fixed: the legacy probe calls this directory clean.
+      expect(readOperations(gitDir)).toEqual([]);
+    });
+  });
+
+  it('chmod 100 on the git dir of a merge in progress still reports MERGE_HEAD present', () => {
+    if (!canBeDenied()) return; // self-skip: root or win32 cannot be denied by mode bits
+    const root = conflictingRepo();
+    git(root, ['merge', 'side'], { allowFailure: true });
+    const gitDir = gitDirOf(root);
+    withGitDirMode(gitDir, 0o100, () => {
+      const result = probeOperationMarkers(gitDir);
+      expect(result.gitDirStatus).toEqual({ state: 'unknown', reason: 'permission', code: 'EACCES' });
+      expect(strip(result)).toEqual(legacy(gitDir));
+      expect(names(result)).toEqual(['MERGE_HEAD']);
+      expect(result.state).toBe('present');
+      expect(result.unknown.every((entry) => entry.reason === 'git-dir-unreadable')).toBe(true);
+    });
   });
 
   it('reports UNKNOWN, not absent, for a real git dir that does not exist', () => {
