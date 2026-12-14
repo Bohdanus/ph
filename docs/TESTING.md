@@ -271,9 +271,22 @@ restores both entry points, so use `npm run nohooks` for every install that shou
 out. To restore the gates now, run `npm run prepare`.
 
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
-  `node scripts/stale-branch-files.mjs` and then `npm run gate:push`. Keep the gate line last in
-  each of those two; `pre-commit`'s
+  `node scripts/stale-branch-files.mjs`, then the pass-stamp check below, then `npm run gate:push`.
+  Keep the gate line last in each of those two; `pre-commit`'s
   first two steps are guards.
+
+- **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
+  `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
+  directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every commit has a tree
+  with a fresh stamp ends in the hook without re-running the suite: that is the mirror push right after the
+  origin push of the same commit, or a repeat push after a network failure. A stamp is valid for two hours,
+  for the same platform, architecture and Node major version, and for the same gate definition
+  (`PUSH_GATE_COMMANDS`). It is never written when the checkout had uncommitted changes at the start or end of
+  the gate, or when HEAD moved. Anything else (no stamp, another tree, an older stamp, a deletion-only push)
+  runs the gate exactly as before; `PH_PUSH_GATE_FORCE=1` always runs it. The stamp is a convenience for
+  one machine, not a security boundary: it cannot stop `--no-verify`, and it does not make the gate test the
+  pushed commit when that is not the checked-out one (the gate has always tested the working tree). See
+  `scripts/lib/push-gate-stamp.mjs`.
 
 - The commit and push gates buffer successful subprocess output. Lint, typecheck, build,
   and unit-test output is replayed on failure, so a successful hook stays silent without
