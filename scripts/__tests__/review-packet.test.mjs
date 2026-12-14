@@ -421,15 +421,27 @@ describe('second review: header anchors, overlapping anchors, families, bounded 
   });
 
   it('a garbled megabyte of braces is scanned in bounded time and yields no answer', () => {
-    // The work is fixed by construction: at most MAX_SCAN_CHARS x MAX_SCAN_STARTS (about 16 million) steps, which costs
-    // roughly 0.1 s for this whole body on a laptop and does not grow with the input. Scanning the megabyte without that
-    // cap is about 5e11 steps, minutes. 10 s keeps a wide margin over a loaded shared runner (CI took 2.09 s for this
-    // body once, about 20x the local cost) and still sits more than 100x below an unbounded scan. The two pins that
-    // follow check the mechanism exactly, with no clock.
-    const started = Date.now();
-    expect(extractJsonObjects('{'.repeat(1_000_000))).toEqual([]);
-    expect(extractJsonObjects('{"a":'.repeat(200_000))).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(10_000);
+    // The work is capped by construction (MAX_SCAN_CHARS x MAX_SCAN_STARTS, about 16 million steps, roughly 40 ms), so a
+    // megabyte must cost the same as a window-sized input. Comparing the two in one process, best of five, does not
+    // depend on how fast or how loaded the runner is (CI once took 2.09 s for what costs about 0.1 s here, so an absolute
+    // 2 s bound flaked), yet any cost that grows with the input (a dropped window, a quadratic rescan) multiplies the
+    // ratio. The exact limits themselves are pinned without a clock in the two tests below.
+    const best = (run) => {
+      let fastest = Infinity;
+      for (let i = 0; i < 5; i += 1) {
+        const started = process.hrtime.bigint();
+        expect(run()).toEqual([]);
+        fastest = Math.min(fastest, Number(process.hrtime.bigint() - started) / 1e6);
+      }
+      return fastest;
+    };
+    const windowSized = best(() => extractJsonObjects('{'.repeat(2 * MAX_SCAN_CHARS)));
+    const megabyte = best(() => extractJsonObjects('{'.repeat(1_000_000)));
+    const megabyteOfObjects = best(() => extractJsonObjects('{"a":'.repeat(200_000)));
+    expect(megabyte).toBeLessThan(windowSized * 5 + 100);
+    expect(megabyteOfObjects).toBeLessThan(windowSized * 5 + 100);
+    // Backstop for a regression that slows both: an unbounded scan of the megabyte is minutes.
+    expect(megabyte).toBeLessThan(10_000);
   });
 
   it('scans only the last MAX_SCAN_CHARS characters, exactly', () => {
