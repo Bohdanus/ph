@@ -47,6 +47,17 @@ export type Stabilizer = {
   windowSize: () => number;
 };
 
+/**
+ * A moving-window stabilizer that resamples a pointer stream to one dab per `intervalMs`.
+ *
+ * CLOCK SAMPLES. `push` and `tick` take an optional time `t`. A time that is not a finite number (NaN, +-Infinity)
+ * is never used to move the cadence: it falls back to the clock (`options.now`), the same source an omitted time
+ * uses; and if the clock itself is not finite there is no usable time at all. Then a push still buffers its sample
+ * (the position is good) but does not anchor the cadence, so the first usable tick emits and later ones follow the
+ * interval from there (aligned to multiples of it); and a tick emits nothing and changes nothing. A finite pair of
+ * times whose difference overflows (a time near -MAX_VALUE then one near MAX_VALUE) is one long gap: one dab, and
+ * the cadence re-anchors at that time. Coordinates are not touched here (see the non-finite coordinate tests).
+ */
 export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer => {
   const {
     smoothingPercent = 0,
@@ -84,9 +95,17 @@ export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer =>
     return { x: sumX / count, y: sumY / count };
   };
 
-  const push = (sample: Point, t: number = now()) => {
-    if (!started) {
-      lastEmit = t - interval;
+  /** A finite time: the explicit one, else the clock's; null when neither is finite. The clock is read at most once. */
+  const usableTime = (t?: number): number | null => {
+    if (t !== undefined && Number.isFinite(t)) return t;
+    const fromClock = now();
+    return Number.isFinite(fromClock) ? fromClock : null;
+  };
+
+  const push = (sample: Point, t?: number) => {
+    const time = usableTime(t);
+    if (!started && time !== null) {
+      lastEmit = time - interval;
       started = true;
     }
     buffer.push({ x: sample.x, y: sample.y });
@@ -94,11 +113,15 @@ export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer =>
     lastSample = { x: sample.x, y: sample.y };
   };
 
-  const tick = (t: number = now()): Point[] => {
+  const tick = (t?: number): Point[] => {
     if (buffer.length === 0) return [];
-    const elapsed = t - lastEmit;
+    const time = usableTime(t);
+    if (time === null) return [];
+    const elapsed = time - lastEmit;
     if (elapsed < interval) return [];
-    lastEmit = t - (elapsed % interval);
+    // `elapsed` is finite or +Infinity here (both times are finite, so it is never NaN): an overflowing gap is one dab
+    // and re-anchors, because Infinity % interval is NaN and would poison the cadence for good.
+    lastEmit = Number.isFinite(elapsed) ? time - (elapsed % interval) : time;
     return [mean()];
   };
 
