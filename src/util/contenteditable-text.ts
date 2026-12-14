@@ -20,10 +20,16 @@
  * text node, inserted at a `Range`, is the whole discipline.
  */
 export function insertPlainTextAtCaret(host: HTMLElement, text: string): string {
-  const selection = typeof window === 'undefined' ? null : window.getSelection();
+  // The selection is the host's own window's, so a host that lives in another document (an iframe) is edited through
+  // the selection that can actually hold a range inside it.
+  const selection = host.ownerDocument.defaultView?.getSelection() ?? null;
   const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
 
-  if (!range || !host.contains(range.startContainer)) {
+  // BOTH ends of the range must be inside the host. `Range.deleteContents()` deletes whatever lies between the
+  // ends, so a range that starts in the host and ends in a sibling (or the reverse, or that contains the host) would
+  // delete the sibling's text and markup and insert the new text outside the host. Such a range is treated like no
+  // range at all: the text is appended to the host and nothing outside it is touched.
+  if (!range || !host.contains(range.startContainer) || !host.contains(range.endContainer)) {
     host.textContent = `${host.textContent ?? ''}${text}`;
     const end = host.firstChild;
     if (selection && end) {
