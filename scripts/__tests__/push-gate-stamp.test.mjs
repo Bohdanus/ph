@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PUSH_GATE_COMMANDS, runPushGate } from '../gate-push.mjs';
-import { runCheck } from '../push-gate-stamp.mjs';
+import { runCheck } from '../lib/push-gate-stamp-cli.mjs';
 import {
   STAMP_DIRNAME,
   STAMP_MAX_AGE_MS,
@@ -148,6 +148,31 @@ describe('treeOfCommit and snapshotWorktree', () => {
     repo.git('checkout', '--', 'a.txt');
     expect(snapshotWorktree(repo.dir).clean).toBe(true);
     writeFileSync(join(repo.dir, 'new.txt'), 'x\n');
+    expect(snapshotWorktree(repo.dir).clean).toBe(false);
+  });
+
+  it.each([
+    ['assume-unchanged', '--assume-unchanged'],
+    ['skip-worktree', '--skip-worktree'],
+  ])('is not clean when a changed file is hidden from git with %s', (_name, flag) => {
+    const repo = makeRepo();
+    repo.git('update-index', flag, 'a.txt');
+    writeFileSync(join(repo.dir, 'a.txt'), 'changed behind git back\n');
+    expect(repo.git('status', '--porcelain')).toBe(''); // git itself says clean
+    expect(snapshotWorktree(repo.dir).clean).toBe(false);
+    // The gate would run over the hidden change, so no stamp may be written for it.
+    expect(pass(repo).recorded).toBe(false);
+  });
+
+  it('is not clean with an unmerged entry', () => {
+    const repo = makeRepo();
+    repo.git('checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo.dir, 'a.txt'), 'side\n');
+    repo.git('commit', '-qam', 'side');
+    repo.git('checkout', '-q', 'main');
+    writeFileSync(join(repo.dir, 'a.txt'), 'main\n');
+    repo.git('commit', '-qam', 'main');
+    expect(() => repo.git('merge', 'side')).toThrow();
     expect(snapshotWorktree(repo.dir).clean).toBe(false);
   });
 
@@ -305,6 +330,30 @@ describe('checkPush', () => {
     expect(check(repo, []).reuse).toBe(false);
   });
 
+  it('does not let a replace ref make one commit read as another', () => {
+    const repo = makeRepo();
+    pass(repo);
+    const stamped = repo.head();
+    writeFileSync(join(repo.dir, 'evil.txt'), 'not gated\n');
+    repo.git('add', 'evil.txt');
+    repo.git('commit', '-qm', 'different tree');
+    const other = repo.head();
+    repo.git('replace', other, stamped);
+    expect(repo.git('rev-parse', `${other}^{tree}`)).toBe(repo.git('rev-parse', `${stamped}^{tree}`)); // git is fooled
+    expect(treeOfCommit(repo.dir, other)).toBe(repo.git('--no-replace-objects', 'rev-parse', `${other}^{tree}`));
+    expect(check(repo, [other]).reuse).toBe(false);
+    expect(check(repo, [stamped]).reuse).toBe(true);
+  });
+
+  it('refuses a push when any token is not a full object id, even next to a stamped one', () => {
+    const repo = makeRepo();
+    pass(repo);
+    expect(check(repo, [repo.head(), 'garbage']).reuse).toBe(false);
+    expect(check(repo, [repo.head(), '123abc']).reuse).toBe(false);
+    expect(check(repo, [repo.head(), '']).reuse).toBe(false);
+    expect(check(repo, [repo.head(), ZERO]).reuse).toBe(true);
+  });
+
   it('refuses an unknown or malformed pushed id instead of throwing', () => {
     const repo = makeRepo();
     pass(repo);
@@ -357,6 +406,13 @@ describe('runPushGate', () => {
     expect(ran).toEqual(PUSH_GATE_COMMANDS);
     expect(lines[0]).toMatch(/pass recorded for tree/);
     expect(checkPush({ cwd: repo.dir, shas: [repo.head()], gateHash: GATE, env: {} })).toMatchObject({ reuse: true });
+  });
+
+  it('runs every command in the checkout it snapshots', async () => {
+    const repo = makeRepo();
+    const seen = [];
+    await runPushGate({ cwd: repo.dir, run: async (_c, _a, options) => (seen.push(options.cwd), 0), write: () => {} });
+    expect(seen).toEqual(PUSH_GATE_COMMANDS.map(() => repo.dir));
   });
 
   it('records nothing and returns the failing status when a command fails, and does not run the rest', async () => {
@@ -436,6 +492,32 @@ describe('push-gate-stamp check (CLI)', () => {
     expect(result.stderr).toMatch(/usage: node scripts\/push-gate-stamp\.mjs check/);
   });
 
+  it('exits 1, never 0, when the module is merely imported with no command', () => {
+    const repo = makeRepo();
+    const entry = join(SCRIPTS, 'push-gate-stamp.mjs');
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `await import(${JSON.stringify(entry)})`],
+      {
+        cwd: repo.dir,
+        encoding: 'utf8',
+      }
+    );
+    expect(result.status).toBe(1);
+  });
+
+  it('runCheck answers 1 and says why when the stamp check itself throws', () => {
+    const lines = [];
+    const status = runCheck(['a'.repeat(40)], {
+      write: (line) => lines.push(line),
+      check: () => {
+        throw new Error('boom');
+      },
+    });
+    expect(status).toBe(1);
+    expect(lines.join('\n')).toMatch(/the stamp check failed: boom/);
+  });
+
   it('runCheck returns the exit code and prints through the injected writer', () => {
     const repo = makeRepo();
     const lines = [];
@@ -446,14 +528,14 @@ describe('push-gate-stamp check (CLI)', () => {
 
 describe('.husky/pre-push stamp check', () => {
   /** Runs the tracked hook with `node` and `npm` stubbed; `stampExit` is what the stamp check answers. */
-  function runHook(stdin, stampExit) {
+  function runHook(stdin, stampExit, assertExit = 0) {
     const dir = tempDir('ph-gate-stamp-hook-');
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     const log = join(dir, 'log');
     writeFileSync(
       join(bin, 'node'),
-      `#!/bin/sh\necho "node $*" >> ${JSON.stringify(log)}\ncase "$1" in *push-gate-stamp.mjs) exit ${stampExit};; esac\nexit 0\n`,
+      `#!/bin/sh\necho "node $*" >> ${JSON.stringify(log)}\ncase "$1" in *push-gate-stamp.mjs) exit ${stampExit};; *assert-worktree.mjs) exit ${assertExit};; esac\nexit 0\n`,
       { mode: 0o755 }
     );
     writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "npm $*" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
@@ -473,7 +555,21 @@ describe('.husky/pre-push stamp check', () => {
     expect(status).toBe(0);
     expect(calls[0]).toBe('node scripts/stale-branch-files.mjs');
     expect(calls).not.toContain('npm run --silent gate:push');
-    expect(calls).toHaveLength(2);
+    // The skipped gate's pregate step still runs: a push from the designated main checkout stays refused.
+    expect(calls[2]).toBe('node scripts/assert-worktree.mjs');
+    expect(calls).toHaveLength(3);
+  });
+
+  it('refuses the push when the worktree assertion fails, even with a reusable pass', () => {
+    const { status, calls } = runHook(PUSH, 0, 1);
+    expect(status).not.toBe(0);
+    expect(calls).not.toContain('npm run --silent gate:push');
+  });
+
+  it('counts a last stdin line that has no newline', () => {
+    const noNewline = `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${ZERO}\nrefs/heads/b ${'d'.repeat(40)} refs/heads/b ${ZERO}`;
+    const { calls } = runHook(noNewline, 1);
+    expect(calls[1]).toBe(`node scripts/push-gate-stamp.mjs check ${'a'.repeat(40)} ${'d'.repeat(40)}`);
   });
 
   it('runs the gate when the stamp check fails', () => {

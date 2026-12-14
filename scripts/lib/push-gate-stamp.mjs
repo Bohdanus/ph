@@ -26,9 +26,15 @@ import { join, resolve } from 'node:path';
  *     environment it ran in;
  *   - an age limit: a pass is a short-lived fact about a moving machine, not a permanent one.
  *
- * A stamp is only ever written after a FULL gate pass that started and finished on a clean checkout at
- * one HEAD, so it never vouches for uncommitted files. It is a convenience for one honest machine, not
- * a security boundary: whoever can write the stamp directory can also run `git push --no-verify`.
+ * A stamp is only written after a FULL gate pass that started and finished on a checkout git reports as
+ * clean (no tracked change, no untracked file that is not ignored, no assume-unchanged or skip-worktree
+ * file, which would hide a change from git) at one HEAD. Limits that remain: a gate run that edits a file
+ * and puts it back before it ends cannot be seen, and neither can the state of node_modules or any
+ * unit test that reads live repository state. It is a convenience for one honest machine, not a security
+ * boundary: whoever can write the stamp directory can also run `git push --no-verify`.
+ *
+ * "Every pushed commit" means the tip commit of each pushed ref, which is what git hands the pre-push
+ * hook; the commits between a ref's old and new tip are not checked, and never were by the gate either.
  */
 export const STAMP_VERSION = 1;
 export const STAMP_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -81,16 +87,24 @@ export function judgeStamp(stamp, { treeSha, gateHash, now, environment, maxAgeM
   return { ok: true, ageMs };
 }
 
+// `--no-replace-objects`: a `refs/replace` entry makes one commit read as another, which would let a stamp for
+// the replacement's tree vouch for a commit with a different tree. The buffer is large because `ls-files -v`
+// lists every tracked file.
 function git(cwd, args) {
-  return execFileSync('git', ['--no-optional-locks', ...args], {
+  return execFileSync('git', ['--no-replace-objects', '--no-optional-locks', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 256 * 1024 * 1024,
   }).trim();
 }
 
 function isCommitId(value) {
   return typeof value === 'string' && OBJECT_ID.test(value) && !ZERO_ID.test(value);
+}
+
+function isZeroId(value) {
+  return typeof value === 'string' && OBJECT_ID.test(value) && ZERO_ID.test(value);
 }
 
 /** The tree id of `sha`, or null for a deleted ref (all zeros), a malformed id or an unknown object. */
@@ -116,14 +130,20 @@ export function gitCommonDir(cwd) {
 }
 
 /**
- * HEAD, its tree and whether the checkout is clean (no tracked change and no untracked file that is not
- * ignored). Null when git cannot answer, which callers treat as "do not trust".
+ * HEAD, its tree and whether the checkout is clean (no tracked change, no untracked file that is not ignored,
+ * and no entry git was told to ignore changes to). Null when git cannot answer, which callers treat as
+ * "do not trust".
  */
 export function snapshotWorktree(cwd) {
   try {
     const commitSha = git(cwd, ['rev-parse', '--verify', 'HEAD']);
     const treeSha = git(cwd, ['rev-parse', '--verify', 'HEAD^{tree}']);
-    const clean = git(cwd, ['status', '--porcelain=v1', '--untracked-files=all']) === '';
+    // `ls-files -v` tags a normal entry `H`; assume-unchanged (lowercase), skip-worktree (`S`, also what a
+    // sparse checkout sets) and unmerged (`M`) entries are ones `git status` cannot be trusted about.
+    const hidden = git(cwd, ['ls-files', '-v'])
+      .split('\n')
+      .some((line) => line !== '' && line[0] !== 'H');
+    const clean = !hidden && git(cwd, ['status', '--porcelain=v1', '--untracked-files=all']) === '';
     return { commitSha, treeSha, clean };
   } catch {
     return null;
@@ -199,6 +219,10 @@ export function checkPush({
   env = process.env,
 }) {
   if (env.PH_PUSH_GATE_FORCE === '1') return { reuse: false, reason: 'PH_PUSH_GATE_FORCE=1 asks for a full gate run' };
+  // Git only ever hands over full object ids, the all-zero one for a deleted ref. Any other token means
+  // something other than git is driving this, and every doubt answers no.
+  const malformed = shas.find((sha) => !isCommitId(sha) && !isZeroId(sha));
+  if (malformed !== undefined) return { reuse: false, reason: 'a pushed id is not a full object id' };
   const commits = [...new Set(shas.filter(isCommitId))];
   if (commits.length === 0) return { reuse: false, reason: 'the push carries no commit to vouch for' };
   const commonDir = gitCommonDir(cwd);

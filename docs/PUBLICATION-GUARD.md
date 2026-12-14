@@ -68,8 +68,9 @@ Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_P
   pre-push hook only requires the protected heavy slot. Publication must go through `publish-main.mjs` /
   `mirror-ff.mjs`. Making the hook consult the lease needs a hand-off token so the publisher does not deadlock on its
   own lease: a follow-up.
-- `publish-main` pushes with the real hooks, so each leg runs `gate:push`. The CI decision is taken once before the
-  first push; the second leg can start later. A deferred mirror leg returns `MIRROR-PENDING` (exit 75), never a silent
+- `publish-main` pushes with the real hooks, so the first leg runs `gate:push`; the second leg reuses that pass when its
+  commit has the same tree and the pass stamp is still fresh (`docs/TESTING.md`, "The push gate is not run twice for one
+  tree"), and otherwise runs it too. The CI decision is taken once before the first push; the second leg can start later. A deferred mirror leg returns `MIRROR-PENDING` (exit 75), never a silent
   split.
 - The lease is per clone (git common dir). A killed publisher's lease is released at once (dead pid); a live holder is
   never displaced. PID reuse by an unrelated live process would hold it until that process exits.

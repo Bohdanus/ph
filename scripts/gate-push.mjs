@@ -27,7 +27,7 @@ export async function runPushGate({
   // The state the gate starts from: a pass is stamped only if the checkout was clean here and is at the end.
   const before = snapshotWorktree(cwd);
   for (const [command, args] of commands) {
-    const status = await run(command, args, { env });
+    const status = await run(command, args, { env, cwd });
     if (status !== 0) return Number.isInteger(status) && status > 0 && status <= 255 ? status : 1;
   }
   const stamp = recordPass({ cwd, before, gateHash: gateDefinitionHash(commands) });
