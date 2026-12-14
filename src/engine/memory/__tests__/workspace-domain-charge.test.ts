@@ -214,6 +214,50 @@ describe('planDomainCharge: unknown and malformed are explicit', () => {
       code: 'unreadable-input',
     });
   });
+
+  it('a thrown error that is itself hostile (its message throws, or is not a string) is still an invalid result', () => {
+    const messageGetterThrows = Object.defineProperty(new Error('x'), 'message', {
+      get(): never {
+        throw new Error('the message getter threw');
+      },
+    });
+    const messageStringifyThrows = Object.defineProperty(new Error('x'), 'message', {
+      value: {
+        toString(): never {
+          throw new Error('toString threw');
+        },
+      },
+    });
+    for (const thrown of [messageGetterThrows, messageStringifyThrows]) {
+      const hostile = {
+        get existing(): never {
+          throw thrown;
+        },
+        requests: [],
+        limits: { cpu: 1 },
+      };
+      expect(planDomainCharge(hostile as unknown as DomainChargeInput)).toEqual({
+        kind: 'invalid',
+        code: 'unreadable-input',
+        message: 'input could not be read',
+      });
+    }
+    // Thrown values that are not errors at all.
+    for (const thrown of ['a string', null, undefined, 7]) {
+      const hostile = {
+        get existing(): never {
+          throw thrown;
+        },
+        requests: [],
+        limits: { cpu: 1 },
+      };
+      expect(planDomainCharge(hostile as unknown as DomainChargeInput)).toMatchObject({
+        kind: 'invalid',
+        code: 'unreadable-input',
+        message: 'input could not be read',
+      });
+    }
+  });
 });
 
 describe('planDomainCharge: overflow', () => {
@@ -234,6 +278,37 @@ describe('planDomainCharge: overflow', () => {
       code: 'overflow',
     });
     expect(plan([], { combined: MAX }, { kind: 'vector', vector: { cpu: MAX, gpu: 1 } } as never)).toMatchObject({
+      kind: 'invalid',
+      code: 'overflow',
+    });
+  });
+
+  it('the combined total AFTER the request overflows while every domain after it is a safe integer: overflow, not exceeds', () => {
+    // existing cpu MAX - 5 plus a gpu request of 10: cpu stays safe, gpu is 10, but cpu + gpu is MAX + 5.
+    expect(plan([entry('g', 'gpu', 10)], { combined: MAX }, inventory(entry('a', 'cpu', MAX - 5)))).toMatchObject({
+      kind: 'invalid',
+      code: 'overflow',
+    });
+    expect(plan([entry('c', 'cpu', 10)], { combined: MAX }, inventory(entry('b', 'gpu', MAX - 5)))).toMatchObject({
+      kind: 'invalid',
+      code: 'overflow',
+    });
+    expect(
+      plan([entry('g', 'gpu', 10)], { combined: MAX }, { kind: 'vector', vector: { cpu: MAX - 5, gpu: 0 } } as never)
+    ).toMatchObject({ kind: 'invalid', code: 'overflow' });
+    // One byte less and it is exactly representable, so it is judged against the limit instead.
+    expect(plan([entry('g', 'gpu', 5)], { combined: MAX }, inventory(entry('a', 'cpu', MAX - 5)))).toMatchObject({
+      kind: 'fits',
+      after: { combined: MAX },
+    });
+  });
+
+  it('the requested bytes alone overflow the combined total although each domain is safe: overflow', () => {
+    expect(plan([entry('x', 'cpu', MAX), entry('y', 'gpu', 1)], { combined: MAX }, inventory())).toMatchObject({
+      kind: 'invalid',
+      code: 'overflow',
+    });
+    expect(plan([entry('x', 'cpu', MAX), entry('y', 'gpu', MAX)], { cpu: MAX }, inventory())).toMatchObject({
       kind: 'invalid',
       code: 'overflow',
     });
@@ -278,6 +353,132 @@ describe('planDomainCharge: input is untouched, results are frozen, a plan is no
       expect(Object.isFrozen(result.after)).toBe(true);
     }
     expect(Object.isFrozen(exceeds.kind === 'exceeds' && exceeds.exceeded)).toBe(true);
+  });
+});
+
+describe('planDomainCharge: results are frozen at every level', () => {
+  it('a fitting plan: the plan, its three totals and its three lists', () => {
+    // a is shared, n is repeated, and the request grows only gpu, so cpu stays "already over" without blame.
+    const fits = valid(
+      plan([entry('a', 'cpu', 100), entry('n', 'gpu', 1), entry('n', 'gpu', 1)], { cpu: 10, combined: 1000 })
+    );
+    expect(fits).toMatchObject({ kind: 'fits', shared: ['a'], merged: ['n'], alreadyOver: ['cpu'] });
+    for (const [name, value] of Object.entries({
+      plan: fits,
+      existing: fits.existing,
+      delta: fits.delta,
+      after: fits.after,
+      shared: fits.shared,
+      merged: fits.merged,
+      alreadyOver: fits.alreadyOver,
+    })) {
+      expect(Object.isFrozen(value), name).toBe(true);
+    }
+  });
+
+  it('an exceeding plan: the list of exceeded domains and every entry in it', () => {
+    const exceeds = valid(
+      plan([entry('c', 'cpu', 500), entry('d', 'gpu', 500)], { cpu: 200, gpu: 200, combined: 300 })
+    );
+    expect(exceeds.kind === 'exceeds' && exceeds.exceeded.map((e) => e.domain)).toEqual(['cpu', 'gpu', 'combined']);
+    if (exceeds.kind !== 'exceeds') throw new Error('expected exceeds');
+    expect(Object.isFrozen(exceeds.exceeded)).toBe(true);
+    for (const exceeded of exceeds.exceeded) expect(Object.isFrozen(exceeded), exceeded.domain).toBe(true);
+    expect(Object.isFrozen(exceeds.alreadyOver)).toBe(true);
+  });
+
+  it('a refusal, with and without ids: the result and its id list', () => {
+    const conflict = plan([entry('a', 'gpu', 100)], { combined: 1000 });
+    expect(conflict).toMatchObject({ kind: 'invalid', code: 'conflicting-identity', ids: ['a'] });
+    expect(Object.isFrozen(conflict)).toBe(true);
+    expect(Object.isFrozen(conflict.kind === 'invalid' && conflict.ids)).toBe(true);
+    const noLimits = plan([], {});
+    expect(noLimits).toMatchObject({ kind: 'invalid', code: 'invalid-limits' });
+    expect(Object.isFrozen(noLimits)).toBe(true);
+    const overflow = plan([entry('big', 'cpu', 1)], { combined: MAX }, inventory(entry('a', 'cpu', MAX)));
+    expect(overflow).toMatchObject({ kind: 'invalid', code: 'overflow' });
+    expect(Object.isFrozen(overflow)).toBe(true);
+  });
+});
+
+describe('planDomainCharge: only OWN properties are input, at every level', () => {
+  /** A copy of `value` whose `key` is inherited from a prototype instead of owned. */
+  const inheriting = <T extends object>(value: T, key: string): T => {
+    const { [key]: moved, ...rest } = value as Record<string, unknown>;
+    return Object.assign(Object.create({ [key]: moved }), rest) as T;
+  };
+  const base = { id: 'x', domain: 'cpu', bytes: 5 };
+
+  it.each([
+    ['id', 'invalid-request'],
+    ['domain', 'unknown-domain'],
+    ['bytes', 'unknown-cost'],
+  ])('a request entry whose %s is inherited is refused as %s', (key, code) => {
+    expect(plan([inheriting(base, key) as never], { combined: 1000 })).toMatchObject({ kind: 'invalid', code });
+  });
+
+  it.each([
+    ['id', 'invalid-existing'],
+    ['domain', 'unknown-domain'],
+    ['bytes', 'unknown-cost'],
+  ])('an inventory entry whose %s is inherited is refused as %s', (key, code) => {
+    expect(plan([], { combined: 1000 }, inventory(inheriting(base, key) as never))).toMatchObject({
+      kind: 'invalid',
+      code,
+    });
+  });
+
+  it.each(['cpu', 'gpu'])(
+    'a vector whose %s is inherited is refused, as the existing charge and inside an inventory',
+    (key) => {
+      const vector = inheriting({ cpu: 0, gpu: 0 }, key);
+      expect(plan([], { combined: 1000 }, { kind: 'vector', vector } as never)).toMatchObject({
+        kind: 'invalid',
+        code: 'invalid-existing',
+      });
+      expect(plan([], { combined: 1000 }, { kind: 'inventory', entries: [], vector } as never)).toMatchObject({
+        kind: 'invalid',
+        code: 'invalid-existing',
+      });
+    }
+  );
+
+  it('an inventory whose entries are inherited is refused, and an inherited vector is ignored like an absent one', () => {
+    const existing = { kind: 'inventory', entries: [entry('a', 'cpu', 100)], vector: { cpu: 7, gpu: 7 } };
+    expect(plan([], { combined: 1000 }, inheriting(existing, 'entries') as never)).toMatchObject({
+      kind: 'invalid',
+      code: 'invalid-existing',
+    });
+    // The inherited vector would be a vector-mismatch if it were read.
+    expect(valid(plan([], { combined: 1000 }, inheriting(existing, 'vector') as never)).existing).toEqual({
+      cpu: 100,
+      gpu: 0,
+      combined: 100,
+    });
+  });
+
+  it('a vector existing charge whose vector is inherited is refused', () => {
+    const existing = inheriting({ kind: 'vector', vector: { cpu: 1, gpu: 2 } }, 'vector');
+    expect(plan([], { combined: 1000 }, existing as never)).toMatchObject({
+      kind: 'invalid',
+      code: 'invalid-existing',
+    });
+  });
+
+  it.each([
+    ['existing', 'invalid-existing'],
+    ['requests', 'invalid-request'],
+    ['limits', 'invalid-limits'],
+  ])('an input whose %s is inherited is refused as %s', (key, code) => {
+    const input = { existing: live(), requests: [], limits: { cpu: 1 } };
+    expect(planDomainCharge(inheriting(input, key) as never)).toMatchObject({ kind: 'invalid', code });
+  });
+
+  it.each(['cpu', 'gpu', 'combined'])('an inherited %s limit is not a limit', (key) => {
+    // Each case asks for far more than the (inherited) limit of 1 allows, under a generous owned one.
+    const generous = { cpu: 1_000_000, gpu: 1_000_000, combined: 1_000_000 };
+    const limits = inheriting({ ...generous, [key]: 1 }, key);
+    expect(valid(plan([entry('c', 'cpu', 500), entry('d', 'gpu', 500)], limits)).kind).toBe('fits');
   });
 });
 
