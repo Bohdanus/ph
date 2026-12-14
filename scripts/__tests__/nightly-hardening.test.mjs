@@ -774,6 +774,16 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
       expect(f.log).toContain('group:777:SIGKILL'); // it tried to finish the job before giving up
     });
 
+    it('a poll delayed past the drain deadline still sends the SIGKILL before reporting the group alive', async () => {
+      // A loaded runner can delay the next poll beyond the whole grace. The kill must not depend on a poll landing
+      // inside the second half of the window: pollMs here is longer than drainGraceMs, so exactly one poll happens
+      // before the deadline and the next one is already late.
+      const f = fake({ closeOn: 'SIGTERM', groupSurvives: 777, options: { drainGraceMs: 40, pollMs: 120 } });
+      const result = await runThroughHeavySlot('x', ['y'], f.options);
+      expect(result).toMatchObject({ timedOut: true, drained: false });
+      expect(f.log).toContain('group:777:SIGKILL');
+    });
+
     it('a heavy-slot record that outlives the wrapper means protection was not released', async () => {
       const f = fake({ closeOn: 'SIGTERM', holderSurvives: true });
       const result = await runThroughHeavySlot('x', ['y'], f.options);
