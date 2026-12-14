@@ -526,7 +526,8 @@ const REVIEWED = {
     patterns: '',
   },
   'process-identity.test.mjs': {
-    scope: 'Unit tests with mocked procfs; no actual filesystem mutations, subprocesses, or database access.',
+    scope:
+      'Unit tests with mocked procfs and injected runners; the one real-runtime smoke test runs the lookup (read-only procfs or one bounded ps/PowerShell query) through an observer that only records what the runner returned, and nothing is written.',
     patterns: '',
   },
   'windows-process-tree.test.mjs': {
