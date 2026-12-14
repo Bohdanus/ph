@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseArgs, publishMain } from '../publish-main.mjs';
+import { describeError, describeOutcome, describeTransport, parseArgs, publishMain } from '../publish-main.mjs';
 import { OUTCOME } from '../lib/publication-guard.mjs';
 
 /** A guard that never touches the network or the lease: the existing cases are about the push protocol. */
@@ -71,7 +71,10 @@ function createHarness({
     return { status: ancestryPairs.has(`${args[2]}:${args[3]}`) ? 0 : 1, stdout: '', stderr: '' };
   };
 
-  return { calls, fetchedRefs, git, gitResult, pushes, remoteTips, guard: readyGuard };
+  // No ssh here: the unit harness has no transport to resolve. scripts/__tests__/publish-main-ssh.test.mjs runs the real one.
+  const keepalive = () => ({ applied: false, code: 'unit-harness', reason: 'the unit harness has no ssh transport' });
+
+  return { calls, fetchedRefs, git, gitResult, pushes, remoteTips, guard: readyGuard, keepalive };
 }
 
 describe('parseArgs', () => {
@@ -177,5 +180,135 @@ describe('publishMain', () => {
     );
     expect(harness.pushes.map(({ remote }) => remote)).toEqual(['origin']);
     expect(harness.remoteTips).toEqual({ origin: REVIEWED, mirror: ADVANCED });
+  });
+});
+
+describe('the SSH keepalive hand-off (PEWORK-268)', () => {
+  /** A harness whose git records the options of every call, and a keepalive that records what it was asked. */
+  const recording = (keepalive) => {
+    const harness = createHarness();
+    const seen = [];
+    const asked = [];
+    const git = (args, options) => {
+      seen.push({ args, options });
+      return harness.git(args, options);
+    };
+    return {
+      harness,
+      seen,
+      asked,
+      dependencies: { ...harness, git, keepalive: (...a) => (asked.push(a.join(':')), keepalive(...a)) },
+    };
+  };
+  const remoteOf = (args) =>
+    args[0] === 'push' ? args[1] : args[0] === 'ls-remote' ? args[2] : args[0] === 'fetch' ? args[3] : null;
+  const plan = (remote, operation) => ({
+    applied: true,
+    source: 'default',
+    added: ['ServerAliveInterval=15'],
+    env: { GIT_SSH_COMMAND: `ssh ${operation}` },
+  });
+
+  it('gives origin ls-remote, fetch and push the planned environment merged over the one it was given, and nothing else anything', async () => {
+    const { seen, asked, dependencies } = recording(plan);
+
+    await publishMain(REVIEWED, { cwd: '/repo', env: { PATH: '/p' }, dependencies });
+
+    const remoteCalls = seen.filter(({ args }) => remoteOf(args) !== null);
+    expect(remoteCalls.length).toBeGreaterThan(6);
+    for (const { args, options } of remoteCalls) {
+      const remote = remoteOf(args);
+      if (remote === 'mirror') {
+        expect(options, args.join(' ')).toEqual({ cwd: '/repo' });
+      } else {
+        const operation = args[0] === 'push' ? 'push' : 'fetch';
+        expect(options, args.join(' ')).toEqual({
+          cwd: '/repo',
+          env: { PATH: '/p', GIT_SSH_COMMAND: `ssh ${operation}` },
+        });
+      }
+    }
+    for (const { args, options } of seen.filter(({ args }) => remoteOf(args) === null)) {
+      expect(options.env, args.join(' ')).toBeUndefined();
+    }
+    // Resolved once per operation, never for the mirror, however many calls follow.
+    expect(asked.sort()).toEqual(['origin:fetch', 'origin:push']);
+  });
+
+  it('leaves every call as it was when nothing applies', async () => {
+    const { seen, dependencies } = recording(() => ({ applied: false, code: 'not-ssh-url', reason: 'x' }));
+
+    const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies });
+
+    for (const { options } of seen) expect(options).toEqual({ cwd: '/repo' });
+    expect(result.transport).toEqual({
+      origin: {
+        fetch: { applied: false, code: 'not-ssh-url', reason: 'x' },
+        push: { applied: false, code: 'not-ssh-url', reason: 'x' },
+      },
+    });
+  });
+
+  it('never lets a keepalive that cannot be worked out stop a publication', async () => {
+    const { harness, dependencies } = recording(() => {
+      throw new Error('spawn git ENOENT');
+    });
+
+    const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+    expect(result.transport.origin.push).toEqual({ applied: false, code: 'resolve-error', reason: 'spawn git ENOENT' });
+    expect(harness.pushes).toHaveLength(2);
+  });
+
+  it('reports the outcome with the pushes that actually ran, and the phase when there is one', () => {
+    const base = { sha: REVIEWED, reason: 'why' };
+    expect(describeOutcome({ ...base, outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } })).toBe(
+      `PUBLISHED: origin/main and mirror/main at ${REVIEWED} (pushes: origin 1, mirror 1)`
+    );
+    expect(describeOutcome({ ...base, outcome: OUTCOME.BUSY, pushes: { origin: 0, mirror: 0 } })).toBe(
+      `BUSY: why (candidate ${REVIEWED.slice(0, 9)}; pushes: none)`
+    );
+    expect(
+      describeOutcome({
+        ...base,
+        outcome: OUTCOME.DEFERRED,
+        pushes: { origin: 1, mirror: 0 },
+        phase: 'origin-readback-after-push',
+      })
+    ).toBe(
+      `DEFERRED: why (candidate ${REVIEWED.slice(0, 9)}; pushes: origin 1, mirror 0; phase: origin-readback-after-push)`
+    );
+    // A mirror leg that failed after origin was published is not "none".
+    expect(describeOutcome({ ...base, outcome: OUTCOME.MIRROR_PENDING, pushes: { origin: 1, mirror: 1 } })).toContain(
+      'pushes: origin 1, mirror 1'
+    );
+  });
+
+  it('reports an error as one line, with the phase when it names one', () => {
+    const phased = Object.assign(new Error('origin push failed'), { phase: 'origin-push' });
+    expect(describeError(phased)).toBe('publish-main: [origin-push] origin push failed');
+    expect(describeError(new Error('plain'))).toBe('publish-main: plain');
+    expect(describeError('text')).toBe('publish-main: text');
+    expect(describeError(undefined)).toBe('publish-main: undefined');
+  });
+
+  it('reports the transport on one line, and nothing when origin was never contacted', () => {
+    expect(describeTransport({})).toBeNull();
+    expect(describeTransport(undefined)).toBeNull();
+    expect(
+      describeTransport({
+        origin: {
+          push: {
+            applied: true,
+            source: 'core.sshCommand',
+            added: ['ServerAliveInterval=15', 'ServerAliveCountMax=6'],
+          },
+          fetch: { applied: false, code: 'not-ssh-url', reason: 'x' },
+        },
+      })
+    ).toBe(
+      'ssh keepalive, origin: read not applied (not-ssh-url); push applied (ServerAliveInterval=15, ServerAliveCountMax=6; on core.sshCommand)'
+    );
   });
 });

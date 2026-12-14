@@ -50,6 +50,35 @@ queued-run expiry, so a still-queued run cannot hide outside it.
 Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_POLL_MS`,
 `PH_CI_GUARD_QUIET_MS`.
 
+## The origin transport: SSH keepalives (owner P0, 14 Dec 2026)
+
+`publish-main.mjs` runs every origin SSH operation (`ls-remote`, `fetch`, `push`) with
+`-o ServerAliveInterval=15 -o ServerAliveCountMax=6` appended to the SSH command Git would run anyway
+(`GIT_SSH_COMMAND`, else `core.sshCommand`, else plain `ssh`; the same precedence as Git). Policy and parsing are in
+`scripts/lib/ssh-keepalive.mjs`; the invocation's environment is the only thing that changes, so no user or global
+Git/SSH configuration is read for writing, let alone modified. A dead peer is given up on after 15 x 7 = 105 s; an idle
+but live connection is never closed by this policy.
+
+- Preserved, because the configured command is only ever extended at its end: the ssh binary, `-i` identity, `-F` config
+  file, `ProxyCommand`/`ProxyJump`, host-key options, host aliases, `GIT_SSH_VARIANT`.
+- Left exactly as configured, with the reason in the report: a `GIT_SSH` wrapper program, a command whose program is not
+  OpenSSH `ssh`/`ssh.exe`, a variant other than `ssh`/`auto`, a command a shell would not simply extend (separators,
+  redirects, comments, subshells, an unterminated quote), an empty command, and every non-SSH URL (https, git, file,
+  local path, Windows drive letter).
+- A `ServerAliveInterval`/`ServerAliveCountMax` the command itself already carries is kept; only the missing one is
+  added. An `ssh_config` value is overridden for this one invocation (a command-line `-o` wins in OpenSSH).
+- The URL that decides is the one Git uses for that operation: `git remote get-url --push origin` for the push (so a
+  `pushurl` and `insteadOf` count) and `git remote get-url origin` for the reads. The mirror is never touched.
+- On a drop the origin ref is read back once and decides: accepted (carry on to the mirror, no second push), unchanged
+  or moved (the existing errors, now with the sanitized Git text and the phase), or unreadable: `DEFERRED` (exit 75) with
+  the pushes that ran, `origin: null` and the phase `origin-readback-after-push`. No retry happens inside the command; a
+  rerun reads the live tips first, so an accepted origin update is never replayed.
+- The outcome line is followed by `ssh keepalive, origin: read applied (...); push applied (...; on default)` or the
+  reason it was not applied. The transport report never contains the command itself.
+
+The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
+AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.
+
 ## Tests (real entrypoints, counters)
 
 - `scripts/__tests__/publication-guard.test.mjs`: the real `publishMain` against disposable bare origin and
@@ -60,6 +89,12 @@ Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_P
 - `scripts/__tests__/ph-heavy-protection.test.mjs`: the real `ph-heavy.mjs` and real lock with a counting
   command: zero starts when the lock is unavailable or the slot stays busy; controls prove non-publishing runs
   are unchanged; the hook marks only `main` pushes.
+- `scripts/__tests__/publish-main-ssh.test.mjs`: the real `publishMain` and real Git against disposable bare repos
+  reached through scp-style SSH URLs and a stub `ssh` on PATH that logs its argv and can drop the connection before or
+  after the ref update or fail reads (POSIX only). Covers the argv of every origin and mirror call, a configured
+  command and `core.sshCommand`, a `GIT_SSH` wrapper, non-SSH origin, push URL versus fetch URL, `insteadOf`, a drop
+  before and after the update, an unreadable origin after the push (unknown: deferred, one push, no mirror push) and the
+  rerun that follows. `ssh-keepalive.test.mjs` is the policy on every platform.
 - `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs`, `ci-push-guard.test.mjs`.
 
 ## Known limits (recorded by the independent review, not hidden)
@@ -78,6 +113,9 @@ Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_P
   guard stays `DEFERRED` (fail closed) until an owner decides.
 - An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot, except on the whole-suite labels (`gate:push`, `test`, `test:e2e:unit`, `test:e2e:unit:coverage`): there it is believed only if a live `suite` holder is an ancestor process (docs/TESTING.md, whole-suite exclusion).
 - `mirror-ff --remote <other>` still reads the CI of the hard-coded mirror repository.
+- The keepalive covers `publish-main.mjs` only. `mirror-ff.mjs` still sets `GIT_SSH_COMMAND` to a fixed
+  `ssh -o ServerAliveInterval=30`, which replaces a configured `core.sshCommand`/`GIT_SSH`; it is the mirror's own tool
+  and was left alone. A failed readback after the MIRROR push still throws instead of deferring.
 - **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
   darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs
   unprotected there, exactly as before; a main publication (`PH_HEAVY_REQUIRE_PROTECTION=1`) is `DEFERRED` (exit 75, zero

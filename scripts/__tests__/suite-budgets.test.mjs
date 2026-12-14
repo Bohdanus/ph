@@ -125,6 +125,7 @@ const BUDGETED = [
   'suite-exclusion.test.mjs',
   'ph-lock.test.mjs',
   'publication-guard.test.mjs',
+  'publish-main-ssh.test.mjs',
   'quiet-command.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'reference-transaction.test.mjs',
