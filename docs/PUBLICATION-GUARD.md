@@ -158,6 +158,11 @@ AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text an
   starts), which is the intended fail-closed outcome, not a defect. The hosted Windows failures of PEWORK-268 (CI #365,
   three `ph-heavy-protection` tests) were tests that assumed a real holder; they are now skipped where the facility does
   not exist, and a simulated-win32 test proves the deferral on every platform.
+- **What the Windows runner does and does not show for the SSH policy.** `publish-main-ssh.test.mjs` (the stub `ssh`, the
+  real publisher over SSH remotes, and the real-OpenSSH oracle) is POSIX-only. Its Windows skips are declared one per
+  `describe` and counted in `e2e-timeout-contract.test.mjs`, so a new skip cannot appear unannounced; a skipped test is
+  not Windows evidence. What does run on Windows is the pure keepalive module test and the publisher unit test. No part of
+  the SSH policy has been exercised end to end on native Windows, and none is claimed.
 
 ## Not covered (needs the publisher host)
 
