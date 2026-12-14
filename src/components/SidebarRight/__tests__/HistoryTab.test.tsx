@@ -13,6 +13,7 @@ import {
 import {
   NEW_LAYER_ACTION,
   RENAME_LAYER_ACTION,
+  SELECTION_ACTION,
   SET_LAYER_OPACITY_ACTION,
   TOOL_ACTION,
   HIDE_LAYER_ACTION,
@@ -187,6 +188,40 @@ describe('HistoryTab', () => {
   it('keeps regular history rows text-only', () => {
     render(<HistoryTab />);
     expect(screen.queryByTestId('layer-thumbnail')).toBeNull();
+  });
+
+  it('gives selection changes meaningful history titles', () => {
+    expect(
+      getHistoryItemTitle(
+        createMockHistoryItem({
+          actionName: SELECTION_ACTION,
+          args: {
+            previousSelectionState: { selections: [{ id: 'selection-1' }], activeSelectionId: 'selection-1' },
+            nextSelectionState: { selections: [], activeSelectionId: null },
+          },
+        })
+      )
+    ).toBe('deselect');
+    expect(
+      getHistoryItemTitle(
+        createMockHistoryItem({
+          actionName: SELECTION_ACTION,
+          args: {
+            previousSelectionState: { selections: [], activeSelectionId: null },
+            nextSelectionState: { selections: [{ id: 'selection-1' }], activeSelectionId: 'selection-1' },
+          },
+        })
+      )
+    ).toBe('change selection');
+  });
+
+  it.each([
+    ['args are absent', undefined],
+    ['the next snapshot is absent', {}],
+    ['the next snapshot is not an object', { nextSelectionState: 42 }],
+    ['the next snapshot has no selection list', { nextSelectionState: {} }],
+  ] as const)('uses the generic title when %s', (_case, args) => {
+    expect(getHistoryItemTitle(createMockHistoryItem({ actionName: SELECTION_ACTION, args }))).toBe('selection');
   });
 
   it('gives opacity changes a meaningful history title', () => {
