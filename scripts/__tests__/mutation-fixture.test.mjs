@@ -24,7 +24,7 @@ import {
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   disposeFixture,
@@ -37,6 +37,9 @@ import {
   verifyIsolation,
   withMutationFixture,
 } from '../lib/mutation-fixture.mjs';
+
+// Spawning git and Node against disposable repositories is bounded by spawn cost, so the budget is declared here.
+vi.setConfig({ testTimeout: 60_000 });
 
 const made = [];
 const temp = (label) => {
