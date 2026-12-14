@@ -35,6 +35,7 @@ const KNOT_X_EPSILON = 1e-9;
 /** Fritsch–Carlson limiter radius: alpha^2 + beta^2 must not exceed this squared. */
 const FRITSCH_CARLSON_RADIUS = 3;
 const LUMINANCE_EPSILON = 1e-12;
+const LUT_TOO_SHORT_MESSAGE = 'A baked curve needs at least two entries';
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
@@ -152,8 +153,15 @@ export function bakeCurveLut(knots: ReadonlyArray<CurveKnot>, size: number = DEF
   return lut;
 }
 
-/** Linear interpolation into a 1D LUT. t is clamped to [0, 1]. */
+/**
+ * Linear interpolation into a 1D LUT. t is clamped to [0, 1]; a non-finite t samples the first entry.
+ * A table with fewer than two entries has no segment to interpolate and is refused with a RangeError
+ * (as bakeCurveLut and applyShaperCurve do) rather than reading past its ends and returning NaN.
+ */
 export function sampleLut1D(lut: Float32Array, t: number): number {
+  if (lut.length < 2) {
+    throw new RangeError(LUT_TOO_SHORT_MESSAGE);
+  }
   const last = lut.length - 1;
   const position = clamp01(Number.isFinite(t) ? t : 0) * last;
   const index = Math.min(Math.floor(position), last - 1);
@@ -191,7 +199,7 @@ export function decodeLog2Shaper(t: number, shaper: Log2Shaper = DEFAULT_LOG2_SH
  */
 export function applyShaperCurve(lut: Float32Array, linear: number, shaper: Log2Shaper = DEFAULT_LOG2_SHAPER): number {
   if (lut.length < 2) {
-    throw new RangeError('A baked curve needs at least two entries');
+    throw new RangeError(LUT_TOO_SHORT_MESSAGE);
   }
   const range = shaper.maxEv - shaper.minEv;
   const value = Math.max(0, Number.isFinite(linear) ? linear : linear === Infinity ? Number.MAX_VALUE : 0);
