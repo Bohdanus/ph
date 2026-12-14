@@ -75,6 +75,15 @@ describe('convolve2d: an option outside the supported set is refused, not turned
     expect(() => convolve2d(one, normalizePsf(1, 1, [1]), { boundary: 'wrap' as BoundaryMode })).toThrow(RangeError);
   });
 
+  it.each(['', 'Zero', ' zero', 'wrap'])(
+    'refuses boundary %j on a single pixel, which never reaches an edge model',
+    (value) => {
+      expect(() => convolve2d(row(5), normalizePsf(1, 1, [1]), { boundary: value as BoundaryMode })).toThrow(
+        /boundary/
+      );
+    }
+  );
+
   it('reports the option before it looks at the passthrough list', () => {
     expect(() =>
       convolve2d(row(1, 2, 3), normalizePsf(1, 1, [1]), { boundary: 'wrap' as BoundaryMode, passthroughChannels: [9] })

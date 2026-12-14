@@ -98,7 +98,10 @@ export interface Convolve2dOptions {
   readonly passthroughChannels?: readonly number[];
 }
 
-/** Direct 2-D convolution or correlation of an interleaved Float32 image with a PSF. */
+/**
+ * Direct 2-D convolution or correlation of an interleaved Float32 image with a PSF. An omitted `boundary` or `mode` takes
+ * its default; any other value outside the supported sets (null and the empty string included) is a RangeError.
+ */
 export const convolve2d = (img: FloatImage, psf: Psf, opts: Convolve2dOptions = {}): FloatImage => {
   assertImageShape(img);
   assertPsf(psf);
