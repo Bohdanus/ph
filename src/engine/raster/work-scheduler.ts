@@ -39,7 +39,11 @@
  *
  * BACKPRESSURE happens before anything is allocated. `submit` allocates nothing at all: it refuses
  * with a typed value when the priority's queue is full or when the job could never fit the caps
- * even on an empty ledger, and otherwise only enqueues. Memory is taken at admission, and a job
+ * beside the RETAINED pools (a pool is freed only by its owner or by a device loss, so waiting for
+ * jobs to finish cannot help; submit again once the pool is gone), and otherwise only enqueues.
+ * A job blocked only by dirty tiles that no backing owner acknowledges is still admitted and
+ * waits: that wedge is the owner's acknowledgement problem, not a capacity one, and it is visible
+ * as `diagnostics().stalled`. Memory is taken at admission, and a job
  * whose admission is refused stays queued and untouched.
  *
  * CANCELLATION releases pins, claims and the reservation exactly once, from any state. A queued
@@ -385,7 +389,7 @@ export class WorkScheduler {
    */
   submit(spec: JobSpec): SubmitResult {
     this.#validateSpec(spec);
-    const tooLarge = this.#budget.exceedsCaps(this.#footprint(spec));
+    const tooLarge = this.#budget.exceedsRetainedCaps(this.#footprint(spec));
     if (tooLarge) return this.#refuse({ code: 'too-large', budget: tooLarge });
 
     const replaced = this.#supersedable(spec);

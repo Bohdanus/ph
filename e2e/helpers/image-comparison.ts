@@ -70,6 +70,20 @@ export const DEFAULT_MAX_DIFF_PIXELS = 100;
 export const DEFAULT_MAX_DIFF_PIXEL_RATIO = 0.01;
 
 /**
+ * A comparison option must be a real number in its range. `pixelmatch` takes `threshold` as given, and a `NaN`, an
+ * infinite or an out-of-range value makes it count NO pixel as different (measured: an all-black image against an
+ * all-red one reports 0 differing pixels at `NaN`, `Infinity`, `-1` and `5`), so a typo or a computed value that went
+ * wrong would turn the comparison into one that can never fail. Refuse it instead.
+ */
+function assertFiniteInRange(name: string, value: unknown, min: number, max: number): asserts value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new RangeError(
+      `compareScreenshots: ${name} must be a finite number from ${min} to ${max}, got ${String(value)}`
+    );
+  }
+}
+
+/**
  * Everyday-parity bar constants (ADR-0002).
  * For legacy-vs-durable comparisons after navigation and export of everyday documents.
  * A visible regression — shifted edge, missing stroke, wrong colour — still fails.
@@ -169,6 +183,9 @@ export async function compareScreenshots(
   const threshold = options.threshold ?? DEFAULT_THRESHOLD;
   const maxDiffPixels = options.maxDiffPixels ?? DEFAULT_MAX_DIFF_PIXELS;
   const maxDiffPixelRatio = options.maxDiffPixelRatio ?? DEFAULT_MAX_DIFF_PIXEL_RATIO;
+  assertFiniteInRange('threshold', threshold, 0, 1);
+  assertFiniteInRange('maxDiffPixels', maxDiffPixels, 0, Number.MAX_SAFE_INTEGER);
+  assertFiniteInRange('maxDiffPixelRatio', maxDiffPixelRatio, 0, 1);
 
   // Decode both images to raw sRGB RGBA.
   //

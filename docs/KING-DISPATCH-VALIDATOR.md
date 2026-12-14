@@ -69,18 +69,38 @@ node scripts/king-reconcile-report.mjs evidence.json          # JSON report
 node scripts/king-reconcile-report.mjs evidence.json --csv    # one line per row
 ```
 
-Input is `{ "rows": [ { "code": "PEWORK-n", "state": "Proposed", "evidenceWords": ["abc123def", ...] } ] }`. One read-only query makes it (the words are every distinct 9 to 40 character hex word in the evidence, with whole UUIDs removed):
+Input is `{ "rows": [ { "code": "PEWORK-n", "state": "Proposed", "evidence": "text" } ] }`. Send the evidence text, or a window of it around every hex word, not just the words: the report needs the surrounding text to tell a `.../blob/<sha>/...` base URL from a commit link. (`evidenceWords: [...]` is still accepted for a caller that only has words; such words carry no URL context.) One read-only query makes it, with 90 characters before and 30 after each 9 to 40 character hex word (whole UUIDs are removed by the report itself):
 
 ```sql
 select json_build_object('rows', json_agg(json_build_object(
   'code', w.code, 'state', w.state,
-  'evidenceWords', (select coalesce(json_agg(distinct m[1]), '[]'::json) from regexp_matches(
-      regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi'),
-      '\m([0-9a-f]{9,40})\M', 'g') m)
+  'evidence', (select string_agg(m[1], ' ... ') from regexp_matches(coalesce(w.evidence, ''),
+      '(.{0,90}[0-9a-fA-F]{9,40}.{0,30})', 'g') m)
 ) order by w.id)) as snapshot
-from work_items w where w.state = 'Proposed' and w.code ~ '^PEWORK-';
+from work_items w where w.state = 'Proposed' and w.code ~ '^PEWORK-' and w.evidence is not null;
 ```
 
-Per word: `landed` (an ancestor of `origin/main`; the first merge on the way in is named), `landed-mirror-only` (on `mirror/main` only: a divergence to fix), `on-branch-only`, `not-found`, `not-a-commit`, `ambiguous` (two commits share the abbreviation; never resolved), `not-a-sha` (ten or more digits that no object has: a CI run id), `inconclusive` (git failed, a ref is missing, or the repository is shallow). Per row: `landed`, `mirror-only`, `inconclusive`, `possibly-landed` (no word landed, but a commit on `origin/main` names the card code in its subject, as rebased or squashed work would), `not-landed`, `no-candidates`. The two signals, SHA ancestry and card code in a subject, are reported separately and never merged. The report is evidence for a human; it never moves a card.
+Per word: `landed` (an ancestor of `origin/main`; the first merge on the way in is named), `landed-mirror-only` (on `mirror/main` only: a divergence to fix), `on-branch-only`, `not-found`, `not-a-commit`, `ambiguous` (two commits share the abbreviation; never resolved), `not-a-sha` (ten or more digits that no object has, or exactly 32 hex characters that no object has: a CI run id or a Notion id), `inconclusive` (git failed, a ref is missing, or the repository is shallow).
+
+**Ancestry is not attribution.** A row can cite a real, landed commit that does not deliver it: a base it started from, another card's commit, a commit that was later reverted, a SHA inside a blob URL. So each resolved commit also carries an `attribution` for this row's code:
+
+| `attribution.kind` | meaning                                                                                                                         | counts as delivery |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `trailer`          | a `Ticket:` or `Work-Item:` trailer line of the commit names the code (several codes on one line each count)                    | yes                |
+| `subject`          | the commit subject names the code, not negated ("Not related to PEWORK-n", "without", "does not touch" do not count)            | yes                |
+| `merge-subject`    | the merge that introduced it names the code in its subject (landings are merges named after the card)                           | yes                |
+| `other-card`       | the subject names other cards and not this one (`codes` lists them): a wrong-ticket citation                                    | no                 |
+| `negated`          | the only mentions of the code in the subject are negated                                                                        | no                 |
+| `revert-commit`    | the cited commit is itself a revert                                                                                             | no                 |
+| `url-base`         | the word appears only inside a non-commit URL (`/blob/`, `/tree/`, `/compare/`); a `/commit/<sha>` link is an ordinary citation | no                 |
+| `none`             | nothing in its message names the row                                                                                            | no                 |
+
+An attributed commit that a later commit on the landing ref reverts (`This reverts commit <sha>`, for the commit or for the merge that brought it in) carries `revertedBy`.
+
+Per row, strongest first: `landed` (a cited word landed on `origin/main` and is attributed and not reverted), `mirror-only` (same, on the mirror only), `reverted` (an attributed commit, cited or found by the card search, was reverted and no surviving one is), `inconclusive`, `possibly-landed` (no cited word delivers it, but a commit on `origin/main` names the code in its subject or a trailer and was not reverted: rebased, squashed or cherry-picked work), `landed-unattributed` (a cited commit is in history but nothing ties it to this row; `reasons` says `unattributed:<kind>`), `not-landed`, `no-candidates`. A mention of the code anywhere else in a commit body is listed under `mentions` and decides nothing. The two signals, ancestry and the code in a message, are reported separately and never merged. `refTips` records the commit each ref pointed at, so the report can be pinned to a state.
+
+What `landed` does not say: that the card's scope still exists on main, that it is wired into production, that it was reviewed, or that CI passed. Those are separate questions this read-only report does not answer. The report is evidence for a human; it never moves a card.
+
+Exit status: 0 complete; 2 usage or an unreadable snapshot (nothing printed); 3 the report was printed but is incomplete (a shallow clone, or a row `inconclusive`): do not read missing evidence as absent. The message search is capped at 50 commits per row; a row that reaches it says `card-search-truncated`.
 
 Run it where `origin/main` and `mirror/main` exist and the history is complete; in a shallow clone every answer git could give is `inconclusive`.

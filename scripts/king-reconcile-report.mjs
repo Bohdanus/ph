@@ -6,12 +6,16 @@
  *
  *   node scripts/king-reconcile-report.mjs SNAPSHOT.json          # JSON report
  *   node scripts/king-reconcile-report.mjs SNAPSHOT.json --csv    # one line per row
+ *
+ * Exit status: 0 the report is complete; 2 usage or an unreadable snapshot (nothing printed); 3 the report was printed
+ * but is incomplete (a shallow clone, or at least one row `inconclusive`), so do not read missing evidence as absent.
  */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { ALLOWED_GIT_COMMANDS, reconcileRows, reconcileToCsv } from './lib/reconcile-report.mjs';
 
+export const INCOMPLETE_EXIT_CODE = 3;
 const USAGE = 'Usage: node scripts/king-reconcile-report.mjs SNAPSHOT.json [--csv]\n';
 
 /** The real git runner: read-only commands only, in the current repository. */
@@ -49,7 +53,7 @@ export function run(
     return 2;
   }
   io.stdout.write(flag === '--csv' ? reconcileToCsv(report) : `${JSON.stringify(report, null, 2)}\n`);
-  return 0;
+  return report.shallow || report.counts.inconclusive > 0 ? INCOMPLETE_EXIT_CODE : 0;
 }
 
 if (isEntryPoint(import.meta.url)) process.exitCode = run();

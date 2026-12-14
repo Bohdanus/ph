@@ -20,10 +20,30 @@
  *   on-branch-only     the commit exists but is an ancestor of none of the refs.
  *   inconclusive       git failed, a ref is missing, or the repository is shallow. Never read as not-found.
  *
- * VERDICT FOR A ROW: `landed` (some word landed) > `mirror-only` > `inconclusive` > `possibly-landed` (no word
- * landed, but a commit on the first ref names the card code in its subject: rebased, squashed or cherry-picked work)
- * > `not-landed` (words exist, none landed, no subject mentions the card) > `no-candidates` (no git-resolvable word).
- * The two signals, SHA ancestry and the card code in a subject, are always reported separately and never merged.
+ * ANCESTRY IS NOT ATTRIBUTION (review PEMSG-1288). A commit being an ancestor of origin/main says only that it is in
+ * history: a row can cite a base commit it merely started from, another card's commit, a commit that was later
+ * reverted, or a SHA inside a blob URL. So each resolved commit also gets an `attribution` for THIS row's code:
+ *   trailer        a `Ticket:` or `Work-Item:` trailer line of the commit names the code (explicit provenance).
+ *   subject        the commit subject names the code, not negated ("Not related to PEWORK-n" does not count).
+ *   merge-subject  the merge that introduced the commit names the code in its subject (landings are merge commits).
+ *   other-card     the subject names other cards and not this one: a wrong-ticket citation. Codes are listed.
+ *   negated        the only mentions of the code in the subject are negated.
+ *   revert-commit  the cited commit is itself a revert: it undoes work, it is not the delivery.
+ *   url-base       the word appears only inside a URL that is not a commit link (a /blob/<sha>/ base): a base, not a delivery.
+ *   none           nothing in its message names the row.
+ * A commit that is attributed but whose change was later reverted on the landing ref ("This reverts commit <sha>")
+ * carries `revertedBy`. Only attributed, unreverted ancestry earns `landed`.
+ *
+ * VERDICT FOR A ROW, strongest first: `landed` (a word landed on the first ref AND that commit is attributed to this
+ * row and not reverted) > `mirror-only` (same, but only on a later ref) > `reverted` (an attributed commit was
+ * reverted; also when every commit that names the row was reverted) > `inconclusive` > `possibly-landed` (some commit
+ * on the first ref names the code in its SUBJECT or a trailer and was not reverted, though no cited word delivers it:
+ * rebased, squashed or cherry-picked work; a mention in a body does not count and is listed separately) > `landed-unattributed` (a cited commit is in history but nothing ties it to this
+ * row) > `not-landed` (words exist, none landed) > `no-candidates` (no git-resolvable word). The two signals, SHA
+ * ancestry and the card code in a message, are always reported separately and never merged silently.
+ *
+ * WHAT `landed` DOES NOT SAY: that the card's scope survives on main, is wired into production, was reviewed, or that
+ * CI passed. Those are separate questions this read-only report does not answer (PEDEC-31 keeps them separate).
  */
 import { compareCodes } from './dispatch-validator.mjs';
 
@@ -32,8 +52,10 @@ export const DEFAULT_REFS = Object.freeze(['origin/main', 'mirror/main']);
 export const VERDICTS = Object.freeze([
   'landed',
   'mirror-only',
+  'reverted',
   'inconclusive',
   'possibly-landed',
+  'landed-unattributed',
   'not-landed',
   'no-candidates',
   'invalid-row',
@@ -43,6 +65,8 @@ const WORD = /(?<![0-9A-Za-z_])[0-9a-fA-F]{9,40}(?![0-9A-Za-z_])/g;
 const MAX_CARD_COMMITS = 5;
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const URL_SPAN = /https?:\/\/[^\s<>"'`)\]]+/gi;
+const COMMIT_LINK = /\/commits?\/([0-9a-f]{9,40})(?![0-9A-Za-z_])/i;
 
 /**
  * Commit-like words in a text: 9-40 hex characters, lower-cased, unique, sorted. Whole UUIDs are removed first, so
@@ -51,6 +75,24 @@ const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 export function extractCandidates(text) {
   if (typeof text !== 'string') return [];
   return [...new Set((text.replace(UUID, ' ').match(WORD) ?? []).map((w) => w.toLowerCase()))].sort();
+}
+
+/**
+ * Words of `text` that appear ONLY inside a URL that is not a commit link. `https://host/org/repo/blob/<sha>/file` names
+ * the commit a file was read at (a base), not a delivery; `https://host/org/repo/commit/<sha>` cites the commit
+ * itself and stays an ordinary word.
+ */
+export function urlBaseWords(text) {
+  if (typeof text !== 'string') return new Set();
+  const outside = new Set(
+    extractCandidates(
+      text.replace(URL_SPAN, (url) => {
+        const link = COMMIT_LINK.exec(url);
+        return link ? ` ${link[1]} ` : ' ';
+      })
+    )
+  );
+  return new Set(extractCandidates(text).filter((word) => !outside.has(word)));
 }
 
 const lines = (stdout) =>
@@ -85,6 +127,10 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
     const objects = lines(found.stdout);
     if (objects.length === 0) {
       if (digitsOnly) return { token: word, classification: 'not-a-sha', detail: 'ci-run-id', landedOn: [] };
+      // A Notion id is a UUID without dashes: exactly 32 hex characters, and no abbreviation of a git object is asked
+      // to be that long. When no object has the prefix it is an id, not a missing commit (review PEMSG-1288 #4).
+      if (word.length === 32)
+        return { token: word, classification: 'not-a-sha', detail: 'notion-id-shaped', landedOn: [] };
       return shallow
         ? inconclusive(word, 'shallow-repository')
         : { token: word, classification: 'not-found', landedOn: [] };
@@ -107,9 +153,11 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
       if (result.status === 0) landedOn.push(ref);
       else if (result.status !== 1) return inconclusive(word, `merge-base against ${ref} failed (${result.status})`);
     }
-    const subjectResult = call(git, ['log', '-1', '--format=%s', commit]);
-    if (subjectResult.status !== 0) return inconclusive(word, `log -1 failed (${subjectResult.status})`);
-    const subject = lines(subjectResult.stdout)[0] ?? null;
+    const messageResult = call(git, ['log', '-1', '--format=%s%x1f%b', commit]);
+    if (messageResult.status !== 0) return inconclusive(word, `log -1 failed (${messageResult.status})`);
+    const [subjectText = '', bodyText = ''] = String(messageResult.stdout ?? '').split('\x1f');
+    const subject = subjectText.split('\n')[0].trim() || null;
+    const trailers = trailerCodes(bodyText);
     let introducedBy = null;
     if (landedOn.length > 0) {
       // The first-parent line of the landing ref is the history of main itself. The earliest commit on it that
@@ -132,7 +180,27 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
     }
     const classification =
       landedOn.length === 0 ? 'on-branch-only' : landedOn[0] === refs[0] ? 'landed' : 'landed-mirror-only';
-    return { token: word, classification, commit, landedOn, introducedBy, subject };
+    const result = { token: word, classification, commit, landedOn, introducedBy, subject, trailers };
+    if (landedOn.length > 0) {
+      // A later commit that says "This reverts commit <sha>" for the commit, or for the merge that brought it in.
+      const targets = [commit, ...(introducedBy ? [introducedBy.sha] : [])];
+      const undone = call(git, [
+        'log',
+        landedOn[0],
+        '--fixed-strings',
+        ...targets.map((t) => `--grep=This reverts commit ${t}`),
+        '--format=%H%x09%s',
+        '-n',
+        '1',
+      ]);
+      if (undone.status !== 0) return inconclusive(word, `log --grep (reverts) failed (${undone.status})`);
+      const first = lines(undone.stdout)[0];
+      if (first) {
+        const [sha, ...rest] = first.split('\t');
+        result.revertedBy = { sha, subject: rest.join('\t') };
+      }
+    }
+    return result;
   } catch (error) {
     return inconclusive(word, error instanceof Error ? error.message : String(error));
   }
@@ -140,6 +208,70 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const KING_CODE = /(?<![A-Za-z0-9])(?:PEWORK|PEDEC|PEMSG)-\d+(?![0-9])/gi;
+const TRAILER_LINE = /^(?:Ticket|Work-Item):[ \t]*(.+?)[ \t]*$/gim;
+const NEGATION_BEFORE =
+  /(?:\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than)\b|n't\b)[^.;\n]*$/i;
+const NEGATION_WINDOW = 48;
+
+/** Card codes (upper case, unique, sorted) named by `Ticket:` / `Work-Item:` trailer lines of a commit body. */
+export function trailerCodes(body) {
+  const found = new Set();
+  for (const line of String(body ?? '').matchAll(TRAILER_LINE)) {
+    for (const code of line[1].match(KING_CODE) ?? []) found.add(code.toUpperCase());
+  }
+  return [...found].sort();
+}
+
+/** The card codes named anywhere in a text, upper case, unique, sorted. */
+export function codesNamed(text) {
+  return [...new Set((String(text ?? '').match(KING_CODE) ?? []).map((c) => c.toUpperCase()))].sort();
+}
+
+/** True when `text` names `code` at least once without a negation word earlier in the same clause. */
+export function namesCodePositively(text, code) {
+  const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegex(code)}(?![0-9])`, 'gi');
+  const source = String(text ?? '');
+  for (const hit of source.matchAll(re)) {
+    const before = source.slice(Math.max(0, hit.index - NEGATION_WINDOW), hit.index);
+    if (!NEGATION_BEFORE.test(before)) return true;
+  }
+  return false;
+}
+
+const namesCodeAtAll = (text, code) =>
+  new RegExp(`(?<![A-Za-z0-9])${escapeRegex(code)}(?![0-9])`, 'i').test(String(text ?? ''));
+
+const POSITIVE = new Set(['trailer', 'subject', 'merge-subject']);
+
+/**
+ * What ties one resolved commit to the row `code`: see the header. Pure; the commit facts come from classifyCandidate.
+ * `urlBase` is true when the row cites this word only inside a non-commit URL.
+ */
+export function attributionOf(code, candidate, { urlBase = false } = {}) {
+  const subject = candidate.subject ?? '';
+  const reverted = candidate.revertedBy ? { revertedBy: candidate.revertedBy } : {};
+  const done = (kind, extra = {}) => ({ kind, attributed: POSITIVE.has(kind), ...extra, ...reverted });
+  if (candidate.commit === undefined) return done('none');
+  if (urlBase) return done('url-base');
+  if (/^revert\b/i.test(subject)) return done('revert-commit');
+  const wanted = String(code).toUpperCase();
+  if ((candidate.trailers ?? []).includes(wanted)) return done('trailer');
+  if (namesCodePositively(subject, code)) return done('subject');
+  if (candidate.introducedBy && namesCodePositively(candidate.introducedBy.subject, code)) return done('merge-subject');
+  if (namesCodeAtAll(subject, code) || namesCodeAtAll(candidate.introducedBy?.subject, code)) return done('negated');
+  const others = [...new Set([...codesNamed(subject), ...(candidate.trailers ?? [])])].filter((c) => c !== wanted);
+  if (others.length > 0) return done('other-card', { codes: others });
+  return done('none');
+}
+
+const SEARCH_LIMIT = 50;
+
+/**
+ * Commits on `ref` whose message mentions the card code, sorted newest first by git. Each is classified by WHERE the
+ * code is: the subject or a trailer ties the commit to the card (`commits`); a mention anywhere else in the body
+ * ("Not related to PEWORK-n") does not (`mentions`). A revert never counts, and neither does a negated subject.
+ */
 function cardCommitsOf(code, git, ref) {
   const result = call(git, [
     'log',
@@ -147,16 +279,51 @@ function cardCommitsOf(code, git, ref) {
     '--extended-regexp',
     '-i',
     `--grep=${escapeRegex(code)}([^0-9]|$)`,
-    '--format=%H%x09%s',
+    '--format=%H%x1f%s%x1f%b%x1e',
     '-n',
-    String(MAX_CARD_COMMITS),
+    String(SEARCH_LIMIT),
   ]);
   if (result.status !== 0) return { error: `log --grep failed (${result.status})` };
+  const commits = [];
+  const mentions = [];
+  const wanted = String(code).toUpperCase();
+  const records = String(result.stdout ?? '')
+    .split('\x1e')
+    .map((r) => r.replace(/^\n/, ''))
+    .filter((r) => r.trim() !== '');
+  for (const record of records) {
+    const [sha = '', subject = '', body = ''] = record.split('\x1f');
+    const entry = { sha: sha.trim(), subject: subject.trim() };
+    const ties =
+      !/^revert\b/i.test(entry.subject) &&
+      (trailerCodes(body).includes(wanted) || namesCodePositively(entry.subject, code));
+    (ties ? commits : mentions).push(
+      ties ? { ...entry, via: trailerCodes(body).includes(wanted) ? 'trailer' : 'subject' } : entry
+    );
+  }
+  const kept = commits.slice(0, MAX_CARD_COMMITS);
+  if (kept.length > 0) {
+    // Which of these did a later commit on the same ref revert? Then they are not a delivery that survives.
+    const undone = call(git, [
+      'log',
+      ref,
+      '--fixed-strings',
+      ...kept.map((c) => `--grep=This reverts commit ${c.sha}`),
+      '--format=%H%x1f%s%x1f%b%x1e',
+    ]);
+    if (undone.status !== 0) return { error: `log --grep (reverts) failed (${undone.status})` };
+    for (const record of String(undone.stdout ?? '').split('\x1e')) {
+      const [sha = '', subject = '', body = ''] = record.replace(/^\n/, '').split('\x1f');
+      for (const target of body.matchAll(/This reverts commit ([0-9a-f]{40})/g)) {
+        const hit = kept.find((c) => c.sha === target[1]);
+        if (hit && !hit.revertedBy) hit.revertedBy = { sha: sha.trim(), subject: subject.trim() };
+      }
+    }
+  }
   return {
-    commits: lines(result.stdout).map((line) => {
-      const [sha, ...subject] = line.split('\t');
-      return { sha, subject: subject.join('\t') };
-    }),
+    commits: kept,
+    mentions: mentions.slice(0, MAX_CARD_COMMITS),
+    truncated: records.length >= SEARCH_LIMIT,
   };
 }
 
@@ -170,15 +337,34 @@ function wordsOf(row) {
 }
 
 function verdictOf(candidates, cardCommits, reasons) {
-  const classes = candidates.map((c) => c.classification);
-  if (classes.includes('landed')) return 'landed';
-  if (classes.includes('landed-mirror-only')) {
+  const landedKinds = new Set(['landed', 'landed-mirror-only']);
+  const attributedAmong = (cls) => candidates.filter((c) => c.classification === cls && c.attribution?.attributed);
+  const live = (list) => list.filter((c) => !c.attribution.revertedBy);
+  if (live(attributedAmong('landed')).length > 0) return 'landed';
+  if (live(attributedAmong('landed-mirror-only')).length > 0) {
     reasons.push('mirror-only');
     return 'mirror-only';
   }
+  const reverted = candidates.filter(
+    (c) => landedKinds.has(c.classification) && c.attribution?.attributed && c.attribution.revertedBy
+  );
+  if (reverted.length > 0) {
+    reasons.push('attributed-commit-reverted');
+    return 'reverted';
+  }
+  const classes = candidates.map((c) => c.classification);
   if (classes.includes('inconclusive')) return 'inconclusive';
   if (classes.includes('ambiguous')) reasons.push('ambiguous-candidate');
-  if (cardCommits.length > 0) return 'possibly-landed';
+  if (cardCommits.some((c) => !c.revertedBy)) return 'possibly-landed';
+  if (cardCommits.length > 0) {
+    reasons.push('card-commit-reverted');
+    return 'reverted';
+  }
+  const unattributed = candidates.filter((c) => landedKinds.has(c.classification));
+  if (unattributed.length > 0) {
+    for (const c of unattributed) reasons.push(`unattributed:${c.attribution?.kind ?? 'none'}`);
+    return 'landed-unattributed';
+  }
   if (classes.includes('ambiguous')) return 'inconclusive';
   if (classes.some((c) => c !== 'not-a-sha')) return 'not-landed';
   return 'no-candidates';
@@ -216,6 +402,17 @@ export function reconcileRows(input, git, options = {}) {
     shallow = true; // cannot tell: fail closed
   }
 
+  // Freshness receipt (review PEMSG-1288 #3): the commit each ref pointed at when this report was made.
+  const refTips = {};
+  for (const ref of new Set([...refs, grepRef])) {
+    try {
+      const tip = call(git, ['rev-parse', '--verify', '--quiet', ref]);
+      refTips[ref] = tip.status === 0 ? tip.stdout.trim() || null : null;
+    } catch {
+      refTips[ref] = null;
+    }
+  }
+
   const cache = new Map();
   const classify = (word) => {
     if (!cache.has(word)) cache.set(word, classifyCandidate(word, git, refs, { shallow }));
@@ -226,9 +423,21 @@ export function reconcileRows(input, git, options = {}) {
     const code = typeof row.code === 'string' && row.code !== '' ? row.code : null;
     const state = typeof row.state === 'string' ? row.state : null;
     if (code === null) {
-      return { code, state, verdict: 'invalid-row', candidates: [], cardCommits: [], reasons: ['missing-code'] };
+      return {
+        code,
+        state,
+        verdict: 'invalid-row',
+        candidates: [],
+        cardCommits: [],
+        mentions: [],
+        reasons: ['missing-code'],
+      };
     }
-    const candidates = wordsOf(row).map(classify);
+    const urlBase = urlBaseWords(row.evidence);
+    const candidates = wordsOf(row).map((word) => {
+      const resolved = classify(word);
+      return { ...resolved, attribution: attributionOf(code, resolved, { urlBase: urlBase.has(word) }) };
+    });
     const reasons = [];
     if (shallow && candidates.some((c) => c.classification === 'inconclusive')) reasons.push('shallow-repository');
     for (const c of candidates) {
@@ -236,17 +445,22 @@ export function reconcileRows(input, git, options = {}) {
         reasons.push(`git-error:${c.detail}`);
     }
     let cardCommits = [];
+    let mentions = [];
     if (!shallow) {
       try {
         const found = cardCommitsOf(code, git, grepRef);
         if (found.error) reasons.push(`git-error:${found.error}`);
-        else cardCommits = found.commits;
+        else {
+          cardCommits = found.commits;
+          mentions = found.mentions;
+          if (found.truncated) reasons.push('card-search-truncated');
+        }
       } catch (error) {
         reasons.push(`git-error:${error instanceof Error ? error.message : String(error)}`);
       }
     }
     const verdict = verdictOf(candidates, cardCommits, reasons);
-    return { code, state, verdict, candidates, cardCommits, reasons: [...new Set(reasons)].sort() };
+    return { code, state, verdict, candidates, cardCommits, mentions, reasons: [...new Set(reasons)].sort() };
   });
 
   rows.sort((a, b) => {
@@ -255,7 +469,7 @@ export function reconcileRows(input, git, options = {}) {
   });
   const counts = { rows: rows.length };
   for (const v of VERDICTS) counts[v] = rows.filter((r) => r.verdict === v).length;
-  return { shallow, refs: [...refs], grepRef, counts, rows };
+  return { shallow, refs: [...refs], grepRef, refTips, counts, rows };
 }
 
 const csvCell = (value) => {
@@ -272,7 +486,9 @@ export function reconcileToCsv(report) {
         r.code,
         r.state,
         r.verdict,
-        r.candidates.map((c) => `${c.token}:${c.classification}`).join(' | '),
+        r.candidates
+          .map((c) => `${c.token}:${c.classification}${c.attribution ? `[${c.attribution.kind}]` : ''}`)
+          .join(' | '),
         r.cardCommits.map((c) => c.sha.slice(0, 9)).join(' | '),
         r.reasons.join(' | '),
       ]

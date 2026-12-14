@@ -177,3 +177,175 @@ describe('createAirbrushEmitter', () => {
     });
   });
 });
+
+describe('createAirbrushEmitter debt stays finite (PEWORK-371)', () => {
+  const CAP = AIRBRUSH_MAX_DABS_PER_FRAME;
+  /** The effective interval the emitter derives from an option (the same rule as the module). */
+  const effective = (intervalMs: number) =>
+    Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : AIRBRUSH_INTERVAL_MS;
+  const sound = (emitter: ReturnType<typeof createAirbrushEmitter>, interval: number, label: string) => {
+    const debt = emitter.debt();
+    expect(Number.isFinite(debt), `${label}: debt ${debt}`).toBe(true);
+    // The leftover is always less than one interval (a hair negative from rounding is the existing behaviour).
+    expect(debt, label).toBeGreaterThan(-interval);
+    expect(debt, label).toBeLessThan(interval);
+  };
+
+  /** The algorithm as it was before this change, verbatim, as the reference for valid input. */
+  const legacy = (intervalMs: number, cap: number) => {
+    let debtMs = 0;
+    return {
+      accumulate(dt: number) {
+        if (!Number.isFinite(dt) || dt <= 0) return 0;
+        debtMs += dt;
+        const whole = Math.floor(debtMs / intervalMs);
+        if (whole <= 0) return 0;
+        debtMs -= whole * intervalMs;
+        return Math.min(whole, cap);
+      },
+      debt: () => debtMs,
+    };
+  };
+
+  it('control: the spec cadence is unchanged, bit for bit, against the old algorithm over thousands of valid steps', () => {
+    let seed = 12345;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    for (const interval of [AIRBRUSH_INTERVAL_MS, 0.01, 1, 7.77, 16.6, 33.3, 1000, 12345.678]) {
+      const now = createAirbrushEmitter({ intervalMs: interval });
+      const old = legacy(interval, CAP);
+      for (let i = 0; i < 4000; i++) {
+        const dt = [0, next() * 2, next() * 40, next() * 500, next() * 5000, -1, Number.NaN][Math.floor(next() * 7)]!;
+        expect(now.accumulate(dt), `interval ${interval} step ${i}`).toBe(old.accumulate(dt));
+        expect(
+          Object.is(now.debt(), old.debt()),
+          `interval ${interval} step ${i} debt ${now.debt()} vs ${old.debt()}`
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("defect: the card's probe: interval Number.MIN_VALUE emitted 8, stored -Infinity debt and then never emitted again", () => {
+    const emitter = createAirbrushEmitter({ intervalMs: Number.MIN_VALUE });
+    expect(emitter.accumulate(1)).toBe(CAP);
+    sound(emitter, Number.MIN_VALUE, 'after the first update');
+    for (let i = 0; i < 50; i++) {
+      expect(emitter.accumulate(1), `update ${i}`).toBe(CAP);
+      sound(emitter, Number.MIN_VALUE, `update ${i}`);
+    }
+  });
+
+  it.each([Number.MIN_VALUE, 1e-320, 1e-310, 1e-300, 1e-200, 1e-100])(
+    'defect: a tiny finite interval (%s) keeps emitting the cap with a sound debt for every elapsed time',
+    (interval) => {
+      const emitter = createAirbrushEmitter({ intervalMs: interval });
+      for (const dt of [1e-3, 1, 8.3, 16.6, 1e6, 1e300, Number.MAX_VALUE]) {
+        expect(emitter.accumulate(dt), `dt ${dt}`).toBe(CAP);
+        sound(emitter, interval, `interval ${interval} dt ${dt}`);
+      }
+    }
+  );
+
+  it('when the subtraction cannot leave less than one interval, the leftover is the exact remainder, not a reset to zero', () => {
+    // Each of these takes the remainder path (rest is out of range or Infinity). The exact remainder is carried:
+    // deterministic, a fraction of one interval, so the next updates still add to it.
+    for (const [interval, dt] of [
+      [1e-300, 1],
+      [1e-310, 5],
+      [1e-320, 1],
+    ] as const) {
+      const emitter = createAirbrushEmitter({ intervalMs: interval });
+      emitter.accumulate(dt);
+      expect(emitter.debt(), `${interval} / ${dt}`).toBe(dt % interval);
+      expect(emitter.debt()).toBeGreaterThan(0);
+      expect(emitter.debt()).toBeLessThan(interval);
+    }
+  });
+
+  it('defect: a huge finite interval whose debt would overflow to Infinity (then NaN) is one dab, not a poisoned emitter', () => {
+    const interval = 1.7e308;
+    const emitter = createAirbrushEmitter({ intervalMs: interval });
+    expect(emitter.accumulate(1e308)).toBe(0);
+    expect(emitter.debt()).toBe(1e308);
+    expect(emitter.accumulate(1e308)).toBe(1); // 2e308 of waiting is one interval, however it cannot be represented
+    sound(emitter, interval, 'after the overflowing update');
+    expect(emitter.accumulate(1.7e308)).toBe(1);
+    sound(emitter, interval, 'next update');
+  });
+
+  it('control: extreme elapsed times (a backgrounded tab) emit the cap and leave the next valid ticks exactly as on a fresh emitter', () => {
+    for (const huge of [1e6, 1e12, 1e300, Number.MAX_VALUE]) {
+      const emitter = createAirbrushEmitter();
+      const fresh = createAirbrushEmitter();
+      expect(emitter.accumulate(huge), `${huge}`).toBe(CAP);
+      sound(emitter, AIRBRUSH_INTERVAL_MS, `${huge}`);
+      emitter.reset(); // a stroke starts again after the pause
+      for (const dt of [4, 4.3, 16.6, 8.3, 100])
+        expect(emitter.accumulate(dt), `${huge} then ${dt}`).toBe(fresh.accumulate(dt));
+      expect(Object.is(emitter.debt(), fresh.debt())).toBe(true);
+    }
+  });
+
+  it('control: without a reset, the debt after a huge pause is a fraction of one interval and the cadence continues', () => {
+    const emitter = createAirbrushEmitter();
+    emitter.accumulate(1e12);
+    const carried = emitter.debt();
+    expect(carried).toBeGreaterThanOrEqual(0);
+    expect(carried).toBeLessThan(AIRBRUSH_INTERVAL_MS);
+    expect(emitter.accumulate(AIRBRUSH_INTERVAL_MS)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('whatever the interval, cap and elapsed times (hostile mixes), a result is an integer in 0..cap and the debt is always sound', () => {
+    const intervals = [
+      AIRBRUSH_INTERVAL_MS,
+      1,
+      0.001,
+      1e-320,
+      Number.MIN_VALUE,
+      1e-100,
+      1e100,
+      1e308,
+      1.7e308,
+      Number.MAX_VALUE,
+      Infinity,
+      Number.NaN,
+      0,
+      -5,
+    ];
+    const caps = [8, 1, 100, 0, 3.7, Number.NaN];
+    const dts = [Number.NaN, Infinity, -Infinity, 0, -1, 1e-320, 1e-5, 1, 8.3, 16.6, 1e6, 1e300, Number.MAX_VALUE];
+    let seed = 987;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    for (const intervalMs of intervals) {
+      for (const maxDabsPerFrame of caps) {
+        const emitter = createAirbrushEmitter({ intervalMs, maxDabsPerFrame });
+        const interval = effective(intervalMs);
+        const cap = Number.isFinite(maxDabsPerFrame) && maxDabsPerFrame > 0 ? Math.floor(maxDabsPerFrame) : 0;
+        for (let i = 0; i < 60; i++) {
+          const dt = dts[Math.floor(next() * dts.length)]!;
+          const dabs = emitter.accumulate(dt);
+          const label = `interval ${intervalMs} cap ${maxDabsPerFrame} step ${i} dt ${dt} -> ${dabs}`;
+          expect(Number.isInteger(dabs), label).toBe(true);
+          expect(dabs, label).toBeGreaterThanOrEqual(0);
+          expect(dabs, label).toBeLessThanOrEqual(cap);
+          sound(emitter, interval, label);
+        }
+        emitter.reset();
+        expect(emitter.debt()).toBe(0);
+      }
+    }
+  });
+
+  it('a poisoned-looking emitter recovers with reset exactly as before (control)', () => {
+    const emitter = createAirbrushEmitter({ intervalMs: 8 });
+    emitter.accumulate(5);
+    emitter.reset();
+    expect(emitter.debt()).toBe(0);
+    expect(emitter.accumulate(8)).toBe(1);
+  });
+});

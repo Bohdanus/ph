@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,7 +13,16 @@ import {
   planNight,
   warsawNight,
 } from '../lib/nightly-hardening/plan.mjs';
-import { acquireRunLock, executePlan, readReceipts } from '../lib/nightly-hardening/run.mjs';
+import {
+  DEFERRED_EXIT_CODE,
+  MAX_TIMEOUT_MS,
+  QUARANTINE_FILE,
+  acquireRunLock,
+  executePlan,
+  parseTimeoutMinutes,
+  readReceipts,
+  runThroughHeavySlot,
+} from '../lib/nightly-hardening/run.mjs';
 import { main, parseArgs } from '../nightly-hardening.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -194,7 +204,7 @@ describe('executePlan', () => {
     const receipt = await executePlan(
       planNight({ sha: SHA, now: NOW }),
       deps({
-        runCommand: async () => ({ exitCode: null, timedOut: true, tail: 'slow' }),
+        runCommand: async () => ({ exitCode: null, timedOut: true, drained: true, tail: 'slow' }),
       })
     );
     expect(receipt.results[0].status).toBe('TIMEOUT');
@@ -210,7 +220,7 @@ describe('executePlan', () => {
         runCommand: async (label) => {
           if (label.endsWith('A2')) {
             controller.abort();
-            return { exitCode: null, cancelled: true };
+            return { exitCode: null, cancelled: true, drained: true };
           }
           return { exitCode: 0 };
         },
@@ -464,5 +474,495 @@ describe('CLI', () => {
       runCommand: async () => ({ exitCode: 1 }),
     });
     expect(code2).toBe(1);
+  });
+});
+
+describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
+  const STALE = JSON.stringify({ pid: 999_999, at: 1, token: 'stale' });
+  const BIG = 5_000_000_000; // "now" for the lock tests: far newer than the stale lock, so it is old enough to break
+  const lockOpts = (over = {}) => ({ now: () => BIG, maxAgeMs: 1000, isAlive: () => false, graceMs: 0, ...over });
+  const writeFileLater = async (file, body) => (await import('node:fs/promises')).writeFile(file, body);
+
+  describe('stale-lock break', () => {
+    it('a breaker paused after judging a lock stale cannot delete the lock that replaced it', async () => {
+      await writeFileLater(path.join(root, 'run.lock'), STALE);
+      let successor;
+      const paused = await acquireRunLock(
+        root,
+        lockOpts({
+          hooks: {
+            afterJudgedStale: async () => {
+              // While the first run is paused between its read and its break, a second run breaks and takes the lock.
+              successor = await acquireRunLock(root, lockOpts());
+            },
+          },
+        })
+      );
+      expect(successor.ok).toBe(true);
+      expect(paused.ok).toBe(false); // it found a live successor, and must not enter
+      const onDisk = JSON.parse(await readFile(path.join(root, 'run.lock'), 'utf8'));
+      expect(onDisk.token).not.toBe('stale');
+      expect(onDisk.at).toBe(BIG); // still the successor's file, not deleted and not replaced
+      expect((await acquireRunLock(root, lockOpts({ isAlive: () => true }))).ok).toBe(false);
+      await successor.release();
+      expect((await acquireRunLock(root, lockOpts())).ok).toBe(true);
+    });
+
+    it('twelve contenders on one stale lock: exactly one wins, in every one of fifteen rounds', async () => {
+      for (let round = 0; round < 15; round++) {
+        await writeFileLater(path.join(root, 'run.lock'), STALE);
+        const locks = await Promise.all(Array.from({ length: 12 }, () => acquireRunLock(root, lockOpts())));
+        const winners = locks.filter((lock) => lock.ok);
+        expect(winners).toHaveLength(1);
+        await winners[0].release();
+      }
+    });
+
+    it('fails closed while another run holds the break mutex, and leaves the stale lock alone', async () => {
+      await writeFileLater(path.join(root, 'run.lock'), STALE);
+      await writeFileLater(
+        path.join(root, 'run.lock.break'),
+        JSON.stringify({ pid: process.pid, at: BIG, token: 'x' })
+      );
+      const result = await acquireRunLock(root, lockOpts({ isAlive: (pid) => pid === process.pid }));
+      expect(result.ok).toBe(false);
+      expect(result.reason).toMatch(/breaking a stale lock right now/);
+      expect(await readFile(path.join(root, 'run.lock'), 'utf8')).toBe(STALE);
+    });
+
+    it('never breaks a break mutex a crashed run left behind: it names the file and refuses', async () => {
+      await writeFileLater(path.join(root, 'run.lock'), STALE);
+      await writeFileLater(path.join(root, 'run.lock.break'), JSON.stringify({ pid: 999_998, at: 1, token: 'x' }));
+      const result = await acquireRunLock(root, lockOpts());
+      expect(result.ok).toBe(false);
+      expect(result.reason).toMatch(/run\.lock\.break/);
+      expect(await readFile(path.join(root, 'run.lock'), 'utf8')).toBe(STALE);
+      expect(await readFile(path.join(root, 'run.lock.break'), 'utf8')).toContain('"token":"x"');
+      await (await import('node:fs/promises')).rm(path.join(root, 'run.lock.break'));
+      expect((await acquireRunLock(root, lockOpts())).ok).toBe(true); // after the operator looked
+    });
+
+    it('a leftover break mutex does not block a free lock, and the mutex is gone after a normal break', async () => {
+      await writeFileLater(path.join(root, 'run.lock.break'), JSON.stringify({ pid: 999_998, at: 1, token: 'x' }));
+      const free = await acquireRunLock(root, lockOpts());
+      expect(free.ok).toBe(true);
+      await free.release();
+      await (await import('node:fs/promises')).rm(path.join(root, 'run.lock.break'));
+      await writeFileLater(path.join(root, 'run.lock'), STALE);
+      const broken = await acquireRunLock(root, lockOpts());
+      expect(broken.ok).toBe(true);
+      expect(await readdir(root)).toEqual(['run.lock']);
+    });
+  });
+
+  describe('timeout validation and the run deadline', () => {
+    it('parseTimeoutMinutes accepts plain minutes from 1 to 240 and nothing else', () => {
+      for (const good of ['1', '30', '240', '12.5', 1, 240, ' 45 '])
+        expect(Number.isFinite(parseTimeoutMinutes(good))).toBe(true);
+      for (const bad of [
+        'abc',
+        '',
+        ' ',
+        '0',
+        '-5',
+        '0.5',
+        'Infinity',
+        '1e3',
+        '0x10',
+        '241',
+        '100000',
+        NaN,
+        Infinity,
+        -1,
+        0,
+        241,
+        null,
+        undefined,
+        {},
+      ]) {
+        expect(() => parseTimeoutMinutes(bad), String(bad)).toThrow(RangeError);
+      }
+    });
+
+    it('the CLI refuses a bad --timeout-min with exit 2 before anything runs', async () => {
+      const sink = { out: [], err: [], log: (m) => sink.out.push(m), error: (m) => sink.err.push(m) };
+      for (const bad of ['abc', '0', '-5', '100000']) {
+        let ran = 0;
+        const code = await main(['run', '--manual', '--sha', SHA, '--receipts', root, '--timeout-min', bad], sink, {
+          cwd: root,
+          checkPinned: () => ({ ok: true }),
+          runCommand: async () => {
+            ran++;
+            return { exitCode: 0 };
+          },
+        });
+        expect(code, bad).toBe(2);
+        expect(ran, bad).toBe(0);
+      }
+      expect(await readdir(root)).toEqual([]);
+      expect(sink.err.join('\n')).toMatch(/timeout must be a number of minutes from 1 to 240/);
+    });
+
+    it('executePlan refuses an unbounded timeout or deadline before it takes the lock or starts anything', async () => {
+      for (const over of [
+        { perItemTimeoutMs: NaN },
+        { perItemTimeoutMs: 0 },
+        { perItemTimeoutMs: -1 },
+        { perItemTimeoutMs: Infinity },
+        { perItemTimeoutMs: 'abc' },
+        { perItemTimeoutMs: MAX_TIMEOUT_MS + 1 },
+        { runDeadlineMs: NaN },
+        { runDeadlineMs: 0 },
+        { runDeadlineMs: MAX_TIMEOUT_MS + 1 },
+      ]) {
+        let ran = 0;
+        await expect(
+          executePlan(
+            planNight({ sha: SHA, now: NOW }),
+            deps({
+              ...over,
+              runCommand: async () => {
+                ran++;
+                return { exitCode: 0 };
+              },
+            })
+          ),
+          JSON.stringify(over)
+        ).rejects.toThrow(RangeError);
+        expect(ran).toBe(0);
+        expect(await readdir(root)).toEqual([]); // no lock, no receipt
+      }
+    });
+
+    it('one deadline spans the whole run: each item gets only the time left, and none starts once it is spent', async () => {
+      const MIN = 60_000;
+      let clock = 0;
+      const seen = [];
+      const plan = planNight({ sha: SHA, now: NOW });
+      expect(plan.items.length).toBeGreaterThanOrEqual(3);
+      const receipt = await executePlan(
+        plan,
+        deps({
+          monotonic: () => clock,
+          perItemTimeoutMs: 30 * MIN,
+          runCommand: async (label, command, options) => {
+            seen.push([label, options.timeoutMs / MIN]);
+            clock += 40 * MIN; // each item overruns what it was given
+            return { exitCode: 0, durationMs: 1 };
+          },
+        })
+      );
+      expect(seen.map(([, minutes]) => minutes)).toEqual([30, 20]); // 60-minute plan budget, 40 min spent after the first
+      expect(receipt.results.map((r) => r.status)).toEqual([
+        'PASS',
+        'PASS',
+        'NOT-RUN',
+        ...plan.items.slice(3).map(() => 'NOT-RUN'),
+      ]);
+      expect(receipt.results[2].reason).toMatch(/run deadline exhausted/);
+      expect(receipt.debt.map((d) => d.id)).toEqual(plan.items.slice(2).map((i) => i.id));
+    });
+  });
+
+  describe('runThroughHeavySlot: stop, drain and protection', () => {
+    // A scripted wrapper: no real process. `close()` is what the wrapper's exit looks like to the runner.
+    const fake = (script = {}) => {
+      const log = [];
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242,
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      const deliver = (sig) => {
+        if (sig === 'SIGTERM' && script.closeOn === 'SIGTERM') setTimeout(close, 5);
+        if (sig === 'SIGKILL' && script.closeOn !== 'never') setTimeout(close, 5);
+      };
+      child.kill = (sig) => {
+        log.push(`child.kill:${sig}`);
+        deliver(sig);
+      };
+      const state = { closed: false, groups: new Map([[777, true]]), holder: true, ...script.state };
+      const close = () => {
+        state.closed = true;
+        log.push('wrapper-exit');
+        if (script.groupSurvives !== 777) state.groups.set(777, false);
+        if (!script.holderSurvives) state.holder = false;
+        child.emit('close', null);
+      };
+      const options = {
+        cwd: root,
+        env: { PH_HEAVY_REQUIRE_PROTECTION: '0', KEEP: 'yes' },
+        platform: 'linux',
+        timeoutMs: 20,
+        termGraceMs: 40,
+        killGraceMs: 40,
+        drainGraceMs: 80,
+        pollMs: 4,
+        wrapper: ['wrapper-bin', 'wrapper.mjs'],
+        spawnFn: (cmd, args, opts) => {
+          log.push({ spawn: [cmd, args, opts] });
+          return child;
+        },
+        signalGroup: (pgid, sig) => {
+          log.push(`group:${pgid}:${sig}`);
+          if (pgid === 4242) deliver(sig);
+          if (pgid === 777 && sig === 'SIGKILL' && script.killableGroup) state.groups.set(777, false);
+          return true;
+        },
+        groupAlive: (pgid) => (pgid === 4242 ? !state.closed : (state.groups.get(pgid) ?? false)),
+        holders: () => {
+          if (script.holdersThrow) throw new Error('lock dir unreadable');
+          return state.holder ? [{ pid: 4242, pgid: 777 }] : [];
+        },
+        ...script.options,
+      };
+      return { log, child, state, options, close };
+    };
+
+    it('starts the wrapper with protection required whatever the caller says, in its own group, and reports a normal exit', async () => {
+      const f = fake();
+      const pending = runThroughHeavySlot('nightly:A1', ['npx', 'vitest', 'run'], { ...f.options, timeoutMs: 1000 });
+      const spawned = f.log.find((e) => e.spawn).spawn;
+      expect(spawned[0]).toBe('wrapper-bin');
+      expect(spawned[1]).toEqual(['wrapper.mjs', 'nightly:A1', '--', 'npx', 'vitest', 'run']);
+      expect(spawned[2].env).toMatchObject({ PH_HEAVY_REQUIRE_PROTECTION: '1', KEEP: 'yes' });
+      expect(spawned[2].detached).toBe(true);
+      f.child.stdout.emit('data', Buffer.from('ok'));
+      f.child.emit('close', 0);
+      await expect(pending).resolves.toMatchObject({ exitCode: 0, drained: true, tail: 'ok' });
+    });
+
+    it('starts nothing when the signal is already aborted or the timeout is not a bounded positive number', async () => {
+      const f = fake();
+      const controller = new AbortController();
+      controller.abort();
+      expect(await runThroughHeavySlot('x', ['y'], { ...f.options, signal: controller.signal })).toMatchObject({
+        cancelled: true,
+        drained: true,
+      });
+      for (const timeoutMs of [NaN, 0, -1, Infinity, 'abc', undefined, MAX_TIMEOUT_MS + 1]) {
+        expect(await runThroughHeavySlot('x', ['y'], { ...f.options, timeoutMs }), String(timeoutMs)).toMatchObject({
+          spawnError: expect.stringMatching(/invalid timeout/),
+        });
+      }
+      expect(f.log.filter((e) => e.spawn)).toEqual([]);
+    });
+
+    it('on timeout it resolves only after the wrapper exited, its group is gone and the slot record is released', async () => {
+      const f = fake({ closeOn: 'SIGTERM' });
+      const result = await runThroughHeavySlot('x', ['y'], f.options);
+      expect(result).toMatchObject({ timedOut: true, drained: true });
+      expect(f.log.filter((e) => typeof e === 'string')).toEqual(['group:4242:SIGTERM', 'wrapper-exit']);
+      expect(f.state.closed).toBe(true); // resolved after, not at, the SIGTERM
+    });
+
+    it('escalates to SIGKILL when the wrapper ignores SIGTERM, and still proves the drain', async () => {
+      const f = fake({ closeOn: 'SIGKILL' });
+      const result = await runThroughHeavySlot('x', ['y'], f.options);
+      expect(result).toMatchObject({ timedOut: true, drained: true });
+      expect(f.log.filter((e) => typeof e === 'string' && e.startsWith('group:4242'))).toEqual([
+        'group:4242:SIGTERM',
+        'group:4242:SIGKILL',
+      ]);
+    });
+
+    it('a surviving descendant is not a drain: the guarded group stays alive after the wrapper exits', async () => {
+      const f = fake({ closeOn: 'SIGTERM', groupSurvives: 777 });
+      const result = await runThroughHeavySlot('x', ['y'], f.options);
+      expect(result).toMatchObject({ timedOut: true, drained: false });
+      expect(result.drainReason).toMatch(/process group\(s\) still alive: 777/);
+      expect(f.log).toContain('group:777:SIGKILL'); // it tried to finish the job before giving up
+    });
+
+    it('a heavy-slot record that outlives the wrapper means protection was not released', async () => {
+      const f = fake({ closeOn: 'SIGTERM', holderSurvives: true });
+      const result = await runThroughHeavySlot('x', ['y'], f.options);
+      expect(result).toMatchObject({ timedOut: true, drained: false });
+      expect(result.drainReason).toMatch(/holder record is still present/);
+    });
+
+    it('a wrapper that does not die, an unreadable slot, and a platform without process groups are all unproven', async () => {
+      expect(await runThroughHeavySlot('x', ['y'], fake({ closeOn: 'never' }).options)).toMatchObject({
+        drained: false,
+        drainReason: expect.stringMatching(/did not exit after SIGKILL/),
+      });
+      expect(
+        await runThroughHeavySlot('x', ['y'], fake({ closeOn: 'SIGTERM', holdersThrow: true }).options)
+      ).toMatchObject({
+        drained: false,
+        drainReason: expect.stringMatching(/unreadable/),
+      });
+      expect(
+        await runThroughHeavySlot('x', ['y'], fake({ closeOn: 'SIGTERM', options: { platform: 'win32' } }).options)
+      ).toMatchObject({ drained: false, drainReason: expect.stringMatching(/win32/) });
+    });
+
+    it('an abort goes through the same drain and reports cancelled', async () => {
+      const f = fake({ closeOn: 'SIGTERM', options: { timeoutMs: 10_000 } });
+      const controller = new AbortController();
+      const pending = runThroughHeavySlot('x', ['y'], { ...f.options, signal: controller.signal });
+      controller.abort();
+      expect(await pending).toMatchObject({ cancelled: true, drained: true });
+      expect(f.state.closed).toBe(true);
+    });
+  });
+
+  describe('executePlan: deferred protection and quarantine', () => {
+    const DEFERRED_TAIL =
+      '[ph-heavy] nightly:A1: DEFERRED: the heavy slot could not be held (busy); nothing was started';
+
+    it('a deferred wrapper (exit 75) is NOT-RUN debt, not success and not a failure of the command, and the night stops', async () => {
+      let calls = 0;
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          runCommand: async () => {
+            calls++;
+            return { exitCode: DEFERRED_EXIT_CODE, tail: DEFERRED_TAIL };
+          },
+        })
+      );
+      expect(calls).toBe(1);
+      expect(receipt.outcome).toBe('unavailable');
+      expect(receipt.reason).toMatch(/protection unavailable/);
+      expect(receipt.results.every((r) => r.status === 'NOT-RUN')).toBe(true);
+      expect(receipt.failed).toBe(0);
+      expect(receipt.debt.length).toBeGreaterThanOrEqual(receipt.results.length);
+      // an unavailable night consumes nothing: the same target is planned again
+      expect(planNight({ sha: SHA, now: NOW, receipts: [receipt] }).duplicate).toBeFalsy();
+    });
+
+    it('exit 75 from the command itself (no DEFERRED line) is an ordinary FAIL', async () => {
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({ runCommand: async () => ({ exitCode: DEFERRED_EXIT_CODE, tail: 'vitest exploded' }) })
+      );
+      expect(receipt.results[0].status).toBe('FAIL');
+      expect(receipt.outcome).toBe('complete');
+    });
+
+    it('the exit code and the message the runner keys on are the ones scripts/ph-heavy.mjs really uses', async () => {
+      const source = await readFile(path.join(import.meta.dirname, '..', 'ph-heavy.mjs'), 'utf8');
+      expect(source).toContain(`DEFERRED_EXIT_CODE = ${DEFERRED_EXIT_CODE}`);
+      expect(source).toContain("': DEFERRED: '");
+    });
+
+    for (const [name, outcome] of [
+      ['reports drained: false', { drained: false, drainReason: 'process group(s) still alive: 777' }],
+      ['says nothing about draining', {}],
+    ]) {
+      it(`a timed-out command that ${name} quarantines the night: no further heavy task, explicit debt, later runs refused`, async () => {
+        let calls = 0;
+        const plan = planNight({ sha: SHA, now: NOW });
+        const receipt = await executePlan(
+          plan,
+          deps({
+            runCommand: async () => {
+              calls++;
+              return { exitCode: null, timedOut: true, tail: 'slow', ...outcome };
+            },
+          })
+        );
+        expect(calls).toBe(1);
+        expect(receipt.outcome).toBe('unavailable');
+        expect(receipt.reason).toMatch(/quarantined/);
+        expect(receipt.results[0]).toMatchObject({ status: 'TIMEOUT', drained: false });
+        expect(receipt.results.slice(1).every((r) => r.status === 'NOT-RUN' && /drain unproven/.test(r.reason))).toBe(
+          true
+        );
+        expect(receipt.debt.map((d) => d.id)).toEqual(plan.items.slice(1).map((i) => i.id));
+        expect(JSON.parse(await readFile(path.join(root, QUARANTINE_FILE), 'utf8'))).toMatchObject({
+          sha: SHA,
+          item: plan.items[0].id,
+        });
+
+        // the next night, even on a new SHA, starts nothing until an operator removes the marker
+        const next = await executePlan(
+          planNight({ sha: SHA2, now: NOW }),
+          deps({
+            runCommand: async () => {
+              calls++;
+              return { exitCode: 0 };
+            },
+          })
+        );
+        expect(calls).toBe(1);
+        expect(next).toMatchObject({ outcome: 'unavailable' });
+        expect(next.reason).toMatch(/quarantined.*remove quarantine\.json/);
+        await rm(path.join(root, QUARANTINE_FILE));
+        expect((await executePlan(planNight({ sha: SHA2, now: NOW }), deps())).outcome).toBe('complete');
+      });
+    }
+
+    it('a timeout whose drain IS proven is an ordinary TIMEOUT: the rest of the night still runs and nothing is quarantined', async () => {
+      let calls = 0;
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          runCommand: async () => {
+            calls++;
+            return calls === 1 ? { exitCode: null, timedOut: true, drained: true, tail: 'slow' } : { exitCode: 0 };
+          },
+        })
+      );
+      expect(receipt.outcome).toBe('complete');
+      expect(receipt.results.map((r) => r.status)).toEqual(['TIMEOUT', 'PASS', 'PASS']);
+      expect(await readdir(root)).not.toContain(QUARANTINE_FILE);
+    });
+
+    it('a marker that cannot be read or understood refuses the night instead of being treated as absent', async () => {
+      const fsp = await import('node:fs/promises');
+      const marker = path.join(root, QUARANTINE_FILE);
+      // unreadable for a reason other than "missing": the marker path is a directory
+      await fsp.mkdir(marker);
+      for (const content of [null, 'null', 'false', '0', '[]', '"x"', '{not json', '']) {
+        if (content !== null) {
+          await fsp.rm(marker, { recursive: true, force: true });
+          await fsp.writeFile(marker, content);
+        }
+        let ran = 0;
+        const receipt = await executePlan(
+          planNight({ sha: SHA, now: NOW }),
+          deps({
+            runCommand: async () => {
+              ran++;
+              return { exitCode: 0 };
+            },
+          })
+        );
+        expect(ran, String(content)).toBe(0);
+        expect(receipt.outcome, String(content)).toBe('unavailable');
+        expect(receipt.reason, String(content)).toMatch(/quarantined/);
+      }
+    });
+
+    it('a quarantine written by another run after this one looked, and before it took the lock, still stops it', async () => {
+      let ran = 0;
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          // the seam sits between the first look at the marker and taking the lock: the other run's whole life fits there
+          afterQuarantineCheck: async () =>
+            writeFileLater(path.join(root, QUARANTINE_FILE), '{"reason":"written meanwhile"}'),
+          runCommand: async () => {
+            ran++;
+            return { exitCode: 0 };
+          },
+        })
+      );
+      expect(ran).toBe(0);
+      expect(receipt).toMatchObject({ outcome: 'unavailable' });
+      expect(receipt.reason).toMatch(/quarantined: written meanwhile/);
+      expect(await readdir(root)).not.toContain('run.lock'); // and it let go of the lock
+    });
+
+    it('the status command says when the night is quarantined', async () => {
+      const sink = { out: [], err: [], log: (m) => sink.out.push(m), error: (m) => sink.err.push(m) };
+      await main(['status', '--sha', SHA, '--receipts', root], sink, { cwd: root });
+      expect(JSON.parse(sink.out.at(-1)).quarantined).toBe(false);
+      await writeFileLater(path.join(root, QUARANTINE_FILE), '{}');
+      await main(['status', '--sha', SHA, '--receipts', root], sink, { cwd: root });
+      expect(JSON.parse(sink.out.at(-1)).quarantined).toBe(true);
+    });
   });
 });

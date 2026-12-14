@@ -19,6 +19,11 @@ import {
 import { studioFilterWhole } from '../../filters/studio-bands.ts';
 import type { SlicedRunOptions } from '../../filters/sliced-runner.ts';
 
+// The default reader (no `readRaster` injected) reads the layer in bands with a yield between them; the test gives it two
+// bands so the run has a point at which OK has been pressed and nothing has been planned yet (PEWORK-248 follow-up).
+const banded = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('../filter-layer-raster.ts', () => ({ readLayerFilterRasterInBands: banded.read }));
+
 /**
  * PEWORK-248 (FLT-09) through the real store: Median, Surface Blur and Dust & Scratches have no
  * live preview. OK runs them in slices with progress, Cancel stops the run and records nothing, and
@@ -572,6 +577,60 @@ describe('Cancel', () => {
     expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
     expect(runs).toHaveLength(1);
     expect(taken[0]).not.toBeNull();
+  });
+
+  describe('with the default reader, which reads the layer in bands', () => {
+    beforeEach(() => {
+      banded.read.mockReset();
+      banded.read.mockImplementation(async (_layer: unknown, yieldBetween: () => Promise<void>) => {
+        await yieldBetween();
+        return raster();
+      });
+    });
+
+    it('records one state, after a yield for the read, one for the plan and the slices', async () => {
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(freeYield) };
+      const { result } = openDialog();
+      setSurface(result);
+      const history = actions(result);
+      const run = await startOk(result);
+      while (run.outcome() === undefined) await run.release();
+      expect(codeOf(run.outcome())).toBe('ok');
+      expect(banded.read).toHaveBeenCalledTimes(1);
+      expect(actions(result)).toHaveLength(history.length + 1);
+      expect(runs).toHaveLength(1);
+      expect(taken[0], 'the bytes the bands read are the ones the processor takes').not.toBeNull();
+    });
+
+    it('Cancel while the layer is being read ends the run as cancelled and records nothing', async () => {
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+      const { result } = openDialog();
+      setSurface(result);
+      const history = actions(result);
+      const started = await startOk(result);
+      expect(started.gates(), 'the run waits inside the read').toBe(1);
+      act(() => dialog(result).cancel());
+      expect(onClose, 'it cancels the run, it does not close the dialog').not.toHaveBeenCalled();
+      while (started.outcome() === undefined) await started.release();
+      expect(codeOf(started.outcome())).toBe('cancelled');
+      expect(actions(result)).toEqual(history);
+      expect(runs).toEqual([]);
+      expect(hasPrecomputedFilterResult()).toBe(false);
+    });
+
+    it('a second OK while the layer is being read is refused: one read, one run', async () => {
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+      const { result } = openDialog();
+      setSurface(result);
+      const first = await startOk(result);
+      expect(first.gates()).toBe(1);
+      const second = await okToEnd(result);
+      expect(codeOf(second)).toBe('nothing-to-apply');
+      expect(banded.read).toHaveBeenCalledTimes(1);
+      while (first.outcome() === undefined) await first.release();
+      expect(codeOf(first.outcome())).toBe('ok');
+      expect(runs).toHaveLength(1);
+    });
   });
 
   it('during the pause between the last slice and the commit, still cancels: nothing is committed', async () => {

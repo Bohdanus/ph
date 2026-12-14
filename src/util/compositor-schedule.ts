@@ -392,7 +392,9 @@ export type LayerReach = Readonly<{
 /**
  * The tiles of the output a stroke on one layer invalidates: those its rectangle touches, grown by the sum of
  * the neighbourhoods of every layer above it that reads neighbours (each reads the output of those below it,
- * so the reaches add), clamped to the document. Inclusive tile ranges.
+ * so the reaches add), clamped to the document. Inclusive tile ranges. Null for a stroke with no extent (the
+ * rectangle is half open, so equal corners on either axis paint nothing, whatever the reach) and for one whose
+ * grown rectangle does not meet the document.
  */
 export function dirtyTileRange(
   stroke: Rect,
@@ -401,11 +403,20 @@ export function dirtyTileRange(
   width: number,
   height: number
 ): { tx0: number; ty0: number; tx1: number; ty1: number } | null {
+  // A stroke with no extent in either direction painted nothing, so nothing is invalidated, however far the layers
+  // above read: this is judged before the reach grows the rectangle (an empty stroke on a tile junction with a
+  // halo of 1 used to become a 2 pixel one and mark four tiles). A rectangle given in either corner order is the
+  // same rectangle; not-a-number coordinates fail the comparison and are nothing too.
+  const sx0 = Math.min(stroke.x0, stroke.x1);
+  const sy0 = Math.min(stroke.y0, stroke.y1);
+  const sx1 = Math.max(stroke.x0, stroke.x1);
+  const sy1 = Math.max(stroke.y0, stroke.y1);
+  if (!(sx1 > sx0) || !(sy1 > sy0)) return null;
   const reach = above.reduce((sum, layer) => sum + layer.radius + (layer.halo ?? 0), 0);
-  const x0 = Math.max(0, Math.min(stroke.x0, stroke.x1) - reach);
-  const y0 = Math.max(0, Math.min(stroke.y0, stroke.y1) - reach);
-  const x1 = Math.min(width, Math.max(stroke.x0, stroke.x1) + reach);
-  const y1 = Math.min(height, Math.max(stroke.y0, stroke.y1) + reach);
+  const x0 = Math.max(0, sx0 - reach);
+  const y0 = Math.max(0, sy0 - reach);
+  const x1 = Math.min(width, sx1 + reach);
+  const y1 = Math.min(height, sy1 + reach);
   if (!(x1 > x0) || !(y1 > y0)) return null;
   return {
     tx0: Math.floor(x0 / tileSize),

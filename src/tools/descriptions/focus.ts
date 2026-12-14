@@ -426,28 +426,35 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
         detail:
           'The tip the sponge is painted with, carrying its Size and Hardness. A large soft tip at a low Flow is how a whole area is evened out; a small hard one is how one stubborn patch is treated.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:172',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:50',
       },
       {
         control: 'Mode',
         detail:
           "Saturate or Desaturate, and nothing else: Adobe names exactly the two, as 'Saturate: Intensifies the color's saturation' and 'Desaturate: Dilutes the color's saturation'. Which one is the default is not something Adobe states anywhere, so the app's own seeded value is recorded as a choice rather than as an Adobe fact.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:133',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:163',
       },
       {
         control: 'Flow',
         detail:
           "The rate at which the saturation changes, as a percentage, 1-100%, and the bar's only intensity control. Adobe describes it only as setting 'the rate of saturation change' and states neither a default nor a range; the 1% floor and the 50% seed are the CS2 Bible's and a third-party walkthrough's, not Adobe's.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:146',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:176',
       },
       {
         control: 'Vibrance',
         detail:
           "Adobe's only documented description of it is 'Select the Vibrance option to minimize clipping for fully saturated or desaturated colors', so it is a gamut guard rather than a second intensity control: with it on the stroke cannot push a channel off the end of its range. Whether Adobe ships it checked is not stated on any page found. This app also has an opt-in `Scene-linear` checkbox beside it, which is an app extension and not an Adobe control: when on, the stroke runs in scene-linear Oklab with hue and lightness held instead of the encoded-sRGB chroma scale, and Vibrance keeps the meaning above: with it on, Saturate stops where the colour would leave the gamut, so nothing is clamped and hue and lightness stay exact, while with it off Saturate may clamp a channel, as in Photoshop. It is off by default, and strokes recorded before it existed replay on the original arithmetic byte for byte.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:163',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:193',
+      },
+      {
+        control: 'Protect skin tones',
+        detail:
+          "Not an Adobe control. Adobe's newer Sponge page says Vibrance also protects skin tones but publishes no algorithm, so this is the app's own opt-in checkbox (off by default, owner request 13 Dec 2026). With it on, Saturate adds less chroma to colours in the skin hue window (0.35 of the amount at its centre, the full amount far from it, the same multiplier the scene-linear vibrance mode uses); Desaturate ignores it; it works in both the legacy and the scene-linear model. It is not claimed to match Photoshop.",
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/Sponge/Sponge.tsx:202',
       },
       {
         control: 'Airbrush',
@@ -505,7 +512,7 @@ export const focusDescriptions: Record<FocusToolName, ToolDescription> = {
       'src/tools/sponge.ts:60',
       'src/tools/sponge.ts:279',
       'src/tools/settings.ts:292',
-      'src/components/ToolbarsRight/Sponge/Sponge.tsx:134',
+      'src/components/ToolbarsRight/Sponge/Sponge.tsx:135',
       'src/components/Main/SpongeToolArea.tsx:52',
       'src/components/Common/AppKeyboardShortcuts.tsx:53',
       'src/components/Common/AppKeyboardShortcuts.tsx:592',

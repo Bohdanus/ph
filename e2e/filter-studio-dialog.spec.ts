@@ -557,9 +557,9 @@ const BLOCK_LIMIT_MS = 200;
  *
  * A shared hosted runner is slower and noisier than that machine. CI run 49111752710 (macOS shard 2,
  * 13 Dec 2026) measured 449 ms for Surface Blur r=3 and failed on a flake that passed at once on retry.
- * So on CI the same commit gets 1 s: still far below the several seconds an unsliced 12 MP filter
- * would block for, which is what this bound exists to catch, and the 200 ms limit on the run itself is
- * unchanged on every machine. Local runs keep 400 ms.
+ * So on CI the same commit gets 1 s (owner decision, 13 Dec 2026: "1000ms"): still far below the several
+ * seconds an unsliced 12 MP filter would block for, which is what this bound exists to catch, and the
+ * 200 ms limit on the run itself is unchanged on every machine. Local runs keep 400 ms.
  */
 const COMMIT_BLOCK_LIMIT_MS = process.env.CI === 'true' || process.env.CI === '1' ? 1_000 : 400;
 

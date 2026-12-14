@@ -18,8 +18,11 @@ set -e
 # slot or DEFER (exit 75, nothing started); it never "continues unprotected". Git feeds one
 # "<local ref> <local sha> <remote ref> <remote sha>" line per ref on stdin.
 PH_HEAVY_REQUIRE_PROTECTION=
+PH_PUSHED_SHAS=
 if [ ! -t 0 ]; then
-	while read -r _local_ref _local_sha remote_ref _remote_sha; do
+	# `|| [ -n ... ]`: a last line without a newline still fills the variables but makes `read` fail.
+	while read -r _local_ref _local_sha remote_ref _remote_sha || [ -n "$_local_ref" ]; do
+		PH_PUSHED_SHAS="$PH_PUSHED_SHAS $_local_sha"
 		if [ "$remote_ref" = refs/heads/main ]; then
 			PH_HEAVY_REQUIRE_PROTECTION=1
 		fi
@@ -28,4 +31,16 @@ fi
 export PH_HEAVY_REQUIRE_PROTECTION
 
 node scripts/stale-branch-files.mjs
+
+# A push whose every commit has a tree the full gate already passed on this machine (the mirror push right
+# after the origin push of the same commit) reuses that pass instead of re-running the suite. Anything
+# unproven runs the gate below, as before; PH_PUSH_GATE_FORCE=1 always does. See
+# scripts/lib/push-gate-stamp.mjs.
+# shellcheck disable=SC2086
+if node scripts/push-gate-stamp.mjs check $PH_PUSHED_SHAS; then
+	# `npm run gate:push` would first have run its `pregate:push` step, which refuses a push from the
+	# designated main checkout; skipping the gate must not skip that refusal.
+	node scripts/assert-worktree.mjs
+	exit 0
+fi
 npm run --silent gate:push

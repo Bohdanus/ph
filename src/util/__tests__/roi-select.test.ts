@@ -336,6 +336,211 @@ describe('planRoi', () => {
   });
 });
 
+describe('planRoi tuning options (PEWORK-364)', () => {
+  const DOC_4000: Size = { width: 4000, height: 3000 };
+  const probe = { x: 1900, y: 1400, w: 60, h: 60 };
+  const refusal = { ok: false, reason: 'invalid-options' };
+  const allPlans = (options: object) => planRoi(probe, DOC_4000, options);
+
+  /** The tuning rules as they were before this change: the plan, verbatim, as the reference for valid options. */
+  const legacy = (object: Rect, doc: Size, options: Record<string, number> = {}): RoiPlan => {
+    const {
+      triggerFraction = ROI_TRIGGER_FRACTION,
+      marginFraction = ROI_MARGIN_FRACTION,
+      minSide = ROI_MIN_SIDE,
+      minGain = ROI_MIN_GAIN,
+    } = options;
+    const clipped = (() => {
+      const x0 = Math.max(0, object.x);
+      const y0 = Math.max(0, object.y);
+      const x1 = Math.min(doc.width, object.x + object.w);
+      const y1 = Math.min(doc.height, object.y + object.h);
+      return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+    })();
+    if (clipped === null) return { ok: false, reason: 'invalid-object' };
+    const long = Math.max(clipped.w, clipped.h);
+    if (!(long < triggerFraction * Math.max(doc.width, doc.height))) return { ok: false, reason: 'not-small' };
+    const wanted = Math.max(minSide, Math.ceil(long * (1 + 2 * marginFraction)));
+    const side = Math.min(wanted, Math.floor(Math.min(doc.width, doc.height)));
+    if (side < long) return { ok: false, reason: 'too-large' };
+    const cx = clipped.x + clipped.w / 2;
+    const cy = clipped.y + clipped.h / 2;
+    const x = Math.min(Math.max(0, Math.round(cx - side / 2)), Math.floor(doc.width) - side);
+    const y = Math.min(Math.max(0, Math.round(cy - side / 2)), Math.floor(doc.height) - side);
+    const moved = x !== Math.round(cx - side / 2) || y !== Math.round(cy - side / 2);
+    const fit = side < wanted ? 'shrunk' : moved ? 'shifted' : 'none';
+    const whole = { x: doc.width / GRID, y: doc.height / GRID };
+    const texel = side / GRID;
+    const gain = Math.min(whole.x / texel, whole.y / texel);
+    if (gain < minGain) return { ok: false, reason: 'no-gain' };
+    return { ok: true, roi: { x, y, w: side, h: side }, fit, texel: { whole, roi: texel }, gain };
+  };
+
+  it("defect: the card's probes: marginFraction NaN returned a crop of NaN, minSide 512.5 a fractional crop, minGain NaN a plan the default refuses", () => {
+    expect(planRoi({ x: 1970, y: 1470, w: 60, h: 60 }, { width: 4000, height: 3000 })).toMatchObject({
+      ok: true,
+      roi: { w: 512 },
+    });
+    expect(planRoi(probe, DOC_4000, { marginFraction: Number.NaN })).toEqual(refusal);
+    expect(planRoi(probe, DOC_4000, { minSide: 512.5 })).toEqual(refusal);
+    expect(planRoi({ x: 300, y: 300, w: 100, h: 100 }, { width: 700, height: 700 }, { minGain: Number.NaN })).toEqual(
+      refusal
+    );
+  });
+
+  it.each([Number.NaN, Infinity, -Infinity, 0, -0.1, -1])(
+    'defect: triggerFraction %s is refused (finite and above zero only)',
+    (triggerFraction) => {
+      expect(allPlans({ triggerFraction })).toEqual(refusal);
+    }
+  );
+
+  it.each([Number.NaN, Infinity, -Infinity, -0.01, -0.6, -1])(
+    'defect: marginFraction %s is refused (finite and not below zero only)',
+    (marginFraction) => {
+      expect(allPlans({ marginFraction })).toEqual(refusal);
+    }
+  );
+
+  it.each([Number.NaN, Infinity, -Infinity, 0, -512, 512.5, 0.5, 1e-9, 511.999999])(
+    'defect: minSide %s is refused (a whole number of pixels, at least 1)',
+    (minSide) => {
+      expect(allPlans({ minSide })).toEqual(refusal);
+    }
+  );
+
+  it.each([Number.NaN, Infinity, -Infinity, 0, -1, -1.5])(
+    'defect: minGain %s is refused (finite and above zero only)',
+    (minGain) => {
+      expect(allPlans({ minGain })).toEqual(refusal);
+    }
+  );
+
+  it('defect: a value that is not a number is refused, null included (only undefined means "use the default")', () => {
+    for (const key of ['triggerFraction', 'marginFraction', 'minSide', 'minGain']) {
+      for (const value of [null, '0.25', true, {}, [], 10n]) {
+        expect(planRoi(probe, DOC_4000, { [key]: value } as never), `${key} ${String(value)}`).toEqual(refusal);
+      }
+    }
+  });
+
+  it('defect: the refusal comes before any derived value, in every refusal that depends on the tuning', () => {
+    // These all passed through to not-small / too-large / no-gain / a plan with a bad option before.
+    expect(planRoi({ x: 0, y: 0, w: 3992, h: 100 }, DOC, { minGain: Number.NaN })).toEqual(refusal);
+    expect(planRoi({ x: 0, y: 0, w: 3991, h: 100 }, DOC, { marginFraction: Number.NaN })).toEqual(refusal);
+    expect(planRoi({ x: 0, y: 0, w: 100, h: 1000 }, { width: 100, height: 5000 }, { minSide: 512.5 })).toEqual(refusal);
+  });
+
+  it('control: a bad object (even one wholly off the document) or document is still reported as such, before the options are looked at', () => {
+    expect(planRoi({ x: 0, y: 0, w: 0, h: 5 }, DOC, { minGain: Number.NaN })).toEqual({
+      ok: false,
+      reason: 'invalid-object',
+    });
+    expect(planRoi({ x: 20000, y: 0, w: 50, h: 50 }, DOC, { minSide: 0.5 })).toEqual({
+      ok: false,
+      reason: 'invalid-object',
+    });
+    expect(planRoi({ x: 0, y: 0, w: 5, h: 5 }, { width: 0, height: 100 }, { marginFraction: -3 })).toEqual({
+      ok: false,
+      reason: 'invalid-document',
+    });
+  });
+
+  it('control: a zero margin is legal, a margin above one is legal, and the endpoints of the other values are legal', () => {
+    expect(planRoi(probe, DOC_4000, { marginFraction: 0 })).toMatchObject({ ok: true, roi: { w: 512 } });
+    expect(planRoi({ x: 1000, y: 1000, w: 600, h: 400 }, DOC_4000, { marginFraction: 0 })).toMatchObject({
+      ok: true,
+      roi: { w: 600 },
+    });
+    expect(planRoi(probe, DOC_4000, { marginFraction: 3 })).toMatchObject({
+      ok: true,
+      roi: { w: 512 },
+    });
+    expect(planRoi(probe, DOC_4000, { minSide: 1 })).toMatchObject({ ok: true });
+    // A huge minimum shrinks the crop to the short side, where it resolves no finer than the whole pass.
+    expect(planRoi(probe, DOC_4000, { minSide: 1e6 })).toEqual({ ok: false, reason: 'no-gain' });
+    expect(planRoi(probe, DOC_4000, { minSide: 1e6, minGain: 1 })).toMatchObject({
+      ok: true,
+      fit: 'shrunk',
+      roi: { w: 3000 },
+    });
+    expect(planRoi(probe, DOC_4000, { triggerFraction: 1e-6 })).toEqual({ ok: false, reason: 'not-small' });
+    expect(planRoi(probe, DOC_4000, { triggerFraction: 50 })).toMatchObject({ ok: true });
+    expect(planRoi(probe, DOC_4000, { minGain: Number.MIN_VALUE })).toMatchObject({ ok: true });
+    expect(planRoi(probe, DOC_4000, { minGain: 1e6 })).toEqual({ ok: false, reason: 'no-gain' });
+  });
+
+  it('control: omitted and undefined options mean the defaults, bit for bit', () => {
+    const base = planRoi(probe, DOC_4000);
+    expect(planRoi(probe, DOC_4000, {})).toEqual(base);
+    expect(
+      planRoi(probe, DOC_4000, {
+        triggerFraction: undefined,
+        marginFraction: undefined,
+        minSide: undefined,
+        minGain: undefined,
+      })
+    ).toEqual(base);
+    expect(
+      planRoi(probe, DOC_4000, {
+        triggerFraction: ROI_TRIGGER_FRACTION,
+        marginFraction: ROI_MARGIN_FRACTION,
+        minSide: ROI_MIN_SIDE,
+        minGain: ROI_MIN_GAIN,
+      })
+    ).toEqual(base);
+  });
+
+  it('control: every valid tuning gives exactly the old plan, over 4000 random objects, documents and options (clipping and edge shifting included)', () => {
+    const next = rng(20261214);
+    const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+    let compared = 0;
+    for (let i = 0; i < 4000; i++) {
+      const doc: Size = { width: 200 + Math.floor(next() * 12000), height: 200 + Math.floor(next() * 9000) };
+      const object: Rect = {
+        x: Math.floor(next() * doc.width * 1.2) - doc.width * 0.1,
+        y: Math.floor(next() * doc.height * 1.2) - doc.height * 0.1,
+        w: 1 + next() * doc.width * pick([0.02, 0.1, 0.45, 0.9]),
+        h: 1 + next() * doc.height * pick([0.02, 0.1, 0.45, 0.9]),
+      };
+      const options: Record<string, number> = {};
+      if (next() < 0.5) options.triggerFraction = pick([0.05, 0.2, 0.42, 0.6, 1, 2.5]);
+      if (next() < 0.5) options.marginFraction = pick([0, 0.1, 0.25, 0.5, 1.5]);
+      if (next() < 0.5) options.minSide = pick([1, 64, 256, 512, 700, 1024, 5000]);
+      if (next() < 0.5) options.minGain = pick([0.1, 1, 1.5, 3, 8]);
+      const before = legacy(object, doc, options);
+      const after = planRoi(object, doc, options);
+      expect(after, JSON.stringify({ object, doc, options })).toEqual(before);
+      compared++;
+    }
+    expect(compared).toBe(4000);
+  });
+
+  it('reads each option once: a getter cannot pass the check with one value and be used with another', () => {
+    const reads = (sequence: number[]) => {
+      let n = 0;
+      return {
+        get minSide() {
+          return sequence[Math.min(n++, sequence.length - 1)];
+        },
+      } as never;
+    };
+    // First read bad, later reads good: the old double read validated the second and used the first (a 512.5 crop).
+    expect(planRoi(probe, DOC_4000, reads([512.5, 512]))).toEqual(refusal);
+    // First read good, later reads bad: the value used is the value checked, a whole-pixel crop.
+    const good = planRoi(probe, DOC_4000, reads([512, 512.5]));
+    expect(good).toMatchObject({ ok: true, roi: { w: 512, h: 512 } });
+  });
+
+  it('findReusable inherits the refusal: no crop is planned, so none is reused, whatever is cached', () => {
+    const planned = plan(probe, DOC_4000);
+    const cached = [{ revision: 1, model: 'm', roi: planned.roi }];
+    expect(findReusable(cached, probe, DOC_4000, 1, 'm')).toBe(cached[0]);
+    expect(findReusable(cached, probe, DOC_4000, 1, 'm', { marginFraction: Number.NaN })).toBeNull();
+    expect(findReusable(cached, probe, DOC_4000, 1, 'm', { minSide: 512.5 })).toBeNull();
+  });
+});
+
 describe('roiBand', () => {
   it('cuts at 512, 768 and 1024', () => {
     expect(roiBand(512)).toBe('up-to-512');

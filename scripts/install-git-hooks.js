@@ -33,6 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
+import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
 
@@ -288,6 +289,18 @@ function main() {
     ) {
       throw new Error(`could not migrate the detached main worktree identity for ${validatedDetachedMainPath}`);
     }
+  }
+
+  // Before the hooks-path early return below, so an install that already has
+  // the right hooks path still gets the keepalive on its next run.
+  const keepAlive = applySshKeepAlive(git);
+  if (keepAlive.action === 'set') {
+    console.log(`gate: core.sshCommand set to keep-alive ssh (${keepAlive.value})`);
+  } else if (keepAlive.action === 'warn') {
+    console.warn(
+      `gate: core.sshCommand is set to ${JSON.stringify(keepAlive.value)} with no ServerAliveInterval; ` +
+        'git-over-SSH may drop while the pre-push gate runs. Add ServerAliveInterval to it, or unset it to get the default.'
+    );
   }
 
   const hooksDir = path.join(commonDir, 'hooks-gate');

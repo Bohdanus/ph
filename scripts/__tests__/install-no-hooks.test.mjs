@@ -31,6 +31,7 @@ const COPIED = [
   'lib/path-identity.mjs',
   'lib/install-hook.mjs',
   'lib/hook-dispatcher.mjs',
+  'lib/ssh-keepalive.mjs',
 ];
 const ALL_HOOKS = ['commit-msg', 'post-merge', 'pre-commit', 'pre-merge-commit', 'pre-push', 'reference-transaction'];
 const KEPT_HOOKS = ALL_HOOKS.filter((name) => name !== 'pre-commit' && name !== 'pre-push');

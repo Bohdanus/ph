@@ -817,6 +817,28 @@ MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   such a link with an install, remove the link itself; do not let an installer
   mutate the target. Tests that write through resolved dependency paths must
   compare physical ownership and must not edit an ancestor checkout's `node_modules`.
+  The tools' own caches used to be the common case: vite's `cacheDir` (vitest's results
+  cache sits under it), vitest's module cache and the three tsconfigs' buildinfo all
+  defaulted to `node_modules/.vite`, `.vitest-cache` and `.tmp`, so every test run or
+  `npm run tsc` in any linked worktree wrote into the one tree that belongs to another
+  checkout (the shared module cache alone had grown past a gigabyte). They now live in
+  the checkout's own gitignored `.vite/` (vite's `cacheDir`, with `vitest-modules/` and
+  `tsc/` beneath it, so the dev server's watcher ignores all of it), named by
+  `scripts/lib/tool-cache.mjs` and pinned by `scripts/__tests__/tool-cache.test.mjs`,
+  which also fails when a fourth vite/vitest config or a fourth tsconfig appears
+  anywhere in the repository. vitest and vite clear their own caches when the installed tree changes, so
+  nothing else keeps them fresh. The cost is one cold run per checkout and its own cache
+  until the worktree is disposed (`.vite` is on the disposal allowlist); a full-suite
+  cache is a few tens of megabytes (an estimate extrapolated from a sample of modules, not
+  a measurement of a full run). Two residuals are real and stated, not fixed: vite's config
+  loader still writes a transient bundle of each config into `node_modules/.vite-temp/`
+  while loading it (only `--configLoader runner` avoids that), and the frozen main checkout
+  cannot gain a `.vite` of its own. `freezeCheckout` creates it before freezing, as it does
+  `.kilo/worktrees`, and never fails a freeze over it, so a main frozen before this change has
+  none until its next thaw and freeze, and vitest run there fails naming the path. A new
+  tool that caches by default must be told where to put it in the same
+  way: this fix is the configs, not the `ph-heavy` wrapper, which only sees the npm
+  scripts and not a bare `npx vitest`.
 - **Every worktree's dev server wants :5173, and that used to be the reason e2e lied.** A bare
   `npx playwright test` in a worktree attached to whichever server got to :5173 first — another
   checkout — and passed for the wrong reason; `TEST-FLAKES.md` §10 is a mutation campaign that

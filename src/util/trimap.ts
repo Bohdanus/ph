@@ -255,7 +255,11 @@ export const paintTrimap = (
 ): DirtyRect | null => {
   assertSize(trimap.length, width, height, 'trimap');
   assertSize(phi.length, width, height, 'phi');
-  if (!(radius > 0) || !Number.isFinite(centreX) || !Number.isFinite(centreY)) return null;
+  // A radius must be a finite positive number BEFORE anything is written. `Infinity` passes `radius > 0`, clips the box
+  // to the whole raster and `d² > Infinity` is never true, so one bad value used to repaint every cell and report the
+  // whole bounds; a string or array was coerced into a working radius and a bigint threw. Number.isFinite does not
+  // coerce, so all of those are refused the same way as NaN, zero and negative: null, no write.
+  if (!Number.isFinite(radius) || !(radius > 0) || !Number.isFinite(centreX) || !Number.isFinite(centreY)) return null;
   const x0 = Math.max(0, Math.floor(centreX - radius));
   const x1 = Math.min(width - 1, Math.ceil(centreX + radius));
   const y0 = Math.max(0, Math.floor(centreY - radius));

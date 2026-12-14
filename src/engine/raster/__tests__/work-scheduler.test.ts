@@ -1777,3 +1777,96 @@ describe('model-based sequences with invariants checked after every step', () =>
     }
   );
 });
+
+// PEWORK-90 (owner decision 13 Dec 2026, option A): a job that can never fit beside the RETAINED pools is refused with a typed
+// value instead of waiting at the head of the line forever; jobs that are only temporarily blocked keep their order.
+describe('a retained pool makes a too-large job impossible, not merely blocked', () => {
+  const holdPool = (h: Harness, bytes: number) => {
+    const pool = h.budget.reserve({
+      bytes: { 'gpu-atlas': bytes },
+      owner: 'pool:warm',
+      revision: 'pool',
+      documentId: 'd',
+      pooled: true,
+    });
+    if (!pool.ok) throw new Error('pool refused');
+    return pool.reservation;
+  };
+  const tiles = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => read(`${prefix}${i}`));
+
+  it('refuses a 300 B job beside a 300 B pool in a 500 B atlas, and the 100 B job behind it runs', () => {
+    const h = harness();
+    holdPool(h, 300);
+    const big = h.scheduler.submit(spec({ wants: tiles('big', 3) }));
+    expect(big.ok).toBe(false);
+    if (!big.ok) {
+      expect(big.refusal.code).toBe('too-large');
+      if (big.refusal.code === 'too-large') {
+        expect(big.refusal.budget).toMatchObject({ limit: 'gpu-atlas', requestedBytes: 300, availableBytes: 200 });
+      }
+    }
+    const small = submit(h, { wants: [read('small')] });
+    expect(small.state).not.toBe('queued');
+    expect(h.scheduler.diagnostics().queued.commit).toBe(0);
+    expect(h.scheduler.audit().problems).toEqual([]);
+  });
+
+  it('200 B fits beside the pool and 201 B does not', () => {
+    const h = harness();
+    holdPool(h, 300);
+    expect(h.scheduler.submit(spec({ wants: tiles('fits', 2) })).ok).toBe(true);
+    const h2 = harness();
+    holdPool(h2, 300);
+    const over = h2.scheduler.submit(spec({ wants: [{ key: 'odd', bytes: 201, readRevision: 1 }] }));
+    expect(over.ok).toBe(false);
+  });
+
+  it('a pool that appears AFTER the job queued fails that job as unsatisfiable and the tail progresses', async () => {
+    const h = harness();
+    const running = submit(h, { wants: tiles('run', 2) });
+    for (let i = 0; i < 2; i++) await h.finishLoad(`run${i}`);
+    expect(running.state).toBe('executing');
+    // 400 B cannot start beside the 200 B running job, but it is admissible once that job drains: temporarily blocked.
+    const head = submit(h, { wants: tiles('head', 4) });
+    const tail = submit(h, { wants: [read('tail')] });
+    expect(head.state).toBe('queued');
+    expect(tail.state).toBe('queued');
+    holdPool(h, 200);
+    h.scheduler.notify();
+    await flush();
+    expect(head.state).toBe('failed');
+    expect(head.failure?.code).toBe('unsatisfiable');
+    expect(tail.state).not.toBe('queued');
+    await h.finishExec(running.id);
+    expect(h.scheduler.audit().problems).toEqual([]);
+  });
+
+  it('keeps FIFO for a job that is only temporarily blocked: it waits, the tail does not jump, and it runs after the drain', async () => {
+    const h = harness();
+    const running = submit(h, { wants: tiles('run', 3) });
+    for (let i = 0; i < 3; i++) await h.finishLoad(`run${i}`);
+    const head = submit(h, { wants: tiles('head', 3) });
+    const tail = submit(h, { wants: [read('tail')] });
+    expect(head.state).toBe('queued');
+    expect(tail.state).toBe('queued');
+    await h.finishExec(running.id);
+    expect(head.state).not.toBe('queued');
+    expect(head.state).not.toBe('failed');
+  });
+
+  it('a pool released later makes the same job admissible again', () => {
+    const h = harness();
+    const pool = holdPool(h, 300);
+    expect(h.scheduler.submit(spec({ wants: tiles('again', 3) })).ok).toBe(false);
+    expect(pool.release()).toBe(true);
+    expect(h.scheduler.submit(spec({ wants: tiles('again', 3) })).ok).toBe(true);
+  });
+
+  it('device loss that drops the pool also makes it admissible', () => {
+    const h = harness();
+    holdPool(h, 300);
+    expect(h.scheduler.submit(spec({ wants: tiles('lost', 3) })).ok).toBe(false);
+    h.scheduler.deviceLost();
+    expect(h.scheduler.submit(spec({ wants: tiles('lost', 3) })).ok).toBe(true);
+  });
+});

@@ -1,0 +1,162 @@
+# Review controller (PEWORK-355, Phase A, no schema)
+
+One process on one named host turns queued **review packets** into accepted, attributable verdicts using up to 16
+concurrent free reviewer slots. It is the operational half of [REVIEW-QUEUE-PROPOSAL.md](REVIEW-QUEUE-PROPOSAL.md); the
+database lease design there is Phase B and needs separate owner approval. Nothing here writes a ticket's state.
+
+## Parts
+
+| File                                  | Role                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts/lib/review-packet.mjs`       | packet key, chunking, prompt, mechanical verdict acceptance (verbatim anchors), author exclusion, chunk merge                  |
+| `scripts/lib/review-journal.mjs`      | controller lock (O_EXCL), fsynced NDJSON journal, packet state machine, generation fence, aging, supersede                     |
+| `scripts/lib/review-controller.mjs`   | slots, per-route circuit breakers, adaptive concurrency, free-route guard, canary, failure and parking rules                   |
+| `scripts/lib/review-pool-adapter.mjs` | one tool-free call through `free-review-batch`'s `runJob` / `spawnPoolProcess` (reuses the pool's cost guard)                  |
+| `scripts/lib/review-publisher.mjs`    | receipt format, look-first / post / read-back publishing, King SQL rendering, checkpoint metrics                               |
+| `scripts/lib/review-cli.mjs`          | `enqueue`, `enqueue-ticket`, `status`, `ticket-status`, `run`, `publish`, `record-published`, `paid-brief`, `submit`, `ingest` |
+| `scripts/lib/review-ticket.mjs`       | the per-ticket gate: 4 free + 1 paid qualifying verdicts, blockers per slot, interval overlaps                                 |
+| `scripts/lib/review-inbox.mjs`        | how a paid verdict, an adjudication or an imported earlier review reaches the journal (single writer)                          |
+| `scripts/lib/review-store.mjs`        | packet files, re-checked against key and digest on every read                                                                  |
+| `scripts/review-queue.mjs`            | entry point; `plan` is the original read-only planner, unchanged                                                               |
+
+## Why these rules
+
+- **Source of truth is the local journal**, not King. King messages are published receipts. `post_message` has no dedupe key,
+  so a receipt carries `rvq-key: <packetId>:g<gen>:<VERDICT>` on its first line: look for it, post if absent, read it back,
+  then record the PEMSG code. A crash anywhere in that sequence ends in at most one post.
+- **Generation fence.** Every dispatch writes `intent` (generation g) before the call. Only generation g's result is accepted;
+  an older generation's result is journaled as `stale-result` and changes nothing. A restart abandons in-flight work and
+  requeues it as g+1; a crash loop (3 restarts) or two infrastructure failures park the packet with the reason.
+- **A free verdict is triage.** PASS needs three checks that each quote the packet verbatim; a PASS that cannot is rejected,
+  not downgraded. A truncated packet can only be INCONCLUSIVE. The mandatory Sonnet ratification and a CI receipt for the
+  same head still apply, and only the owner (or Dot's PEDEC-31 route) moves the ticket.
+- **No paid routes.** The pool refuses anything not exactly zero-cost; the controller additionally refuses an answer whose
+  resolved route does not look free and stops that route for the run. A model of the author's family is never the reviewer.
+- **Answers are tied to what the reviewer was shown.** Each chunk gets a marker derived from the packet digest, which the
+  material cannot contain; only a JSON object that echoes it counts as the answer, so verdict-shaped JSON quoted from the
+  diff is ignored, and the frame cannot be closed from inside the diff. Anchors must be distinct, carry real characters,
+  and sit inside ONE line of the chunk (cosmetic diff markers and whitespace runs are ignored; diff header lines do not
+  count, and each anchor must come from a different line). Only the last 32 KB of an answer is scanned, so a garbled
+  answer cannot stall the slots.
+- **Authors are required.** A packet without a named author is `needs-provenance`; the model-family map treats aliases and
+  siblings of one vendor as one family (`opus`, `sonnet-5-5` and `anthropic/claude-x` are all Anthropic).
+- **Failures are classified, not retried blindly.** A rate limit requeues without counting toward parking and opens that
+  route's breaker; a timeout, malformed answer or crash counts, twice parks the packet with the reason, and
+  `unpark --id` is the explicit way back. Rate-limit text that never goes away still parks after 5 requeues. A hung
+  reviewer is abandoned at a deadline longer than the pool's own hard kill (36 minutes), so no child outlives its slot.
+- **A per-route breaker** stops all slots from hammering a provider that said 429; the run reports `blockedByBreakers`
+  and the queue stays durable. A canary packet with a planted defect disables any route that rubber-stamps it.
+
+## Per ticket: four free reviewers and one paid reviewer
+
+Owner requirement (13 Dec 2026): every ticket under review gets its own **four independent free reviews (F1 to F4) and one
+independent paid review (P1)**, all of the same pinned candidate. `enqueue-ticket --spec ticket.json` queues the five slot
+packets of one ticket review. They share the ticket key (`code|attempt|candidate|rvq-1|code-review`) and differ only by the
+`|slot=Fn` suffix, so each slot has its own id, generation, lease, journal entries, receipt (`rvq-key`) and idempotency; the
+five slots of one ticket never supersede each other, and a new candidate or attempt supersedes all five.
+
+- **Free slots** run in the controller like any packet, at the same time (`concurrency >= 4`), and several tickets run side by
+  side. Each slot is a separate model call with its own session id (`<agent>/e<epoch>/<packet>/g<gen>`). Slots of one ticket
+  are given different models while another usable model exists; a shared model is used only when nothing else is left. Each
+  slot gets the same material and the ticket's acceptance text, plus a different emphasis (F1 correctness, F2 regressions
+  and edge cases, F3 architecture and integration, F4 tests), and each still gives an overall verdict. A free slot that
+  answers BLOCKED or INCONCLUSIVE is not an acceptance: it is voided and run again (a new generation, at most twice by
+  itself); after that `retry --id <slot id>` voids it again. A PASS or CHANGES is never voided, only replaced by a new
+  candidate or changed material.
+- **The paid slot is never claimed by the free controller.** `paid-brief --id <P1 id>` prints the brief; whoever runs the paid
+  reviewer (an independent Sonnet session, the existing mandated Sonnet review route) writes its answer with `submit --kind
+paid-verdict`, and the controller ingests it. The answer must echo the paid tag and the candidate, and every PASS check
+  must quote the packet verbatim, exactly as for a free reviewer; session, model, provider and start and end times are
+  recorded; the interval must be in the past and under a day. A model that looks free cannot fill the paid slot, and a paid
+  answer that is not PASS or CHANGES is refused without using up the slot. Initial verdicts are independent: no reviewer is
+  shown another's verdict before its own.
+- **Adjudication.** After its own verdict the same paid session may rule on each material free finding
+  (`adjudication-brief --id <P1 id>` prints the brief, with its own tag): `false-positive`, `confirmed` or `unverifiable`.
+  A finding is material unless the reviewer itself rated it `low`; an unknown or missing severity is material. Only a
+  `false-positive` ruling resolves a finding, `confirmed` is final for the candidate, and a ruling counts only for the exact
+  verdict generation and the exact finding text it was given on. Changed material, authors or contributors void the slots'
+  verdicts, rulings and provenance.
+- **Import (reuse).** `submit --kind import` records an earlier independent review of the exact same candidate into an empty
+  slot. The submitter brings the King receipt (`PEMSG-n`) and its body: the sha256 of the body must be the stated digest,
+  the body must name the ticket and the candidate, and one receipt fills one slot only. The recorded checks must quote this
+  packet verbatim (the same rules as a live answer), the cost class must match the slot (a free import needs a free-looking
+  route, a paid one must not look free), and the packet must not be truncated. An earlier review that did not record its
+  quotes cannot be imported and is run again. Imports are marked as imported in the receipt and listed by `ticket-status`
+  so whoever closes the ticket can re-check them; they go through the same gate as a live review. Nothing is carried over
+  to a different candidate.
+- **`ticket-status`** applies the gate. A ticket is `eligible` only when there are four qualifying free verdicts, one
+  qualifying paid verdict, and no blocker. A free verdict qualifies only if it is PASS or CHANGES, covers the whole packet,
+  is bound to the packet digest, came from a resolved route that looks free with cost class `free`, is not of the author
+  family, and (for PASS) has three anchored checks; neither kind may carry findings on a PASS or lack one on CHANGES. Every
+  counted verdict, free or paid or imported, must come from a session that is not a recorded contributor (`contributors`
+  in the spec, compared after trimming, lowercasing and removing a `chat:` or `session:` prefix; an empty list blocks, since
+  independence could not be checked). The paid one qualifies only with paid cost-class provenance, the pinned candidate and
+  a non-truncated packet. `--expect PEWORK-n=<candidate>[@attempt]` says what the board holds as current: without it a
+  ticket is blocked as `candidate-unchecked`. Only the `code-review` gate is shown unless `--purpose` says otherwise.
+  Blockers are named: `candidate-unchecked`, `free-slots`, `paid-slot`, `same-session`, `stale-candidate`,
+  `stale-attempt`, `unresolved-dissent`, `confirmed-defect`, `paid-changes`. 3 free + 1 paid, 4 free + 0 paid, one session in two slots, an implementer reviewing its
+  own work, an unpriced model in a free slot, a stale candidate and unresolved dissent are all blocked, and the reviews of
+  ticket A never count for ticket B. **Eligible means the review requirement is met. It is not Done**: publication, CI,
+  browser/GPU evidence and the owner's lawful transition (PEDEC-31) are separate, and nothing here moves a ticket.
+- **Capacity.** Free slots are bounded by `--concurrency` and the 16-slot cap; the paid lane is bounded by how many independent
+  paid sessions can run, which is the bottleneck to measure. No paid fallback exists: a free slot that cannot run stays queued
+  or parked with its reason, and a missing paid slot is reported as the named `paid-slot` blocker.
+
+## Running
+
+```bash
+# 1. add packets (spec: code, attempt, candidate sha, material or materialFile, authors[])
+node scripts/review-queue.mjs enqueue --dir ~/.ph-review-queue/ctl --spec packet.json --priority 1
+# 2. see the order without calling any model
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --dry-run
+# 3. run live (one controller per directory; a second start is refused)
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --live
+# 3b. add --canary canary.json (a packet spec plus "token") to disable any route that cannot find the planted defect
+# 3c. one ticket review: five slots (F1-F4 free, P1 paid); spec adds acceptance and contributors[] (required)
+node scripts/review-queue.mjs collect --code PEWORK-274 --out ticket.json --acceptance-file acceptance.txt   # spec from git
+node scripts/review-queue.mjs enqueue-ticket --dir ~/.ph-review-queue/ctl --spec ticket.json
+node scripts/review-queue.mjs ticket-status --dir ~/.ph-review-queue/ctl --expect PEWORK-274=<candidate sha>@1
+node scripts/review-queue.mjs retry --dir ~/.ph-review-queue/ctl --id <free slot id>   # void a BLOCKED/INCONCLUSIVE slot
+node scripts/review-queue.mjs adjudication-brief --dir ~/.ph-review-queue/ctl --id <P1 packet id>
+node scripts/review-queue.mjs paid-brief --dir ~/.ph-review-queue/ctl --id <P1 packet id>
+node scripts/review-queue.mjs submit --dir ~/.ph-review-queue/ctl --kind paid-verdict --file paid-answer.json
+# 4. print the King statements for accepted verdicts, run them, then record the PEMSG code
+node scripts/review-queue.mjs publish --dir ~/.ph-review-queue/ctl --agent <uuid> --to <uuid>
+node scripts/review-queue.mjs record-published --dir ~/.ph-review-queue/ctl --id <packetId> --gen 1 --pemsg PEMSG-n
+node scripts/review-queue.mjs status --dir ~/.ph-review-queue/ctl
+node scripts/review-queue.mjs unpark --dir ~/.ph-review-queue/ctl --id <packetId>   # owner decision: retry a parked packet
+```
+
+Exit codes: 0 done, 1 error, 2 usage, 3 aborted (a route that does not look free), 4 stopped with packets waiting behind
+open breakers. Keep the directory outside the repository and private (0700).
+
+`collect` builds the spec from git: the candidate is the newest commit on the ref whose subject (or `Ticket:` trailer) names
+the ticket, the material is the net diff of the files those commits touched (read with literal pathspecs and NUL-separated
+names, so no file can be hidden by its name), authors come from `Co-Authored-By` trailers and from a model-named git
+account, and contributors from `Chat:` trailers and the git accounts. When anything is not in the material (too many
+commits, too many files, too many bytes) the spec says `bounded` and every slot packet is truncated: no reviewer can PASS it.
+
+## Known limits
+
+- The paid reviewer is a separate session by construction, not a verified identity: its session, model and provider are what
+  the submitter reports, and the receipt says so. Anyone who can write to the inbox directory can submit as anyone; the
+  checks make a forged answer expensive (tag, candidate, verbatim quotes, receipt body digest) and a replay impossible, not
+  impossible to fake. Free "sessions" are fresh single model calls, as everywhere else here.
+- Four free slots need four distinct sessions, not four distinct models: with one route configured all four may be the same
+  model. `ticket-status` reports `distinctFreeModels` so the diversity actually achieved is visible; it is a measure, not a gate.
+- `ticket-status` shows the free findings to whoever runs it, so initial-verdict independence is a process rule for the paid
+  reviewer (it is given the brief, not the status), not something the tool can enforce.
+- Free reviewers are tool-free and see only the packet. A defect that needs the repository around the change is for the paid
+  reviewer, who may read and run code; a free reviewer must never turn missing context into a defect or a PASS.
+- One host. The journal is a local file; a second machine needs the Phase B database leases. Lock takeover uses a guard
+  file, so two starters racing for a dead controller's lock may both be refused once; starting again succeeds.
+- Free reviewers see one 9 KB slice at a time, so slice-boundary "truncated" complaints still occur; the prompt tells them to
+  ignore them and receipts flag them. A free verdict is triage for the Sonnet gate, never a close.
+- The dry run shows order and waves only; author conflicts and breakers are decided when a packet is claimed.
+- A receipt is found by its first body line, so anyone able to post to King can suppress a receipt by posting that line;
+  King posts are attributable, and the receipt is evidence, not authority.
+- The free pool's own cost guard is the authority on zero cost; the controller's `:free` check is a second lock, not a measurement.
+
+## Rollback
+
+Stop starting the controller. The journal and packet files stay as evidence; the manual review workflow is unaffected.

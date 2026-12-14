@@ -380,6 +380,28 @@ export class MemoryBudget {
     return this.#violation(need, undefined, true);
   }
 
+  /**
+   * Would `bytes` fit if every RELEASABLE reservation drained and only the retained pools stayed? A refusal here is
+   * permanent for as long as those pools live: waiting for jobs to finish cannot help, only a pool's own release or
+   * `dropDomains` (device loss, worker restart) can. `exceedsCaps` ignores pools, so a job refused here but not there
+   * would sit at the head of the line forever (PEWORK-90). Callers refuse it with a typed value and may submit again
+   * once the pool is gone.
+   */
+  exceedsRetainedCaps(bytes: ClassBytes): BudgetRefusal | null {
+    const need = zeroBytes();
+    for (const name of ALLOCATION_CLASSES) {
+      const value = bytes[name] ?? 0;
+      if (!isCount(value)) throw new BudgetError('invalid-request', `bytes.${name} must be a non-negative integer`);
+      need[name] = value;
+    }
+    const retained = zeroBytes();
+    for (const entry of this.#entries.values()) {
+      if (!entry.pooled) continue;
+      for (const [name, held] of entry.parts) retained[name] += held;
+    }
+    return this.#violation(need, undefined, true, retained);
+  }
+
   snapshot(): BudgetSnapshot {
     const reserved = zeroBytes();
     const committed = zeroBytes();
@@ -547,14 +569,15 @@ export class MemoryBudget {
   #violation(
     need: Readonly<Record<AllocationClass, number>>,
     assumeFreed: ClassBytes | undefined,
-    ignoreUsed: boolean
+    ignoreUsed: boolean,
+    retainedOnly?: Readonly<Record<AllocationClass, number>>
   ): BudgetRefusal | null {
     let freedTotal = 0;
     for (const name of ALLOCATION_CLASSES) {
       const asked = need[name];
       const freed = ignoreUsed ? 0 : (assumeFreed?.[name] ?? 0);
       freedTotal += freed;
-      const used = ignoreUsed ? 0 : this.#used[name];
+      const used = ignoreUsed ? (retainedOnly?.[name] ?? 0) : this.#used[name];
       const cap = this.config.classCaps[name];
       const available = Math.max(0, cap - used + freed);
       if (asked > available) {
@@ -569,7 +592,7 @@ export class MemoryBudget {
       }
     }
     const asked = sum(need);
-    const used = ignoreUsed ? 0 : this.#usedTotal;
+    const used = ignoreUsed ? (retainedOnly ? sum(retainedOnly) : 0) : this.#usedTotal;
     const available = Math.max(0, this.capacityBytes - used + freedTotal);
     if (asked > available) {
       return {

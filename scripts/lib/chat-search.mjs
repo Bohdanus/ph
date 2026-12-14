@@ -16,7 +16,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -31,6 +31,8 @@ const MAX_RELEVANCE_CANDIDATES = 30;
 const MAX_PROMPT_CHARS = 120_000;
 const MAX_TOKENS_LIMIT = 65536;
 const ZSTD_TIMEOUT_MS = 15_000;
+/** The most decompressed bytes one rollout may produce; past it the child is killed and the read is refused. */
+export const ZSTD_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const CODEX_BACKFILL_QUERY = 'SELECT status FROM backfill_state WHERE id = 1';
 const ALLOWED_OPENCODE_COMMANDS = ['opencode', 'opencode.exe'];
 const TERM_ALLOWLIST = /^[\p{L}\p{M}\p{N}_\s.-]+$/u;
@@ -449,33 +451,66 @@ function defaultReadFile(path, encoding) {
   return readFileSync(path);
 }
 
-function defaultSpawnZstd(filePath, codexHome) {
+/**
+ * Decompress one rollout with `zstd -dc`. `spawn`, not `execFile`: `execFile` decodes the child's output as UTF-8
+ * strings (so collecting the chunks into a `Buffer.concat` throws a TypeError inside the `close` listener, an uncaught
+ * exception) and caps it at 1 MiB. Here the chunks stay Buffers, the total is bounded by `maxBytes`, and the child
+ * is killed on timeout or overflow with a message that says which. `command`, `args`, `timeoutMs` and `maxBytes` exist
+ * so a test can run a real child process without the zstd binary.
+ */
+export function defaultSpawnZstd(filePath, codexHome, options = {}) {
+  const {
+    command = 'zstd',
+    args = ['-dc', '-q', filePath],
+    timeoutMs = ZSTD_TIMEOUT_MS,
+    maxBytes = ZSTD_MAX_OUTPUT_BYTES,
+  } = options;
   return new Promise((resolve, reject) => {
     if (codexHome && !validateCodexRolloutPath(filePath, codexHome)) {
       reject(new Error(`ROLLOUT_PATH_OUTSIDE_CODEX_HOME:${filePath}`));
       return;
     }
     const chunks = [];
-    const child = execFile('zstd', ['-dc', '-q', filePath], {
-      timeout: ZSTD_TIMEOUT_MS,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', (chunk) => chunks.push(chunk));
-    child.stderr.on('data', () => {});
-    child.on('error', (err) => {
-      if (err.code === 'ENOENT') {
-        resolve({ error: 'zstd-not-installed' });
-      } else {
-        reject(err);
-      }
-    });
-    child.on('close', (code) => {
-      if (code !== 0) {
-        reject(new Error(`zstd exited with code ${code}`));
+    let total = 0;
+    let failure = null;
+    let settled = false;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle(value);
+    };
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const kill = (error) => {
+      failure ??= error;
+      child.kill('SIGKILL');
+      // Report now: a grandchild holding the stdout pipe would otherwise delay `close` (and so the rejection) until it exits.
+      finish(reject, failure);
+    };
+    const timer = setTimeout(() => kill(new Error(`zstd timed out after ${timeoutMs} ms`)), timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      if (failure) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        chunks.length = 0;
+        kill(new Error(`zstd output exceeded ${maxBytes} bytes`));
         return;
       }
-      const buffer = Buffer.concat(chunks);
-      resolve({ text: buffer.toString('utf8') });
+      chunks.push(chunk);
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', (err) => {
+      if (err.code === 'ENOENT') finish(resolve, { error: 'zstd-not-installed' });
+      else finish(reject, err);
+    });
+    child.on('close', (code, signal) => {
+      if (failure) {
+        finish(reject, failure);
+      } else if (code !== 0) {
+        finish(reject, new Error(`zstd exited with ${code === null ? `signal ${signal}` : `code ${code}`}`));
+      } else {
+        finish(resolve, { text: Buffer.concat(chunks).toString('utf8') });
+      }
     });
   });
 }
@@ -812,14 +847,24 @@ export function parseRanking(rankingText, count) {
   try {
     const parsed = JSON.parse(rankingText.trim());
     if (Array.isArray(parsed)) {
-      const ranked = parsed
-        .map((entry) => ({
-          index: Number(entry?.index) || 0,
-          relevance: Number(entry?.relevance) || 0,
-        }))
-        .filter((entry) => Number.isInteger(entry.index) && entry.index >= 0);
-      if (ranked.length > 0) {
-        return ranked.sort((a, b) => b.relevance - a.relevance);
+      // An entry counts only when it names an excerpt that exists: a missing, non-numeric or out-of-range index is
+      // dropped, never read as excerpt 0 (which would overwrite the real score of the first excerpt). When one excerpt
+      // is ranked twice, the higher relevance wins.
+      const best = new Map();
+      for (const entry of parsed) {
+        const rawIndex = entry?.index;
+        // Only a JSON number or a plain digit string names an excerpt: `true`, `[]`, `" 2 "`, `"0x2"` and `"1e0"` would
+        // otherwise be coerced by Number() into a real index.
+        const isIndexLike = typeof rawIndex === 'number' || (typeof rawIndex === 'string' && /^\d+$/.test(rawIndex));
+        if (!isIndexLike) continue;
+        const index = Number(rawIndex);
+        if (!Number.isInteger(index) || index < 0 || index >= count) continue;
+        const relevance = Number(entry?.relevance);
+        const value = Number.isFinite(relevance) ? relevance : 0;
+        if (!best.has(index) || value > best.get(index)) best.set(index, value);
+      }
+      if (best.size > 0) {
+        return [...best].map(([index, relevance]) => ({ index, relevance })).sort((a, b) => b.relevance - a.relevance);
       }
     }
   } catch {

@@ -3,7 +3,7 @@
  * PEWORK-288 (VERIFY-NH1): bounded nightly hardening runner, MANUAL entry point.
  *
  *   node scripts/nightly-hardening.mjs plan   [--sha <40hex>] [--findings file.json] [--budget 60]
- *   node scripts/nightly-hardening.mjs run    --manual [same options] [--timeout-min 30]
+ *   node scripts/nightly-hardening.mjs run    --manual [same options] [--timeout-min 30]   (1 to 240 minutes)
  *   node scripts/nightly-hardening.mjs status
  *
  * `plan` is the default and changes nothing. `run` executes the plan's read-only test commands through
@@ -13,14 +13,20 @@
  * with a clean tree. Scheduling is a separate step (docs/NIGHTLY-HARDENING.md): this file has no timer.
  */
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
 import { DEFAULT_BUDGET_MINUTES, openFindingsAfter, planNight } from './lib/nightly-hardening/plan.mjs';
-import { executePlan, readReceipts, runThroughHeavySlot } from './lib/nightly-hardening/run.mjs';
+import {
+  QUARANTINE_FILE,
+  executePlan,
+  parseTimeoutMinutes,
+  readReceipts,
+  runThroughHeavySlot,
+} from './lib/nightly-hardening/run.mjs';
 
 export function parseArgs(argv) {
   const out = { command: 'plan', manual: false, budget: DEFAULT_BUDGET_MINUTES, timeoutMin: 30 };
@@ -37,7 +43,7 @@ export function parseArgs(argv) {
     else if (arg === '--sha') out.sha = value();
     else if (arg === '--findings') out.findings = value();
     else if (arg === '--budget') out.budget = Number(value());
-    else if (arg === '--timeout-min') out.timeoutMin = Number(value());
+    else if (arg === '--timeout-min') out.timeoutMin = parseTimeoutMinutes(value());
     else if (arg === '--receipts') out.receipts = value();
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -72,7 +78,15 @@ export async function main(argv, io = { log: console.log, error: console.error }
   if (args.command === 'status') {
     io.log(
       JSON.stringify(
-        { sha, receipts: history.length, openFindings: openFindingsAfter(findings, history).map((f) => f.id) },
+        {
+          sha,
+          receipts: history.length,
+          openFindings: openFindingsAfter(findings, history).map((f) => f.id),
+          quarantined: await access(path.join(receiptRoot, QUARANTINE_FILE)).then(
+            () => true,
+            () => false
+          ),
+        },
         null,
         2
       )

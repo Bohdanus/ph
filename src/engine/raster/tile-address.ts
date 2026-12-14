@@ -106,3 +106,43 @@ export const tilesCovering = (rect: PixelRect): TileCoord[] => {
 
 /** Every tile that holds at least one pixel of `valid`. */
 export const tilesOfRaster = (valid: PixelRect): TileCoord[] => tilesCovering(valid);
+
+export type TileCoverageSize = Readonly<{
+  /** The first tile of the row-major list `tilesCovering` would build: top left. */
+  first: TileCoord;
+  /** The last tile of that list: bottom right (inclusive). */
+  last: TileCoord;
+  columns: number;
+  rows: number;
+  /** `columns * rows`: the length of that list. */
+  count: number;
+}>;
+
+/**
+ * How many tiles `tilesCovering(rect)` would list, and the range they span, WITHOUT listing them. The geometry that
+ * `assertPixelRect` accepts reaches 2^30 pixels a side, which is 4194304 x 4194304 tiles, and `tilesCovering` builds
+ * that whole array before anything can say no; ask this first.
+ *
+ * The count is exact: a valid rectangle's last pixel is at most 2^31 - 1, so a tile index is within +-2^23, a side
+ * spans at most 2^22 + 1 tiles, and the product (2^22 + 1)^2 is below 2^53. Same refusals as `tilesCovering`.
+ */
+export const tileCoverageSize = (rect: PixelRect): TileCoverageSize => {
+  assertPixelRect(rect);
+  const first = { tx: tileIndexOf(rect.x), ty: tileIndexOf(rect.y) };
+  const last = { tx: tileIndexOf(rectRight(rect) - 1), ty: tileIndexOf(rectBottom(rect) - 1) };
+  const columns = last.tx - first.tx + 1;
+  const rows = last.ty - first.ty + 1;
+  return { first, last, columns, rows, count: columns * rows };
+};
+
+/**
+ * Whether `tilesCovering(rect)` would list at most `maxTiles` tiles. The budget is the caller's (a non-negative safe
+ * integer, 0 admits nothing because a valid rectangle covers at least one tile); no limit is imposed here. Nothing is
+ * allocated per tile, so a rectangle of any valid size is judged at once.
+ */
+export const fitsTileBudget = (rect: PixelRect, maxTiles: number): boolean => {
+  if (!Number.isSafeInteger(maxTiles) || maxTiles < 0) {
+    throw new TileAddressError('maxTiles must be a non-negative safe integer');
+  }
+  return tileCoverageSize(rect).count <= maxTiles;
+};
