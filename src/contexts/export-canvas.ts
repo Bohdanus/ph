@@ -46,6 +46,11 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
   };
 }
 
+/** The pixel size `renderExportCanvas` will produce for these inputs, without creating anything. */
+export function exportCanvasSize(size: Size, frame?: DocumentFrame): Size {
+  return documentFrameSize(resolveDocumentFrame(size, frame));
+}
+
 /**
  * Builds the surface a raster export encodes from.
  *
@@ -69,11 +74,6 @@ export function durableExportRecords(replay: DurableReplayResult, composite: Dur
  * by `size`. `resolveDocumentFrame()` is the shared boundary so raster and PSD exports cannot
  * disagree about frame validity or document dimensions.
  */
-/** The pixel size `renderExportCanvas` will produce for these inputs, without creating anything. */
-export function exportCanvasSize(size: Size, frame?: DocumentFrame): Size {
-  return documentFrameSize(resolveDocumentFrame(size, frame));
-}
-
 export function renderExportCanvas(layers: LayersRecord, size: Size, frame?: DocumentFrame): HTMLCanvasElement {
   const documentFrame = resolveDocumentFrame(size, frame);
   const canvas = document.createElement('canvas');
