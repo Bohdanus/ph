@@ -35,18 +35,48 @@ describe('isSshUrl', () => {
       'github.com:o/r.git',
       'git@[2001:db8::1]:o/r.git',
       'ssh://git@github.com/o/r.git',
-      'SSH://git@github.com:22/o/r.git',
       'git+ssh://git@github.com/o/r.git',
       'ssh+git://git@github.com/o/r.git',
       'git@fixture-origin:/tmp/a/origin.git',
       // a single-letter host WITH a user is a host, not a drive
       'git@c:repo.git',
     ]) {
-      expect(isSshUrl(url), url).toBe(true);
+      expect(isSshUrl(url, { platform: 'linux' }), url).toBe(true);
     }
   });
 
-  it('is false for https, git, file and local paths, including a Windows drive letter', () => {
+  it('follows Git, which only reads a drive letter as a local path on Windows (probed with git ls-remote, git 2.50)', () => {
+    const drive = ['c:r.git', 'C:/work/r.git', 'C:\\work\\r.git', 'h:/abs', 'x:y/z', 'a:b', 'C:'];
+    for (const url of drive) {
+      expect(isSshUrl(url, { platform: 'darwin' }), `darwin ${url}`).toBe(true);
+      expect(isSshUrl(url, { platform: 'linux' }), `linux ${url}`).toBe(true);
+      expect(isSshUrl(url, { platform: 'win32' }), `win32 ${url}`).toBe(false);
+    }
+    // a user in front makes it a host everywhere
+    expect(isSshUrl('u@c:repo.git', { platform: 'win32' })).toBe(true);
+  });
+
+  it('is true for the odd scp-like shapes Git also hands to ssh: a colon before any slash is all it asks', () => {
+    for (const url of ['git@host::path', 'a@b@host:path', 'user@:path', 'ho st:path', 'host:', ':path']) {
+      expect(isSshUrl(url, { platform: 'linux' }), url).toBe(true);
+    }
+  });
+
+  it('is false for a scheme Git does not know in that spelling: the scheme is case-sensitive, and ::helpers are not ssh', () => {
+    for (const url of [
+      'SSH://git@github.com/o/r.git',
+      'GIT+SSH://h/r.git',
+      'Ssh://h/r',
+      'foo::bar',
+      'ssh::x:y',
+      '-oProxyCommand=x:y',
+      '--upload-pack=x:y',
+    ]) {
+      expect(isSshUrl(url, { platform: 'linux' }), url).toBe(false);
+    }
+  });
+
+  it('is false for https, git, file and local paths', () => {
     for (const url of [
       'https://github.com/o/r.git',
       'http://github.com/o/r.git',
@@ -55,9 +85,6 @@ describe('isSshUrl', () => {
       '/tmp/r.git',
       './r.git',
       '../x:y/r.git',
-      'C:/work/r.git',
-      'C:\\work\\r.git',
-      'c:r.git',
       'ext::ssh -o x host',
       'foo://git@github.com/o/r.git',
       '',
@@ -65,7 +92,7 @@ describe('isSshUrl', () => {
       null,
       42,
     ]) {
-      expect(isSshUrl(url), String(url)).toBe(false);
+      expect(isSshUrl(url, { platform: 'linux' }), String(url)).toBe(false);
     }
   });
 });
@@ -106,9 +133,41 @@ describe('planKeepalive: what is appended, and to what', () => {
     expect(plan({ env: { GIT_SSH_COMMAND: 'SSH.EXE -4' } }).applied).toBe(true);
   });
 
-  it('ignores trailing whitespace on the base but does not rewrite anything before it', () => {
-    const result = plan({ env: { GIT_SSH_COMMAND: 'ssh -4   \t ' } });
-    expect(result.env.GIT_SSH_COMMAND).toBe(`ssh -4 ${KEEP}`);
+  it('appends after the base verbatim, so no byte of an original word is ever lost (a trailing escaped blank, an NBSP)', () => {
+    for (const base of [
+      'ssh -4   \t ',
+      'ssh -i /keys/my\\ ',
+      'ssh -i /keys/my\\\t',
+      'ssh -i /keys/my\u00a0',
+      'ssh -i /keys/my\u3000',
+      'ssh -i /keys/my\u2003',
+      'ssh -i /keys/my\ufeff',
+      'ssh -i /keys/my\u000b',
+      'ssh -i /keys/my\u000c',
+      "ssh -i '/keys/my '",
+    ]) {
+      const result = plan({ env: { GIT_SSH_COMMAND: base } });
+      expect(result.applied, JSON.stringify(base)).toBe(true);
+      expect(result.env.GIT_SSH_COMMAND, JSON.stringify(base)).toBe(`${base} ${KEEP}`);
+    }
+  });
+
+  it('only counts an option the command itself sets: one inside a quoted ProxyCommand is a different ssh', () => {
+    const jump = 'ProxyCommand="ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 jump -W %h:%p"';
+    const both = plan({ env: { GIT_SSH_COMMAND: `ssh -o ${jump}` } });
+    expect(both.added).toEqual(['ServerAliveInterval=15', 'ServerAliveCountMax=6']);
+    expect(both.env.GIT_SSH_COMMAND).toBe(`ssh -o ${jump} ${KEEP}`);
+
+    const one = plan({ env: { GIT_SSH_COMMAND: `ssh -o ${jump} -o ServerAliveCountMax=9` } });
+    expect(one.added).toEqual(['ServerAliveInterval=15']);
+
+    const nested = plan({ env: { GIT_SSH_COMMAND: "ssh -o 'ProxyCommand=ssh -oServerAliveInterval=30 j' -4" } });
+    expect(nested.added).toEqual(['ServerAliveInterval=15', 'ServerAliveCountMax=6']);
+
+    // the same two settings, set by the command itself, still count in every spelling
+    expect(
+      plan({ env: { GIT_SSH_COMMAND: `ssh ${'-o ServerAliveInterval=30 -oServerAliveCountMax=2'} -4` } })
+    ).toMatchObject({ applied: false, code: 'already-configured' });
   });
 
   it("composes with the gate install's repo-local keepalive command: nothing is added to it", () => {
@@ -253,26 +312,26 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
 
   it('asks for the push URL for a push and the fetch URL for a read, since the two can differ', () => {
     const push = run({
-      'remote get-url --push origin': SCP,
+      'remote get-url --push --all origin': SCP,
       'config --get core.sshCommand': none,
       'config --get ssh.variant': none,
     });
-    expect(push.calls[0].args).toEqual(['remote', 'get-url', '--push', 'origin']);
+    expect(push.calls[0].args).toEqual(['remote', 'get-url', '--push', '--all', 'origin']);
     expect(push.result.applied).toBe(true);
-    const read = run({ 'remote get-url origin': 'https://github.com/o/r.git' }, { operation: 'fetch' });
-    expect(read.calls[0].args).toEqual(['remote', 'get-url', 'origin']);
+    const read = run({ 'remote get-url --all origin': 'https://github.com/o/r.git' }, { operation: 'fetch' });
+    expect(read.calls[0].args).toEqual(['remote', 'get-url', '--all', 'origin']);
     expect(read.result).toMatchObject({ applied: false, code: 'not-ssh-url' });
   });
 
   it('reads core.sshCommand and ssh.variant from the repository, but not when the environment already decides', () => {
     const answers = {
-      'remote get-url --push origin': SCP,
+      'remote get-url --push --all origin': SCP,
       'config --get core.sshCommand': 'ssh -i /k/core',
       'config --get ssh.variant': none,
     };
     expect(run(answers).result.env.GIT_SSH_COMMAND).toBe(`ssh -i /k/core ${KEEP}`);
     const fromEnv = run(
-      { 'remote get-url --push origin': SCP, 'config --get ssh.variant': none },
+      { 'remote get-url --push --all origin': SCP, 'config --get ssh.variant': none },
       { env: { GIT_SSH_COMMAND: 'ssh -i /k/env' } }
     );
     expect(fromEnv.result.env.GIT_SSH_COMMAND).toBe(`ssh -i /k/env ${KEEP}`);
@@ -282,7 +341,11 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
   it('passes the given environment and directory to every git call', () => {
     const env = { GIT_CONFIG_GLOBAL: '/dev/null' };
     const { calls } = run(
-      { 'remote get-url --push origin': SCP, 'config --get core.sshCommand': none, 'config --get ssh.variant': none },
+      {
+        'remote get-url --push --all origin': SCP,
+        'config --get core.sshCommand': none,
+        'config --get ssh.variant': none,
+      },
       { env }
     );
     for (const call of calls) {
@@ -294,19 +357,19 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
   it('decides on the SSH URL when a push has several push URLs, wherever it is listed', () => {
     for (const listing of [`https://example.invalid/r.git\n${SCP}`, `${SCP}\nhttps://example.invalid/r.git`]) {
       const { result } = run({
-        'remote get-url --push origin': listing,
+        'remote get-url --push --all origin': listing,
         'config --get core.sshCommand': none,
         'config --get ssh.variant': none,
       });
       expect(result.applied, listing).toBe(true);
     }
-    const noneSsh = run({ 'remote get-url --push origin': 'https://a.invalid/r.git\n/tmp/r.git' });
+    const noneSsh = run({ 'remote get-url --push --all origin': 'https://a.invalid/r.git\n/tmp/r.git' });
     expect(noneSsh.result).toMatchObject({ applied: false, code: 'not-ssh-url' });
   });
 
   it('takes a configured ssh.variant into account', () => {
     const { result } = run({
-      'remote get-url --push origin': SCP,
+      'remote get-url --push --all origin': SCP,
       'config --get core.sshCommand': none,
       'config --get ssh.variant': 'putty',
     });
@@ -315,7 +378,7 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
 
   it('is not applied, and does not throw, when the URL cannot be read or git fails', () => {
     expect(
-      run({ 'remote get-url --push origin': { status: 2, stdout: '', stderr: 'fatal: No such remote' } }).result
+      run({ 'remote get-url --push --all origin': { status: 2, stdout: '', stderr: 'fatal: No such remote' } }).result
     ).toMatchObject({
       applied: false,
       code: 'url-unresolved',
@@ -331,6 +394,12 @@ describe('resolveKeepalive: reads the facts Git itself would use', () => {
     });
     expect(boom).toMatchObject({ applied: false, code: 'resolve-error', reason: expect.stringContaining('ENOENT') });
   });
+
+  it('does not throw for a missing or malformed argument either', () => {
+    for (const input of [undefined, null, {}, { remote: 'origin', operation: 'push' }, { gitResult: 'no' }]) {
+      expect(resolveKeepalive(input), JSON.stringify(input)).toMatchObject({ applied: false, code: 'resolve-error' });
+    }
+  });
 });
 
 describe('sanitizeFailure', () => {
@@ -341,7 +410,7 @@ describe('sanitizeFailure', () => {
       'ssh://git:s3cret@host:2222/o/r.git password=hunter2 token=xyz github_pat_11AAAAAA0abcdefghijklmnop_qrstuvwxyz0123456789',
     ].join('\n');
     const clean = sanitizeFailure(raw);
-    for (const secret of ['ghp_0123', 'deploy:', 's3cret', 'abc.def.ghi', 'hunter2', 'token=xyz', 'github_pat_11']) {
+    for (const secret of ['ghp_0123', 'deploy:', 's3cret', 'abc.def.ghi', 'hunter2', 'xyz', 'github_pat_11']) {
       expect(clean, secret).not.toContain(secret);
     }
     expect(clean).toContain('github.com/o/r.git');
@@ -355,6 +424,9 @@ describe('sanitizeFailure', () => {
       'remote said: Bearer [redacted] is invalid'
     );
     expect(sanitizeFailure('authorization: token abc123')).toBe('authorization: [redacted]');
+    expect(sanitizeFailure('Authorization: Digest username="u", realm="r", response="deadbeef"\nnext line')).toBe(
+      'Authorization: [redacted] | next line'
+    );
   });
 
   it('keeps the part that names the failure: ssh and git drop messages survive unchanged', () => {
@@ -371,6 +443,82 @@ describe('sanitizeFailure', () => {
     expect(long.length).toBeLessThanOrEqual(600);
     expect(long.endsWith('…')).toBe(true);
     expect(sanitizeFailure('a'.repeat(600))).toBe('a'.repeat(600));
+  });
+
+  it('removes a secret whatever is written in front of its name: GITHUB_TOKEN, client_secret, id_token, --password', () => {
+    const cases = [
+      ['GITHUB_TOKEN=abc123xyz', 'abc123xyz'],
+      ['client_secret=x1y2z3', 'x1y2z3'],
+      ['MY_PASSWORD=hunter2', 'hunter2'],
+      ['GH_API_KEY=k3y9k3y', 'k3y9k3y'],
+      ['refresh_token=r3fr3sh', 'r3fr3sh'],
+      ['id_token: j4tj4t', 'j4tj4t'],
+      ['auth_token=a7a7a7', 'a7a7a7'],
+      ['{"password":"hunter2"}', 'hunter2'],
+      ["{'secret': 'hunter2'}", 'hunter2'],
+      ['git push --password hunter2 origin', 'hunter2'],
+      ['git push --token=hunter2 origin', 'hunter2'],
+      ['password="a b c d" after', 'b c d'],
+      ["password='p q r' after", 'q r'],
+      ['https://u:p@ss@host/o/r.git', 'p@ss'],
+      ['x_ghp_0123456789abcdefghijklmnopqrstuv', 'ghp_0123'],
+      ['Proxy-Authorization: Basic Zm9vOmJhcg==', 'Zm9vOmJhcg'],
+    ];
+    for (const [raw, secret] of cases) {
+      const clean = sanitizeFailure(`fatal: ${raw}`);
+      expect(clean, raw).not.toContain(secret);
+      expect(clean, raw).toContain('fatal:');
+    }
+    expect(sanitizeFailure('https://u:p@ss@host/o/r.git')).toBe('https://host/o/r.git');
+  });
+
+  it('leaves ordinary words alone: a bearer or a token that is only mentioned is not a credential', () => {
+    expect(sanitizeFailure('bearer token was rejected by the server')).toBe('bearer token was rejected by the server');
+    expect(sanitizeFailure('fatal: Authentication failed for the remote')).toBe(
+      'fatal: Authentication failed for the remote'
+    );
+    expect(sanitizeFailure('Host key verification failed.')).toBe('Host key verification failed.');
+  });
+
+  it('removes every escape sequence and control character, and a lone carriage return starts a new line', () => {
+    expect(sanitizeFailure('a\u001b[?25lb\u001b]0;title\u0007c\u001b]8;;http://x\u001b\\d\u0007e\u0000f')).toBe(
+      'abcdef'
+    );
+    expect(sanitizeFailure('Counting objects: 10%\rCounting objects: 100%\r\nfatal: gone')).toBe(
+      'Counting objects: 10% | Counting objects: 100% | fatal: gone'
+    );
+  });
+
+  it('never cuts a surrogate pair in half when it bounds the length', () => {
+    const out = sanitizeFailure('\u{1F600}'.repeat(400));
+    expect(out.length).toBeLessThanOrEqual(600);
+    expect(out).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect(out).not.toMatch(/(?<![\ud800-\udbff])[\udc00-\udfff]/);
+    expect(out.endsWith('…')).toBe(true);
+  });
+
+  it('is linear in the size of the text: a very long hostile line is bounded before any pattern runs', () => {
+    for (const hostile of [
+      'a-'.repeat(40000),
+      'a'.repeat(100000) + '://',
+      'password='.repeat(20000),
+      'Bearer '.repeat(20000),
+    ]) {
+      const start = performance.now();
+      const out = sanitizeFailure(hostile);
+      expect(performance.now() - start).toBeLessThan(1000);
+      expect(out.length).toBeLessThanOrEqual(600);
+    }
+  });
+
+  it('is never thrown off by an Error whose message cannot be read', () => {
+    const bad = new Error('x');
+    Object.defineProperty(bad, 'message', {
+      get() {
+        throw new Error('no message');
+      },
+    });
+    expect(sanitizeFailure(bad)).toBe('');
   });
 
   it('accepts an Error, and tolerates nothing at all', () => {

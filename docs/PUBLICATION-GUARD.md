@@ -64,11 +64,20 @@ but live connection is never closed by this policy.
 - Left exactly as configured, with the reason in the report: a `GIT_SSH` wrapper program, a command whose program is not
   OpenSSH `ssh`/`ssh.exe`, a variant other than `ssh`/`auto`, a command a shell would not simply extend (separators,
   redirects, comments, subshells, an unterminated quote), an empty command, and every non-SSH URL (https, git, file,
-  local path, Windows drive letter).
-- A `ServerAliveInterval`/`ServerAliveCountMax` the command itself already carries is kept; only the missing one is
-  added. An `ssh_config` value is overridden for this one invocation (a command-line `-o` wins in OpenSSH).
-- The URL that decides is the one Git uses for that operation: `git remote get-url --push origin` for the push (so a
-  `pushurl` and `insteadOf` count) and `git remote get-url origin` for the reads. The mirror is never touched.
+  local path, `scheme::` remote helper, and on Windows only a drive letter). What counts as SSH is Git's own rule, probed
+  against `git ls-remote`: `ssh://`, `git+ssh://`, `ssh+git://` (lower case only), or no scheme and a colon before any
+  slash, so `host:path`, `git@host::p` and `C:/x` (off Windows) are SSH and a leading `-` never is.
+- A `ServerAliveInterval`/`ServerAliveCountMax` the command ITSELF sets with a top-level `-o` is kept; only the missing
+  one is added (an option inside a quoted `ProxyCommand` is another ssh and does not count). The append is verbatim, so
+  no byte of an original word, such as a trailing escaped blank, is lost. An `ssh_config` value is overridden for this
+  one invocation (a command-line `-o` wins in OpenSSH).
+- The URLs that decide are the ones Git uses for that operation: `git remote get-url --push --all origin` for the push
+  (every push URL counts, since a push goes to all of them; `pushurl` and `insteadOf` count) and
+  `git remote get-url --all origin` for the reads. The mirror is never touched.
+- Recorded failure text is cut to 4096 characters before any pattern runs, stripped of escape sequences and control
+  characters, and has URL userinfo, Authorization headers, Bearer values, GitHub tokens and `name=value` secrets
+  (`GITHUB_TOKEN=`, `client_secret:`, `"password":"x"`, `--password x`) replaced. It is conservative: prose such as
+  `secret: x` is redacted too.
 - On a drop the origin ref is read back once and decides: accepted (carry on to the mirror, no second push), unchanged
   or moved (the existing errors, now with the sanitized Git text and the phase), or unreadable: `DEFERRED` (exit 75) with
   the pushes that ran, `origin: null` and the phase `origin-readback-after-push`. No retry happens inside the command; a
@@ -84,8 +93,8 @@ reports `already-configured`; where it is not (a fresh clone, a custom command) 
 Known limits of this slice (PEMSG-1466 asks for more, not yet done): the policy detects an option the command already
 carries by name, it does not prove the EFFECTIVE value with `ssh -G`, so an earlier `ServerAliveInterval=0` in the same
 command wins over the appended one (OpenSSH uses the first value given); and the readback after a dropped push uses the
-fetch URL of `origin`, not `git remote get-url --push --all origin`, so a repository whose push URL is another endpoint
-is read back from the wrong place.
+fetch URL of `origin`, not the push endpoints, so a repository whose push URL is another endpoint is read back from the
+wrong place, and several push endpoints are not reconciled (PEMSG-1466 asks to defer in that case).
 
 The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
 AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.

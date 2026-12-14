@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
 import { publishMain } from '../publish-main.mjs';
+import { resolveKeepalive } from '../lib/ssh-origin-keepalive.mjs';
 
 vi.setConfig({ testTimeout: 120000 });
 
@@ -200,6 +201,28 @@ const onHost = (calls, host) => calls.filter((call) => call.host === host);
 const pushesTo = (calls, host) => onHost(calls, host).filter((call) => call.command?.startsWith('git-receive-pack'));
 const keepaliveOptions = (call) => call.opts.filter((option) => /^serveralive/i.test(option));
 const KEEPALIVE = [KEEP_INTERVAL, KEEP_COUNT];
+
+describe.skipIf(process.platform === 'win32')('resolveKeepalive against a real repository', () => {
+  const realGit = (cwd, env) => (args, options) => {
+    const result = spawnSync('git', args, { cwd, env: { ...env, ...options.env }, encoding: 'utf8' });
+    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  };
+
+  it('sees an SSH URL that is the SECOND push URL of origin: git push goes to both', () => {
+    const fixture = createFixture();
+    const { work, env } = fixture;
+    git(work, ['remote', 'set-url', 'origin', 'https://example.invalid/r.git'], env);
+    git(work, ['remote', 'set-url', '--push', 'origin', 'https://a.example.invalid/r.git'], env);
+    git(work, ['remote', 'set-url', '--add', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`], env);
+
+    const resolve = (operation) =>
+      resolveKeepalive({ remote: 'origin', operation, cwd: work, env: {}, gitResult: realGit(work, env) });
+
+    expect(resolve('push')).toMatchObject({ applied: true, source: 'default' });
+    // a plain read still uses the fetch URL, which here is not SSH
+    expect(resolve('fetch')).toMatchObject({ applied: false, code: 'not-ssh-url' });
+  });
+});
 
 describe.skipIf(process.platform === 'win32')('the real publisher against SSH remotes', () => {
   describe('with nothing configured', () => {

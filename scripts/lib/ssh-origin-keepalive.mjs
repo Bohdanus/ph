@@ -22,40 +22,54 @@ export const KEEPALIVE_OPTIONS = Object.freeze({ ServerAliveInterval: 15, Server
 export const DEAD_PEER_SECONDS = KEEPALIVE_OPTIONS.ServerAliveInterval * (KEEPALIVE_OPTIONS.ServerAliveCountMax + 1);
 
 const MAX_FAILURE_LENGTH = 600;
-const SCP_LIKE = /^(?:([^@/\\\s:]+)@)?(?:\[[0-9A-Fa-f:.]+\]|([^@/\\\s:[\]]+)):(?!:)/;
-const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//;
+/** Text longer than this is cut BEFORE any pattern runs; the record is 600 characters anyway. */
+const MAX_FAILURE_INPUT = 4096;
+const URL_HELPER = /^[A-Za-z0-9][A-Za-z0-9+.-]*::/;
+const URL_SCHEME = /^([A-Za-z0-9][A-Za-z0-9+.-]*):\/\//;
 const SSH_SCHEMES = new Set(['ssh', 'git+ssh', 'ssh+git']);
 
-/** True when Git would run its ssh transport for this URL (ssh://, git+ssh://, ssh+git://, or scp-like `host:path`). */
-export function isSshUrl(url) {
+/**
+ * True when Git would run its ssh transport for this URL, by Git's own rule (connect.c, transport.c): an
+ * `ssh://`, `git+ssh://` or `ssh+git://` URL (the scheme is matched case-sensitively), or anything that is not a URL,
+ * not a `scheme::` remote helper and has a colon before any slash (`host:path`, `user@host:path`, `[::1]:path`, and
+ * the odd `a@b@h:p`). On Windows only, `C:` followed by anything is a drive-letter path, which Git keeps local.
+ * @param {unknown} url
+ * @param {{ platform?: string }} [options]
+ */
+export function isSshUrl(url, { platform = process.platform } = {}) {
   if (typeof url !== 'string' || url === '') return false;
-  const scheme = SCHEME.exec(url);
-  if (scheme) return SSH_SCHEMES.has(scheme[1].toLowerCase());
-  const scp = SCP_LIKE.exec(url);
-  if (!scp) return false;
-  // `C:\work` and `c:r.git` are drive-letter paths, which Git treats as local; `u@c:path` is a real host.
-  return !(scp[1] === undefined && scp[2]?.length === 1);
+  // Git reads a leading dash as an option, never as a remote URL.
+  if (url.startsWith('-') || URL_HELPER.test(url)) return false;
+  const scheme = URL_SCHEME.exec(url);
+  if (scheme) return SSH_SCHEMES.has(scheme[1]);
+  const colon = url.indexOf(':');
+  if (colon < 0) return false;
+  const slash = url.indexOf('/');
+  if (slash >= 0 && slash < colon) return false;
+  if (platform === 'win32' && /^[A-Za-z]:/.test(url)) return false;
+  return true;
 }
 
 /**
- * Walks a command string the way a POSIX shell would read its words, only far enough to know (a) the first word and
- * (b) whether appending more arguments leaves the command's meaning alone. A separator, redirection, comment, subshell,
- * backtick, newline, trailing backslash or unterminated quote outside quotes makes it unsafe to append to.
- * @returns {{ safe: boolean; program: string | null }}
+ * Walks a command string the way a POSIX shell would read its words, only far enough to know (a) its words, quotes
+ * removed, and (b) whether appending more arguments leaves the command's meaning alone. A separator, redirection,
+ * comment, subshell, backtick, newline, trailing backslash or unterminated quote outside quotes makes it unsafe to
+ * append to.
+ * @returns {{ safe: boolean; words: string[] }}
  */
 function scanCommand(command) {
   let quote = null;
   let word = '';
   let inWord = false;
-  let program = null;
+  const words = [];
   const endWord = () => {
-    if (inWord && program === null) program = word;
+    if (inWord) words.push(word);
     inWord = false;
     word = '';
   };
   for (let i = 0; i < command.length; i += 1) {
     const char = command[i];
-    if (char === '\n' || char === '\r' || char === '\0') return { safe: false, program: null };
+    if (char === '\n' || char === '\r' || char === '\0') return { safe: false, words: [] };
     if (quote === "'") {
       if (char === "'") quote = null;
       else word += char;
@@ -73,12 +87,12 @@ function scanCommand(command) {
       quote = char;
       inWord = true;
     } else if (char === '\\') {
-      if (i + 1 >= command.length) return { safe: false, program: null };
+      if (i + 1 >= command.length) return { safe: false, words: [] };
       word += command[i + 1];
       inWord = true;
       i += 1;
     } else if (';&|<>()`#'.includes(char)) {
-      return { safe: false, program: null };
+      return { safe: false, words: [] };
     } else if (char === ' ' || char === '\t') {
       endWord();
     } else {
@@ -86,12 +100,29 @@ function scanCommand(command) {
       inWord = true;
     }
   }
-  if (quote !== null) return { safe: false, program: null };
+  if (quote !== null) return { safe: false, words: [] };
   endWord();
-  return { safe: true, program };
+  return { safe: true, words };
 }
 
 const programName = (program) => program.split(/[\\/]/).pop().toLowerCase();
+
+/** The option names the command ITSELF sets with `-o`, lower-cased: `-o K=v`, `-oK=v`, `-o "K v"`. Nested text does not count. */
+function optionsSetBy(words) {
+  const names = new Set();
+  for (let i = 1; i < words.length; i += 1) {
+    let setting = null;
+    if (words[i] === '-o') {
+      setting = words[i + 1] ?? '';
+      i += 1;
+    } else if (words[i].startsWith('-o')) {
+      setting = words[i].slice(2);
+    }
+    const name = setting === null ? null : /^\s*([A-Za-z]+)/.exec(setting)?.[1];
+    if (name) names.add(name.toLowerCase());
+  }
+  return names;
+}
 const notApplied = (code, reason) => ({ applied: false, code, reason });
 
 /**
@@ -129,13 +160,13 @@ export function planKeepalive({ url, env = {}, configuredSshCommand = null, conf
   if (!scanned.safe) {
     return notApplied('unsafe-command', `${source} is not a plain command line options can be appended to`);
   }
-  if (!['ssh', 'ssh.exe'].includes(programName(scanned.program ?? ''))) {
+  if (!['ssh', 'ssh.exe'].includes(programName(scanned.words[0] ?? ''))) {
     return notApplied('not-openssh', `${source} does not run OpenSSH ssh; it is used as configured`);
   }
 
-  const lowered = base.toLowerCase();
+  const present = optionsSetBy(scanned.words);
   const added = Object.entries(KEEPALIVE_OPTIONS)
-    .filter(([name]) => !lowered.includes(name.toLowerCase()))
+    .filter(([name]) => !present.has(name.toLowerCase()))
     .map(([name, value]) => `${name}=${value}`);
   if (added.length === 0) {
     return notApplied('already-configured', `${source} already sets ServerAliveInterval and ServerAliveCountMax`);
@@ -144,20 +175,24 @@ export function planKeepalive({ url, env = {}, configuredSshCommand = null, conf
     applied: true,
     source,
     added,
-    env: { GIT_SSH_COMMAND: `${base.trimEnd()} ${added.map((option) => `-o ${option}`).join(' ')}` },
+    // Verbatim: nothing is trimmed, because a trailing blank can belong to a word (`-i /keys/my\ `).
+    env: { GIT_SSH_COMMAND: `${base} ${added.map((option) => `-o ${option}`).join(' ')}` },
   };
 }
 
 /**
- * The same decision with the facts read from git: the URL this operation uses (the push URL for a push, which can
+ * The same decision with the facts read from git: the URLs this operation uses (every push URL for a push, which can
  * differ from the fetch URL), core.sshCommand and ssh.variant. Never throws: a failure to find out is "not applied".
  * @param {{ remote: string; operation: 'push' | 'fetch'; cwd?: string; env?: Record<string, string | undefined>;
  *   gitResult: (args: string[], options: { cwd?: string; env?: Record<string, string | undefined> }) => { status: number | null; stdout: string; stderr?: string } }} input
  */
-export function resolveKeepalive({ remote, operation, cwd, env = {}, gitResult }) {
+export function resolveKeepalive(input) {
   try {
+    const { remote, operation, cwd, env = {}, gitResult } = input;
     const options = { cwd, env };
-    const urlArgs = operation === 'push' ? ['remote', 'get-url', '--push', remote] : ['remote', 'get-url', remote];
+    // `--all`: a remote can have several push URLs and `git push` goes to every one of them.
+    const urlArgs =
+      operation === 'push' ? ['remote', 'get-url', '--push', '--all', remote] : ['remote', 'get-url', '--all', remote];
     const found = gitResult(urlArgs, options);
     if (found.status !== 0) return notApplied('url-unresolved', `could not read the ${operation} URL of ${remote}`);
     const urls = found.stdout
@@ -184,24 +219,50 @@ export function resolveKeepalive({ remote, operation, cwd, env = {}, gitResult }
   }
 }
 
+const SECRET_NAME =
+  '(?:password|passwd|pwd|token|secret|credential|api[_-]?key|apikey|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*';
+const QUOTED_OR_WORD = '"[^"]*"|\'[^\']*\'|\\S+';
+const REDACTIONS = [
+  // terminal escape sequences: OSC (ended by BEL or ST), CSI, any other two-character escape
+  [/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, ''],
+  [/\u001b\[[0-?]*[ -/]*[@-~]/g, ''],
+  [/\u001b[@-_]/g, ''],
+  // userinfo of any URL, up to the LAST `@` of the authority, so `https://u:p@ss@host/` keeps only `https://host/`
+  [/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]*@/g, '$1'],
+  // Digest carries several `key="value"` parameters, one of them a response derived from the password: the whole line goes
+  [/\b(Authorization\s*:\s*)(?:Digest\s+[^\n]*|(?:(?:Bearer|Basic|token)\s+)?\S+)/gi, '$1[redacted]'],
+  [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]'],
+  [/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[redacted]'],
+  // `NAME=value`, `name: value`, `"name":"value"`, whatever stands in front of the name; a quoted value goes whole
+  [new RegExp(`(${SECRET_NAME})(["']?\\s*[:=]\\s*)(?:${QUOTED_OR_WORD})`, 'gi'), '$1$2[redacted]'],
+  // `--password value`
+  [/(--?(?:password|passwd|token|secret|api-key|apikey)\s+)\S+/gi, '$1[redacted]'],
+];
+
 /**
- * One line of text safe to record about a failure: terminal escapes and credentials removed, lines joined, bounded.
+ * One line of text safe to record about a failure: terminal escapes, control characters and credentials removed,
+ * lines joined, bounded. Text over a few thousand characters is cut before any pattern runs, so the cost is bounded.
+ * It is deliberately conservative: a word such as `secret: x` is removed even when it was only prose.
  * @param {unknown} value an Error or a string
  */
 export function sanitizeFailure(value) {
-  const text = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
-  const clean = text
-    // terminal escape sequences
-    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
-    // userinfo of any URL, so `https://user:token@host/` keeps only `https://host/`
-    .replace(/\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]*@/g, '$1')
-    .replace(/\b(Authorization\s*:\s*)(?:Bearer\s+|Basic\s+|token\s+)?\S+/gi, '$1[redacted]')
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
-    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[redacted]')
-    .replace(/\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?token)\s*[=:]\s*\S+/gi, '$1=[redacted]')
-    .split(/\r?\n/)
+  let text = '';
+  try {
+    text = value instanceof Error ? String(value.message) : typeof value === 'string' ? value : '';
+  } catch {
+    return '';
+  }
+  let clean = text.slice(0, MAX_FAILURE_INPUT);
+  for (const [pattern, replacement] of REDACTIONS) clean = clean.replace(pattern, replacement);
+  clean = clean
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
     .join(' | ');
-  return clean.length > MAX_FAILURE_LENGTH ? `${clean.slice(0, MAX_FAILURE_LENGTH - 1)}…` : clean;
+  if (clean.length <= MAX_FAILURE_LENGTH) return clean;
+  let cut = clean.slice(0, MAX_FAILURE_LENGTH - 1);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+  return `${cut}…`;
 }
