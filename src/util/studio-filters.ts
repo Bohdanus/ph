@@ -100,6 +100,11 @@
  *   - Tiled: plus two apron buffers of 4 * (tileSize + 2r)^2 bytes each (source and result). The
  *     mask, when given, is caller-owned (N bytes) and not counted.
  *  There is no whole-image float copy, no integral image and no per-pixel sort buffer.
+ *  `studioFilterWorkingSetBytes` is the figure for a call. It validates its input like the filters do (kind,
+ *  the radius cap of that kind, tile size) plus non-negative safe-integer dimensions, computes the image
+ *  bytes and the total in checked arithmetic, and throws RangeError rather than return a negative, NaN or
+ *  imprecise charge. The scratch is the PEAK: a tiled call allocates the kernel scratch once per tile and
+ *  drops it, so it is counted once, together with the two apron buffers.
  *
  * 16-BIT UPGRADE PATH (not implemented): 65536 bins break the per-pixel 256-bin histogram scan, so the
  * median would move to coarse-to-fine radix histograms (Perreault and Hebert 2007; 256 coarse bins on
@@ -615,13 +620,62 @@ export interface StudioFilterMemory {
   readonly totalBytes: number;
 }
 
-/** Documented memory model of the three filters (see the header). An estimate of typed-array payloads. */
+/** `a * b` when it is an exact (safe) integer, otherwise RangeError: a product past 2^53 is silently imprecise. */
+const checkedProduct = (name: string, what: string, a: number, b: number): number => {
+  const product = a * b;
+  if (!Number.isSafeInteger(product)) throw new RangeError(`${name}: ${what} is not a safe integer`);
+  return product;
+};
+
+/** `a + b` when it is an exact (safe) integer, otherwise RangeError. */
+const checkedSum = (name: string, what: string, a: number, b: number): number => {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) throw new RangeError(`${name}: ${what} is not a safe integer`);
+  return sum;
+};
+
+/** The radius cap of a kind, or `undefined` for anything that is not one of the three (never an inherited property). */
+const maxRadiusOfKind = (kind: unknown): number | undefined =>
+  kind === 'median'
+    ? MEDIAN_MAX_RADIUS
+    : kind === 'surface-blur'
+      ? SURFACE_BLUR_MAX_RADIUS
+      : kind === 'dust-and-scratches'
+        ? DUST_AND_SCRATCHES_MAX_RADIUS
+        : undefined;
+
+/**
+ * Documented memory model of the three filters (see the header). An estimate of typed-array payloads.
+ *
+ * It accepts exactly what the filters themselves accept (the kind, the radius up to that kind's cap, a tile size of
+ * 1..STUDIO_FILTER_MAX_TILE_SIZE) and non-negative SAFE-integer dimensions, and throws RangeError for anything else:
+ * an unknown kind, a negative, fractional, non-finite or non-numeric value, or a figure that is not an exact safe
+ * integer. The image bytes and the total are computed in checked arithmetic. The scratch is not: with the radius and
+ * tile size bounded as above it is at most about 3.5e10 bytes, so it cannot overflow. Zero-area images keep their
+ * contract (no pixel bytes, the fixed scratch still charged).
+ */
 export const studioFilterWorkingSetBytes = (
   kind: StudioFilterKind,
   input: StudioFilterMemoryInput
 ): StudioFilterMemory => {
+  const name = 'studioFilterWorkingSetBytes';
+  const maxRadius = maxRadiusOfKind(kind);
+  if (maxRadius === undefined) throw new RangeError(`${name}: unknown kind`);
+  if (typeof input !== 'object' || input === null) throw new RangeError(`${name}: input must be an object`);
   const { width, height, radius, tileSize } = input;
-  const imageBytes = 4 * width * height;
+  if (!Number.isSafeInteger(width) || width < 0 || !Number.isSafeInteger(height) || height < 0) {
+    throw new RangeError(`${name}: width and height must be non-negative safe integers`);
+  }
+  validateRadius(name, radius, maxRadius);
+  if (
+    tileSize !== undefined &&
+    (!Number.isInteger(tileSize) || tileSize < 1 || tileSize > STUDIO_FILTER_MAX_TILE_SIZE)
+  ) {
+    throw new RangeError(`${name}: tileSize must be an integer between 1 and ${STUDIO_FILTER_MAX_TILE_SIZE}`);
+  }
+  // `|| 0` turns a -0 axis into +0, so a zero-area image reports 0 bytes and not -0. Checking only the final product is
+  // enough: an intermediate past 2^53 makes the result unsafe too unless the other axis is 0, which is exactly 0 bytes.
+  const imageBytes = checkedProduct(name, 'image bytes', 4 * (width || 0), height || 0);
   let scratch = 0;
   if (kind === 'surface-blur') {
     // Offset tables are allocated at the full (2r+1)^2 size: two Int32Array and one Float64Array.
@@ -638,6 +692,7 @@ export const studioFilterWorkingSetBytes = (
     inputBytes: imageBytes,
     outputBytes: imageBytes,
     scratchBytes: scratch,
-    totalBytes: 2 * imageBytes + scratch,
+    // Doubling a safe integer is exact, and the scratch is not negative, so a total past 2^53 is caught by the sum.
+    totalBytes: checkedSum(name, 'total bytes', 2 * imageBytes, scratch),
   };
 };
