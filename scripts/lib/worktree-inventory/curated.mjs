@@ -1082,6 +1082,12 @@ export const CURATED = {
     legacy: true,
     issues: [{ ref: 'ph-117', title: 'Retire obsolete daily salvage plan' }],
   },
+  'history-timing-samples-20261202': {
+    summary:
+      'Preserve the history timing-sample branch as historical audit provenance; its tip commit is an ancestor of origin/main.',
+    note: 'Keep refs/heads/fix/history-timing-samples-wsl-20261202 indefinitely because the user explicitly directed that this branch must never be swept. Its tip commit is an ancestor of origin/main, so retain the branch as provenance rather than proposing its commits for landing. Revisit only if the user explicitly changes this preservation instruction.',
+    legacy: true,
+  },
   'ph-salvage-test-hardening': {
     summary:
       'The Nov 30 unit/E2E salvage commit fe39eb497a09c985643a3e2e7be7a689e9665814 was reviewed against current main. No coherent subset is ready to land: the SidebarLeft additions include 28 reported failures, the E2E changes weaken pixel assertions or skip checks, and the BottomToolbar additions pin phone-specific layout.',
