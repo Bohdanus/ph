@@ -123,16 +123,15 @@ export type RoiOptions = Readonly<{
   minGain?: number;
 }>;
 
-// `Number.isFinite` and `Number.isInteger` do not coerce, so a string, null, boolean or bigint fails them too.
-const validOptions = (o: RoiOptions): boolean => {
-  const { triggerFraction, marginFraction, minSide, minGain } = o;
-  return (
-    (triggerFraction === undefined || isPositive(triggerFraction)) &&
-    (marginFraction === undefined || (Number.isFinite(marginFraction) && marginFraction >= 0)) &&
-    (minSide === undefined || (Number.isInteger(minSide) && minSide >= 1)) &&
-    (minGain === undefined || isPositive(minGain))
-  );
-};
+// Judged after the defaults are applied, so `undefined` (the default) never gets here. `Number.isFinite` and
+// `Number.isInteger` do not coerce, so a string, null, boolean or bigint fails them too.
+const validOptions = (o: Required<RoiOptions>): boolean =>
+  isPositive(o.triggerFraction) &&
+  Number.isFinite(o.marginFraction) &&
+  o.marginFraction >= 0 &&
+  Number.isInteger(o.minSide) &&
+  o.minSide >= 1 &&
+  isPositive(o.minGain);
 
 /** The object's box clipped to the document, or null when nothing of it is inside. */
 function clipToDocument(object: Rect, doc: Size): Rect | null {
@@ -156,8 +155,9 @@ export function isSmallObject(object: Rect, doc: Size, triggerFraction = ROI_TRI
 /**
  * The crop for an object box. Side: the object's long side plus the margin on both sides, at least `minSide`, at most
  * the document's short side, rounded up to a whole pixel. Centre: the object's, rounded, then shifted inside the
- * document. Refused when the object is not small, does not fit in the crop, or the crop would resolve too little
- * finer than the whole pass.
+ * document. Refused when the object or the document is not valid, when a tuning value is outside its domain (see
+ * `RoiOptions`; +Infinity is refused like NaN, use a large finite number), when the object is not small, does not fit
+ * in the crop, or the crop would resolve too little finer than the whole pass.
  */
 export function planRoi(object: Rect, doc: Size, options: RoiOptions = {}): RoiPlan {
   const {
@@ -172,7 +172,9 @@ export function planRoi(object: Rect, doc: Size, options: RoiOptions = {}): RoiP
   if (box === null) return { ok: false, reason: 'invalid-object' };
   // After the object and the document, so a refusal that already existed for them keeps its reason, and before any
   // value is derived from the tuning.
-  if (!validOptions(options)) return { ok: false, reason: 'invalid-options' };
+  // The values read above, not `options` again: a getter must not pass the check with one value and be used with another.
+  if (!validOptions({ triggerFraction, marginFraction, minSide, minGain }))
+    return { ok: false, reason: 'invalid-options' };
   const long = Math.max(box.w, box.h);
   if (!(long < triggerFraction * Math.max(doc.width, doc.height))) return { ok: false, reason: 'not-small' };
 

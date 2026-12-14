@@ -516,6 +516,22 @@ describe('planRoi tuning options (PEWORK-364)', () => {
     expect(compared).toBe(4000);
   });
 
+  it('reads each option once: a getter cannot pass the check with one value and be used with another', () => {
+    const reads = (sequence: number[]) => {
+      let n = 0;
+      return {
+        get minSide() {
+          return sequence[Math.min(n++, sequence.length - 1)];
+        },
+      } as never;
+    };
+    // First read bad, later reads good: the old double read validated the second and used the first (a 512.5 crop).
+    expect(planRoi(probe, DOC_4000, reads([512.5, 512]))).toEqual(refusal);
+    // First read good, later reads bad: the value used is the value checked, a whole-pixel crop.
+    const good = planRoi(probe, DOC_4000, reads([512, 512.5]));
+    expect(good).toMatchObject({ ok: true, roi: { w: 512, h: 512 } });
+  });
+
   it('findReusable inherits the refusal: no crop is planned, so none is reused, whatever is cached', () => {
     const planned = plan(probe, DOC_4000);
     const cached = [{ revision: 1, model: 'm', roi: planned.roi }];
