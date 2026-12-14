@@ -70,8 +70,10 @@ export class CanvasPresenter {
       this.configuredFor = device;
       this.configurations++;
     }
+    // Counted after the texture exists: an acquisition that throws handed nothing to the canvas.
+    const texture = this.context.ctx.getCurrentTexture();
     this.presents++;
-    return this.context.ctx.getCurrentTexture();
+    return texture;
   }
 
   /** Puts a CPU frame on a 2D canvas with the display policy. False if the canvas is WebGPU. */
