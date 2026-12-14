@@ -413,8 +413,9 @@ const REVIEWED = {
     patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1`,
   },
   'stale-branch-files.test.mjs': {
-    scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+    scope:
+      'Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it.',
+    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2 filesystem-write:mkdirSync=2`,
   },
   'tsc-guard.test.mjs': {
     scope:
