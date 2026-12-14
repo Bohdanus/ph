@@ -293,7 +293,9 @@ export class WorkspaceMemoryLedger {
 
   /**
    * `reserve` for a caller that asks "may I open this?" and wants an answer, not an exception: the same
-   * grant, or `{ ok: false, code, needed, available }` for over-budget, invalid-size and overflow alike.
+   * grant, or `{ ok: false, code, message }` for a refusal. `code` is `invalid-size` for a bad size and `over-budget`
+   * for a request that does not fit, and only `over-budget` also carries `needed` and `available`. An over-large sum
+   * is reported by `reserve` as `over-budget` (never `overflow`), so `overflow` is not an answer here.
    * Nothing else is swallowed: a defect in the ledger itself still throws.
    */
   tryReserve(finalBytes: number, peakExtraBytes = 0): TryReserveResult {

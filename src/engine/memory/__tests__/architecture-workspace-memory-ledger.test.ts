@@ -191,7 +191,7 @@ describe('peak headroom', () => {
 });
 
 describe('tryReserve answers instead of throwing', () => {
-  it('grants like reserve, and refuses over-budget, invalid and overflowing requests with their numbers', () => {
+  it('grants like reserve, and refuses over-budget and invalid-size requests (an over-large sum is over-budget, never overflow)', () => {
     const ledger = new WorkspaceMemoryLedger(100);
     const granted = ledger.tryReserve(60, 10);
     expect(granted.ok).toBe(true);
@@ -204,7 +204,11 @@ describe('tryReserve answers instead of throwing', () => {
       [5, -1, 'invalid-size'],
       [MAX_LEDGER_BYTES, MAX_LEDGER_BYTES, 'over-budget'],
     ] as const) {
-      expect(ledger.tryReserve(bytes, extra), `${bytes}+${extra}`).toMatchObject({ ok: false, code });
+      const refusal = ledger.tryReserve(bytes, extra);
+      expect(refusal, `${bytes}+${extra}`).toMatchObject({ ok: false, code });
+      // Only an over-budget refusal carries the numbers; an invalid size has none to report.
+      expect('needed' in refusal, `${bytes}+${extra}`).toBe(code === 'over-budget');
+      expect('available' in refusal, `${bytes}+${extra}`).toBe(code === 'over-budget');
     }
     expect(ledger.snapshot()).toMatchObject({ unmaterializedBytes: 60, headroomBytes: 10, availableBytes: 30 });
     ledger.assertConsistent();
@@ -420,6 +424,150 @@ describe('a reservation the ledger did not grant', () => {
     foreign.materialize('theirs');
     expect(ledger.snapshot()).toEqual(before);
     expect(other.snapshot().liveBytes).toBe(100);
+  });
+});
+
+/**
+ * Run `action` with the FIRST call of `proto[method]` replaced by `replacement`, and put the original back afterwards.
+ * The ledger keeps its facts in private fields, so the only way to make one of its own structures disagree with a
+ * counter, or to make it hit a defect, is to make a built-in collection operation misbehave once. That simulates a
+ * defect in the ledger (a store that did not happen) without any back door in the ledger itself.
+ */
+const withFirstCall = (
+  proto: object,
+  method: string,
+  replacement: (this: unknown, original: (...args: unknown[]) => unknown, args: unknown[]) => unknown,
+  action: () => void
+): void => {
+  const holder = proto as Record<string, (...args: unknown[]) => unknown>;
+  const original = holder[method];
+  let used = false;
+  holder[method] = function (this: unknown, ...args: unknown[]) {
+    if (used) return original.apply(this, args);
+    used = true;
+    return replacement.call(this, original, args);
+  };
+  try {
+    action();
+  } finally {
+    holder[method] = original;
+  }
+  expect(used, `${method} was reached`).toBe(true);
+};
+
+/** A collection write or delete that silently does nothing (the first one only). */
+const skipping = (result: unknown) =>
+  function (this: unknown) {
+    return result === 'this' ? this : result;
+  };
+
+describe('assertConsistent fires when a counter and the structure that owns the fact disagree', () => {
+  const healthy = () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    ledger.adopt('existing', 100);
+    const open = ledger.reserve(200, 50);
+    const cancelled = ledger.reserve(100, 25);
+    cancelled.cancel();
+    ledger.assertConsistent();
+    return { ledger, open, cancelled };
+  };
+
+  it('stays quiet on a healthy ledger in every state a reservation can be in', () => {
+    const { ledger, open, cancelled } = healthy();
+    open.materialize('decoded');
+    ledger.assertConsistent();
+    cancelled.drain();
+    ledger.assertConsistent();
+    ledger.release('decoded');
+    ledger.release('existing');
+    ledger.assertConsistent();
+  });
+
+  it('names a live counter that does not match the allocations', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    withFirstCall(Map.prototype, 'set', skipping('this'), () => ledger.adopt('x', 100));
+    expect(() => ledger.assertConsistent()).toThrow(/live counter 100 != recomputed 0/);
+  });
+
+  it('names an unmaterialized counter that does not match the open reservations', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    withFirstCall(Map.prototype, 'set', skipping('this'), () => ledger.reserve(100, 50));
+    expect(() => ledger.assertConsistent()).toThrow(/unmaterialized counter 100 != recomputed 0/);
+  });
+
+  it('names a headroom counter that does not match the open reservations', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    withFirstCall(Map.prototype, 'set', skipping('this'), () => ledger.reserve(0, 50));
+    expect(() => ledger.assertConsistent()).toThrow(/headroom counter 50 != recomputed 0/);
+  });
+
+  it('names a cancelled counter that does not match the cancelled reservations', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const r = ledger.reserve(100, 50);
+    withFirstCall(Set.prototype, 'add', skipping('this'), () => r.cancel());
+    expect(() => ledger.assertConsistent()).toThrow(/cancelled counter 150 != recomputed 0/);
+  });
+
+  it('refuses a live allocation that has no holder left', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    ledger.adopt('x', 100);
+    withFirstCall(Map.prototype, 'delete', skipping(false), () => ledger.release('x'));
+    expect(() => ledger.assertConsistent()).toThrow(/a live allocation has no holder/);
+  });
+
+  it('refuses a cancelled reservation that is no longer open', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const r = ledger.reserve(100, 50);
+    r.cancel();
+    withFirstCall(Set.prototype, 'delete', skipping(false), () => r.drain());
+    expect(() => ledger.assertConsistent()).toThrow(/a cancelled reservation is not open/);
+  });
+
+  it('refuses a commitment above the budget, even when every counter matches its facts', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    ledger.reserve(500);
+    ledger.assertConsistent();
+    (ledger as unknown as { budgetBytes: number }).budgetBytes = 100;
+    expect(() => ledger.assertConsistent()).toThrow(/committed bytes exceed the budget/);
+  });
+});
+
+describe('what the ledger promises about its edges', () => {
+  it.each([-1, 1.5, Number.NaN, 2 ** 53, '5', null, undefined])(
+    'adopt refuses %s as a size and changes nothing',
+    (bytes) => {
+      const ledger = new WorkspaceMemoryLedger(1000);
+      ledger.adopt('kept', 10);
+      const before = ledger.snapshot();
+      expect(codeOf(() => ledger.adopt('x', bytes as number))).toBe('invalid-size');
+      expect(ledger.snapshot()).toEqual(before);
+      ledger.assertConsistent();
+    }
+  );
+
+  it('tryReserve answers only for the ledger’s own refusals: a defect in the ledger still throws', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const defect = new RangeError('a store failed');
+    withFirstCall(
+      Map.prototype,
+      'set',
+      () => {
+        throw defect;
+      },
+      () => expect(() => ledger.tryReserve(10)).toThrow(defect)
+    );
+  });
+
+  it('a snapshot is frozen: writing to it throws and the ledger is not changed', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    ledger.adopt('x', 100);
+    const snapshot = ledger.snapshot();
+    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(() => {
+      (snapshot as { liveBytes: number }).liveBytes = 0;
+    }).toThrow(TypeError);
+    expect(ledger.snapshot().liveBytes).toBe(100);
+    expect(ledger.snapshot()).not.toBe(snapshot);
   });
 });
 
