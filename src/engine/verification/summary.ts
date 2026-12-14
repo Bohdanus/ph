@@ -208,6 +208,10 @@ const COVERAGE_NOTES: Record<CoverageClass, string> = {
   gpu: 'every required check passed and at least one ran on the GPU, on the adapter named here (the evidence for that adapter only, not for any other device)',
 };
 
+/** The `gpu` note when the run holds no adapter record: the check says it ran on the GPU, nothing says which one. */
+const GPU_NOTE_WITHOUT_ADAPTER =
+  'every required check passed and at least one is marked as run on the GPU, but the run has no adapter record: which adapter ran it is unverified, and nothing here is a hardware claim';
+
 function describeGpuEvidence(adapter: AdapterRecord): string {
   if (adapter.status !== 'available') {
     return `GPU checks are recorded but the run has no adapter record (${adapter.reason})`;
@@ -248,7 +252,8 @@ export function describeCoverage(run: {
     advisory: { total: advisory.length, missed: advisory.filter((check) => !check.passed).length },
     skipped: (run.skipped ?? []).length,
     gpuEvidence: counts.gpu > 0 ? describeGpuEvidence(run.adapter) : null,
-    note: COVERAGE_NOTES[coverage],
+    note:
+      coverage === 'gpu' && run.adapter.status !== 'available' ? GPU_NOTE_WITHOUT_ADAPTER : COVERAGE_NOTES[coverage],
   };
 }
 
