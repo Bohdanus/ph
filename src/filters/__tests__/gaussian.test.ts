@@ -59,6 +59,61 @@ const floatReference = (src: Uint8ClampedArray, width: number, height: number, r
   });
 };
 
+/** The card's weights written with Math.exp: w_i = floor(16384 * g_i / sum(g) + 0.5), centre tap makes the sum 16384. */
+const exactWeights = (r: number): number[] => {
+  if (r === 0) return [16384];
+  const h = Math.ceil(3 * r);
+  const g = Array.from({ length: 2 * h + 1 }, (_, k) => Math.exp(-((k - h) ** 2) / (2 * r * r)));
+  const sum = g.reduce((a, b) => a + b, 0);
+  const w = g.map((value) => Math.floor((16384 * value) / sum + 0.5));
+  w[h] += 16384 - w.reduce((a, b) => a + b, 0);
+  return w;
+};
+
+/** Divide by 2^bits rounding half up: the way every shift of the card's pipeline rounds. */
+const roundShift = (value: number, bits: number): number => Math.floor((value + 2 ** (bits - 1)) / 2 ** bits);
+
+/**
+ * The card's integer pipeline restated from its rounding rules, in exact (non-32-bit) arithmetic, with the weights above:
+ * pass 1 stores colour premultiplied by alpha at >> 14 and alpha at >> 6; pass 2 sums them again; D is the alpha sum
+ * at >> 8; colour is the rounded quotient by D where D > 0 and the SOURCE colour only where D is 0; alpha is the
+ * alpha sum at >> 22. Every constant of the module (the 32, 128 and 2^21 biases) is the half of its shift here.
+ */
+const integerReference = (src: Uint8ClampedArray, width: number, height: number, r: number): number[] => {
+  const w = exactWeights(r);
+  const h = (w.length - 1) / 2;
+  const n = width * height;
+  const tc = new Array<number>(n * 3).fill(0);
+  const ta = new Array<number>(n).fill(0);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const sum = [0, 0, 0, 0];
+      for (let t = -h; t <= h; t++) {
+        const s = (y * width + Math.min(width - 1, Math.max(0, x + t))) * 4;
+        const a = src[s + 3];
+        for (let c = 0; c < 3; c++) sum[c] += w[t + h] * src[s + c] * a;
+        sum[3] += w[t + h] * a;
+      }
+      for (let c = 0; c < 3; c++) tc[(y * width + x) * 3 + c] = roundShift(sum[c], 14);
+      ta[y * width + x] = roundShift(sum[3], 6);
+    }
+  const out: number[] = [];
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const sum = [0, 0, 0, 0];
+      for (let t = -h; t <= h; t++) {
+        const p = Math.min(height - 1, Math.max(0, y + t)) * width + x;
+        for (let c = 0; c < 3; c++) sum[c] += w[t + h] * tc[p * 3 + c];
+        sum[3] += w[t + h] * ta[p];
+      }
+      const d = roundShift(sum[3], 8);
+      for (let c = 0; c < 3; c++)
+        out.push(d > 0 ? Math.min(255, Math.floor((sum[c] + Math.floor(d / 2)) / d)) : src[(y * width + x) * 4 + c]);
+      out.push(roundShift(sum[3], 22));
+    }
+  return out;
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -76,6 +131,33 @@ describe('gaussianWeights', () => {
       expect(w).toEqual([...w].reverse());
       for (const v of w) expect(Number.isInteger(v) && v >= 0).toBe(true);
     }
+  });
+
+  it.each([
+    [0.5, [4, 1744, 12888, 1744, 4]],
+    [2, [36, 144, 443, 1062, 1984, 2887, 3272, 2887, 1984, 1062, 443, 144, 36]],
+    [
+      4.47,
+      [
+        11, 21, 40, 71, 120, 193, 295, 430, 595, 783, 981, 1169, 1324, 1428, 1462, 1428, 1324, 1169, 981, 783, 595, 430,
+        295, 193, 120, 71, 40, 21, 11,
+      ],
+    ],
+  ])('has the card weights for r = %s (recomputed with Math.exp outside this module)', (r, expected) => {
+    expect(Array.from(gaussianWeights(r))).toEqual(expected);
+  });
+
+  it('equals the Math.exp definition on every radius of a 0.01 grid, so the local exp is accurate for all of them', () => {
+    // The local exp is a range reduction plus a fixed-length Taylor series. Too few terms moves a rounded weight only
+    // for some radii (the first is 4.47 with half the terms), so a spot check at a few radii cannot see it.
+    const mismatches: number[] = [];
+    for (let hundredths = 1; hundredths <= GAUSSIAN_MAX_RADIUS * 100; hundredths++) {
+      const r = hundredths / 100;
+      const got = gaussianWeights(r);
+      const want = exactWeights(r);
+      if (got.length !== want.length || got.some((value, i) => value !== want[i])) mismatches.push(r);
+    }
+    expect(mismatches).toEqual([]);
   });
 
   it('does not use Math.exp (the card requires a local deterministic exp)', () => {
@@ -139,6 +221,33 @@ describe('gaussianBlurRgba8 contract', () => {
     expect(Array.from(gaussianBlurRgba8(src, 3, 1, 2))).toEqual(Array.from(src));
   });
 
+  it('keeps the source colour only where the un-premultiply divisor is 0 (a colour is computed while D > 0, even at output alpha 0)', () => {
+    // The header's own example: at r = 1 the transparent green pixel takes the red it is next to, at alpha 0.
+    expect(
+      Array.from(
+        gaussianBlurRgba8(
+          rgba([
+            [0, 255, 0, 0],
+            [255, 0, 0, 1],
+          ]),
+          2,
+          1,
+          1
+        )
+      )
+    ).toEqual([255, 0, 0, 0, 255, 0, 0, 1]);
+    // One opaque grey pixel, transparent orange everywhere else (r = 3: the window is 9 pixels each side). At x = 9 the
+    // window still touches the grey (D > 0) so the colour is the grey, not the orange, while the alpha byte is 0;
+    // from x = 10 on nothing reaches it (D = 0) and the source colour is kept.
+    const width = 30;
+    const line = rgba(Array.from({ length: width }, (_, x) => (x === 0 ? [100, 100, 100, 255] : [200, 50, 10, 0])));
+    const out = gaussianBlurRgba8(line, width, 1, 3);
+    expect(Array.from(out.slice(8 * 4, 8 * 4 + 4))).toEqual([100, 100, 100, 1]);
+    expect(Array.from(out.slice(9 * 4, 9 * 4 + 4))).toEqual([99, 99, 99, 0]);
+    for (const x of [10, 11, 20, 29])
+      expect(Array.from(out.slice(x * 4, x * 4 + 4)), `x = ${x}`).toEqual([200, 50, 10, 0]);
+  });
+
   it('does not mutate its input', () => {
     const random = mulberry32(7);
     const src = Uint8ClampedArray.from({ length: 4 * 64 }, () => Math.floor(random() * 256));
@@ -183,5 +292,36 @@ describe('gaussianBlurRgba8 against a float premultiplied reference', () => {
       expect(worstAlpha).toBeLessThanOrEqual(1);
       expect(worstColour).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe('gaussianBlurRgba8 exact output (the fixed arithmetic)', () => {
+  // The float comparison above ignores colour below alpha 16 and allows one level, so it cannot see a change of the
+  // rounding constants or of the D rule. These compare every byte, faint alpha included, with the card's pipeline
+  // restated in exact arithmetic. Sparse images (a few opaque pixels, some faint ones, the rest transparent with a
+  // random hidden colour) are the case where the alpha sums are small and the biases decide the result.
+  const sparse = (seed: number, size: number): Uint8ClampedArray => {
+    const random = mulberry32(seed);
+    const data = new Uint8ClampedArray(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+      const roll = random();
+      const alpha =
+        roll < 0.05 ? 255 : roll < 0.1 ? 1 + Math.floor(random() * 15) : roll < 0.15 ? Math.floor(random() * 256) : 0;
+      data.set([Math.floor(random() * 256), Math.floor(random() * 256), Math.floor(random() * 256), alpha], i * 4);
+    }
+    return data;
+  };
+
+  it.each([0.5, 1, 2.5, 5, 12])('is byte-identical to the restated pipeline on sparse images at r = %s', (r) => {
+    for (let trial = 0; trial < 6; trial++) {
+      const src = sparse(500 + trial * 31 + Math.round(r * 7), 20);
+      expect(Array.from(gaussianBlurRgba8(src, 20, 20, r)), `trial ${trial}`).toEqual(integerReference(src, 20, 20, r));
+    }
+  });
+
+  it('is byte-identical on a non-square image with mixed alpha at r = 3.3', () => {
+    const random = mulberry32(99);
+    const src = Uint8ClampedArray.from({ length: 13 * 9 * 4 }, () => Math.floor(random() * 256));
+    expect(Array.from(gaussianBlurRgba8(src, 13, 9, 3.3))).toEqual(integerReference(src, 13, 9, 3.3));
   });
 });
