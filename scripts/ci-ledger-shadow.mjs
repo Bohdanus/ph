@@ -575,10 +575,10 @@ function advanceWatermark({ from, expected, latestObs, coverageByRun, knownRuns,
 // ---------------------------------------------------------------------------
 // CLI: plan only. `node scripts/ci-ledger-shadow.mjs plan --repo R --workflow-id N a.json [b.json...]`
 // ---------------------------------------------------------------------------
-function main(argv) {
+export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   const [cmd, ...rest] = argv;
   if (cmd !== 'plan') {
-    process.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
+    io.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
     return 2;
   }
   let repo;
@@ -590,7 +590,7 @@ function main(argv) {
     else files.push(rest[i]);
   }
   if (!repo || !Number.isFinite(workflowId) || files.length === 0) {
-    process.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
+    io.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
     return 2;
   }
   const artifacts = files.map((f) => {
@@ -601,9 +601,9 @@ function main(argv) {
     }
   });
   const result = planFromArtifacts({ repo, workflowId, artifacts });
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.refusedArtifacts.length > 0) {
-    for (const r of result.refusedArtifacts) process.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
+    for (const r of result.refusedArtifacts) io.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
     return 1;
   }
   return 0;

@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +7,7 @@ import {
   failureHeadline,
   fingerprintOf,
   jobKindOf,
+  main as cliMain,
   normalizeLine,
   observationFromArtifact,
   planFromArtifacts,
@@ -500,23 +500,21 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
   });
 
   it('review findings: the plan CLI exits 1, names the refused artifact and still plans the rest (PEWORK-310)', () => {
-    const script = join(import.meta.dirname, '..', 'ci-ledger-shadow.mjs');
     const good = join(import.meta.dirname, 'fixtures', 'ci-ledger', 'run-49093406209-analysis.json');
-    const r = spawnSync(
-      process.execPath,
-      [script, 'plan', '--repo', REPO, '--workflow-id', String(WF), good, '/nonexistent/ci-analysis-1.json'],
-      { encoding: 'utf8' }
-    );
+    const run = (files) => {
+      const io = { stdout: { write: (t) => (io.out += t) }, stderr: { write: (t) => (io.err += t) }, out: '', err: '' };
+      const status = cliMain(['plan', '--repo', REPO, '--workflow-id', String(WF), ...files], io);
+      return { status, out: io.out, err: io.err };
+    };
+    const r = run([good, '/nonexistent/ci-analysis-1.json']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/refused artifact \/nonexistent\/ci-analysis-1\.json: unreadable/);
-    const out = JSON.parse(r.stdout);
+    expect(r.err).toMatch(/refused artifact \/nonexistent\/ci-analysis-1\.json: unreadable/);
+    const out = JSON.parse(r.out);
     expect(out.complete).toBe(false);
     expect(out.ops.some((o) => o.fn === 'ci.record_attempt')).toBe(true);
-    const ok = spawnSync(process.execPath, [script, 'plan', '--repo', REPO, '--workflow-id', String(WF), good], {
-      encoding: 'utf8',
-    });
+    const ok = run([good]);
     expect(ok.status).toBe(0);
-    expect(JSON.parse(ok.stdout).complete).toBe(true);
+    expect(JSON.parse(ok.out).complete).toBe(true);
   });
 
   it('review findings: an in-progress duplicate with an empty-string conclusion yields to a final one (PEWORK-310)', () => {
