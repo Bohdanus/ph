@@ -164,7 +164,7 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
   // The observer's fallback receipt carries only an id, sha and attempt: it is not an observation.
   if (a.status === 'diagnosis-unavailable')
     throw new Error('observer artifact is a diagnosis-unavailable fallback receipt');
-  const missing = ['conclusion', 'head_sha', 'head_branch', 'event'].filter((k) => run[k] == null || run[k] === '');
+  const missing = ['conclusion', 'head_sha', 'head_branch', 'event'].filter((k) => String(run[k] ?? '').trim() === '');
   if (missing.length > 0) throw new Error(`observer artifact run identity missing: ${missing.join(',')}`);
   return {
     run: {
@@ -593,9 +593,42 @@ function main(argv) {
     process.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
     return 2;
   }
-  const observations = files.map((f) => observationFromArtifact(JSON.parse(readFileSync(f, 'utf8'))));
-  process.stdout.write(`${JSON.stringify(planLedger({ repo, workflowId, observations }), null, 2)}\n`);
+  const artifacts = files.map((f) => {
+    try {
+      return { name: f, text: readFileSync(f, 'utf8') };
+    } catch (e) {
+      return { name: f, text: null, error: `unreadable: ${e.code ?? e.message}` };
+    }
+  });
+  const result = planFromArtifacts({ repo, workflowId, artifacts });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (result.refusedArtifacts.length > 0) {
+    for (const r of result.refusedArtifacts) process.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
+    return 1;
+  }
   return 0;
+}
+
+/**
+ * Plan from raw artifact texts. An artifact that cannot be an observation (unreadable,
+ * not JSON, the observer's fallback receipt, missing identity) is refused by name and
+ * reason, the valid ones are still planned, and the plan is marked `complete: false`.
+ * @param {{repo:string, workflowId:number, artifacts:Array<{name:string, text:string|null, error?:string}>}} input
+ */
+export function planFromArtifacts({ repo, workflowId, artifacts }) {
+  const observations = [];
+  const refusedArtifacts = [];
+  for (const a of artifacts) {
+    try {
+      if (a.text == null) throw new Error(a.error ?? 'unreadable');
+      observations.push(observationFromArtifact(JSON.parse(a.text)));
+    } catch (e) {
+      refusedArtifacts.push({ artifact: a.name, reason: e.message });
+    }
+  }
+  const plan = planLedger({ repo, workflowId, observations });
+  for (const r of refusedArtifacts) plan.findings.push({ kind: 'artifact-refused', ...r });
+  return { ...plan, complete: refusedArtifacts.length === 0, refusedArtifacts };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

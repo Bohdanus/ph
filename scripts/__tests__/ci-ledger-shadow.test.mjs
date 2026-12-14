@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ import {
   jobKindOf,
   normalizeLine,
   observationFromArtifact,
+  planFromArtifacts,
   planLedger,
   platformOf,
 } from '../ci-ledger-shadow.mjs';
@@ -453,6 +455,68 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     }
     const full = fixture('run-49093406209-analysis.json');
     expect(() => observationFromArtifact(full)).not.toThrow();
+  });
+
+  it('review findings: empty-string and whitespace-only identity fields are refused (PEWORK-310)', () => {
+    for (const k of ['conclusion', 'head_sha']) {
+      for (const bad of ['', ' ', '\t\n']) {
+        const a = structuredClone(fixture('run-49093406209-analysis.json'));
+        (a.analysis ?? a).run[k] = bad;
+        expect(() => observationFromArtifact(a), `${k}=${JSON.stringify(bad)}`).toThrow(
+          new RegExp(`identity missing: ${k}`)
+        );
+      }
+    }
+  });
+
+  it('review findings: one refused artifact never aborts or hides in the batch (PEWORK-310)', () => {
+    const good = fixture('run-49093406209-analysis.json');
+    const fallback = {
+      analysis: { status: 'diagnosis-unavailable', run: { id: '77', head_sha: 'abc', run_attempt: '1' } },
+    };
+    const out = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [
+        { name: 'fallback.json', text: JSON.stringify(fallback) },
+        { name: 'good.json', text: JSON.stringify(good) },
+        { name: 'garbage.json', text: '{not json' },
+        { name: 'gone.json', text: null, error: 'unreadable: ENOENT' },
+      ],
+    });
+    expect(out.complete).toBe(false);
+    expect(out.refusedArtifacts.map((r) => r.artifact)).toEqual(['fallback.json', 'garbage.json', 'gone.json']);
+    expect(out.refusedArtifacts[0].reason).toMatch(/diagnosis-unavailable/);
+    expect(out.refusedArtifacts[2].reason).toBe('unreadable: ENOENT');
+    expect(out.findings.filter((f) => f.kind === 'artifact-refused')).toHaveLength(3);
+    expect(out.ops.some((o) => o.fn === 'ci.record_attempt')).toBe(true); // the valid artifact is still planned
+    const clean = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      artifacts: [{ name: 'good.json', text: JSON.stringify(good) }],
+    });
+    expect(clean.complete).toBe(true);
+    expect(clean.refusedArtifacts).toEqual([]);
+  });
+
+  it('review findings: the plan CLI exits 1, names the refused artifact and still plans the rest (PEWORK-310)', () => {
+    const script = join(import.meta.dirname, '..', 'ci-ledger-shadow.mjs');
+    const good = join(import.meta.dirname, 'fixtures', 'ci-ledger', 'run-49093406209-analysis.json');
+    const r = spawnSync(
+      process.execPath,
+      [script, 'plan', '--repo', REPO, '--workflow-id', String(WF), good, '/nonexistent/ci-analysis-1.json'],
+      { encoding: 'utf8' }
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/refused artifact \/nonexistent\/ci-analysis-1\.json: unreadable/);
+    const out = JSON.parse(r.stdout);
+    expect(out.complete).toBe(false);
+    expect(out.ops.some((o) => o.fn === 'ci.record_attempt')).toBe(true);
+    const ok = spawnSync(process.execPath, [script, 'plan', '--repo', REPO, '--workflow-id', String(WF), good], {
+      encoding: 'utf8',
+    });
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.stdout).complete).toBe(true);
   });
 
   it('review findings: an in-progress duplicate with an empty-string conclusion yields to a final one (PEWORK-310)', () => {
