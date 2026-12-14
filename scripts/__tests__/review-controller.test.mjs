@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import { createPoolReviewer } from '../lib/review-pool-adapter.mjs';
 
 const dirs = [];
 const freshDir = () => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-ctl-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-ctl-'));
   dirs.push(dir);
   return dir;
 };

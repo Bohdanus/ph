@@ -1,4 +1,5 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -16,7 +17,7 @@ import { buildPacket } from '../lib/review-packet.mjs';
 
 const dirs = [];
 const freshDir = () => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-journal-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-journal-'));
   dirs.push(dir);
   return dir;
 };

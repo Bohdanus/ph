@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  MAX_SCAN_CHARS,
+  MAX_SCAN_STARTS,
   PacketError,
   authorConflict,
   buildPacket,
@@ -419,10 +421,44 @@ describe('second review: header anchors, overlapping anchors, families, bounded 
   });
 
   it('a garbled megabyte of braces is scanned in bounded time and yields no answer', () => {
-    const started = Date.now();
-    expect(extractJsonObjects('{'.repeat(1_000_000))).toEqual([]);
-    expect(extractJsonObjects('{"a":'.repeat(200_000))).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(2000);
+    // The work is capped by construction (MAX_SCAN_CHARS x MAX_SCAN_STARTS, about 16 million steps, roughly 40 ms), so a
+    // megabyte must cost the same as a window-sized input. Comparing the two in one process, best of five, does not
+    // depend on how fast or how loaded the runner is (CI once took 2.09 s for what costs about 0.1 s here, so an absolute
+    // 2 s bound flaked), yet any cost that grows with the input (a dropped window, a quadratic rescan) multiplies the
+    // ratio. The exact limits themselves are pinned without a clock in the two tests below.
+    const best = (run) => {
+      let fastest = Infinity;
+      for (let i = 0; i < 5; i += 1) {
+        const started = process.hrtime.bigint();
+        expect(run()).toEqual([]);
+        fastest = Math.min(fastest, Number(process.hrtime.bigint() - started) / 1e6);
+      }
+      return fastest;
+    };
+    const windowSized = best(() => extractJsonObjects('{'.repeat(2 * MAX_SCAN_CHARS)));
+    const megabyte = best(() => extractJsonObjects('{'.repeat(1_000_000)));
+    const megabyteOfObjects = best(() => extractJsonObjects('{"a":'.repeat(200_000)));
+    expect(megabyte).toBeLessThan(windowSized * 5 + 100);
+    expect(megabyteOfObjects).toBeLessThan(windowSized * 5 + 100);
+    // Backstop for a regression that slows both: an unbounded scan of the megabyte is minutes.
+    expect(megabyte).toBeLessThan(10_000);
+  });
+
+  it('scans only the last MAX_SCAN_CHARS characters, exactly', () => {
+    const answer = '{"packet":"x","verdict":"PASS"}';
+    // Total length == MAX_SCAN_CHARS: the answer is the first thing inside the window.
+    expect(extractJsonObjects(answer + ' '.repeat(MAX_SCAN_CHARS - answer.length))).toEqual([
+      { packet: 'x', verdict: 'PASS' },
+    ]);
+    // One character longer pushes its opening brace out of the window, so nothing is found.
+    expect(extractJsonObjects(answer + ' '.repeat(MAX_SCAN_CHARS - answer.length + 1))).toEqual([]);
+  });
+
+  it('tries at most MAX_SCAN_STARTS opening braces, exactly', () => {
+    const answer = '{"packet":"x","verdict":"PASS"}';
+    // Each unbalanced opener is one start; the answer is the next start after them.
+    expect(extractJsonObjects('{'.repeat(MAX_SCAN_STARTS - 1) + answer)).toEqual([{ packet: 'x', verdict: 'PASS' }]);
+    expect(extractJsonObjects('{'.repeat(MAX_SCAN_STARTS) + answer)).toEqual([]);
   });
 
   it('still finds a real answer at the end of a long completion', () => {

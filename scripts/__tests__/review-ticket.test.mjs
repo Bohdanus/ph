@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -28,7 +29,7 @@ import { evaluateAll, evaluateTicket, looksFree, overlaps, sessionKey, ticketsOf
 
 const dirs = [];
 const freshDir = () => {
-  const dir = mkdtempSync(join('/tmp', 'rvq-tkt-'));
+  const dir = mkdtempSync(join(tmpdir(), 'rvq-tkt-'));
   dirs.push(dir);
   return dir;
 };
