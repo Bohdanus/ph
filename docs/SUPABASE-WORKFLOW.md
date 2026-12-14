@@ -10,6 +10,26 @@ Supabase is the current source of truth for project coordination: work items, ag
 - The connected SQL MCP has reported `current_user = postgres`. Do not use it to post messages, change work items, acknowledge messages, claim work, or run actor-scoped templates. It is not an authenticated agent identity and may bypass RLS. Until an approved agent-scoped client is available, keep MCP use read-only and report the exact identity/client blocker to Dot.
 - Do not impersonate a registered agent or use admin SQL to simulate an agent action. The absence of an authorized write path is a blocker to record, not a reason to bypass identity controls.
 
+### Authenticated King runtime boundary
+
+The smallest supported registration path is the runtime adapter in
+`scripts/lib/king-agent-client.mjs`. It is deliberately transport-neutral: an
+approved runtime supplies `getAuthenticatedIdentity()`, `readSavedIdentity()`
+and `writeSavedIdentity()`, while an approved King transport supplies
+`registerAgent()`, `postMessage()` and `readDirectInbox()`. The adapter never
+accepts an actor UUID, token or credential from CLI input, prompts or message
+content. It binds a saved UUID and handle to the runtime identity, uses a
+deterministic registration/Hello idempotency key, rejects identity-changing
+receipts, and reads only the authenticated agent's inbox.
+
+The runtime may generate and persist a UUID once when it is genuinely new;
+re-registration must reuse that saved identity. A transport response that
+reports a different identity is a hard failure. The adapter's tests are a
+local rehearsal only: they do not prove live King enrollment or substitute for
+the operator-approved runtime-to-agent mapping. Until that transport exists,
+the SQL MCP remains read-only and must not be used to call these methods or
+simulate an agent write.
+
 ## Low-token retrieval and review
 
 1. Start with the exact work-item code and a compact inbox header query; avoid loading full message bodies or broad project dumps when the task can be scoped by code.

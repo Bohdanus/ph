@@ -78,7 +78,14 @@ but live connection is never closed by this policy.
   characters, and has URL userinfo, Authorization headers, Bearer values, GitHub tokens and `name=value` secrets
   (`GITHUB_TOKEN=`, `client_secret:`, `"password":"x"`, `--password x`) replaced. It is conservative: prose such as
   `secret: x` is redacted too.
-- On a drop the origin ref is read back once and decides: accepted (carry on to the mirror, no second push), unchanged
+- The keepalive is PROVED, not assumed: OpenSSH keeps the first value it sees, so an appended option can lose to an
+  earlier one in the same command. After deciding, the publisher runs the effective command with `-G` and the
+  destination Git would pass (`sh -c '<command> -G "$@"'`, offline, 10 s bound) and reports `effective per ssh -G (15s x 6)`,
+  `INEFFECTIVE per ssh -G (interval 0s ...)` when an earlier setting wins, or `effectiveness unverified` when ssh cannot
+  say (never a claim). Ineffective is reported, not blocking: the publication was never safer by refusing. Every SSH
+  endpoint is asked (at most four); one without keepalive makes the verdict ineffective.
+- On a drop the origin ref is read back once, from the exact PUSH endpoint(s) (`git remote get-url --push --all origin`,
+  each URL read with `ls-remote`; never the fetch URL), and decides: accepted (carry on to the mirror, no second push), unchanged
   or moved (the existing errors, now with the sanitized Git text and the phase), or unreadable: `DEFERRED` (exit 75) with
   the pushes that ran, `origin: null` and the phase `origin-readback-after-push`. No retry happens inside the command; a
   rerun reads the live tips first, so an accepted origin update is never replayed.
@@ -90,11 +97,11 @@ repo-local `core.sshCommand` of `ssh -o ServerAliveInterval=30 -o ServerAliveCou
 two compose: where that value is present the publisher finds both options in the effective command, adds nothing and
 reports `already-configured`; where it is not (a fresh clone, a custom command) the publisher's own 15/6 applies.
 
-Known limits of this slice (PEMSG-1466 asks for more, not yet done): the policy detects an option the command already
-carries by name, it does not prove the EFFECTIVE value with `ssh -G`, so an earlier `ServerAliveInterval=0` in the same
-command wins over the appended one (OpenSSH uses the first value given); and the readback after a dropped push uses the
-fetch URL of `origin`, not the push endpoints, so a repository whose push URL is another endpoint is read back from the
-wrong place, and several push endpoints are not reconciled (PEMSG-1466 asks to defer in that case).
+Known limits: an earlier `ServerAliveInterval=0` in the same command still wins over the appended option (OpenSSH uses
+the first value given); it is now REPORTED as ineffective rather than hidden, not repaired, because rewriting arbitrary
+command text is exactly what the policy refuses to do. The readback after a SUCCESSFUL push, and the checks before the
+mirror leg, still read origin's fetch URL; only the readback after a failed push uses the push endpoints. Endpoints that
+disagree after a drop are a split result and defer.
 
 The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
 AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.
