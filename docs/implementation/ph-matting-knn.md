@@ -114,3 +114,9 @@ K nearest anchors with a clipped linear kernel, per-pixel soft anchors. Adapted:
 neighbours (so it is a diagonal and a right-hand side, with no symmetrisation), and the kernel is normalised so the
 total weight is at most `gamma`. Rejected: KNN links between unknown pixels, and any Drive patch code (none was found
 for this item; the `AI-slice1_matting-pipeline` patches were not used).
+
+KD-tree boundary (PEWORK-363): `buildKdTree` throws `RangeError` for a point coordinate that is not finite (a NaN breaks
+the strict (coordinate, id) order), `createKdSearch` for a `maxDistSq` that is not a number >= 0 (0 finds nothing, a bound
+is exclusive, `Infinity` is unbounded), and `nearest` for a query that does not have exactly `dims` finite coordinates,
+before it changes anything. These used to give a tree built on NaN order, or a silent "no neighbours" from a NaN distance.
+`buildKnnSoftAnchors` already validated its own features and is unaffected.

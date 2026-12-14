@@ -164,11 +164,17 @@ export interface KdTree {
 /**
  * Balanced KD-tree. Each range is split at its median along its widest dimension (lowest dimension on a
  * tie) under the strict total order (coordinate, id), so equal coordinates never make the build
- * ambiguous. Anchor ids are the row numbers of `points`.
+ * ambiguous. Anchor ids are the row numbers of `points`. Throws RangeError for a bad `dims`, a length that is not a
+ * multiple of it, or a coordinate that is not finite.
  */
 export const buildKdTree = (points: Float64Array, dims: number): KdTree => {
   if (!Number.isInteger(dims) || dims < 1 || dims > 255) throw new RangeError('matting-knn: dims must be 1..255');
   if (points.length % dims !== 0) throw new RangeError('matting-knn: points length must be a multiple of dims');
+  // A NaN is neither before nor after anything, which breaks the strict (coordinate, id) order the build relies on,
+  // and an infinity gives infinite or NaN distances; refuse before anything is built.
+  for (let i = 0; i < points.length; i++) {
+    if (!Number.isFinite(points[i])) throw new RangeError(`matting-knn: points[${i}] must be finite`);
+  }
   const size = points.length / dims;
   const order = new Int32Array(size);
   for (let i = 0; i < size; i++) order[i] = i;
@@ -247,10 +253,17 @@ export interface KdSearch {
 /**
  * K-nearest search with an exclusive squared-distance bound. The result is the first `k` entries of the
  * anchors with `distSq < maxDistSq` sorted by (squared distance, id); it does not depend on the tree
- * shape. Not reentrant: one searcher is one scratch buffer.
+ * shape. Not reentrant: one searcher is one scratch buffer. Throws RangeError for a `k` that is not a positive
+ * integer and for a `maxDistSq` that is not a number >= 0; `nearest` throws RangeError for a query that does not have
+ * exactly `dims` finite coordinates, before it changes anything.
  */
 export const createKdSearch = (tree: KdTree, k: number, maxDistSq: number): KdSearch => {
   if (!Number.isInteger(k) || k < 1) throw new RangeError('matting-knn: k must be a positive integer');
+  // `maxDistSq` is exclusive: 0 finds nothing, Infinity is unbounded. A NaN made every comparison false and silently
+  // rejected every point; `typeof` because `null >= 0` is true.
+  if (typeof maxDistSq !== 'number' || !(maxDistSq >= 0)) {
+    throw new RangeError('matting-knn: maxDistSq must be a number >= 0 (Infinity is unbounded)');
+  }
   const { dims, points, order, splitDim } = tree;
   const ids = new Int32Array(k);
   const distSq = new Float64Array(k);
@@ -303,6 +316,12 @@ export const createKdSearch = (tree: KdTree, k: number, maxDistSq: number): KdSe
     ids,
     distSq,
     nearest(q: Float64Array): number {
+      // Refused before the scratch is touched, so the result of the last good query stays readable. A short query
+      // made a NaN distance and silently found nothing; a long one had its extra coordinates silently ignored.
+      if (q.length !== dims) throw new RangeError(`matting-knn: the query must have ${dims} coordinates`);
+      for (let d = 0; d < dims; d++) {
+        if (!Number.isFinite(q[d])) throw new RangeError('matting-knn: query coordinates must be finite');
+      }
       query = q;
       count = 0;
       visit(0, tree.size);
