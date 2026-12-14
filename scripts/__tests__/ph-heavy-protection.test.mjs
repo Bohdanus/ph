@@ -147,7 +147,9 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
 describe('.husky/pre-push marks only main publications as protection-required', () => {
   const hook = path.join(REPO_ROOT, '.husky/pre-push');
 
-  function runHook(stdin) {
+  /** `inherited` is what the pusher's environment already holds for the variable: a hook that only SETS it on main
+   *  would let an inherited '1' leak into every other push, so the cases below start from both an empty and a set value. */
+  function runHook(stdin, inherited = '') {
     const bin = path.join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
     // `node scripts/stale-branch-files.mjs` is stubbed; `npm run gate:push` reports the variable it inherited.
@@ -160,7 +162,7 @@ describe('.husky/pre-push marks only main publications as protection-required', 
     spawnSync('sh', [hook], {
       cwd: REPO_ROOT,
       input: stdin,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PH_HEAVY_REQUIRE_PROTECTION: '' },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PH_HEAVY_REQUIRE_PROTECTION: inherited },
       encoding: 'utf8',
     });
     return readFileSync(path.join(dir, 'seen'), 'utf8').trim();
@@ -175,7 +177,16 @@ describe('.husky/pre-push marks only main publications as protection-required', 
   });
 
   it('an inherited value cannot leak into a non-main push', () => {
-    expect(runHook('refs/heads/x aaa refs/heads/other bbb\n')).toBe('REQUIRE=[]');
+    expect(runHook('refs/heads/x aaa refs/heads/other bbb\n', '1')).toBe('REQUIRE=[]');
+  });
+
+  // One hook run per test: the stub appends to a single file, so a second run would read two lines.
+  it.each(['1', '0'])('an inherited %s does not change a main publication (required either way)', (inherited) => {
+    expect(runHook('refs/heads/x aaa refs/heads/main bbb\n', inherited)).toBe('REQUIRE=[1]');
+  });
+
+  it('an inherited non-1 value is cleared for a non-main push too', () => {
+    expect(runHook('refs/heads/x aaa refs/heads/other bbb\n', '0')).toBe('REQUIRE=[]');
   });
 });
 
