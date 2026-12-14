@@ -109,7 +109,9 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
   // The unknown count is only known after analyzeAnchoring, which allocates per raster pixel, so a raster-size limit
   // has to come first or one unknown on a huge raster is not bounded by anything (PEWORK-325, review of PEWORK-99).
   const maxPixels = finiteOr(options.maxPixels, DEFAULT_MAX_PIXELS);
-  if (total > maxPixels) {
+  // A NaN or negative dimension makes `total > maxPixels` false, so the size gate must also refuse anything that is not a
+  // non-negative finite pixel count (paid review of PEWORK-99).
+  if (!(total >= 0) || !Number.isFinite(total) || total > maxPixels) {
     return {
       field: null,
       receipt: {
@@ -122,7 +124,10 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
         components: 0,
         unanchoredComponents: 0,
         unanchoredPixels: 0,
-        reason: `${total} pixels exceed the limit of ${maxPixels}`,
+        reason:
+          Number.isFinite(total) && total >= 0
+            ? `${total} pixels exceed the limit of ${maxPixels}`
+            : `${width}x${height} is not an admissible raster size`,
       },
     };
   }
