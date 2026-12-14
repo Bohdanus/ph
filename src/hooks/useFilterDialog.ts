@@ -38,7 +38,7 @@ import {
   releaseDraftPreview,
   type FilterPreviewDraft,
 } from './filter-gallery-draft.ts';
-import { readLayerFilterRaster } from './filter-layer-raster.ts';
+import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
@@ -139,7 +139,7 @@ export type FilterDialogOptions = Readonly<{
   gpuMaxSide?: () => number | null;
   /** The largest raster the dialog runs on the CPU reference; `FILTER_DIALOG_CPU_MAX_PIXELS` by default. */
   cpuMaxPixels?: number;
-  /** For tests: the raster a sliced filter reads from the layer; `readLayerFilterRaster` by default. */
+  /** For tests: the raster a sliced filter reads from the layer, in one task; `readLayerFilterRasterInBands` by default. */
   readRaster?: (layer: Layer) => FilterRaster;
   /** For tests: the scheduler, clock and slice budget of a sliced run; `runSliced`'s own by default. */
   slicedRun?: Pick<SlicedRunOptions, 'yieldToEventLoop' | 'now' | 'sliceBudgetMs'>;
@@ -159,6 +159,9 @@ const webgl2Available = (): boolean => {
     return false;
   }
 };
+
+/** Thrown inside the read-and-plan phase when the dialog closed or Cancel was pressed between its tasks. */
+class RunLeftError extends Error {}
 
 /** The runner's texture limit per side, or null with no usable runner. */
 const webgl2MaxSide = (): number | null => {
@@ -479,18 +482,41 @@ export const useFilterDialog = ({
       const layer = live.getCurrentState().layers[session.layerId];
       if (!algorithm?.sliced || !layer) return fail('commit-refused');
 
+      // The controller exists before the first await so a second OK press (which checks `abortRef`) and Cancel both
+      // see a run in flight while the layer is being read in bands.
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const yieldTask = live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop;
       let raster: FilterRaster;
       let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']>;
       try {
-        raster = (live.readRaster ?? readLayerFilterRaster)(layer);
-        job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
+        if (live.readRaster) {
+          raster = live.readRaster(layer);
+          job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
+        } else {
+          // Three tasks, not one: the readback in bands, then the plan, then the first slice. A 12 MP layer made
+          // these one 222 ms task inside the submit event (CI run 49239384203, macOS shard 2).
+          raster = await readLayerFilterRasterInBands(layer, yieldTask);
+          await yieldTask();
+          if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
+          job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
+          await yieldTask();
+        }
       } catch (error) {
+        abortRef.current = null;
+        if (error instanceof RunLeftError) return closedRef.current ? stale : fail('cancelled');
         console.error(`${label} cannot read the active layer ${layer.id}`, error);
         return fail('stage-failed');
       }
+      if (closedRef.current) {
+        abortRef.current = null;
+        return stale;
+      }
+      if (controller.signal.aborted) {
+        abortRef.current = null;
+        return fail('cancelled');
+      }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
       const now = live.slicedRun?.now ?? (() => performance.now());
       const startedAt = now();
       let shownPercent = -1;
