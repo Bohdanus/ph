@@ -271,13 +271,31 @@ restores both entry points, so use `npm run nohooks` for every install that shou
 out. To restore the gates now, run `npm run prepare`.
 
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
-  `node scripts/stale-branch-files.mjs` and then `npm run gate:push`. Keep the gate line last in
-  each of those two; `pre-commit`'s
+  `node scripts/stale-branch-files.mjs`, then the pass-stamp check below, then `npm run gate:push`.
+  Keep the gate line last in each of those two; `pre-commit`'s
   first two steps are guards.
 
+- **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
+  `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
+  directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every pushed ref has a tip
+  commit with a fresh stamped tree ends in the hook without re-running the suite: that is the mirror push right
+  after the origin push of the same commit, or a repeat push after a network failure. (Only each ref's tip
+  commit is considered, which is what git gives the hook; the gate never tested the commits in between.) A stamp
+  is valid for two hours, for the same platform, architecture and Node major version, and for the same gate
+  definition (`PUSH_GATE_COMMANDS`). It is not written when git reports uncommitted changes at the start or end
+  of the gate (including files marked assume-unchanged or skip-worktree, and unmerged entries), or when HEAD
+  moved. Anything else (no stamp, another tree, an older stamp, a deletion-only push, any token that is not a
+  full object id) runs the gate exactly as before; `PH_PUSH_GATE_FORCE=1` always runs it. A reused pass still
+  runs `scripts/assert-worktree.mjs`, the step `npm run gate:push` runs first, so the main checkout stays refused.
+  Known limits: the stamp is a convenience for one machine, not a security boundary (`--no-verify` still
+  bypasses everything); the gate has always tested the working tree, not the pushed commit, so a push of a commit
+  that is not checked out is stamped for the checked-out tree; a gate run that edits a tracked file and puts it
+  back before it ends cannot be detected, and `node_modules` and any test that reads live repository state are
+  not part of the tree. See `scripts/lib/push-gate-stamp.mjs`.
+
 - The commit and push gates buffer successful subprocess output. Lint, typecheck, build,
-  and unit-test output is replayed on failure, so a successful hook stays silent without
-  hiding diagnostics from a failed check.
+  and unit-test output is replayed on failure, so a successful hook stays quiet (apart from the one-line pass-stamp
+  messages from `pre-push`) without hiding diagnostics from a failed check.
 
 - `test:e2e:unit` is a Node Vitest suite for e2e helpers, not a browser run or
   commit-gate step. It is the blocking `e2e-unit` CI job; run it when touching

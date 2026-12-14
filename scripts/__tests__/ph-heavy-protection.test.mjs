@@ -152,8 +152,11 @@ describe('.husky/pre-push marks only main publications as protection-required', 
   function runHook(stdin, inherited = '') {
     const bin = path.join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
-    // `node scripts/stale-branch-files.mjs` is stubbed; `npm run gate:push` reports the variable it inherited.
-    writeFileSync(path.join(bin, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    // `node scripts/stale-branch-files.mjs` is stubbed; `npm run gate:push` reports the variable it inherited. The
+    // pass-stamp check answers "no reusable pass", so the hook goes on to the gate this test is about.
+    writeFileSync(path.join(bin, 'node'), '#!/bin/sh\ncase "$1" in *push-gate-stamp.mjs) exit 1;; esac\nexit 0\n', {
+      mode: 0o755,
+    });
     writeFileSync(
       path.join(bin, 'npm'),
       `#!/bin/sh\necho "REQUIRE=[$PH_HEAVY_REQUIRE_PROTECTION]" >> ${JSON.stringify(path.join(dir, 'seen'))}\n`,
