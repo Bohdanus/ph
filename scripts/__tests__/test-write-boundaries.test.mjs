@@ -277,6 +277,11 @@ const REVIEWED = {
       'A short Vitest version subprocess runs through gated-command using the test runner PATH; it does not write shared state.',
     patterns: `subprocess:spawnSync=1`,
   },
+  'git-operation-marker-status.test.mjs': {
+    scope:
+      'Marker probe cases run against an injected fake filesystem, plus disposable git repositories created only under unique OS temporary directories and removed after each test; git runs there with global and system config disabled and inherited GIT_* variables dropped, and the one unlinkSync deletes MERGE_HEAD inside a fixture repository git directory to leave a lone AUTO_MERGE; the probe under test only reads.',
+    patterns: `filesystem-write:rmSync=1 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:unlinkSync=1`,
+  },
   'handoff-import-wiring.test.mjs': {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=16 filesystem-write:mkdirSync=2`,
