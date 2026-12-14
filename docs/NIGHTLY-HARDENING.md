@@ -19,7 +19,7 @@ dropped silently. Both sentinels must fit or planning fails.
 
 ```bash
 node scripts/nightly-hardening.mjs plan --sha <40-hex> [--findings file.json] [--budget 60]
-node scripts/nightly-hardening.mjs run --manual --sha <40-hex> [--findings file.json] [--timeout-min 30]
+node scripts/nightly-hardening.mjs run --manual --sha <40-hex> [--findings file.json] [--timeout-min 30]   # 1 to 240
 node scripts/nightly-hardening.mjs status [--findings file.json]
 ```
 
@@ -38,7 +38,11 @@ A findings file is `[{ "id": "...", "severity": "P0"|"P1", "title": "...", "comm
   cancelled night does not consume the theme.
 - **A stale finding persists**: a finding closes only when a later run of its own check PASSes. FAIL, TIMEOUT,
   CANCELLED, NOT-RUN and "that run did not include it" all leave it open (`openFindingsAfter`).
-- **No overlap**: an exclusive lock file under the receipt root carrying a random owner token. An empty lock counts as held for ten seconds (its holder is still writing). A lock is stale only when it is older than three hours **and** its process is gone; a live holder is never displaced. `release()` removes the file only while it still carries this run's token. One window remains between the final re-read of a stale lock and its removal; acceptable for a manual runner.
+- **No overlap**: an exclusive lock file under the receipt root carrying a random owner token. An empty lock counts as held for ten seconds (its holder is still writing). A lock is stale only when it is older than three hours **and** its process is gone; a live holder is never displaced. `release()` removes the file only while it still carries this run's token.
+- **Breaking a stale lock is serialized** by a second exclusive-create file, `run.lock.break`. The breaker re-reads the lock while holding it and removes the lock only if it is still byte-for-byte what was judged stale, so a run that was paused between judging and breaking finds its successor's lock and backs off instead of deleting it (twelve contenders on one stale lock produce exactly one winner; before this, 8 racing processes gave 1 to 3 winners per trial). If the break file is held, or a crashed run left it behind, the night is refused (`unavailable`, with the reason) and the leftover is **never** broken automatically: remove `run.lock.break` by hand after checking that no run is starting.
+- **Bounded time**: `--timeout-min` must be plain decimal digits from 1 to 240 (`abc`, `0`, `-5`, `Infinity`, `1e3` and `100000` are refused with exit 2 before anything runs). One monotonic run deadline (the plan budget, 60 minutes by default) spans the whole night: each item gets at most the time that is left, and once it is spent every remaining item is NOT-RUN with the reason `run deadline exhausted` and is debt.
+- **A timeout is not an exit.** On timeout or cancellation the wrapper is stopped (SIGTERM, then SIGKILL) and the night continues only after three things were observed: the wrapper has exited, the guarded command's registered process group has no live member, and the wrapper's heavy-slot holder record is gone (protection released). That is `drained: true`. If any of it cannot be observed (the wrapper will not die, a group is still alive, the record remains, the slot state is unreadable, or the platform has no process groups, as on Windows) the item is TIMEOUT with `drained: false`, no further heavy task starts, the rest is NOT-RUN debt, and the runner writes `quarantine.json` under the receipt root. Every later run is refused until an operator looks at the machine and removes that file (`status` prints `quarantined`). A runner that reports a timeout without saying it drained is treated the same way.
+- **Protection is mandatory**: the wrapper is always started with `PH_HEAVY_REQUIRE_PROTECTION=1`, whatever the caller's environment says. If the heavy slot cannot be held the wrapper exits 75 with `DEFERRED` and starts nothing; that item is NOT-RUN (not a pass, not a failure of the command), the night stops, and the receipt is `unavailable` so the same target is planned again.
 - **Unavailable host**: nothing runs, the receipt says `unavailable` with the reason, and every item is debt.
 - **Cancellation** (SIGINT/SIGTERM): the running item is CANCELLED, the rest NOT-RUN and listed as debt.
 - **No push, no repair, no source change**: only `npx vitest run <files>` and `npx tsc -b` (plus a reporter flag)
@@ -51,5 +55,7 @@ A findings file is `[{ "id": "...", "severity": "P0"|"P1", "title": "...", "comm
   real editor path" is not produced by this runner; a nightly receipt is test evidence, not that verdict.
 - The receipt format (`ph-nightly-receipt/1`) is this runner's own: no PV1 receipt format existed in the repository
   to consume. Align it when one lands.
+- Drain is judged by process group: a descendant that deliberately leaves the guarded command's group (its own session) is not observed. The runner also needs `scripts/ph-heavy.mjs`'s own process-group registration; where that is unavailable the night is deferred, not run unprotected.
+- Receipts are not pruned (an unavailable one stays and every run reads them all); fine for a manual runner, to be revisited with scheduling.
 - There is no timer in this change. Scheduling once per Warsaw night belongs to the existing scheduler owner and
   needs a verified no-contention check against CI; until then the manual procedure above is the activation.
