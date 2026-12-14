@@ -265,11 +265,36 @@ export function countSelectionBoundaryEdges(
   if (!isRasterSelectionSizeWithinBudget(width, height)) {
     throw new RangeError(`Selection is limited to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels`);
   }
+  if (!(mask instanceof Uint8Array)) throw new TypeError('selection mask must be a Uint8Array');
+  if (mask.length !== width * height) throw new RangeError('selection mask length must equal width * height');
+  if (!bounds || typeof bounds !== 'object') throw new TypeError('selection bounds must be an object');
 
-  const minX = Math.max(0, Math.floor(bounds.x));
-  const minY = Math.max(0, Math.floor(bounds.y));
-  const maxX = Math.min(width, Math.ceil(bounds.x + bounds.width));
-  const maxY = Math.min(height, Math.ceil(bounds.y + bounds.height));
+  const { x, y, width: boundsWidth, height: boundsHeight } = bounds;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(boundsWidth) ||
+    !Number.isFinite(boundsHeight) ||
+    !Number.isFinite(x + boundsWidth) ||
+    !Number.isFinite(y + boundsHeight) ||
+    boundsWidth < 0 ||
+    boundsHeight < 0
+  ) {
+    throw new RangeError('selection bounds must contain finite, non-negative dimensions');
+  }
+
+  const unbounded = stopAfter === Number.POSITIVE_INFINITY;
+  if ((!unbounded && !Number.isSafeInteger(stopAfter)) || stopAfter < 0) {
+    throw new RangeError('selection boundary stopAfter must be a non-negative integer or Infinity');
+  }
+
+  // A valid empty rectangle is a no-op, including one clipped completely outside the raster.
+  if (boundsWidth === 0 || boundsHeight === 0) return 0;
+
+  const minX = Math.max(0, Math.floor(x));
+  const minY = Math.max(0, Math.floor(y));
+  const maxX = Math.min(width, Math.ceil(x + boundsWidth));
+  const maxY = Math.min(height, Math.ceil(y + boundsHeight));
   let edges = 0;
 
   const selected = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1;
