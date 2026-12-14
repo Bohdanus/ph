@@ -44,6 +44,18 @@ const rect = (w: number, h: number, x0: number, y0: number, x1: number, y1: numb
   return { data, width: w, height: h };
 };
 
+/** The half plane x + y >= c, edge running at 45 degrees, so the line's position depends on the row as well as the column. */
+const diagonal = (w: number, h: number, c: number, feather = 0): Mask => {
+  const data = new Float32Array(w * h);
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const inside = (i + 0.5 + j + 0.5 - c) / Math.SQRT2;
+      data[j * w + i] = feather === 0 ? (inside >= 0 ? 1 : 0) : Math.min(1, Math.max(0, 0.5 + inside / feather));
+    }
+  }
+  return { data, width: w, height: h };
+};
+
 const without = (outer: Mask, x0: number, y0: number, x1: number, y1: number): Mask => {
   const data = Float32Array.from(outer.data);
   for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) data[j * outer.width + i] = 0;
@@ -446,8 +458,15 @@ describe('the shader-style estimate, measured against the oracle', () => {
   const SHIFT_STEPS = Array.from({ length: 20 }, (_, k) => (k / 20) * 4);
 
   it('the strip is the same pixels as the middle of the full screen, from 6% to 6400% and across a feather', () => {
-    for (const feather of [0, 8]) {
-      const mask = rect(640, 480, 100, 100, 500, 400, feather);
+    // The rectangle has vertical edges here, so only the diagonal pins the strip's row; the diagonal edge
+    // passes through the view centre (100, 250) and its position along the strip changes with the row.
+    const masks: [string, Mask][] = [
+      ['rect feather 0', rect(640, 480, 100, 100, 500, 400, 0)],
+      ['rect feather 8', rect(640, 480, 100, 100, 500, 400, 8)],
+      ['diagonal feather 4', diagonal(640, 480, 350, 4)],
+      ['diagonal feather 8', diagonal(640, 480, 350, 8)],
+    ];
+    for (const [feather, mask] of masks) {
       for (const [zoom, shift] of [
         [0.0625, 0.35],
         [0.5, 0],
