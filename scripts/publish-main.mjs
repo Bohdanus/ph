@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
-import { resolveKeepalive, sanitizeFailure } from './lib/ssh-keepalive.mjs';
+import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const MAIN_REF = 'refs/heads/main';

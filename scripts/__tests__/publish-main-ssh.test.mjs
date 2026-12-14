@@ -19,7 +19,7 @@ vi.setConfig({ testTimeout: 120000 });
  * the stub sees exactly what OpenSSH would. It can also drop the connection before or after the ref is updated, and
  * fail reads, which is how the ambiguous outcomes are exercised. Only the CI wait is replaced (it needs GitHub); every
  * other part of the guard, and the push protocol, is the real one. The stub is POSIX-only, so these cases are skipped
- * on Windows; the policy itself is covered on every platform in ssh-keepalive.test.mjs.
+ * on Windows; the policy itself is covered on every platform in ssh-origin-keepalive.test.mjs.
  */
 
 const ORIGIN_HOST = 'git@fixture-origin';

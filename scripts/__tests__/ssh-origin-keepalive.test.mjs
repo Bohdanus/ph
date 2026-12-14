@@ -7,7 +7,7 @@ import {
   planKeepalive,
   resolveKeepalive,
   sanitizeFailure,
-} from '../lib/ssh-keepalive.mjs';
+} from '../lib/ssh-origin-keepalive.mjs';
 
 /**
  * PEWORK-268 P0: per-invocation SSH keepalives for the origin transport of the protected publisher.

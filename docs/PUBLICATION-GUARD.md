@@ -55,7 +55,7 @@ Tunables (tests only): `PH_CI_GUARD_TIMEOUT_MS` (default 30 min), `PH_CI_GUARD_P
 `publish-main.mjs` runs every origin SSH operation (`ls-remote`, `fetch`, `push`) with
 `-o ServerAliveInterval=15 -o ServerAliveCountMax=6` appended to the SSH command Git would run anyway
 (`GIT_SSH_COMMAND`, else `core.sshCommand`, else plain `ssh`; the same precedence as Git). Policy and parsing are in
-`scripts/lib/ssh-keepalive.mjs`; the invocation's environment is the only thing that changes, so no user or global
+`scripts/lib/ssh-origin-keepalive.mjs`; the invocation's environment is the only thing that changes, so no user or global
 Git/SSH configuration is read for writing, let alone modified. A dead peer is given up on after 15 x 7 = 105 s; an idle
 but live connection is never closed by this policy.
 
@@ -76,6 +76,17 @@ but live connection is never closed by this policy.
 - The outcome line is followed by `ssh keepalive, origin: read applied (...); push applied (...; on default)` or the
   reason it was not applied. The transport report never contains the command itself.
 
+Relation to the gate install: `scripts/install-git-hooks.js` (`scripts/lib/ssh-keepalive.mjs`, a separate change) writes a
+repo-local `core.sshCommand` of `ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40` when none is configured. The
+two compose: where that value is present the publisher finds both options in the effective command, adds nothing and
+reports `already-configured`; where it is not (a fresh clone, a custom command) the publisher's own 15/6 applies.
+
+Known limits of this slice (PEMSG-1466 asks for more, not yet done): the policy detects an option the command already
+carries by name, it does not prove the EFFECTIVE value with `ssh -G`, so an earlier `ServerAliveInterval=0` in the same
+command wins over the appended one (OpenSSH uses the first value given); and the readback after a dropped push uses the
+fetch URL of `origin`, not `git remote get-url --push --all origin`, so a repository whose push URL is another endpoint
+is read back from the wrong place.
+
 The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
 AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.
 
@@ -94,7 +105,7 @@ AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text an
   after the ref update or fail reads (POSIX only). Covers the argv of every origin and mirror call, a configured
   command and `core.sshCommand`, a `GIT_SSH` wrapper, non-SSH origin, push URL versus fetch URL, `insteadOf`, a drop
   before and after the update, an unreadable origin after the push (unknown: deferred, one push, no mirror push) and the
-  rerun that follows. `ssh-keepalive.test.mjs` is the policy on every platform.
+  rerun that follows. `ssh-origin-keepalive.test.mjs` is the policy on every platform.
 - `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs`, `ci-push-guard.test.mjs`.
 
 ## Known limits (recorded by the independent review, not hidden)

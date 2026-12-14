@@ -501,7 +501,7 @@ const REVIEWED = {
       'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
-  'ssh-keepalive.test.mjs': {
+  'ssh-origin-keepalive.test.mjs': {
     scope: 'Pure policy and text-handling tests; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
