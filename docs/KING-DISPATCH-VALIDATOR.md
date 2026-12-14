@@ -16,7 +16,7 @@ npm run king:dispatch-validate -- snapshot.json --code PEWORK-n
 
 ## Making the snapshot
 
-One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. One commit-like word per row is enough for the reconciliation lane; whole UUIDs (chat ids) are removed first so they are not mistaken for commits.
+One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. The evidence is sent as a window of text around every commit-like word (90 characters before, 60 after), not as the first word alone: the validator needs the surrounding text to tell a `https://github.com/<owner>/<repo>/blob/<commit>/<path>` source link from a delivery receipt, and a row can carry both. Whole UUIDs (chat ids) are removed first so they are not mistaken for commits.
 
 ```sql
 with recursive closure(code) as (
@@ -30,7 +30,9 @@ select json_build_object(
   'rows', json_agg(json_build_object(
     'code', w.code, 'id', w.id, 'state', w.state, 'ownerAgentId', w.owner_agent_id,
     'attempt', w.attempt, 'claimedUntil', w.claimed_until,
-    'evidence', (regexp_match(regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi'), '\m([0-9a-f]{9,40})\M'))[1],
+    'evidence', (select string_agg(m[1], ' ... ') from regexp_matches(
+        regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', ' ', 'gi'),
+        '(.{0,90}\m[0-9a-f]{9,40}\M.{0,60})', 'g') m),
     'dependencies', w.dependencies) order by w.id)
 ) as snapshot
 from work_items w where w.code in (select code from closure);
@@ -42,6 +44,7 @@ Optional top-level keys you add by hand: `classification` (below), `phase` (`dis
 
 - Only a `Proposed` row is ever eligible. `Review` is not `Done`. A row that is claimed, in progress, owned, or whose lease expired is reported and left alone; an expired claim is never taken over here.
 - A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
+- The one exception is a source anchor: the 40-character commit of a link of exactly the form `https://github.com/<owner>/<repo>/blob/<40 hex>/<file path>` names the source a card was planned against, not a delivery, so it is not counted (the filter cards PEWORK-376/377/378 cite their planning source this way). Only that commit is set aside; the owner, repository and path stay in the text and still count if they look like a commit. Everything else keeps holding the card: the same commit written anywhere outside such a link, an abbreviated or 39-character commit in a blob link, `http`, another host or another letter case, a `/commit/`, `/compare/` or `/actions/runs/` link, a raw-content link, a blob link with no file path, and a commit in a query string. The looser base-URL rule of `king-reconcile-report.mjs` is a separate, report-only classification and is not used here.
 - An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
 - A hard cycle blocks every card in it. The report proposes (never applies) the edge changes that would break it.
 - Duplicate codes or row ids make the rows involved unusable and are reported on each.

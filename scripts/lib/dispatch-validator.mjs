@@ -25,7 +25,9 @@
  *  - A `Proposed` row that already carries landed-looking evidence (a commit id) is the RECONCILIATION lane: it
  *    is reported, not dispatched. With `knownShas`, a receipt that is not on the canonical branch is also flagged.
  *    Any 9-40 character hex word counts, an all-digit CI run id included: a false positive only keeps a row out of
- *    dispatch (fails closed), which is the safe direction.
+ *    dispatch (fails closed), which is the safe direction. One exception: the 40-character commit of a strict
+ *    `https://github.com/<owner>/<repo>/blob/<commit>/<path>` link names the source a card was planned against, not a
+ *    delivery, so it does not count (see `withoutSourceAnchors`). The same commit anywhere else in the text still does.
  *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
  *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
@@ -46,6 +48,22 @@ export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verific
 export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
 
 const SHA = /\b[0-9a-f]{9,40}\b/g;
+
+/**
+ * A reference that reads a FILE at a commit, not a delivery of it: `https://github.com/<owner>/<repo>/blob/<40 hex>/<path>`.
+ * Only this exact shape is a source anchor, and only the 40-character commit in it is set aside; the host, the owner,
+ * the repository and the path stay in the text and are read like any other words. Everything else keeps counting as
+ * a possible receipt (fails closed): a short commit, `http`, another host or letter case, a `/commit/` or `/compare/` or
+ * `/actions/runs/` link, a raw-content URL, a blob link without a file path, and the same commit written anywhere
+ * outside such a link.
+ */
+const SOURCE_ANCHOR =
+  /(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/blob\/)[0-9a-f]{40}(?=\/[A-Za-z0-9_.@+-])/g;
+
+/** `text` with the commit of every strict source anchor replaced by a space; nothing else is touched. */
+export function withoutSourceAnchors(text) {
+  return String(text ?? '').replace(SOURCE_ANCHOR, '$1 ');
+}
 
 /** Order codes by prefix text, then by the number after the last '-' (PEWORK-9 before PEWORK-10). */
 export function compareCodes(a, b) {
@@ -420,7 +438,7 @@ export function validateDispatch(snapshot) {
     }
 
     if (state === 'Proposed' && lane === 'dispatch') {
-      const receiptsFound = [...String(row.evidence ?? '').matchAll(SHA)].map((m) => m[0]);
+      const receiptsFound = [...withoutSourceAnchors(row.evidence).matchAll(SHA)].map((m) => m[0]);
       if (receiptsFound.length > 0) {
         lane = 'reconciliation';
         reasons.push('proposed-with-landed-evidence');
