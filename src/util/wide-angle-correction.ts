@@ -83,8 +83,17 @@ export function lensRadius(rho: number, blend: number): number {
   return (1 - blend) * rho + (blend * 2 * rho) / (1 + Math.sqrt(1 + rho * rho));
 }
 
-/** Inverse of `lensRadius` by bisection; null when `radius` is beyond the 90 degree limit (>= 2 for blend 1). */
+/**
+ * Inverse of `lensRadius` by bisection; null when `radius` is beyond the 90 degree limit (>= 2 for blend 1).
+ *
+ * Also null when the inputs are outside the model: a radius that is not a finite number >= 0 (a radius is a
+ * distance; NaN and negative values used to come back as a made-up small number or as themselves), or a blend
+ * that is not a finite number in BLEND_RANGE (the fit clamps to it, so only a direct caller can pass others).
+ * A zero radius is 0 for any valid blend, and an invalid blend is refused even then.
+ */
 export function sceneRadius(radius: number, blend: number): number | null {
+  if (!Number.isFinite(blend) || blend < BLEND_RANGE.min || blend > BLEND_RANGE.max) return null;
+  if (!Number.isFinite(radius) || radius < 0) return null;
   if (radius === 0) return 0;
   if (blend === 0) return radius;
   let hi = 1;
