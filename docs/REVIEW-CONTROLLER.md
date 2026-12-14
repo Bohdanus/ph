@@ -22,9 +22,15 @@ database lease design there is Phase B and needs separate owner approval. Nothin
 
 ## Why these rules
 
-- **Source of truth is the local journal**, not King. King messages are published receipts. `post_message` has no dedupe key,
-  so a receipt carries `rvq-key: <packetId>:g<gen>:<VERDICT>` on its first line: look for it, post if absent, read it back,
-  then record the PEMSG code. A crash anywhere in that sequence ends in at most one post.
+- **Source of truth is the local journal**, not King. King messages are published receipts. A receipt is about one packet
+  generation, so it is posted with `post_message_once` on the key `rvq1:<packetId>:g<gen>` (independent of the verdict): two
+  callers, a retry or a crash between the post and the journal write converge on one row. Whatever row King returns (an
+  existing one, the atomic post's, the read-back) is accepted only if the WHOLE message matches: sender, recipient, kind,
+  subject, work item and the full body (candidate, digest, generation, verdict). Receipts posted before the key existed are
+  found by their first line `rvq-key: <packetId>:g<gen>:<VERDICT>` and reused only on the same full match. No row posts; one
+  matching row is reused; a differing row or several rows are a diagnostic with no guessed winner. The PEMSG code is recorded
+  in the journal only after that verification. `publish` prints the statements (`find`, `post`, `rule`); each returns an
+  `exact` flag computed on the server, and `record-published` is run only as `rule` says.
 - **Generation fence.** Every dispatch writes `intent` (generation g) before the call. Only generation g's result is accepted;
   an older generation's result is journaled as `stale-result` and changes nothing. A restart abandons in-flight work and
   requeues it as g+1; a crash loop (3 restarts) or two infrastructure failures park the packet with the reason.
@@ -185,8 +191,10 @@ the fixture first and starts nothing if it cannot.
 - Free reviewers see one 9 KB slice at a time, so slice-boundary "truncated" complaints still occur; the prompt tells them to
   ignore them and receipts flag them. A free verdict is triage for the Sonnet gate, never a close.
 - The dry run shows order and waves only; author conflicts and breakers are decided when a packet is claimed.
-- A receipt is found by its first body line, so anyone able to post to King can suppress a receipt by posting that line;
-  King posts are attributable, and the receipt is evidence, not authority.
+- Anyone able to post to King can still deny a receipt by posting a message under its identity first. It is no longer silently
+  adopted: the publisher refuses a row that is not exactly the expected message, names the fields that differ and records
+  nothing, so the packet stays unpublished until a person resolves it. King posts are attributable, and the receipt is
+  evidence, not authority.
 - The free pool's own cost guard is the authority on zero cost; the controller's `:free` check is a second lock, not a measurement.
 
 ## Rollback
