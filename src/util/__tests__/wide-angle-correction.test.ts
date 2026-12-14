@@ -80,6 +80,114 @@ describe('projection profile', () => {
   });
 });
 
+describe('sceneRadius domain (PEWORK-372)', () => {
+  /** The bisection exactly as it was before this change, as the reference for valid input. */
+  const legacy = (radius: number, blend: number): number | null => {
+    if (radius === 0) return 0;
+    if (blend === 0) return radius;
+    let hi = 1;
+    while (lensRadius(hi, blend) < radius) {
+      hi *= 2;
+      if (hi > 1e8) return null;
+    }
+    let lo = 0;
+    for (let i = 0; i < 80; i++) {
+      const mid = (lo + hi) / 2;
+      if (lensRadius(mid, blend) < radius) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
+
+  it("defect: the card's probe: NaN radius gave a small finite number, a negative radius at blend 0 gave -1", () => {
+    expect(sceneRadius(Number.NaN, 1)).toBeNull();
+    expect(sceneRadius(-1, 0)).toBeNull();
+  });
+
+  it.each([Number.NaN, -1, -1e-300, -Number.MIN_VALUE, -Infinity, Infinity])(
+    'defect: radius %s is refused at every valid blend',
+    (radius) => {
+      for (const blend of [0, 0.25, 0.5, 1]) expect(sceneRadius(radius, blend), `blend ${blend}`).toBeNull();
+    }
+  );
+
+  it.each([Number.NaN, -0.5, -1e-12, 1 + 1e-12, 1.5, 2, Infinity, -Infinity])(
+    'defect: blend %s (outside [0, 1] or not a number) is refused',
+    (blend) => {
+      for (const radius of [0.3, 1, 1.99, 100]) expect(sceneRadius(radius, blend), `radius ${radius}`).toBeNull();
+    }
+  );
+
+  it('defect: an invalid blend is refused even for a zero radius, where the old code answered 0', () => {
+    expect(sceneRadius(0, Number.NaN)).toBeNull();
+    expect(sceneRadius(0, 3)).toBeNull();
+    expect(sceneRadius(0, -1)).toBeNull();
+  });
+
+  it('control: the legitimate zero radius stays 0 at every valid blend, including negative zero', () => {
+    for (const blend of [0, 1e-9, 0.5, 1]) {
+      expect(sceneRadius(0, blend)).toBe(0);
+      expect(Object.is(sceneRadius(-0, blend), 0)).toBe(true);
+    }
+  });
+
+  it('control: the blend endpoints stay valid and the asymptotic refusal is unchanged', () => {
+    expect(sceneRadius(1, 0)).toBe(1);
+    expect(sceneRadius(1, 1)).toBeCloseTo(4 / 3, 12);
+    expect(lensRadius(sceneRadius(1, 1)!, 1)).toBeCloseTo(1, 12);
+    expect(sceneRadius(2, 1)).toBeNull();
+    expect(sceneRadius(2.0001, 1)).toBeNull();
+    expect(sceneRadius(3, 1)).toBeNull();
+    expect(sceneRadius(1e300, 0.5)).toBeNull();
+    expect(sceneRadius(1.99, 1)).not.toBeNull();
+  });
+
+  it('control: valid input is bit-identical to the old bisection over blend 0..1 and radius 0..beyond the limit', () => {
+    let seed = 4242;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const blends = [0, 1e-9, 0.1, 0.25, 0.5, 0.75, 0.9, 1 - 1e-9, 1];
+    for (const blend of blends) {
+      for (let i = 0; i < 400; i++) {
+        const radius = [next() * 0.1, next() * 2, next() * 10, next() * 1e4, next() * 1e9][Math.floor(next() * 5)]!;
+        const before = legacy(radius, blend);
+        const after = sceneRadius(radius, blend);
+        expect(Object.is(after, before), `blend ${blend} radius ${radius}: ${after} vs ${before}`).toBe(true);
+      }
+    }
+  });
+
+  it('control: the forward round trip still holds across the profile', () => {
+    for (const blend of [0, 0.3, 0.7, 1]) {
+      for (const rho of [0.01, 0.2, 1, 3, 20]) {
+        const back = sceneRadius(lensRadius(rho, blend), blend);
+        expect(back, `blend ${blend} rho ${rho}`).not.toBeNull();
+        expect(back!).toBeCloseTo(rho, 9);
+      }
+    }
+  });
+
+  it('the consumers meet the refusal as an uncorrectable point, never as a made-up position', () => {
+    const lens = { k1: 0, blend: Number.NaN } as WideAngleParams;
+    expect(correctPoint(lens, geometry, { x: 300, y: 200 })).toBeNull();
+    expect(correctPoint({ k1: 0, blend: 2 }, geometry, { x: 300, y: 200 })).toBeNull();
+    expect(
+      constraintRms(lens, geometry, [
+        {
+          kind: 'straight',
+          points: [
+            { x: 300, y: 200 },
+            { x: 320, y: 210 },
+            { x: 340, y: 220 },
+          ],
+        },
+      ])
+    ).toBe(Infinity);
+  });
+});
+
 describe('solveWideAngleCorrection', () => {
   it('makes distorted straight, horizontal and vertical lines straight', () => {
     const lines = throughLens(sceneLines(), TRUTH);
