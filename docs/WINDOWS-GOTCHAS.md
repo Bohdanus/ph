@@ -85,10 +85,10 @@ repair .git, gitdir, or commondir by hand.
 
 ## Test execution on Windows / WSL
 
-**Do not run the full unit test suite (`npm run test`) on Windows or WSL.** It
-is unsupported there: past runs encountered process-spawn overhead, file-locking
-(`EPERM`), missing POSIX utilities, and CRLF-sensitive fixtures. This guidance
-does not assert a current test count or runtime estimate.
+**Do not run the full unit test suite (`npm run test`) on Windows or WSL.** Full
+runs consume shared resources. Past runs on these hosts encountered process-spawn
+overhead, file-locking (`EPERM`), missing POSIX utilities, and CRLF-sensitive
+fixtures.
 
 **Use GitHub Actions on the public mirror for full CI.** The
 `npm run test:e2e:mirror -- --full` command dispatches `ci.yml` for the source
