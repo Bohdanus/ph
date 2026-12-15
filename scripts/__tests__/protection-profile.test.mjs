@@ -91,7 +91,7 @@ function fixture() {
 describe.skipIf(process.platform === 'win32')('operator protection profiles', () => {
   vi.setConfig({ testTimeout: 60_000 });
 
-  it('keeps standalone human mode through prepare, branch changes, commits and feature pushes', () => {
+  it('keeps human mode through prepare, branch changes, commits and feature pushes', () => {
     const f = fixture();
     const remote = join(f.root, 'remote.git');
     f.ok('git', ['init', '--bare', remote], f.root);
@@ -112,7 +112,8 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['add', 'change']);
     f.ok('git', ['commit', '-m', 'human change']);
     f.ok('git', ['push', 'origin', 'feature']);
-    expect(f.run('git', ['push', 'origin', 'main']).status).not.toBe(0);
+    // Human mode disables all hooks, including the direct-main push guard.
+    f.ok('git', ['push', 'origin', 'main']);
     f.ok('git', ['switch', 'main']);
     f.ok('git', ['merge', 'feature']);
     prepare();
@@ -136,7 +137,6 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const snapshot = () => Object.fromEntries(readdirSync(gate).map((n) => [n, readFileSync(join(gate, n), 'utf8')]));
     const before = snapshot();
     const main = f.ok('git', ['rev-parse', 'main']);
-    expect(f.provision(['human'], task).status).not.toBe(0);
     expect(f.provision(['linked', 'reference-transaction'], task).status).not.toBe(0);
     const trackedCommit = join(task, '.husky', 'pre-commit');
     const trackedPush = join(task, '.husky', 'pre-push');
@@ -193,18 +193,151 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], task)).mode).toBe('strict');
   });
 
-  it('rejects custom hooks, aliases and invalid modes without deleting user files', () => {
+  it('allows human on the primary checkout with linked worktrees and leaves siblings protected', () => {
     const f = fixture();
-    const hook = join(f.repo, '.git', 'hooks', 'post-checkout');
-    writeFileSync(hook, '#!/bin/sh\nexit 0\n');
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    const sibling = join(f.root, 'sibling');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    f.ok('git', ['worktree', 'add', '-b', 'sibling', sibling]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(f.provision(['human'], f.repo).status).toBe(0);
+    expect(status(f.repo).mode).toBe('human');
+    expect(status(task).mode).toBe('strict');
+    expect(status(sibling).mode).toBe('strict');
+    const hooksDir = f.ok('git', ['config', '--worktree', '--get', 'core.hooksPath'], f.repo);
+    expect(readdirSync(hooksDir)).toEqual([]);
+    writeFileSync(join(f.repo, 'primary'), 'human');
+    f.ok('git', ['add', 'primary'], f.repo);
+    f.ok('git', ['commit', '-m', 'no chat'], f.repo);
+    writeFileSync(join(task, 'task'), 'blocked');
+    f.ok('git', ['add', 'task'], task);
+    expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
+    expect(f.provision(['nohuman'], f.repo, {}, true).status).toBe(0);
+    expect(status(f.repo).mode).toBe('strict');
+    writeFileSync(join(f.repo, 'primary2'), 'strict');
+    f.ok('git', ['add', 'primary2'], f.repo);
+    expect(f.run('git', ['commit', '-m', 'no chat'], f.repo).status).not.toBe(0);
+  });
+
+  it('allows human on a linked worktree and restores strict there', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(status(f.repo).mode).toBe('strict');
+    expect(status(task).mode).toBe('strict');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    expect(status(f.repo).mode).toBe('strict');
+    writeFileSync(join(task, 'task'), 'human');
+    f.ok('git', ['add', 'task'], task);
+    f.ok('git', ['commit', '-m', 'no chat'], task);
+    writeFileSync(join(f.repo, 'primary'), 'blocked');
+    f.ok('git', ['add', 'primary'], f.repo);
+    expect(f.run('git', ['commit', '-m', 'no chat'], f.repo).status).not.toBe(0);
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('strict');
+    writeFileSync(join(task, 'task2'), 'strict');
+    f.ok('git', ['add', 'task2'], task);
+    expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  it('allows human in a detached linked checkout and restores strict there', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    f.ok('git', ['switch', '--detach'], task);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(status(f.repo).mode).toBe('strict');
+    expect(status(task).mode).toBe('strict');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    expect(status(f.repo).mode).toBe('strict');
+    writeFileSync(join(task, 'task'), 'human');
+    f.ok('git', ['add', 'task'], task);
+    f.ok('git', ['commit', '-m', 'no chat'], task);
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('strict');
+    writeFileSync(join(task, 'task2'), 'strict');
+    f.ok('git', ['add', 'task2'], task);
+    expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  it('restores the pre-linked profile after converting linked to human and back', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
+    expect(status(task).mode).toBe('linked');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    writeFileSync(join(task, 'task'), 'human');
+    f.ok('git', ['add', 'task'], task);
+    f.ok('git', ['commit', '-m', 'no chat'], task);
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('strict');
+    const taskGit = f.ok('git', ['rev-parse', '--absolute-git-dir'], task);
+    expect(existsSync(join(taskGit, 'ph-protection-profile.json'))).toBe(false);
+    expect(existsSync(join(taskGit, 'ph-profile-hooks'))).toBe(false);
+    expect(existsSync(join(taskGit, 'ph-no-hooks'))).toBe(false);
+    writeFileSync(join(task, 'task2'), 'strict');
+    f.ok('git', ['add', 'task2'], task);
+    expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  it('restores a pre-linked agent profile after converting linked to human and back', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(f.provision(['agent'], task).status).toBe(0);
+    expect(status(task).mode).toBe('agent');
+    expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
+    expect(status(task).mode).toBe('linked');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('agent');
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  it('keeps a pre-worktreeConfig primary profile readable after the extension is enabled', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'agent'], f.repo);
+    expect(f.provision(['linked', 'pre-commit'], f.repo).status).not.toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('agent');
+  });
+
+  it('refuses human when the effective hooks path is a custom shared path', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    f.ok('git', ['config', '--file', join(f.repo, '.git', 'config'), 'core.hooksPath', '.git/hooks'], f.repo);
     expect(f.provision(['human']).status).not.toBe(0);
-    expect(readFileSync(hook, 'utf8')).toContain('exit 0');
-    rmSync(hook);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('strict');
+  });
+
+  it('allows human to override native hooks but rejects symlinked or invalid profiles', () => {
+    const f = fixture();
+    const hook = join(f.repo, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hook, '#!/bin/sh\nexit 42\n');
+    expect(f.provision(['human']).status).toBe(0);
+    expect(readFileSync(hook, 'utf8')).toContain('exit 42');
+    writeFileSync(join(f.repo, 'change'), 'human');
+    f.ok('git', ['add', 'change'], f.repo);
+    f.ok('git', ['commit', '-m', 'human bypasses native hooks'], f.repo);
     const manifest = join(f.repo, '.git', 'ph-protection-profile.json');
+    rmSync(manifest);
     symlinkSync(hook, manifest);
     expect(f.provision(['human']).status).not.toBe(0);
     rmSync(manifest);
-    f.ok('git', ['config', 'ph.protectionProfile', 'bogus']);
+    f.ok('git', ['config', '--worktree', 'ph.protectionProfile', 'bogus']);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'status']).status).not.toBe(0);
   });
 
