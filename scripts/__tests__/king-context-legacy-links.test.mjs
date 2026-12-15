@@ -363,6 +363,9 @@ describe('hostile work_item_code values on inbox messages', () => {
     ['array', ['PEWORK-R7']],
     ['empty array', []],
     ['bigint', 7n],
+    ['array that coerces to a valid code', ['PEWORK-1']],
+    ['object whose toString yields a valid code', { toString: () => 'PEWORK-9' }],
+    ['boxed string holding a valid code', new String('PEWORK-9')],
   ];
 
   it.each(REJECTED_TYPES)('%s stays an unresolved diagnostic with a type reason', (_label, value) => {
