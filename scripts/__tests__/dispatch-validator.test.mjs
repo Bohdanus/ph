@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   compareCodes,
+  hardGraphAcyclicWithout,
   reportToCsv,
   snapshotDigest,
   stronglyConnectedComponents,
@@ -104,6 +105,24 @@ describe('the real 250-256 strongly connected component', () => {
   });
 });
 
+describe('the acyclicity check behind hardAcyclicAfterDeltas', () => {
+  const edge = (from, to, kind = 'hard') => ({ from: P(from), to: P(to), kind });
+  const codes = [P(1), P(2), P(3)];
+
+  it('is false while a hard cycle survives the demotion and true once every cycle is broken', () => {
+    const ring = [edge(1, 2), edge(2, 3), edge(3, 1)];
+    expect(hardGraphAcyclicWithout(codes, ring, new Set())).toBe(false);
+    expect(hardGraphAcyclicWithout(codes, ring, new Set(['PEWORK-3>PEWORK-1']))).toBe(true);
+    // demoting an edge that is not on the cycle leaves it in place
+    expect(hardGraphAcyclicWithout(codes, [...ring, edge(1, 3)], new Set(['PEWORK-1>PEWORK-3']))).toBe(false);
+    // a self-loop is a cycle, and only demoting it clears it
+    expect(hardGraphAcyclicWithout(codes, [edge(2, 2)], new Set())).toBe(false);
+    expect(hardGraphAcyclicWithout(codes, [edge(2, 2)], new Set(['PEWORK-2>PEWORK-2']))).toBe(true);
+    // an edge that is not hard never forms a hard cycle
+    expect(hardGraphAcyclicWithout(codes, [edge(1, 2), edge(2, 1, 'related')], new Set())).toBe(true);
+  });
+});
+
 describe('edge kinds and phase', () => {
   const two = (kind, phase, depState = 'Proposed') =>
     validateDispatch(
@@ -133,6 +152,16 @@ describe('edge kinds and phase', () => {
       reasons: ['unverified:PEWORK-2(Proposed)'],
     });
     expect(byCode(two('verification', 'closure', 'Done'))[P(1)].eligible).toBe(true);
+  });
+
+  it('the closure phase still gates on a decision edge, and on a hard edge, not only on verification', () => {
+    expect(byCode(two('decision', 'closure'))[P(1)]).toMatchObject({
+      eligible: false,
+      reasons: ['unresolved-decision:PEWORK-2(Proposed)'],
+    });
+    expect(byCode(two('decision', 'closure', 'Done'))[P(1)].eligible).toBe(true);
+    expect(byCode(two(undefined, 'closure'))[P(1)].reasons).toEqual(['unmet-hard-dependency:PEWORK-2(Proposed)']);
+    expect(byCode(two('related', 'closure'))[P(1)].eligible).toBe(true);
   });
 
   it('only hard edges order: a non-hard edge does not put its target first', () => {
@@ -243,6 +272,45 @@ describe('identity, claims and evidence', () => {
     expect(report.manifest).toEqual([]);
   });
 
+  it('a Done row with a shared or missing row id is not trusted as a satisfied dependency of anything that gates', () => {
+    const closure = (kind) => ({
+      classification: kind ? { 'PEWORK-1>PEWORK-2': kind, 'PEWORK-6>PEWORK-7': kind } : {},
+    });
+    const rows = () => [
+      row(P(1), [P(2)]),
+      row(P(2), [], 'Done', { id: 5 }),
+      row(P(3), [], 'Proposed', { id: 5 }),
+      row(P(6), [P(7)]),
+      row(P(7), [], 'Done', { id: null }),
+      row(P(8), [P(9)]), // control: a Done row with a clean, unique id still satisfies
+      row(P(9), [], 'Done'),
+    ];
+    const report = validateDispatch(snap(rows()));
+    const r = byCode(report);
+    expect(r[P(2)].reasons).toContain('duplicate-row-id');
+    expect(r[P(7)].reasons).toContain('malformed-row:id');
+    expect(r[P(1)]).toMatchObject({
+      lane: 'blocked',
+      eligible: false,
+      reasons: ['unusable-dependency:PEWORK-2:duplicate-row-id'],
+    });
+    expect(r[P(6)]).toMatchObject({
+      lane: 'blocked',
+      eligible: false,
+      reasons: ['unusable-dependency:PEWORK-7:malformed-row:id'],
+    });
+    expect(r[P(8)]).toMatchObject({ lane: 'dispatch', eligible: true, reasons: [] });
+    expect(report.manifest).toEqual([P(8)]); // PEWORK-3 shares id 5 and is held itself
+    // The same holds for a decision edge, and for a verification edge once the phase is closure.
+    const decision = byCode(validateDispatch(snap(rows(), closure('decision'))));
+    expect(decision[P(1)].reasons).toEqual(['unusable-dependency:PEWORK-2:duplicate-row-id']);
+    const verification = byCode(validateDispatch(snap(rows(), { ...closure('verification'), phase: 'closure' })));
+    expect(verification[P(1)].reasons).toEqual(['unusable-dependency:PEWORK-2:duplicate-row-id']);
+    // A related edge never gates, and a verification edge never gates dispatch.
+    expect(byCode(validateDispatch(snap(rows(), closure('related'))))[P(1)].eligible).toBe(true);
+    expect(byCode(validateDispatch(snap(rows(), closure('verification'))))[P(1)].eligible).toBe(true);
+  });
+
   it('an active claim, an expired claim and an owner without a lease are all left alone, never stolen', () => {
     const report = validateDispatch(
       snap([
@@ -264,6 +332,14 @@ describe('identity, claims and evidence', () => {
     expect(report.manifest).toEqual([]);
   });
 
+  it('a lease that ends exactly at now has expired, and one that ends a millisecond later is still active', () => {
+    const at = (iso) =>
+      byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { claimedUntil: iso, ownerAgentId: 'a' })])))[P(1)];
+    expect(at(NOW)).toMatchObject({ lane: 'claimed', reasons: ['claim-expired-do-not-steal'] });
+    expect(at('2026-12-12T12:00:00.001Z')).toMatchObject({ lane: 'claimed', reasons: ['claimed-lease-active'] });
+    expect(at('2026-12-12T11:59:59.999Z')).toMatchObject({ lane: 'claimed', reasons: ['claim-expired-do-not-steal'] });
+  });
+
   it('a Proposed row with landed evidence is the reconciliation lane, not dispatched; with knownShas a missing receipt is flagged stale', () => {
     const rows = [
       row(P(1), [], 'Proposed', { evidence: 'merged at 2c44eb8bc6e3b3523d128995979dcf73b81f2f7f, tests green' }),
@@ -283,6 +359,33 @@ describe('identity, claims and evidence', () => {
       'proposed-with-landed-evidence',
       'stale-evidence-sha-not-on-canonical:deadbeef1',
     ]);
+  });
+
+  it('a receipt matches a known sha as a prefix in either direction, and only then is it not flagged stale', () => {
+    const full = '2c44eb8bc6e3b3523d128995979dcf73b81f2f7f';
+    const reasonsOf = (evidence, knownShas) =>
+      byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence })], { knownShas })))[P(1)].reasons;
+    // the evidence abbreviates a known full sha
+    expect(reasonsOf(`landed as ${full.slice(0, 9)}`, [full])).toEqual(['proposed-with-landed-evidence']);
+    // the evidence is the full sha and the known list only has an abbreviation
+    expect(reasonsOf(`landed as ${full}`, [full.slice(0, 9)])).toEqual(['proposed-with-landed-evidence']);
+    // neither is a prefix of the other
+    expect(reasonsOf(`landed as ${full.slice(0, 9)}`, ['fedcba9876543210'])).toEqual([
+      'proposed-with-landed-evidence',
+      `stale-evidence-sha-not-on-canonical:${full.slice(0, 9)}`,
+    ]);
+  });
+
+  it('the evidence test sees only lowercase hex words of 9 to 40 characters (the documented, fail-open limit)', () => {
+    const laneOf = (evidence) => byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence })])))[P(1)].lane;
+    expect(laneOf('landed as abc1234def')).toBe('reconciliation'); // 10 characters
+    expect(laneOf(`merged ${'a'.repeat(9)}`)).toBe('reconciliation');
+    expect(laneOf(`merged ${'a'.repeat(40)}`)).toBe('reconciliation');
+    // misses: not seen, so the row is offered (the header says so; widening the test is an owner decision)
+    expect(laneOf(`merged ${'a'.repeat(8)}`)).toBe('dispatch');
+    expect(laneOf('landed as abc1234 on main')).toBe('dispatch');
+    expect(laneOf('merged at DEADBEEF12345')).toBe('dispatch');
+    expect(laneOf(`merged ${'a'.repeat(41)}`)).toBe('dispatch');
   });
 
   it('an all-digit run id in evidence also parks a Proposed row in reconciliation (fails closed)', () => {
@@ -556,6 +659,133 @@ describe('determinism and the digest', () => {
     expect(d).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  describe('every field of the canonical form is in the digest, and only order is ignored', () => {
+    const full = () =>
+      snap(
+        [
+          row(P(1), [P(2), P(3)], 'Proposed', {
+            id: 11,
+            ownerAgentId: 'agent-a',
+            attempt: 1,
+            claimedUntil: '2026-12-12T18:00:00.000Z',
+            evidence: 'planned only',
+          }),
+          row(P(2), [], 'Done', { id: 12 }),
+          row(P(3), [], 'Review', { id: 13 }),
+        ],
+        {
+          version: 'v1',
+          classification: { 'PEWORK-1>PEWORK-2': 'related', 'PEWORK-1>PEWORK-3': 'decision' },
+          partialReceipts: [
+            { code: P(3), slice: 'api', acceptedBy: [P(1), P(9)] },
+            { code: P(3), slice: 'ui', acceptedBy: [P(1)] },
+          ],
+          knownShas: ['aaaaaaaaa', 'bbbbbbbbb'],
+        }
+      );
+    const withRow = (edit) => {
+      const base = full();
+      return { ...base, rows: base.rows.map((r, i) => (i === 0 ? { ...r, ...edit } : r)) };
+    };
+
+    it('changes when any one input changes', () => {
+      const d = snapshotDigest(full());
+      const changed = {
+        version: { ...full(), version: 'v2' },
+        versionRemoved: { ...full(), version: undefined },
+        now: { ...full(), now: '2026-12-12T12:00:00.001Z' },
+        phase: { ...full(), phase: 'closure' },
+        classificationValue: {
+          ...full(),
+          classification: { 'PEWORK-1>PEWORK-2': 'hard', 'PEWORK-1>PEWORK-3': 'decision' },
+        },
+        classificationKey: {
+          ...full(),
+          classification: { 'PEWORK-1>PEWORK-2': 'related', 'PEWORK-1>PEWORK-4': 'decision' },
+        },
+        receiptCode: {
+          ...full(),
+          partialReceipts: [{ code: P(2), slice: 'api', acceptedBy: [P(1), P(9)] }, full().partialReceipts[1]],
+        },
+        receiptSlice: {
+          ...full(),
+          partialReceipts: [{ code: P(3), slice: 'api2', acceptedBy: [P(1), P(9)] }, full().partialReceipts[1]],
+        },
+        receiptAcceptedBy: {
+          ...full(),
+          partialReceipts: [{ code: P(3), slice: 'api', acceptedBy: [P(1)] }, full().partialReceipts[1]],
+        },
+        receiptRemoved: { ...full(), partialReceipts: full().partialReceipts.slice(1) },
+        knownShaChanged: { ...full(), knownShas: ['aaaaaaaaa', 'ccccccccc'] },
+        knownShaRemoved: { ...full(), knownShas: ['aaaaaaaaa'] },
+        rowCode: withRow({ code: P(4) }),
+        rowId: withRow({ id: 99 }),
+        rowState: withRow({ state: 'Claimed' }),
+        rowOwner: withRow({ ownerAgentId: 'agent-b' }),
+        rowAttempt: withRow({ attempt: 2 }),
+        rowClaimedUntil: withRow({ claimedUntil: '2026-12-12T18:00:00.001Z' }),
+        rowEvidence: withRow({ evidence: 'planned and more' }),
+        rowDependencyChanged: withRow({ dependencies: [P(2), P(4)] }),
+        rowDependencyRemoved: withRow({ dependencies: [P(2)] }),
+        rowDependencyDuplicated: withRow({ dependencies: [P(2), P(3), P(3)] }),
+        rowAdded: { ...full(), rows: [...full().rows, row(P(5), [])] },
+      };
+      const seen = new Map([[d, 'the unchanged snapshot']]);
+      for (const [name, snapshot] of Object.entries(changed)) {
+        const digest = snapshotDigest(snapshot);
+        expect(seen.get(digest), `${name} must not share a digest with ${seen.get(digest)}`).toBeUndefined();
+        seen.set(digest, name);
+      }
+    });
+
+    it('is the same for any order of rows, dependencies, classification keys, receipts, acceptedBy and knownShas', () => {
+      const d = snapshotDigest(full());
+      const base = full();
+      const reordered = {
+        ...base,
+        rows: base.rows.map((r) => ({ ...r, dependencies: [...r.dependencies].reverse() })).reverse(),
+        classification: Object.fromEntries(Object.entries(base.classification).reverse()),
+        partialReceipts: base.partialReceipts.map((p) => ({ ...p, acceptedBy: [...p.acceptedBy].reverse() })).reverse(),
+        knownShas: [...base.knownShas].reverse(),
+      };
+      expect(snapshotDigest(reordered)).toBe(d);
+      // each of the six reorderings on its own
+      expect(snapshotDigest({ ...base, rows: [...base.rows].reverse() })).toBe(d);
+      expect(
+        snapshotDigest({ ...base, rows: base.rows.map((r) => ({ ...r, dependencies: [...r.dependencies].reverse() })) })
+      ).toBe(d);
+      expect(
+        snapshotDigest({ ...base, classification: Object.fromEntries(Object.entries(base.classification).reverse()) })
+      ).toBe(d);
+      expect(snapshotDigest({ ...base, partialReceipts: [...base.partialReceipts].reverse() })).toBe(d);
+      expect(
+        snapshotDigest({
+          ...base,
+          partialReceipts: base.partialReceipts.map((p) => ({ ...p, acceptedBy: [...p.acceptedBy].reverse() })),
+        })
+      ).toBe(d);
+      expect(snapshotDigest({ ...base, knownShas: [...base.knownShas].reverse() })).toBe(d);
+    });
+
+    it('does not depend on the process locale: ties are broken by code unit, so a capital letter sorts before a small one', () => {
+      // `'a'.localeCompare('B')` is negative in every ICU locale that is not C; code-unit order puts 'B' first.
+      const receipts = [
+        { code: P(1), slice: 'a', acceptedBy: [] },
+        { code: P(1), slice: 'B', acceptedBy: [] },
+      ];
+      const base = snap([row(P(1), [], 'Proposed', { id: 1 })], { partialReceipts: receipts });
+      const d = snapshotDigest(base);
+      expect(snapshotDigest({ ...base, partialReceipts: [...receipts].reverse() })).toBe(d);
+      // The digest of the code-unit canonical form, pinned: it is the same on every host and every locale.
+      expect(d).toBe('4612504be8529223b8686af0b0aabb63f9d887fa5ad872287c36efcfe5d40d23');
+      const dupRows = [row(P(1), [], 'Proposed', { id: 'a' }), row(P(1), [], 'Proposed', { id: 'B' })];
+      expect(validateDispatch(snap(dupRows)).rows.map((r) => r.id)).toEqual(['B', 'a']);
+      expect(validateDispatch(snap([...dupRows].reverse())).rows.map((r) => r.id)).toEqual(['B', 'a']);
+      const sameCodeDigest = snapshotDigest(snap(dupRows));
+      expect(snapshotDigest(snap([...dupRows].reverse()))).toBe(sameCodeDigest);
+    });
+  });
+
   it('is pure: the input snapshot is not modified', () => {
     const input = snap(rows(), { classification: { 'PEWORK-250>PEWORK-251': 'related' } });
     const before = JSON.stringify(input);
@@ -569,6 +799,29 @@ describe('determinism and the digest', () => {
     expect(lines[0]).toBe('code,id,state,lane,eligible,reasons');
     expect(lines).toHaveLength(3);
     expect(lines[1]).toContain('"unknown-dependency:a,b ""c"":unknown-code"');
+  });
+
+  it('the CSV quotes a cell with a carriage return, a line feed, a comma or a quote, and leaves a plain cell bare', () => {
+    const plain = reportToCsv({
+      rows: [{ code: 'A-1', id: 1, state: 'Proposed', lane: 'dispatch', eligible: true, reasons: [] }],
+    });
+    expect(plain).toBe('code,id,state,lane,eligible,reasons\nA-1,1,Proposed,dispatch,true,\n');
+    for (const [cell, quoted] of [
+      ['a\rb', '"a\rb"'],
+      ['a\nb', '"a\nb"'],
+      ['a,b', '"a,b"'],
+      ['a"b', '"a""b"'],
+    ]) {
+      const csv = reportToCsv({
+        rows: [{ code: cell, id: 1, state: 'Proposed', lane: 'blocked', eligible: false, reasons: [] }],
+      });
+      expect(csv, JSON.stringify(cell)).toBe(
+        `code,id,state,lane,eligible,reasons\n${quoted},1,Proposed,blocked,false,\n`
+      );
+    }
+    // through the real report: a dependency token that ends in a carriage return is malformed and is quoted as a cell
+    const csv = reportToCsv(validateDispatch(snap([row(P(1), ['PEWORK-9\r'])])));
+    expect(csv).toContain('"unknown-dependency:PEWORK-9\r:malformed-token"');
   });
 });
 

@@ -349,6 +349,99 @@ describe('PEWORK-304 prepared flush batch', () => {
     });
   });
 
+  it('each row is planned against the rebased committed layer and the current frame, as commitDirtyTool plans it', () => {
+    const seen: AppendBoundaryInput[] = [];
+    const plan = (i: AppendBoundaryInput) => {
+      seen.push(i);
+      return planHistoryAppend(i);
+    };
+    const out = prepared(
+      prepareLayerFlushBatch(input({ a, b }, [stage(a, brush(4)), stage(b, brush(6))], { plan, currentFrame: frame }))
+    );
+    expect(seen).toHaveLength(2);
+    expect(seen.map((s) => s.item.layerId)).toEqual(['a', 'b']);
+    // The committed (rebased) layer the batch publishes, never the stale live one or the raw preview.
+    expect(seen[0].currentLayer).toBe(out.layers.a);
+    expect(seen[1].currentLayer).toBe(out.layers.b);
+    expect(seen[0].currentLayer).not.toBe(a);
+    expect(seen[0].currentLayer?.bitmap).toBe(out.layers.a.bitmap);
+    expect(seen[0].currentLayer?.bitmap).not.toBe(a.bitmap);
+    expect(seen[0].currentLayer?.name).toBe('a'); // the live name won over the preview's stale one
+    expect(seen[0].currentFrame).toBe(frame);
+    expect(seen[1].currentFrame).toBe(frame);
+    // A different frame is passed through, not replaced by a default.
+    const other = documentFrameFromSize({ width: 10, height: 10 });
+    const seenOther: AppendBoundaryInput[] = [];
+    prepareLayerFlushBatch(
+      input({ a }, [stage(a, brush(4))], {
+        currentFrame: other,
+        plan: (i) => {
+          seenOther.push(i);
+          return planHistoryAppend(i);
+        },
+      })
+    );
+    expect(seenOther[0].currentFrame).toBe(other);
+  });
+
+  it('a layer still holding tmpCanvas is planned as the detached copy that is published', () => {
+    const seen: AppendBoundaryInput[] = [];
+    const cand = stage(a, brush(4));
+    const withCanvas: PreviewCandidate = {
+      ...cand,
+      preview: { ...cand.preview, layer: { ...cand.preview.layer, tmpCanvas: {} as OffscreenCanvas } },
+    };
+    const out = prepared(
+      prepareLayerFlushBatch(
+        input({ a }, [withCanvas], {
+          plan: (i) => {
+            seen.push(i);
+            return planHistoryAppend(i);
+          },
+        })
+      )
+    );
+    expect(seen[0].currentLayer).toBe(out.layers.a);
+  });
+
+  it('a malformed candidate or a missing piece of the input is invalid-input, not a callback failure with a TypeError', () => {
+    const ok = stage(a, brush(1));
+    const malformed: Array<[string, Partial<FlushBatchInput>]> = [
+      ['null candidate', { candidates: [null as never] }],
+      ['number candidate', { candidates: [5 as never] }],
+      ['candidate without a preview', { candidates: [{ layerId: 'a' } as never] }],
+      ['candidate with a null preview', { candidates: [{ layerId: 'a', preview: null } as never] }],
+      ['candidate without a layer id', { candidates: [{ preview: ok.preview } as never] }],
+      ['candidate with a numeric layer id', { candidates: [{ layerId: 1, preview: ok.preview } as never] }],
+      ['preview without a layer', { candidates: [{ layerId: 'a', preview: { baseLayer: a } } as never] }],
+      ['preview with a null layer', { candidates: [{ layerId: 'a', preview: { layer: null } } as never] }],
+      ['one good and one bad candidate', { candidates: [ok, null as never] }],
+      ['no timeline', { timeline: undefined as never }],
+      ['no live stamp', { live: undefined as never }],
+      ['no expected stamp', { expected: undefined as never }],
+      ['null live layers', { liveLayers: null as never }],
+      ['live layers that are not an object', { liveLayers: 5 as never }],
+    ];
+    for (const [name, patch] of malformed) {
+      const result = prepareLayerFlushBatch(input({ a }, [ok], patch));
+      expect(result, name).toMatchObject({ kind: 'refused', code: 'invalid-input' });
+    }
+    // Each of the three guards on its own, with nothing staged, so a later line cannot refuse it for another reason.
+    for (const patch of [{ timeline: undefined }, { live: undefined }, { liveLayers: null }] as Array<
+      Partial<FlushBatchInput>
+    >) {
+      expect(
+        prepareLayerFlushBatch(input({ a }, [], patch as Partial<FlushBatchInput>)),
+        JSON.stringify(patch)
+      ).toMatchObject({
+        kind: 'refused',
+        code: 'invalid-input',
+      });
+    }
+    expect(prepareLayerFlushBatch(null as never)).toMatchObject({ kind: 'refused', code: 'invalid-input' });
+    expect(prepareLayerFlushBatch(undefined as never)).toMatchObject({ kind: 'refused', code: 'invalid-input' });
+  });
+
   it('a throwing injected function is a typed refusal, and so are missing stamps', () => {
     const boom = () => {
       throw new Error('x');
@@ -412,7 +505,7 @@ describe('PEWORK-304 prepared flush batch', () => {
     expect(deferred.finalTimeline).toBe(emptyTimeline);
   });
 
-  it('is pure: deeply frozen inputs are accepted, outputs never alias preview arrays, same input gives same plan', () => {
+  it('is pure: deeply frozen inputs are accepted, outputs never alias preview arrays, and a second call differs only in the row ids it mints', () => {
     const deepFreeze = <T>(v: T): T => {
       if (v && typeof v === 'object' && !Object.isFrozen(v)) {
         Object.freeze(v);

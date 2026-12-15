@@ -176,8 +176,11 @@ function rebase(preview: LayerPreviewRecord, live: Layer, retainsSourceRaster: b
 }
 
 /**
- * Validate and plan the whole flush. Pure: the same input gives the same outcome and nothing outside the result changes.
- * Never throws for a bad batch; a defect in an injected function that throws is reported as `plan-failed`.
+ * Validate and plan the whole flush. Pure in that nothing outside the result changes and no input is mutated; the
+ * outcome is the same for the same input EXCEPT the ids `createHistoryItem` mints for the history rows (a fresh uuid per
+ * call). Never throws for a bad batch: malformed input is `invalid-input`; a `plan` that throws is `plan-failed` (or, with
+ * `planFailure: 'legacy-fallback'`, a legacy row); any other injected function that throws (`normalizeArgs`,
+ * `filterRefusal`, `retainsSourceRaster`) is `callback-failed`.
  */
 export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcome {
   try {
@@ -185,6 +188,19 @@ export function prepareLayerFlushBatch(input: FlushBatchInput): FlushBatchOutcom
   } catch (error) {
     return refuse('callback-failed', error instanceof Error ? error.message : String(error));
   }
+}
+
+/** A staged preview as the caller must hand it over: a layer id and a preview record that carries its layer. */
+function isCandidate(candidate: unknown): candidate is PreviewCandidate {
+  if (typeof candidate !== 'object' || candidate === null) return false;
+  const { layerId, preview } = candidate as { layerId?: unknown; preview?: { layer?: unknown } | null };
+  return (
+    typeof layerId === 'string' &&
+    typeof preview === 'object' &&
+    preview !== null &&
+    typeof preview.layer === 'object' &&
+    preview.layer !== null
+  );
 }
 
 function prepare(input: FlushBatchInput): FlushBatchOutcome {
@@ -198,6 +214,9 @@ function prepare(input: FlushBatchInput): FlushBatchOutcome {
     typeof input.liveLayers !== 'object'
   ) {
     return refuse('invalid-input', 'candidates must be an array and liveLayers an object');
+  }
+  if (!input.candidates.every(isCandidate)) {
+    return refuse('invalid-input', 'every candidate needs a layerId and a preview with a layer');
   }
   if (
     input.expected.documentId !== input.live.documentId ||

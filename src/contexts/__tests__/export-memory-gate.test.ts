@@ -366,6 +366,33 @@ describe('PEDEC-27 admission profile', () => {
     expect(() => lease.ensure(10, 10)).toThrow(/already released/);
   });
 
+  it('cancel marks every reservation the lease holds as cancelled, once, and release then drains them', () => {
+    const p = policy(20_000_000);
+    const lease = reserveExportMemory(p, 1000, 500); // 6,000,000
+    lease.ensure(1200, 500); // grows to 7,200,000 in a second reservation
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, openReservations: 2 });
+    lease.cancel();
+    lease.cancel(); // a second cancel does not count the bytes again
+    expect(p.ledger.snapshot()).toMatchObject({
+      cancelledBytes: 7_200_000,
+      unmaterializedBytes: 0,
+      headroomBytes: 7_200_000,
+      openReservations: 2,
+    });
+    expect(lease.bytes).toBe(7_200_000);
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, headroomBytes: 0, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+
+  it('cancel after release is a no-op: nothing is cancelled and nothing throws', () => {
+    const p = policy(20_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.release();
+    expect(() => lease.cancel()).not.toThrow();
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, openReservations: 0, availableBytes: 20_000_000 });
+  });
+
   it('canvas dimension and area limits refuse before the ledger is touched, exactly at the boundary', () => {
     const p = policy(1e12, { maxCanvasDimension: 16_384, maxCanvasPixels: 268_435_456 });
     expect(() => reserveExportMemory(p, 16_385, 10)).toThrow(/wider or taller/);
@@ -432,5 +459,58 @@ describe('PEWORK-290 review findings', () => {
     const p = policy(1e12, { maxCanvasDimension: 16_384 });
     expect(() => reserveExportMemory(p, 1e300, 1)).toThrow(/wider or taller/);
     expect(() => reserveExportMemory(p, Number.NaN, 1)).toThrow(/valid/);
+  });
+});
+
+describe('PEWORK-290 independent review: the refusal tells the truth', () => {
+  const refusalOf = (action: () => unknown): ExportMemoryRefusal => {
+    try {
+      action();
+    } catch (error) {
+      if (error instanceof ExportMemoryRefusal) return error;
+      throw error;
+    }
+    throw new Error('expected a refusal');
+  };
+  const figures = (message: string): [number, number] => {
+    const match = /needs an estimated ([\d,]+) MiB of memory and ([\d,]+) MiB is available/.exec(message);
+    if (!match) throw new Error(`no figures in: ${message}`);
+    return [Number(match[1]!.replaceAll(',', '')), Number(match[2]!.replaceAll(',', ''))];
+  };
+
+  it('never says the need and the availability are the same number when they are not: need is rounded up, available down', () => {
+    // 500 x 250 is 500,000 bytes a copy, 1,500,000 for 3 copies: 1.43 MiB needed against 1.34 MiB free.
+    const error = refusalOf(() => reserveExportMemory(policy(1_400_000), 500, 250));
+    expect(error).toMatchObject({ reason: 'over-budget', needed: 1_500_000, available: 1_400_000 });
+    expect(error.message).toContain('needs an estimated 2 MiB of memory and 1 MiB is available');
+    // Whatever the budget, a refusal never shows a need that is not larger than the availability.
+    for (let budget = 0; budget < 1_500_000; budget += 41_237) {
+      const [need, free] = figures(refusalOf(() => reserveExportMemory(policy(budget), 500, 250)).message);
+      expect(need, `budget ${budget}`).toBeGreaterThan(free);
+    }
+    // A budget under one MiB is still a truthful "0 MiB", not a rounded-up 1.
+    expect(figures(refusalOf(() => reserveExportMemory(policy(10_000), 500, 250)).message)).toEqual([2, 0]);
+  });
+
+  it('a refused growth reports the whole export, the same way a refused first reservation does', () => {
+    const p = policy(15_000_000);
+    const lease = reserveExportMemory(p, 1000, 500); // holds 6,000,000
+    const grown = refusalOf(() => lease.ensure(3000, 500)); // would need 18,000,000 in all
+    expect(grown).toMatchObject({ reason: 'over-budget', needed: 18_000_000, available: 15_000_000 });
+    const first = refusalOf(() => reserveExportMemory(policy(15_000_000), 3000, 500));
+    expect(first).toMatchObject({ reason: 'over-budget', needed: 18_000_000, available: 15_000_000 });
+    expect(grown.message).toBe(first.message);
+    expect(figures(grown.message)).toEqual([18, 14]);
+    // The refusal changed nothing: the lease still holds what it held.
+    expect(lease.bytes).toBe(6_000_000);
+    expect(p.ledger.snapshot().availableBytes).toBe(9_000_000);
+  });
+
+  it('a growth refused after an earlier growth counts everything already held', () => {
+    const p = policy(15_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.ensure(1200, 500); // holds 7,200,000 in two reservations
+    const grown = refusalOf(() => lease.ensure(3000, 500));
+    expect(grown).toMatchObject({ needed: 18_000_000, available: 15_000_000 });
   });
 });

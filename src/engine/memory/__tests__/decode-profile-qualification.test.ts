@@ -835,3 +835,100 @@ describe('totality and immutability', () => {
     expect(refusal(call((p) => (p.request.encodedBytes = -0))).kind).toBe('invalid-input');
   });
 });
+
+describe('PEWORK-315 independent review', () => {
+  describe('qualifyDecodePlan never throws, even when the planner has to refuse a profile it was handed as a null-prototype copy', () => {
+    // The profile the planner sees is the plain-data copy, whose objects have no prototype and no string conversion, so
+    // any message that interpolates such a value with a template literal throws. Each case carries digests that match the
+    // profile (the call builder computes them from the tweaked profile), so the call reaches the planner.
+    const fields = ['fromPhase', 'toPhase', 'perPixel', 'perEncodedByte', 'fixed', 'name', 'kind', 'identity'] as const;
+    const badValues: unknown[] = [{}, { a: 1 }, [], [{}], [[1]]];
+    for (const field of fields) {
+      it(`a term ${field} that is an object or a list is a plan refusal, not an exception`, () => {
+        for (const bad of badValues) {
+          const input = call((p) => (p.profile.terms[2][field] = bad));
+          expect(() => qualifyDecodePlan(input), `${field} = ${JSON.stringify(bad)}`).not.toThrow();
+          const r = refusal(input);
+          expect(r.kind, `${field} = ${JSON.stringify(bad)}`).toBe('plan-refused');
+          expect(r.refusal?.kind).toBe('invalid-profile');
+        }
+      });
+    }
+
+    it('the refusal for a phase that is an object says so in words and does not leak the object', () => {
+      const r = refusal(call((p) => (p.profile.terms[2].fromPhase = { a: 1 })));
+      expect(r.detail).toMatch(/phases .*\.\..* are not within 0\.\.1/);
+      expect(r.detail).toContain('[object with no string form]');
+      expect(r.detail).not.toMatch(/undefined|NaN/);
+    });
+  });
+
+  describe('the envelope bounds width and height above only, and says so', () => {
+    it('a request narrower or shorter than every measured fixture is inside when pixels and encoded bytes are', () => {
+      // 6 x 18 = 108 px is the smallest measured pixel count (12 x 9), and no fixture was 6 wide; 24 x 5 = 120 px and no
+      // fixture was 5 tall. Only pixels and encoded bytes are bounded below, which is what the header now says.
+      for (const [width, height] of [
+        [6, 18],
+        [24, 5],
+      ]) {
+        const input = call((p) => (p.request = { ...p.request, width, height, encodedBytes: LARGE.encodedBytes }));
+        expect(qualifyDecodePlan(input).kind, `${width} x ${height}`).toBe('qualified');
+      }
+      // A pixel count below the smallest measured is still refused, whatever the shape.
+      const tiny = call((p) => (p.request = { ...p.request, width: 6, height: 17, encodedBytes: LARGE.encodedBytes }));
+      expect(refusal(tiny).detail).toMatch(/102 pixels is below 108/);
+    });
+  });
+
+  describe('each guard of the reviewed binding is pinned by its own message', () => {
+    it('both marker ends must match receipt 0, the start marker of the first phase included', () => {
+      const start = refusal(call((p) => (p.receipts[1].phases[0].startMarker = 'other-start')));
+      expect(start).toMatchObject({ kind: 'receipt-not-qualifying' });
+      expect(start.detail).toMatch(/phase read has other markers than receipt 0/);
+      const end = refusal(
+        call((p) => {
+          p.receipts[1].phases[0].endMarker = 'other-end';
+          p.receipts[1].phases[1].startMarker = 'other-end'; // a receipt's phases must chain, so move both ends of the join
+        })
+      );
+      expect(end.detail).toMatch(/other markers than receipt 0/);
+    });
+
+    it('the profile measurementRef must equal the reviewed one even when the reviewed one cites every run', () => {
+      const r = refusal(call((p) => (p.profile.measurementRef = 'run-0001 and a note')));
+      expect(r).toMatchObject({ kind: 'profile-mismatch' });
+      expect(r.detail).toMatch(/profile measurementRef is not the reviewed measurementRef/);
+    });
+
+    it('the record measurementRef differing from the profile is refused by that rule, before the citation rule', () => {
+      const r = refusal(call(undefined, (p) => (p.qualification.measurementRef = 'run-0001 run-0009')));
+      expect(r.detail).toMatch(/profile measurementRef is not the reviewed measurementRef/);
+    });
+
+    it.each([
+      ['no milliseconds', '2026-12-13T10:00:00Z'],
+      ['a date only', '2026-12-14'],
+      ['a UTC offset', '2026-12-13T12:00:00.000+02:00'],
+      ['lowercase', '2026-12-13t10:00:00.000z'],
+      ['a long-hand date', 'Sun, 13 Dec 2026 10:00:00 GMT'],
+    ])('a review instant with %s is refused as not an ISO-8601 UTC instant, not as late evidence', (_name, at) => {
+      // Every one of these is after the receipts (09:30), so only the format check can refuse it.
+      expect(Number.isFinite(Date.parse(at))).toBe(true);
+      const r = refusal(call(undefined, (p) => (p.qualification.review.reviewedAt = at)));
+      expect(r.kind).toBe('invalid-qualification');
+      expect(r.detail).toMatch(/ISO-8601 UTC instant/);
+    });
+
+    it('the plain-data budget is a total, not only a per-array limit: many arrays that are each short enough are refused', () => {
+      const wide: Record<string, unknown[]> = {};
+      for (let i = 0; i < 11; i += 1) wide[`k${i}`] = new Array(10_000).fill(0); // 110,000 values, no array too long
+      const r = refusal({ ...call(), extra: wide });
+      expect(r.kind).toBe('invalid-input');
+      expect(r.detail).toMatch(/too many values/);
+      // Well under the budget the same shape is simply ignored.
+      expect(
+        qualifyDecodePlan({ ...call(), extra: { k0: new Array(10_000).fill(0) } } as QualifiedDecodeInput).kind
+      ).toBe('qualified');
+    });
+  });
+});

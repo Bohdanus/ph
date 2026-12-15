@@ -249,6 +249,30 @@ describe('closed-form inverse for the plain Anscombe transform', () => {
   });
 });
 
+describe('gatInverseArray passes its kind and parameters through', () => {
+  it('applies the closed-form inverse elementwise when asked, and the algebraic one by default', () => {
+    const p: GatParams = { alpha: 2, sigma: 0, mu: 3 };
+    const d = [0, 1.2, 2, 3, 5, 8, 12];
+    const closed = gatInverseArray(d, p, 'closedFormPoisson');
+    const algebraic = gatInverseArray(d, p, 'algebraic');
+    expect(Array.from(closed)).toEqual(d.map((v) => Math.fround(gatInverse(v, p, 'closedFormPoisson'))));
+    expect(Array.from(algebraic)).toEqual(d.map((v) => Math.fround(gatInverseAlgebraic(v, p))));
+    expect(Array.from(gatInverseArray(d, p))).toEqual(Array.from(algebraic));
+    // The two kinds really differ on this input, so a swapped or ignored kind cannot hide.
+    expect(Math.abs(closed[4] - algebraic[4])).toBeGreaterThan(0.5);
+  });
+
+  it('refuses the closed-form kind for a Gaussian term, and checks the output length, like the scalar call', () => {
+    expect(() => gatInverseArray([1, 2], { alpha: 1, sigma: 1, mu: 0 }, 'closedFormPoisson')).toThrow(RangeError);
+    expect(() => gatInverseArray([1, 2], ANSCOMBE_PARAMS, 'closedFormPoisson', new Float32Array(3))).toThrow(
+      RangeError
+    );
+    const out = new Float32Array(2);
+    expect(gatInverseArray([4, 6], ANSCOMBE_PARAMS, 'closedFormPoisson', out)).toBe(out);
+    expect(out[1]).toBe(Math.fround(anscombeInverseClosedForm(6)));
+  });
+});
+
 describe('estimatePoissonGaussianNoise', () => {
   const synth = (
     width: number,
@@ -309,6 +333,24 @@ describe('estimatePoissonGaussianNoise', () => {
     const est = estimatePoissonGaussianNoise(inter, w, w, { channels: 3, channel: 1 });
     expectWithin(est.alpha, truth.alpha, 0.1);
     for (const m of [40, 100, 180]) expectWithin(predictedNoiseStd(est, m), predictedNoiseStd(truth, m), 0.1);
+  });
+
+  it('uses options.bins for the number of mean bins and reduces it when there are too few patches', () => {
+    const truth: GatParams = { alpha: 1, sigma: 2, mu: 0 };
+    const w = 128; // 256 patches of 8x8
+    const data = synth(w, w, truth, 41, (x) => 5 + (80 * x) / w);
+    const counts = (bins?: number): number[] =>
+      estimatePoissonGaussianNoise(data, w, w, { bins }).bins.map((b) => b.count);
+    expect(counts()).toHaveLength(8);
+    expect(counts(4)).toHaveLength(4);
+    expect(counts(16)).toHaveLength(16);
+    expect(counts(1)).toHaveLength(1);
+    // Fewer bins means more patches in each (rejected patches aside, which are few on Gaussian noise).
+    expect(Math.min(...counts(4))).toBeGreaterThan(Math.max(...counts(16)));
+    // Too few patches for the request: floor(patches / 3) bins at most.
+    const tiny = estimatePoissonGaussianNoise(data.subarray(0, 32 * 32), 32, 32, { bins: 50 });
+    expect(tiny.patches).toBe(16);
+    expect(tiny.bins.length).toBeLessThanOrEqual(5);
   });
 
   it('measures the std of pure Gaussian noise on a constant image', () => {

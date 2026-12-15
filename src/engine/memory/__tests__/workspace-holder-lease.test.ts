@@ -1,6 +1,9 @@
+import v8 from 'node:v8';
+import vm from 'node:vm';
+
 import { describe, expect, it } from 'vitest';
 
-import { WorkspaceMemoryLedger, type LedgerSnapshot } from '../architecture-workspace-memory-ledger.ts';
+import { LedgerError, WorkspaceMemoryLedger, type LedgerSnapshot } from '../architecture-workspace-memory-ledger.ts';
 import {
   acquireHolder,
   reserveForHolder,
@@ -30,6 +33,28 @@ const lease = (result: ReturnType<typeof acquireHolder>): HolderLease => {
   return result.lease;
 };
 const sharedBitmap = { id: 'bitmap' };
+
+/**
+ * A real collection, for the one claim a property listing cannot prove: that a spent lease does not keep the identity
+ * (the decoded bitmap) reachable. `gc` is made available to this file through V8 and a fresh context, then run several
+ * times across macrotasks, because a `WeakRef` target is kept alive until the end of the job that created or read it.
+ */
+v8.setFlagsFromString('--expose-gc');
+const collectGarbage = vm.runInNewContext('gc') as () => void;
+const collected = async (ref: WeakRef<object>): Promise<boolean> => {
+  for (let round = 0; round < 6 && ref.deref() !== undefined; round += 1) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    collectGarbage();
+  }
+  return ref.deref() === undefined;
+};
+/** Build the identity inside its own scope so no local of the test keeps it alive. */
+const withIdentity = <T>(build: (identity: object) => T): { ref: WeakRef<object>; result: T } => {
+  const identity = { pixels: new Array<number>(64).fill(1) };
+  return { ref: new WeakRef(identity), result: build(identity) };
+};
 
 describe('two holders share one identity', () => {
   it('A releasing twice while B holds does not free the bytes; B releasing last does', () => {
@@ -259,6 +284,47 @@ describe('what a lease exposes and keeps (PEMSG-1715)', () => {
     expect(JSON.stringify(a)).not.toContain('bitmap');
     a.release();
     expect((Object.values(a) as unknown[]).some((value) => value === sharedBitmap)).toBe(false);
+  });
+
+  it('a released lease that is still referenced does not keep the identity alive (a real collection, not a property listing)', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result: held } = withIdentity((identity) => lease(acquireHolder(ledger, identity, 100)));
+    expect(counts(ledger).live).toBe(100);
+    held.release();
+    expect(counts(ledger)).toMatchObject({ live: 0, allocations: 0 });
+    expect(await collected(ref)).toBe(true);
+    expect(held.released).toBe(true); // the lease is still here and still answers
+  });
+
+  it('the same holds for a lease that came through a reservation, and for a release that was refused as unknown', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result } = withIdentity((identity) => {
+      const reserved = reserveForHolder(ledger, 100, 20);
+      if (!reserved.ok) throw new Error('expected a reservation');
+      return { pending: reserved.pending, lease: lease(reserved.pending.acquire(identity)) };
+    });
+    result.lease.release();
+    expect(await collected(ref)).toBe(true);
+    expect(result.pending.state).toBe('materialized');
+
+    // A ledger that no longer knows the identity: the error surfaces, the lease is spent, the identity is not retained.
+    const forgetful: HolderLedger = {
+      adopt: () => undefined,
+      release: () => {
+        throw new LedgerError('unknown-identity', 'no live allocation has that identity');
+      },
+    };
+    const second = withIdentity((identity) => lease(acquireHolder(forgetful, identity, 10)));
+    expect(() => second.result.release()).toThrow(LedgerError);
+    expect(await collected(second.ref)).toBe(true);
+  });
+
+  it('control: while a lease is ACTIVE the identity is still reachable, so the probes above can tell held from collected', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result: held } = withIdentity((identity) => lease(acquireHolder(ledger, identity, 100)));
+    expect(await collected(ref)).toBe(false);
+    held.release();
+    expect(await collected(ref)).toBe(true);
   });
 
   it('bytes is the size the holder passed, on both ways in', () => {

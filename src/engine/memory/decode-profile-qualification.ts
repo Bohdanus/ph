@@ -23,10 +23,13 @@
  *                    the same metric source / unit in every receipt, and, if the record claims an upper bound (which
  *                    itself needs a process-scope metric, 2+ repetitions and 2+ fixtures), claims `browserPeak`
  *   coverage         enough distinct fixtures (by content, not by the producer's label), and the envelope does not
- *                    reach past the extremes the receipts measured: pixels, width, height and encoded bytes, each
- *                    bounded below and above. The envelope is a bounding box of the measured fixtures, NOT a
- *                    hull: a combination no fixture measured (for example the smallest dimensions with the
- *                    largest encoded size) is inside it. Whether that is acceptable is the reviewer's call.
+ *                    reach past the extremes the receipts measured: pixels and encoded bytes are bounded below and
+ *                    above, width and height ABOVE only (`maxWidth`, `maxHeight`; the envelope has no minimum for
+ *                    them). The envelope is a bounding box of the measured fixtures, NOT a hull: a combination no
+ *                    fixture measured (for example the smallest pixel count with the largest encoded size) is inside
+ *                    it, and so is a width or height below every measured fixture when the pixel count and the
+ *                    encoded size are in range (6 x 18 against fixtures of 12 x 9 and 24 x 18). Whether that is
+ *                    acceptable is the reviewer's call.
  *   request          the request is inside the envelope: format, width, height, pixel count, encoded size, and not animated
  *   plan             `planDecodePeak(request, profile)`; its own refusals pass through unchanged
  *
