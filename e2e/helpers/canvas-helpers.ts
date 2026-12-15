@@ -8,8 +8,10 @@ import {
   type CssBox as BoundingBox,
   type ViewportClip,
   type ViewportClipOptions,
+  type BoxClipOptions,
   imageBoundsToCss,
   viewportClip,
+  boxClip,
   viewportRectToPageRect,
 } from './screenshot-scale';
 
@@ -20,8 +22,8 @@ import {
  * './helpers/canvas-helpers'`; what it must not do is own a private copy of the shape,
  * which is what the three-way duplication this replaces was.
  */
-export type { ClipOptions, CssBounds, BoundingBox, ViewportClip, ViewportClipOptions };
-export { viewportClip };
+export type { ClipOptions, CssBounds, BoundingBox, ViewportClip, ViewportClipOptions, BoxClipOptions };
+export { viewportClip, boxClip };
 
 /**
  * THE COORDINATE SPACES, and the tag every export below carries.
@@ -160,8 +162,10 @@ export const DEFAULT_LINE_CLIP = { x: 120, y: 120, width: 260, height: 80 };
  * one function that turns these `[BOX]` numbers into the `[VIEWPORT]` rect a capture needs, and it
  * is also the one that clamps them into the letterboxed document. Read either half of this
  * comment as applying to that function and it is wrong.
+ *
+ * Typed as `BoxClipOptions` to prevent accidental use where viewport-relative clips are expected.
  */
-export const CANVAS_REDRAW_CLIP: Required<ClipOptions> = { x: 100, y: 100, width: 300, height: 100 };
+export const CANVAS_REDRAW_CLIP = boxClip({ x: 100, y: 100, width: 300, height: 100 });
 
 /** `[BOX]` — standard test-line endpoints, relative to the canvas box. */
 export const LINE_START_X = 150;
@@ -491,12 +495,12 @@ export const CANVAS_REDRAW_TIMEOUT_MS = 15_000;
 /** `[ms]` — the shared default poll interval of every redraw wait below. */
 export const CANVAS_REDRAW_POLL_INTERVAL_MS = 100;
 
-/** A stored colour and its nonzero-alpha pixel population. `[IMAGE]`-derived, no coordinates. */
+/** A stored colour and its alpha-weighted pixel population. `[IMAGE]`-derived, no coordinates. */
 export interface DominantColor {
   red: number;
   green: number;
   blue: number;
-  count: number;
+  count: number; // Alpha-weighted sum (was integer pixel count)
 }
 
 /**
@@ -847,9 +851,9 @@ export async function takeLineScreenshot(
 
 /**
  * The most frequent stored RGB whose red dominates both other channels by `RED_DOMINANCE_FACTOR`.
- * Each qualifying nonzero-alpha pixel contributes one to `count`; RGB is not composited because
- * this helper has no backdrop. `[IMAGE]` — `count` scales with the captured area and is not a
- * proportion.
+ * Each qualifying nonzero-alpha pixel contributes its alpha weight (alpha/255) to `count`;
+ * RGB is not composited because this helper has no backdrop. `[IMAGE]` — `count` is an
+ * alpha-weighted sum and is not a proportion or pixel count.
  */
 export async function dominantRed(screenshot: Buffer | ImageDataResult): Promise<DominantColor | null> {
   const imageData = isBuffer(screenshot) ? await loadImageData(screenshot) : screenshot;
@@ -869,8 +873,9 @@ export async function dominantRed(screenshot: Buffer | ImageDataResult): Promise
       continue;
 
     const key = `${red},${green},${blue}`;
+    const weight = alpha / 255;
     const color = colors.get(key) ?? { red, green, blue, count: 0 };
-    color.count += 1;
+    color.count += weight;
     colors.set(key, color);
   }
   return [...colors.values()].sort((first, second) => second.count - first.count)[0] ?? null;
@@ -1342,7 +1347,7 @@ export async function getSelectionBounds(
 /**
  * Averages the stored RGB of nontransparent pixels within `radius` of the point, ignoring
  * near-white ones when `ignoreNearWhite` is set. Alpha zero means absent; other alpha values
- * contribute one sample each, and RGB is not composited because this helper has no backdrop.
+ * contribute in proportion to alpha. RGB is not composited because this helper has no backdrop.
  * Returns null when the point is outside the image or every sampled pixel was skipped.
  * `[IMAGE]` throughout — the point, radius and returned channels are in capture pixels; `radius`
  * is NOT in CSS.
@@ -1350,7 +1355,7 @@ export async function getSelectionBounds(
  * `radius` is a sampling window, so it is clamped to 0 rather than rejected: a negative
  * window used to select no pixels at all, which reads as "nothing at this point" — a
  * legitimate miss — rather than as the misconfigured constant it is. A clamped radius
- * still returns null when the centre pixel itself is transparent.
+ * samples only the centre pixel.
  *
  * A non-finite radius throws before image decoding or sampling. The sampling window is
  * clipped to the image, so even a very large finite radius visits each pixel at most once.
@@ -1385,7 +1390,10 @@ export async function getColorAtPoint(
 
   if (pointX < 0 || pointX >= width || pointY < 0 || pointY >= height) return null;
 
-  const colors = { red: 0, green: 0, blue: 0, count: 0 };
+  let weightSum = 0;
+  let redSum = 0;
+  let greenSum = 0;
+  let blueSum = 0;
   const sampleRadius = Math.max(0, radius);
   const minX = Math.max(0, Math.ceil(pointX - sampleRadius));
   const maxX = Math.min(width - 1, Math.floor(pointX + sampleRadius));
@@ -1407,17 +1415,18 @@ export async function getColorAtPoint(
         blue > nearWhiteThreshold
       )
         continue;
-      colors.red += red;
-      colors.green += green;
-      colors.blue += blue;
-      colors.count++;
+      const weight = alpha / 255;
+      redSum += red * weight;
+      greenSum += green * weight;
+      blueSum += blue * weight;
+      weightSum += weight;
     }
   }
-  if (colors.count === 0) return null;
+  if (weightSum === 0) return null;
   return {
-    red: Math.round(colors.red / colors.count),
-    green: Math.round(colors.green / colors.count),
-    blue: Math.round(colors.blue / colors.count),
+    red: Math.round(redSum / weightSum),
+    green: Math.round(greenSum / weightSum),
+    blue: Math.round(blueSum / weightSum),
   };
 }
 
