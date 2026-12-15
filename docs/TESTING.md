@@ -141,10 +141,10 @@ drop.
 
 ### Windows / WSL test execution
 
-**Do not run `npm run test` (full unit suite) on Windows or WSL.** The suite
-is unsupported there: past runs encountered process-spawn overhead, file-locking
-(`EPERM`), missing POSIX utilities, and CRLF-sensitive fixtures. This guidance
-does not assert a current test count or runtime estimate.
+**Do not run `npm run test` (full unit suite) on Windows or WSL.** Full runs
+consume shared resources. Past runs on these hosts encountered process-spawn
+overhead, file-locking (`EPERM`), missing POSIX utilities, and CRLF-sensitive
+fixtures.
 
 **Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
 
