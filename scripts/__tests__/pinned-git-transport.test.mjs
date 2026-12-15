@@ -3,9 +3,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pinnedGit } from '../lib/pinned-git-transport.mjs';
+
+// Each case provisions disposable repositories and runs several real Git commands.
+vi.setConfig({ testTimeout: 30_000 });
 
 const roots = [];
 afterEach(() => {
