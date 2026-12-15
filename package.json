@@ -82,7 +82,6 @@
     "pregate:verify": "node scripts/assert-worktree.mjs",
     "pregate:commit": "node scripts/assert-worktree.mjs",
     "pregate:push": "node scripts/assert-worktree.mjs",
-    "predist": "node scripts/assert-worktree.mjs",
     "test:dispatch-db": "node scripts/integration/dispatch-admission.integration.mjs",
     "main:freeze": "node scripts/main-freeze.mjs freeze"
   },

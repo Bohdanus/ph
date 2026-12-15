@@ -7,7 +7,8 @@ const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
   'assert-worktree.test.mjs': {
-    scope: 'Pure checkout policy assertions over in-memory state; no filesystem or subprocess operations.',
+    scope:
+      'Checkout policy assertions and a read of the repository package.json to check lifecycle hooks; no writes or subprocesses.',
     patterns: ``,
   },
   'review-cli.test.mjs': {
