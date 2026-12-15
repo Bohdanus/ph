@@ -1260,6 +1260,15 @@ pen/pressure coverage.
 
 ## 153. The main-worktree guard runs after the edit, so a subagent fan-out rooted in main is still unstopped
 
+**Current status, 15 Dec 2026.** This entry records the earlier failure mode.
+`scripts/task-start.mjs` now provisions task worktrees with `git worktree add`
+and records ownership. Use `npm run task:start -- <slug>` or the supported
+`--adopt <path>` flow for a host-created registered worktree. The
+`docs/ORCHESTRATION.md` worktree procedure describes the checks. The commit
+guard still runs after an edit. A general native pre-edit barrier for every
+host remains unverified, so launch and resume from the registered task
+worktree and keep the shared checkout read-only.
+
 **Problem.** `docs/ORCHESTRATION.md`'s "Worktrees" section states the rule — tracked-file changes
 happen in a worktree, main is for reading and merging — and the commit path is now a program. The
 write path is not, and that asymmetry is the defect.
@@ -1782,6 +1791,17 @@ bit depth, then implement and test the corresponding per-channel pixel operation
 commit, replay, and export. A CSS filter string cannot express an arbitrary lookup table.
 
 ## 216. Board claims have owner release, but active liveness still blocks full disposal
+
+**Current status, 15 Dec 2026.** The supported owner path now includes
+`npm run dispose -- --self` from the owned task worktree. Use
+`--self --dry-run` to inspect eligibility first. The script requires a
+readable owner record and refuses Git operations, unmerged paths, ignored
+work, or other/unknown process activity. It archives the Git-visible
+working-tree snapshot when needed. Preserve any distinct staged content
+separately before disposal. The script rechecks ownership, HEAD, status and
+process activity before removal. It keeps the branch. Preserve a refusal for investigation and use
+the documented ownership and inventory checks for other worktrees. A board
+claim release alone does not establish disposal eligibility.
 
 **Partial release already exists.** The board API and CLI let the holder release their own claims via
 `npm run swarm -- release <issue>` and their own file locks via `npm run swarm -- unlock <files>`,
