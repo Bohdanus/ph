@@ -323,8 +323,13 @@ describe('DesktopHeader', () => {
       fireEvent.click(screen.getByTestId('tools-menu-ellipse-button'));
       expect(app.goToTool).toHaveBeenCalledWith('shape');
       expect(screen.queryByTestId('header-tools-menu')).toBeNull();
+      visibilityFlags.experimentalTools = true;
+      fireEvent.click(screen.getByTestId('header-tools-menu-button'));
+      expect(screen.getAllByTestId('tools-menu-smudge-button')).toHaveLength(1);
+      expect(screen.getByTestId('tools-menu-pen-button')).toBeInTheDocument();
     } finally {
       visibilityFlags.toolsMenu = false;
+      visibilityFlags.experimentalTools = false;
     }
   });
 
