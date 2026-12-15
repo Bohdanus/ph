@@ -569,7 +569,7 @@ const REVIEWED = {
   'pinned-git-transport.test.mjs': {
     scope:
       'Disposable local Git repositories, rewrite configuration and gate receipts live only in unique OS temporary directories removed after each test; subprocesses run Git and a test-owned hook without network access.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1`,
   },
   'publish-main.test.mjs': {
     scope:

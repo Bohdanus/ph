@@ -56,23 +56,27 @@ export function pinnedGit(args, { cwd, env = process.env }) {
       accessSync(hook, constants.X_OK);
       const hooks = path.join(repo, 'hooks');
       mkdirSync(hooks, { recursive: true });
-      const shim = `#!/usr/bin/env node
+      const shim =
+        `#!/usr/bin/env node
 const { spawnSync } = require('node:child_process');
+const { readFileSync, writeFileSync } = require('node:fs');
 const env = JSON.parse(process.env.PH_PINNED_HOOK_ENV);
 delete env.PH_PINNED_HOOK_ENV;
-const hook = ${JSON.stringify(hook)};
-const args = process.argv.slice(2);
-const result = spawnSync(process.platform === 'win32' ? 'sh' : hook,
-  process.platform === 'win32' ? [hook, ...args] : args, {
-  cwd: ${JSON.stringify(path.resolve(cwd))}, env, stdio: 'inherit'
-});
-if (result.error) process.stderr.write(result.error.message + '\\n');
+const input = ${JSON.stringify(path.join(repo, 'source-hook-input'))};
+writeFileSync(input, readFileSync(0), { mode: 0o600 });
+const result = spawnSync('git', [
+  '-c', ${JSON.stringify(`core.hooksPath=${path.dirname(hook)}`)},
+  'hook', 'run', ` +
+        `'--to-stdin=' + input, 'pre-push', '--', ...process.argv.slice(2)
+], { cwd: ${JSON.stringify(path.resolve(cwd))}, env, stdio: 'inherit' });
+if (result.error) process.stderr.write(result.error.message + String.fromCharCode(10));
 process.exit(result.status ?? 1);
 `;
       writeFileSync(path.join(hooks, 'pre-push'), shim, { mode: 0o700 });
       isolatedEnv.PH_PINNED_HOOK_ENV = JSON.stringify(env);
     }
-    const result = runGit(args, { cwd: repo, env: isolatedEnv });
+    // Explicit Git metadata keeps the caller's working directory for relative SSH and credential helpers.
+    const result = runGit(['--git-dir', repo, ...args], { cwd, env: isolatedEnv });
     if (args[0] === 'fetch') {
       // The publisher's ancestry checks use the source object database. Import objects without updating
       // source refs or invoking a URL transport in the source repository.

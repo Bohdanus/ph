@@ -60,6 +60,21 @@ describe('pinned Git transport', () => {
     expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
   });
 
+  it.skipIf(process.platform === 'win32')('resolves a relative SSH command from the source checkout', () => {
+    const { cwd, target, env, git, sha } = fixture();
+    git(['push', target, `${sha}:refs/heads/main`]);
+    writeFileSync(path.join(cwd, 'relative-ssh'), '#!/bin/sh\nfor arg do last="$arg"; done\nexec sh -c "$last"\n', {
+      mode: 0o755,
+    });
+    git(['config', 'core.sshCommand', './relative-ssh']);
+    expect(
+      pinnedGit(['ls-remote', '--exit-code', `ssh://fixture${target}`, 'refs/heads/main'], {
+        cwd,
+        env: { ...env, GIT_SSH_VARIANT: 'ssh' },
+      })
+    ).toContain(sha);
+  });
+
   it('fails closed when the original pre-push gate rejects or is missing', () => {
     const { cwd, target, hooks, env, git, sha } = fixture();
     expect(() => pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env })).toThrow();
