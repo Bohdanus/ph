@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { isToolVisible } from '../../tools/tool-visibility.ts';
 import { flushSync } from 'react-dom';
 import { useHistory } from '../../contexts/useHistory.ts';
 import { useApp } from '../../hooks/useApp.ts';
@@ -266,7 +267,7 @@ export const AppKeyboardShortcuts = () => {
       // The Custom Shape tool is the group's LAST entry, not a figure, so its index comes from
       // what it is rather than from the -1 the figure lookup gives it.
       const currentIndex = toolArgs.toolName === 'custom-shape' ? customShapeIndex : figureIndex;
-      const nextIndex = (currentIndex + 1) % (orderedFigures.length + 1);
+      const nextIndex = (currentIndex + 1) % (orderedFigures.length + (isToolVisible('custom-shape') ? 1 : 0));
 
       if (nextIndex === customShapeIndex) {
         goToTool('custom-shape');
@@ -338,6 +339,7 @@ export const AppKeyboardShortcuts = () => {
   };
 
   const selectPenTool = (shiftKey = false) => {
+    if (!isToolVisible('pen')) return;
     if (shiftKey) {
       const current = penGroup.includes(toolName as (typeof penGroup)[number]) ? toolName : 'pen';
       const nextTool = cycleToolGroup(current as ToolName, penGroup as readonly ToolName[]);

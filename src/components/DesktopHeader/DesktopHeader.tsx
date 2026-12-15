@@ -10,6 +10,9 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { flushSync } from 'react-dom';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { slugifyToolLabel } from '../../../toolbar-mapping.ts';
+import { isToolVisible, toolVisibilityFlags } from '../../tools/tool-visibility.ts';
+import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import type { FigureType } from '../../tools/shape.ts';
 import { useRightPanelVisibility } from '../../contexts/RightPanelVisibility.tsx';
 import { usePanelLayout } from '../../contexts/PanelLayout.tsx';
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -30,20 +33,69 @@ import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
 
+const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
+  { toolName: 'reposition', label: 'Reposition' },
+  { toolName: 'hand', label: 'Hand Tool' },
+  { toolName: 'zoom', label: 'Zoom Tool' },
+  { toolName: 'rotate-view', label: 'Rotate View Tool' },
+  { toolName: 'blur', label: 'Blur' },
+  { toolName: 'sharpen', label: 'Sharpen Tool' },
+  { toolName: 'smudge', label: 'Smudge Tool' },
+  { toolName: 'crop', label: 'Crop' },
+  { toolName: 'draw', label: 'Draw' },
+  { toolName: 'shape', label: 'Shape' },
+  { toolName: 'text', label: 'Text' },
+  { toolName: 'polygonal-lasso', label: 'Polygonal Lasso' },
+  { toolName: 'freehand-lasso', label: 'Freehand Lasso' },
+  { toolName: 'feather-magnetic-lasso', label: 'Feather Magnetic Lasso' },
+  { toolName: 'magic-wand', label: 'Magic Wand' },
+  { toolName: 'quick-selection', label: 'Quick Selection Tool' },
+  { toolName: 'rectangular-selection', label: 'Rectangular Selection' },
+  { toolName: 'elliptical-selection', label: 'Elliptical Marquee Tool' },
+  { toolName: 'single-row-marquee', label: 'Single Row Marquee Tool' },
+  { toolName: 'single-column-marquee', label: 'Single Column Marquee Tool' },
+  { toolName: 'brush', label: 'Brush Tool' },
+  { toolName: 'pencil', label: 'Pencil Tool' },
+  { toolName: 'color-replacement', label: 'Color Replacement Tool' },
+  { toolName: 'spot-healing', label: 'Spot Healing Brush Tool' },
+  { toolName: 'healing-brush', label: 'Healing Brush Tool' },
+  { toolName: 'patch', label: 'Patch Tool' },
+  { toolName: 'red-eye', label: 'Red Eye Correction Tool' },
+  { toolName: 'eraser', label: 'Eraser Tool' },
+  { toolName: 'clone-stamp', label: 'Clone Stamp Tool' },
+  { toolName: 'ruler', label: 'Ruler Tool' },
+  { toolName: 'paint-bucket', label: 'Paint Bucket Tool' },
+  { toolName: 'magic-eraser', label: 'Magic Eraser Tool' },
+  { toolName: 'gradient', label: 'Gradient Tool' },
+  { toolName: 'dodge', label: 'Dodge Tool' },
+  { toolName: 'burn', label: 'Burn Tool' },
+  { toolName: 'sponge', label: 'Sponge Tool' },
+  { toolName: 'eyedropper', label: 'Eyedropper Tool' },
+  { toolName: 'color-sampler', label: 'Color Sampler Tool' },
+  { toolName: 'pen', label: 'Pen Tool' },
+  { toolName: 'freeform-pen', label: 'Freeform Pen Tool' },
+  { toolName: 'curvature-pen', label: 'Curvature Pen Tool' },
+  { toolName: 'rectangle', label: 'Rectangle Tool' },
+  { toolName: 'ellipse', label: 'Ellipse Tool' },
+  { toolName: 'triangle', label: 'Triangle Tool' },
+  { toolName: 'polygon', label: 'Polygon Tool' },
+  { toolName: 'line', label: 'Line Tool' },
+  { toolName: 'shape', label: 'Star Tool', figure: 'star' },
+  { toolName: 'custom-shape', label: 'Custom Shape Tool' },
+];
+
+// The restored menu uses the same shape state as the toolbar.
+const FIGURE_TOOLS: Partial<Record<ToolName, FigureType>> = {
+  rectangle: 'rectangle',
+  ellipse: 'oval',
+  triangle: 'triangle',
+  polygon: 'polygon',
+  line: 'line',
+};
+
 /**
- * One item of a menu host.
- *
- * **`toolName` is absent on an item the app cannot do, and that renders it `disabled`.** A
- * disabled item is a capability recorded as unbuilt, not a fake one. The rule this file is
- * shaped by is `docs/TOOLS-TOO-HARD.md`'s: a capability the app cannot do is neither
- * shipped half-versioned nor quietly absent. Adobe's menu carries the entry, it is spelled
- * Adobe's way, and it cannot be activated — so the gap is visible where a user looks for
- * it instead of only in a document. Photoshop greys out most of `Image ▸ Adjustments`
- * itself whenever the active document cannot take the command.
- *
- * The distinction is structural rather than a flag, so the two cases cannot drift: an item
- * becomes enabled by having a `toolName` and nothing else. Removing a disabled item needs
- * the capability to land, not a decision.
+ * A menu entry without a tool or command represents an unbuilt capability.
+ * Such entries are shown disabled only in the experimental build.
  */
 /** One-shot `Image ▸ Adjustments` commands that apply on click instead of opening a tool's bar. */
 type AdjustmentCommand = 'invert';
@@ -190,6 +242,7 @@ const DesktopHeader = () => {
   ] = useStore();
   const { commitDirtyTool } = useLayers();
   const { goToTool, setBlankImage, setImageFromUpload, handleImageSave } = useApp();
+  const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
   const { confirmDiscard } = useUnsavedChanges();
@@ -208,6 +261,7 @@ const DesktopHeader = () => {
   const [filterDialog, setFilterDialog] = useState<FilterMenuType | null>(null);
   const isMobile = useIsMobileViewport();
   if (isMobile && filterDialog !== null) setFilterDialog(null);
+  const toolsMenuRef = useRef<HTMLLIElement>(null);
   const fileMenuRef = useRef<HTMLLIElement>(null);
   const imageMenuRef = useRef<HTMLLIElement>(null);
   const editMenuRef = useRef<HTMLLIElement>(null);
@@ -229,6 +283,7 @@ const DesktopHeader = () => {
   // The menu hosts, addressed by the same ids `openMenu` holds, so one close path can put
   // focus back on whichever button opened what it just closed.
   const menuHostRefs: Record<string, React.RefObject<HTMLLIElement | null>> = {
+    tools: toolsMenuRef,
     file: fileMenuRef,
     image: imageMenuRef,
     edit: editMenuRef,
@@ -332,6 +387,9 @@ const DesktopHeader = () => {
 
   const handleClickOutside = useCallback(
     (event: MouseEvent) => {
+      if (openMenu === 'tools' && toolsMenuRef.current && !toolsMenuRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
       if (openMenu === 'file' && fileMenuRef.current && !fileMenuRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
       }
@@ -507,6 +565,46 @@ const DesktopHeader = () => {
             </ul>
           )}
         </li>
+        {toolVisibilityFlags.toolsMenu && (
+          <li className="relative" ref={toolsMenuRef}>
+            <button
+              className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
+              type="button"
+              onClick={() => toggleMenu('tools')}
+              aria-haspopup="true"
+              aria-expanded={openMenu === 'tools'}
+              data-testid="header-tools-menu-button"
+            >
+              Tools
+            </button>
+            {openMenu === 'tools' && (
+              <ul
+                className="absolute left-0 top-full z-10 m-0 min-w-[200px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
+                data-testid="header-tools-menu"
+              >
+                {TOOL_MENU_ITEMS.filter(({ toolName }) => isToolVisible(toolName)).map(
+                  ({ toolName, label, figure: menuFigure }) => (
+                    <li key={label}>
+                      <button
+                        className={MENU_ITEM_BUTTON}
+                        type="button"
+                        onClick={() => {
+                          const figure = menuFigure ?? FIGURE_TOOLS[toolName];
+                          if (goToTool(figure ? 'shape' : toolName) === false) return;
+                          if (figure) patchToolArgs('shape', { figure });
+                          closeMenus();
+                        }}
+                        data-testid={`tools-menu-${menuFigure ?? toolName}-button`}
+                      >
+                        {label}
+                      </button>
+                    </li>
+                  )
+                )}
+              </ul>
+            )}
+          </li>
+        )}
         <li className="relative" ref={imageMenuRef}>
           <button
             className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
@@ -543,7 +641,12 @@ const DesktopHeader = () => {
                     className="absolute left-full top-0 z-20 m-0 min-w-[220px] list-none rounded border border-gray-300 bg-white py-2 shadow-lg dark:border-gray-600 dark:bg-gray-800"
                     data-testid="image-menu-adjustments"
                   >
-                    {ADJUSTMENTS_ITEMS.map((item) => {
+                    {ADJUSTMENTS_ITEMS.filter(
+                      (item) =>
+                        toolVisibilityFlags.experimentalTools ||
+                        item.toolName !== undefined ||
+                        item.command !== undefined
+                    ).map((item) => {
                       const slug = slugifyToolLabel(item.label);
                       // Bound to a `const` before the closure so the check is one read and
                       // the handler carries no narrowing of its own.
@@ -582,16 +685,30 @@ const DesktopHeader = () => {
                   </ul>
                 )}
               </li>
-              <li>
-                <button className={MENU_ITEM_BUTTON} type="button" disabled data-testid="image-menu-image-size-button">
-                  Image Size
-                </button>
-              </li>
-              <li>
-                <button className={MENU_ITEM_BUTTON} type="button" disabled data-testid="image-menu-canvas-size-button">
-                  Canvas Size
-                </button>
-              </li>
+              {toolVisibilityFlags.experimentalTools && (
+                <>
+                  <li>
+                    <button
+                      className={MENU_ITEM_BUTTON}
+                      type="button"
+                      disabled
+                      data-testid="image-menu-image-size-button"
+                    >
+                      Image Size
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      className={MENU_ITEM_BUTTON}
+                      type="button"
+                      disabled
+                      data-testid="image-menu-canvas-size-button"
+                    >
+                      Canvas Size
+                    </button>
+                  </li>
+                </>
+              )}
             </ul>
           )}
         </li>
