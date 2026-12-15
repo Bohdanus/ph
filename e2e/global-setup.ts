@@ -240,6 +240,13 @@ export function checkProjectOrigins(options: {
   fallbackBaseUrl?: string | undefined;
 }): OwnServerCheck {
   const fallback = options.fallbackBaseUrl;
+  const invalidIndex = options.projects.findIndex(
+    (project) => project.use?.baseURL !== undefined && typeof project.use.baseURL !== 'string'
+  );
+  if (invalidIndex !== -1) {
+    const name = options.projects[invalidIndex]!.name || `#${invalidIndex}`;
+    return { permitted: false, reason: `project ${JSON.stringify(name)}: base URL must be a string when configured` };
+  }
   const effective = options.projects.map((project, index) => {
     const declared = project.use?.baseURL;
     return {
