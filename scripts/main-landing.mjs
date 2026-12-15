@@ -49,6 +49,8 @@ import { assertSupportedPlatform } from './lib/platform.mjs';
 import { cleanupStaleLandingToken, landCas, recordCasShadow, runCasShadow } from './lib/landing/cas.mjs';
 import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './lib/landing/converge.mjs';
 import { buildLandingMessage } from './lib/landing/message.mjs';
+import { recordLandingBlocker } from './lib/landing/blocker-report.mjs';
+import { confirmFencedOutcome, loadLandingAuthority, prepareLandingFence } from './lib/landing/fenced-landing.mjs';
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -389,6 +391,7 @@ function mainGitState(paths) {
     branch: gitText(['-C', paths.mainPath, 'symbolic-ref', '--short', 'HEAD']),
     operations: readOperations(paths.mainGitDir),
     dirty: status.stdout.trim().length > 0,
+    statusEntries: status.stdout.split('\n').filter(Boolean).slice(0, 100),
     unmerged,
   };
 }
@@ -1397,11 +1400,36 @@ function assertReviewedPins(paths, pins) {
   if (computedTree === mainTree) throw new Error('candidate merge has no tree changes');
 }
 
+function captureBlockedMain(paths, state, owner) {
+  const head = gitResult(['rev-parse', '--verify', 'HEAD^{commit}'], paths.mainPath);
+  try {
+    return recordLandingBlocker({
+      commonDir: paths.commonDir,
+      mainPath: paths.mainPath,
+      state: { ...state, head: head.status === 0 ? head.stdout.trim() : null },
+      owner,
+    });
+  } catch (error) {
+    process.stderr.write('[main-landing] blocker report unavailable: ' + safeText(error.message) + '\n');
+    return null;
+  }
+}
+
+function refuseBlockedMain(paths, state) {
+  const report = captureBlockedMain(paths, state, readOwner(paths));
+  throw new Error(
+    'designated main is blocked; preserve its state and run npm run main:landing -- status' +
+      (report
+        ? '; escalation report: ' + report.file + '; ' + report.action
+        : '; escalate to the designated-main owner')
+  );
+}
+
 function assertCleanPreflight(paths, pins) {
   const state = mainGitState(paths);
   if (state.branch !== 'main') throw new Error('designated main checkout is not on the main branch');
   if (state.operations.length > 0 || state.dirty || state.unmerged.length > 0) {
-    throw new Error('main is already occupied or dirty; run npm run main:landing -- status and preserve its state');
+    refuseBlockedMain(paths, state);
   }
   assertReviewedPins(paths, pins);
 }
@@ -1410,7 +1438,7 @@ function assertMainAvailable(paths) {
   const state = mainGitState(paths);
   if (state.branch !== 'main') throw new Error('designated main checkout is not on the main branch');
   if (state.operations.length > 0 || state.dirty || state.unmerged.length > 0) {
-    throw new Error('main is already occupied or dirty; run npm run main:landing -- status and preserve its state');
+    refuseBlockedMain(paths, state);
   }
 }
 
@@ -1481,6 +1509,8 @@ function acquire(paths, owner) {
         'main landing lease directory exists without a readable owner record; manual inspection required'
       );
     notifyIfDue(paths, existing);
+    const report = captureBlockedMain(paths, mainGitState(paths), existing);
+    if (report) process.stderr.write('[main-landing] escalation report: ' + report.file + '\n');
     throw new Error(
       'main landing is held by branch ' +
         safeText(existing.owner?.branch) +
@@ -1838,6 +1868,14 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
   // Validate all review pins before touching paths or acquiring the shared land
   // lease. Invalid owner attribution must fail before inspecting main.
   const pins = validateLandingOptions(options);
+  if (options.ticket !== undefined) {
+    if (!/^[A-Z][A-Z0-9]*-[0-9]+$/.test(options.ticket)) throw new Error('--ticket must be a work item code');
+    pins.ticket = options.ticket;
+    // The ticket path uses CAS because its final guard is immediately before update-ref.
+    if (mode !== 'cas') throw new Error('ticketed landings require PH_LANDING_MODE=cas');
+  } else if (process.env.PH_LANDING_REQUIRE_FENCE === '1') {
+    throw new Error('this runtime requires --ticket and an approved landing authority');
+  }
   if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
   const landLock = await acquireLock('land', {
     cwd: paths.mainPath,
@@ -1896,8 +1934,21 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     assertMainMirrorReady(paths);
     if (existsSync(paths.lockDir))
       throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
+    let fence = null;
+    if (pins.ticket) {
+      const authority = await loadLandingAuthority(process.env.PH_LANDING_FENCE_ADAPTER, {
+        ticket: pins.ticket,
+        chatId: pins.chatId,
+        branch: pins.branch,
+      });
+      fence = await prepareLandingFence({ authority, pins, cwd: paths.mainPath, chatId: pins.chatId });
+      // The runtime must bind its original claim to the exact ticket being landed.
+      const originalHook = fence.beforeCompareAndSwap;
+      if (originalHook.claim.ticket !== pins.ticket) throw new Error('landing authority returned a different ticket');
+    }
     const result = await landCas({
       cwd: paths.mainPath,
+      ...(fence ? { beforeCompareAndSwap: fence.beforeCompareAndSwap } : {}),
       commonDir: paths.commonDir,
       mainGitDir: paths.mainGitDir,
       pins,
@@ -1911,7 +1962,17 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
         }),
       releaseClaims: (transition) => runMergeReleaseAfterLanding(paths, null, { transition }),
     });
-    return result.exitCode;
+    const outcome = await confirmFencedOutcome(result, fence);
+    if (outcome.confirmation) {
+      const currentMain = gitText(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+      process.stdout.write('[main-landing:fence] ' + JSON.stringify({ ...outcome.confirmation, currentMain }) + '\n');
+      if (outcome.exitCode !== 0) {
+        process.stderr.write(
+          'Landing may have occurred. Preserve the commit and escalate to the coordination owner.\n'
+        );
+      }
+    }
+    return outcome.exitCode;
   }
 
   assertMainLandingCheckout(paths, cwd);
