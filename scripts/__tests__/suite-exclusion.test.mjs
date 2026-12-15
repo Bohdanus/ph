@@ -8,12 +8,14 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { acquire } from '../lib/ph-lock/index.mjs';
 import {
   ancestorPids,
   assertSuiteSlotHeld,
+  parentPid,
   SUITE_CLASS,
   SUITE_LABELS,
   SuiteExclusionError,
@@ -67,9 +69,56 @@ describe('ancestorPids', () => {
     expect(ancestorPids(10, { parentOf: (pid) => pid + 1, limit: 3 })).toEqual([11, 12, 13]);
   });
 
-  // The real walk shells out to `ps`, which Windows does not have (the exclusion is exempt there anyway).
-  it.skipIf(process.platform === 'win32')('finds this process real parent', () => {
-    expect(ancestorPids(process.pid)).toContain(process.ppid);
+  it('finds this process real parent', () => {
+    expect(ancestorPids(process.pid, { limit: 1 })).toContain(process.ppid);
+  });
+
+  it.runIf(process.platform === 'win32')('finds the real parent of a native Windows child', { timeout: 90_000 }, () => {
+    const moduleUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts/lib/ph-lock/suite-exclusion.mjs')).href;
+    const script = `import { parentPid, ancestorPids } from ${JSON.stringify(moduleUrl)};
+      console.log(JSON.stringify({ ppid: process.ppid, lookup: parentPid(process.pid),
+        ancestors: ancestorPids(process.pid, { limit: 1 }) }));`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      timeout: 75_000,
+      windowsHide: true,
+    });
+    expect(child.status, child.stderr || child.error?.message).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({ ppid: process.pid, lookup: process.pid, ancestors: [process.pid] });
+  });
+});
+
+describe('parentPid', () => {
+  it('uses a bounded native Windows query and validates its output', () => {
+    const run = vi.fn(() => ({ status: 0, stdout: '  1234\r\n' }));
+    expect(parentPid(4567, { platform: 'win32', run, systemRoot: 'C:\\Windows' })).toBe(1234);
+    expect(run).toHaveBeenCalledWith(
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      expect.arrayContaining([
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        expect.stringContaining('ProcessId = 4567'),
+      ]),
+      expect.objectContaining({ encoding: 'utf8', timeout: 30_000, windowsHide: true })
+    );
+    expect(parentPid('4567; bad', { platform: 'win32', run })).toBeNull();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed for missing, failed, timed-out or malformed lookups', () => {
+    for (const result of [
+      { status: 1, stdout: '123' },
+      { status: null, error: new Error('timeout') },
+      { status: 0, stdout: '' },
+      { status: 0, stdout: '123 junk' },
+      { status: 0, stdout: '0' },
+    ]) {
+      for (const platform of ['win32', 'linux']) {
+        expect(parentPid(42, { platform, run: () => result })).toBeNull();
+      }
+    }
+    expect(parentPid(42, { platform: 'linux', run: () => ({ status: 0, stdout: '  23\n' }) })).toBe(23);
   });
 });
 
