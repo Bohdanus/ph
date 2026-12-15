@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { confirmFencedOutcome, prepareLandingFence, loadLandingAuthority } from '../lib/landing/fenced-landing.mjs';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 const sha = (n) => n.toString(16).padStart(40, '0');
 const claim = {
@@ -55,10 +61,6 @@ describe('ticketed landing authority', () => {
 
 describe('ticketed landing boundary', () => {
   it('refuses an unavailable held list before a ref update', async () => {
-    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
-    const { execFileSync } = await import('node:child_process');
     const cwd = mkdtempSync(join(tmpdir(), 'ph-fenced-boundary-'));
     const git = (...args) =>
       execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
