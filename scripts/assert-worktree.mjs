@@ -44,7 +44,12 @@ export function inspectWorktree(cwd = process.cwd()) {
   return { top, commonDir, currentGitDir, mainPath, designatedMain, primaryCheckout };
 }
 
-export function assertWorktree({ cwd = process.cwd(), env = process.env, write = console.error } = {}) {
+/** Builds may write ignored output in the primary checkout, provided it is not the designated main. */
+export function checkoutAllowed({ designatedMain, primaryCheckout }, purpose) {
+  return !designatedMain && (!primaryCheckout || purpose === 'build');
+}
+
+export function assertWorktree({ cwd = process.cwd(), env = process.env, write = console.error, purpose } = {}) {
   if (isCi(env)) return { ok: true, skipped: 'ci' };
   const state = inspectWorktree(cwd);
   try {
@@ -58,7 +63,7 @@ export function assertWorktree({ cwd = process.cwd(), env = process.env, write =
     write('[assert-worktree] WARNING: PH_ALLOW_MAIN_NPM=1 bypasses the main checkout guard.');
     return { ok: true, bypassed: true, ...state };
   }
-  if (state.designatedMain || state.primaryCheckout) {
+  if (!checkoutAllowed(state, purpose)) {
     throw new Error(
       'npm scripts that write or build must run in a task worktree. Run npm run task:start -- <slug>, then use that worktree.'
     );
@@ -68,7 +73,7 @@ export function assertWorktree({ cwd = process.cwd(), env = process.env, write =
 
 export function main() {
   try {
-    const result = assertWorktree();
+    const result = assertWorktree({ purpose: process.argv.includes('--build') ? 'build' : undefined });
     if (result.skipped) process.stdout.write('[assert-worktree] skipped in CI\n');
     return 0;
   } catch (error) {

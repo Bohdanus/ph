@@ -6,6 +6,10 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'assert-worktree.test.mjs': {
+    scope: 'Pure checkout policy assertions over in-memory state; no filesystem or subprocess operations.',
+    patterns: ``,
+  },
   'review-cli.test.mjs': {
     scope:
       'CLI command tests over unique OS temporary directories removed after each test: spec files and a material file are written there, one test rewrites a packet file there to prove an identical re-enqueue leaves it alone, one writes an inbox answer file there for the submit and ingest commands, and the journal is created there; no model, King or network is reached (publish only prints statements).',
