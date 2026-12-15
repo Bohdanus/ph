@@ -57,7 +57,11 @@ function fakeFs({
   gitDirIsFile = false,
 } = {}) {
   const statted = [];
-  const nameOf = (path) => (path.startsWith(`${GIT_DIR}/`) ? path.slice(GIT_DIR.length + 1) : null);
+  // `join` in the probe yields backslashes on Windows; the fake keys on forward slashes, so compare in one form.
+  const nameOf = (path) => {
+    const normalized = String(path).replaceAll('\\', '/');
+    return normalized.startsWith(`${GIT_DIR}/`) ? normalized.slice(GIT_DIR.length + 1) : null;
+  };
   const fs = {
     statted,
     statSync(path) {
