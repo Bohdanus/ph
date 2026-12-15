@@ -14,6 +14,8 @@ import {
   HOOK_NAMES,
   VALIDATION_HOOKS,
   profileHook,
+  humanHook,
+  verifyValidationHooks,
 } from './lib/protection-profile.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { samePath } from './lib/path-identity.mjs';
@@ -41,7 +43,7 @@ function assertOperator() {
   if (
     !process.stdin.isTTY ||
     !process.stdout.isTTY ||
-    Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_)/.test(key))
+    Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key))
   ) {
     throw new Error('profile changes require an operator terminal outside an agent session');
   }
@@ -86,7 +88,10 @@ function removePrivateHooks(dir, mode, omitted) {
   if (!realDirectory(dir)) return;
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
-    if (!regularFile(file) || readFileSync(file, 'utf8') !== profileHook(name, omitted)) {
+    if (
+      !regularFile(file) ||
+      readFileSync(file, 'utf8') !== (mode === 'human' ? humanHook(name) : profileHook(name, omitted))
+    ) {
       throw new Error('private hook changed during restore: ' + file);
     }
     rmSync(file);
@@ -97,10 +102,14 @@ function removePrivateHooks(dir, mode, omitted) {
 
 function checkPrivateHooks(dir, mode, omitted) {
   if (!realDirectory(dir)) return;
-  const expected = mode === 'human' ? [] : HOOK_NAMES;
+  const expected = mode === 'human' ? VALIDATION_HOOKS : HOOK_NAMES;
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
-    if (!expected.includes(name) || !regularFile(file) || readFileSync(file, 'utf8') !== profileHook(name, omitted)) {
+    if (
+      !expected.includes(name) ||
+      !regularFile(file) ||
+      readFileSync(file, 'utf8') !== (mode === 'human' ? humanHook(name) : profileHook(name, omitted))
+    ) {
       throw new Error(`custom or changed private hook requires review: ${file}`);
     }
   }
@@ -176,6 +185,7 @@ export function changeProfile(cwd, action, omitted = []) {
   const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
   if (realDirectory(privateDir) || regularFile(manifestPath)) throw new Error('unowned profile files already exist');
   if (action === 'human') {
+    verifyValidationHooks(loc.root, VALIDATION_HOOKS);
     if (
       !loc.primary ||
       records.length !== 1 ||
@@ -194,10 +204,23 @@ export function changeProfile(cwd, action, omitted = []) {
       }
     }
   } else {
+    verifyValidationHooks(loc.root, omitted);
     if (loc.primary || records.length < 2) throw new Error('linked opt-out requires a linked task worktree');
     const mainPath = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true });
+    const mainGitDir = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeGitDir'], { optional: true });
+    const mainIdentity = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeIdentity'], { optional: true });
     const branch = gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true });
-    if ((mainPath && samePath(mainPath, loc.root)) || branch === 'refs/heads/main') {
+    // A detached designated checkout can move while retaining its private Git
+    // directory and identity. The saved path alone cannot identify it.
+    const identityFile = join(loc.gitDir, 'kilo-main-worktree-identity');
+    const identityMatches =
+      mainIdentity && regularFile(identityFile) && readFileSync(identityFile, 'utf8').trim() === mainIdentity;
+    if (
+      (mainPath && samePath(mainPath, loc.root)) ||
+      (mainGitDir && samePath(mainGitDir, loc.gitDir)) ||
+      identityMatches ||
+      branch === 'refs/heads/main'
+    ) {
       throw new Error('designated main cannot opt out');
     }
     const gate = checkManagedGate(loc);
@@ -218,6 +241,12 @@ export function changeProfile(cwd, action, omitted = []) {
   let manifestWritten = false;
   let configured = false;
   try {
+    if (action === 'human') {
+      for (const name of VALIDATION_HOOKS) {
+        writeAtomic(join(privateDir, name), humanHook(name), 0o755);
+        installed.push(name);
+      }
+    }
     if (action === 'linked') {
       for (const name of HOOK_NAMES) {
         writeAtomic(join(privateDir, name), profileHook(name, omitted), 0o755);
@@ -246,7 +275,11 @@ export function changeProfile(cwd, action, omitted = []) {
     setConfig(loc.root, targetScope, 'ph.protectionProfile', previousProfile);
     for (const name of installed) {
       const file = join(privateDir, name);
-      if (regularFile(file) && readFileSync(file, 'utf8') === profileHook(name, omitted)) rmSync(file);
+      if (
+        regularFile(file) &&
+        readFileSync(file, 'utf8') === (action === 'human' ? humanHook(name) : profileHook(name, omitted))
+      )
+        rmSync(file);
     }
     // Preserve any unexpected files for operator inspection.
     if (readdirSync(privateDir).length === 0) rmdirSync(privateDir);
@@ -268,9 +301,13 @@ export function refreshPrivateHooks(cwd) {
 if (isEntryPoint(import.meta.url)) {
   try {
     const [action = 'status', ...hooks] = process.argv.slice(2);
-    if (action !== 'status') assertOperator();
-    const result = action === 'status' ? readProfile(process.cwd()) : changeProfile(process.cwd(), action, hooks);
-    console.log(JSON.stringify(result, null, 2));
+    if (action === 'check-hooks') {
+      verifyValidationHooks(process.cwd(), hooks);
+    } else {
+      if (action !== 'status') assertOperator();
+      const result = action === 'status' ? readProfile(process.cwd()) : changeProfile(process.cwd(), action, hooks);
+      console.log(JSON.stringify(result, null, 2));
+    }
   } catch (error) {
     console.error('protection-profile: ' + error.message);
     process.exitCode = 1;

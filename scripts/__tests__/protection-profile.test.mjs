@@ -24,7 +24,8 @@ function fixture() {
   roots.push(root);
   const repo = join(root, 'repo');
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  const run = (cmd, args, cwd = repo, input) => spawnSync(cmd, args, { cwd, env, input, encoding: 'utf8' });
+  const run = (cmd, args, cwd = repo, input, extraEnv = {}) =>
+    spawnSync(cmd, args, { cwd, env: { ...env, ...extraEnv }, input, encoding: 'utf8' });
   const ok = (cmd, args, cwd = repo) => {
     const result = run(cmd, args, cwd);
     if (result.status !== 0) throw new Error(cmd + ' ' + args.join(' ') + ': ' + result.stderr + result.stdout);
@@ -53,7 +54,7 @@ function fixture() {
   ok('git', ['commit', '-m', 'fixture']);
   // A real terminal is required for provisioning. The fixture supplies a PTY,
   // with no agent environment or connection to a real remote.
-  const provision = (args, cwd = repo) =>
+  const provision = (args, cwd = repo, extraEnv = {}) =>
     run(
       'python3',
       [
@@ -73,7 +74,9 @@ function fixture() {
         ].join('\n'),
         ...args,
       ],
-      cwd
+      cwd,
+      undefined,
+      extraEnv
     );
   return { root, repo, env, run, ok, provision };
 }
@@ -87,6 +90,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['init', '--bare', remote], f.root);
     f.ok('git', ['remote', 'add', 'origin', remote]);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'human']).status).not.toBe(0);
+    expect(f.provision(['human'], f.repo, { CLAUDECODE: '1' }).status).not.toBe(0);
     expect(f.provision(['human']).status).toBe(0);
     const prepare = () => f.ok('npm', ['run', 'prepare']);
     expect(prepare()).toContain('human profile');
@@ -100,6 +104,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['add', 'change']);
     f.ok('git', ['commit', '-m', 'human change']);
     f.ok('git', ['push', 'origin', 'feature']);
+    expect(f.run('git', ['push', 'origin', 'main']).status).not.toBe(0);
     f.ok('git', ['switch', 'main']);
     f.ok('git', ['merge', 'feature']);
     prepare();
@@ -124,6 +129,16 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const main = f.ok('git', ['rev-parse', 'main']);
     expect(f.provision(['human'], task).status).not.toBe(0);
     expect(f.provision(['linked', 'reference-transaction'], task).status).not.toBe(0);
+    const trackedCommit = join(task, '.husky', 'pre-commit');
+    const trackedPush = join(task, '.husky', 'pre-push');
+    const commitSource = readFileSync(trackedCommit, 'utf8');
+    const pushSource = readFileSync(trackedPush, 'utf8');
+    writeFileSync(trackedCommit, '#!/bin/sh\nexit 42\n');
+    expect(f.provision(['linked', 'pre-commit'], task).status).not.toBe(0);
+    writeFileSync(trackedCommit, commitSource);
+    writeFileSync(trackedPush, '#!/bin/sh\nexit 42\n');
+    expect(f.provision(['linked', 'pre-push'], task).status).not.toBe(0);
+    writeFileSync(trackedPush, pushSource);
     const result = f.provision(['linked', 'pre-commit', 'pre-push'], task);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     f.ok('npm', ['run', 'prepare'], task);
@@ -131,6 +146,17 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], sibling)).mode).toBe('strict');
     writeFileSync(join(task, 'change'), 'two');
     f.ok('git', ['add', 'change'], task);
+    // A hook changed after provisioning must also be checked at invocation.
+    writeFileSync(trackedCommit, '#!/bin/sh\nexit 42\n');
+    const blocked = f.run('git', ['commit', '-m', 'blocked', '-m', 'Chat: fixture'], task);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain('custom or changed tracked hook');
+    writeFileSync(trackedCommit, commitSource);
+    writeFileSync(trackedPush, '#!/bin/sh\nexit 42\n');
+    const changedPush = f.run('git', ['push', '.', 'HEAD:refs/heads/fixture-push'], task);
+    expect(changedPush.status).not.toBe(0);
+    expect(changedPush.stderr).toContain('custom or changed tracked hook');
+    writeFileSync(trackedPush, pushSource);
     // commit-msg remains active even when pre-commit validation is omitted.
     expect(f.run('git', ['commit', '-m', 'missing chat'], task).status).not.toBe(0);
     f.ok('git', ['commit', '-m', 'task change', '-m', 'Chat: fixture'], task);
@@ -171,5 +197,18 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     rmSync(manifest);
     f.ok('git', ['config', 'ph.protectionProfile', 'bogus']);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'status']).status).not.toBe(0);
+  });
+
+  it('refuses a moved detached designated main by Git identity', () => {
+    const f = fixture();
+    const main = join(f.root, 'designated');
+    const moved = join(f.root, 'moved');
+    f.ok('git', ['switch', '-c', 'feature']);
+    f.ok('git', ['worktree', 'add', main, 'main']);
+    f.ok('npm', ['run', 'prepare'], main);
+    f.ok('git', ['switch', '--detach'], main);
+    f.ok('git', ['worktree', 'move', main, moved]);
+    expect(f.provision(['linked', 'pre-commit'], moved).status).not.toBe(0);
+    expect(f.run('node', ['scripts/protection-profile.mjs', 'status'], moved).status).toBe(0);
   });
 });

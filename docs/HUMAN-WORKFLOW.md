@@ -21,7 +21,8 @@ Once dependencies are installed, `npm run mode -- status` also reports the
 profile. The human profile skips agent hooks and main registration during
 prepare. Normal npm lifecycle scripts and TypeScript compilation still run.
 Use ordinary Git commits and feature-branch pushes without a Chat trailer.
-Main publication remains subject to the existing publication policy.
+A human-specific pre-push hook refuses direct pushes to main. Hand the exact
+candidate to the designated publisher in the agent clone for paired publication.
 
 Human mode requires a standalone clone with no existing custom hooks or agent
 main registration. Do not add linked worktrees to that clone. Agent task
@@ -45,6 +46,9 @@ main-ref guard remain active. A merge still runs the original pre-commit guard,
 and a push containing a main ref still runs the original pre-push gate. The
 designated main and primary shared checkout cannot opt out. Existing custom
 hooks and nonstandard Git layouts require manual review.
+Tracked Husky validation scripts are checked at provisioning and on each
+opted-out hook invocation. Changes to those scripts require reviewing and
+updating the managed hashes before an opt-out can be used.
 
 Restoring strict reinstates the previous hooks path and profile. The Git
 `extensions.worktreeConfig` setting can remain enabled after linked provisioning
