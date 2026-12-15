@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
+import { dispositionFingerprint, snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
 import {
   compareDispatchSnapshots,
   malformedDependencyReasons,
@@ -1051,5 +1051,61 @@ describe('clock and lease boundaries are pinned', () => {
       );
     expect(at(LATER).unknownReasons).toEqual(['attempt-expired:PEWORK-2']);
     expect(at('2026-12-13T10:05:00.001Z').unknownReasons).not.toContain('attempt-expired:PEWORK-2');
+  });
+});
+
+describe('prior-attempt disposition preflight', () => {
+  it('reports receipt-only changes and refuses drift on recheck', () => {
+    const prior = snap([
+      row('PEWORK-1', [], 'Proposed', {
+        attempt: 1,
+        priorAttemptDisposition: {
+          source: 'king-work-item-event',
+          code: 'PEWORK-1',
+          workItemId: 'id-PEWORK-1',
+          attempt: 1,
+          kind: 'released',
+          eventId: 42,
+          event: 'state_change',
+          fromState: 'In progress',
+          toState: 'Proposed',
+          fromOwner: '11111111-1111-4111-8111-111111111111',
+          toOwner: null,
+          actorAgentId: '11111111-1111-4111-8111-111111111111',
+          dispositionRef: 'PEMSG-123',
+        },
+      }),
+    ]);
+    const fresh = clone(prior);
+    fresh.rows[0].priorAttemptDisposition.eventId = 43;
+    const options = {
+      verifiedDispositionFingerprints: new Set([dispositionFingerprint(prior.rows[0].priorAttemptDisposition)]),
+    };
+    const delta = compareDispatchSnapshots(
+      {
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh,
+      },
+      options
+    );
+    expect(delta.rows[0].changes.map((c) => c.field)).toContain('priorAttemptDisposition');
+    expect(delta.eligibility.prior.eligible).toBe(true);
+    expect(delta.eligibility.fresh.eligible).toBe(false);
+    const recheck = clone(fresh);
+    recheck.rows[0].priorAttemptDisposition.eventId = 44;
+    const checked = compareDispatchSnapshots(
+      {
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh,
+        recheck,
+      },
+      options
+    );
+    expect(checked.verdict).toBe('unknown');
+    expect(checked.unknownReasons.join(' ')).toContain('changed-during-preflight');
   });
 });

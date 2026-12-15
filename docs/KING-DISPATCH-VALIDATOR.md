@@ -43,9 +43,51 @@ where w.code in (select code from closure);
 
 Optional top-level keys you add by hand: `classification` (below), `phase` (`dispatch`, the default, or `closure`), `partialReceipts`, `knownShas`.
 
+### Recycled attempts
+
+An unowned Proposed row with an earlier attempt goes to reconciliation unless the snapshot producer supplies a verified
+`priorAttemptDisposition` on that row. The normal SQL above deliberately supplies no disposition. Do not infer one
+from a release, a message's mere existence, a missing SHA, or the row's current state.
+
+The producer must verify the latest attempt and its release event against the King event history, and verify that
+the referenced King message explicitly establishes a safe release or authorized continuation for that same row
+and attempt. Preserve candidates for review or recovery. The pure validator checks the following normalized fields
+for consistency. It cannot authenticate the producer or read King itself. A structurally valid
+record in a JSON snapshot is insufficient.
+
+```json
+{
+  "source": "king-work-item-event",
+  "code": "PEWORK-1",
+  "workItemId": 1,
+  "attempt": 1,
+  "kind": "released",
+  "eventId": 42,
+  "event": "state_change",
+  "fromState": "In progress",
+  "toState": "Proposed",
+  "fromOwner": "11111111-1111-4111-8111-111111111111",
+  "toOwner": null,
+  "actorAgentId": "11111111-1111-4111-8111-111111111111",
+  "dispositionRef": "PEMSG-123"
+}
+```
+
+The other accepted kind is `continuation-authorized`. A `candidate-preserved` record always holds the row for
+reconciliation. Missing, malformed, mismatched or unattributable records also hold it.
+
+Programmatic callers may supply a separate `verifiedDispositionFingerprints` set to `validateDispatch` and
+`compareDispatchSnapshots`. Only add `dispositionFingerprint(record)` after independently verifying the
+event, latest attempt and message authority and content through the approved King read path. This set is a
+trusted caller input, never a field read from the snapshot. The fingerprint binds the verified record and is
+not proof of its authenticity. The CLI supplies no such set, so recycled rows remain held through the CLI.
+The receipt is bound into the snapshot digest and preflight comparisons. A positive result remains advisory
+and grants no claim authority.
+
 ## Rules
 
 - Only a `Proposed` row is ever eligible. `Review` is not `Done`. A row that is claimed, in progress, owned, or whose lease expired is reported and left alone; an expired claim is never taken over here.
+- A recycled Proposed row requires an explicit verified prior-attempt disposition as described above.
 - A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters in upper, lower or mixed case, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
 - The one closed exception is a source-only planning record (PEWORK-405): evidence that is, as a whole, `Exact source <link> ; static source reasoning; no test execution in this planning pass.` (or the tail `actual focused source tests required`, or the reasoning `static source reasoning and executed arithmetic counterexample`; more than one link allowed; or a bare list of links), where each `<link>` is `https://github.com/Bohdanus/ph/blob/<40 hex>/<file path>` or the same on `drguz69/lightshopy.com`, with an optional `#Lnn` or `#Lnn-Lnn`. The commit in such a link is the file version a card was planned against, not a delivery. The exception applies only to a row with `evidenceComplete: true`; with `false` or no field the row is held, with the extra reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`, so a window or an old snapshot never frees a card. Recognition is whole-record: one more sentence, a second commit, a numeric run id, a different repository or host, a short commit, a query string, an empty, `.` or `..` path segment, a `/commit/`, `/compare/` or `/tree/` link, a claim that something was implemented or tested, or the notes added when work is recorded on the card, and the record is no longer recognized, so every commit-like word in it counts and the card is held, exactly as before. There is no per-link or per-word exemption, and `king-reconcile-report.mjs` keeps its own separate, report-only base-URL rule.
 - An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
