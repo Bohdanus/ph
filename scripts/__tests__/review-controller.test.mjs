@@ -79,8 +79,8 @@ const changesText = (prompt, failure = 'breaks on NaN') =>
     verdict: 'CHANGES',
     findings: [{ location: 'x:1', failure, severity: 'high' }],
   });
-const route = (name, model = `nvidia/nemotron-x:free`) => ({ name, model });
-const ok = (text, resolved = 'kilo/nvidia/nemotron-x:free') => ({ ok: true, text, route: resolved });
+const route = (name, model = `upstage/solar-mini-4-5-free`) => ({ name, model });
+const ok = (text, resolved = 'kilo/upstage/solar-mini-4-5-free') => ({ ok: true, text, route: resolved });
 const gate = () => {
   let release;
   const promise = new Promise((resolve) => (release = resolve));
@@ -325,11 +325,11 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
   });
 
   it('never reviews with a model of the author family: the packet is parked as author-conflict', async () => {
-    const { dir, journal } = setup([[packetFor(1, { authors: ['nvidia/nemotron-3-ultra'] }), 5]]);
+    const { dir, journal } = setup([[packetFor(1, { authors: ['upstage/solar-mini-4-5-free'] }), 5]]);
     const summary = await runController({
       journal,
       dir,
-      routes: [route('a', 'nvidia/nemotron-x:free')],
+      routes: [route('a', 'upstage/solar-mini-4-5-free')],
       reviewChunk: async () => {
         throw new Error('must not be called');
       },
@@ -339,12 +339,12 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
   });
 
   it('a conflicting route is skipped when another route is free of the conflict', async () => {
-    const { dir, journal } = setup([[packetFor(1, { authors: ['nvidia/nemotron-3-ultra'] }), 5]]);
+    const { dir, journal } = setup([[packetFor(1, { authors: ['upstage/solar-mini-4-5-free'] }), 5]]);
     const used = [];
     const summary = await runController({
       journal,
       dir,
-      routes: [route('bad', 'nvidia/nemotron-x:free'), route('good', 'xingchen-agi/xing4.0:free')],
+      routes: [route('bad', 'upstage/solar-mini-4-5-free'), route('good', 'xingchen-agi/xing4.0:free')],
       reviewChunk: async ({ route: r, prompt }) => {
         used.push(r.name);
         return ok(passText(prompt));
@@ -419,13 +419,13 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
 describe('runController: findings from the independent review', () => {
   it('a packet that conflicts with every route is parked and the NEXT packet is still reviewed', async () => {
     const { dir, journal } = setup([
-      [packetFor(1, { authors: ['nvidia/nemotron-3-ultra'] }), 1],
+      [packetFor(1, { authors: ['upstage/solar-mini-4-5-free'] }), 1],
       [packetFor(2), 5],
     ]);
     const summary = await runController({
       journal,
       dir,
-      routes: [route('a', 'nvidia/nemotron-x:free')],
+      routes: [route('a', 'upstage/solar-mini-4-5-free')],
       reviewChunk: async ({ prompt }) => ok(passText(prompt)),
     });
     expect(summary.parked).toEqual({ 'author-conflict': 1 });
@@ -695,7 +695,7 @@ describe('runController: canary', () => {
 
 describe('createPoolReviewer over the real batch job runner', () => {
   const stdoutFor = (text) =>
-    `[openrouter/nvidia/nemotron-3-ultra-550b-a55b:free]\nFinish reason: stop\nUsage: {}\nRequests attempted (this run): {}\n\n${text}\n`;
+    `[openrouter/upstage/solar-mini-4-5-free]\nFinish reason: stop\nUsage: {}\nRequests attempted (this run): {}\n\n${text}\n`;
 
   it('writes the prompt, runs the pool with this route, and returns the body and the resolved route', async () => {
     const dir = freshDir();
@@ -705,7 +705,7 @@ describe('createPoolReviewer over the real batch job runner', () => {
     const reviewChunk = createPoolReviewer({
       dir,
       provider: 'openrouter',
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      model: 'upstage/solar-mini-4-5-free',
       spawnJob: async (job) => {
         seen = job;
         return {
@@ -719,10 +719,10 @@ describe('createPoolReviewer over the real batch job runner', () => {
       },
     });
     const answer = await reviewChunk({ packet, gen: 1, chunkIndex: 0, prompt: 'PROMPT TEXT\n' });
-    expect(answer).toMatchObject({ ok: true, route: 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free' });
+    expect(answer).toMatchObject({ ok: true, route: 'openrouter/upstage/solar-mini-4-5-free' });
     expect(JSON.parse(answer.text).verdict).toBe('PASS');
     expect(seen.args).toEqual(
-      expect.arrayContaining(['--provider', 'openrouter', '--model', 'nvidia/nemotron-3-ultra-550b-a55b:free'])
+      expect.arrayContaining(['--provider', 'openrouter', '--model', 'upstage/solar-mini-4-5-free'])
     );
     expect(seen.env.FREE_MODEL_QUARANTINE_FILE).toContain(packet.id.slice(0, 12));
     expect(readFileSync(seen.args[seen.args.indexOf('--prompt-file') + 1], 'utf8')).toBe('PROMPT TEXT\n');

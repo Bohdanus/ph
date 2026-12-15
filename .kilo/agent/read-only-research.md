@@ -1,7 +1,7 @@
 ---
-description: Free Nemotron 3 Ultra read-only research; no file edits, deletion, shell, or delegation.
+description: Free Upstage: Solar Mini 4.5 read-only research; no file edits, deletion, shell, or delegation.
 mode: all
-model: kilo/nvidia/nemotron-3-ultra-550b-a55b:free
+model: kilo/upstage/solar-mini-4-5-free
 permission:
   read: allow
   glob: allow

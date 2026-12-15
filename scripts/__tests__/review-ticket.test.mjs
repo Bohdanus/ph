@@ -84,8 +84,8 @@ const passText = (prompt) => {
     findings: [],
   });
 };
-const route = (name, model = 'nvidia/nemotron-x:free') => ({ name, model });
-const FREE = 'kilo/nvidia/nemotron-x:free';
+const route = (name, model = 'upstage/solar-mini-4-5-free') => ({ name, model });
+const FREE = 'kilo/upstage/solar-mini-4-5-free';
 const ok = (text, resolved = FREE) => ({ ok: true, text, route: resolved });
 
 /** Paid answer: three distinct material lines, tag and candidate echoed. */
@@ -290,10 +290,10 @@ describe('evaluateTicket: the 4 free + 1 paid gate', () => {
       p.slot === 'F1'
         ? {
             ...p,
-            authors: ['nvidia/nemotron-3-ultra-550b'],
-            provenance: { ...p.provenance, model: 'nvidia/nemotron-x:free' },
+            authors: ['upstage/solar-mini-4-5-free'],
+            provenance: { ...p.provenance, model: 'upstage/solar-mini-4-5-free' },
           }
-        : { ...p, authors: ['nvidia/nemotron-3-ultra-550b'] }
+        : { ...p, authors: ['upstage/solar-mini-4-5-free'] }
     );
     const verdict = ev(sameFamily);
     expect(verdict.slots.find((s) => s.slot === 'F1').why).toMatch(/author family/);
@@ -717,7 +717,7 @@ describe('inbox', () => {
         /does not name this ticket and candidate/,
       ],
       [{ costClass: 'free' }, /cost class/],
-      [{ model: 'nvidia/nemotron-x:free' }, /looks free cannot fill the paid slot/],
+      [{ model: 'upstage/solar-mini-4-5-free' }, /looks free cannot fill the paid slot/],
       [{ checks: [] }, /does not hold up against this packet/],
       [
         { checks: anchors.map((a, i) => ({ claim: 'c', anchor: `not in this packet ${i} ${a.length}` })) },
@@ -1188,7 +1188,7 @@ describe('hardening: what the independent review of the gate found', () => {
     const dir = freshDir();
     const { journal, packets } = ENV(dir);
     await runFree(journal, dir);
-    submit(dir, paidSubmission(packets[4], { provider: 'openrouter', model: 'nvidia/nemotron-x:free' }));
+    submit(dir, paidSubmission(packets[4], { provider: 'openrouter', model: 'upstage/solar-mini-4-5-free' }));
     expect(ingestInbox(journal, dir)[0].reason).toMatch(/looks free cannot fill the paid slot/);
     submit(dir, paidSubmission(packets[4]));
     ingestInbox(journal, dir);
