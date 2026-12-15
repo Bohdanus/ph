@@ -107,6 +107,20 @@ describe('checkProjectOrigins: several projects', () => {
     expect(result.reason).toContain('"Broken"');
   });
 
+  it.each([5173, null, new URL('https://staging.example.com')])(
+    'refuses a declared non-string base URL even with a local fallback: %s',
+    (baseURL) => {
+      for (const allowRemote of [undefined, '1']) {
+        const result = check([project('Chrome', LOCAL), { name: 'Invalid', use: { baseURL } }], {
+          fallbackBaseUrl: LOCAL,
+          allowRemote,
+        });
+        expect(result.permitted).toBe(false);
+        expect(result.reason).toContain('"Invalid"');
+      }
+    }
+  );
+
   it('refuses an unparsable URL on a later project', () => {
     const result = check([project('Chrome', LOCAL), project('Odd', 'not a url')]);
     expect(result.permitted).toBe(false);
