@@ -1,5 +1,14 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
@@ -98,6 +107,15 @@ function checkPrivateHooks(dir, mode, omitted) {
   }
 }
 
+function resetNoHooksDir(noHooksDir) {
+  if (existsSync(noHooksDir)) {
+    if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
+    if (readdirSync(noHooksDir).length !== 0) throw new Error('unowned ph-no-hooks directory requires review');
+    rmSync(noHooksDir, { recursive: true, force: true });
+  }
+  mkdirSync(noHooksDir, { mode: 0o700 });
+}
+
 function installHumanProfile(
   loc,
   {
@@ -112,9 +130,8 @@ function installHumanProfile(
     previousManifest = null,
   }
 ) {
+  resetNoHooksDir(noHooksDir);
   try {
-    rmSync(noHooksDir, { recursive: true, force: true });
-    mkdirSync(noHooksDir, { mode: 0o700 });
     const manifest = {
       mode: 'human',
       gitDir: loc.gitDir,
@@ -242,6 +259,11 @@ export function changeProfile(cwd, action, omitted = []) {
   const previousProfile = readPrevious('ph.protectionProfile');
   if (realDirectory(privateDir) || regularFile(manifestPath)) throw new Error('unowned profile files already exist');
   if (action === 'human') {
+    const gate = join(loc.commonDir, 'hooks-gate');
+    const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (effective !== null && !samePath(resolve(loc.root, effective), gate)) {
+      throw new Error('custom hooks path requires review');
+    }
     return installHumanProfile(loc, {
       previousHooksPath,
       previousProfile,

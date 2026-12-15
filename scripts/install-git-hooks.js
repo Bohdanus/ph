@@ -178,7 +178,6 @@ function main() {
 
   const profile = readProfile(process.cwd());
   if (profile.mode === 'human') {
-    mkdirSync(profile.hooksDir, { recursive: true });
     console.log('gate: human profile; hooks disabled for this checkout');
     return;
   }

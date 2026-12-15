@@ -199,6 +199,7 @@ export function readProfile(cwd) {
   if (!Array.isArray(manifest.hooks) || manifest.hooks.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('invalid protection profile hooks');
   }
+  if (mode === 'linked' && location.primary) throw new Error('protection profile checkout type mismatch');
   if (mode === 'linked') {
     const expected = HOOK_NAMES;
     const actual = readdirSync(hooksDir);

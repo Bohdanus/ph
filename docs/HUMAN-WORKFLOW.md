@@ -34,10 +34,17 @@ the profile that existed before the opt-out (normally strict). Select a strict
 profile explicitly with `npm run mode -- strict` or `agent`.
 
 Human mode does not require a standalone clone, a custom-hook-free checkout, or
-the absence of agent main registration. Agent task provisioning still refuses
-human on the designated main worktree, but linked task worktrees can opt into
+the absence of agent main registration. `npm run human` is allowed on any
+checkout, including a registered main; linked opt-outs (`mode -- linked` /
+`strict`) still refuse the designated main, and `task:start` refuses to
+provision from a human-designated main. Linked task worktrees can opt into
 human individually. Local hooks and environment checks are workflow
 safeguards, not a security boundary against a process with the same OS identity.
+
+Checkouts created with the previous standalone human profile keep their older
+hooks (including the old direct-main push guard) until you run
+`npm run nohuman` and then `npm run human`; the new per-checkout profile
+disables every hook.
 
 ## Linked agent worktree
 

@@ -281,16 +281,45 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['commit', '-m', 'no chat'], task);
     expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
     expect(status(task).mode).toBe('strict');
+    const taskGit = f.ok('git', ['rev-parse', '--absolute-git-dir'], task);
+    expect(existsSync(join(taskGit, 'ph-protection-profile.json'))).toBe(false);
+    expect(existsSync(join(taskGit, 'ph-profile-hooks'))).toBe(false);
+    expect(existsSync(join(taskGit, 'ph-no-hooks'))).toBe(false);
     writeFileSync(join(task, 'task2'), 'strict');
     f.ok('git', ['add', 'task2'], task);
     expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
   });
 
+  it('restores a pre-linked agent profile after converting linked to human and back', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(f.provision(['agent'], task).status).toBe(0);
+    expect(status(task).mode).toBe('agent');
+    expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
+    expect(status(task).mode).toBe('linked');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('agent');
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
   it('keeps a pre-worktreeConfig primary profile readable after the extension is enabled', () => {
     const f = fixture();
     f.ok('npm', ['run', 'prepare']);
-    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'strict'], f.repo);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'agent'], f.repo);
     expect(f.provision(['linked', 'pre-commit'], f.repo).status).not.toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('agent');
+  });
+
+  it('refuses human when the effective hooks path is a custom shared path', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    f.ok('git', ['config', '--file', join(f.repo, '.git', 'config'), 'core.hooksPath', '.git/hooks'], f.repo);
+    expect(f.provision(['human']).status).not.toBe(0);
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('strict');
   });
 
