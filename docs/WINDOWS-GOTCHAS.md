@@ -85,18 +85,20 @@ repair .git, gitdir, or commondir by hand.
 
 ## Test execution on Windows / WSL
 
-**Do not run the full unit test suite (`npm run test`) on Windows or WSL.** The suite
-contains ~13,600 tests and takes 2+ hours due to process spawn overhead, file locking
-contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+**Do not run the full unit test suite (`npm run test`) on Windows or WSL.** It
+is unsupported there: past runs encountered process-spawn overhead, file-locking
+(`EPERM`), missing POSIX utilities, and CRLF-sensitive fixtures. This guidance
+does not assert a current test count or runtime estimate.
 
-**Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
+**Use GitHub Actions on the public mirror for full CI.** The
+`npm run test:e2e:mirror -- --full` command dispatches `ci.yml` for the source
+SHA. Use the EC2 host only when you have confirmed the exact run is covered at
+no cost. For a focused local unit check, run one file with
+`npm run test -- src/path/to/specific.test.ts` so it uses the shared `ph-heavy`
+queue.
 
-- Push to a branch and let GitHub Actions run the full `ci` workflow
-- Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
-- For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
-
-The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests before pushing instead: `npm run test:staged` or `npx vitest related`.
+The pre-push hook runs the full suite by default; do not trigger it on Windows.
+A focused local check does not replace full CI.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
