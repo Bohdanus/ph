@@ -823,7 +823,7 @@ describe('nonzero-alpha raw sample semantics', () => {
     expect(bounds!.right).toBe(2);
   });
 
-  it('counts a nonzero-alpha red source sample once and reports its stored RGB', async () => {
+  it('counts a nonzero-alpha red source sample with alpha weight and reports its stored RGB', async () => {
     const image = await createTestImageData(WHITE, 20, 20);
     setPixel(image, 10, 10, RED, 1);
 
@@ -832,7 +832,7 @@ describe('nonzero-alpha raw sample semantics', () => {
     expect(result!.red).toBe(255);
     expect(result!.green).toBe(0);
     expect(result!.blue).toBe(0);
-    expect(result!.count).toBe(1);
+    expect(result!.count).toBeCloseTo(1 / 255, 5);
   });
 });
 
@@ -843,8 +843,8 @@ describe('pixel-analysis edge cases', () => {
     expect(await dominantRed(image)).toBeNull();
   });
 
-  it('dominantRed skips alpha-0 pixels and counts each nonzero-alpha source sample once', async () => {
-    // RGB (255,0,0) at alpha 1 is a present raw sample; alpha-0 pixels are absent.
+  it('dominantRed skips alpha-0 pixels and weights each nonzero-alpha source sample by alpha', async () => {
+    // RGB (255,0,0) at alpha 1 is a present raw sample with weight 1/255; alpha-0 pixels are absent.
     const image = await createTestImageData(WHITE, 10, 10);
     setPixel(image, 5, 5, RED, 1);
     const result = await dominantRed(image);
@@ -852,6 +852,6 @@ describe('pixel-analysis edge cases', () => {
     expect(result!.red).toBe(255);
     expect(result!.green).toBe(0);
     expect(result!.blue).toBe(0);
-    expect(result!.count).toBe(1);
+    expect(result!.count).toBeCloseTo(1 / 255, 5);
   });
 });

@@ -13,6 +13,7 @@ vi.mock('../image-load-save-utils.ts', () => ({
   saveImageToDisk: vi.fn(),
 }));
 vi.mock('../psd-utils.ts', () => ({ savePsd: vi.fn() }));
+vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
 
 const filesRef = { current: null as FileContextType | null };
 function Consumer() {
