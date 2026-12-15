@@ -11,7 +11,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 ## Repository authority
 
 - `origin/main` is canonical. Land and verify origin first, then fast-forward `mirror/main` (Bohdanus/ph) to it.
-  The local read-only main checkout is distinct from the remote mirror. See
+  The local read-only main checkout is distinct from the remote mirror. The term read-only main mirror refers to the
+  designated local checkout. Mirror-only commits require review before landing on origin. See
   [repository authority](docs/ORCHESTRATION.md#repository-authority-and-sync-direction).
 
 ## Worktrees and landing
@@ -72,6 +73,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
   and [E2E fixtures](e2e/README.md).
 - Use `npm run tsc` and `npm run build` for project checks. Preserve the commit and push gates
   and their documented baselines.
+- A single-worktree clone may run `npm run build` after a successful `npm run nohooks`.
+  The build guard verifies the opt-out state and the absence of linked worktrees.
 - Before takeover or cleanup, inspect the worktree, handoff and repository state. Use the scoped
   landing check for a landing. Follow [orchestration](docs/ORCHESTRATION.md) for ownership,
   inventory and disposal. Never force-remove worktrees, hand-delete them or use `git stash`.
@@ -83,7 +86,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 - Record the adoption or rejection of any Drive patch in the commit. Audit the diff for stray
   files and stale documentation. Use the designated [publisher](docs/PUBLICATION-GUARD.md) to
   publish origin and mirror. Done requires independent review, both main branches at the reviewed
-  SHA, and passing ticket-related CI. Run `node scripts/ci-brief.mjs <sha> --base <earlier-sha>`
+  SHA, and passing ticket-related CI. Verify both push endpoints before reporting a paired
+  publication. Run `node scripts/ci-brief.mjs <sha> --base <earlier-sha>`
   and attribute every red job. Verify delivery with the documented receipt tool.
 - Keep handoffs and problem lists focused on open work. Read [architecture](docs/ARCHITECTURE.md)
   and [HANDOFF.md](HANDOFF.md) before changing replay or durable-state boundaries. Do not edit

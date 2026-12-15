@@ -25,6 +25,8 @@ vi.setConfig({ testTimeout: 120000 });
 
 const ORIGIN_HOST = 'git@fixture-origin';
 const MIRROR_HOST = 'git@fixture-mirror';
+// The gate has its own suite (publication-batch.test.mjs); this one is about the SSH transport.
+const passingGate = async () => ({ status: 0 });
 const KEEP_INTERVAL = 'ServerAliveInterval=15';
 const KEEP_COUNT = 'ServerAliveCountMax=6';
 const SECOND_HOST = 'git@fixture-second';
@@ -197,7 +199,7 @@ const run = (fixture, over = {}) =>
   publishMain(fixture.candidate, {
     cwd: fixture.work,
     env: over.env ?? fixture.env,
-    dependencies: { guard: over.guard ?? fixture.guard },
+    dependencies: { guard: over.guard ?? fixture.guard, gate: passingGate },
   });
 
 const onHost = (calls, host) => calls.filter((call) => call.host === host);
@@ -389,7 +391,6 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       const verdict = { status: 'effective', interval: 15, countMax: 6, basis: 'command line' };
       expect(result.transport).toEqual({
         origin: {
-          fetch: { applied: true, source: 'default', added: KEEPALIVE, effective: verdict },
           push: { applied: true, source: 'default', added: KEEPALIVE, effective: verdict },
         },
       });
@@ -405,7 +406,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       const result = await publishMain(fixture.candidate, {
         cwd: elsewhere,
         env: { ...fixture.env, GIT_DIR: path.join(fixture.work, '.git') },
-        dependencies: { guard: fixture.guard },
+        dependencies: { guard: fixture.guard, gate: passingGate },
       });
 
       expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
@@ -449,7 +450,12 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(cli.stderr).toBe('');
       expect(cli.stdout.trim().split('\n')).toEqual([
         `ALREADY-DELIVERED: origin/main and mirror/main both contain the reviewed commit (candidate ${fixture.candidate.slice(0, 9)}; pushes: none)`,
-        `ssh keepalive, origin: read applied (${KEEPALIVE.join(', ')}; on default), effective on the command line (15s x 6)`,
+        // The push transport is named too: an already delivered answer is confirmed at the push endpoint.
+        `ssh keepalive, origin: ${['push']
+          .map(
+            (label) => `${label} applied (${KEEPALIVE.join(', ')}; on default), effective on the command line (15s x 6)`
+          )
+          .join('; ')}`,
       ]);
     });
   });
@@ -533,7 +539,6 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       for (const call of fixture.calls().filter((c) => c.host))
         expect(keepaliveOptions(call), call.command).toEqual([]);
       expect(result.transport.origin).toEqual({
-        fetch: { applied: false, code: 'git-ssh-wrapper', reason: expect.any(String) },
         push: { applied: false, code: 'git-ssh-wrapper', reason: expect.any(String) },
       });
     });
@@ -553,38 +558,29 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       expect(fixture.tip('origin')).toBe(fixture.candidate);
       expect(onHost(fixture.calls(), ORIGIN_HOST)).toEqual([]);
       expect(result.transport.origin.push).toMatchObject({ applied: false, code: 'not-ssh-url' });
-      expect(result.transport.origin.fetch).toMatchObject({ applied: false, code: 'not-ssh-url' });
       // The mirror leg is the ordinary SSH one, unchanged.
       expect(pushesTo(fixture.calls(), MIRROR_HOST)).toHaveLength(1);
       for (const call of onHost(fixture.calls(), MIRROR_HOST)) expect(keepaliveOptions(call)).toEqual([]);
     });
 
-    it('applies to the push when only the push URL is SSH, and to the reads when only the fetch URL is', async () => {
+    it('uses the push URL for all reads and pushes, even when the fetch URL has another transport', async () => {
       const pushOnly = createFixture();
       pushOnly.git(['remote', 'set-url', 'origin', pushOnly.originGit]);
       pushOnly.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${pushOnly.originGit}`]);
       const pushResult = await run(pushOnly);
       expect(pushResult.outcome).toBe(OUTCOME.PUBLISHED);
-      expect(pushResult.transport.origin.fetch).toMatchObject({ applied: false, code: 'not-ssh-url' });
       expect(pushResult.transport.origin.push.applied).toBe(true);
       const pushCalls = onHost(pushOnly.calls(), ORIGIN_HOST);
-      expect(pushCalls.filter((call) => call.command).map((call) => call.command.split(' ')[0])).toEqual([
-        'git-receive-pack',
-      ]);
-      expect(keepaliveOptions(pushCalls[0])).toEqual(KEEPALIVE);
+      expect(pushCalls.some((call) => call.command?.startsWith('git-receive-pack'))).toBe(true);
+      expect(pushCalls.some((call) => call.command?.startsWith('git-upload-pack'))).toBe(true);
+      for (const call of pushCalls) expect(keepaliveOptions(call)).toEqual(KEEPALIVE);
 
       const fetchOnly = createFixture();
       fetchOnly.git(['config', 'remote.origin.pushurl', fetchOnly.originGit]);
       const fetchResult = await run(fetchOnly);
       expect(fetchResult.outcome).toBe(OUTCOME.PUBLISHED);
-      expect(fetchResult.transport.origin.fetch.applied).toBe(true);
       expect(fetchResult.transport.origin.push).toMatchObject({ applied: false, code: 'not-ssh-url' });
-      const reads = onHost(fetchOnly.calls(), ORIGIN_HOST).filter((call) => call.command);
-      expect(reads.length).toBeGreaterThan(3);
-      for (const call of reads) {
-        expect(call.command.startsWith('git-upload-pack'), call.command).toBe(true);
-        expect(keepaliveOptions(call)).toEqual(KEEPALIVE);
-      }
+      expect(onHost(fetchOnly.calls(), ORIGIN_HOST)).toEqual([]);
       expect(fetchOnly.tip('origin')).toBe(fetchOnly.candidate);
     });
 
@@ -678,15 +674,11 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       const fixture = createFixture();
       fixture.setMode({ pushDrop: 'before' });
 
-      const failure = await run(fixture).catch((error) => error);
+      const result = await run(fixture);
 
-      expect(failure).toBeInstanceOf(Error);
-      expect(failure.phase).toBe('origin-push');
-      expect(failure.message).toMatch(/origin push failed while origin\/main remained at/);
-      expect(failure.message).toContain('Connection reset by peer');
-      // The raw Git failure stays attached for whoever needs more than the sanitized line.
-      expect(failure.cause).toBeInstanceOf(Error);
-      expect(failure.cause.message).toContain('Connection reset by peer');
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, disposition: 'UNKNOWN', phase: 'origin-push' });
+      expect(result.reason).toContain('Connection reset by peer');
+      expect(result.reason).toContain('may have been accepted and reset');
       expect(fixture.tip('origin')).toBe(fixture.base);
       expect(fixture.tip('mirror')).toBe(fixture.base);
       expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(1);
@@ -734,33 +726,24 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       const readbacks = onHost(fixture.calls(), ORIGIN_HOST).filter((call) =>
         call.command?.startsWith('git-upload-pack')
       );
-      expect(readbacks).toHaveLength(1);
-      expect(keepaliveOptions(readbacks[0])).toEqual(KEEPALIVE);
+      // Preflight and readback all use the same push endpoint (PEWORK-410).
+      expect(readbacks.length).toBeGreaterThan(2);
+      for (const readback of readbacks) expect(keepaliveOptions(readback)).toEqual(KEEPALIVE);
     });
 
-    it('with two push endpoints that end up different (one accepted, one dropped before): a split result, deferred, no second push', async () => {
+    it('refuses two push endpoints before a gate or push', async () => {
       const fixture = createFixture();
       const secondGit = path.join(path.dirname(fixture.work), 'second.git');
       git(path.dirname(fixture.work), ['init', '-q', '--bare', secondGit], fixture.env);
       git(fixture.work, ['push', '-q', secondGit, `${fixture.base}:refs/heads/main`], fixture.env);
       fixture.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`]);
       fixture.git(['remote', 'set-url', '--add', '--push', 'origin', `${SECOND_HOST}:${secondGit}`]);
-      fixture.setMode({ pushDrop: 'before', pushDropHost: SECOND_HOST });
 
-      const result = await run(fixture);
-
-      expect(result).toMatchObject({
-        outcome: OUTCOME.DEFERRED,
-        origin: null,
-        pushes: { origin: 1, mirror: 0 },
-        phase: 'origin-readback-after-push',
-      });
-      expect(result.reason).toContain('disagree');
-      expect(fixture.tip('origin')).toBe(fixture.candidate);
+      await expect(run(fixture)).rejects.toThrow(/exactly one push URL/);
+      expect(fixture.tip('origin')).toBe(fixture.base);
       expect(fixture.tip('mirror')).toBe(fixture.base);
-      expect(git(fixture.work, ['--git-dir', secondGit, 'rev-parse', 'main'], fixture.env)).toBe(fixture.base);
-      expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(1);
-      expect(fixture.guard).toMatchObject({ leases: 1, releases: 1 });
+      expect(pushesTo(fixture.calls(), ORIGIN_HOST)).toHaveLength(0);
+      expect(fixture.guard).toMatchObject({ leases: 1, releases: 1, ciWaits: 0 });
     });
 
     it('with credentials in what Git printed, records the failure without them', async () => {
@@ -771,11 +754,12 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
           "fatal: unable to access 'https://deploy:ghp_0123456789abcdefghijklmnopqrstuvwxyz12@example.invalid/r.git/': Connection reset by peer",
       });
 
-      const failure = await run(fixture).catch((error) => error);
+      const result = await run(fixture);
 
-      expect(failure.message).toContain('Connection reset by peer');
-      expect(failure.message).not.toContain('ghp_0123');
-      expect(failure.message).not.toContain('deploy:');
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, disposition: 'UNKNOWN' });
+      expect(result.reason).toContain('Connection reset by peer');
+      expect(result.reason).not.toContain('ghp_0123');
+      expect(result.reason).not.toContain('deploy:');
     });
 
     it.each([

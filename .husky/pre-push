@@ -41,6 +41,23 @@ export PH_HEAVY_REQUIRE_PROTECTION
 
 node scripts/stale-branch-files.mjs
 
+# PEWORK-410: `main` of origin and mirror is published only by `scripts/publish-main.mjs`, which runs the full
+# gate once before the first push. Each of its two legs proves that here; any other push to those refs is
+# refused before the gate, so nothing reaches one remote alone. Exit 3 means "not a publication": a `main`
+# of some other remote, which goes on as before.
+if [ -n "$PH_HEAVY_REQUIRE_PROTECTION" ]; then
+	publication=0
+	printf '%s\n' "$PH_PUSH_INPUT" | node scripts/publication-push-check.mjs "$1" "$2" || publication=$?
+	case "$publication" in
+	0)
+		node scripts/assert-worktree.mjs
+		exit 0
+		;;
+	3) ;;
+	*) exit "$publication" ;;
+	esac
+fi
+
 # A push whose every commit has a tree the full gate already passed on this machine (the mirror push right
 # after the origin push of the same commit) reuses that pass instead of re-running the suite. Anything
 # unproven runs the gate below, as before; PH_PUSH_GATE_FORCE=1 always does. See
