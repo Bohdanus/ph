@@ -101,6 +101,20 @@ describe('resampleClone empty extents (documented policy: a zero-area destinatio
     expect(out.length).toBe(0);
   });
 
+  it('returns without allocating scratch space for an empty destination of any height', () => {
+    vi.stubGlobal(
+      'Float64Array',
+      class {
+        constructor() {
+          throw new Error('unexpected scratch allocation');
+        }
+      }
+    );
+    expect(resampleClone(SOURCE, IDENTITY, 0, Number.MAX_SAFE_INTEGER).length).toBe(0);
+    expect(resampleClone(SOURCE, IDENTITY, Number.MAX_SAFE_INTEGER, 0).length).toBe(0);
+    expect(() => resampleClone(SOURCE, IDENTITY, 1, 1)).toThrow('unexpected scratch allocation');
+  });
+
   it('treats negative zero as zero', () => {
     expect(resampleClone(SOURCE, IDENTITY, -0, 3).length).toBe(0);
   });
