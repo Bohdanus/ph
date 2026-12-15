@@ -89,9 +89,13 @@ export interface ClipOptions {
 }
 
 declare const viewportClipBrand: unique symbol;
+declare const boxClipBrand: unique symbol;
 
 /** A clip whose coordinates have been explicitly identified as viewport-relative. */
 export type ViewportClipOptions = ClipOptions & { readonly [viewportClipBrand]: true };
+
+/** A clip whose coordinates have been explicitly identified as box-relative (canvas element origin). */
+export type BoxClipOptions = ClipOptions & { readonly [boxClipBrand]: true };
 
 /** A complete viewport-relative clip. */
 export type ViewportClip = Required<ViewportClipOptions>;
@@ -105,6 +109,17 @@ export function viewportClip(clip: Required<ClipOptions>): ViewportClip;
 export function viewportClip(clip: ClipOptions): ViewportClipOptions;
 export function viewportClip(clip: ClipOptions): ViewportClipOptions {
   return clip as ViewportClipOptions;
+}
+
+/**
+ * Mark a rectangle whose origin and dimensions were computed in box CSS space (canvas element origin).
+ * This is an explicit type boundary and does not convert coordinates. Use
+ * `canvasRedrawClip(box)` to convert a box-relative clip to viewport-relative.
+ */
+export function boxClip(clip: Required<ClipOptions>): Required<BoxClipOptions>;
+export function boxClip(clip: ClipOptions): BoxClipOptions;
+export function boxClip(clip: ClipOptions): BoxClipOptions {
+  return clip as BoxClipOptions;
 }
 
 /** `window.scrollX` / `window.scrollY`, read at the moment a clip is built. */

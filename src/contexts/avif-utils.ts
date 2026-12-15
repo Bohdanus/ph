@@ -1,6 +1,28 @@
 import { decode, encode } from '@jsquash/avif';
+import { init as initAvifEncoder } from '@jsquash/avif/encode';
+import avifEncoderWasmUrl from '@jsquash/avif/codec/enc/avif_enc.wasm?url';
+import avifThreadedEncoderWasmUrl from '@jsquash/avif/codec/enc/avif_enc_mt.wasm?url';
 import { getCanvasImageData, imageDataToImage } from './raster-utils.ts';
 import { MAX_AVIF_PIXELS } from '../util/raster-limits.ts';
+
+let encoderReady: Promise<unknown> | undefined;
+
+/** Resolve codec assets through Vite in both development and production builds. */
+export function ensureAvifEncoderReady(): Promise<unknown> {
+  if (!encoderReady) {
+    encoderReady = initAvifEncoder({
+      locateFile: (file: string, prefix: string) => {
+        if (file === 'avif_enc.wasm') return avifEncoderWasmUrl;
+        if (file === 'avif_enc_mt.wasm') return avifThreadedEncoderWasmUrl;
+        return prefix + file;
+      },
+    }).catch((error: unknown) => {
+      encoderReady = undefined;
+      throw error;
+    });
+  }
+  return encoderReady;
+}
 
 /**
  * Refuse to rasterise an image larger than this many pixels — 80 MP, which is 320 MB of RGBA
@@ -48,6 +70,7 @@ export async function encodeAvif(canvas: HTMLCanvasElement): Promise<Blob> {
   // `getImageData` copy of the whole raster.
   assertPixelBudget(canvas.width, canvas.height, 'save');
 
+  await ensureAvifEncoderReady();
   const buffer = await encode(getCanvasImageData(canvas), { quality: 80 });
   return new Blob([buffer], { type: 'image/avif' });
 }
