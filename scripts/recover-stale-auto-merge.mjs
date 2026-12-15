@@ -19,22 +19,28 @@ const USAGE = `Usage:
   node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-matching-worktree --expected-auto-merge-tree <full-sha> --expected-worktree-status-sha256 <sha256> --expected-worktree-content-sha256 <sha256> --apply --confirm-owner-stopped
   node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-divergent-worktree
   node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-divergent-worktree --expected-auto-merge-tree <full-sha> --expected-worktree-status-sha256 <sha256> --expected-worktree-content-sha256 <sha256> --apply --confirm-owner-stopped
+  node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-clean-worktree
+  node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-clean-worktree --expected-auto-merge-tree <full-sha> --expected-worktree-status-sha256 <sha256> --expected-worktree-content-sha256 <sha256> --expected-index-entries-sha256 <sha256> --apply --confirm-owner-stopped
+  node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-staged-worktree
+  node scripts/recover-stale-auto-merge.mjs --expected-head <full-sha> --preserve-staged-worktree --expected-auto-merge-tree <full-sha> --expected-worktree-status-sha256 <sha256> --expected-worktree-content-sha256 <sha256> --expected-index-entries-sha256 <sha256> --apply --confirm-owner-stopped
 
 Default is a read-only preflight. Recovery only unlinks AUTO_MERGE when it is the
-only operation marker, the worktree is clean and conflict-free, and its tree equals
-HEAD^{tree}. Invoke a reviewed copy by absolute path while keeping the process working
-directory at the target worktree root; normally use the designated main checkout's
-copy. Verify the designated-main registration for every target and refuse the designated
-main worktree and primary Git checkout, regardless of the target branch. A detached
-target is allowed only when that registration verifies. Do not run a package script
-from the target, which may execute stale recovery code. Apply only after
-independently confirming the target's owner has stopped. Preserve modes permit dirty work only when the index matches HEAD and
-the supplied HEAD, marker-tree, worktree-status, and worktree-content pins still
-match. Matching mode also requires tracked files to equal AUTO_MERGE. Divergent mode
-requires one unstaged tracked path to differ from both HEAD and AUTO_MERGE. Both
-preserve modes create or verify a durable tree ref before removing AUTO_MERGE; neither
-resets, stages, nor edits tracked or untracked files. Owner-stop, process, overlay,
-and board checks remain manual and mandatory.
+only operation marker and the worktree is conflict-free. Without a preserve mode,
+the worktree must be clean and the marker tree must equal HEAD^{tree}. Clean preserve
+mode pins a clean index and worktree when the marker tree differs. Staged preserve
+mode pins stage-0 entries with no unstaged tracked changes and anchors the staged tree.
+Invoke a reviewed copy by absolute path while keeping the target worktree as the
+process working directory. Verify the designated-main registration for every target
+and refuse the designated main worktree and primary Git checkout, regardless of branch.
+A detached target is allowed only when that registration verifies. Do not run a
+package script from the target. Apply only after independently confirming the target's
+owner has stopped. Matching and divergent preserve modes require the index to match
+HEAD. Matching mode also requires tracked files to equal AUTO_MERGE. Divergent mode
+requires one unstaged tracked path to differ from both HEAD and AUTO_MERGE. All
+preserve modes recheck the supplied HEAD, marker-tree, worktree-status and
+worktree-content pins before removing AUTO_MERGE. Preserve modes never reset, stage,
+or edit tracked or untracked files. Owner-stop, process, overlay, and board checks
+remain manual and mandatory.
 `;
 
 function git(args, cwd) {
@@ -51,8 +57,18 @@ function statusSha256(root) {
     .digest('hex');
 }
 
+function indexEntriesSha256(root) {
+  return createHash('sha256')
+    .update(gitBuffer(['ls-files', '--stage', '-z'], root))
+    .digest('hex');
+}
+
 function autoMergeRecoveryRef(head, tree) {
   return `refs/recovery/auto-merge/${head}/${tree}`;
+}
+
+function stagedIndexRecoveryRef(head, tree) {
+  return `refs/recovery/auto-merge-index/${head}/${tree}`;
 }
 
 function readRefObjectId(root, ref) {
@@ -88,6 +104,38 @@ function ensureAutoMergeRecoveryRef(root, proof) {
   if (recorded !== proof.autoMergeTree || git(['cat-file', '-t', recorded], root) !== 'tree')
     throw new Error(`Could not verify durable AUTO_MERGE tree ref ${proof.recoveryRef}.`);
   return { name: proof.recoveryRef, created };
+}
+
+function ensureStagedIndexRecoveryRef(root, proof) {
+  if (!proof.preserveStagedWorktree) return null;
+  const entriesBefore = indexEntriesSha256(root);
+  if (entriesBefore !== proof.indexEntriesSha256)
+    throw new Error('The staged index changed after preflight; refusing to anchor a different index.');
+  const indexTree = git(['write-tree'], root).toLowerCase();
+  if (git(['cat-file', '-t', indexTree], root) !== 'tree')
+    throw new Error('Could not create a durable tree from the staged index.');
+  const entriesAfter = indexEntriesSha256(root);
+  if (entriesAfter !== proof.indexEntriesSha256)
+    throw new Error('The staged index changed while its recovery tree was being created.');
+
+  const ref = stagedIndexRecoveryRef(proof.head, indexTree);
+  let created = false;
+  let existing = readRefObjectId(root, ref);
+  if (existing && existing !== indexTree)
+    throw new Error(`Staged-index recovery ref ${ref} points to ${existing}, not ${indexTree}.`);
+  if (!existing) {
+    try {
+      git(['update-ref', ref, indexTree, '0'.repeat(indexTree.length)], root);
+      created = true;
+    } catch (error) {
+      existing = readRefObjectId(root, ref);
+      if (existing !== indexTree) throw error;
+    }
+  }
+  const recorded = readRefObjectId(root, ref);
+  if (recorded !== indexTree || git(['cat-file', '-t', recorded], root) !== 'tree')
+    throw new Error(`Could not verify staged-index recovery ref ${ref}.`);
+  return { name: ref, tree: indexTree, created };
 }
 
 function nulDelimitedPaths(buffer) {
@@ -167,8 +215,11 @@ function parseArgs(argv) {
   let expectedAutoMergeTree = null;
   let expectedWorktreeStatusSha256 = null;
   let expectedWorktreeContentSha256 = null;
+  let expectedIndexEntriesSha256 = null;
   let preserveMatchingWorktree = false;
   let preserveDivergentWorktree = false;
+  let preserveCleanWorktree = false;
+  let preserveStagedWorktree = false;
   let apply = false;
   let ownerStopped = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -176,8 +227,11 @@ function parseArgs(argv) {
     else if (argv[i] === '--expected-auto-merge-tree' && argv[i + 1]) expectedAutoMergeTree = argv[++i];
     else if (argv[i] === '--expected-worktree-status-sha256' && argv[i + 1]) expectedWorktreeStatusSha256 = argv[++i];
     else if (argv[i] === '--expected-worktree-content-sha256' && argv[i + 1]) expectedWorktreeContentSha256 = argv[++i];
+    else if (argv[i] === '--expected-index-entries-sha256' && argv[i + 1]) expectedIndexEntriesSha256 = argv[++i];
     else if (argv[i] === '--preserve-matching-worktree') preserveMatchingWorktree = true;
     else if (argv[i] === '--preserve-divergent-worktree') preserveDivergentWorktree = true;
+    else if (argv[i] === '--preserve-clean-worktree') preserveCleanWorktree = true;
+    else if (argv[i] === '--preserve-staged-worktree') preserveStagedWorktree = true;
     else if (argv[i] === '--apply') apply = true;
     else if (argv[i] === '--confirm-owner-stopped') ownerStopped = true;
     else throw new Error(`Unknown or incomplete argument: ${argv[i]}\n${USAGE}`);
@@ -190,10 +244,22 @@ function parseArgs(argv) {
     throw new Error(`A full --expected-worktree-status-sha256 digest is required.\n${USAGE}`);
   if (expectedWorktreeContentSha256 && !/^[a-f\d]{64}$/i.test(expectedWorktreeContentSha256))
     throw new Error(`A full --expected-worktree-content-sha256 digest is required.\n${USAGE}`);
-  if (preserveMatchingWorktree && preserveDivergentWorktree)
+  if (expectedIndexEntriesSha256 && !/^[a-f\d]{64}$/i.test(expectedIndexEntriesSha256))
+    throw new Error(`A full --expected-index-entries-sha256 digest is required.\n${USAGE}`);
+  if (
+    [preserveMatchingWorktree, preserveDivergentWorktree, preserveCleanWorktree, preserveStagedWorktree].filter(Boolean)
+      .length > 1
+  )
     throw new Error('Choose only one worktree preservation mode.\n');
-  const preserveWorktree = preserveMatchingWorktree || preserveDivergentWorktree;
-  if (!preserveWorktree && (expectedAutoMergeTree || expectedWorktreeStatusSha256 || expectedWorktreeContentSha256))
+  const preserveWorktree =
+    preserveMatchingWorktree || preserveDivergentWorktree || preserveCleanWorktree || preserveStagedWorktree;
+  if (
+    !preserveWorktree &&
+    (expectedAutoMergeTree ||
+      expectedWorktreeStatusSha256 ||
+      expectedWorktreeContentSha256 ||
+      expectedIndexEntriesSha256)
+  )
     throw new Error('Worktree pins require a worktree preservation mode.\n');
   if (
     preserveWorktree &&
@@ -201,6 +267,12 @@ function parseArgs(argv) {
     (!expectedAutoMergeTree || !expectedWorktreeStatusSha256 || !expectedWorktreeContentSha256)
   )
     throw new Error('--apply with a worktree preservation mode requires all three worktree pins.\n');
+  if ((preserveStagedWorktree || preserveCleanWorktree) && apply && !expectedIndexEntriesSha256)
+    throw new Error('--apply with clean or staged preserve mode requires --expected-index-entries-sha256.\n');
+  if (!preserveStagedWorktree && !preserveCleanWorktree && expectedIndexEntriesSha256)
+    throw new Error(
+      '--expected-index-entries-sha256 requires --preserve-clean-worktree or --preserve-staged-worktree.\n'
+    );
   if (apply && !ownerStopped) throw new Error('--apply requires --confirm-owner-stopped.\n');
   if (ownerStopped && !apply) throw new Error('--confirm-owner-stopped is only valid with --apply.\n');
   return {
@@ -208,8 +280,11 @@ function parseArgs(argv) {
     expectedAutoMergeTree: expectedAutoMergeTree?.toLowerCase() ?? null,
     expectedWorktreeStatusSha256: expectedWorktreeStatusSha256?.toLowerCase() ?? null,
     expectedWorktreeContentSha256: expectedWorktreeContentSha256?.toLowerCase() ?? null,
+    expectedIndexEntriesSha256: expectedIndexEntriesSha256?.toLowerCase() ?? null,
     preserveMatchingWorktree,
     preserveDivergentWorktree,
+    preserveCleanWorktree,
+    preserveStagedWorktree,
     apply,
     ownerStopped,
   };
@@ -295,15 +370,13 @@ function inspect(cwd, options) {
 
   let trackedDiffPaths = [];
   let worktreeContentSha256 = null;
+  let indexEntriesSha256Value = null;
   let recoveryRef = null;
   let recoveryRefExists = false;
-  if (options.preserveMatchingWorktree || options.preserveDivergentWorktree) {
-    if (!status.length) throw new Error('Preserve mode requires dirty work that must remain in the worktree.');
-    const staged = gitBuffer(['diff', '--cached', '--name-only', '-z', 'HEAD', '--'], root);
-    if (staged.length)
-      throw new Error(
-        `Index has staged changes; preserve mode requires the index to match HEAD (${staged.toString('utf8').split('\0').filter(Boolean).length} path(s)).`
-      );
+  if (options.preserveCleanWorktree) {
+    if (status.length) throw new Error('Clean preserve mode requires a clean worktree and index.');
+    if (autoMergeTree === headTree)
+      throw new Error('Clean preserve mode requires AUTO_MERGE to differ from HEAD^{tree}.');
     const flaggedIndexEntries = gitBuffer(['ls-files', '-v', '-z'], root)
       .toString('utf8')
       .split('\0')
@@ -312,6 +385,42 @@ function inspect(cwd, options) {
       throw new Error(
         'Index contains assume-unchanged or skip-worktree paths; tracked file comparison is not reliable.'
       );
+    indexEntriesSha256Value = indexEntriesSha256(root);
+    if (options.expectedIndexEntriesSha256 && indexEntriesSha256Value !== options.expectedIndexEntriesSha256)
+      throw new Error(
+        `Index entries changed: expected ${options.expectedIndexEntriesSha256}, found ${indexEntriesSha256Value}.`
+      );
+  } else if (options.preserveMatchingWorktree || options.preserveDivergentWorktree || options.preserveStagedWorktree) {
+    if (!status.length) throw new Error('Preserve mode requires dirty work that must remain in the worktree.');
+    const flaggedIndexEntries = gitBuffer(['ls-files', '-v', '-z'], root)
+      .toString('utf8')
+      .split('\0')
+      .filter((entry) => /^[a-z] /.test(entry) || entry.startsWith('S '));
+    if (flaggedIndexEntries.length)
+      throw new Error(
+        'Index contains assume-unchanged or skip-worktree paths; tracked file comparison is not reliable.'
+      );
+    const staged = gitBuffer(['diff', '--cached', '--name-only', '-z', 'HEAD', '--'], root);
+    const unstaged = gitBuffer(
+      ['diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', '--'],
+      root
+    );
+    if (options.preserveStagedWorktree) {
+      if (!staged.length) throw new Error('Staged preserve mode requires at least one staged path relative to HEAD.');
+      if (unstaged.length)
+        throw new Error(
+          `Staged preserve mode refuses unstaged tracked changes (${nulDelimitedPaths(unstaged).length} path(s)).`
+        );
+      indexEntriesSha256Value = indexEntriesSha256(root);
+      if (options.expectedIndexEntriesSha256 && indexEntriesSha256Value !== options.expectedIndexEntriesSha256)
+        throw new Error(
+          `Index entries changed: expected ${options.expectedIndexEntriesSha256}, found ${indexEntriesSha256Value}.`
+        );
+    } else if (staged.length) {
+      throw new Error(
+        `Index has staged changes; this preserve mode requires the index to match HEAD (${nulDelimitedPaths(staged).length} path(s)).`
+      );
+    }
     trackedDiffPaths = nulDelimitedPaths(
       gitBuffer(
         ['diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', autoMergeTree, '--'],
@@ -333,6 +442,19 @@ function inspect(cwd, options) {
           'Divergent preserve mode requires the same unstaged tracked path to differ from both HEAD and AUTO_MERGE.'
         );
     }
+    // `git write-tree` creates an object, so staged-index anchoring is deferred
+    // to apply. Preflight remains read-only and pins the exact stage entries.
+  } else {
+    if (status.length) throw new Error('Worktree is not clean; preserve its changes before recovery.');
+    if (autoMergeTree !== headTree)
+      throw new Error(`AUTO_MERGE tree differs from HEAD^{tree}: ${autoMergeTree} != ${headTree}.`);
+  }
+  if (
+    options.preserveMatchingWorktree ||
+    options.preserveDivergentWorktree ||
+    options.preserveCleanWorktree ||
+    options.preserveStagedWorktree
+  ) {
     worktreeContentSha256 = worktreeContentStateSha256(root);
     if (options.expectedWorktreeContentSha256 && worktreeContentSha256 !== options.expectedWorktreeContentSha256)
       throw new Error(
@@ -345,10 +467,6 @@ function inspect(cwd, options) {
         `Recovery ref ${recoveryRef} points to ${existingRecoveryRef}, not AUTO_MERGE tree ${autoMergeTree}.`
       );
     recoveryRefExists = existingRecoveryRef === autoMergeTree;
-  } else {
-    if (status.length) throw new Error('Worktree is not clean; preserve its changes before recovery.');
-    if (autoMergeTree !== headTree)
-      throw new Error(`AUTO_MERGE tree differs from HEAD^{tree}: ${autoMergeTree} != ${headTree}.`);
   }
 
   return {
@@ -361,10 +479,13 @@ function inspect(cwd, options) {
     autoMergeTree,
     worktreeStatusSha256,
     worktreeContentSha256,
+    indexEntriesSha256: indexEntriesSha256Value,
     recoveryRef,
     recoveryRefExists,
     preserveMatchingWorktree: options.preserveMatchingWorktree,
     preserveDivergentWorktree: options.preserveDivergentWorktree,
+    preserveCleanWorktree: options.preserveCleanWorktree,
+    preserveStagedWorktree: options.preserveStagedWorktree,
     trackedDiffCount: trackedDiffPaths.length,
   };
 }
@@ -378,15 +499,23 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
         ? 'PRESERVING-WIP PREFLIGHT'
         : proof.preserveDivergentWorktree
           ? 'PRESERVING-DIVERGENT-WIP PREFLIGHT'
-          : 'SAFE PREFLIGHT ONLY';
-      const detail =
-        proof.preserveMatchingWorktree || proof.preserveDivergentWorktree
-          ? ` AUTO_MERGE tree=${proof.autoMergeTree} recovery-ref=${proof.recoveryRef} worktree-status-sha256=${proof.worktreeStatusSha256} worktree-content-sha256=${proof.worktreeContentSha256}${proof.preserveDivergentWorktree ? ` tracked-diff-paths=${proof.trackedDiffCount}` : ''}.`
-          : ` AUTO_MERGE tree=${proof.autoMergeTree}.`;
+          : proof.preserveCleanWorktree
+            ? 'PRESERVING-CLEAN-WORKTREE PREFLIGHT'
+            : proof.preserveStagedWorktree
+              ? 'PRESERVING-STAGED-WIP PREFLIGHT'
+              : 'SAFE PREFLIGHT ONLY';
+      const preserveWorktree =
+        proof.preserveMatchingWorktree ||
+        proof.preserveDivergentWorktree ||
+        proof.preserveCleanWorktree ||
+        proof.preserveStagedWorktree;
+      const detail = preserveWorktree
+        ? ` AUTO_MERGE tree=${proof.autoMergeTree} recovery-ref=${proof.recoveryRef} worktree-status-sha256=${proof.worktreeStatusSha256} worktree-content-sha256=${proof.worktreeContentSha256}${proof.preserveDivergentWorktree ? ` tracked-diff-paths=${proof.trackedDiffCount}` : ''}${proof.preserveCleanWorktree || proof.preserveStagedWorktree ? ` index-entries-sha256=${proof.indexEntriesSha256}` : ''}.`
+        : ` AUTO_MERGE tree=${proof.autoMergeTree}.`;
       write(
         `${kind}: branch=${proof.branch} HEAD=${proof.head}.${detail}\n` +
-          (proof.preserveMatchingWorktree || proof.preserveDivergentWorktree
-            ? 'No files or refs changed. To apply, repeat with this exact --expected-head and all three worktree pins from this output, --apply, and --confirm-owner-stopped; recovery creates or verifies the durable tree ref, then removes only AUTO_MERGE.'
+          (preserveWorktree
+            ? `No files or refs changed. To apply, repeat with this exact --expected-head and all three worktree pins from this output${proof.preserveCleanWorktree || proof.preserveStagedWorktree ? ' plus --expected-index-entries-sha256' : ''}, --apply, and --confirm-owner-stopped; recovery creates or verifies the durable tree ref${proof.preserveStagedWorktree ? ' and staged-index tree ref' : ''}, then removes only AUTO_MERGE.`
             : 'No files changed. After confirming the worktree owner has stopped, rerun with --apply --confirm-owner-stopped.')
       );
       return 0;
@@ -396,6 +525,7 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
     // predicate and the marker identity immediately before the marker mutation.
     const initialProof = inspect(cwd, options);
     const recovery = ensureAutoMergeRecoveryRef(cwd, initialProof);
+    const stagedIndexRecovery = ensureStagedIndexRecoveryRef(cwd, initialProof);
     proof = inspect(cwd, options);
     if (
       proof.markerDev !== initialProof.markerDev ||
@@ -404,7 +534,9 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
       proof.head !== initialProof.head ||
       proof.worktreeStatusSha256 !== initialProof.worktreeStatusSha256 ||
       proof.worktreeContentSha256 !== initialProof.worktreeContentSha256 ||
-      (recovery && readRefObjectId(cwd, recovery.name) !== proof.autoMergeTree)
+      proof.indexEntriesSha256 !== initialProof.indexEntriesSha256 ||
+      (recovery && readRefObjectId(cwd, recovery.name) !== proof.autoMergeTree) ||
+      (stagedIndexRecovery && readRefObjectId(cwd, stagedIndexRecovery.name) !== stagedIndexRecovery.tree)
     )
       throw new Error(
         'AUTO_MERGE, its durable tree ref, or the pinned worktree changed after preflight; refusing to remove the marker.'
@@ -423,16 +555,27 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
     unlinkSync(proof.marker);
     const headAfter = git(['rev-parse', '--verify', 'HEAD'], cwd).toLowerCase();
     const stagedAfter = gitBuffer(['diff', '--cached', '--name-only', '-z', 'HEAD', '--'], cwd);
+    const indexEntriesAfter =
+      proof.preserveStagedWorktree || proof.preserveCleanWorktree ? indexEntriesSha256(cwd) : null;
     const statusAfter = statusSha256(cwd);
     const contentAfter =
-      proof.preserveMatchingWorktree || proof.preserveDivergentWorktree ? worktreeContentStateSha256(cwd) : null;
+      proof.preserveMatchingWorktree ||
+      proof.preserveDivergentWorktree ||
+      proof.preserveCleanWorktree ||
+      proof.preserveStagedWorktree
+        ? worktreeContentStateSha256(cwd)
+        : null;
     const recoveryRefAfter = recovery ? readRefObjectId(cwd, recovery.name) : null;
+    const stagedIndexRefAfter = stagedIndexRecovery ? readRefObjectId(cwd, stagedIndexRecovery.name) : null;
     if (
       headAfter !== proof.head ||
-      stagedAfter.length ||
+      (proof.preserveStagedWorktree || proof.preserveCleanWorktree
+        ? indexEntriesAfter !== proof.indexEntriesSha256
+        : stagedAfter.length > 0) ||
       statusAfter !== proof.worktreeStatusSha256 ||
       contentAfter !== proof.worktreeContentSha256 ||
-      (recovery && recoveryRefAfter !== proof.autoMergeTree)
+      (recovery && recoveryRefAfter !== proof.autoMergeTree) ||
+      (stagedIndexRecovery && stagedIndexRefAfter !== stagedIndexRecovery.tree)
     )
       throw new Error(
         'AUTO_MERGE was removed, but the worktree changed concurrently; recovery did not edit files or the index.'
@@ -442,7 +585,11 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
         ? `Removed orphan AUTO_MERGE from ${proof.branch}; tracked work matched the marker; ${recovery.created ? 'created' : 'verified'} durable tree ref ${recovery.name}; HEAD, index, and worktree files were unchanged.`
         : proof.preserveDivergentWorktree
           ? `Removed orphan AUTO_MERGE from ${proof.branch}; divergent tracked work was preserved; ${recovery.created ? 'created' : 'verified'} durable tree ref ${recovery.name}; HEAD, index, and worktree files were unchanged.`
-          : `Removed stale AUTO_MERGE from ${proof.branch}; HEAD and index were unchanged.`
+          : proof.preserveCleanWorktree
+            ? `Removed orphan AUTO_MERGE from ${proof.branch}; clean worktree and index were preserved; ${recovery.created ? 'created' : 'verified'} durable tree ref ${recovery.name}; HEAD, index entries, and worktree files were unchanged.`
+            : proof.preserveStagedWorktree
+              ? `Removed orphan AUTO_MERGE from ${proof.branch}; staged work was preserved; ${recovery.created ? 'created' : 'verified'} marker-tree ref ${recovery.name}; ${stagedIndexRecovery.created ? 'created' : 'verified'} staged-index ref ${stagedIndexRecovery.name}; HEAD, index entries, and worktree files were unchanged.`
+              : `Removed stale AUTO_MERGE from ${proof.branch}; HEAD and index were unchanged.`
     );
     return 0;
   } catch (error) {

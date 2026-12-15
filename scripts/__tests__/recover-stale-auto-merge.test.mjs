@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -222,6 +223,100 @@ describe('recover-stale-auto-merge', () => {
     expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
   });
 
+  it('anchors a mismatched marker tree while preserving an otherwise clean worktree and index', () => {
+    const root = repo();
+    const { head, marker } = makeMarker(root);
+    const trackedPath = join(root, 'tracked.txt');
+    writeFileSync(trackedPath, 'marker tree content\n');
+    git(root, 'add', 'tracked.txt');
+    const autoMergeTree = git(root, 'write-tree');
+    git(root, 'reset', '--hard', head);
+    writeFileSync(marker, `${autoMergeTree}\n`);
+
+    const statusBefore = git(root, 'status', '--porcelain=v2', '-z');
+    const indexBefore = git(root, 'ls-files', '--stage', '-z');
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-clean-worktree']);
+    const recoveryRef = `refs/recovery/auto-merge/${head}/${autoMergeTree}`;
+    const statusPin = preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)?.[1];
+    const contentPin = preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)?.[1];
+    const indexEntriesPin = preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)?.[1];
+
+    expect(preflight.status, preflight.stdout).toBe(0);
+    expect(preflight.stdout).toContain('PRESERVING-CLEAN-WORKTREE PREFLIGHT');
+    expect(preflight.stdout).toContain(`AUTO_MERGE tree=${autoMergeTree}`);
+    expect(preflight.stdout).toContain(`recovery-ref=${recoveryRef}`);
+    expect(statusPin).toBeTruthy();
+    expect(contentPin).toBeTruthy();
+    expect(indexEntriesPin).toBeTruthy();
+    expect(git(root, 'for-each-ref', '--format=%(objectname)', recoveryRef)).toBe('');
+    expect(git(root, 'status', '--porcelain=v2', '-z')).toBe(statusBefore);
+    expect(git(root, 'ls-files', '--stage', '-z')).toBe(indexBefore);
+    expect(existsSync(marker)).toBe(true);
+
+    const applied = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-clean-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      statusPin,
+      '--expected-worktree-content-sha256',
+      contentPin,
+      '--expected-index-entries-sha256',
+      indexEntriesPin,
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+
+    expect(applied.status, applied.stdout).toBe(0);
+    expect(applied.stdout).toContain('clean worktree and index were preserved');
+    expect(applied.stdout).toContain(`durable tree ref ${recoveryRef}`);
+    expect(existsSync(marker)).toBe(false);
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(root, 'status', '--porcelain=v2', '-z')).toBe(statusBefore);
+    expect(git(root, 'ls-files', '--stage', '-z')).toBe(indexBefore);
+    expect(git(root, 'for-each-ref', '--format=%(objectname)', recoveryRef)).toBe(autoMergeTree);
+    expect(readFileSync(trackedPath, 'utf8')).toBe('tracked\n');
+  });
+
+  it('refuses clean-marker recovery when worktree changes after preflight', () => {
+    const root = repo();
+    const { head, marker } = makeMarker(root);
+    writeFileSync(join(root, 'tracked.txt'), 'marker tree content\n');
+    git(root, 'add', 'tracked.txt');
+    const autoMergeTree = git(root, 'write-tree');
+    git(root, 'reset', '--hard', head);
+    writeFileSync(marker, `${autoMergeTree}\n`);
+
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-clean-worktree']);
+    const statusPin = preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)?.[1];
+    const contentPin = preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)?.[1];
+    const indexEntriesPin = preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)?.[1];
+    writeFileSync(join(root, 'tracked.txt'), 'new work after preflight\n');
+
+    const applied = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-clean-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      statusPin,
+      '--expected-worktree-content-sha256',
+      contentPin,
+      '--expected-index-entries-sha256',
+      indexEntriesPin,
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+
+    expect(applied.status).toBe(1);
+    expect(applied.stdout).toContain('Worktree status changed');
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('new work after preflight\n');
+  });
+
   it('removes only the marker when tracked WIP matches AUTO_MERGE and pins the dirty worktree', () => {
     const root = repo();
     const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
@@ -337,6 +432,130 @@ describe('recover-stale-auto-merge', () => {
     expect(git(root, 'status', '--short')).toBe(statusBefore);
     expect(readFileSync(trackedPath, 'utf8')).toBe('divergent tracked work\n');
     expect(readFileSync(untrackedPath, 'utf8')).toBe('preserved untracked work\n');
+  });
+
+  it('anchors and preserves staged work with exact index-entry pins', () => {
+    const root = repo();
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    const trackedPath = join(root, 'tracked.txt');
+    git(root, 'add', 'tracked.txt');
+    const stagedTreeBefore = git(root, 'write-tree');
+    const indexEntriesBefore = git(root, 'ls-files', '--stage', '-z');
+    const statusBefore = git(root, 'status', '--short');
+
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    const markerRef = `refs/recovery/auto-merge/${head}/${autoMergeTree}`;
+    const stagedIndexRef = `refs/recovery/auto-merge-index/${head}/${stagedTreeBefore}`;
+    expect(preflight.status, preflight.stdout).toBe(0);
+    expect(preflight.stdout).toContain('PRESERVING-STAGED-WIP PREFLIGHT');
+    expect(preflight.stdout).toContain(`AUTO_MERGE tree=${autoMergeTree}`);
+    const statusPin = preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)?.[1];
+    const contentPin = preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)?.[1];
+    const indexEntriesPin = preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)?.[1];
+    expect(statusPin).toBeTruthy();
+    expect(contentPin).toBeTruthy();
+    expect(indexEntriesPin).toBeTruthy();
+    expect(indexEntriesPin).toBe(createHash('sha256').update(indexEntriesBefore).digest('hex'));
+    expect(git(root, 'for-each-ref', '--format=%(refname)', 'refs/recovery/auto-merge')).toBe('');
+    expect(git(root, 'for-each-ref', '--format=%(refname)', 'refs/recovery/auto-merge-index')).toBe('');
+    expect(existsSync(marker)).toBe(true);
+
+    const missingIndexPin = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-staged-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      statusPin,
+      '--expected-worktree-content-sha256',
+      contentPin,
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(missingIndexPin.status).toBe(1);
+    expect(missingIndexPin.stdout).toContain('--expected-index-entries-sha256');
+    expect(existsSync(marker)).toBe(true);
+
+    const applied = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-staged-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      statusPin,
+      '--expected-worktree-content-sha256',
+      contentPin,
+      '--expected-index-entries-sha256',
+      indexEntriesPin,
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(applied.status, applied.stdout).toBe(0);
+    expect(applied.stdout).toContain('staged work was preserved');
+    expect(applied.stdout).toContain(markerRef);
+    expect(applied.stdout).toContain(stagedIndexRef);
+    expect(existsSync(marker)).toBe(false);
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(root, 'write-tree')).toBe(stagedTreeBefore);
+    expect(git(root, 'ls-files', '--stage', '-z')).toBe(indexEntriesBefore);
+    expect(git(root, 'status', '--short')).toBe(statusBefore);
+    expect(git(root, 'for-each-ref', '--format=%(objectname)', markerRef)).toBe(autoMergeTree);
+    expect(git(root, 'for-each-ref', '--format=%(objectname)', stagedIndexRef)).toBe(stagedTreeBefore);
+    expect(readFileSync(trackedPath, 'utf8')).toBe('preserved tracked work\n');
+    expect(readFileSync(join(root, 'untracked.txt'), 'utf8')).toBe('preserved untracked work\n');
+  });
+
+  it('refuses staged recovery when index entries change after preflight', () => {
+    const root = repo();
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    const statusPin = preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)?.[1];
+    const contentPin = preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)?.[1];
+    const indexEntriesPin = preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)?.[1];
+    expect(preflight.status).toBe(0);
+    expect(indexEntriesPin).toBeTruthy();
+
+    writeFileSync(join(root, 'tracked.txt'), 'new staged work after preflight\n');
+    git(root, 'add', 'tracked.txt');
+    const changedPreflight = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    const changedStatusPin = changedPreflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)?.[1];
+    const changedContentPin = changedPreflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)?.[1];
+    expect(changedPreflight.status).toBe(0);
+    const result = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-staged-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      changedStatusPin,
+      '--expected-worktree-content-sha256',
+      changedContentPin,
+      '--expected-index-entries-sha256',
+      indexEntriesPin,
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Index entries changed');
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('new staged work after preflight\n');
+  });
+
+  it('refuses staged recovery when tracked files also have unstaged changes', () => {
+    const root = repo();
+    const { head, marker } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    writeFileSync(join(root, 'tracked.txt'), 'unstaged modification\n');
+
+    const result = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('refuses unstaged tracked changes');
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('unstaged modification\n');
   });
 
   it('refuses divergent preserve mode when the worktree status changes after preflight', () => {
