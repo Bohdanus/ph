@@ -332,6 +332,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/mutation-fixture.test.mjs': 1,
       'scripts/__tests__/path-identity.test.mjs': 3,
       'scripts/__tests__/ph-lock.test.mjs': 11,
+      'scripts/__tests__/protection-profile.test.mjs': 1,
       'scripts/__tests__/publish-main-ssh.test.mjs': 3,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
