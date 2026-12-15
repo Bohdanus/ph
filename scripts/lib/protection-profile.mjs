@@ -157,7 +157,14 @@ export function readProfile(cwd) {
     optional: true,
   });
   const scope = enabled === 'true' ? '--worktree' : location.primary ? '--local' : '--worktree';
-  const read = (key) => gitAt(location.root, ['config', scope, '--get', key], { optional: true });
+  const read = (key) => {
+    const value = gitAt(location.root, ['config', scope, '--get', key], { optional: true });
+    if (value !== null) return value;
+    // Existing primary profiles predate worktreeConfig and live in the common
+    // config. Keep them readable after the extension is enabled; linked
+    // worktrees must not inherit the primary's common profile.
+    return location.primary ? gitAt(location.root, ['config', '--local', '--get', key], { optional: true }) : null;
+  };
   const mode = enabled !== 'true' && !location.primary ? null : read('ph.protectionProfile');
   if (mode === null) {
     if (

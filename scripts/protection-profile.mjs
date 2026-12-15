@@ -100,7 +100,17 @@ function checkPrivateHooks(dir, mode, omitted) {
 
 function installHumanProfile(
   loc,
-  { previousHooksPath, previousProfile, privateDir, noHooksDir, manifestPath, scope, previousManifest = null }
+  {
+    previousHooksPath,
+    previousProfile,
+    rollbackHooksPath = previousHooksPath,
+    rollbackProfile = previousProfile,
+    privateDir,
+    noHooksDir,
+    manifestPath,
+    scope,
+    previousManifest = null,
+  }
 ) {
   try {
     rmSync(noHooksDir, { recursive: true, force: true });
@@ -115,14 +125,22 @@ function installHumanProfile(
       hooksDir: noHooksDir,
     };
     writeAtomic(manifestPath, JSON.stringify(manifest) + '\n', 0o600);
-    setConfig(loc.root, scope, 'core.hooksPath', noHooksDir);
+    // Set the profile before the hooks path so an interrupt leaves a human
+    // manifest whose active path still fails closed (identity mismatch)
+    // instead of a disabled hooks path with an old profile.
     setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
+    setConfig(loc.root, scope, 'core.hooksPath', noHooksDir);
     return readProfile(loc.root);
   } catch (error) {
+    // Restore the effective configuration before reverting the manifest. If a
+    // rollback step fails or the process is interrupted, a human manifest with
+    // restored settings fails closed instead of leaving hooks disabled
+    // silently. For linked -> human the rollback is the linked active state,
+    // while the manifest records the pre-linked values for a later nohuman.
+    setConfig(loc.root, scope, 'core.hooksPath', rollbackHooksPath);
+    setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
     if (previousManifest === null) rmSync(manifestPath, { force: true });
     else writeAtomic(manifestPath, previousManifest, 0o600);
-    setConfig(loc.root, scope, 'core.hooksPath', previousHooksPath);
-    setConfig(loc.root, scope, 'ph.protectionProfile', previousProfile);
     rmSync(noHooksDir, { recursive: true, force: true });
     throw error;
   }
@@ -190,6 +208,10 @@ export function changeProfile(cwd, action, omitted = []) {
         const installed = installHumanProfile(loc, {
           previousHooksPath: current.manifest.previousHooksPath,
           previousProfile: current.manifest.previousProfile,
+          // Roll back to the linked active state, not the pre-linked values;
+          // the human manifest records the pre-linked values for nohuman.
+          rollbackHooksPath: current.hooksDir,
+          rollbackProfile: 'linked',
           privateDir,
           noHooksDir,
           manifestPath,

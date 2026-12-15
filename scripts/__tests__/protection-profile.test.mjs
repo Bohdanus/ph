@@ -266,6 +266,34 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
   });
 
+  it('restores the pre-linked profile after converting linked to human and back', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
+    expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
+    expect(status(task).mode).toBe('linked');
+    expect(f.provision(['human'], task).status).toBe(0);
+    expect(status(task).mode).toBe('human');
+    writeFileSync(join(task, 'task'), 'human');
+    f.ok('git', ['add', 'task'], task);
+    f.ok('git', ['commit', '-m', 'no chat'], task);
+    expect(f.provision(['nohuman'], task, {}, true).status).toBe(0);
+    expect(status(task).mode).toBe('strict');
+    writeFileSync(join(task, 'task2'), 'strict');
+    f.ok('git', ['add', 'task2'], task);
+    expect(f.run('git', ['commit', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  it('keeps a pre-worktreeConfig primary profile readable after the extension is enabled', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'strict'], f.repo);
+    expect(f.provision(['linked', 'pre-commit'], f.repo).status).not.toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('strict');
+  });
+
   it('allows human to override native hooks but rejects symlinked or invalid profiles', () => {
     const f = fixture();
     const hook = join(f.repo, '.git', 'hooks', 'pre-commit');
