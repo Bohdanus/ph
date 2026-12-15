@@ -399,6 +399,19 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.provision(['nohuman']).status).toBe(0);
   });
 
+  it('refuses a modified manifest that would restore an unmanaged hooks path', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    expect(f.provision(['human']).status).toBe(0);
+    const path = join(realpathSync(join(f.repo, '.git')), 'ph-protection-profile.json');
+    const manifest = JSON.parse(readFileSync(path, 'utf8'));
+    manifest.previousHooksPath = join(f.root, 'unmanaged');
+    writeFileSync(path, JSON.stringify(manifest));
+    expect(f.provision(['nohuman']).status).not.toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('human');
+    expect(existsSync(path)).toBe(true);
+  });
+
   it('refuses human when the effective hooks path is a custom shared path', () => {
     const f = fixture();
     f.ok('npm', ['run', 'prepare']);

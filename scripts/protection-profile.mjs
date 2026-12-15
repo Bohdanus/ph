@@ -111,7 +111,7 @@ function resetNoHooksDir(noHooksDir) {
   if (existsSync(noHooksDir)) {
     if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
     if (readdirSync(noHooksDir).length !== 0) throw new Error('unowned ph-no-hooks directory requires review');
-    rmSync(noHooksDir, { recursive: true, force: true });
+    return;
   }
   mkdirSync(noHooksDir, { mode: 0o700 });
 }
@@ -159,13 +159,20 @@ function installHumanProfile(
     setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
     if (previousManifest === null) rmSync(manifestPath, { force: true });
     else writeAtomic(manifestPath, previousManifest, 0o600);
-    rmSync(noHooksDir, { recursive: true, force: true });
+    if (rollbackHooksPath !== noHooksDir) rmdirSync(noHooksDir);
     throw error;
   }
 }
 
 function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope }) {
   const { previousHooksPath, previousProfile } = current.manifest;
+  const managed = join(loc.commonDir, 'hooks-gate');
+  if (
+    ![null, 'strict', 'agent'].includes(previousProfile) ||
+    (previousHooksPath !== null && previousHooksPath !== managed)
+  ) {
+    throw new Error('invalid previous protection settings; manual review required');
+  }
   // The original standalone profile stored both keys in the common config and
   // used ph-profile-hooks. New profiles save only worktree-scope values, so
   // removing an override lets subsequent common-config changes propagate.
@@ -220,7 +227,6 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
     if (restoredEffective === null) {
       setConfig(loc.root, restoreScope, 'core.hooksPath', join(loc.commonDir, 'hooks-gate'));
     }
-    const managed = join(loc.commonDir, 'hooks-gate');
     const result =
       restoredEffective === null || restoredEffective === managed
         ? spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' })
