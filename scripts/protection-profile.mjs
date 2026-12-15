@@ -110,8 +110,7 @@ function checkPrivateHooks(dir, mode, omitted) {
 function resetNoHooksDir(noHooksDir) {
   if (existsSync(noHooksDir)) {
     if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
-    if (readdirSync(noHooksDir).length !== 0) throw new Error('unowned ph-no-hooks directory requires review');
-    return;
+    throw new Error('unowned ph-no-hooks directory requires review');
   }
   mkdirSync(noHooksDir, { mode: 0o700 });
 }
@@ -159,7 +158,13 @@ function installHumanProfile(
     setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
     if (previousManifest === null) rmSync(manifestPath, { force: true });
     else writeAtomic(manifestPath, previousManifest, 0o600);
-    if (rollbackHooksPath !== noHooksDir) rmdirSync(noHooksDir);
+    if (rollbackHooksPath !== noHooksDir) {
+      try {
+        rmdirSync(noHooksDir);
+      } catch (cleanupError) {
+        console.error('could not remove managed hook directory: ' + cleanupError.message);
+      }
+    }
     throw error;
   }
 }
@@ -169,7 +174,8 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
   const managed = join(loc.commonDir, 'hooks-gate');
   if (
     ![null, 'strict', 'agent'].includes(previousProfile) ||
-    (previousHooksPath !== null && previousHooksPath !== managed)
+    (previousHooksPath !== null &&
+      (typeof previousHooksPath !== 'string' || !samePath(resolve(loc.root, previousHooksPath), managed)))
   ) {
     throw new Error('invalid previous protection settings; manual review required');
   }
