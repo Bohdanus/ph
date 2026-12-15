@@ -179,6 +179,13 @@ describe('createAirbrushEmitter', () => {
 });
 
 describe('createAirbrushEmitter debt stays finite (PEWORK-371)', () => {
+  it('does not carry a negative rounding residue into the next interval', () => {
+    const emitter = createAirbrushEmitter({ intervalMs: 0.1 });
+    expect(emitter.accumulate(1.7)).toBe(8);
+    expect(emitter.debt()).toBe(0);
+    expect(emitter.accumulate(0.1)).toBe(1);
+    expect(emitter.debt()).toBe(0);
+  });
   const CAP = AIRBRUSH_MAX_DABS_PER_FRAME;
   /** The effective interval the emitter derives from an option (the same rule as the module). */
   const effective = (intervalMs: number) =>
@@ -186,8 +193,7 @@ describe('createAirbrushEmitter debt stays finite (PEWORK-371)', () => {
   const sound = (emitter: ReturnType<typeof createAirbrushEmitter>, interval: number, label: string) => {
     const debt = emitter.debt();
     expect(Number.isFinite(debt), `${label}: debt ${debt}`).toBe(true);
-    // The leftover is always less than one interval (a hair negative from rounding is the existing behaviour).
-    expect(debt, label).toBeGreaterThan(-interval);
+    expect(debt, label).toBeGreaterThanOrEqual(0);
     expect(debt, label).toBeLessThan(interval);
   };
 
