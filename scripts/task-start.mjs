@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 
-import { ensureOwnerRecord, currentGitDir, currentBranch } from './lib/ownership/index.mjs';
+import { ensureOwnerRecord, readOwnerRecord, currentGitDir, currentBranch } from './lib/ownership/index.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import {
   convergeCheckout,
@@ -216,6 +216,85 @@ function assertDesignationUnchanged(resolveDesignation, repoRoot, expected) {
   }
 }
 
+// The lock handle may return after sending SIGTERM without observing keeper
+// exit. Probe the single land slot with the same nonblocking keeper protocol.
+// A busy or unreadable slot is inconclusive, including when another owner wins it.
+async function confirmLandReleased(repoRoot) {
+  try {
+    const commonDir = git(repoRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+    const lockRoot = process.env.PH_LOCK_DIR ? resolve(process.env.PH_LOCK_DIR) : join(commonDir, 'ph-locks');
+    const slot = join(lockRoot, 'land-0.lock');
+    const keeper = join(import.meta.dirname, 'lib', 'ph-lock', 'keeper.pl');
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const probe = run('perl', [keeper, '--probe', slot], { cwd: repoRoot, timeout: 5_000 });
+      if (probe.status === 0 && probe.stdout.trim() === 'STALE') return true;
+      if (attempt < 2) await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    }
+  } catch {
+    // An unavailable probe cannot confirm release.
+  }
+  return false;
+}
+
+// A failed setup may have left a real worktree behind. Only report facts that
+// can be rechecked against Git's registration and the private owner record.
+function partialReceipt(repoRoot, progress, host, nativeChatId) {
+  const { worktreePath, branch } = progress;
+  if (!worktreePath || !branch) return null;
+  try {
+    const stat = lstatSync(worktreePath);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    const path = realpathSync(worktreePath);
+    const record = currentWorktrees(repoRoot).find(
+      (entry) =>
+        !entry.prunable && !entry.bare && entry.branch === 'refs/heads/' + branch && sameExistingPath(entry.path, path)
+    );
+    if (!record || currentBranch(path) !== branch) return null;
+    const headSha = git(path, 'rev-parse', '--verify', 'HEAD^{commit}');
+    if (record.head !== headSha) return null;
+    let owner = null;
+    let ownerStatus = 'unknown';
+    try {
+      const existing = readOwnerRecord(currentGitDir(path), { worktreePath: path, branch });
+      ownerStatus = existing ? 'verified' : 'absent';
+      if (existing) {
+        owner = {
+          id: existing.id,
+          host: existing.host,
+          matchesRequestedOwner:
+            nativeChatId !== null && existing.host === host && existing.nativeChatId === nativeChatId,
+        };
+      }
+    } catch {
+      // An unreadable or invalid record cannot authorize a retry.
+    }
+    return {
+      worktreePath: path,
+      branch,
+      baseSha: progress.created ? progress.baseSha : null,
+      requestedBaseSha: progress.baseSha,
+      headSha,
+      ownerStatus,
+      owner,
+      completedStages: [...progress.completed],
+      nextAction: owner?.matchesRequestedOwner ? 'retry-exact-worktree-with-same-owner' : 'preserve-for-actual-owner',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export class TaskProvisionError extends Error {
+  constructor(error, stage, receipt) {
+    super(error instanceof Error ? error.message : String(error), { cause: error });
+    this.name = 'TaskProvisionError';
+    if (error && typeof error === 'object' && 'code' in error) this.code = error.code;
+    this.stage = stage;
+    this.receipt = receipt;
+    this.releaseError = null;
+  }
+}
+
 export async function provisionTask({
   cwd = process.cwd(),
   slug = null,
@@ -228,6 +307,7 @@ export async function provisionTask({
   install = installHooks,
   installDeps = installDependencies,
   acquireLock = acquirePhLock,
+  verifyRelease = confirmLandReleased,
   resolveDesignation = resolvePaths,
 } = {}) {
   assertSupportedPlatform({ commandName: 'task:start' });
@@ -247,6 +327,15 @@ export async function provisionTask({
   }
 
   let result;
+  let primaryFailure = null;
+  const progress = {
+    stage: 'preflight',
+    worktreePath: null,
+    branch: null,
+    baseSha: null,
+    created: false,
+    completed: [],
+  };
   try {
     // Recovery may replace the registered main checkout while this task:start
     // invocation waits for the land lane. Resolve its path only after the lock
@@ -276,6 +365,7 @@ export async function provisionTask({
     // ensureMainReady and the container setup above run git; confirm the designation is still the one we resolved before creating anything.
     assertDesignationUnchanged(resolveDesignation, repoRoot, designation);
     const baseSha = resolveBaseSha(repoRoot, base, mainSha);
+    progress.baseSha = baseSha;
     const records = currentWorktrees(repoRoot);
     let worktreePath;
     let branch;
@@ -292,11 +382,13 @@ export async function provisionTask({
       if (!record.branch || record.branch === 'refs/heads/main')
         throw new Error('--adopt requires a non-main branch worktree');
       branch = record.branch.slice('refs/heads/'.length);
+      Object.assign(progress, { stage: 'worktree', worktreePath, branch });
     } else {
       const date = now.toISOString().slice(0, 10).replace(/-/g, '');
       branch = 'task/' + slug + '-' + date;
       const parent = join(worktreeRoot, '.kilo', 'worktrees');
       worktreePath = join(parent, slug);
+      Object.assign(progress, { stage: 'worktree', worktreePath, branch });
       if (existsSync(worktreePath)) {
         const metadata = lstatSync(worktreePath);
         if (!metadata.isDirectory() || metadata.isSymbolicLink())
@@ -312,25 +404,47 @@ export async function provisionTask({
           throw new Error('task path already exists but is not a registered task worktree for this slug');
         }
         branch = record.branch.slice('refs/heads/'.length);
+        progress.branch = branch;
       } else {
-        const createdWorktree = run('git', ['worktree', 'add', '-b', branch, worktreePath, baseSha], { cwd: repoRoot });
+        const createdWorktree = run('git', ['worktree', 'add', '-b', branch, worktreePath, baseSha], {
+          cwd: repoRoot,
+        });
         if (createdWorktree.status !== 0)
           throw new Error((createdWorktree.stderr || createdWorktree.stdout || 'git worktree add failed').trim());
         created = true;
+        progress.created = true;
       }
     }
 
     const canonicalWorktree = realpathSync(worktreePath);
     const worktreeBranch = currentBranch(canonicalWorktree);
+    if (worktreeBranch !== branch) throw new Error('worktree branch changed during provisioning');
+    progress.completed.push('worktree');
+    progress.stage = 'owner';
+    const worktreeGitDir = currentGitDir(canonicalWorktree);
+    if (!created) {
+      const existingOwner = readOwnerRecord(worktreeGitDir, { worktreePath: canonicalWorktree, branch });
+      if (!existingOwner && adopt === null) {
+        throw new Error('existing task worktree has no verified owner record; preserve it for explicit recovery');
+      }
+      if (existingOwner && (!nativeChatId || !existingOwner.nativeChatId)) {
+        throw new Error('existing task worktree has no verifiable chat identity; preserve it for its actual owner');
+      }
+    }
     const owner = ensureOwnerRecord({
       worktreePath: canonicalWorktree,
-      gitDir: currentGitDir(canonicalWorktree),
+      gitDir: worktreeGitDir,
       branch: worktreeBranch,
       host,
       nativeChatId,
       now,
     });
+    if (owner.host !== host || owner.nativeChatId !== nativeChatId)
+      throw new Error('owner record does not match the requested chat');
+    progress.completed.push('owner');
+    progress.stage = 'hooks';
     const hookOutput = install(canonicalWorktree);
+    progress.completed.push('hooks');
     result = {
       ok: true,
       worktreePath: canonicalWorktree,
@@ -343,12 +457,38 @@ export async function provisionTask({
       dependencies: deps,
       hookOutput,
     };
+    progress.stage = 'lock-release';
+  } catch (error) {
+    primaryFailure = new TaskProvisionError(
+      error,
+      progress.stage,
+      partialReceipt(repoRoot, progress, host, nativeChatId)
+    );
+    throw primaryFailure;
   } finally {
-    await lock.release();
+    try {
+      await lock.release();
+      if (!(await verifyRelease(repoRoot))) throw new Error('land lock release could not be confirmed');
+    } catch (error) {
+      const failure =
+        primaryFailure ??
+        new TaskProvisionError(error, 'lock-release', partialReceipt(repoRoot, progress, host, nativeChatId));
+      if (failure.receipt) failure.receipt.nextAction = 'preserve-until-land-lock-is-verified';
+      if (primaryFailure) {
+        failure.releaseError = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      } else {
+        throw failure;
+      }
+    }
   }
-
+  progress.completed.push('lock-released');
+  progress.stage = 'dependencies';
   // npm ci can take a long time; keep it outside the landing lane.
-  installDeps(result.worktreePath, deps);
+  try {
+    installDeps(result.worktreePath, deps);
+  } catch (error) {
+    throw new TaskProvisionError(error, progress.stage, partialReceipt(repoRoot, progress, host, nativeChatId));
+  }
   return result;
 }
 
@@ -387,7 +527,7 @@ const USAGE = [
   '',
 ].join('\n');
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), { provision = provisionTask } = {}) {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(USAGE);
     return 0;
@@ -400,7 +540,7 @@ export async function main(argv = process.argv.slice(2)) {
     return 2;
   }
   try {
-    const result = await provisionTask({
+    const result = await provision({
       ...options,
       nativeChatId: options.nativeChatId ?? process.env.PH_NATIVE_CHAT_ID ?? null,
     });
@@ -415,7 +555,25 @@ export async function main(argv = process.argv.slice(2)) {
     }
     return 0;
   } catch (error) {
-    process.stderr.write('task:start: ' + (error instanceof Error ? error.message : String(error)) + '\n');
+    const message = error instanceof Error ? error.message : String(error);
+    if (options.json) {
+      const failure = {
+        ok: false,
+        error: message.slice(0, 500),
+        stage: error instanceof TaskProvisionError ? error.stage : null,
+        receipt: error instanceof TaskProvisionError ? error.receipt : null,
+        ...(error instanceof TaskProvisionError && error.releaseError ? { releaseError: error.releaseError } : {}),
+      };
+      process.stdout.write(JSON.stringify(failure, null, 2) + '\n');
+    } else if (error instanceof TaskProvisionError && error.receipt) {
+      process.stderr.write(
+        'task:start: preserved worktree ' + error.receipt.worktreePath + ' (' + error.receipt.nextAction + ')\n'
+      );
+    }
+    if (!options.json && error instanceof TaskProvisionError && error.releaseError) {
+      process.stderr.write('task:start: land lock release: ' + error.releaseError + '\n');
+    }
+    process.stderr.write('task:start: ' + message + '\n');
     return 1;
   }
 }
