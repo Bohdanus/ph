@@ -34,6 +34,7 @@ function fixture() {
   ok('git', ['init', '-b', 'main', repo], root);
   cpSync(join(source, 'scripts'), join(repo, 'scripts'), { recursive: true });
   cpSync(join(source, '.husky'), join(repo, '.husky'), { recursive: true });
+  cpSync(join(source, '.gitattributes'), join(repo, '.gitattributes'));
   writeFileSync(
     join(repo, 'package.json'),
     JSON.stringify({
@@ -210,5 +211,18 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['worktree', 'move', main, moved]);
     expect(f.provision(['linked', 'pre-commit'], moved).status).not.toBe(0);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'status'], moved).status).toBe(0);
+  });
+
+  it('checks out managed hooks as LF with Git autocrlf enabled', () => {
+    const f = fixture();
+    f.ok('git', ['config', 'core.autocrlf', 'true']);
+    rmSync(join(f.repo, '.husky', 'pre-commit'));
+    rmSync(join(f.repo, '.husky', 'pre-push'));
+    f.ok('git', ['checkout-index', '--force', '--', '.husky/pre-commit', '.husky/pre-push']);
+    for (const name of ['pre-commit', 'pre-push']) {
+      expect(readFileSync(join(f.repo, '.husky', name), 'utf8')).not.toContain('\r');
+    }
+    expect(f.run('node', ['scripts/protection-profile.mjs', 'check-hooks', 'pre-commit', 'pre-push']).status).toBe(0);
+    expect(f.provision(['human']).status).toBe(0);
   });
 });
