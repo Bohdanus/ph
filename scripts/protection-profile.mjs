@@ -1,0 +1,229 @@
+#!/usr/bin/env node
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { dispatcher } from './lib/hook-dispatcher.mjs';
+import {
+  gitAt,
+  profileLocation,
+  readProfile,
+  realDirectory,
+  regularFile,
+  HOOK_NAMES,
+  VALIDATION_HOOKS,
+  profileHook,
+} from './lib/protection-profile.mjs';
+import { isEntryPoint } from './lib/entrypoint.mjs';
+import { samePath } from './lib/path-identity.mjs';
+
+function setConfig(root, scope, key, value) {
+  if (value === null) {
+    const current = gitAt(root, ['config', scope, '--get', key], { optional: true });
+    if (current !== null) gitAt(root, ['config', scope, '--unset-all', key]);
+  } else gitAt(root, ['config', scope, '--replace-all', key, value]);
+}
+
+function writeAtomic(path, text, mode) {
+  regularFile(path);
+  const temp = path + '.' + randomUUID() + '.tmp';
+  writeFileSync(temp, text, { flag: 'wx', mode });
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function assertOperator() {
+  if (
+    !process.stdin.isTTY ||
+    !process.stdout.isTTY ||
+    Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_)/.test(key))
+  ) {
+    throw new Error('profile changes require an operator terminal outside an agent session');
+  }
+}
+
+function worktrees(root) {
+  return gitAt(root, ['worktree', 'list', '--porcelain']).split(/\n\n/).filter(Boolean);
+}
+
+function enableWorktreeConfig(root) {
+  const enabled = gitAt(root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
+    optional: true,
+  });
+  if (enabled === 'true') return;
+  for (const key of ['core.worktree', 'core.bare']) {
+    const value = gitAt(root, ['config', '--local', '--get', key], { optional: true });
+    if ((key === 'core.worktree' && value !== null) || (key === 'core.bare' && value === 'true')) {
+      throw new Error('nonstandard common Git configuration requires manual worktreeConfig migration');
+    }
+  }
+  gitAt(root, ['config', '--local', 'extensions.worktreeConfig', 'true']);
+}
+
+function checkManagedGate(location) {
+  const gate = join(location.commonDir, 'hooks-gate');
+  if (!realDirectory(gate)) throw new Error('managed shared hooks directory missing');
+  for (const name of HOOK_NAMES) {
+    const file = join(gate, name);
+    if (!regularFile(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
+      throw new Error(`custom or outdated shared hook requires review: ${name}`);
+    }
+  }
+  return gate;
+}
+
+function checkPrivateHooks(dir, mode, omitted) {
+  if (!realDirectory(dir)) return;
+  const expected = mode === 'human' ? [] : HOOK_NAMES;
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
+    if (!expected.includes(name) || !regularFile(file) || readFileSync(file, 'utf8') !== profileHook(name, omitted)) {
+      throw new Error(`custom or changed private hook requires review: ${file}`);
+    }
+  }
+}
+
+/** Provisioning is an operator action. Local hooks are not a security boundary. */
+export function changeProfile(cwd, action, omitted = []) {
+  assertOperator();
+  const loc = profileLocation(cwd);
+  const current = readProfile(loc.root);
+  if (action === 'status') return current;
+  if (!['human', 'linked', 'strict', 'agent'].includes(action)) throw new Error('unknown profile action');
+  if (new Set(omitted).size !== omitted.length || omitted.some((name) => !VALIDATION_HOOKS.includes(name))) {
+    throw new Error('only pre-commit and pre-push may be selected');
+  }
+  if (action === 'linked' && omitted.length === 0) throw new Error('select at least one validation hook');
+  if (action !== 'linked' && omitted.length) throw new Error('hook selection is only valid for linked');
+  const enabled = gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
+    optional: true,
+  });
+  const scope = loc.primary ? '--local' : '--worktree';
+  const privateDir = join(loc.gitDir, 'ph-profile-hooks');
+  const manifestPath = join(loc.gitDir, 'ph-protection-profile.json');
+  if (current.mode === 'human' || current.mode === 'linked') {
+    checkPrivateHooks(privateDir, current.mode, current.hooks);
+    if (action === current.mode && JSON.stringify(omitted) === JSON.stringify(current.hooks)) return current;
+    if (!['strict', 'agent'].includes(action)) throw new Error('restore strict before changing opt-out');
+    const previous = current.manifest.previousHooksPath;
+    setConfig(loc.root, scope, 'core.hooksPath', previous);
+    setConfig(loc.root, scope, 'ph.protectionProfile', action === 'strict' ? current.manifest.previousProfile : action);
+    rmSync(privateDir, { recursive: true });
+    rmSync(manifestPath);
+    return readProfile(loc.root);
+  }
+  if (action === 'strict' || action === 'agent') {
+    // Without the extension, Git aliases --worktree to --local and would
+    // silently change the configuration of every sibling.
+    if (!loc.primary && enabled !== 'true') enableWorktreeConfig(loc.root);
+    setConfig(loc.root, scope, 'ph.protectionProfile', action);
+    return readProfile(loc.root);
+  }
+  const records = worktrees(loc.root);
+  const previousHooksPath = loc.primary
+    ? gitAt(loc.root, ['config', '--local', '--get', 'core.hooksPath'], { optional: true })
+    : enabled === 'true'
+      ? gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true })
+      : null;
+  const previousProfile = loc.primary
+    ? gitAt(loc.root, ['config', '--local', '--get', 'ph.protectionProfile'], { optional: true })
+    : enabled === 'true'
+      ? gitAt(loc.root, ['config', '--worktree', '--get', 'ph.protectionProfile'], { optional: true })
+      : null;
+  const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+  if (realDirectory(privateDir) || regularFile(manifestPath)) throw new Error('unowned profile files already exist');
+  if (action === 'human') {
+    if (
+      !loc.primary ||
+      records.length !== 1 ||
+      gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeIdentity'], { optional: true }) !== null ||
+      gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true }) !== null
+    ) {
+      throw new Error('human requires a fresh independent clone without agent main registration');
+    }
+    if (effective !== null) throw new Error('human requires an unconfigured hooks path; inspect existing hooks first');
+    const nativeHooks = join(loc.commonDir, 'hooks');
+    if (realDirectory(nativeHooks)) {
+      for (const name of readdirSync(nativeHooks)) {
+        // Git's shipped *.sample files are inert. Preserve every other hook,
+        // including hooks outside the six managed entry points.
+        if (!name.endsWith('.sample')) throw new Error('custom native hook requires review: ' + name);
+      }
+    }
+  } else {
+    if (loc.primary || records.length < 2) throw new Error('linked opt-out requires a linked task worktree');
+    const mainPath = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true });
+    const branch = gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true });
+    if ((mainPath && samePath(mainPath, loc.root)) || branch === 'refs/heads/main') {
+      throw new Error('designated main cannot opt out');
+    }
+    const gate = checkManagedGate(loc);
+    if (effective === null || !samePath(resolve(loc.root, effective), gate))
+      throw new Error('custom hooks path requires review');
+    for (const key of ['core.worktree', 'core.bare']) {
+      const value = gitAt(loc.root, ['config', '--local', '--get', key], { optional: true });
+      if ((key === 'core.worktree' && value !== null) || (key === 'core.bare' && value === 'true')) {
+        throw new Error('nonstandard common Git configuration requires manual worktreeConfig migration');
+      }
+    }
+    if (previousHooksPath !== null) throw new Error('existing worktree hooks path requires review');
+  }
+  if (!loc.primary) enableWorktreeConfig(loc.root);
+  const targetScope = loc.primary ? '--local' : '--worktree';
+  mkdirSync(privateDir, { mode: 0o700 });
+  let configured = false;
+  try {
+    if (action === 'linked') {
+      for (const name of HOOK_NAMES) {
+        writeAtomic(join(privateDir, name), profileHook(name, omitted), 0o755);
+      }
+    }
+    writeAtomic(
+      manifestPath,
+      JSON.stringify({
+        mode: action,
+        gitDir: loc.gitDir,
+        commonDir: loc.commonDir,
+        hooks: omitted,
+        previousHooksPath,
+        previousProfile,
+      }) + '\n',
+      0o600
+    );
+    setConfig(loc.root, targetScope, 'core.hooksPath', privateDir);
+    configured = true;
+    setConfig(loc.root, targetScope, 'ph.protectionProfile', action);
+    return readProfile(loc.root);
+  } catch (error) {
+    if (configured) setConfig(loc.root, targetScope, 'core.hooksPath', previousHooksPath);
+    setConfig(loc.root, targetScope, 'ph.protectionProfile', previousProfile);
+    rmSync(privateDir, { recursive: true, force: true });
+    rmSync(manifestPath, { force: true });
+    throw error;
+  }
+}
+
+export function refreshPrivateHooks(cwd) {
+  const profile = readProfile(cwd);
+  if (profile.mode !== 'linked') return;
+  checkManagedGate(profile);
+  checkPrivateHooks(profile.hooksDir, 'linked', profile.hooks);
+  for (const name of HOOK_NAMES) {
+    writeAtomic(join(profile.hooksDir, name), profileHook(name, profile.hooks), 0o755);
+  }
+}
+
+if (isEntryPoint(import.meta.url)) {
+  try {
+    const [action = 'status', ...hooks] = process.argv.slice(2);
+    if (action !== 'status') assertOperator();
+    const result = action === 'status' ? readProfile(process.cwd()) : changeProfile(process.cwd(), action, hooks);
+    console.log(JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error('protection-profile: ' + error.message);
+    process.exitCode = 1;
+  }
+}
