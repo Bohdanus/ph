@@ -13,7 +13,7 @@
  *     version?: string,                 // free label for the snapshot
  *     now: string,                      // ISO time: the only clock; the module reads none
  *     phase?: 'dispatch' | 'closure',   // dispatch (default): hard + decision edges gate; closure adds verification
- *     rows: [{ code, id, state, ownerAgentId?, attempt?, claimedUntil?, evidence?, dependencies: string[] }],
+ *     rows: [{ code, id, state, ownerAgentId?, attempt?, claimedUntil?, evidence?, evidenceComplete?, dependencies: string[] }],
  *     classification?: { 'FROM>TO': 'hard' | 'related' | 'decision' | 'verification' },   // default hard
  *     partialReceipts?: [{ code, slice, acceptedBy: string[] }],   // an explicit, slice-matched partial completion
  *     knownShas?: string[]              // commits known to be on the canonical branch, to spot stale receipts
@@ -25,15 +25,19 @@
  *  - A `Proposed` row that already carries landed-looking evidence (a commit id) is the RECONCILIATION lane: it
  *    is reported, not dispatched. With `knownShas`, a receipt that is not on the canonical branch is also flagged.
  *    Any 9-40 character hex word counts, an all-digit CI run id included: a false positive only keeps a row out of
- *    dispatch (fails closed), which is the safe direction. One closed exception (PEWORK-405): evidence that is, as a
- *    whole, a known source-only planning record (links to the known repositories' `blob/<40 hex>/<path>` plus the fixed
- *    planning phrases, see `isSourceOnlyRecord`) names the source a card was planned against, not a delivery, so its
- *    commit does not count. Mixed, extended or unrecognized evidence is held exactly as before.
+ *    dispatch (fails closed), which is the safe direction. Hex words are matched in either case and compared in lower
+ *    case. One closed exception (PEWORK-405): evidence that is, as a whole, a known source-only planning record
+ *    (links to the known repositories' `blob/<40 hex>/<path>` plus the fixed planning phrases, see
+ *    `isSourceOnlyRecord`) names the source a card was planned against, not a delivery, so its commit does not count.
+ *    The exception needs the row's `evidenceComplete: true`, which the snapshot query sets only for evidence it sent
+ *    whole; a row that says `false` (a window of a longer text) or says nothing is held exactly as before and gets the
+ *    reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`. Mixed, extended or unrecognized
+ *    evidence is held exactly as before.
  *    Fail-closed holds only for that false-positive direction. A miss is NOT closed: a commit named by an abbreviation
- *    shorter than 9 characters (git's default is 7), in upper case, or as a 41+ character hex run is not seen, and
- *    such a row stays in the dispatch lane. The evidence test is a guard against offering landed work again, not
- *    proof that a Proposed row is undelivered; widening it changes which cards are parked, so it is a decision for
- *    the owner (the test "the evidence test sees only lowercase hex words of 9 to 40 characters" pins today's range).
+ *    shorter than 9 characters (git's default is 7) or as a 41+ character hex run is not seen, and such a row stays in
+ *    the dispatch lane. The evidence test is a guard against offering landed work again, not proof that a Proposed row
+ *    is undelivered; widening it changes which cards are parked (the test "the evidence test sees hex words of 9 to 40
+ *    characters in either case" pins today's range).
  *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
  *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
@@ -57,7 +61,7 @@ import { createHash } from 'node:crypto';
 export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verification']);
 export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
 
-const SHA = /\b[0-9a-f]{9,40}\b/g;
+const SHA = /\b[0-9a-f]{9,40}\b/gi;
 
 /**
  * PEWORK-405: the evidence of a card that was only PLANNED against a source file names that file by an immutable link,
@@ -248,6 +252,8 @@ export function snapshotDigest(snapshot) {
         attempt: r.attempt ?? null,
         claimedUntil: r.claimedUntil ?? null,
         evidence: r.evidence ?? null,
+        // Only when the snapshot says it: a snapshot without the field keeps the digest it always had.
+        ...(r.evidenceComplete === undefined ? {} : { evidenceComplete: r.evidenceComplete }),
         dependencies: digestDependencies(r.dependencies),
       }))
       .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id))),
@@ -479,10 +485,18 @@ export function validateDispatch(snapshot) {
 
     if (state === 'Proposed' && lane === 'dispatch') {
       const evidence = String(row.evidence ?? '');
-      const receiptsFound = isSourceOnlyRecord(evidence) ? [] : [...evidence.matchAll(SHA)].map((m) => m[0]);
+      // The source-only exception is granted only to evidence the snapshot says it carries WHOLE (PEWORK-405): a
+      // window of a longer text, or a row that does not say, is never trusted to be a planning record.
+      const completeness =
+        row.evidenceComplete === true ? 'complete' : row.evidenceComplete === false ? 'truncated' : 'unknown';
+      const sourceOnly = isSourceOnlyRecord(evidence);
+      const trusted = sourceOnly && completeness === 'complete';
+      // Hex words are compared in lower case: git prints them so, and a receipt typed in capitals is still a receipt.
+      const receiptsFound = trusted ? [] : [...evidence.matchAll(SHA)].map((m) => m[0].toLowerCase());
       if (receiptsFound.length > 0) {
         lane = 'reconciliation';
         reasons.push('proposed-with-landed-evidence');
+        if (sourceOnly && !trusted) reasons.push(`source-only-record-not-trusted:evidence-${completeness}`);
         if (knownShas) {
           const unknown = [...new Set(receiptsFound)].filter(
             (s) => ![...knownShas].some((k) => k.startsWith(s) || s.startsWith(k))

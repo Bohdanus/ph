@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -376,16 +378,22 @@ describe('identity, claims and evidence', () => {
     ]);
   });
 
-  it('the evidence test sees only lowercase hex words of 9 to 40 characters (the documented, fail-open limit)', () => {
+  it('the evidence test sees hex words of 9 to 40 characters in either case (the documented, fail-open limit)', () => {
     const laneOf = (evidence) => byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence })])))[P(1)].lane;
     expect(laneOf('landed as abc1234def')).toBe('reconciliation'); // 10 characters
     expect(laneOf(`merged ${'a'.repeat(9)}`)).toBe('reconciliation');
     expect(laneOf(`merged ${'a'.repeat(40)}`)).toBe('reconciliation');
+    // upper and mixed case are receipts too (PEWORK-405 review): git prints lower case, a person may not
+    expect(laneOf('merged at DEADBEEF12345')).toBe('reconciliation');
+    expect(laneOf(`merged ${'A'.repeat(9)}`)).toBe('reconciliation');
+    expect(laneOf(`merged ${'F'.repeat(40)}`)).toBe('reconciliation');
+    expect(laneOf('merged at DeadBeef12345')).toBe('reconciliation');
     // misses: not seen, so the row is offered (the header says so; widening the test is an owner decision)
     expect(laneOf(`merged ${'a'.repeat(8)}`)).toBe('dispatch');
+    expect(laneOf(`merged ${'A'.repeat(8)}`)).toBe('dispatch');
     expect(laneOf('landed as abc1234 on main')).toBe('dispatch');
-    expect(laneOf('merged at DEADBEEF12345')).toBe('dispatch');
     expect(laneOf(`merged ${'a'.repeat(41)}`)).toBe('dispatch');
+    expect(laneOf(`merged ${'A'.repeat(41)}`)).toBe('dispatch');
   });
 
   it('an all-digit run id in evidence also parks a Proposed row in reconciliation (fails closed)', () => {
@@ -419,8 +427,11 @@ describe('a source-only planning record in evidence is not a delivery receipt (P
     `Exact source https://github.com/Bohdanus/ph/blob/${A}/src/filters/min-max.ts ; static source reasoning; no test execution in this planning pass.`,
     `Exact source https://github.com/Bohdanus/ph/blob/${A}/src/filters/box-blur.ts ; static source reasoning; no test execution in this planning pass.`,
   ];
+  // The snapshot query says whether it sent the evidence whole: a recognized record is only trusted when it did.
   const only = (evidence, extra = {}, rowExtra = {}) =>
-    byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence, ...rowExtra })], extra)))[P(1)];
+    byCode(
+      validateDispatch(snap([row(P(1), [], 'Proposed', { evidence, evidenceComplete: true, ...rowExtra })], extra))
+    )[P(1)];
   const HELD = { lane: 'reconciliation', eligible: false, reasons: ['proposed-with-landed-evidence'] };
   const FREE = { lane: 'dispatch', eligible: true, reasons: [] };
 
@@ -537,7 +548,7 @@ describe('a source-only planning record in evidence is not a delivery receipt (P
 
   it('owners, claims, leases, states, dependencies, cycles and duplicates are decided exactly as without evidence', () => {
     const gates = (evidence) => {
-      const e = { evidence };
+      const e = { evidence, evidenceComplete: true };
       const rows = [
         row(P(1), [P(2)], 'Proposed', e),
         row(P(2), [], 'Proposed'),
@@ -584,7 +595,9 @@ describe('a source-only planning record in evidence is not a delivery receipt (P
 
   it('the single-card command line agrees: eligible for a recognized record, held for a mixed one, exit codes unchanged', () => {
     const check = (evidence) => {
-      const files = { 'snapshot.json': JSON.stringify(snap([row(P(1), [], 'Proposed', { evidence })])) };
+      const files = {
+        'snapshot.json': JSON.stringify(snap([row(P(1), [], 'Proposed', { evidence, evidenceComplete: true })])),
+      };
       const out = [];
       const err = [];
       const rc = run(['snapshot.json', '--code', P(1)], {
@@ -599,6 +612,191 @@ describe('a source-only planning record in evidence is not a delivery receipt (P
     expect(held).toMatchObject({ rc: 1, out: '' });
     expect(held.err).toContain('PEWORK-1 not eligible (reconciliation)');
     expect(held.err).toContain('proposed-with-landed-evidence');
+  });
+});
+
+describe('the source-only exception needs whole evidence, and receipts are read in either case (PEWORK-405 review)', () => {
+  const A = 'b5409e47ddd7ac93e23833ee2e516e0a4d6cfbbc';
+  const B = '2c44eb8bc6e3b3523d128995979dcf73b81f2f7f';
+  const RECORD = `Exact source https://github.com/Bohdanus/ph/blob/${A}/src/filters/mosaic.ts ; static source reasoning; no test execution in this planning pass.`;
+  const NOTES = ` [2026-12-14] DONE-FOR-REVIEW. Commit ${B.slice(0, 9)} landed on local main. ${'Work was recorded and checked. '.repeat(40)}`;
+  const DOC = readFileSync(join(import.meta.dirname, '..', '..', 'docs', 'KING-DISPATCH-VALIDATOR.md'), 'utf8');
+  const SQL = DOC.match(/```sql\n([\s\S]*?)```/)[1];
+
+  /**
+   * What the documented snapshot query puts in a row for a stored evidence text: a JS twin of the SQL block in
+   * docs/KING-DISPATCH-VALIDATOR.md (UUIDs removed, whole when 1000 characters or fewer, otherwise windows around
+   * hex words in either case, and the completeness flag). The test 'the twin follows the documented query' pins the
+   * parts of the SQL this relies on, so the twin cannot drift from the document unnoticed.
+   */
+  const asSnapshotRow = (stored) => {
+    const e = String(stored ?? '').replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ' ');
+    if (e.length <= 1000) return { evidence: e === '' ? null : e, evidenceComplete: true };
+    const windows = [...e.matchAll(/(.{0,90}\b[0-9a-f]{9,40}\b.{0,60})/gis)].map((m) => m[1]);
+    return { evidence: windows.length ? windows.join(' ... ') : null, evidenceComplete: false };
+  };
+  const laneOfStored = (stored, extra = {}) =>
+    byCode(validateDispatch(snap([row(P(1), [], 'Proposed', asSnapshotRow(stored))], extra)))[P(1)];
+  const HELD = { lane: 'reconciliation', eligible: false };
+  const FREE = { lane: 'dispatch', eligible: true, reasons: [] };
+
+  it('the twin follows the documented query', () => {
+    expect(SQL).toContain("'evidenceComplete', length(s.e) <= 1000");
+    expect(SQL).toContain("case when length(s.e) <= 1000 then nullif(s.e, '')");
+    expect(SQL).toContain("'(.{0,90}\\m[0-9a-f]{9,40}\\M.{0,60})', 'gi'");
+    expect(SQL).toContain("'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', ' ', 'gi'");
+    expect(asSnapshotRow(RECORD)).toEqual({ evidence: RECORD, evidenceComplete: true });
+    expect(asSnapshotRow('')).toEqual({ evidence: null, evidenceComplete: true });
+    expect(asSnapshotRow(null)).toEqual({ evidence: null, evidenceComplete: true });
+    expect(asSnapshotRow('x'.repeat(1000)).evidenceComplete).toBe(true);
+    expect(asSnapshotRow('x'.repeat(1001))).toEqual({ evidence: null, evidenceComplete: false });
+  });
+
+  it('a stored record that fits whole is dispatchable through the snapshot representation', () => {
+    expect(laneOfStored(RECORD)).toMatchObject(FREE);
+    expect(
+      laneOfStored(`${RECORD} ; ${RECORD.replace('Exact source ', '')}`.replace(' ; https', ' ; https'))
+    ).toMatchObject(HELD);
+  });
+
+  it('the same record with notes appended that push it past 1000 characters is windowed, incomplete and held', () => {
+    const stored = `${RECORD}${NOTES}`;
+    expect(stored.length).toBeGreaterThan(1000);
+    const sent = asSnapshotRow(stored);
+    expect(sent.evidenceComplete).toBe(false);
+    expect(isSourceOnlyRecord(sent.evidence)).toBe(false);
+    expect(laneOfStored(stored)).toMatchObject({ ...HELD, reasons: ['proposed-with-landed-evidence'] });
+  });
+
+  it('a long evidence whose only hex word is in capitals is still windowed, so its receipt is found (the old query lost it)', () => {
+    const stored = `${'Planning notes without any commit. '.repeat(40)} merged as ${B.toUpperCase().slice(0, 12)} done`;
+    const sent = asSnapshotRow(stored);
+    expect(sent.evidence).toContain(B.toUpperCase().slice(0, 12));
+    expect(laneOfStored(stored)).toMatchObject(HELD);
+  });
+
+  it('a recognized record on a row that says its evidence is truncated is held, with the reason', () => {
+    const r = byCode(
+      validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: RECORD, evidenceComplete: false })]))
+    )[P(1)];
+    expect(r).toMatchObject({
+      ...HELD,
+      reasons: ['proposed-with-landed-evidence', 'source-only-record-not-trusted:evidence-truncated'],
+    });
+  });
+
+  it.each([
+    ['no field at all', undefined],
+    ['null', null],
+    ['the string "true"', 'true'],
+    ['the number 1', 1],
+    ['an object', {}],
+    ['an array', [true]],
+  ])('a recognized record on a row whose completeness is %s is held as unknown', (_name, value) => {
+    const extra = value === undefined ? {} : { evidenceComplete: value };
+    const r = byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: RECORD, ...extra })])))[P(1)];
+    expect(r).toMatchObject({
+      ...HELD,
+      reasons: ['proposed-with-landed-evidence', 'source-only-record-not-trusted:evidence-unknown'],
+    });
+  });
+
+  it('only an explicit true frees a recognized record, and only the record: any other text keeps its reasons', () => {
+    const freeRow = byCode(
+      validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: RECORD, evidenceComplete: true })]))
+    )[P(1)];
+    expect(freeRow).toMatchObject(FREE);
+    for (const evidenceComplete of [true, false, undefined]) {
+      const r = byCode(
+        validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: `${RECORD} merged as ${B}`, evidenceComplete })]))
+      )[P(1)];
+      expect(r).toMatchObject({ ...HELD, reasons: ['proposed-with-landed-evidence'] });
+    }
+  });
+
+  it('a row with no evidence is dispatchable whatever it says about completeness', () => {
+    for (const evidenceComplete of [true, false, undefined]) {
+      const r = byCode(validateDispatch(snap([row(P(1), [], 'Proposed', { evidence: null, evidenceComplete })])))[P(1)];
+      expect(r).toMatchObject(FREE);
+    }
+  });
+
+  it('the completeness flag is part of the digest, and a snapshot without it keeps the digest it always had', () => {
+    const base = row(P(1), [], 'Proposed', { evidence: RECORD });
+    const digestOf = (extra) => snapshotDigest(snap([{ ...base, ...extra }]));
+    const without = digestOf({});
+    expect(digestOf({ evidenceComplete: undefined })).toBe(without);
+    const whole = digestOf({ evidenceComplete: true });
+    const cut = digestOf({ evidenceComplete: false });
+    expect(new Set([without, whole, cut]).size).toBe(3);
+  });
+
+  it('the single-card command line holds a truncated record and prints the reason', () => {
+    const check = (rowExtra) => {
+      const files = {
+        'snapshot.json': JSON.stringify(snap([row(P(1), [], 'Proposed', { evidence: RECORD, ...rowExtra })])),
+      };
+      const out = [];
+      const err = [];
+      const rc = run(['snapshot.json', '--code', P(1)], {
+        stdout: { write: (x) => out.push(x) },
+        stderr: { write: (x) => err.push(x) },
+        readText: (path) => files[path],
+      });
+      return { rc, out: out.join(''), err: err.join('') };
+    };
+    expect(check({ evidenceComplete: true })).toEqual({ rc: 0, out: 'PEWORK-1 eligible\n', err: '' });
+    const cut = check({ evidenceComplete: false });
+    expect(cut).toMatchObject({ rc: 1, out: '' });
+    expect(cut.err).toContain('source-only-record-not-trusted:evidence-truncated');
+    const unknown = check({});
+    expect(unknown).toMatchObject({ rc: 1, out: '' });
+    expect(unknown.err).toContain('source-only-record-not-trusted:evidence-unknown');
+  });
+
+  it('the manifest lists a complete record and leaves out a truncated one', () => {
+    const rows = [
+      row(P(1), [], 'Proposed', { evidence: RECORD, evidenceComplete: true }),
+      row(P(2), [], 'Proposed', { evidence: RECORD, evidenceComplete: false }),
+      row(P(3), [], 'Proposed', { evidence: RECORD }),
+    ];
+    expect(validateDispatch(snap(rows)).manifest).toEqual([P(1)]);
+  });
+
+  describe('receipts in capitals', () => {
+    const record = (sha) =>
+      `Exact source https://github.com/Bohdanus/ph/blob/${sha}/src/filters/mosaic.ts ; static source reasoning; no test execution in this planning pass.`;
+    const whole = (evidence, extra = {}) => laneOfStored(evidence, extra);
+
+    it.each([
+      ['a candidate hash after the record', `${RECORD} Candidate ${A.toUpperCase()}`],
+      ['a landing hash before the record', `Landed ${B.toUpperCase()}; ${RECORD}`],
+      ['the record plus a receipt in capitals', `${RECORD} merged as ${B.toUpperCase()}`],
+      ['the record plus a receipt in mixed case', `${RECORD} merged as ${B.slice(0, 10).toUpperCase()}${B.slice(10)}`],
+      ['a receipt in capitals alone', B.toUpperCase()],
+      ['a short receipt in capitals', `commit ${B.slice(0, 9).toUpperCase()}`],
+      ['the longest receipt in capitals', `commit ${B.toUpperCase()}`],
+      ['the link itself with its commit in capitals', record(A.toUpperCase())],
+      ['the link with a mixed-case commit', record(`${A.slice(0, 20).toUpperCase()}${A.slice(20)}`)],
+    ])('is held: %s', (_name, evidence) => {
+      expect(whole(evidence)).toMatchObject({ ...HELD, reasons: ['proposed-with-landed-evidence'] });
+    });
+
+    it('is still dispatchable when the record is whole and lower case, with no other hex word', () => {
+      expect(whole(RECORD)).toMatchObject(FREE);
+    });
+
+    it('knownShas are compared in lower case, and the stale reason is printed in lower case', () => {
+      const upper = B.toUpperCase();
+      expect(whole(`merged as ${upper}`, { knownShas: [B] }).reasons).toEqual(['proposed-with-landed-evidence']);
+      expect(whole(`merged as ${upper}`, { knownShas: [A] }).reasons).toEqual([
+        'proposed-with-landed-evidence',
+        `stale-evidence-sha-not-on-canonical:${B}`,
+      ]);
+      expect(whole(`merged as ${upper.slice(0, 9)}`, { knownShas: [B] }).reasons).toEqual([
+        'proposed-with-landed-evidence',
+      ]);
+    });
   });
 });
 
