@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
+import { dispositionFingerprint, snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
 import {
   compareDispatchSnapshots,
   malformedDependencyReasons,
@@ -1078,22 +1078,33 @@ describe('prior-attempt disposition preflight', () => {
     ]);
     const fresh = clone(prior);
     fresh.rows[0].priorAttemptDisposition.eventId = 43;
-    const delta = compareDispatchSnapshots({
-      code: 'PEWORK-1',
-      expectedPriorDigest: snapshotDigest(prior),
-      prior,
-      fresh,
-    });
+    const options = {
+      verifiedDispositionFingerprints: new Set([dispositionFingerprint(prior.rows[0].priorAttemptDisposition)]),
+    };
+    const delta = compareDispatchSnapshots(
+      {
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh,
+      },
+      options
+    );
     expect(delta.rows[0].changes.map((c) => c.field)).toContain('priorAttemptDisposition');
+    expect(delta.eligibility.prior.eligible).toBe(true);
+    expect(delta.eligibility.fresh.eligible).toBe(false);
     const recheck = clone(fresh);
     recheck.rows[0].priorAttemptDisposition.eventId = 44;
-    const checked = compareDispatchSnapshots({
-      code: 'PEWORK-1',
-      expectedPriorDigest: snapshotDigest(prior),
-      prior,
-      fresh,
-      recheck,
-    });
+    const checked = compareDispatchSnapshots(
+      {
+        code: 'PEWORK-1',
+        expectedPriorDigest: snapshotDigest(prior),
+        prior,
+        fresh,
+        recheck,
+      },
+      options
+    );
     expect(checked.verdict).toBe('unknown');
     expect(checked.unknownReasons.join(' ')).toContain('changed-during-preflight');
   });

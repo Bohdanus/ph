@@ -226,9 +226,13 @@ export function dispositionFingerprint(value) {
  * event's attempt and the authority/content of the message. This pure validator cannot authenticate a
  * snapshot. A release event by itself does not establish that a previous candidate was reconciled.
  */
-function priorAttemptReason(row) {
+function priorAttemptReason(row, verifiedDispositionFingerprints) {
   if (!Number.isSafeInteger(row.attempt) || row.attempt < 0) return 'prior-attempt:invalid-attempt';
-  if (row.attempt === 0) return null;
+  if (row.attempt === 0) {
+    return row.priorAttemptDisposition === undefined || row.priorAttemptDisposition === null
+      ? null
+      : 'prior-attempt:unexpected-disposition';
+  }
   const d = row.priorAttemptDisposition;
   if (!d || typeof d !== 'object' || Array.isArray(d)) return 'prior-attempt:disposition-missing';
   if (d.kind === 'candidate-preserved') return 'prior-attempt:candidate-preserved';
@@ -237,7 +241,7 @@ function priorAttemptReason(row) {
     d.source === 'king-work-item-event' &&
     d.code === row.code &&
     (typeof d.workItemId === 'string' || Number.isSafeInteger(d.workItemId)) &&
-    String(d.workItemId) === String(row.id) &&
+    d.workItemId === row.id &&
     d.workItemId !== undefined &&
     d.workItemId !== null &&
     d.attempt === row.attempt &&
@@ -253,7 +257,10 @@ function priorAttemptReason(row) {
     d.actorAgentId === d.fromOwner &&
     typeof d.dispositionRef === 'string' &&
     /^PEMSG-[1-9][0-9]*$/.test(d.dispositionRef);
-  return valid ? null : 'prior-attempt:disposition-unverified';
+  if (!valid || !verifiedDispositionFingerprints?.has(dispositionFingerprint(d))) {
+    return 'prior-attempt:disposition-unverified';
+  }
+  return null;
 }
 
 /**
@@ -426,8 +433,10 @@ function proposeDeltas(codes, edgeList, hardCycles) {
 }
 
 /** Validate a snapshot; see the file header. Pure: the same input always gives the same output. */
-export function validateDispatch(snapshot) {
+export function validateDispatch(snapshot, { verifiedDispositionFingerprints } = {}) {
   validateShape(snapshot);
+  const verified =
+    verifiedDispositionFingerprints instanceof Set ? new Set(verifiedDispositionFingerprints) : undefined;
   const now = Date.parse(snapshot.now);
   const phase = snapshot.phase ?? 'dispatch';
   const classification = snapshot.classification ?? {};
@@ -527,7 +536,7 @@ export function validateDispatch(snapshot) {
     }
 
     if (state === 'Proposed' && lane === 'dispatch') {
-      const priorReason = priorAttemptReason(row);
+      const priorReason = priorAttemptReason(row, verified);
       if (priorReason) {
         lane = 'reconciliation';
         reasons.push(priorReason);

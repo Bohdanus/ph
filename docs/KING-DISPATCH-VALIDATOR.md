@@ -52,7 +52,8 @@ from a release, a message's mere existence, a missing SHA, or the row's current 
 The producer must verify the latest attempt and its release event against the King event history, and verify that
 the referenced King message explicitly establishes a safe release or authorized continuation for that same row
 and attempt. Preserve candidates for review or recovery. The pure validator checks the following normalized fields
-for consistency. It cannot authenticate the producer or read King itself.
+for consistency. It cannot authenticate the producer or read King itself. A structurally valid
+record in a JSON snapshot is insufficient.
 
 ```json
 {
@@ -73,8 +74,15 @@ for consistency. It cannot authenticate the producer or read King itself.
 ```
 
 The other accepted kind is `continuation-authorized`. A `candidate-preserved` record always holds the row for
-reconciliation. Missing, malformed, mismatched or unattributable records also hold it. The receipt is bound into
-the snapshot digest and preflight comparisons. A positive result remains advisory and grants no claim authority.
+reconciliation. Missing, malformed, mismatched or unattributable records also hold it.
+
+Programmatic callers may supply a separate `verifiedDispositionFingerprints` set to `validateDispatch` and
+`compareDispatchSnapshots`. Only add `dispositionFingerprint(record)` after independently verifying the
+event, latest attempt and message authority and content through the approved King read path. This set is a
+trusted caller input, never a field read from the snapshot. The fingerprint binds the verified record and is
+not proof of its authenticity. The CLI supplies no such set, so recycled rows remain held through the CLI.
+The receipt is bound into the snapshot digest and preflight comparisons. A positive result remains advisory
+and grants no claim authority.
 
 ## Rules
 

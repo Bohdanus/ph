@@ -7,6 +7,7 @@ import {
   hardGraphAcyclicWithout,
   reportToCsv,
   snapshotDigest,
+  dispositionFingerprint,
   stronglyConnectedComponents,
   validateDispatch,
   isSourceOnlyRecord,
@@ -1330,16 +1331,24 @@ describe('recycled attempt disposition', () => {
     dispositionRef: 'PEMSG-123',
     ...overrides,
   });
-  const result = (extra = {}) =>
-    validateDispatch({
-      now: NOW,
-      rows: [{ code: 'PEWORK-1', id: 1, state: 'Proposed', attempt: 1, dependencies: [], ...extra }],
-    }).rows[0];
+  const result = (extra = {}, verifiedDispositionFingerprints) =>
+    validateDispatch(
+      {
+        now: NOW,
+        rows: [{ code: 'PEWORK-1', id: 1, state: 'Proposed', attempt: 1, dependencies: [], ...extra }],
+      },
+      { verifiedDispositionFingerprints }
+    ).rows[0];
 
   it('holds a recycled card without attributable disposition even when evidence has no SHA', () => {
     expect(result().lane).toBe('reconciliation');
     expect(result({ attempt: 0 }).eligible).toBe(true);
-    expect(result({ priorAttemptDisposition: disposition() }).eligible).toBe(true);
+    const receipt = disposition();
+    expect(result({ priorAttemptDisposition: receipt }).eligible).toBe(false);
+    expect(result({ priorAttemptDisposition: receipt }, new Set([dispositionFingerprint(receipt)])).eligible).toBe(
+      true
+    );
+    expect(result({ attempt: 0, priorAttemptDisposition: receipt }).eligible).toBe(false);
   });
 
   it.each([
@@ -1347,6 +1356,7 @@ describe('recycled attempt disposition', () => {
     { kind: 'unknown' },
     { source: 'unverified' },
     { workItemId: 2 },
+    { workItemId: '1' },
     { code: 'PEWORK-2' },
     { attempt: 2 },
     { actorAgentId: '22222222-2222-4222-8222-222222222222' },
@@ -1355,16 +1365,23 @@ describe('recycled attempt disposition', () => {
     { toOwner: agent },
     { dispositionRef: '' },
   ])('holds an untrusted, mismatched or preserved disposition %j', (override) => {
-    const row = result({ priorAttemptDisposition: disposition(override) });
+    const receipt = disposition(override);
+    const row = result({ priorAttemptDisposition: receipt }, new Set([dispositionFingerprint(receipt)]));
     expect(row.eligible).toBe(false);
     expect(row.lane).toBe('reconciliation');
   });
 
   it('allows only an explicit continuation receipt and keeps existing evidence and lease guards', () => {
     const receipt = disposition({ kind: 'continuation-authorized' });
-    expect(result({ priorAttemptDisposition: receipt }).eligible).toBe(true);
-    expect(result({ priorAttemptDisposition: receipt, evidence: 'candidate abcdef123' }).eligible).toBe(false);
-    expect(result({ priorAttemptDisposition: receipt, claimedUntil: '2027-01-01T00:00:00Z' }).lane).toBe('claimed');
+    const verified = new Set([dispositionFingerprint(receipt)]);
+    expect(result({ priorAttemptDisposition: receipt }, verified).eligible).toBe(true);
+    expect(result({ priorAttemptDisposition: receipt, evidence: 'candidate abcdef123' }, verified).eligible).toBe(
+      false
+    );
+    expect(result({ priorAttemptDisposition: receipt, claimedUntil: '2027-01-01T00:00:00Z' }, verified).lane).toBe(
+      'claimed'
+    );
+    expect(result({ priorAttemptDisposition: disposition({ eventId: 43 }) }, verified).eligible).toBe(false);
     expect(result({ attempt: -1 }).eligible).toBe(false);
   });
 
