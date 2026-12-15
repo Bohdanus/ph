@@ -1,6 +1,8 @@
-import { expect, test } from './fixtures/extended-test';
+import { expect } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 
-test('new tool badges sync across tabs and stay anchored to flyout rows', async ({ page, context }) => {
+// Unfinished tools are hidden in the default build. Retain this scenario for hardening.
+experimentalToolTest('new tool badges sync across tabs and stay anchored to flyout rows', async ({ page, context }) => {
   await page.setViewportSize({ width: 1280, height: 1400 });
   await page.goto('/');
   await expect(page.getByTestId('tool-button-pen')).toBeVisible();

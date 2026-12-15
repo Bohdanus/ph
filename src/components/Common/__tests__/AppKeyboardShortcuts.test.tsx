@@ -1,5 +1,10 @@
 import { fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Exercise the opt-in tool cycle in this legacy shortcut suite.
+vi.hoisted(() => {
+  vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
+});
 import { AppKeyboardShortcuts } from '../AppKeyboardShortcuts.tsx';
 import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
