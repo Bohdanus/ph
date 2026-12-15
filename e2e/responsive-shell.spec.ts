@@ -2,6 +2,8 @@ import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { clickToolButton, hasOwnToolTile } from './helpers/toolbar-helpers';
 import { slugifyToolLabel, toolbarMap } from '../toolbar-mapping.ts';
+import type { ToolbarTool } from '../toolbar-mapping.ts';
+import { isVisibleTool } from './helpers/experimental-tools';
 import { FONT_FAMILIES } from '../src/tools/text.ts';
 
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
@@ -197,7 +199,9 @@ test.describe('Left tool rail reachability', () => {
     expect(offered.size, 'the three-dots tile must offer something').toBeGreaterThan(0);
 
     for (const section of toolbarMap) {
-      for (const group of section) {
+      for (const sourceGroup of section) {
+        const group = (sourceGroup as readonly ToolbarTool[]).filter(isVisibleTool);
+        if (!group.length) continue;
         const keys = group.map((tool) => `${tool.name}-${slugifyToolLabel(tool.label)}`);
         const folded = keys.filter((key) => offered.has(key));
         const hasVisibleTile = (await Promise.all(group.map((tool) => hasOwnToolTile(page, tool.name)))).some(Boolean);

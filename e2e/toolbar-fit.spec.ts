@@ -3,6 +3,7 @@ import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { PAINT_TOOLS_TEST_TIMEOUT_MS, DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
+import { isVisibleTool } from './helpers/experimental-tools';
 
 /**
  * The fit's own contract, measured in a browser: the rendered grid fits the space it has, and
@@ -38,9 +39,12 @@ import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
  * stay reachable` is the tripwire.
  */
 
-const ALL_TOOLS: readonly ToolbarTool[] = toolbarMap.flat(2);
+const ALL_TOOLS: readonly ToolbarTool[] = (toolbarMap.flat(2) as ToolbarTool[]).filter(isVisibleTool);
 const ALL_GROUPS: readonly { name: string; tools: readonly ToolbarTool[] }[] = toolbarMap.flatMap((section) =>
-  section.map((group) => ({ name: group[0].name, tools: group }))
+  section.flatMap((group) => {
+    const tools = (group as readonly ToolbarTool[]).filter(isVisibleTool);
+    return tools[0] ? [{ name: tools[0].name, tools }] : [];
+  })
 );
 
 type FirstToolbarFrame = {
@@ -335,17 +339,17 @@ test.describe('Toolbar fit', () => {
     if ((await layoutToggle.getAttribute('aria-pressed')) !== 'true') await layoutToggle.click();
     await expect(layoutToggle).toHaveAttribute('aria-pressed', 'true');
 
-    const hiddenBlurButton = page.getByTestId('tool-button-blur');
-    await expect(hiddenBlurButton).toHaveCount(1);
-    await expect(hiddenBlurButton).toBeHidden();
+    const hiddenSmudgeButton = page.getByTestId('tool-button-smudge');
+    await expect(hiddenSmudgeButton).toHaveCount(1);
+    await expect(hiddenSmudgeButton).toBeHidden();
     await expect(page.getByTestId('tool-overflow-tile')).toBeVisible();
 
-    await clickToolButton(page, 'blur');
+    await clickToolButton(page, 'smudge');
 
-    await expectToolSelected(page, 'blur');
-    await expect(page.getByRole('region', { name: 'blur tool options', exact: true })).toBeVisible();
-    await expect(hiddenBlurButton).toHaveCount(1);
-    await expect(hiddenBlurButton).toBeHidden();
+    await expectToolSelected(page, 'smudge');
+    await expect(page.getByRole('region', { name: 'smudge tool options', exact: true })).toBeVisible();
+    await expect(hiddenSmudgeButton).toHaveCount(1);
+    await expect(hiddenSmudgeButton).toBeHidden();
   });
 
   test('the rendered grid fits its slot, and leaves less than a row behind, at every window height', async ({

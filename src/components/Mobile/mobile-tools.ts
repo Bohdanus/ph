@@ -1,5 +1,7 @@
 import { toolbarMap, type ToolbarTool } from '../../../toolbar-mapping.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
+import { descriptionKeyFor } from '../../tools/descriptions/tooltips.ts';
+import { isToolVisible } from '../../tools/tool-visibility.ts';
 
 /**
  * One bottom-bar tile. Deliberately the same unit of grouping the desktop rail
@@ -48,8 +50,12 @@ const stripToolSuffix = (label: string) => label.replace(/\s+Tool$/, '');
  * mobile — the same class of trap the old list had.
  */
 export const mobileToolGroups: MobileToolGroup[] = toolbarMap.flatMap((section, sectionIndex) =>
-  section.map((group, groupIndex) => {
+  section.flatMap((sourceGroup, groupIndex) => {
+    const group = (sourceGroup as readonly ToolbarTool[]).filter((tool) =>
+      isToolVisible(descriptionKeyFor(tool.name, tool.figure))
+    );
     const primary = group[0];
+    if (!primary) return [];
     return {
       id: `mobile-tool-${sectionIndex}-${groupIndex}`,
       label: stripToolSuffix(primary.label),

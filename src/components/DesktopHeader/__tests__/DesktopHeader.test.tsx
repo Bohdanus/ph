@@ -71,6 +71,12 @@ const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
 
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
 
+const visibilityFlags = vi.hoisted(() => ({ experimentalTools: false, toolsMenu: false }));
+vi.mock('../../../tools/tool-visibility.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../tools/tool-visibility.ts')>();
+  return { ...actual, toolVisibilityFlags: visibilityFlags };
+});
+vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
 vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => app }));
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => file }));
@@ -300,10 +306,22 @@ describe('DesktopHeader', () => {
     expect(screen.queryByTestId('header-view-menu')).toBeNull();
   });
 
-  it('removes the Tools item from the horizontal menu', () => {
-    renderHeader();
-
+  it('hides the Tools menu by default and restores it when enabled', () => {
+    const initial = renderHeader();
     expect(screen.queryByTestId('header-tools-menu-button')).toBeNull();
+    initial.unmount();
+    visibilityFlags.toolsMenu = true;
+    try {
+      renderHeader();
+      fireEvent.click(screen.getByTestId('header-tools-menu-button'));
+      expect(screen.getByTestId('tools-menu-brush-button')).toBeInTheDocument();
+      expect(screen.queryByTestId('tools-menu-pen-button')).toBeNull();
+      fireEvent.click(screen.getByTestId('tools-menu-ellipse-button'));
+      expect(app.goToTool).toHaveBeenCalledWith('shape');
+      expect(screen.queryByTestId('header-tools-menu')).toBeNull();
+    } finally {
+      visibilityFlags.toolsMenu = false;
+    }
   });
 
   it('toggles the file menu open and closed', () => {
@@ -726,21 +744,8 @@ describe('DesktopHeader', () => {
       .map((button) => button.textContent);
     expect(enabled).toEqual(['Brightness/Contrast', 'Curves', 'Desaturate', 'Invert']);
 
-    for (const label of [
-      'Levels',
-      'Exposure',
-      'Black and White',
-      'Hue/Saturation',
-      'Photo Filter',
-      'Color Balance',
-      'Channel Mixer',
-      'Selective Color',
-      'Shadows/Highlights',
-      'Gradient Map',
-      'Posterize',
-      'Threshold',
-    ]) {
-      expect(screen.getByRole('button', { name: label })).toBeDisabled();
+    for (const label of ['Levels', 'Exposure', 'Black and White', 'Photo Filter', 'Threshold']) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
   });
 
@@ -758,7 +763,7 @@ describe('DesktopHeader', () => {
     renderHeader();
 
     openAdjustments();
-    fireEvent.click(screen.getByTestId(`image-menu-adjustments-${slug}-button`));
+    expect(screen.queryByTestId(`image-menu-adjustments-${slug}-button`)).toBeNull();
 
     expect(app.goToTool).not.toHaveBeenCalled();
   });
@@ -918,12 +923,12 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
   });
 
-  it('keeps Image Size and Canvas Size visible but disabled until their dialogs exist', () => {
+  it('hides unimplemented Image Size and Canvas Size commands by default', () => {
     renderHeader();
     openMenu('Image');
 
-    expect(screen.getByTestId('image-menu-image-size-button')).toBeDisabled();
-    expect(screen.getByTestId('image-menu-canvas-size-button')).toBeDisabled();
+    expect(screen.queryByTestId('image-menu-image-size-button')).toBeNull();
+    expect(screen.queryByTestId('image-menu-canvas-size-button')).toBeNull();
   });
 
   it('routes Select > Deselect through the selection-history writer and closes the menu', () => {
