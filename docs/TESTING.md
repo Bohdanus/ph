@@ -538,8 +538,11 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
   so a run's machine-readable result survives it. A run through the wrapper writes
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
-- **The latest recorded full headless run passed; its machine-specific result is
-  in `e2e/OPEN_PROBLEMS.md`.** The Photopea round-trip is the only unconditional `test.skip` because
+- **The latest recorded local full headless run (2026-11-18) reported 695 passed
+  and 9 failed.** See the machine-specific observations in
+  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and run `npm run test:e2e`
+  for current results. Later focused checks do not establish a full-suite result.
+  The Photopea round-trip is the only unconditional `test.skip` because
   it needs an external service. The other `test.skip(...)` calls are conditional on a
   runtime capability (for example WebGPU), platform or device pixel ratio, and one that
   skips on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. The three-viewport viewport-drawing pixel assertion is active
