@@ -314,6 +314,21 @@ const REVIEWED = {
       'Git/hook fixtures use temporary repositories; process environment changes are restored and PATH changes are explicit.',
     patterns: `filesystem-write:chmodSync=29 filesystem-write:copyFileSync=2 filesystem-write:mkdirSync=23 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=7 filesystem-write:writeFileSync=58 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:GIT_REFLOG_ACTION=1 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 subprocess:execFileSync=17 subprocess:spawnSync=5`,
   },
+  'fenced-landing.test.mjs': {
+    scope:
+      'The real Git boundary is exercised in a unique OS temporary repository removed in finally; Git runs with that directory as cwd and no remote is configured.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2 subprocess:execFileSync=1`,
+  },
+  'landing-blocker-report.test.mjs': {
+    scope:
+      'Blocker receipts are written only under unique OS temporary directories removed after each test; no repository or network is accessed.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1`,
+  },
+  'supervised-test.test.mjs': {
+    scope:
+      'Supervision tests launch bounded local Node fixtures and a read-only ps check; the temporary PID directory is removed in finally.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+  },
   'landing-attempt-fence.test.mjs': {
     scope:
       'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, and no real repository, remote or board is touched (skipped on Windows).',
