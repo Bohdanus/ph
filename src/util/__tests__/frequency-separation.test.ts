@@ -326,3 +326,162 @@ describe('RGBA8 separation', () => {
     expect(() => separateRgba8(new Uint8ClampedArray(10), 2, 2, { radius: 1 })).toThrow(RangeError);
   });
 });
+
+/** Independent 2-D Gaussian blur: the explicit double sum over the kernel, with the border rule applied per tap. */
+const bruteBlur = (img: FloatImage, sigma: number, edge: 'clamp' | 'mirror', truncate?: number): Float64Array => {
+  const k = gaussianKernel(sigma, truncate);
+  const r = (k.length - 1) / 2;
+  const out = new Float64Array(img.data.length);
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      for (let c = 0; c < img.channels; c++) {
+        let acc = 0;
+        for (let j = -r; j <= r; j++) {
+          for (let i = -r; i <= r; i++) {
+            const sx = extendIndex(x + i, img.width, edge);
+            const sy = extendIndex(y + j, img.height, edge);
+            acc += k[i + r] * k[j + r] * img.data[(sy * img.width + sx) * img.channels + c];
+          }
+        }
+        out[(y * img.width + x) * img.channels + c] = acc;
+      }
+    }
+  }
+  return out;
+};
+
+describe('edge and truncate take effect through the separation entry points', () => {
+  // A small image so that the border pixels are a large share of it, and a truncation (2 sigma) that discards a
+  // visible part of the Gaussian. Reconstruction is border-agnostic, so only the bands themselves can show this.
+  const img = randomImage(14, 11, 3, 91, 255);
+  const sigma = 1.6;
+  const cases = [
+    { edge: 'clamp', truncate: 2 },
+    { edge: 'mirror', truncate: 2 },
+    { edge: 'clamp', truncate: 5 },
+    { edge: 'mirror', truncate: 5 },
+  ] as const;
+
+  it('gaussianBlur matches the brute-force blur for every edge and truncate, and each option changes the result', () => {
+    const results = new Map<string, Float32Array>();
+    for (const { edge, truncate } of cases) {
+      const out = gaussianBlur(img, sigma, { edge, truncate });
+      expect(maxAbsDiff(out.data, bruteBlur(img, sigma, edge, truncate))).toBeLessThan(1e-3);
+      results.set(`${edge}/${truncate}`, out.data);
+    }
+    // Float32 output of 0..255 data is exact to about 2e-5, so a difference of 0.1 is the option, not rounding.
+    expect(maxAbsDiff(results.get('clamp/2')!, results.get('mirror/2')!)).toBeGreaterThan(0.1);
+    expect(maxAbsDiff(results.get('clamp/2')!, results.get('clamp/5')!)).toBeGreaterThan(0.1);
+    expect(maxAbsDiff(results.get('mirror/2')!, results.get('mirror/5')!)).toBeGreaterThan(0.1);
+  });
+
+  it('separateFrequencies blurs with the requested edge and truncate and records them', () => {
+    for (const { edge, truncate } of cases) {
+      const bands = separateFrequencies(img, { radius: sigma, edge, truncate });
+      expect(bands.edge).toBe(edge);
+      expect(bands.truncate).toBe(truncate);
+      expect(maxAbsDiff(bands.low, bruteBlur(img, sigma, edge, truncate))).toBeLessThan(1e-3);
+      for (let i = 0; i < img.data.length; i++) expect(bands.high[i]).toBe(Math.fround(img.data[i] - bands.low[i]));
+    }
+    const defaults = separateFrequencies(img, { radius: sigma });
+    expect(defaults.edge).toBe('clamp');
+    expect(defaults.truncate).toBe(5);
+    expect(maxAbsDiff(defaults.low, bruteBlur(img, sigma, 'clamp'))).toBeLessThan(1e-3);
+  });
+
+  it('separateRgba8 rounds the same blur for every edge and truncate and records them', () => {
+    const rgba = new Uint8ClampedArray(img.width * img.height * 4);
+    for (let p = 0; p < img.width * img.height; p++) {
+      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = img.data[p * 3 + c];
+      rgba[p * 4 + 3] = 255;
+    }
+    const rgb = { ...img, data: Float32Array.from(rgba.filter((_, i) => i % 4 !== 3)) };
+    const lows: string[] = [];
+    for (const { edge, truncate } of cases) {
+      const bands = separateRgba8(rgba, img.width, img.height, { radius: sigma, edge, truncate });
+      expect(bands.edge).toBe(edge);
+      expect(bands.truncate).toBe(truncate);
+      const expected = bruteBlur(rgb, sigma, edge, truncate);
+      for (let p = 0; p < img.width * img.height; p++) {
+        for (let c = 0; c < 3; c++) expect(bands.low[p * 4 + c]).toBe(Math.round(expected[p * 3 + c]));
+      }
+      lows.push(Array.from(bands.low).join(','));
+    }
+    expect(new Set(lows).size).toBe(cases.length);
+  });
+
+  it('the dependency halo follows truncate: gaussianHalo(sigma, truncate) pixels and not one more', () => {
+    const size = 61;
+    const base = randomImage(size, size, 1, 14);
+    const radius = 1.5;
+    for (const truncate of [1.5, 3]) {
+      const halo = gaussianHalo(radius, truncate);
+      expect(halo).toBe(Math.max(1, Math.ceil(truncate * radius)));
+      const a = separateFrequencies(base, { radius, truncate }).low[30 * size + 30];
+      const poke = (dx: number): number => {
+        const poked = { ...base, data: Float32Array.from(base.data) };
+        poked.data[30 * size + 30 + dx] += 10;
+        return separateFrequencies(poked, { radius, truncate }).low[30 * size + 30];
+      };
+      expect(poke(halo + 1)).toBe(a);
+      expect(poke(halo)).not.toBe(a);
+    }
+  });
+});
+
+describe('band edits on the RGBA8 low band', () => {
+  it('applies edits.low to a copy, and takes alpha from the edited low band', () => {
+    const w = 6;
+    const src = new Uint8ClampedArray(w * w * 4);
+    for (let p = 0; p < w * w; p++) src.set([40 + p, 90, 200 - p, 255], p * 4);
+    const bands = separateRgba8(src, w, w, { radius: 1.2 });
+    const storedLow = Array.from(bands.low);
+    const edited = recombineRgba8(bands, {
+      low: (b) => {
+        for (let p = 0; p < w * w; p++) b.set([100, 100, 100, 7], p * 4);
+      },
+    });
+    for (let p = 0; p < w * w; p++) {
+      for (let c = 0; c < 3; c++) {
+        expect(edited[p * 4 + c]).toBe(Math.max(0, Math.min(255, 100 + bands.high[p * 4 + c] - 128)));
+      }
+      expect(edited[p * 4 + 3]).toBe(7);
+    }
+    expect(Array.from(bands.low)).toEqual(storedLow);
+    // A returned replacement works too, and a wrong-length one is refused.
+    const replaced = recombineRgba8(bands, { low: (b) => new Uint8ClampedArray(b.length).fill(128) });
+    for (let p = 0; p < w * w; p++) expect(replaced[p * 4]).toBe(Math.max(0, Math.min(255, bands.high[p * 4])));
+    expect(() => recombineRgba8(bands, { low: () => new Uint8ClampedArray(3) })).toThrow(RangeError);
+  });
+});
+
+describe('non-finite samples in the signed 8-bit encoding', () => {
+  it('counts NaN as clipped (stored as a zero residual, error Infinity) instead of losing it silently', () => {
+    const enc = encodeSignedBand8([NaN]);
+    expect(enc.clipped).toBe(1);
+    expect(enc.maxClipError).toBe(Infinity);
+    expect(Array.from(enc.data)).toEqual([128]);
+    expect(Array.from(decodeSignedBand8(enc.data))).toEqual([0]);
+  });
+
+  it('counts every kind of lost sample exactly once: NaN, both infinities and the rounded-out-of-range edge', () => {
+    const enc = encodeSignedBand8([NaN, 1, Infinity, -Infinity, 127.5, -128.5]);
+    expect(Array.from(enc.data)).toEqual([128, 129, 255, 0, 255, 0]);
+    expect(enc.clipped).toBe(4); // NaN, +Infinity, -Infinity and 127.5 (rounds to 128); -128.5 rounds to -128 and fits
+    expect(enc.maxClipError).toBe(Infinity);
+    const finite = encodeSignedBand8([127.5, -128.5, 130]);
+    expect(finite.clipped).toBe(2);
+    expect(finite.maxClipError).toBeCloseTo(3, 6);
+  });
+
+  it('separateRgba8 reports a NaN source sample in `clipped`', () => {
+    const w = 8;
+    const src: number[] = new Array<number>(w * w * 4).fill(100);
+    for (let p = 0; p < w * w; p++) src[p * 4 + 3] = 255;
+    expect(separateRgba8(src, w, w, { radius: 1 }).clipped).toBe(0);
+    src[(3 * w + 3) * 4 + 1] = NaN;
+    const bands = separateRgba8(src, w, w, { radius: 1 });
+    expect(bands.clipped).toBeGreaterThan(0);
+    expect(bands.maxClipError).toBe(Infinity);
+  });
+});

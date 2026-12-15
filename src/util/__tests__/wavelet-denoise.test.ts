@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { FloatImage } from '../frequency-separation.ts';
+import { extendIndex, type FloatImage } from '../frequency-separation.ts';
 import {
   B3_SPLINE_KERNEL,
   bayesShrinkThreshold,
@@ -384,5 +384,235 @@ describe('swtDenoiseRgba8', () => {
     expect(Math.abs(out.noiseSigma[0] / 8 - 1)).toBeLessThan(0.15);
     for (let p = 0; p < w * w; p++) expect(out.data[p * 4 + 3]).toBe(src[p * 4 + 3]);
     expect(Array.from(swtDenoiseRgba8(src, w, w, { strength: 0 }).data)).toEqual(Array.from(src));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Independent references for the options that reconstruction cannot see (PEWORK-104 review)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * One a-trous smoothing step written straight from the header: every one of the 25 taps is weighted by
+ * h[kx] * h[ky] * exp(-|c(q) - c(p)|^2 / (2 edgeSigma^2)), |.| being the Euclidean distance over ALL channels.
+ * edgeSigma = Infinity gives weight 1 everywhere, i.e. the linear step.
+ */
+const referenceStep = (
+  c: Float64Array,
+  width: number,
+  height: number,
+  channels: number,
+  level: number,
+  edge: 'clamp' | 'mirror',
+  edgeSigma: number
+): Float64Array => {
+  const h = [1, 4, 6, 4, 1].map((v) => v / 16);
+  const step = 2 ** level;
+  const out = new Float64Array(c.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const acc = new Array<number>(channels).fill(0);
+      let wsum = 0;
+      for (let ky = 0; ky < 5; ky++) {
+        for (let kx = 0; kx < 5; kx++) {
+          const qx = extendIndex(x + (kx - 2) * step, width, edge);
+          const qy = extendIndex(y + (ky - 2) * step, height, edge);
+          let d2 = 0;
+          for (let ch = 0; ch < channels; ch++) {
+            d2 += (c[(qy * width + qx) * channels + ch] - c[(y * width + x) * channels + ch]) ** 2;
+          }
+          const wgt = h[kx] * h[ky] * (Number.isFinite(edgeSigma) ? Math.exp(-d2 / (2 * edgeSigma ** 2)) : 1);
+          wsum += wgt;
+          for (let ch = 0; ch < channels; ch++) acc[ch] += wgt * c[(qy * width + qx) * channels + ch];
+        }
+      }
+      for (let ch = 0; ch < channels; ch++) out[(y * width + x) * channels + ch] = acc[ch] / wsum;
+    }
+  }
+  return out;
+};
+
+const referenceDecompose = (
+  img: FloatImage,
+  levels: number,
+  edge: 'clamp' | 'mirror',
+  edgeSigma: number
+): { details: Float32Array[]; residual: Float32Array } => {
+  let c: Float64Array = Float64Array.from(img.data);
+  const details: Float32Array[] = [];
+  for (let j = 0; j < levels; j++) {
+    const next = referenceStep(c, img.width, img.height, img.channels, j, edge, edgeSigma);
+    details.push(Float32Array.from(c, (v, i) => v - next[i]));
+    c = next;
+  }
+  return { details, residual: Float32Array.from(c) };
+};
+
+const channelOf = (band: Float32Array, channels: number, channel: number): Float32Array =>
+  Float32Array.from({ length: band.length / channels }, (_, i) => band[i * channels + channel]);
+
+describe('edge, edgeSigma and the all-channel distance take effect (independent reference)', () => {
+  it('swtDecompose equals the 25-tap reference for both borders, linear and edge-stopping, 1 and 3 channels', () => {
+    for (const channels of [1, 3]) {
+      const img = randomImage(13, 10, channels, 200 + channels);
+      for (const edgeSigma of [undefined, Infinity, 0.2]) {
+        const byEdge = new Map<string, Float32Array>();
+        for (const edge of ['clamp', 'mirror'] as const) {
+          const dec = swtDecompose(img, { levels: 3, edge, edgeSigma });
+          const ref = referenceDecompose(img, 3, edge, edgeSigma ?? Infinity);
+          expect(dec.edge).toBe(edge);
+          expect(dec.edgeSigma).toBe(edgeSigma === 0.2 ? 0.2 : null);
+          expect(maxAbsDiff(dec.residual, ref.residual)).toBeLessThan(1e-5);
+          for (let j = 0; j < 3; j++) expect(maxAbsDiff(dec.details[j], ref.details[j])).toBeLessThan(1e-5);
+          byEdge.set(edge, dec.residual);
+        }
+        // Not vacuous: the border rule really changes the result on this image.
+        expect(maxAbsDiff(byEdge.get('clamp')!, byEdge.get('mirror')!)).toBeGreaterThan(1e-3);
+      }
+    }
+  });
+
+  it('measures the edge-stopping distance over all channels: a step in one channel stops the smoothing of every channel', () => {
+    const w = 24;
+    const h = 8;
+    const data = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[(y * w + x) * 3 + 1] = x >= 12 ? 1 : 0; // channel 0 and 2 stay 0
+    const img: FloatImage = { width: w, height: h, channels: 3, data };
+    const at = (band: Float32Array, x: number, ch: number): number => band[(4 * w + x) * 3 + ch];
+    const stopped = swtDecompose(img, { levels: 1, edgeSigma: 0.05 }).residual;
+    expect(at(stopped, 11, 1)).toBeCloseTo(0, 6);
+    expect(at(stopped, 12, 1)).toBeCloseTo(1, 6);
+    // Without edge-stopping the same pixel takes (4 + 1) / 16 of the step.
+    const linear = swtDecompose(img, { levels: 1 }).residual;
+    expect(at(linear, 11, 1)).toBeCloseTo(5 / 16, 6);
+    // The weights are shared: the flat channels next to the step are as unaffected as the stepped one.
+    for (const ch of [0, 2]) expect(at(stopped, 11, ch)).toBe(0);
+    // A step that lives only in channel 1 of 3 must give the same weights as the one-channel image of that step.
+    const single = swtDecompose(
+      { width: w, height: h, channels: 1, data: channelOf(data, 3, 1) },
+      { levels: 1, edgeSigma: 0.05 }
+    );
+    for (let x = 0; x < w; x++) expect(at(stopped, x, 1)).toBeCloseTo(single.residual[4 * w + x], 6);
+  });
+
+  it('swtDenoise decomposes with the requested edge and edgeSigma and thresholds them with the universal formula', () => {
+    const img = randomImage(16, 12, 3, 61);
+    const levels = 3;
+    const sigmas = [0.05, 0.08, 0.1];
+    const gain = swtNoiseGain(levels);
+    const universal = Math.sqrt(2 * Math.log(16 * 12));
+    const results = new Map<string, Float32Array>();
+    for (const edge of ['clamp', 'mirror'] as const) {
+      for (const edgeSigma of [undefined, 0.3]) {
+        const r = swtDenoise(img, { levels, noiseSigma: sigmas, threshold: 'universal', edge, edgeSigma });
+        const ref = referenceDecompose(img, levels, edge, edgeSigma ?? Infinity);
+        const expected = Float32Array.from(ref.residual);
+        for (let j = 0; j < levels; j++) {
+          for (let i = 0; i < expected.length; i++) {
+            expected[i] += softThreshold(ref.details[j][i], sigmas[i % 3] * gain.detail[j] * universal);
+          }
+        }
+        expect(maxAbsDiff(r.image.data, expected)).toBeLessThan(1e-5);
+        results.set(`${edge}/${edgeSigma}`, r.image.data);
+      }
+    }
+    expect(maxAbsDiff(results.get('clamp/undefined')!, results.get('mirror/undefined')!)).toBeGreaterThan(1e-4);
+    expect(maxAbsDiff(results.get('clamp/0.3')!, results.get('clamp/undefined')!)).toBeGreaterThan(1e-4);
+  });
+});
+
+describe('threshold formulas are pinned numerically', () => {
+  it('BayesShrink is noiseStd^2 / sqrt(var(band) - noiseStd^2), at noiseStd other than 1', () => {
+    const alternating = (a: number, n = 8): number[] => Array.from({ length: n }, (_, i) => (i % 2 ? a : -a)); // var = a^2
+    expect(bayesShrinkThreshold(alternating(5), 2)).toBeCloseTo(4 / Math.sqrt(21), 12);
+    expect(bayesShrinkThreshold(alternating(3), 0.5)).toBeCloseTo(0.25 / Math.sqrt(8.75), 12);
+    expect(bayesShrinkThreshold(alternating(10), 3)).toBeCloseTo(9 / Math.sqrt(91), 12);
+  });
+
+  it('BayesShrink returns the band maximum when the band variance does not exceed the noise (boundary included)', () => {
+    expect(bayesShrinkThreshold([2, -2, 2, -2], 2)).toBe(2); // var - noise^2 is exactly 0: pure noise, not Infinity
+    expect(bayesShrinkThreshold([2, -3, 1, -1], 3)).toBe(3);
+    expect(bayesShrinkThreshold([], 1)).toBe(0);
+  });
+
+  it('universal is s_j * sqrt(2 ln N) per channel and level, scaled by strength, with N = pixels per channel', () => {
+    const img = randomImage(16, 8, 3, 33);
+    const sigmas = [0.1, 0.2, 0.3];
+    const levels = 3;
+    const gain = swtNoiseGain(levels);
+    for (const strength of [1, 0.5]) {
+      const r = swtDenoise(img, { levels, noiseSigma: sigmas, threshold: 'universal', strength });
+      for (let j = 0; j < levels; j++) {
+        for (let c = 0; c < 3; c++) {
+          expect(r.thresholds[j][c]).toBeCloseTo(
+            strength * sigmas[c] * gain.detail[j] * Math.sqrt(2 * Math.log(128)),
+            12
+          );
+        }
+      }
+    }
+  });
+
+  it('universal never uses fewer than 2 pixels for N, so a single pixel still gets sqrt(2 ln 2)', () => {
+    const one = { width: 1, height: 1, channels: 1, data: Float32Array.of(0.5) };
+    const r = swtDenoise(one, { levels: 1, noiseSigma: 1, threshold: 'universal' });
+    expect(r.thresholds[0][0]).toBeCloseTo(swtNoiseGain(1).detail[0] * Math.sqrt(2 * Math.log(2)), 12);
+  });
+
+  it('reports BayesShrink thresholds of the band std sigma * gain (times strength), and the per-channel MAD estimate', () => {
+    const img = randomImage(24, 20, 2, 71);
+    const levels = 3;
+    const gain = swtNoiseGain(levels);
+    const ref = referenceDecompose(img, levels, 'mirror', Infinity);
+
+    const given = [0.1, 0.15];
+    const a = swtDenoise(img, { levels, noiseSigma: given, strength: 0.7 });
+    for (let j = 0; j < levels; j++) {
+      for (let c = 0; c < 2; c++) {
+        const band = channelOf(ref.details[j], 2, c);
+        expect(a.thresholds[j][c]).toBeCloseTo(0.7 * bayesShrinkThreshold(band, given[c] * gain.detail[j]), 5);
+      }
+    }
+    expect(a.thresholds[0][0]).toBeGreaterThan(0); // a real threshold, not a zeroed band
+
+    const b = swtDenoise(img, { levels });
+    for (let c = 0; c < 2; c++) {
+      const estimate = madSigma(channelOf(ref.details[0], 2, c)) / gain.detail[0];
+      expect(b.noiseSigma[c]).toBeCloseTo(estimate, 6);
+      for (let j = 0; j < levels; j++) {
+        const band = channelOf(ref.details[j], 2, c);
+        expect(b.thresholds[j][c]).toBeCloseTo(bayesShrinkThreshold(band, estimate * gain.detail[j]), 5);
+      }
+    }
+    expect(b.noiseSigma[0]).not.toBeCloseTo(b.noiseSigma[1], 3);
+  });
+});
+
+describe('edgeSigma validation', () => {
+  it('rejects anything that is not a positive number whose 2 * edgeSigma^2 is usable', () => {
+    const img = randomImage(8, 8, 1, 1);
+    // NaN and -Infinity used to select the linear transform silently; 1e-170 squared underflows to 0 (all-NaN residual).
+    for (const bad of [NaN, -Infinity, -1, 0, 1e-170, 1e-162, Number.MIN_VALUE]) {
+      expect(() => swtDecompose(img, { levels: 2, edgeSigma: bad })).toThrow(RangeError);
+    }
+    expect(() => swtDenoise(img, { edgeSigma: NaN })).toThrow(RangeError);
+    expect(() => swtDenoise(img, { edgeSigma: 1e-170 })).toThrow(RangeError);
+  });
+
+  it('only omission or Infinity means linear; a tiny or a huge usable edgeSigma is kept as given', () => {
+    const img = randomImage(8, 8, 1, 2);
+    const linear = swtDecompose(img, { levels: 2 });
+    expect(linear.edgeSigma).toBeNull();
+    const inf = swtDecompose(img, { levels: 2, edgeSigma: Infinity });
+    expect(inf.edgeSigma).toBeNull();
+    expect(maxAbsDiff(inf.residual, linear.residual)).toBe(0);
+
+    const tiny = swtDecompose(img, { levels: 2, edgeSigma: 1e-100 });
+    expect(tiny.edgeSigma).toBe(1e-100);
+    expect(Array.from(tiny.residual).every(Number.isFinite)).toBe(true);
+    expect(Array.from(tiny.details[0]).every((v) => v === 0)).toBe(true); // every pixel is its own edge
+
+    const huge = swtDecompose(img, { levels: 2, edgeSigma: 1e300 });
+    expect(huge.edgeSigma).toBe(1e300);
+    expect(maxAbsDiff(huge.residual, linear.residual)).toBeLessThan(1e-6);
   });
 });

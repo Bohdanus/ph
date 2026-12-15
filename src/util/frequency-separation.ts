@@ -274,16 +274,20 @@ export const SIGNED_BAND_OFFSET = 128;
 
 export interface EncodedSignedBand8 {
   data: Uint8ClampedArray;
-  /** Samples whose rounded value fell outside [-128, 127] and were clipped. */
+  /**
+   * Samples whose rounded value fell outside [-128, 127] and were clipped, plus any NaN sample (which has no value to
+   * store: it is written as a zero residual, byte 128, and counted here).
+   */
   clipped: number;
-  /** Largest |value - decoded| over the clipped samples (0 if none). */
+  /** Largest |value - decoded| over the clipped samples (0 if none; Infinity when a sample was NaN or infinite). */
   maxClipError: number;
 }
 
 /**
  * Stores a signed band as round(h) + 128 in a byte. LOSSY in two documented ways: values are rounded
  * to integers (error <= 0.5) and values outside [-128, 127] are clipped (error = the excess). Use the
- * float bands when reconstruction must not suffer either loss.
+ * float bands when reconstruction must not suffer either loss. A NaN sample is neither: it is stored as a zero
+ * residual and reported as clipped with an infinite `maxClipError`, so no input is lost without being counted.
  */
 export const encodeSignedBand8 = (band: ArrayLike<number>): EncodedSignedBand8 => {
   const data = new Uint8ClampedArray(band.length);
@@ -291,6 +295,12 @@ export const encodeSignedBand8 = (band: ArrayLike<number>): EncodedSignedBand8 =
   let maxClipError = 0;
   for (let i = 0; i < band.length; i++) {
     const v = Math.round(band[i]);
+    if (Number.isNaN(v)) {
+      clipped++;
+      maxClipError = Number.POSITIVE_INFINITY;
+      data[i] = SIGNED_BAND_OFFSET;
+      continue;
+    }
     const e = v + SIGNED_BAND_OFFSET;
     if (e < 0 || e > 255) {
       clipped++;

@@ -70,7 +70,11 @@ export interface SwtOptions {
   levels: number;
   /** Border handling; default `mirror`. */
   edge?: EdgeMode;
-  /** Range sigma of the edge-stopping weights, in signal units. Omit (or Infinity) for the linear transform. */
+  /**
+   * Range sigma of the edge-stopping weights, in signal units. Omit (or Infinity) for the linear transform. Anything
+   * else must be > 0 and large enough that 2 * edgeSigma^2 does not underflow: NaN, -Infinity, zero, a negative value
+   * and a value around 1e-170 throw a RangeError (they were once read as "linear", or produced an all-NaN residual).
+   */
   edgeSigma?: number;
 }
 
@@ -138,8 +142,11 @@ export const swtDecompose = (img: FloatImage, opts: SwtOptions): SwtDecompositio
   assertFloatImage(img);
   assertLevels(opts.levels);
   const edge = opts.edge ?? 'mirror';
-  const edgeSigma = opts.edgeSigma !== undefined && Number.isFinite(opts.edgeSigma) ? opts.edgeSigma : null;
-  if (edgeSigma !== null && !(edgeSigma > 0)) throw new RangeError('edgeSigma must be > 0');
+  const requested = opts.edgeSigma;
+  const edgeSigma = requested === undefined || requested === Number.POSITIVE_INFINITY ? null : requested;
+  if (edgeSigma !== null && !(edgeSigma > 0 && Number.isFinite(1 / (2 * edgeSigma * edgeSigma)))) {
+    throw new RangeError(`edgeSigma must be > 0 and not so small that 2 * edgeSigma^2 underflows, got ${edgeSigma}`);
+  }
   const { width, height, channels } = img;
   let c: Float64Array = Float64Array.from(img.data);
   const details: Float32Array[] = [];
