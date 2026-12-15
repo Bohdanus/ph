@@ -485,6 +485,10 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
     ['NaN width', NaN, 3],
     ['NaN height', 3, NaN],
     ['negative width', -3, 3],
+    ['negative width and height (a positive product)', -3, -3],
+    ['negative height', 3, -3],
+    ['fractional width', 2.5, 2],
+    ['fractional height', 3, 2.5],
     ['infinite width', Infinity, 3],
   ])('refuses a %s raster instead of admitting an empty field (paid review of PEWORK-99)', (_name, width, height) => {
     const domain = {
@@ -590,5 +594,169 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
     if (result.field) expect(Array.from(result.field).every((value) => Number.isFinite(value))).toBe(true);
     expect(Number.isFinite(result.receipt.residualNorm)).toBe(true);
     expect(result.receipt.admitted).toBe(false);
+  });
+});
+
+describe('documented contract claims (independent review of PEWORK-99)', () => {
+  // `WeightedDomain.minConductance`: "Edges at or below this are treated as absent."
+  describe('minConductance', () => {
+    const w = 3;
+    const centre = () => maskOf(w, w, (x, y) => x === 1 && y === 1);
+    const surrounded = (minConductance?: number): WeightedDomain => ({
+      ...uniformDomain(w, w, centre(), 0.4),
+      ...(minConductance === undefined ? {} : { minConductance }),
+    });
+
+    it('treats an edge AT the floor as absent, so the pixel it joined loses its only anchor', () => {
+      // Every edge of the centre pixel is 0.4. At the floor they are all absent: no neighbour, no screening.
+      expect(diagonal(surrounded(0.4))[4]).toBe(0);
+      expect(analyzeAnchoring(surrounded(0.4)).unanchored).toHaveLength(1);
+      const result = solveWeighted(surrounded(0.4), { boundary: new Float64Array(w * w).fill(5), fallback: -2 });
+      expect(result.receipt).toMatchObject({ status: 'unanchored', admitted: false, unanchoredPixels: 1 });
+      expect(result.field![4]).toBe(-2);
+    });
+
+    it('keeps an edge just above the floor, and an unset floor is the default 1e-12', () => {
+      for (const floor of [0.39, undefined]) {
+        expect(diagonal(surrounded(floor))[4]).toBeCloseTo(1.6, 12);
+        expect(analyzeAnchoring(surrounded(floor)).unanchored).toHaveLength(0);
+      }
+      const result = solveWeighted(surrounded(0.39), { boundary: new Float64Array(w * w).fill(5) });
+      expect(result.receipt).toMatchObject({ status: 'converged', admitted: true });
+      expect(result.field![4]).toBeCloseTo(5, 8);
+    });
+
+    it('agrees with the dense assembly that applies the same floor, on random conductances', () => {
+      const next = rng(99);
+      const [cx, cy] = randomConductances(5, 4, next);
+      const domain: WeightedDomain = {
+        width: 5,
+        height: 4,
+        unknown: maskOf(5, 4, (x, y) => x > 0 && x < 4 && y < 3),
+        conductanceX: cx,
+        conductanceY: cy,
+        lambda: 0.25,
+        minConductance: 1.5,
+      };
+      const boundary = Float64Array.from({ length: 20 }, () => next() * 10);
+      const { ids, A, b } = dense(domain, boundary);
+      // The floor must cut some edges and keep others, or this test says nothing about it.
+      const kept = A.reduce((count, row) => count + row.filter((value) => value !== 0).length, 0);
+      const noFloor = dense({ ...domain, minConductance: 0 }, boundary).A.reduce(
+        (count, row) => count + row.filter((value) => value !== 0).length,
+        0
+      );
+      expect(kept).toBeLessThan(noFloor);
+      expect(kept).toBeGreaterThan(ids.length);
+      const out = new Float64Array(20);
+      const vector = Float64Array.from({ length: 20 }, () => next());
+      applyOperator(domain, vector, out);
+      ids.forEach((index, row) => {
+        const expected = A[row]!.reduce((sum, value, column) => sum + value * vector[ids[column]!]!, 0);
+        expect(out[index]).toBeCloseTo(expected, 12);
+        expect(assembleRhs(domain, boundary)[index]).toBeCloseTo(b[row]!, 12);
+        expect(diagonal(domain)[index]).toBeCloseTo(A[row]![row]!, 12);
+      });
+    });
+
+    it.each([-1, NaN, Infinity])('a floor of %s is not usable and falls back to the default', (floor) => {
+      // A negative conductance must stay absent even under a negative floor.
+      const domain = surrounded(floor);
+      (domain.conductanceX as Float64Array)[1 * w + 0] = -0.5;
+      expect(diagonal(domain)).toEqual(diagonal({ ...domain, minConductance: undefined }));
+      expect(diagonal(domain)[4]).toBeCloseTo(0.4 * 3 + 0, 12);
+    });
+  });
+
+  // `WeightedDomain.lambda`: a negative or non-finite weight is treated as 0, so A stays positive definite.
+  describe('a negative or non-finite lambda is treated as 0', () => {
+    const w = 4;
+    const h = 3;
+    const next = rng(7);
+    const [cx, cy] = randomConductances(w, h, next);
+    const unknown = maskOf(w, h, (x, y) => x > 0 && y > 0);
+    const withLambda = (lambda: WeightedDomain['lambda']): WeightedDomain => ({
+      width: w,
+      height: h,
+      unknown,
+      conductanceX: cx,
+      conductanceY: cy,
+      lambda,
+    });
+    const anchor = Float64Array.from({ length: w * h }, () => next() * 4);
+    const boundary = Float64Array.from({ length: w * h }, () => next() * 4);
+    const vector = Float64Array.from({ length: w * h }, () => next());
+    const behaviour = (domain: WeightedDomain) => {
+      const out = new Float64Array(w * h);
+      applyOperator(domain, vector, out);
+      return {
+        diagonal: Array.from(diagonal(domain)),
+        applied: Array.from(out),
+        rhs: Array.from(assembleRhs(domain, boundary, anchor)),
+        unanchored: analyzeAnchoring(domain).unanchored,
+      };
+    };
+
+    it.each([-1, -1e-9, NaN, Infinity, -Infinity])('a scalar lambda of %s behaves as lambda 0', (lambda) => {
+      expect(behaviour(withLambda(lambda))).toEqual(behaviour(withLambda(0)));
+      // And a positive one is not ignored, or the comparison above would hold for any lambda.
+      expect(behaviour(withLambda(2)).diagonal).not.toEqual(behaviour(withLambda(0)).diagonal);
+    });
+
+    it('treats a negative, non-finite or missing entry of a per-pixel lambda as 0, entry by entry', () => {
+      const bad = new Float64Array(w * h);
+      bad.set([0, 0, 0, 0, 0, -3, NaN, Infinity, 0, -Infinity, 0, 0]);
+      expect(behaviour(withLambda(bad))).toEqual(behaviour(withLambda(0)));
+      const short = [0, 0, 0, 0, 0, 1.5];
+      const partial = behaviour(withLambda(short));
+      expect(partial.diagonal[5]).toBeCloseTo(behaviour(withLambda(0)).diagonal[5]! + 1.5, 12);
+      expect(partial.diagonal[6]).toBe(behaviour(withLambda(0)).diagonal[6]);
+    });
+
+    it('a negative lambda never anchors a component: the all-unknown block is still unanchored', () => {
+      const all = { ...withLambda(-4), unknown: new Uint8Array(w * h).fill(1) };
+      expect(analyzeAnchoring(all).unanchored).toHaveLength(1);
+      const result = solveWeighted(all, { boundary: new Float64Array(w * h), fallback: 3 });
+      expect(result.receipt).toMatchObject({ status: 'unanchored', admitted: false });
+      expect(result.field![0]).toBe(3);
+    });
+  });
+
+  describe('the unknown-count limit is inclusive', () => {
+    const w = 6;
+    const unknown = maskOf(w, w, (x, y) => x > 0 && y > 0 && x < w - 1 && y < w - 1);
+    const unknowns = 16;
+    const solveWith = (maxUnknowns: number) =>
+      solveWeighted(uniformDomain(w, w, unknown), { boundary: new Float64Array(w * w).fill(1), maxUnknowns });
+
+    it('solves a problem with exactly maxUnknowns unknowns and refuses one more', () => {
+      const atLimit = solveWith(unknowns);
+      expect(atLimit.receipt).toMatchObject({ status: 'converged', admitted: true, unknowns });
+      expect(atLimit.field).not.toBeNull();
+      const over = solveWith(unknowns - 1);
+      expect(over.receipt).toMatchObject({ status: 'refused', admitted: false, unknowns });
+      expect(over.receipt.reason).toMatch(/16 unknowns exceed the limit of 15/);
+      expect(over.field).toBeNull();
+    });
+  });
+
+  describe('a numerical breakdown', () => {
+    // Boundary 1e-160 with a screening weight of 1e6: the residual norm squared is a representable denormal (about
+    // 1.6e-319) but p^T A p is that divided by the 1e6 diagonal, which underflows to 0 while both tolerances are 0.
+    // alpha = rz / pq would be 0 / 0 and poison the field.
+    it('ends the iteration as nonconverged with a finite best iterate, never as NaN', () => {
+      const w = 3;
+      const unknown = maskOf(w, w, (x, y) => x === 1 && y === 1);
+      const result = solveWeighted(uniformDomain(w, w, unknown, 1, 1e6), {
+        boundary: new Float64Array(w * w).fill(1e-160),
+        absoluteTolerance: 0,
+        relativeTolerance: 0,
+      });
+      expect(result.receipt.status).toBe('nonconverged');
+      expect(result.receipt.admitted).toBe(false);
+      expect(result.receipt.iterations).toBe(0);
+      expect(result.field).not.toBeNull();
+      for (const value of result.field!) expect(Number.isFinite(value)).toBe(true);
+    });
   });
 });

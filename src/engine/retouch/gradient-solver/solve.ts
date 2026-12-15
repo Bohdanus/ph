@@ -109,9 +109,12 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
   // The unknown count is only known after analyzeAnchoring, which allocates per raster pixel, so a raster-size limit
   // has to come first or one unknown on a huge raster is not bounded by anything (PEWORK-325, review of PEWORK-99).
   const maxPixels = finiteOr(options.maxPixels, DEFAULT_MAX_PIXELS);
-  // A NaN or negative dimension makes `total > maxPixels` false, so the size gate must also refuse anything that is not a
-  // non-negative finite pixel count (paid review of PEWORK-99).
-  if (!(total >= 0) || !Number.isFinite(total) || total > maxPixels) {
+  // A NaN dimension makes `total > maxPixels` false, two negative dimensions multiply to a positive count, and a
+  // fractional one is no raster at all, so the size gate refuses anything but two non-negative integer dimensions (an
+  // Infinity dimension is not an integer; a product that overflows to Infinity exceeds every finite maxPixels) (paid and
+  // independent reviews of PEWORK-99).
+  const admissibleDimensions = Number.isInteger(width) && Number.isInteger(height) && width >= 0 && height >= 0;
+  if (!admissibleDimensions || total > maxPixels) {
     return {
       field: null,
       receipt: {
@@ -124,10 +127,9 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
         components: 0,
         unanchoredComponents: 0,
         unanchoredPixels: 0,
-        reason:
-          Number.isFinite(total) && total >= 0
-            ? `${total} pixels exceed the limit of ${maxPixels}`
-            : `${width}x${height} is not an admissible raster size`,
+        reason: admissibleDimensions
+          ? `${total} pixels exceed the limit of ${maxPixels}`
+          : `${width}x${height} is not an admissible raster size`,
       },
     };
   }
