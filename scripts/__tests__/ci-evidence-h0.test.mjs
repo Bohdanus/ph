@@ -81,9 +81,6 @@ describe('CI evidence H0 contract', () => {
       if (entry.variant === 'truncate') {
         expect(deliveries[0].payload.failures).toEqual([]);
         expect(deliveries[0].payload.observed.stats.unexpected).toBeGreaterThan(0);
-        const missingStats = structuredClone(deliveries[0].payload);
-        delete missingStats.observed.stats;
-        expect(missingStats.observed.stats).toBeUndefined();
       } else expect(deliveries[0].payload.reportedPlatform).not.toBe(entry.expectedSource.platform);
       return;
     }
