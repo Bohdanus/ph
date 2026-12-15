@@ -112,6 +112,7 @@ function createFixture() {
   const hooks = path.join(root, 'no-hooks');
   const home = path.join(root, 'home');
   for (const dir of [bin, state, hooks, home]) mkdirSync(dir);
+  writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(path.join(bin, 'ssh'), `#!${process.execPath}\n${FAKE_SSH}`);
   chmodSync(path.join(bin, 'ssh'), 0o755);
   writeFileSync(path.join(state, 'mode.json'), '{}');

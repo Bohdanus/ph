@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { pinnedGit } from './lib/pinned-git-transport.mjs';
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
@@ -117,7 +118,7 @@ function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
   const fetchRef = `refs/codex/publish-main/${process.pid}-${randomUUID()}/${remote}`;
   let fetched = false;
   try {
-    dependencies.git(
+    dependencies.networkGit(
       ['fetch', '--no-tags', '--no-write-fetch-head', url, `${MAIN_REF}:${fetchRef}`],
       gitOptionsFor(remote, 'push', cwd, dependencies)
     );
@@ -143,7 +144,7 @@ function pushPinnedSha(remote, sha, cwd, dependencies, onAttempt) {
   // Push the pinned URLs themselves. A remote name would resolve its configuration again here.
   for (const url of urls) {
     onAttempt();
-    dependencies.git(['push', url, `${sha}:${MAIN_REF}`], gitOptionsFor(remote, 'push', cwd, dependencies));
+    dependencies.networkGit(['push', url, `${sha}:${MAIN_REF}`], gitOptionsFor(remote, 'push', cwd, dependencies));
   }
 }
 
@@ -164,7 +165,7 @@ function tryReadRemoteMain(remote, cwd, dependencies) {
 function readPushEndpointsMain(remote, cwd, dependencies) {
   const urls = assertPublicationEndpoint(remote, cwd, dependencies);
   const tips = urls.map((url) => {
-    const output = dependencies.git(
+    const output = dependencies.networkGit(
       ['ls-remote', '--exit-code', url, MAIN_REF],
       gitOptionsFor(remote, 'push', cwd, dependencies)
     );
@@ -251,6 +252,9 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
           env,
           gitResult: deps.gitResult,
         })),
+    // Test harnesses may supply a simulated Git transport. Real network calls use isolated Git metadata.
+    networkGit:
+      dependencies.networkGit ?? dependencies.git ?? ((args, options) => pinnedGit(args, { env, ...options })),
     git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
     gitResult:
       dependencies.gitResult ??

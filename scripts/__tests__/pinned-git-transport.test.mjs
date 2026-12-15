@@ -1,0 +1,96 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { pinnedGit } from '../lib/pinned-git-transport.mjs';
+
+const roots = [];
+afterEach(() => {
+  while (roots.length) rmSync(roots.pop(), { recursive: true, force: true });
+});
+
+function fixture() {
+  const root = mkdtempSync(path.join(tmpdir(), 'ph-pinned-test-'));
+  roots.push(root);
+  const cwd = path.join(root, 'work');
+  const target = path.join(root, 'target.git');
+  const other = path.join(root, 'other.git');
+  const hooks = path.join(root, 'hooks');
+  mkdirSync(cwd);
+  mkdirSync(hooks);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: root,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: path.join(root, 'empty-config'),
+    GIT_TERMINAL_PROMPT: '0',
+  };
+  writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+  function git(args, dir = cwd) {
+    const result = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr);
+    return result.stdout.trim();
+  }
+  git(['init', '-q', '--bare', target], root);
+  git(['init', '-q', '--bare', other], root);
+  git(['init', '-q']);
+  git(['config', 'user.name', 'Fixture']);
+  git(['config', 'user.email', 'fixture@example.invalid']);
+  git(['config', 'core.hooksPath', hooks]);
+  git(['commit', '-q', '--allow-empty', '-m', 'candidate']);
+  const sha = git(['rev-parse', 'HEAD']);
+  return { root, cwd, target, other, hooks, env, git, sha };
+}
+
+describe('pinned Git transport', () => {
+  it('ignores a rewrite added to the source after the endpoint was pinned and still runs its gate', () => {
+    const { cwd, target, other, hooks, root, env, git, sha } = fixture();
+    const receipt = path.join(root, 'hook-receipt');
+    writeFileSync(path.join(hooks, 'pre-push'), `#!/bin/sh\ncat > "${receipt}"\n`, { mode: 0o755 });
+    git(['config', `url.${other}.insteadOf`, target]);
+    git(['config', `url.${other}.pushInsteadOf`, target]);
+    expect(git(['ls-remote', '--get-url', target])).toBe(other);
+    pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env });
+    expect(git(['--git-dir', target, 'rev-parse', 'main'])).toBe(sha);
+    expect(() => git(['--git-dir', other, 'rev-parse', '--verify', 'main'])).toThrow();
+    expect(readFileSync(receipt, 'utf8')).toContain(sha);
+    expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
+  });
+
+  it('fails closed when the original pre-push gate rejects or is missing', () => {
+    const { cwd, target, hooks, env, git, sha } = fixture();
+    expect(() => pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env })).toThrow();
+    writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect(() => pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env })).toThrow();
+    expect(() => git(['--git-dir', target, 'rev-parse', '--verify', 'main'])).toThrow();
+  });
+
+  it('imports a previously unknown fetched tip without changing source refs other than the requested ref', () => {
+    const { cwd, target, root, env, git, sha } = fixture();
+    git(['push', target, `${sha}:refs/heads/main`]);
+    const separate = path.join(root, 'separate');
+    git(['clone', '-q', '--branch', 'main', target, separate], root);
+    git([
+      '-C',
+      separate,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'remote',
+    ]);
+    git(['-C', separate, 'push', '-q', 'origin', 'HEAD:refs/heads/main']);
+    const remoteSha = git(['--git-dir', target, 'rev-parse', 'main']);
+    const ref = 'refs/codex/publish-main/test/origin';
+    pinnedGit(['fetch', '--no-tags', '--no-write-fetch-head', target, `refs/heads/main:${ref}`], { cwd, env });
+    expect(git(['rev-parse', ref])).toBe(remoteSha);
+    expect(git(['rev-parse', 'HEAD'])).toBe(sha);
+  });
+});
