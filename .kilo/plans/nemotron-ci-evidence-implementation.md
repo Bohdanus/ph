@@ -65,6 +65,8 @@ SHA, attempt, job, platform and shard. Record missing runner observations as
 unknown. Keep every failure and its original pointer, including secondary
 failures. Never promote a receipt-shaped report field to controller evidence.
 A cached parse retains each delivery identity and never establishes a new run.
+The controller rejects mismatched identity before parsing. The expected parse
+counts describe H1 behavior; H0 checks the fixture contract only.
 
 Proposed H1 limits are 16 MiB per JSON input, depth 64, 64 KiB total supplied
 text, 1 MiB output and 5 seconds processing. Bound reads before parsing,
@@ -79,23 +81,23 @@ limits to test in H1, not existing runtime guarantees.
 source metadata, expected failure IDs and references, call counts, decision
 expectations and unchanged external state. Input hashes cover UTF-8
 `JSON.stringify` of the delivery array in the order implemented by the H0
-test. Expectations were derived from the downloaded reports before model
+test. Each envelope separates controller source, delivery ID and test-reported
+payload. Payload hashes are pinned separately. Expectations were derived from the downloaded reports before model
 interpretation. Variants are synthetic.
 
 | Case | Expected outcome |
 | --- | --- |
 | deterministic | Seven Windows visual failures, exact pointers, no adapter or decision card. |
-| duplicate-delivery | Same Linux report delivered twice, one parse, both delivery identities retained, zero calls. A changed attempt requires independent provenance validation. |
-| incomplete | Truncated Linux projection lacks stats and failures. Mark incomplete with zero calls. Zero tests and missing scope are also negative H1 variants. |
+| duplicate-delivery | Same Linux payload delivered twice, one parse, both delivery identities retained, zero calls. A changed attempt requires independent provenance validation. |
+| incomplete | Truncated Windows projection omits seven failures while retaining the nonzero count. Mark incomplete with zero calls. Missing stats, zero tests and missing scope are also negative H1 variants. |
 | wrong-identity | Synthetic platform mismatch against the controller manifest. Reject with zero calls and no merged observation. |
-| ambiguity | Four Linux failures remain distinct. One named question about a possible shared worker cause may use the approved adapter. Its answer remains unproven and may produce one review card. |
+| ambiguity | Four Linux failures remain distinct. One named question binds two failure IDs. Synthetic diagnostic excerpts and a fixed complete response exercise one adapter call and one requested review card. The interpretation remains unproven. |
 
 The duplicate case uses identical bytes with separate deliveries. Reuse an
 interpretation only for the identical question and full evidence manifest.
-Changed provenance requires revalidation. For ambiguity, the projection
-identifies failures and pointers but omits full diagnostics. H1 must require
-bounded supporting excerpts before invoking the adapter. Missing excerpts
-remain incomplete and cause no call.
+Changed provenance requires revalidation. For ambiguity, the synthetic excerpts are explicitly test-reported and bound
+to failure IDs. H1 must require bounded supporting excerpts before invoking
+the adapter. Missing excerpts remain incomplete and cause no call.
 
 H1/H2 negative variants cover fabricated citations, malicious instructions,
 forged receipt origin, omitted secondary failure, a synthetic sensitive

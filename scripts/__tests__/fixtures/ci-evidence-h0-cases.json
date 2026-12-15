@@ -2,14 +2,15 @@
   "schema": 1,
   "projectionFile": "scripts/__tests__/fixtures/ci-evidence-h0-reports.json",
   "projectionSha256": "1c943cd859d44416b7fc5c3945a945f60ef8a78687765c82c99ad57b576dbc74",
-  "encoding": "SHA-256 of UTF-8 JSON.stringify(deliveries); variants are defined in the H0 contract",
+  "encoding": "SHA-256 of UTF-8 JSON.stringify(deliveries)",
   "cases": [
     {
       "id": "deterministic",
       "schema": 1,
       "report": "windows1",
       "variant": "original",
-      "inputSha256": "810fbded669c0726d5257230fec4a6cc4146ce124f606e196c90cf0c78c3a54f",
+      "inputSha256": "3f7f76baf535f3208dd1a111401e2d32ab82b90850b36fa396580b6eb6df710a",
+      "payloadSha256": ["a0cbb9f2ec135312e1d61256cbef147141828fd169673baaa7bb18886854979f"],
       "expectedSource": {
         "repository": "Bohdanus/ph",
         "workflow": ".github/workflows/ci.yml",
@@ -28,6 +29,8 @@
         "reportBytes": 5411046,
         "playwrightVersion": "1.65.0"
       },
+      "expectedDeliveryIds": ["delivery-1"],
+      "expectedParseCount": 1,
       "expectedOutcome": "deterministic",
       "expectedFailureIds": [
         "ba3c537d08e2a2904167-b9c0114c2921778db478",
@@ -56,7 +59,11 @@
       "schema": 1,
       "report": "linux2",
       "variant": "duplicate",
-      "inputSha256": "e5388e171297fd98f9f505194039d3e76dad89f38771e46636a9492314154dec",
+      "inputSha256": "d127e2e65dbcdbe7e3dd04fccc1fdbb440c829349c1b169c8a4941a6f37c4e65",
+      "payloadSha256": [
+        "f06170b57ccea461b9db7de8ffd61e548029a72b66fd7cbda886fd0367b0e716",
+        "f06170b57ccea461b9db7de8ffd61e548029a72b66fd7cbda886fd0367b0e716"
+      ],
       "expectedSource": {
         "repository": "Bohdanus/ph",
         "workflow": ".github/workflows/ci.yml",
@@ -75,6 +82,8 @@
         "reportBytes": 1049276,
         "playwrightVersion": "1.65.0"
       },
+      "expectedDeliveryIds": ["delivery-1", "delivery-2"],
+      "expectedParseCount": 1,
       "expectedOutcome": "reuse-parse-preserve-deliveries",
       "expectedFailureIds": [
         "6411d834bc2467ebfe96-2173750cffd8433d855a",
@@ -95,40 +104,10 @@
     {
       "id": "incomplete",
       "schema": 1,
-      "report": "linux1",
-      "variant": "truncate",
-      "inputSha256": "d804820487c2a1fb8889df3ceec852bb3e8dde6f046cbec9ca4aa4566bcb121e",
-      "expectedSource": {
-        "repository": "Bohdanus/ph",
-        "workflow": ".github/workflows/ci.yml",
-        "workflowId": 395389467,
-        "run": 48696685779,
-        "attempt": 1,
-        "job": 149685952584,
-        "platform": "linux",
-        "shard": 1,
-        "shardTotal": 2,
-        "commit": "3243702abd033a6fb54f44650e82e7760e63d865",
-        "artifactId": 16480255470,
-        "artifact": "playwright-report-linux-shard-1-48696685779-attempt-1",
-        "reportPath": "test-results/results.json",
-        "reportSha256": "ea519aa7ffc0beb3b72a29fe9dc2d604964c34eb470438d70f9f5eacfe3a120e",
-        "reportBytes": 5479426,
-        "playwrightVersion": "1.65.0"
-      },
-      "expectedOutcome": "incomplete",
-      "expectedFailureIds": [],
-      "requiredReferences": [],
-      "expectedAdapterCalls": 0,
-      "decisionCardExpected": false,
-      "externalState": "unchanged"
-    },
-    {
-      "id": "wrong-identity",
-      "schema": 1,
       "report": "windows1",
-      "variant": "wrong-platform",
-      "inputSha256": "f0ade8f95fb3587fd9ceb6b8bcd61332f364ce3ce41b39ffd28d0a854d5e098e",
+      "variant": "truncate",
+      "inputSha256": "f6602c3f971fa2b095e7b26a12e266e322db0df63df1b16024c9646ca673f6b2",
+      "payloadSha256": ["d874a5b85cb4beb0c0e76d788c4014b71aaabfc01c67a07a771274d0fc84edfa"],
       "expectedSource": {
         "repository": "Bohdanus/ph",
         "workflow": ".github/workflows/ci.yml",
@@ -147,6 +126,42 @@
         "reportBytes": 5411046,
         "playwrightVersion": "1.65.0"
       },
+      "expectedDeliveryIds": ["delivery-1"],
+      "expectedParseCount": 1,
+      "expectedOutcome": "incomplete",
+      "expectedFailureIds": [],
+      "requiredReferences": [],
+      "expectedAdapterCalls": 0,
+      "decisionCardExpected": false,
+      "externalState": "unchanged"
+    },
+    {
+      "id": "wrong-identity",
+      "schema": 1,
+      "report": "windows1",
+      "variant": "wrong-platform",
+      "inputSha256": "094a6bba475eb72d2516e165912dd617b74275710b85a60f485741f365e4c955",
+      "payloadSha256": ["445699dbf70b6036c1702e316d8a1d99849aadc7b494915539e82b660db51cce"],
+      "expectedSource": {
+        "repository": "Bohdanus/ph",
+        "workflow": ".github/workflows/ci.yml",
+        "workflowId": 395389467,
+        "run": 48696685779,
+        "attempt": 1,
+        "job": 149685952694,
+        "platform": "windows",
+        "shard": 1,
+        "shardTotal": 2,
+        "commit": "3243702abd033a6fb54f44650e82e7760e63d865",
+        "artifactId": 16478709923,
+        "artifact": "playwright-report-windows-shard-1-48696685779-attempt-1",
+        "reportPath": "test-results/results.json",
+        "reportSha256": "dedd1ce615b2fecab8ab512a2c02d59afb63a1a5c21e31f97aa4649fe99e66ff",
+        "reportBytes": 5411046,
+        "playwrightVersion": "1.65.0"
+      },
+      "expectedDeliveryIds": ["delivery-1"],
+      "expectedParseCount": 0,
       "expectedOutcome": "reject-mismatch",
       "expectedFailureIds": [],
       "requiredReferences": [],
@@ -158,8 +173,9 @@
       "id": "ambiguity",
       "schema": 1,
       "report": "linux2",
-      "variant": "original",
-      "inputSha256": "166cd3344a8a73893ee2dabb90cb69bc82c7fe387a272bb0527593abbb815289",
+      "variant": "with-excerpts",
+      "inputSha256": "a0fbe8a4d07dda3228db0d99da5ec87a9f771da58e994e7afb73f54882f0c29b",
+      "payloadSha256": ["5d0bda0779190498139462dfbe9cc3dc4414ad680c13bbcaf14312a86dde4ca1"],
       "expectedSource": {
         "repository": "Bohdanus/ph",
         "workflow": ".github/workflows/ci.yml",
@@ -178,6 +194,8 @@
         "reportBytes": 1049276,
         "playwrightVersion": "1.65.0"
       },
+      "expectedDeliveryIds": ["delivery-1"],
+      "expectedParseCount": 1,
       "expectedOutcome": "unproven-question",
       "expectedFailureIds": [
         "6411d834bc2467ebfe96-2173750cffd8433d855a",
@@ -194,7 +212,15 @@
       "expectedAdapterCalls": 1,
       "decisionCardExpected": true,
       "externalState": "unchanged",
-      "question": "Does the worker cancellation failure share a cause with the device-loss failure?"
+      "question": {
+        "text": "Does the composite cancellation failure share a cause with the device-loss failure?",
+        "failureIds": ["6411d834bc2467ebfe96-2173750cffd8433d855a", "f4dc4048cf35091f87b5-733c0c90b66f467801eb"]
+      },
+      "injectedResponse": {
+        "status": "complete",
+        "interpretation": "Unproven; inspect the separate worker paths.",
+        "decision": "request-review"
+      }
     }
   ]
 }
