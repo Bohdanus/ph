@@ -149,7 +149,7 @@ fails CI on its own.
 
 ## Review plan
 
-Free Nemotron reads each diff for defects; every finding is checked against code before any change (about 70 % of
+Free Solar Mini 4.5 reads each diff for defects; every finding is checked against code before any change (about 70 % of
 free findings are wrong, as the review of this plan again showed). A paid reviewer reads each slice's diff once
 with a different question: numerical correctness, then contract and replay, then performance.
 

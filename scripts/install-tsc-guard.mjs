@@ -64,6 +64,8 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { readProfile } from './lib/protection-profile.mjs';
 
 /** The repo root, from this file's own location — never `process.cwd()`. */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -237,6 +239,18 @@ function restoreNpmLink() {
  * whole mechanism exists to end.
  */
 function main() {
+  // Keep the normal compiler launcher in an operator-provisioned standalone clone.
+  try {
+    const checkout = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    if (checkout.status === 0 && readProfile(REPO_ROOT).mode === 'human') {
+      process.stdout.write('tsc-guard: skipped for standalone human profile\n');
+      return;
+    }
+  } catch (error) {
+    process.stderr.write('tsc-guard: cannot validate protection profile: ' + error.message + '\n');
+    process.exitCode = 1;
+    return;
+  }
   let result;
   try {
     result = install();

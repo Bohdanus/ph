@@ -6,8 +6,14 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'protection-profile.test.mjs': {
+    scope:
+      'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
+    patterns: `filesystem-write:rmSync=4 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=26 filesystem-write:symlinkSync=1`,
+  },
   'assert-worktree.test.mjs': {
-    scope: 'Pure checkout policy assertions over in-memory state; no filesystem or subprocess operations.',
+    scope:
+      'Checkout policy assertions and a read of the repository package.json to check lifecycle hooks; no writes or subprocesses.',
     patterns: ``,
   },
   'review-cli.test.mjs': {

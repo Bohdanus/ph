@@ -70,7 +70,7 @@ export function parseFlags(argv) {
   return flags;
 }
 
-/** `kilo:nvidia/nemotron-3-ultra-550b-a55b:free` -> { name, provider, model }. */
+/** `kilo:upstage/solar-mini-4-5-free` -> { name, provider, model }. */
 export function parseRoutes(text) {
   const routes = String(text ?? '')
     .split(',')

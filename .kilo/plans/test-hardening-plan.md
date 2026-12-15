@@ -33,7 +33,7 @@ The history migration is **already implemented and merged to `main`** with four 
 
 ## Identified Hardening Gaps
 
-### 1. Options Hydration / Preview Protection (Nemotron Task 1)
+### 1. Options Hydration / Preview Protection (Solar Task 1)
 
 **Gap**: No tests verify that:
 
@@ -52,7 +52,7 @@ The history migration is **already implemented and merged to `main`** with four 
 - Fallback chain when durable source is `legacy-tool` or missing
 - Hydration timing: after navigation, after undo/redo, after history panel click
 
-### 2. History Provenance Parity (Nemotron Task 2)
+### 2. History Provenance Parity (Solar Task 2)
 
 **Gap**: No tests verify that durable history entries carry sufficient provenance to derive **exact legacy labels** for:
 
@@ -74,7 +74,7 @@ The history migration is **already implemented and merged to `main`** with four 
 - History panel renders identical labels from durable projection vs legacy
 - Missing provenance falls back gracefully (does not crash panel)
 
-### 3. Text Source-Edit Append/Replay / Malformed Input / Redo Bitmap Retention (Nemotron Task 3)
+### 3. Text Source-Edit Append/Replay / Malformed Input / Redo Bitmap Retention (Solar Task 3)
 
 **Gap**: `durable-replay.source-edit.test.ts` covers happy path but missing:
 
@@ -132,20 +132,20 @@ The history migration is **already implemented and merged to `main`** with four 
 
 ## Hardening Execution Plan
 
-### Phase 1: Nemotron Agents (In Progress)
+### Phase 1: Solar Agents (In Progress)
 
 Three isolated worktrees, each with focused task:
 
-| Agent      | Worktree                      | Focus                                           | Target Test Files                            |
-| ---------- | ----------------------------- | ----------------------------------------------- | -------------------------------------------- |
-| Nemotron 1 | `nemotron-options-hydration`  | Options hydration / preview protection          | New: `options-hydration.test.tsx`            |
-| Nemotron 2 | `nemotron-history-provenance` | History provenance parity                       | New: `history-provenance.test.ts`            |
-| Nemotron 3 | `nemotron-text-source-edit`   | Text source-edit append/replay, malformed, redo | Extend: `durable-replay.source-edit.test.ts` |
+| Agent   | Worktree                   | Focus                                           | Target Test Files                            |
+| ------- | -------------------------- | ----------------------------------------------- | -------------------------------------------- |
+| Solar 1 | `solar-options-hydration`  | Options hydration / preview protection          | New: `options-hydration.test.tsx`            |
+| Solar 2 | `solar-history-provenance` | History provenance parity                       | New: `history-provenance.test.ts`            |
+| Solar 3 | `solar-text-source-edit`   | Text source-edit append/replay, malformed, redo | Extend: `durable-replay.source-edit.test.ts` |
 
 **Constraints**:
 
 - Each agent: small focused task, single test file or extension
-- Model: Nemotron 3 Ultra (high quality, slow)
+- Model: Upstage: Solar Mini 4.5 (high quality, slow)
 - Max 2 concurrent (per constraint)
 - No production code changes — tests only
 
@@ -186,7 +186,7 @@ Per repository constraints:
 
 ## Deliverables
 
-1. **Three new/extended test files** from Nemotron agents (Phase 1)
+1. **Three new/extended test files** from Solar agents (Phase 1)
 2. **Four promoted/extended test files** from main agent (Phase 2)
 3. **This plan** committed to `.kilo/plans/test-hardening-plan.md`
 4. **All changes merged to `main`** via isolated worktrees, one slice at a time
@@ -197,7 +197,7 @@ Per repository constraints:
 
 | Phase                 | Duration  | Notes                  |
 | --------------------- | --------- | ---------------------- |
-| Phase 1 (Nemotron)    | 2-4 hours | Parallel, slow model   |
+| Phase 1 (Solar)       | 2-4 hours | Parallel, slow model   |
 | Phase 2 (Integration) | 1-2 hours | Sequential, fast model |
 | Phase 3 (Gates)       | 30 min    | Automated              |
 
@@ -205,12 +205,12 @@ Per repository constraints:
 
 ## Risk Mitigation
 
-| Risk                      | Mitigation                                          |
-| ------------------------- | --------------------------------------------------- |
-| Nemotron timeout/slowness | Small task scope; can discard and re-delegate       |
-| Test/production drift     | Tests use real production fixtures, not mocks       |
-| Pixel parity regression   | Run parity matrix after each merge                  |
-| Worktree conflicts        | One file per agent; no overlapping production edits |
+| Risk                    | Mitigation                                          |
+| ----------------------- | --------------------------------------------------- |
+| Solar timeout/slowness  | Small task scope; can discard and re-delegate       |
+| Test/production drift   | Tests use real production fixtures, not mocks       |
+| Pixel parity regression | Run parity matrix after each merge                  |
+| Worktree conflicts      | One file per agent; no overlapping production edits |
 
 ---
 

@@ -6,7 +6,7 @@ import {
   validateSubagentConfigs,
 } from '../free-model-validator.mjs';
 
-const NEMOTRON = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+const SOLAR = 'upstage/solar-mini-4-5-free';
 const XING = 'xingchen-agi/xing4.0-29b-a4b:free';
 const QUARANTINE_FILE = `/tmp/free-model-validator-${process.pid}.json`;
 const kiloRow = (id) => ({ id, isFree: true, pricing: { prompt: '0', completion: '0' } });
@@ -72,27 +72,27 @@ describe('free model validation', () => {
     ).rejects.toThrow('not currently verified free');
   });
 
-  it('allows exact Nemotron routes verified by Kilo, OpenRouter, or OpenCode catalogs', async () => {
-    const kilo = catalogFetch({ kilo: [kiloRow(NEMOTRON)] });
+  it('allows exact Solar routes verified by Kilo or OpenCode and a free OpenRouter model', async () => {
+    const kilo = catalogFetch({ kilo: [kiloRow(SOLAR)] });
     await expect(
-      validateFreeModel({ model: NEMOTRON, provider: 'kilo', ...validationOptions(kilo.fetchImpl) })
-    ).resolves.toEqual({ model: NEMOTRON, provider: 'kilo', validated: true });
+      validateFreeModel({ model: SOLAR, provider: 'kilo', ...validationOptions(kilo.fetchImpl) })
+    ).resolves.toEqual({ model: SOLAR, provider: 'kilo', validated: true });
 
-    const openrouter = catalogFetch({ openrouter: [openRouterRow(NEMOTRON)] });
+    const openrouter = catalogFetch({ openrouter: [openRouterRow(XING)] });
     await expect(
       validateFreeModel({
-        model: NEMOTRON,
+        model: XING,
         provider: 'openrouter',
         ...validationOptions(openrouter.fetchImpl, { openRouterKey: 'test-key' }),
       })
-    ).resolves.toEqual({ model: NEMOTRON, provider: 'openrouter', validated: true });
+    ).resolves.toEqual({ model: XING, provider: 'openrouter', validated: true });
 
-    const opencode = catalogFetch({ opencode: [{ id: NEMOTRON, owned_by: 'opencode' }] });
+    const opencode = catalogFetch({ opencode: [{ id: SOLAR, owned_by: 'opencode' }] });
     await expect(
-      validateFreeModel({ model: NEMOTRON, provider: 'opencode', ...validationOptions(opencode.fetchImpl) })
-    ).resolves.toEqual({ model: NEMOTRON, provider: 'opencode', validated: true });
+      validateFreeModel({ model: SOLAR, provider: 'opencode', ...validationOptions(opencode.fetchImpl) })
+    ).resolves.toEqual({ model: SOLAR, provider: 'opencode', validated: true });
 
-    for (const model of ['nvidia/nemotron-3-ultra-550b-a55b-v2:free', 'vendor/renamed-free Nemotron alias']) {
+    for (const model of ['upstage/solar-mini-4-5-free-v2:free', 'vendor/renamed-free Solar Mini alias']) {
       for (const provider of ['kilo', 'openrouter', 'opencode', 'groq']) {
         const { fetchImpl } = catalogFetch();
         await expect(
@@ -105,7 +105,7 @@ describe('free model validation', () => {
               groqFreePlan: true,
             }),
           })
-        ).rejects.toThrow('Nemotron model/provider pair is not approved by free-model policy');
+        ).rejects.toThrow('Model/provider pair is not approved by free-model policy');
         expect(fetchImpl).not.toHaveBeenCalled();
       }
     }
@@ -113,7 +113,7 @@ describe('free model validation', () => {
     const groq = catalogFetch();
     await expect(
       validateFreeModel({
-        model: NEMOTRON,
+        model: SOLAR,
         provider: 'groq',
         ...validationOptions(groq.fetchImpl, { groqApiKey: 'test-key', groqFreePlan: true }),
       })

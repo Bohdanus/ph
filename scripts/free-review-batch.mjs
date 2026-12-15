@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import {
   MAX_FREE_COMPLETION_MAX_TOKENS,
-  NEMOTRON_3_ULTRA_FREE_MODEL,
-  NEMOTRON_COMPLETION_TIMEOUT_MS,
+  SOLAR_MINI_4_5_MODEL,
+  SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS,
 } from './lib/free-model-policy.mjs';
 
 /**
@@ -26,7 +26,7 @@ export const MAX_CONCURRENCY = 6;
 export const DEFAULT_RETRIES = 1;
 export const MAX_RETRIES = 5;
 export const DEFAULT_PROVIDER = 'kilo';
-export const DEFAULT_MODEL = NEMOTRON_3_ULTRA_FREE_MODEL;
+export const DEFAULT_MODEL = SOLAR_MINI_4_5_MODEL;
 export const DEFAULT_MAX_TOKENS = 8192;
 export const DEFAULT_RETRY_DELAY_MS = 5_000;
 /**
@@ -40,7 +40,7 @@ export const OUT_DIR_LOCK = '.batch.lock';
  * Outer per-attempt cap. It must stay above the inner completion timeout, or the batch
  * would kill a run the pool is still entitled to wait for and report it as a hang.
  */
-export const JOB_HARD_TIMEOUT_MS = NEMOTRON_COMPLETION_TIMEOUT_MS + 5 * 60 * 1000;
+export const JOB_HARD_TIMEOUT_MS = SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS + 5 * 60 * 1000;
 export const MAX_CAPTURED_STDOUT_BYTES = 4 * 1024 * 1024;
 export const MAX_CAPTURED_STDERR_BYTES = 64 * 1024;
 const KILL_GRACE_MS = 5_000;

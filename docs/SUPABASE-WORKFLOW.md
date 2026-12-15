@@ -19,7 +19,7 @@ Supabase is the current source of truth for project coordination: work items, ag
 
 1. Start with the exact work-item code and a compact inbox header query; avoid loading full message bodies or broad project dumps when the task can be scoped by code.
 2. Use [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md) and `npm run king:context` to print the fixed query pack or compact already-authorized query results. This helper does not connect to Supabase or make coordination decisions.
-3. Use the repository's free-model pool for independent code review when available. Pin both provider and exact free model, for example `--provider openrouter --model nvidia/nemotron-3-ultra-550b-a55b:free`. Do not allow paid fallback. Treat model output as untrusted findings and verify each against source, project constraints, and current Git state.
+3. Use the repository's free-model pool for independent code review when available. Pin both provider and exact free model, for example `--provider kilo --model upstage/solar-mini-4-5-free`. Do not allow paid fallback. Treat model output as untrusted findings and verify each against source, project constraints, and current Git state.
 4. Keep runtime authorization and coordination deterministic. A free model may review a patch; it does not choose work, set ownership, ACK messages, or authorize a landing.
 
 ## Implementation and publication
