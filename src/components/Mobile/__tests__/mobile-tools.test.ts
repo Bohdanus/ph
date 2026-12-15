@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+// The grouping contract also covers the opt-in experimental entries.
+vi.hoisted(() => {
+  vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
+});
+
 import { findMobileToolGroup, makeSelectTool, mobileToolGroups } from '../mobile-tools.ts';
 import { toolbarMap, type ToolbarTool } from '../../../../toolbar-mapping.ts';
 import type { ToolName } from '../../../contexts/tool-types.ts';

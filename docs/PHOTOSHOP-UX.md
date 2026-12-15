@@ -268,3 +268,5 @@ by `29b4ec31` and is unrelated to the toolbar roster.** The former 41/70/36/34 c
 historical and are not an authoritative Photoshop default-roster total; Adobe's public documentation
 does not enumerate the complete default panel. See `docs/TOOLS-INVENTORY.md` for the current
 implementation count, missing candidates, and unresolved default placements.
+
+See [Temporary tool visibility](TOOL-VISIBILITY.md) for the current visibility flags and hardening workflow.

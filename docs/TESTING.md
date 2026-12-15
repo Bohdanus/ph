@@ -271,6 +271,10 @@ generate. The opt-out lasts for one install: a later plain `npm install` or `npm
 restores both entry points, so use `npm run nohooks` for every install that should stay opted
 out. To restore the gates now, run `npm run prepare`.
 
+`npm run build` and `npm run dist` may run in the primary checkout even when it shares
+Git metadata with task worktrees. The designated main checkout remains protected. Hook
+opt-out is independent of the build guard and still refuses shared worktrees.
+
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
   `node scripts/stale-branch-files.mjs`, then the pass-stamp check below, then `npm run gate:push`.
   Keep the gate line last in each of those two; `pre-commit`'s
