@@ -76,12 +76,14 @@ export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer =>
   let lastSample: Point | null = null;
   let lastEmit = 0;
   let started = false;
+  let firstTickPending = false;
 
   const reset = () => {
     buffer = [];
     lastSample = null;
     lastEmit = 0;
     started = false;
+    firstTickPending = false;
   };
 
   const mean = (): Point => {
@@ -105,8 +107,9 @@ export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer =>
   const push = (sample: Point, t?: number) => {
     const time = usableTime(t);
     if (!started && time !== null) {
-      lastEmit = time - interval;
+      lastEmit = time;
       started = true;
+      firstTickPending = true;
     }
     buffer.push({ x: sample.x, y: sample.y });
     if (buffer.length > size) buffer.shift();
@@ -117,7 +120,18 @@ export const createStabilizer = (options: StabilizerOptions = {}): Stabilizer =>
     if (buffer.length === 0) return [];
     const time = usableTime(t);
     if (time === null) return [];
+    if (!started) {
+      lastEmit = time;
+      started = true;
+      return [mean()];
+    }
     const elapsed = time - lastEmit;
+    if (firstTickPending) {
+      if (elapsed < 0) return [];
+      firstTickPending = false;
+      lastEmit = Number.isFinite(elapsed) ? time - (elapsed % interval) : time;
+      return [mean()];
+    }
     if (elapsed < interval) return [];
     // `elapsed` is finite or +Infinity here (both times are finite, so it is never NaN): an overflowing gap is one dab
     // and re-anchors, because Infinity % interval is NaN and would poison the cadence for good.

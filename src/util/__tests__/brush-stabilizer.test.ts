@@ -199,6 +199,17 @@ describe('createStabilizer clock samples (PEWORK-370)', () => {
     expect(s.tick(110)).toEqual([P(2)]);
   });
 
+  it('emits at the push time even when subtracting the interval would round', () => {
+    const s = createStabilizer({ intervalMs: 8.3, now: () => Number.NaN });
+    s.push(P(1), 40.5);
+    expect(s.tick(40)).toEqual([]);
+    expect(s.tick(40.5)).toEqual([P(1)]);
+    s.push(P(2), 42);
+    expect(s.tick(48)).toEqual([]);
+    expect(s.tick(49)).toEqual([P(2)]);
+    expect(s.tick(49)).toEqual([]);
+  });
+
   it('control: an irregular tick keeps the phase, one dab per tick, never a burst', () => {
     const s = make();
     s.push(P(1), 100);
@@ -245,11 +256,24 @@ describe('createStabilizer clock samples (PEWORK-370)', () => {
   it("defect: the card's probe (first push at NaN, then ticks 1, 2, 3) no longer emits the same sample every tick", () => {
     const s = make(); // the clock is unusable too
     s.push(P(7), Number.NaN);
-    expect(s.tick(1)).toEqual([]);
+    expect(s.tick(1)).toEqual([P(7)]);
     expect(s.tick(2)).toEqual([]);
     expect(s.tick(3)).toEqual([]);
-    expect(s.tick(10)).toEqual([P(7)]); // the first full interval from the unanchored start
-    expect(s.tick(11)).toEqual([]);
+    expect(s.tick(10)).toEqual([]);
+    s.push(P(8), 11);
+    expect(s.tick(11)).toEqual([P(8)]);
+    expect(s.tick(20)).toEqual([]);
+    expect(s.tick(21)).toEqual([P(8)]);
+  });
+
+  it('anchors on the first usable tick and keeps that phase across later pushes', () => {
+    const s = make();
+    s.push(P(1), Number.NaN);
+    expect(s.tick(Number.NaN)).toEqual([]);
+    expect(s.tick(0)).toEqual([P(1)]);
+    s.push(P(2), 5);
+    expect(s.tick(9)).toEqual([]);
+    expect(s.tick(10)).toEqual([P(2)]);
   });
 
   it.each(BAD)(

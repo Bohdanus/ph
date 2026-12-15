@@ -124,6 +124,7 @@ const BUDGETED = [
   'ownership-orchestration.test.mjs',
   'no-stray-backup-files.test.mjs',
   'path-identity.test.mjs',
+  'pinned-git-transport.test.mjs',
   'pin-playwright-browser-config.test.mjs',
   'ph-heavy-protection.test.mjs',
   'protection-profile.test.mjs',

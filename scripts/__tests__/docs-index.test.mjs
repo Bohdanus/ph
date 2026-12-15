@@ -85,6 +85,11 @@ const ALLOWED_UNLISTED = new Map([
       'index unbounded, and the set grows by exactly one line in HANDOFF.md at a time.',
   ],
   [
+    '.kilo/plans/nemotron-ci-evidence-implementation.md',
+    'PEWORK-145 task-specific H0 contract and staged implementation plan; the maintained ' +
+      'CI evidence tooling lives in scripts/ and this review plan has no standing index entry.',
+  ],
+  [
     '.kilo/plans/test-hardening-plan.md',
     'archived history-migration test plan; it records task-specific work already merged ' +
       'to main. The maintained repository-wide workflow is .skills/parallel-test-hardening.md, ' +

@@ -152,6 +152,23 @@ export function snapshotWorktree(cwd) {
   }
 }
 
+/**
+ * A full push gate runs in this checkout. Only a clean checkout of the pushed tree can
+ * establish a pass for that push. Different commits with identical trees are safe.
+ */
+export function verifyGateCheckout(cwd, shas, snapshot = snapshotWorktree(cwd)) {
+  if (!snapshot?.clean) return { ok: false, reason: 'the gate checkout is unreadable or dirty' };
+  if (shas.some((sha) => !isCommitId(sha) && !isZeroId(sha))) {
+    return { ok: false, reason: 'a pushed id is not a full object id' };
+  }
+  const commits = shas.filter(isCommitId);
+  if (commits.length === 0) return { ok: false, reason: 'the push carries no commit to verify' };
+  if (commits.some((sha) => treeOfCommit(cwd, sha) !== snapshot.treeSha)) {
+    return { ok: false, reason: 'the gate checkout tree differs from a pushed tree' };
+  }
+  return { ok: true };
+}
+
 function stampFile(commonDir, treeSha) {
   return join(commonDir, STAMP_DIRNAME, `${treeSha}.json`);
 }
