@@ -162,7 +162,11 @@ function installHumanProfile(
       try {
         rmdirSync(noHooksDir);
       } catch (cleanupError) {
-        console.error('could not remove managed hook directory: ' + cleanupError.message);
+        throw new AggregateError(
+          [error, cleanupError],
+          'profile setup failed; hook directory cleanup also failed: ' + cleanupError.message,
+          { cause: error }
+        );
       }
     }
     throw error;
