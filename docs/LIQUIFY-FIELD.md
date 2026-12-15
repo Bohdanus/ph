@@ -217,7 +217,11 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
   `LIQUIFY_MAX_PUSH_SUBSTEPS` (4096) or `LIQUIFY_MAX_PUSH_WORK_PIXELS` (2^27), `applyLiquifyDab` throws `LiquifyPushBudgetError`
   (a `RangeError` carrying the plan) and writes nothing; the step is never clamped or stretched. The plan ignores `bounds`, so an
   off-canvas drag is charged like an on-canvas one. Any step across a 4096 px document's diagonal passes from radius 3.4 px up;
-  a caller that must accept longer steps splits the segment into several dabs.
+  a caller that must accept longer steps splits the segment into several dabs. The 2^27 limit counts window pixels; it was not
+  calibrated against time or memory. Without `bounds`, a dab accepted at the limit still blocks its thread for tens of seconds and
+  adds hundreds of MiB of tiles (radius 300 with 280 substeps, a plan of about 104 Mpx, wrote 79 M pixels in about 15 s on a
+  developer Mac; an independent review measured 30 to 50 s at the limit for radius 100, 300 and 1024). With `bounds` the cost is
+  capped by the document geometry instead, so a caller that needs a responsive thread passes `bounds` and splits long steps.
 - Brush strength is a unitless 0..1, not Adobe's pressure/rate/density; the mapping is open.
 
 ## 4. Verification run
