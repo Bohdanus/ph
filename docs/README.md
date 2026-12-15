@@ -78,7 +78,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`ORCHESTRATION-V2.md`](ORCHESTRATION-V2.md)                                                               | Proposed crash-safe landing, serialized heavy work, task provisioning and ownership                  |
 | [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md)                                                   | Retired Notion handoff context; active coordination is documented in `SUPABASE-WORKFLOW.md`          |
 | [`CODEX-ORCHESTRATION.md`](CODEX-ORCHESTRATION.md)                                                         | Codex subagent tools, context, model routing, cost, and shared-worktree rules                        |
-| [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                                 | Deterministic compact Supabase context queries and the authenticated-client blocker                  |
+| [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                                 | Deterministic compact Supabase context queries and runtime boundary                                  |
 | [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                                 | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                             | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                     | Traps that cost sessions time, and the command that avoids each                                      |
