@@ -1,6 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
+# Managed hooks are executed by sh and verified against their committed bytes.
+.husky/* text eol=lf
+
 # The visual-regression baselines under e2e/ are real binary image files and are
 # tracked in git, so they must be excluded from `text=auto` explicitly. Git's own
 # binary sniffing already catches most of these, but it works by looking for NUL
