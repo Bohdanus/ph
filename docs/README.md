@@ -81,6 +81,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md)                                                                 | Deterministic compact Supabase context queries and runtime boundary                                  |
 | [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                                 | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                             | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
+| [`HUMAN-WORKFLOW.md`](HUMAN-WORKFLOW.md)                                                                   | Local protection profiles for standalone human and linked agent checkouts                            |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                     | Traps that cost sessions time, and the command that avoids each                                      |
 | [DISPATCH-ADMISSION-ROLLOUT.md](DISPATCH-ADMISSION-ROLLOUT.md)                                             | Database admission enforcement, rollout and legacy dispositions                                      |
 | [LANDING-BLOCKER-RECOVERY.md](LANDING-BLOCKER-RECOVERY.md)                                                 | Designated-main escalation, recovery and ticketed landing fence                                      |
