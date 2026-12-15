@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readNamedFailures } from './lib/ci-failure-signatures.mjs';
 
 export const CLASSES = Object.freeze(['cancelled', 'incomplete-coverage', 'infrastructure', 'derived', 'unknown']);
 // Classes that own an episode. cancelled/incomplete are coverage gaps (no verdict);
@@ -185,6 +186,9 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
 }
 
 const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
+// Test titles can contain meaningful numbers and hashes. Preserve them when
+// identifying a test, unlike the volatile log lines normalized for job hashes.
+export const testFingerprint = (identity) => sha256('test|' + identity.replace(/\s+/g, ' ').trim()).slice(0, 16);
 
 export function quarantineReason(run, { repo, workflowId, events }) {
   if (run.workflow_id != null && Number(run.workflow_id) !== Number(workflowId)) return 'other-workflow';
@@ -271,6 +275,12 @@ function runCoverage(obs, rows) {
   for (const r of rows) {
     if (r.cls === 'cancelled') reasons.push(`job-cancelled:${r.job.name}`);
     else if (r.cls === 'incomplete-coverage') reasons.push(`job-${r.basis}:${r.job.name}`);
+    const named = readNamedFailures(r.job.failureEvidence, evidenceText(r.job));
+    if (named.failuresTruncated) reasons.push(`job-named-failures-truncated:${r.job.name}`);
+    if (named.invalidEntries) reasons.push(`job-invalid-named-failures:${r.job.name}`);
+    if (r.job.failureEvidence?.truncated && !named.failures.length) {
+      reasons.push(`job-truncated-excerpt-without-named-failures:${r.job.name}`);
+    }
   }
   const rs = analysis.push?.rangeStatus;
   if (rs !== 'verified-push-boundary') reasons.push(`push-range-unverified:${rs ?? 'absent'}`);
@@ -297,6 +307,7 @@ export function planLedger(input) {
   const ledger = { knownRuns: [], openEpisodes: [], ...(input.ledger ?? {}) };
   const findings = [];
   const ops = [];
+  const sharedSignatures = new Map();
 
   const authoritative = (r) =>
     quarantineReason({ ...r, workflow_id: r.workflow_id, event: r.event }, { repo, workflowId, events }) === null;
@@ -385,6 +396,7 @@ export function planLedger(input) {
       const scope = scopeOf(run.head_branch, platform, job);
       const fp = fingerprintOf(job, platform);
       const head = failureHeadline(job);
+      const named = readNamedFailures(job.failureEvidence, evidenceText(job));
       ops.push({
         fn: 'ci.record_failure',
         args: {
@@ -406,6 +418,13 @@ export function planLedger(input) {
             excerptSha256: sha256(evidenceText(job)),
             headline: head.text.slice(0, 300),
             headlineSource: head.source,
+            namedFailures: named.failures.map((failure) => ({
+              ...failure,
+              fingerprint: testFingerprint(failure.identity),
+            })),
+            namedFailuresTruncated: named.failuresTruncated,
+            namedFailuresInvalid: named.invalidEntries ?? 0,
+            excerptTruncated: job.failureEvidence?.truncated ?? null,
           }),
           p_baseline: JSON.stringify(
             baselineFor({ run, knownRuns: baselineRuns, cls, bisect: analysis.bisect, isAncestor })
@@ -413,47 +432,64 @@ export function planLedger(input) {
           p_summary: `${platform} ${jobKindOf(job)}: ${cls}`,
         },
       });
-      if (head.source === 'none' && EPISODE_CLASSES.has(cls)) {
-        findings.push({ kind: 'no-headline-fingerprint-is-coarse', scope, fingerprint: fp, run: run.id });
-      }
-      if (!EPISODE_CLASSES.has(cls)) continue;
-      if (!isLatest && (latestObs.get(run.id)?.run.conclusion ?? known.get(run.id)?.conclusion) === 'success') {
-        findings.push({ kind: 'superseded-failure-no-episode', run: run.id, attempt: run.attempt, fingerprint: fp });
-        continue;
-      }
-      // A failure older than a known green on a descendant commit is already repaired.
-      const repaired = isAncestor
-        ? baselineRuns.find(
-            (r) =>
-              r.branch === run.head_branch &&
-              r.conclusion === 'success' &&
-              r.run_id > run.id &&
-              !latestObs.has(r.run_id) &&
-              isAncestor(run.head_sha, r.head_sha)
-          )
-        : null;
-      if (repaired) {
-        findings.push({
-          kind: 'late-failure-already-repaired',
-          run: run.id,
-          fingerprint: fp,
-          greenRun: repaired.run_id,
-        });
-        continue;
-      }
-      const ek = `${scope}\u0000${fp}`;
-      const existing = open.get(ek);
-      if (existing) {
-        existing.lastSeen = Math.max(existing.lastSeen, run.id);
-        findings.push({ kind: 'recurring-fingerprint', scope, fingerprint: fp, run: run.id });
-      } else {
-        findings.push({ kind: 'new-signature', scope, fingerprint: fp, run: run.id, class: cls });
-      }
-      // open_episode is idempotent per open (scope, fingerprint): it extends
-      // last_seen_run_id on a recurrence, so it is emitted either way.
-      ops.push({ fn: 'ci.open_episode', args: { p_scope: scope, p_fp: fp, p_run: run.id } });
-      if (!existing) {
-        open.set(ek, { id: null, opOrdinal: ops.length - 1, scope, fp, lastSeen: run.id });
+      const signatures = cls === 'unknown' ? named.failures : [];
+      const incidentFingerprints = signatures.length
+        ? [...new Set(signatures.map(({ identity }) => testFingerprint(identity)))]
+        : [fp];
+      for (const incidentFp of incidentFingerprints) {
+        if (signatures.length && EPISODE_CLASSES.has(cls)) {
+          const key = run.id + '/' + run.attempt + '/' + incidentFp;
+          const group = sharedSignatures.get(key) ?? { run: run.id, fingerprint: incidentFp, jobs: [] };
+          group.jobs.push({ name: job.name, platform, scope });
+          sharedSignatures.set(key, group);
+        }
+        if (!signatures.length && head.source === 'none' && EPISODE_CLASSES.has(cls)) {
+          findings.push({ kind: 'no-headline-fingerprint-is-coarse', scope, fingerprint: incidentFp, run: run.id });
+        }
+        if (!EPISODE_CLASSES.has(cls)) continue;
+        if (!isLatest && (latestObs.get(run.id)?.run.conclusion ?? known.get(run.id)?.conclusion) === 'success') {
+          findings.push({
+            kind: 'superseded-failure-no-episode',
+            run: run.id,
+            attempt: run.attempt,
+            fingerprint: incidentFp,
+          });
+          continue;
+        }
+        // A failure older than a known green on a descendant commit is already repaired.
+        const repaired = isAncestor
+          ? baselineRuns.find(
+              (r) =>
+                r.branch === run.head_branch &&
+                r.conclusion === 'success' &&
+                r.run_id > run.id &&
+                !latestObs.has(r.run_id) &&
+                isAncestor(run.head_sha, r.head_sha)
+            )
+          : null;
+        if (repaired) {
+          findings.push({
+            kind: 'late-failure-already-repaired',
+            run: run.id,
+            fingerprint: incidentFp,
+            greenRun: repaired.run_id,
+          });
+          continue;
+        }
+        const ek = `${scope}\u0000${incidentFp}`;
+        const existing = open.get(ek);
+        if (existing) {
+          existing.lastSeen = Math.max(existing.lastSeen, run.id);
+          findings.push({ kind: 'recurring-fingerprint', scope, fingerprint: incidentFp, run: run.id });
+        } else {
+          findings.push({ kind: 'new-signature', scope, fingerprint: incidentFp, run: run.id, class: cls });
+        }
+        // open_episode is idempotent per open (scope, fingerprint): it extends
+        // last_seen_run_id on a recurrence, so it is emitted either way.
+        ops.push({ fn: 'ci.open_episode', args: { p_scope: scope, p_fp: incidentFp, p_run: run.id } });
+        if (!existing) {
+          open.set(ek, { id: null, opOrdinal: ops.length - 1, scope, fp: incidentFp, lastSeen: run.id });
+        }
       }
     }
     if (analysis.bisect?.firstBadCommit) {
@@ -464,6 +500,10 @@ export function planLedger(input) {
         inPushRange: (analysis.push?.commitsInPush ?? []).includes(analysis.bisect.firstBadCommit),
       });
     }
+  }
+
+  for (const group of sharedSignatures.values()) {
+    if (group.jobs.length > 1) findings.push({ kind: 'shared-test-signature', ...group });
   }
 
   const watermark = advanceWatermark({
@@ -578,18 +618,22 @@ function advanceWatermark({ from, expected, latestObs, coverageByRun, knownRuns,
 export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   const [cmd, ...rest] = argv;
   if (cmd !== 'plan') {
-    io.stderr.write('usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> <artifact.json>...\n');
+    io.stderr.write(
+      'usage: ci-ledger-shadow.mjs plan --repo <owner/repo> --workflow-id <n> [--require-workflow-identity] <artifact.json>...\n'
+    );
     return 2;
   }
   let repo;
   let workflowId;
+  let requireWorkflowIdentity = false;
   const files = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--repo') repo = rest[++i];
     else if (rest[i] === '--workflow-id') workflowId = Number(rest[++i]);
+    else if (rest[i] === '--require-workflow-identity') requireWorkflowIdentity = true;
     else files.push(rest[i]);
   }
-  if (!repo || !Number.isFinite(workflowId) || files.length === 0) {
+  if (!repo || !Number.isSafeInteger(workflowId) || workflowId < 1 || files.length === 0) {
     io.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
     return 2;
   }
@@ -600,7 +644,7 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
       return { name: f, text: null, error: `unreadable: ${e.code ?? e.message}` };
     }
   });
-  const result = planFromArtifacts({ repo, workflowId, artifacts });
+  const result = planFromArtifacts({ repo, workflowId, artifacts, requireWorkflowIdentity });
   io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.refusedArtifacts.length > 0) {
     for (const r of result.refusedArtifacts) io.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
@@ -613,15 +657,24 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
  * Plan from raw artifact texts. An artifact that cannot be an observation (unreadable,
  * not JSON, the observer's fallback receipt, missing identity) is refused by name and
  * reason, the valid ones are still planned, and the plan is marked `complete: false`.
- * @param {{repo:string, workflowId:number, artifacts:Array<{name:string, text:string|null, error?:string}>}} input
+ * @param {{repo:string, workflowId:number, requireWorkflowIdentity?:boolean, artifacts:Array<{name:string, text:string|null, error?:string}>}} input
  */
-export function planFromArtifacts({ repo, workflowId, artifacts }) {
+export function planFromArtifacts({ repo, workflowId, artifacts, requireWorkflowIdentity = false }) {
   const observations = [];
   const refusedArtifacts = [];
   for (const a of artifacts) {
     try {
       if (a.text == null) throw new Error(a.error ?? 'unreadable');
-      observations.push(observationFromArtifact(JSON.parse(a.text)));
+      const observation = observationFromArtifact(JSON.parse(a.text));
+      if (
+        requireWorkflowIdentity &&
+        (!Number.isSafeInteger(Number(observation.run.workflow_id)) ||
+          Number(observation.run.workflow_id) < 1 ||
+          Number(observation.run.workflow_id) !== Number(workflowId))
+      ) {
+        throw new Error('observer artifact workflow identity missing or mismatched');
+      }
+      observations.push(observation);
     } catch (e) {
       refusedArtifacts.push({ artifact: a.name, reason: e.message });
     }

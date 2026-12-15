@@ -141,6 +141,50 @@ describe('runGhApi', () => {
 });
 
 describe('extractFailureEvidence', () => {
+  it('deduplicates Playwright headings across retries and platforms without line numbers', () => {
+    const raw = [
+      '2026-12-15T12:29:16.123Z ##[error]  1) [chromium] › e2e\\canvas.spec.ts:12:3 › canvas › paints',
+      '  2) [webkit] › e2e/canvas.spec.ts:44:9 › canvas › paints',
+      '  3) [chromium] › e2e/other.spec.ts:2:1 › another case',
+    ].join('\n');
+    expect(extractFailureEvidence(raw).failures).toEqual([
+      { identity: 'e2e/canvas.spec.ts > canvas › paints', source: 'playwright-heading' },
+      { identity: 'e2e/other.spec.ts > another case', source: 'playwright-heading' },
+    ]);
+  });
+
+  it('marks a capped list of named failures as truncated', () => {
+    const raw = Array.from({ length: 51 }, (_, i) => `FAIL a.test.ts > case ${i}`).join('\n');
+    const evidence = extractFailureEvidence(raw);
+    expect(evidence.failures).toHaveLength(50);
+    expect(evidence.failuresTruncated).toBe(true);
+  });
+
+  it('bounds long Unicode titles without merging distinct tests', () => {
+    const prefix = '界'.repeat(500);
+    const { failures } = extractFailureEvidence(
+      'FAIL a.test.ts > ' + prefix + ' one\nFAIL a.test.ts > ' + prefix + ' two'
+    );
+    expect(failures).toHaveLength(2);
+    expect(failures[0].identity).not.toBe(failures[1].identity);
+    expect(failures.every(({ identity }) => Buffer.byteLength(identity) <= 512)).toBe(true);
+  });
+
+  it('retains distinct named failures even when the excerpt is truncated', () => {
+    const raw = [
+      '2026-12-15T12:29:16.123Z  FAIL  scripts/a.test.mjs > first case',
+      'AssertionError: expected 1',
+      'FAIL scripts/b.test.mjs > second case',
+      'FAIL scripts/a.test.mjs > first case',
+      '##[error]Process completed with exit code 1',
+    ].join('\n');
+    const result = extractFailureEvidence(raw, { maxChars: 50 });
+    expect(result.truncated).toBe(true);
+    expect(result.failures.map((failure) => failure.identity)).toEqual([
+      'scripts/a.test.mjs > first case',
+      'scripts/b.test.mjs > second case',
+    ]);
+  });
   it('keeps bounded failure context, strips ANSI styling, and redacts common credentials', () => {
     const raw = [
       'setup output that is not relevant',
@@ -204,6 +248,7 @@ describe('analyzeRun', () => {
   it('retries transient failed-job log retrieval and reports how many attempts it took', () => {
     const workflowRun = {
       id: 123,
+      workflow_id: 987,
       run_attempt: 1,
       display_title: 'CI',
       conclusion: 'failure',
@@ -225,6 +270,7 @@ describe('analyzeRun', () => {
 
     const result = analyzeRun('123', 'o/r', { run, sleep });
 
+    expect(result.run.workflow_id).toBe(987);
     expect(calls).toHaveLength(4);
     expect(sleep.mock.calls).toEqual([[1000]]);
     expect(result.nonSuccessJobs[0].failureEvidence).toMatchObject({
@@ -871,6 +917,22 @@ describe('ensureReportReceipt', () => {
 });
 
 describe('CI Failure Analysis workflow artifact contract', () => {
+  it('uploads a read-only shadow plan for the exact analyzed source run', () => {
+    const workflow = readFileSync(
+      join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'),
+      'utf8'
+    );
+    expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' }}");
+    expect(workflow).toContain('WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}');
+    expect(workflow).toContain('--require-workflow-identity');
+    expect(workflow).toContain('node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID"');
+    expect(workflow).toContain('".ci-reports/ci-analysis-${RUN_ID}.json" > ".ci-reports/ci-shadow-${RUN_ID}.json"');
+    expect(workflow).toContain("if: ${{ steps.shadow.outcome == 'success' }}");
+    expect(workflow).toContain('path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json');
+    expect(workflow).toContain('Coverage gaps: ');
+    expect(workflow).toContain('No ledger writes or ticket assignments were made.');
+  });
+
   it('uploads the exact hidden report files and fails if they are missing', () => {
     const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
     const workflow = readFileSync(workflowPath, 'utf8');

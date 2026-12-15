@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { redactEvidence } from './lib/evidence-redaction.mjs';
+import { namedFailures } from './lib/ci-failure-signatures.mjs';
 import { assertBisectRange, classifyBisectExitCode, parseFirstBadCommit, runCommand } from './ci-bisect.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -111,7 +112,8 @@ export function extractFailureEvidence(logText, { maxChars = MAX_FAILURE_EVIDENC
     const marker = '[earlier evidence omitted]\n';
     excerpt = marker.slice(0, maxChars) + excerpt.slice(-Math.max(0, maxChars - marker.length));
   }
-  return { excerpt, matchedLines, truncated, strategy };
+  const signatures = namedFailures(logText);
+  return { excerpt, matchedLines, truncated, strategy, ...signatures };
 }
 
 /** Block the thread for `ms`; the scripts are synchronous throughout, so a timer would not help. */
@@ -468,6 +470,7 @@ export function analyzeRun(
   }
   const runDetails = {
     id: String(runId),
+    workflow_id: rawRunDetails.workflow_id ?? null,
     run_attempt: Number(runAttempt),
     display_title: String(rawRunDetails.display_title ?? ''),
     conclusion: String(rawRunDetails.conclusion ?? ''),
@@ -1153,6 +1156,12 @@ export function generateReport(analysis, outputPath) {
       md.push(
         `- **Evidence selection**: ${markdownText(evidence.strategy ?? 'unknown')}; ${markdownText(evidence.matchedLines ?? 0)} matching lines`
       );
+      if (evidence.failures?.length) {
+        md.push('- **Named failures**:');
+        for (const failure of evidence.failures) md.push(`  - ${markdownText(failure.identity)}`);
+      }
+      if (evidence.failuresTruncated) md.push('- **Named failure list**: truncated');
+      if (evidence.truncated) md.push('- **Log excerpt**: truncated');
       if (evidence.artifactLookup === 'matched') {
         for (const artifact of evidence.relatedArtifacts ?? []) {
           const artifactUrl =

@@ -192,6 +192,40 @@ jobs:
             --install-outcome "$INSTALL_OUTCOME" \
             --analysis-outcome "$ANALYSIS_OUTCOME"
 
+      # This produces a reviewable plan only. The ledger writer and assignment
+      # authority are deliberately separate from this read-only observer.
+      - name: Plan ledger preprocessing in shadow mode
+        id: shadow
+        if: ${{ steps.analyze.outcome == 'success' }}
+        env:
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID" --require-workflow-identity \
+            ".ci-reports/ci-analysis-${RUN_ID}.json" > ".ci-reports/ci-shadow-${RUN_ID}.json"
+          node --input-type=module - ".ci-reports/ci-shadow-${RUN_ID}.json" >> "$GITHUB_STEP_SUMMARY" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const plan = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const count = (kind) => plan.findings.filter((finding) => finding.kind === kind).length;
+          console.log('## CI ledger shadow plan');
+          console.log('- Coverage gaps: ' + Object.values(plan.coverage).filter((entry) => !entry.complete).length);
+          console.log('- New signatures: ' + count('new-signature'));
+          console.log('- Recurring signatures: ' + count('recurring-fingerprint'));
+          console.log('- Shared test signatures: ' + count('shared-test-signature'));
+          console.log('- Read-only plan. No ledger writes or ticket assignments were made.');
+          NODE
+
+      - name: Upload shadow preprocessing plan
+        if: ${{ steps.shadow.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-ledger-shadow-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Analysis Report
         if: always()
         uses: actions/upload-artifact@v4

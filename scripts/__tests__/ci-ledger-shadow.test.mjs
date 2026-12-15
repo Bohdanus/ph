@@ -13,6 +13,7 @@ import {
   planFromArtifacts,
   planLedger,
   platformOf,
+  testFingerprint,
 } from '../ci-ledger-shadow.mjs';
 
 const REPO = 'Bohdanus/ph';
@@ -42,6 +43,82 @@ const obs = (r, jobs, push = { rangeStatus: 'verified-push-boundary', commitsInP
   analysis: { run: r, nonSuccessJobs: jobs, push, bisect: { status: 'skipped' } },
 });
 const fns = (plan, fn) => plan.ops.filter((o) => o.fn === fn);
+
+it('plans separate episodes for named tests and deduplicates repeated headings', () => {
+  const failed = job(
+    'CI checks',
+    'Run tests',
+    'FAIL a.test.ts > first\nFAIL b.test.ts > second\nFAIL a.test.ts > first'
+  );
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [obs(run(42, 'failure', 'a'.repeat(40)), [failed])],
+  });
+  expect(fns(plan, 'ci.open_episode')).toHaveLength(2);
+  const named = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailures;
+  expect(named.map((failure) => failure.fingerprint)).toEqual(
+    fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)
+  );
+});
+
+it('validates persisted names, preserves meaningful title numbers, and marks truncated coverage', () => {
+  const failed = job('CI checks', 'Test', 'irrelevant');
+  failed.failureEvidence.failures = [
+    null,
+    { identity: 'bad', source: 'untrusted' },
+    { identity: 'a.test.ts > case 10ms', source: 'vitest-heading' },
+    { identity: 'a.test.ts > case 20ms', source: 'vitest-heading' },
+    { identity: 'a.test.ts > case 10ms', source: 'vitest-heading' },
+  ];
+  failed.failureEvidence.failuresTruncated = true;
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [obs(run(44, 'failure', 'c'.repeat(40)), [failed])],
+  });
+  expect(new Set(fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)).size).toBe(2);
+  expect(plan.coverage[44].complete).toBe(false);
+  expect(plan.watermark.to).not.toBe(44);
+  expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailuresTruncated).toBe(true);
+  expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailuresInvalid).toBe(2);
+});
+
+it('links the same named failure across jobs and recognizes replayed episodes', () => {
+  const jobs = [
+    job('CI checks', 'Test', 'FAIL scripts/shared.test.mjs > shared case'),
+    job('Windows platform tests', 'Run script unit tests', 'FAIL scripts/shared.test.mjs > shared case'),
+  ];
+  const observation = obs(run(43, 'failure', 'b'.repeat(40)), jobs);
+  const input = { repo: REPO, workflowId: WF, observations: [observation] };
+  const first = planLedger(input);
+  expect(first.findings.find((finding) => finding.kind === 'shared-test-signature').jobs).toHaveLength(2);
+  const episodes = fns(first, 'ci.open_episode').map(({ args }, id) => ({
+    id: id + 1,
+    scope_key: args.p_scope,
+    fingerprint: args.p_fp,
+    last_seen_run_id: 43,
+  }));
+  const replay = planLedger({ ...input, ledger: { openEpisodes: episodes } });
+  expect(replay.findings.filter((finding) => finding.kind === 'recurring-fingerprint')).toHaveLength(2);
+  expect(replay.findings.filter((finding) => finding.kind === 'new-signature')).toHaveLength(0);
+});
+
+it('requires the source workflow identity when planning for the live observer', () => {
+  const artifact = (workflow_id) => ({
+    name: String(workflow_id),
+    text: JSON.stringify({ analysis: { run: { ...run(45, 'failure', 'd'.repeat(40)), workflow_id } } }),
+  });
+  const plan = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    requireWorkflowIdentity: true,
+    artifacts: [artifact(WF), artifact(WF + 1), artifact(null)],
+  });
+  expect(plan.complete).toBe(false);
+  expect(plan.refusedArtifacts).toHaveLength(2);
+  expect(fns(plan, 'ci.record_attempt')).toHaveLength(1);
+});
 
 describe('replay of the real CI #366 observer report (run 49093406209)', () => {
   const observation = observationFromArtifact(fixture('run-49093406209-analysis.json'));
@@ -149,7 +226,7 @@ describe('episodes, fingerprints and attempts', () => {
   });
 
   it('reports a recurring fingerprint against an open episode and a new signature otherwise', () => {
-    const fp = fingerprintOf(jobA(1), 'linux');
+    const fp = testFingerprint('e2e/a.spec.ts > case took 4000ms');
     const known = { ledger: { openEpisodes: [{ id: 7, scope_key: 'main|linux|e2e', fingerprint: fp }] } };
     const recurring = planLedger({
       repo: REPO,
@@ -582,10 +659,7 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
   });
 
   it('a signature that recurs after a close in the same batch is a NEW signature', () => {
-    const fp = fingerprintOf(
-      job(LINUX_E2E, 'Run Playwright specs', '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case'),
-      'linux'
-    );
+    const fp = testFingerprint('e2e/a.spec.ts > case');
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
