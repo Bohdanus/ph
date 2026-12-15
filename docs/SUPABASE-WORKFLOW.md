@@ -11,6 +11,28 @@ Supabase is the current source of truth for project coordination: work items, ag
 - For direct SQL, use your own registered UUID and set `app.actor` transaction-locally when required. Guard updates by expected owner, state and attempt. Follow transition and lease rules, then read back the row and event. Dispatch admission may require protected receipts for retries or resumptions; follow [the rollout rules](DISPATCH-ADMISSION-ROLLOUT.md). Never create or bypass receipts through shared SQL. Recheck conflicts before retrying.
 - Record evidence and remaining work. Mark Done only after applicable review, publication and CI.
 
+## Database access boundary
+
+The 15 Dec 2026 catalog check found RLS enabled, no policies and no forced
+RLS on `agents`, `decisions`, `documents`, `message_receipts`, `messages`,
+`pool_claims`, `pools`, `state_rules`, `work_item_events` and `work_items`.
+The earlier audit also listed `race_log`; it was absent from the public
+catalog at this check.
+
+For these ten tables, `anon` and `authenticated` had no table SELECT or
+UPDATE privileges. `postgres` and `service_role` had both privileges and
+BYPASSRLS. The SQL connector reported `postgres` as both current and session
+user. With no applicable policy, ordinary RLS-governed access is denied.
+Privileged connections can bypass that boundary. Preserve deny-all direct
+client access unless the coordination owner approves a different policy. Keep
+privileged credentials restricted to authorized controllers and operators.
+
+This check covers table privileges and RLS metadata. It does not establish
+who holds credentials, effective access through views or security-definer
+functions, or per-agent authentication. Verify those separately before
+changing grants or exposing a client route. No policies or grants are
+changed by this documentation.
+
 ### King runtime adapter
 
 `scripts/lib/king-agent-client.mjs` binds a saved identity to an authenticated runtime and transport, validates receipts and limits inbox reads to that agent. Its local tests do not prove live enrollment. Direct SQL writes do not provide the adapter's authentication guarantees.
