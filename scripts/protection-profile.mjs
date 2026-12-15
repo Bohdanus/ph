@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   gitAt,
   profileLocation,
@@ -66,6 +68,10 @@ function enableWorktreeConfig(root) {
 function checkManagedGate(location) {
   const gate = join(location.commonDir, 'hooks-gate');
   if (!realDirectory(gate)) throw new Error('managed shared hooks directory missing');
+  // A private hooksPath would also hide hooks outside our managed list.
+  if (readdirSync(gate).some((name) => !HOOK_NAMES.includes(name))) {
+    throw new Error('custom shared hooks require review before opting out');
+  }
   for (const name of HOOK_NAMES) {
     const file = join(gate, name);
     if (!regularFile(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
@@ -73,6 +79,20 @@ function checkManagedGate(location) {
     }
   }
   return gate;
+}
+
+function removePrivateHooks(dir, mode, omitted) {
+  checkPrivateHooks(dir, mode, omitted);
+  if (!realDirectory(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
+    if (!regularFile(file) || readFileSync(file, 'utf8') !== profileHook(name, omitted)) {
+      throw new Error('private hook changed during restore: ' + file);
+    }
+    rmSync(file);
+  }
+  // Never recursively delete a directory that may have acquired user files.
+  rmdirSync(dir);
 }
 
 function checkPrivateHooks(dir, mode, omitted) {
@@ -108,10 +128,30 @@ export function changeProfile(cwd, action, omitted = []) {
     checkPrivateHooks(privateDir, current.mode, current.hooks);
     if (action === current.mode && JSON.stringify(omitted) === JSON.stringify(current.hooks)) return current;
     if (!['strict', 'agent'].includes(action)) throw new Error('restore strict before changing opt-out');
+    if (
+      current.mode === 'human' &&
+      gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true }) !== 'refs/heads/main'
+    ) {
+      throw new Error('switch the standalone clone to main before restoring agent protections');
+    }
     const previous = current.manifest.previousHooksPath;
     setConfig(loc.root, scope, 'core.hooksPath', previous);
-    setConfig(loc.root, scope, 'ph.protectionProfile', action === 'strict' ? current.manifest.previousProfile : action);
-    rmSync(privateDir, { recursive: true });
+    // Keep an explicit strict mode during installation so the installer does
+    // not interpret the still-present private files as an interrupted setup.
+    setConfig(loc.root, scope, 'ph.protectionProfile', action === 'strict' ? 'strict' : action);
+    if (current.mode === 'human') {
+      const installer = fileURLToPath(new URL('./install-git-hooks.js', import.meta.url));
+      const result = spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' });
+      if (result.status !== 0) {
+        setConfig(loc.root, scope, 'core.hooksPath', current.hooksDir);
+        setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
+        throw new Error(
+          'could not restore agent hooks: ' + (result.stderr || result.error?.message || 'installer failed')
+        );
+      }
+    }
+    if (action === 'strict') setConfig(loc.root, scope, 'ph.protectionProfile', current.manifest.previousProfile);
+    removePrivateHooks(privateDir, current.mode, current.hooks);
     rmSync(manifestPath);
     return readProfile(loc.root);
   }
@@ -174,11 +214,14 @@ export function changeProfile(cwd, action, omitted = []) {
   if (!loc.primary) enableWorktreeConfig(loc.root);
   const targetScope = loc.primary ? '--local' : '--worktree';
   mkdirSync(privateDir, { mode: 0o700 });
+  const installed = [];
+  let manifestWritten = false;
   let configured = false;
   try {
     if (action === 'linked') {
       for (const name of HOOK_NAMES) {
         writeAtomic(join(privateDir, name), profileHook(name, omitted), 0o755);
+        installed.push(name);
       }
     }
     writeAtomic(
@@ -193,6 +236,7 @@ export function changeProfile(cwd, action, omitted = []) {
       }) + '\n',
       0o600
     );
+    manifestWritten = true;
     setConfig(loc.root, targetScope, 'core.hooksPath', privateDir);
     configured = true;
     setConfig(loc.root, targetScope, 'ph.protectionProfile', action);
@@ -200,8 +244,13 @@ export function changeProfile(cwd, action, omitted = []) {
   } catch (error) {
     if (configured) setConfig(loc.root, targetScope, 'core.hooksPath', previousHooksPath);
     setConfig(loc.root, targetScope, 'ph.protectionProfile', previousProfile);
-    rmSync(privateDir, { recursive: true, force: true });
-    rmSync(manifestPath, { force: true });
+    for (const name of installed) {
+      const file = join(privateDir, name);
+      if (regularFile(file) && readFileSync(file, 'utf8') === profileHook(name, omitted)) rmSync(file);
+    }
+    // Preserve any unexpected files for operator inspection.
+    if (readdirSync(privateDir).length === 0) rmdirSync(privateDir);
+    if (manifestWritten && regularFile(manifestPath)) rmSync(manifestPath);
     throw error;
   }
 }

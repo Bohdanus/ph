@@ -113,7 +113,13 @@ export function readProfile(cwd) {
     return { ...location, mode: 'strict', hooks: [] };
   }
   if (!['human', 'agent', 'strict', 'linked'].includes(mode)) throw new Error('unknown protection profile');
-  if (mode === 'strict' || mode === 'agent') return { ...location, mode, hooks: [] };
+  if (mode === 'strict' || mode === 'agent') {
+    const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (active && samePath(active, join(location.gitDir, 'ph-profile-hooks'))) {
+      throw new Error('incomplete protection profile; private hooks cannot be active in strict mode');
+    }
+    return { ...location, mode, hooks: [] };
+  }
   const manifestPath = join(location.gitDir, 'ph-protection-profile.json');
   if (!regularFile(manifestPath)) throw new Error('protection profile manifest missing');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));

@@ -105,6 +105,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     prepare();
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('human');
     expect(f.provision(['strict']).status).toBe(0);
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat']).status).not.toBe(0);
     prepare();
     expect(existsSync(join(f.repo, '.git', 'hooks-gate', 'reference-transaction'))).toBe(true);
     expect(f.run('node', ['scripts/assert-worktree.mjs']).status).not.toBe(0);
