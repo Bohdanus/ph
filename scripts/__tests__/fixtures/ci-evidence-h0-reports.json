@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "kind": "source-linked-projection",
+  "note": "Derived from downloaded GitHub Actions artifacts. Pointers refer to original results.json. This projection omits attempts, logs and other tests and cannot establish complete execution scope. Report hashes identify original bytes, not this projection.",
+  "reports": {
+    "linux1": {
+      "source": {
+        "repository": "Bohdanus/ph",
+        "workflow": ".github/workflows/ci.yml",
+        "workflowId": 395389467,
+        "run": 48696685779,
+        "attempt": 1,
+        "job": 149685952584,
+        "platform": "linux",
+        "shard": 1,
+        "shardTotal": 2,
+        "commit": "3243702abd033a6fb54f44650e82e7760e63d865",
+        "artifactId": 16480255470,
+        "artifact": "playwright-report-linux-shard-1-48696685779-attempt-1",
+        "reportPath": "test-results/results.json",
+        "reportSha256": "ea519aa7ffc0beb3b72a29fe9dc2d604964c34eb470438d70f9f5eacfe3a120e",
+        "reportBytes": 5479426,
+        "playwrightVersion": "1.65.0"
+      },
+      "observed": {
+        "stats": {
+          "expected": 426,
+          "skipped": 1,
+          "unexpected": 0,
+          "flaky": 0
+        },
+        "globalErrors": 0
+      },
+      "failures": []
+    },
+    "linux2": {
+      "source": {
+        "repository": "Bohdanus/ph",
+        "workflow": ".github/workflows/ci.yml",
+        "workflowId": 395389467,
+        "run": 48696685779,
+        "attempt": 1,
+        "job": 149685952650,
+        "platform": "linux",
+        "shard": 2,
+        "shardTotal": 2,
+        "commit": "3243702abd033a6fb54f44650e82e7760e63d865",
+        "artifactId": 16479517337,
+        "artifact": "playwright-report-linux-shard-2-48696685779-attempt-1",
+        "reportPath": "test-results/results.json",
+        "reportSha256": "023e64d8db9fb21c9807e24866122a20d1db391139535288bd4d4df17663f023",
+        "reportBytes": 1049276,
+        "playwrightVersion": "1.65.0"
+      },
+      "observed": {
+        "stats": {
+          "expected": 415,
+          "skipped": 6,
+          "unexpected": 4,
+          "flaky": 0
+        },
+        "globalErrors": 0
+      },
+      "failures": [
+        {
+          "id": "6411d834bc2467ebfe96-2173750cffd8433d855a",
+          "file": "render-worker-composite.spec.ts",
+          "title": "cancel wins and revisions publish in order through the real worker (WebGPU as the worker finds it)",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/9/suites/0/specs/3/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "f4dc4048cf35091f87b5-7cf787c11166dbced58b",
+          "file": "render-worker-present.spec.ts",
+          "title": "presents reach the canvas in revision order, and cancel wins until the present point (WebGPU as the worker finds it)",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/11/suites/0/specs/1/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "f4dc4048cf35091f87b5-733c0c90b66f467801eb",
+          "file": "render-worker-present.spec.ts",
+          "title": "a device lost at a present is replaced, the canvas configured for the new device, and presents stay correct",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/11/suites/0/specs/4/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "77fba76e473b42222c22-75a74655d7956e5cc3e4",
+          "file": "sponge-tool.spec.ts",
+          "title": "renders exactly Mode, Flow, Vibrance, Size and Hardness, and Adobe two modes",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/27/suites/0/specs/9/tests/0",
+          "status": "unexpected"
+        }
+      ]
+    },
+    "windows1": {
+      "source": {
+        "repository": "Bohdanus/ph",
+        "workflow": ".github/workflows/ci.yml",
+        "workflowId": 395389467,
+        "run": 48696685779,
+        "attempt": 1,
+        "job": 149685952694,
+        "platform": "windows",
+        "shard": 1,
+        "shardTotal": 2,
+        "commit": "3243702abd033a6fb54f44650e82e7760e63d865",
+        "artifactId": 16478709923,
+        "artifact": "playwright-report-windows-shard-1-48696685779-attempt-1",
+        "reportPath": "test-results/results.json",
+        "reportSha256": "dedd1ce615b2fecab8ab512a2c02d59afb63a1a5c21e31f97aa4649fe99e66ff",
+        "reportBytes": 5411046,
+        "playwrightVersion": "1.65.0"
+      },
+      "observed": {
+        "stats": {
+          "expected": 419,
+          "skipped": 1,
+          "unexpected": 7,
+          "flaky": 0
+        },
+        "globalErrors": 0
+      },
+      "failures": [
+        {
+          "id": "ba3c537d08e2a2904167-b9c0114c2921778db478",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to PNG (.png) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/0/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-193ce1ac7d06da4fe784",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to JPEG (.jpeg) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/1/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-b635bfb387f3c3dec0fa",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to WebP (.webp) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/2/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-12e755b2029a1925ba74",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to BMP (.bmp) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/3/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-fe7ae7c0943652efc832",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to GIF (static) (.gif) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/4/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-d38d98f92182b7ef9e8b",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to AVIF (.avif) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/5/tests/0",
+          "status": "unexpected"
+        },
+        {
+          "id": "ba3c537d08e2a2904167-5f8d822e81cb1124c587",
+          "file": "export/visual-regression.spec.ts",
+          "title": "exports to SVG (flattened) (.svg) matches visual baseline",
+          "project": "Google Chrome",
+          "projectId": "Google Chrome",
+          "pointer": "/suites/20/suites/0/specs/6/tests/0",
+          "status": "unexpected"
+        }
+      ]
+    }
+  }
+}
