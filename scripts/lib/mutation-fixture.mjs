@@ -41,6 +41,7 @@ import {
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { superviseTestSync } from './supervised-test.mjs';
 
 export const FIXTURE_DIRECTORY_PREFIX = 'mutation-fixture-';
 /** The tree walk gives up (and refuses) past this many entries rather than trust what it did not see. */
@@ -399,14 +400,12 @@ export function runInFixture(fixture, argv, { cwd = fixture.repo, input, timeout
   if (directory !== fixture.repo && !isInside(fixture.repo, directory))
     refuse('cwd-outside', `${cwd} is not inside the clone`);
   fixture.starts += 1;
-  const result = fixture.deps.spawnSync(argv[0], argv.slice(1), {
+  const result = superviseTestSync(argv, {
     cwd: directory,
     env: fixture.env,
-    shell: false,
-    encoding: 'utf8',
-    windowsHide: true,
     input,
-    timeout,
+    timeoutMs: timeout,
+    runSync: fixture.deps.spawnSync,
   });
   return {
     status: result.status,
@@ -414,6 +413,8 @@ export function runInFixture(fixture, argv, { cwd = fixture.repo, input, timeout
     stdout: result.stdout ?? '',
     stderr: result.stderr ?? '',
     error: result.error,
+    timedOut: result.timedOut,
+    drained: result.drained,
   };
 }
 
