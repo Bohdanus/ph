@@ -710,7 +710,8 @@ describe('drawLayersToCanvas', () => {
   it('re-rasterizes a promoted Text source at the destination backing scale', () => {
     // A committed Type layer's tmpCanvas is promoted to `bitmap`, after which the renderer
     // rematerializes the text from its source. At DPR 2 that raster must be built at 2x, the
-    // same scale history replay uses, or undo/redo paints different pixels than the commit.
+    // scale the canvas is painted at (history replay builds the layer at its recorded scale or
+    // the DPR, so a layer committed and painted at the same DPR matches the commit).
     const target = createTargetCanvas();
     const pos = { x: 4, y: 6, width: 20, height: 10 };
     const source: ToolLayerSource = {
@@ -732,6 +733,35 @@ describe('drawLayersToCanvas', () => {
     expect(staging.drawImage).toHaveBeenCalledWith(raster, 4, 6, 20, 10);
     expect(consoleError).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [1, 2],
+    [1.5, 2],
+    [1.25, 1],
+    [2.5, 2],
+  ])(
+    'forwards the destination backing scale %s, not the scale the Text source recorded (%s), to the rasterizer',
+    (destination, recorded) => {
+      const target = createTargetCanvas();
+      const pos = { x: 4, y: 6, width: 20, height: 10 };
+      const source: ToolLayerSource = {
+        kind: 'tool',
+        pos,
+        backingScale: recorded,
+        args: { toolName: 'text', text: 'HI', kind: 'point', color: '#ff0000', fontSize: 8 } as ToolLayerSource['args'],
+      };
+      const layer = createImageLayer('text-layer', pos, { source, bitmap: createBitmap(40, 20), tmpCanvas: null });
+      const raster = createBitmap(40, 20) as BitmapSource;
+      const imageProcessor = vi
+        .spyOn(toolProcessors.text, 'imageProcessor')
+        .mockImplementation(() => () => [raster as OffscreenCanvas]);
+
+      expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480), undefined, destination)).toBe(true);
+
+      expect(imageProcessor).toHaveBeenCalledExactlyOnceWith({ size: pos, backingScale: destination });
+      expect(consoleError).not.toHaveBeenCalled();
+    }
+  );
 
   it('uses a pending Draw tmpCanvas instead of re-rasterizing its source args', () => {
     const target = createTargetCanvas();

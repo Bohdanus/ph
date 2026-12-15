@@ -2,9 +2,11 @@
  * Box blur filter with clamp-to-edge sampling and optional mask blend.
  *
  * Algorithm (separable, O(w*h) per pass):
- *   1. Horizontal pass: for each pixel, compute clamped-window row sums of
- *      alpha (SA_row) and colour*alpha (SC_row) over width 2r+1.
- *   2. Vertical pass: sum those row sums over height 2r+1 to get window totals SA, SC.
+ *   1. Horizontal sums: for a source row, compute clamped-window sums of alpha (SA_row) and
+ *      colour*alpha (SC_row) over width 2r+1, one reusable row of scratch at a time.
+ *   2. Vertical totals: keep running per-column sums of those row sums over height 2r+1 (add the
+ *      entering row, subtract the leaving row) to get window totals SA, SC. Scratch is three
+ *      Float64 rows (96 bytes per column), not one intermediate per source pixel.
  *   3. Output alpha  = floor((SA + floor(n/2)) / n),  n = (2r+1)^2.
  *      Output colour = SA === 0 ? centre colour : floor((SC + floor(SA/2)) / SA).
  *   4. Optional mask m in [0,255]: out = floor((src*(255-m) + filt*m + 127) / 255).
@@ -53,35 +55,48 @@ export function boxBlur(image: BoxBlurImage, radius: number, mask?: Uint8Array |
   const windowArea = diameter * diameter;
   const halfWindowArea = Math.floor(windowArea / 2);
 
-  // Horizontal pass: compute row sums of alpha and colour*alpha for each pixel.
-  // Stored as Float64Array for exact integer accumulation up to 2^53.
-  const rowAlphaSum = new Float64Array(width * height);
-  const rowColourSum = new Float64Array(width * height * 3); // interleaved R,G,B
+  // Bounded scratch: instead of keeping the horizontal sums of every row (32 bytes per source
+  // pixel), keep only the vertical window totals for the current output row plus two reusable
+  // rows. All three are interleaved (alpha, R, G, B) Float64 rows of `width` entries, so the
+  // scratch is 96 * width bytes whatever the height or radius. Every sum is an integer far below
+  // 2^53 (at radius 100: alpha <= 10_302_255, colour*alpha <= 2_627_075_025), so adding and
+  // subtracting them in any order is exact and the totals equal the full-intermediate algorithm's.
+  const columnSums = new Float64Array(width * 4);
+  const enteringRow = new Float64Array(width * 4);
+  const leavingRow = new Float64Array(width * 4);
 
-  for (let y = 0; y < height; y++) {
-    const rowOffset = y * width;
-    const rowColourOffset = rowOffset * 3;
+  /** Horizontal clamped-window sums of source row `sy` into `out` (4 values per column). */
+  const horizontalRowSums = (sy: number, out: Float64Array): void => {
+    const rowOffset = sy * width;
 
-    // Initial window at x = 0 (clamped left edge).
+    // Window at x = 0, with each distinct clamped column counted once and weighted by how many
+    // of the 2r+1 offsets clamp to it: column 0 gets r + 1, column width-1 gets the offsets
+    // beyond the right edge, every other column in 1..r exactly once.
     let sumA = 0;
     let sumR = 0;
     let sumG = 0;
     let sumB = 0;
-    for (let dx = -radius; dx <= radius; dx++) {
-      const sx = dx < 0 ? 0 : dx >= width ? width - 1 : dx;
+    const lastWindowColumn = radius < width - 1 ? radius : width - 1;
+    for (let sx = 0; sx <= lastWindowColumn; sx++) {
       const idx = (rowOffset + sx) * 4;
       const a = data[idx + 3];
-      sumA += a;
-      sumR += data[idx] * a;
-      sumG += data[idx + 1] * a;
-      sumB += data[idx + 2] * a;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      let weight = 1;
+      if (sx === 0) weight += radius;
+      if (sx === width - 1) weight += radius - sx;
+      sumA += weight * a;
+      sumR += weight * r * a;
+      sumG += weight * g * a;
+      sumB += weight * b * a;
     }
-    rowAlphaSum[rowOffset] = sumA;
-    rowColourSum[rowColourOffset] = sumR;
-    rowColourSum[rowColourOffset + 1] = sumG;
-    rowColourSum[rowColourOffset + 2] = sumB;
+    out[0] = sumA;
+    out[1] = sumR;
+    out[2] = sumG;
+    out[3] = sumB;
 
-    // Slide window across the row.
+    // Slide the window across the row.
     for (let x = 1; x < width; x++) {
       const leaveX = x - radius - 1;
       const enterX = x + radius;
@@ -102,41 +117,43 @@ export function boxBlur(image: BoxBlurImage, radius: number, mask?: Uint8Array |
       sumG += data[enterIdx + 1] * enterA;
       sumB += data[enterIdx + 2] * enterA;
 
-      const outOffset = rowOffset + x;
-      const outColourOffset = outOffset * 3;
-      rowAlphaSum[outOffset] = sumA;
-      rowColourSum[outColourOffset] = sumR;
-      rowColourSum[outColourOffset + 1] = sumG;
-      rowColourSum[outColourOffset + 2] = sumB;
+      const o = x * 4;
+      out[o] = sumA;
+      out[o + 1] = sumR;
+      out[o + 2] = sumG;
+      out[o + 3] = sumB;
     }
+  };
+
+  // Window at y = 0: each distinct clamped row 0..min(radius, height - 1) once, weighted by the
+  // number of the 2r+1 offsets that clamp to it (row 0 gets r + 1, the last row gets the offsets
+  // beyond the bottom edge).
+  const lastWindowRow = radius < height - 1 ? radius : height - 1;
+  for (let sy = 0; sy <= lastWindowRow; sy++) {
+    horizontalRowSums(sy, enteringRow);
+    let weight = 1;
+    if (sy === 0) weight += radius;
+    if (sy === height - 1) weight += radius - sy;
+    for (let i = 0; i < width * 4; i++) columnSums[i] += weight * enteringRow[i];
   }
 
-  // Vertical pass: sum the horizontal sums over the clamped column window.
   const outData = new Uint8ClampedArray(width * height * 4);
-  const clampY = (y: number): number => (y < 0 ? 0 : y >= height ? height - 1 : y);
 
-  for (let x = 0; x < width; x++) {
-    let sumA = 0;
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
-    for (let y = 0; y < height; y++) {
-      if (y === 0) {
-        for (let dy = -radius; dy <= radius; dy++) {
-          const idx = clampY(dy) * width + x;
-          sumA += rowAlphaSum[idx];
-          sumR += rowColourSum[idx * 3];
-          sumG += rowColourSum[idx * 3 + 1];
-          sumB += rowColourSum[idx * 3 + 2];
-        }
-      } else {
-        const leaveIdx = clampY(y - radius - 1) * width + x;
-        const enterIdx = clampY(y + radius) * width + x;
-        sumA += rowAlphaSum[enterIdx] - rowAlphaSum[leaveIdx];
-        sumR += rowColourSum[enterIdx * 3] - rowColourSum[leaveIdx * 3];
-        sumG += rowColourSum[enterIdx * 3 + 1] - rowColourSum[leaveIdx * 3 + 1];
-        sumB += rowColourSum[enterIdx * 3 + 2] - rowColourSum[leaveIdx * 3 + 2];
-      }
+  for (let y = 0; y < height; y++) {
+    if (y > 0) {
+      // Slide the vertical window: one clamped row enters, one leaves (each generated once).
+      const leaveY = y - radius - 1;
+      const enterY = y + radius;
+      horizontalRowSums(leaveY < 0 ? 0 : leaveY >= height ? height - 1 : leaveY, leavingRow);
+      horizontalRowSums(enterY < 0 ? 0 : enterY >= height ? height - 1 : enterY, enteringRow);
+      for (let i = 0; i < width * 4; i++) columnSums[i] += enteringRow[i] - leavingRow[i];
+    }
+
+    for (let x = 0; x < width; x++) {
+      const sumA = columnSums[x * 4];
+      const sumR = columnSums[x * 4 + 1];
+      const sumG = columnSums[x * 4 + 2];
+      const sumB = columnSums[x * 4 + 3];
 
       const o = (y * width + x) * 4;
       // Colour is computed even when the output alpha rounds to 0; only an all-transparent

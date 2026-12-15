@@ -70,11 +70,8 @@ gates confirm activation.
 
 ## Find the trap you are in
 
-This file is over a thousand lines and **97 of 3,244 sessions — 3.0% — have ever opened it
-with a real read**, so reading it front to back is not a strategy and arriving at the right
-section by scrolling is not either. Start from the symptom. Every row is a trap that has
-actually cost time in this repository, and the right-hand column is the paragraph that will
-save you the next one.
+This file is long, so reading it front to back is not a strategy. Start from the
+symptom table: each row maps a known trap to the relevant procedure.
 
 | You are                                                             | Go to                                                                                                          |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -187,9 +184,9 @@ hooks.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
 - During a mirror heal, ignored paths that may collide with the target tree are checked using case- and Unicode-normalized candidates, then verified against filesystem identity before archiving. Git may report an ignored directory instead of its contents, so descendant checks query only target-tracked paths; unrelated ignored siblings are not archived. Colliding data is archived and hash-checked before being moved aside; convergence then uses a non-forcing checkout that refuses to overwrite a newly created ignored path. A failed checkout leaves the recovery marker and archive for inspection, and retries refuse any newly appeared collision until it is manually preserved. If a target file would replace an ignored directory, convergence fails closed so local descendants remain in place. Distinct names on case-sensitive filesystems remain ignored; ambiguous symbolic-link aliases fail closed rather than entering the archive.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
-- Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
-- Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
-- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
+- Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
+- Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](CHAT-ID.md); never guess.
+- Use [docs/ORCHESTRATION-V2.md](ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
 
 **HARD RULE: 100% of work that changes a tracked file is done in its own
 worktree under `.kilo/worktrees/`, on its own branch. The main worktree is for
@@ -789,6 +786,48 @@ repo:state` is what reports an operation in progress, and it separates the two s
 MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An
   interrupted merge can leave `AUTO_MERGE` and `MERGE_MSG` with no `MERGE_HEAD`,
   and `git commit` then lands a single-parent commit that reads as a resolution.
+
+#### Attempt fence at the compare-and-set (PEWORK-389: built and tested, not yet wired)
+
+A task attempt that King has released or reassigned must not move `main`, even if its shell is still running with a
+reviewed candidate. In the PEWORK-340 incident (King events 873 release, 883 second claim, 889 Review) the first attempt's
+candidate reached public main while the second attempt held the ticket. `scripts/lib/landing/attempt-fence.mjs` is the
+check that would have refused it. It is not a claim RPC, a writer, a dispatcher or a publication gate.
+
+- **Where it plugs in.** `landCas` already awaits `beforeCompareAndSwap({ newCommit, oldCommit })` under the landing lease,
+  after the merge commit is built and immediately before `git update-ref refs/heads/main <new> <old>`.
+  `createFenceHook(...)` is that hook. A refusal throws, `landCas` reports `cas-error` (exit 2), and the ref is not
+  touched. `cas.mjs` is unchanged.
+- **What it checks, in this order, each with a stable code.** King readable (`authority-unavailable`, fail closed); the
+  snapshot is about this ticket (`ticket-mismatch`); not released (`released`); the attempt is current
+  (`stale-attempt`); the claim event the actor pinned is the current claim and its owner still holds it
+  (`stale-claim`); the actor is the owner of an `In progress` ticket (`not-owner`), or the owner who moved it into
+  `Review` (or a non-owner under a handoff naming owner, actor, attempt and candidate: `review-handoff-unauthorized`);
+  any other state (`state-not-landable`); the commit being written has parents `[main, incoming]` and the incoming tip is
+  the reviewed candidate (`candidate-mismatch`); the claim's repository root is in main's history (`wrong-repository`);
+  no held commit is in `main..incoming` (`held-ancestor`, with each commit named).
+- **Identity.** `work_items.attempt` alone is not enough: for 32 of 358 rows it does not equal the number of
+  `Proposed -> Claimed` events (legacy and imported rows). A claim is therefore pinned by its attempt and by the id of the
+  claim event the actor saw. The actor is a King agent id the caller supplies; it is never inferred from a Git name.
+- **Order of one landing.** Git checks first, then exactly one King read (one statement, so the row and its events are one
+  snapshot), then the decision, then the ref update, then `confirmAdmission` re-reads King.
+- **What is not guaranteed.** A King read followed by a Git ref update is two systems; this is not an atomic check across
+  them. The window is the time between the final King read and `update-ref`. If the attempt is released or reassigned
+  inside it the landing proceeds and `confirmAdmission` reports `raced-after-admission` (it never reverts anything).
+  Closing the window needs the ref update itself to carry a King-side check, which is a schema or grant change and is not
+  proposed here. The test `the residual window is real and is reported, not hidden` pins that behaviour.
+- **Read only.** `kingSnapshotSql(ticket)` is one `select` over `work_items` and `work_item_events`; the reader takes an
+  injected `select`, so no credential or transport is added by this change.
+- **Open for the owners of the landing script, King and the review controller (nothing below is decided or wired):**
+  1. where `actor`, `attempt` and `claimEventId` come from at landing time (proposal: they travel with the reviewed pins
+     next to `KILO_EXPECTED_BRANCH` and `KILO_EXPECTED_CHAT_ID`, written when the attempt is claimed);
+  2. which existing read path supplies `select` (the board client `scripts/agent-board.mjs` already talks to King);
+  3. the source of the held list (no existing machine-readable hold list was found in the repository; the fence takes a
+     list or an async function of full SHAs);
+  4. what an `unconfirmed` or `raced` confirmation must do (proposal: print loudly and post one board note, nothing else);
+  5. whether the owner may land from `Review` without a handoff (the fence allows it when the owner made the Review move).
+- **Tests.** `scripts/__tests__/landing-attempt-fence.test.mjs`: the decision table, the PEWORK-340 events replayed, and the
+  real `landCas` against a disposable repository with a fake King and controlled interleaving (no sleeps).
 
 ### Four traps that cost real debugging time
 

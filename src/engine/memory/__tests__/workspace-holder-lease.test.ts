@@ -1,11 +1,15 @@
+import v8 from 'node:v8';
+import vm from 'node:vm';
+
 import { describe, expect, it } from 'vitest';
 
-import { WorkspaceMemoryLedger, type LedgerSnapshot } from '../architecture-workspace-memory-ledger.ts';
+import { LedgerError, WorkspaceMemoryLedger, type LedgerSnapshot } from '../architecture-workspace-memory-ledger.ts';
 import {
   acquireHolder,
   reserveForHolder,
   type HolderLease,
   type HolderLedger,
+  ReleaseUncertainError,
   type PendingHolder,
   type ReservingLedger,
 } from '../workspace-holder-lease.ts';
@@ -29,6 +33,28 @@ const lease = (result: ReturnType<typeof acquireHolder>): HolderLease => {
   return result.lease;
 };
 const sharedBitmap = { id: 'bitmap' };
+
+/**
+ * A real collection, for the one claim a property listing cannot prove: that a spent lease does not keep the identity
+ * (the decoded bitmap) reachable. `gc` is made available to this file through V8 and a fresh context, then run several
+ * times across macrotasks, because a `WeakRef` target is kept alive until the end of the job that created or read it.
+ */
+v8.setFlagsFromString('--expose-gc');
+const collectGarbage = vm.runInNewContext('gc') as () => void;
+const collected = async (ref: WeakRef<object>): Promise<boolean> => {
+  for (let round = 0; round < 6 && ref.deref() !== undefined; round += 1) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    collectGarbage();
+  }
+  return ref.deref() === undefined;
+};
+/** Build the identity inside its own scope so no local of the test keeps it alive. */
+const withIdentity = <T>(build: (identity: object) => T): { ref: WeakRef<object>; result: T } => {
+  const identity = { pixels: new Array<number>(64).fill(1) };
+  return { ref: new WeakRef(identity), result: build(identity) };
+};
 
 describe('two holders share one identity', () => {
   it('A releasing twice while B holds does not free the bytes; B releasing last does', () => {
@@ -249,6 +275,82 @@ describe('through a reservation (paired with its ledger)', () => {
   });
 });
 
+describe('what a lease exposes and keeps (PEMSG-1715)', () => {
+  it('has no identity: a lease that outlives its release cannot keep the allocation (the decoded bitmap) alive', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const a = lease(acquireHolder(ledger, sharedBitmap, 100));
+    expect('identity' in a).toBe(false);
+    expect(Object.keys(a).sort()).toEqual(['bytes', 'release', 'released', 'state']);
+    expect(JSON.stringify(a)).not.toContain('bitmap');
+    a.release();
+    expect((Object.values(a) as unknown[]).some((value) => value === sharedBitmap)).toBe(false);
+  });
+
+  it('a released lease that is still referenced does not keep the identity alive (a real collection, not a property listing)', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result: held } = withIdentity((identity) => lease(acquireHolder(ledger, identity, 100)));
+    expect(counts(ledger).live).toBe(100);
+    held.release();
+    expect(counts(ledger)).toMatchObject({ live: 0, allocations: 0 });
+    expect(await collected(ref)).toBe(true);
+    expect(held.released).toBe(true); // the lease is still here and still answers
+  });
+
+  it('the same holds for a lease that came through a reservation, and for a release that was refused as unknown', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result } = withIdentity((identity) => {
+      const reserved = reserveForHolder(ledger, 100, 20);
+      if (!reserved.ok) throw new Error('expected a reservation');
+      return { pending: reserved.pending, lease: lease(reserved.pending.acquire(identity)) };
+    });
+    result.lease.release();
+    expect(await collected(ref)).toBe(true);
+    expect(result.pending.state).toBe('materialized');
+
+    // A ledger that no longer knows the identity: the error surfaces, the lease is spent, the identity is not retained.
+    const forgetful: HolderLedger = {
+      adopt: () => undefined,
+      release: () => {
+        throw new LedgerError('unknown-identity', 'no live allocation has that identity');
+      },
+    };
+    const second = withIdentity((identity) => lease(acquireHolder(forgetful, identity, 10)));
+    expect(() => second.result.release()).toThrow(LedgerError);
+    expect(await collected(second.ref)).toBe(true);
+  });
+
+  it('control: while a lease is ACTIVE the identity is still reachable, so the probes above can tell held from collected', async () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const { ref, result: held } = withIdentity((identity) => lease(acquireHolder(ledger, identity, 100)));
+    expect(await collected(ref)).toBe(false);
+    held.release();
+    expect(await collected(ref)).toBe(true);
+  });
+
+  it('bytes is the size the holder passed, on both ways in', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    expect(lease(acquireHolder(ledger, 'adopted', 137)).bytes).toBe(137);
+    const reserved = reserveForHolder(ledger, 211, 5);
+    if (!reserved.ok) throw new Error('expected a reservation');
+    const acquired = reserved.pending.acquire('reserved');
+    if (!acquired.ok) throw new Error('expected a lease');
+    expect(acquired.lease.bytes).toBe(211);
+  });
+
+  it('the pending reservation shows its final and peak bytes, and an omitted peak is 0, not a hidden extra', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const reserved = reserveForHolder(ledger, 100); // fits only if the default peak is 0
+    if (!reserved.ok) throw new Error(`expected a reservation, got ${reserved.code}`);
+    expect(reserved.pending.finalBytes).toBe(100);
+    expect(reserved.pending.peakExtraBytes).toBe(0);
+    expect(counts(ledger)).toMatchObject({ unmaterialized: 100, headroom: 0, available: 0 });
+    const peaked = reserveForHolder(new WorkspaceMemoryLedger(1000), 100, 40);
+    if (!peaked.ok) throw new Error('expected a reservation');
+    expect(peaked.pending.finalBytes).toBe(100);
+    expect(peaked.pending.peakExtraBytes).toBe(40);
+  });
+});
+
 describe('release semantics', () => {
   it('calls the underlying release exactly once however often the lease is released', () => {
     const calls: unknown[] = [];
@@ -273,24 +375,132 @@ describe('release semantics', () => {
     expect(calls).toEqual(['release']);
   });
 
-  it('a ledger defect during release leaves the lease releasable; a ledger error does not', () => {
-    let fail = true;
-    const calls: string[] = [];
-    const flaky: HolderLedger = {
-      adopt: () => undefined,
-      release: () => {
-        calls.push('release');
-        if (fail) throw new TypeError('defect');
+  describe('a release whose effect is unknown is never retried (PEMSG-1523, PEMSG-1465 HOLDER-RELEASE-UNKNOWN)', () => {
+    /** A ledger that DOES give the reference back and THEN throws a plain Error: the worst case for a retry. */
+    const throwsAfterEffect = (real: WorkspaceMemoryLedger, calls: unknown[] = []): HolderLedger => ({
+      adopt: (identity, bytes) => real.adopt(identity, bytes),
+      release: (identity) => {
+        calls.push(identity);
+        real.release(identity);
+        throw new Error('after the effect');
       },
+    });
+
+    it('A and B share 100: A releases, the ledger decrements and throws; the retry does not decrement again, B keeps its bytes', () => {
+      const real = new WorkspaceMemoryLedger(1000);
+      const calls: unknown[] = [];
+      const faulty = throwsAfterEffect(real, calls);
+      const a = lease(acquireHolder(faulty, sharedBitmap, 100));
+      const b = lease(acquireHolder(real, sharedBitmap, 100));
+      expect(() => a.release()).toThrowError('after the effect');
+      expect(a.state).toBe('uncertain');
+      expect(a.released).toBe(false); // not claimed freed
+      expect(counts(real).live).toBe(100); // the ledger did drop A's reference: B holds the 100 bytes
+      expect(() => a.release()).toThrow(ReleaseUncertainError); // the retry
+      expect(() => a.release()).toThrow(ReleaseUncertainError); // and again
+      expect(calls).toHaveLength(1); // the ledger was asked exactly once
+      expect(counts(real)).toEqual({ ...ZERO, live: 100, available: 900, allocations: 1 }); // B was not touched
+      b.release();
+      expect(counts(real)).toEqual(ZERO);
+    });
+
+    it('a throw BEFORE the effect leaves the reference counted (a possible leak, never a lie), and is not retried either', () => {
+      const real = new WorkspaceMemoryLedger(1000);
+      const calls: unknown[] = [];
+      const beforeEffect: HolderLedger = {
+        adopt: (identity, bytes) => real.adopt(identity, bytes),
+        release: (identity) => {
+          calls.push(identity);
+          throw new TypeError('before the effect');
+        },
+      };
+      const a = lease(acquireHolder(beforeEffect, 'x', 100));
+      expect(() => a.release()).toThrow(TypeError);
+      expect(a.state).toBe('uncertain');
+      expect(() => a.release()).toThrow(ReleaseUncertainError);
+      expect(calls).toHaveLength(1);
+      expect(counts(real)).toEqual({ ...ZERO, live: 100, available: 900, allocations: 1 }); // still counted as held
+    });
+
+    it('the error says what is not known, carries the first failure as its cause and the bytes still at stake', () => {
+      const first = new Error('boom');
+      const a = lease(
+        acquireHolder(
+          {
+            adopt: () => undefined,
+            release: () => {
+              throw first;
+            },
+          },
+          'x',
+          42
+        )
+      );
+      expect(() => a.release()).toThrow(first);
+      let thrown: unknown;
+      try {
+        a.release();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(ReleaseUncertainError);
+      expect(thrown).toBeInstanceOf(Error);
+      const uncertain = thrown as ReleaseUncertainError;
+      expect(uncertain.name).toBe('ReleaseUncertainError');
+      expect(uncertain.bytes).toBe(42);
+      expect(uncertain.cause).toBe(first);
+      expect(uncertain.message).toMatch(/42-byte/);
+      expect(uncertain.message).toMatch(/not retried/);
+    });
+
+    it('anything that is not a LedgerError is uncertain, including a thrown string or undefined', () => {
+      for (const thrown of ['text', undefined, 7, null]) {
+        const a = lease(
+          acquireHolder(
+            {
+              adopt: () => undefined,
+              release: () => {
+                throw thrown;
+              },
+            },
+            'x',
+            1
+          )
+        );
+        let first: unknown = 'not thrown';
+        try {
+          a.release();
+        } catch (error) {
+          first = error;
+        }
+        expect(first).toBe(thrown);
+        expect(a.state).toBe('uncertain');
+        expect(() => a.release()).toThrow(ReleaseUncertainError);
+      }
+    });
+
+    it('a ledger error (the identity is unknown) is terminal and quiet afterwards, unlike an unknown effect', () => {
+      const real = new WorkspaceMemoryLedger(1000);
+      const a = lease(acquireHolder(real, 'x', 10));
+      real.release('x');
+      expect(() => a.release()).toThrowError(/no live allocation/);
+      expect(a.state).toBe('released');
+      expect(() => a.release()).not.toThrow();
+    });
+  });
+
+  it('state walks active -> releasing (inside the ledger call) -> released, and released reads true from the call on', () => {
+    const seen: Array<[string, boolean]> = [];
+    const ref: { held?: HolderLease } = {};
+    const ledger: HolderLedger = {
+      adopt: () => undefined,
+      release: () => void seen.push([ref.held!.state, ref.held!.released]),
     };
-    const a = lease(acquireHolder(flaky, 'id', 1));
-    expect(() => a.release()).toThrow(TypeError);
-    expect(a.released).toBe(false);
-    fail = false;
-    a.release();
-    a.release();
-    expect(calls).toEqual(['release', 'release']);
-    expect(a.released).toBe(true);
+    ref.held = lease(acquireHolder(ledger, 'id', 5));
+    expect([ref.held.state, ref.held.released]).toEqual(['active', false]);
+    ref.held.release();
+    expect(seen).toEqual([['releasing', true]]);
+    expect([ref.held.state, ref.held.released]).toEqual(['released', true]);
   });
 
   it('if the ledger no longer knows the identity, the error surfaces once and a retry is a no-op', () => {
@@ -318,8 +528,9 @@ describe('release semantics', () => {
     const b = lease(acquireHolder(ledger, 'b', 20));
     expect(Object.isFrozen(a)).toBe(true);
     expect(() => {
-      (a as { identity: unknown }).identity = 'b';
+      (a as { bytes: unknown }).bytes = 99;
     }).toThrow(TypeError);
+    expect(a.bytes).toBe(10);
     expect(() => {
       (a as { release: unknown }).release = () => undefined;
     }).toThrow(TypeError);

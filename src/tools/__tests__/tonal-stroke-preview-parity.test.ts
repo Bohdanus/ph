@@ -8,9 +8,12 @@ import type { BitmapSource, Size } from '../../contexts/general-types.ts';
 /**
  * PEWORK-200 left the live preview of Dodge, Burn and Sponge as a whole-stroke render from the
  * committed raster. These tests pin what that must mean at the processor, where every preview and
- * the commit meet: the effect is applied ONCE however many overlapping dabs a stroke has, and
- * growing a stroke by one point changes pixels near the new segment only. They go through the real
- * processors on a recording canvas; the hook-level tests live with `useLayer.lifecycle`.
+ * the commit meet: the effect is applied ONCE however many overlapping dabs a stroke has, growing a
+ * stroke by one point changes pixels near the new segment only, and a render is a pure function of
+ * the committed raster and the args. They go through the real processors on a recording canvas.
+ * That the hook calls the processor for a preview with the same raster and the whole point list as
+ * for the commit (preview/commit parity at the hook) is NOT tested here: it is pinned in
+ * `useLayer.lifecycle`.
  */
 
 const document: Size = { width: 64, height: 48 };
@@ -246,12 +249,21 @@ describe.each(cases)('whole-stroke render: $name', ({ render }) => {
     }
   });
 
-  it('a preview of the finished stroke is the commit: same bytes from the same committed raster', () => {
+  it('a render is a pure function of the committed raster and the args: repeated, interleaved and fresh-raster renders agree', () => {
+    // This is what makes "a preview extends the previous preview" impossible at the processor: the preview of the
+    // finished stroke is byte-equal to a render from an untouched copy of the raster, whatever was rendered between.
     const source = textured();
-    const preview = render(source, stroke);
-    const commit = render(source, stroke);
-    expect(Array.from(preview)).toEqual(Array.from(commit));
-    // And the committed raster itself was not written to: a preview never extends a preview.
+    const first = render(source, stroke);
+    const growing = [3, 6, 9].map((n) => render(source, stroke.slice(0, n))); // shorter previews in between
+    const again = render(source, stroke);
+    const fresh = render(textured(), stroke); // a different array object with the same bytes
+    expect(Array.from(again)).toEqual(Array.from(first));
+    expect(Array.from(fresh)).toEqual(Array.from(first));
+    // Each shorter preview is likewise what a fresh raster gives, so none of them left anything behind.
+    [3, 6, 9].forEach((n, i) => {
+      expect(Array.from(growing[i]!), `${n} points`).toEqual(Array.from(render(textured(), stroke.slice(0, n))));
+    });
+    // And the committed raster itself was not written to.
     expect(Array.from(source)).toEqual(Array.from(textured()));
   });
 });

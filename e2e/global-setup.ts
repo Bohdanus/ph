@@ -225,8 +225,13 @@ export function checkOwnServer(options: {
  * every listed project must resolve to an origin this run can prove is its own, or the run is refused. That is the
  * documented supported shape: all projects of this config share the one dev server, or the operator opts in to remote.
  *
- * A project with no `use.baseURL` resolves to `PLAYWRIGHT_BASE_URL`, as `resolvedBaseUrl` always did. The refusal names
- * the first offending project. With a single project the answer, wording included, is exactly `checkOwnServer`'s.
+ * A project with no `use.baseURL` falls back to `fallbackBaseUrl` (the caller passes `PLAYWRIGHT_BASE_URL`), and it does
+ * so PER PROJECT. `resolvedBaseUrl` is not the same rule: it reaches the variable only when NO project declares a base
+ * URL, so a config such as [a project with none, a local project] used to resolve to the local one and pass. Here the
+ * project with none is checked against the variable on its own, and is refused when the variable is unset or foreign.
+ * That is deliberately stricter, since an undeclared project does navigate to whatever the variable says. The refusal
+ * names the first offending project. With a single project the two rules agree, and the answer, wording included, is
+ * exactly `checkOwnServer`'s.
  */
 export function checkProjectOrigins(options: {
   projects: ReadonlyArray<{ name?: string; use?: { baseURL?: unknown } }>;

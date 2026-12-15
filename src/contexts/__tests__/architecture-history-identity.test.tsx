@@ -25,10 +25,14 @@
  * ADR-0002; the parity case 'repeated-history-id' in `durable-export-adapter-parity.test.tsx`). The legacy
  * paths below are the ones with no such guard.
  *
- * NOT COVERED: the text pre-commit branch of `resetHistoryTo` (it re-resolves the target with the same
- * first-match `findIndex` after committing a live Text draft). Reaching it needs a real Text session,
- * because `commitDirtyTool` rasterises the text, and no unit harness drives one; the lookup it uses is the
- * one the DESIRED cases below pin, and a browser test is the place to cover the draft itself.
+ * TEXT PRE-COMMIT BRANCH, pinned in `useLayer.text.test.tsx` (describe 'Text draft with duplicate history
+ * row IDs'), not here: `resetHistoryTo` re-resolves its target with the same first-match `findIndex` after
+ * committing a live Text draft. That file already drives a live draft through the real
+ * `useLayers().commitDirtyTool` inside `useHistory` navigation with only `createLayerSource` stubbed, so no
+ * rasteriser is needed, and it holds the same BASELINE and DESIRED cases for Undo, an ID-only jump and
+ * `toggleDisabled` with a draft. The one lookup not pinned there is the `find` that `toggleDisabled` repeats
+ * after the commit: it only re-checks the opening-row guard, and a row that guard accepts has the ID of the
+ * first match, which would already have returned before the commit, so no input tells it from first-match.
  *
  * REACHABILITY (traced in the source on 12 Dec 2026): NOT reachable from an ordinary producer. Every legacy
  * row is minted by `createHistoryItem` with a fresh `uuidv4()` (`history-utils.ts`), `REPLACE_DOCUMENT` is

@@ -71,10 +71,22 @@ export class LedgerError extends Error {
 const isByteCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+/**
+ * `String(value)` that cannot throw, for a refusal message about a value of unknown type: `String` throws on an
+ * object with no prototype (`Object.create(null)`) or whose `toString` throws, and a refusal that throws is no refusal.
+ */
+export const describeValue = (value: unknown): string => {
+  try {
+    return String(value);
+  } catch {
+    return `[${typeof value} with no string form]`;
+  }
+};
+
 /** A byte count: a non-negative safe integer, or `invalid-size`. */
 export const checkedBytes = (value: unknown, label = 'bytes'): number => {
   if (!isByteCount(value)) {
-    throw new LedgerError('invalid-size', `${label} must be a non-negative safe integer, got ${String(value)}`);
+    throw new LedgerError('invalid-size', `${label} must be a non-negative safe integer, got ${describeValue(value)}`);
   }
   return value;
 };
@@ -100,10 +112,10 @@ export const checkedMul = (a: number, b: number): number => {
  */
 export const rgba8Bytes = (width: number, height: number): number => {
   if (!Number.isSafeInteger(width) || width < 1) {
-    throw new LedgerError('invalid-size', `width must be a positive safe integer, got ${String(width)}`);
+    throw new LedgerError('invalid-size', `width must be a positive safe integer, got ${describeValue(width)}`);
   }
   if (!Number.isSafeInteger(height) || height < 1) {
-    throw new LedgerError('invalid-size', `height must be a positive safe integer, got ${String(height)}`);
+    throw new LedgerError('invalid-size', `height must be a positive safe integer, got ${describeValue(height)}`);
   }
   return checkedMul(checkedMul(width, height), 4);
 };
@@ -162,7 +174,7 @@ export class Reservation {
     this.#peakExtraBytes = peakExtraBytes;
   }
 
-  /** Fixed at grant time: a runtime write is refused, so the counters can never disagree with the reservation. */
+  /** Fixed at grant time and refused a runtime write. Informational: the ledger settles from its own record, not from this. */
   get finalBytes(): number {
     return this.#finalBytes;
   }
@@ -224,7 +236,12 @@ export class WorkspaceMemoryLedger {
   #headroom = 0;
   #cancelled = 0;
   readonly #allocations = new Map<AllocationIdentity, LiveEntry>();
-  readonly #open = new Set<Reservation>();
+  /**
+   * Each open reservation with the sizes the LEDGER recorded when it granted it. Every settlement reads these, never
+   * the reservation's public getters: those sit on a prototype and can be shadowed on an instance or patched, and a
+   * counter moved by a shadowed value (400 reserved, 1 subtracted) leaks the difference for good.
+   */
+  readonly #open = new Map<Reservation, { readonly finalBytes: number; readonly peakExtraBytes: number }>();
   readonly #cancelledReservations = new Set<Reservation>();
 
   /** `budgetBytes`: a safe integer the caller chose; this model has no opinion about the device. */
@@ -232,7 +249,7 @@ export class WorkspaceMemoryLedger {
     if (!isByteCount(budgetBytes)) {
       throw new LedgerError(
         'invalid-budget',
-        `the budget must be a non-negative safe integer, got ${String(budgetBytes)}`
+        `the budget must be a non-negative safe integer, got ${describeValue(budgetBytes)}`
       );
     }
     this.budgetBytes = budgetBytes;
@@ -270,13 +287,15 @@ export class WorkspaceMemoryLedger {
     const reservation = new Reservation(this, finalBytes, peakExtraBytes);
     this.#unmaterialized += finalBytes;
     this.#headroom += peakExtraBytes;
-    this.#open.add(reservation);
+    this.#open.set(reservation, { finalBytes, peakExtraBytes });
     return reservation;
   }
 
   /**
    * `reserve` for a caller that asks "may I open this?" and wants an answer, not an exception: the same
-   * grant, or `{ ok: false, code, needed, available }` for over-budget, invalid-size and overflow alike.
+   * grant, or `{ ok: false, code, message }` for a refusal. `code` is `invalid-size` for a bad size and `over-budget`
+   * for a request that does not fit, and only `over-budget` also carries `needed` and `available`. An over-large sum
+   * is reported by `reserve` as `over-budget` (never `overflow`), so `overflow` is not an answer here.
    * Nothing else is swallowed: a defect in the ledger itself still throws.
    */
   tryReserve(finalBytes: number, peakExtraBytes = 0): TryReserveResult {
@@ -307,14 +326,15 @@ export class WorkspaceMemoryLedger {
     }
     let unmaterialized = 0;
     let headroom = 0;
-    for (const r of this.#open) {
-      unmaterialized += r.finalBytes;
-      headroom += r.peakExtraBytes;
+    for (const record of this.#open.values()) {
+      unmaterialized += record.finalBytes;
+      headroom += record.peakExtraBytes;
     }
     let cancelled = 0;
     for (const r of this.#cancelledReservations) {
-      if (!this.#open.has(r)) throw new Error('ledger: a cancelled reservation is not open');
-      cancelled += r.finalBytes + r.peakExtraBytes;
+      const record = this.#open.get(r);
+      if (!record) throw new Error('ledger: a cancelled reservation is not open');
+      cancelled += record.finalBytes + record.peakExtraBytes;
     }
     const mismatch = (name: string, counter: number, actual: number) => {
       if (counter !== actual) throw new Error(`ledger: ${name} counter ${counter} != recomputed ${actual}`);
@@ -365,8 +385,11 @@ export class WorkspaceMemoryLedger {
 
   static {
     const own = (ledger: WorkspaceMemoryLedger): WorkspaceMemoryLedger => {
-      // A reservation built over something that is not a ledger has nothing to settle with.
-      if (!(#open in ledger)) throw new LedgerError('settled', 'this reservation was not granted by a ledger');
+      // A reservation built over something that is not a ledger has nothing to settle with. `#open in x` throws a
+      // TypeError for a primitive, so refuse those first and let every caller see a LedgerError.
+      const isObject = (typeof ledger === 'object' && ledger !== null) || typeof ledger === 'function';
+      if (!isObject || !(#open in ledger))
+        throw new LedgerError('settled', 'this reservation was not granted by a ledger');
       return ledger;
     };
     settle = {
@@ -377,46 +400,48 @@ export class WorkspaceMemoryLedger {
   }
 
   /** A reservation this ledger granted and has not yet ended; anything else would corrupt the counters. */
-  #requireOpen(reservation: Reservation): void {
-    if (!this.#open.has(reservation)) {
+  #requireOpen(reservation: Reservation): { readonly finalBytes: number; readonly peakExtraBytes: number } {
+    const record = this.#open.get(reservation);
+    if (!record) {
       throw new LedgerError('settled', 'this reservation was not granted by this ledger, or has already ended');
     }
+    return record;
   }
 
   #materializeReservation(reservation: Reservation, identity: AllocationIdentity): void {
-    this.#requireOpen(reservation);
+    const { finalBytes, peakExtraBytes } = this.#requireOpen(reservation);
     const known = this.#allocations.get(identity);
-    if (known && known.bytes !== reservation.finalBytes) {
+    if (known && known.bytes !== finalBytes) {
       // Checked before anything moves, so the reservation stays pending and can still be failed.
       throw new LedgerError(
         'size-mismatch',
-        `the identity is ${known.bytes} bytes live, the reservation was for ${reservation.finalBytes}`
+        `the identity is ${known.bytes} bytes live, the reservation was for ${finalBytes}`
       );
     }
     this.#open.delete(reservation);
-    this.#unmaterialized -= reservation.finalBytes;
-    this.#headroom -= reservation.peakExtraBytes;
+    this.#unmaterialized -= finalBytes;
+    this.#headroom -= peakExtraBytes;
     if (known) {
       known.holders += 1; // shared: the memory already exists and is already counted
       return;
     }
-    this.#allocations.set(identity, { bytes: reservation.finalBytes, holders: 1 });
-    this.#live += reservation.finalBytes;
+    this.#allocations.set(identity, { bytes: finalBytes, holders: 1 });
+    this.#live += finalBytes;
   }
 
   #releaseReservation(reservation: Reservation): void {
-    this.#requireOpen(reservation);
+    const { finalBytes, peakExtraBytes } = this.#requireOpen(reservation);
     this.#open.delete(reservation);
-    this.#unmaterialized -= reservation.finalBytes;
-    this.#headroom -= reservation.peakExtraBytes;
+    this.#unmaterialized -= finalBytes;
+    this.#headroom -= peakExtraBytes;
     if (this.#cancelledReservations.delete(reservation)) {
-      this.#cancelled -= reservation.finalBytes + reservation.peakExtraBytes;
+      this.#cancelled -= finalBytes + peakExtraBytes;
     }
   }
 
   #markCancelled(reservation: Reservation): void {
-    this.#requireOpen(reservation);
+    const { finalBytes, peakExtraBytes } = this.#requireOpen(reservation);
     this.#cancelledReservations.add(reservation);
-    this.#cancelled += reservation.finalBytes + reservation.peakExtraBytes;
+    this.#cancelled += finalBytes + peakExtraBytes;
   }
 }

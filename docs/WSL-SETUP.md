@@ -97,13 +97,14 @@ Binding to `0.0.0.0` listens on all WSL interfaces; depending on WSL networking
 and firewall settings, the server may be reachable from other devices on your
 local network. Use it only on a trusted network, and stop the server when done.
 
-Run the headless checks with:
+## Local checks on this machine
 
-```bash
-npm run test
-npm run test:e2e:unit
-npm run test:e2e
-```
+Use WSL for repository work.
+For local iteration, run the smallest focused check needed, one at a time. For
+one unit-test file, use `npm run test -- src/path/to/file.test.ts` from a task
+worktree so it enters the shared `ph-heavy` queue. Do not run the full unit
+suite, full `npm run test:e2e` Playwright suite, or `npm run gate:push` in WSL.
+Use GitHub Actions for full CI. See [`TESTING.md`](TESTING.md) for the routes.
 
 The E2E wrapper starts its own development server. Linux visual-regression
 baselines are already committed, and WSL uses those Linux baselines. Do not

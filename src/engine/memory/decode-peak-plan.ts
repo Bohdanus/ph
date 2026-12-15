@@ -52,6 +52,7 @@ import {
   checkedAdd,
   checkedBytes,
   checkedMul,
+  describeValue,
   rgba8Bytes,
 } from './architecture-workspace-memory-ledger.ts';
 
@@ -186,7 +187,7 @@ export function planDecodePeak(request: DecodeRequest, profile: DecodeProfile): 
   if (!isCount(request.encodedBytes)) {
     return refuse(
       'invalid-input',
-      `encodedBytes must be a non-negative safe integer, got ${String(request.encodedBytes)}`
+      `encodedBytes must be a non-negative safe integer, got ${describeValue(request.encodedBytes)}`
     );
   }
 
@@ -237,7 +238,7 @@ export function planDecodePeak(request: DecodeRequest, profile: DecodeProfile): 
       ) {
         return refuse(
           'invalid-profile',
-          `term ${term.name}: phases ${term.fromPhase}..${term.toPhase} are not within 0..${phaseCount - 1}`
+          `term ${term.name}: phases ${describeValue(term.fromPhase)}..${describeValue(term.toPhase)} are not within 0..${phaseCount - 1}`
         );
       }
       if (term.kind === 'retained' && term.toPhase !== phaseCount - 1) {

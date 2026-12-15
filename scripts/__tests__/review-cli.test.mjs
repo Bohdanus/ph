@@ -161,7 +161,8 @@ describe('enqueue, status, dry run, publish, record-published', () => {
     expect(mode).toBe('print-only');
     expect(statements).toHaveLength(1);
     expect(statements[0].find).toContain('rvq-key:');
-    expect(statements[0].post).toContain('post_message(');
+    expect(statements[0].post).toContain('post_message_once(');
+    expect(statements[0].rule).toMatch(/record-published ONLY when/);
     await expect(runCli(['publish', '--dir', dir], capture())).rejects.toThrow(/--agent and --to/);
     expect(readFileSync(join(dir, 'journal.ndjson'), 'utf8')).not.toContain('"published"');
   });

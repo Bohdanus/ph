@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   ANSCOMBE_CLOSED_FORM_MIN_D,
@@ -133,6 +133,88 @@ describe('generalized Anscombe transform', () => {
   });
 });
 
+describe('array helpers on typed-array views that share a buffer', () => {
+  const p: GatParams = { alpha: 3, sigma: 1.5, mu: 0 };
+  const transforms: [string, (src: ArrayLike<number>, out?: Float32Array) => Float32Array][] = [
+    ['gatForwardArray', (src, out) => gatForwardArray(src, p, out)],
+    ['gatInverseArray', (src, out) => gatInverseArray(src, p, 'algebraic', out)],
+  ];
+
+  describe.each(transforms)('%s', (_name, run) => {
+    /** What the transform gives for an independent copy of the entries, the answer every overlap must match. */
+    const expected = (values: number[]) => run(Float32Array.from(values));
+
+    it('gives the independent-snapshot result when the output overlaps the end of the source', () => {
+      const base = Float32Array.from([1, 4, 9, 16]);
+      const out = run(base.subarray(0, 3), base.subarray(1, 4));
+      expect(Array.from(out)).toEqual(Array.from(expected([1, 4, 9])));
+      expect(Array.from(base.subarray(1, 4))).toEqual(Array.from(expected([1, 4, 9])));
+    });
+
+    it('gives the independent-snapshot result in the opposite direction, and for the very same view', () => {
+      const opposite = Float32Array.from([1, 4, 9, 16]);
+      run(opposite.subarray(1, 4), opposite.subarray(0, 3));
+      expect(Array.from(opposite.subarray(0, 3))).toEqual(Array.from(expected([4, 9, 16])));
+
+      const same = Float32Array.from([1, 4, 9]);
+      run(same, same);
+      expect(Array.from(same)).toEqual(Array.from(expected([1, 4, 9])));
+    });
+
+    it('gives the independent-snapshot result when views of different widths overlap', () => {
+      const buffer = new ArrayBuffer(16);
+      const bytes = new Uint8Array(buffer, 0, 4);
+      bytes.set([1, 4, 9, 16]);
+      const out = new Float32Array(buffer, 0, 4);
+      run(bytes, out);
+      expect(Array.from(out)).toEqual(Array.from(expected([1, 4, 9, 16])));
+    });
+
+    it('gives the independent-snapshot result when a narrow source starts inside the output and when its values need full precision', () => {
+      const buffer = new ArrayBuffer(32);
+      const bytes = new Uint8Array(buffer, 10, 4);
+      bytes.set([1, 4, 9, 16]);
+      const out = new Float32Array(buffer, 8, 4);
+      run(bytes, out);
+      expect(Array.from(out)).toEqual(Array.from(expected([1, 4, 9, 16])));
+
+      const wide = new ArrayBuffer(32);
+      const doubles = new Float64Array(wide, 0, 3);
+      doubles.set([16777217, 33554433, 50331649]);
+      const target = new Float32Array(wide, 4, 3);
+      run(doubles, target);
+      expect(Array.from(target)).toEqual(Array.from(run(Float64Array.of(16777217, 33554433, 50331649))));
+    });
+
+    it('returns the output it was given', () => {
+      const base = Float32Array.from([1, 4, 9, 16]);
+      const out = base.subarray(1, 4);
+      expect(run(base.subarray(0, 3), out)).toBe(out);
+    });
+
+    it('copies nothing when the source and output are separate, disjoint views of one buffer, or the same view', () => {
+      const copy = vi.spyOn(Float64Array, 'from');
+      try {
+        const base = Float32Array.from([1, 4, 9, 16]);
+        run(Float32Array.from([1, 4, 9]));
+        run(base.subarray(0, 2), base.subarray(2, 4));
+        const same = Float32Array.from([1, 4, 9]);
+        run(same, same);
+        run([1, 4, 9]);
+        expect(copy).not.toHaveBeenCalled();
+        expect(Array.from(base.subarray(2, 4))).toEqual(Array.from(expected([1, 4])));
+      } finally {
+        copy.mockRestore();
+      }
+    });
+
+    it('still refuses an output of the wrong length', () => {
+      const base = Float32Array.from([1, 4, 9, 16]);
+      expect(() => run(base.subarray(0, 3), base.subarray(1, 3))).toThrow(RangeError);
+    });
+  });
+});
+
 describe('closed-form inverse for the plain Anscombe transform', () => {
   it('propagates NaN instead of reporting a finite count', () => {
     expect(anscombeInverseClosedForm(Number.NaN)).toBeNaN();
@@ -164,6 +246,30 @@ describe('closed-form inverse for the plain Anscombe transform', () => {
     const p: GatParams = { alpha: 4, sigma: 0, mu: 10 };
     expect(gatInverse(8, p, 'closedFormPoisson')).toBeCloseTo(4 * anscombeInverseClosedForm(8) + 10, 12);
     expect(() => gatInverse(8, { alpha: 1, sigma: 1, mu: 0 }, 'closedFormPoisson')).toThrow(RangeError);
+  });
+});
+
+describe('gatInverseArray passes its kind and parameters through', () => {
+  it('applies the closed-form inverse elementwise when asked, and the algebraic one by default', () => {
+    const p: GatParams = { alpha: 2, sigma: 0, mu: 3 };
+    const d = [0, 1.2, 2, 3, 5, 8, 12];
+    const closed = gatInverseArray(d, p, 'closedFormPoisson');
+    const algebraic = gatInverseArray(d, p, 'algebraic');
+    expect(Array.from(closed)).toEqual(d.map((v) => Math.fround(gatInverse(v, p, 'closedFormPoisson'))));
+    expect(Array.from(algebraic)).toEqual(d.map((v) => Math.fround(gatInverseAlgebraic(v, p))));
+    expect(Array.from(gatInverseArray(d, p))).toEqual(Array.from(algebraic));
+    // The two kinds really differ on this input, so a swapped or ignored kind cannot hide.
+    expect(Math.abs(closed[4] - algebraic[4])).toBeGreaterThan(0.5);
+  });
+
+  it('refuses the closed-form kind for a Gaussian term, and checks the output length, like the scalar call', () => {
+    expect(() => gatInverseArray([1, 2], { alpha: 1, sigma: 1, mu: 0 }, 'closedFormPoisson')).toThrow(RangeError);
+    expect(() => gatInverseArray([1, 2], ANSCOMBE_PARAMS, 'closedFormPoisson', new Float32Array(3))).toThrow(
+      RangeError
+    );
+    const out = new Float32Array(2);
+    expect(gatInverseArray([4, 6], ANSCOMBE_PARAMS, 'closedFormPoisson', out)).toBe(out);
+    expect(out[1]).toBe(Math.fround(anscombeInverseClosedForm(6)));
   });
 });
 
@@ -227,6 +333,24 @@ describe('estimatePoissonGaussianNoise', () => {
     const est = estimatePoissonGaussianNoise(inter, w, w, { channels: 3, channel: 1 });
     expectWithin(est.alpha, truth.alpha, 0.1);
     for (const m of [40, 100, 180]) expectWithin(predictedNoiseStd(est, m), predictedNoiseStd(truth, m), 0.1);
+  });
+
+  it('uses options.bins for the number of mean bins and reduces it when there are too few patches', () => {
+    const truth: GatParams = { alpha: 1, sigma: 2, mu: 0 };
+    const w = 128; // 256 patches of 8x8
+    const data = synth(w, w, truth, 41, (x) => 5 + (80 * x) / w);
+    const counts = (bins?: number): number[] =>
+      estimatePoissonGaussianNoise(data, w, w, { bins }).bins.map((b) => b.count);
+    expect(counts()).toHaveLength(8);
+    expect(counts(4)).toHaveLength(4);
+    expect(counts(16)).toHaveLength(16);
+    expect(counts(1)).toHaveLength(1);
+    // Fewer bins means more patches in each (rejected patches aside, which are few on Gaussian noise).
+    expect(Math.min(...counts(4))).toBeGreaterThan(Math.max(...counts(16)));
+    // Too few patches for the request: floor(patches / 3) bins at most.
+    const tiny = estimatePoissonGaussianNoise(data.subarray(0, 32 * 32), 32, 32, { bins: 50 });
+    expect(tiny.patches).toBe(16);
+    expect(tiny.bins.length).toBeLessThanOrEqual(5);
   });
 
   it('measures the std of pure Gaussian noise on a constant image', () => {

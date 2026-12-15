@@ -16,7 +16,7 @@ npm run king:dispatch-validate -- snapshot.json --code PEWORK-n
 
 ## Making the snapshot
 
-One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. One commit-like word per row is enough for the reconciliation lane; whole UUIDs (chat ids) are removed first so they are not mistaken for commits.
+One read-only `SELECT` in the King SQL editor produces it: the card and everything it depends on, transitively. Replace the code pattern, run it, save the single `snapshot` value as `snapshot.json`. The evidence is sent whole when it is short (1000 characters or fewer): a source-only planning record can only be recognized as a whole. A longer evidence is sent as a window of text around every commit-like word (90 characters before, 60 after, in either case), which is enough to find receipts. Each row also carries `evidenceComplete`: `true` only when the evidence was sent whole. The validator trusts a source-only planning record only on a row that says `evidenceComplete: true`; a window of a longer text, or a snapshot that does not say, is never recognized as one. Whole UUIDs (chat ids) are removed first so they are not mistaken for commits.
 
 ```sql
 with recursive closure(code) as (
@@ -30,10 +30,15 @@ select json_build_object(
   'rows', json_agg(json_build_object(
     'code', w.code, 'id', w.id, 'state', w.state, 'ownerAgentId', w.owner_agent_id,
     'attempt', w.attempt, 'claimedUntil', w.claimed_until,
-    'evidence', (regexp_match(regexp_replace(coalesce(w.evidence, ''), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'gi'), '\m([0-9a-f]{9,40})\M'))[1],
+    'evidence', case when length(s.e) <= 1000 then nullif(s.e, '')
+      else (select string_agg(m[1], ' ... ') from regexp_matches(s.e, '(.{0,90}\m[0-9a-f]{9,40}\M.{0,60})', 'gi') m) end,
+    'evidenceComplete', length(s.e) <= 1000,
     'dependencies', w.dependencies) order by w.id)
 ) as snapshot
-from work_items w where w.code in (select code from closure);
+from work_items w
+cross join lateral (select regexp_replace(coalesce(w.evidence, ''),
+  '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', ' ', 'gi') as e) s
+where w.code in (select code from closure);
 ```
 
 Optional top-level keys you add by hand: `classification` (below), `phase` (`dispatch`, the default, or `closure`), `partialReceipts`, `knownShas`.
@@ -41,7 +46,8 @@ Optional top-level keys you add by hand: `classification` (below), `phase` (`dis
 ## Rules
 
 - Only a `Proposed` row is ever eligible. `Review` is not `Done`. A row that is claimed, in progress, owned, or whose lease expired is reported and left alone; an expired claim is never taken over here.
-- A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
+- A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters in upper, lower or mixed case, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
+- The one closed exception is a source-only planning record (PEWORK-405): evidence that is, as a whole, `Exact source <link> ; static source reasoning; no test execution in this planning pass.` (or the tail `actual focused source tests required`, or the reasoning `static source reasoning and executed arithmetic counterexample`; more than one link allowed; or a bare list of links), where each `<link>` is `https://github.com/Bohdanus/ph/blob/<40 hex>/<file path>` or the same on `drguz69/lightshopy.com`, with an optional `#Lnn` or `#Lnn-Lnn`. The commit in such a link is the file version a card was planned against, not a delivery. The exception applies only to a row with `evidenceComplete: true`; with `false` or no field the row is held, with the extra reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`, so a window or an old snapshot never frees a card. Recognition is whole-record: one more sentence, a second commit, a numeric run id, a different repository or host, a short commit, a query string, an empty, `.` or `..` path segment, a `/commit/`, `/compare/` or `/tree/` link, a claim that something was implemented or tested, or the notes added when work is recorded on the card, and the record is no longer recognized, so every commit-like word in it counts and the card is held, exactly as before. There is no per-link or per-word exemption, and `king-reconcile-report.mjs` keeps its own separate, report-only base-URL rule.
 - An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
 - A hard cycle blocks every card in it. The report proposes (never applies) the edge changes that would break it.
 - Duplicate codes or row ids make the rows involved unusable and are reported on each.

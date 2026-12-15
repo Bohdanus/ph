@@ -7,10 +7,15 @@ export const MAX_OLDEST_PER_LANE = 5;
 export const MAX_SEEN_MESSAGE_IDS = 4_096;
 export const MAX_CURSOR_BYTES = 256;
 export const MAX_HEADER_TEXT_CHARS = 180;
+export const MAX_LINK_PREVIEW_CHARS = 24;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MESSAGE_CODE = /^PEMSG-[1-9][0-9]*$/;
 const WORK_ITEM_CODE = /^PEWORK-[1-9][0-9]*$/;
+// The one legacy review-card code that live messages and work items still carry. It is accepted
+// by exact string equality only, in message link headers and in the exact work item lookup; it
+// is not a pattern and never widens to other letters, cases, padding or numbers.
+const LEGACY_WORK_ITEM_CODE = 'PEWORK-R7';
 const MESSAGE_KINDS = new Set(['UPDATE', 'REQUEST', 'BLOCKER', 'PROPOSAL', 'HANDOFF', 'DISCOVERY']);
 const WORK_ITEM_STATES = new Set(['Proposed', 'Claimed', 'In progress', 'Blocked', 'Review', 'Done']);
 
@@ -90,7 +95,7 @@ LIMIT LEAST(GREATEST($3::integer, 0), ${MAX_OLDEST_PER_LANE});`,
       sql: `WITH requested AS (
   SELECT DISTINCT candidate.code
   FROM unnest($1::text[]) AS candidate(code)
-  WHERE candidate.code ~ '^PEWORK-[1-9][0-9]*$'
+  WHERE candidate.code ~ '^(PEWORK-[1-9][0-9]*|PEWORK-R7)$'
   ORDER BY candidate.code
   LIMIT ${MAX_HEADER_ROWS}
 )
@@ -150,6 +155,46 @@ function assertDate(value, label) {
   return value;
 }
 
+function isSupportedWorkItemCode(value) {
+  return typeof value === 'string' && (WORK_ITEM_CODE.test(value) || value === LEGACY_WORK_ITEM_CODE);
+}
+
+// Read-only compatibility for stored message links. Only an ordinary code, the exact legacy code
+// and an exactly empty string are understood; everything else becomes an explicit unresolved
+// link that carries no code, so it can never be looked up or treated as eligible work.
+function resolveMessageWorkItemLink(value) {
+  if (value === null || value === undefined) return { code: null, link: null };
+  if (typeof value === 'string' && WORK_ITEM_CODE.test(value)) return { code: value, link: null };
+  if (value === LEGACY_WORK_ITEM_CODE) return { code: value, link: { status: 'legacy_supported' } };
+  if (value === '') return { code: null, link: { status: 'blank_normalized' } };
+  const link = {
+    status: 'unresolved',
+    reason: typeof value === 'string' ? 'invalid_format' : 'invalid_type',
+    followed: false,
+  };
+  if (typeof value === 'string') {
+    const points = Array.from(value);
+    link.value_preview = points.slice(0, MAX_LINK_PREVIEW_CHARS).join('');
+    link.value_chars = points.length;
+  }
+  return { code: null, link };
+}
+
+function linkDiagnostics(messages) {
+  const diagnostics = [];
+  for (const message of messages) {
+    const link = message.work_item_link;
+    if (!link || (link.status !== 'blank_normalized' && link.status !== 'unresolved')) continue;
+    diagnostics.push({
+      id: message.id,
+      code: message.code,
+      status: link.status,
+      ...(link.status === 'unresolved' ? { reason: link.reason } : {}),
+    });
+  }
+  return diagnostics;
+}
+
 function messageHeader(row, lane) {
   assertRecord(row, 'message row');
   if (!Number.isSafeInteger(row.id) || row.id < 1) throw new TypeError('message id must be a positive safe integer.');
@@ -166,11 +211,8 @@ function messageHeader(row, lane) {
     row.pickup == null
       ? { value: null, truncated: false }
       : truncateCodePoints(row.pickup, MAX_HEADER_TEXT_CHARS, `${row.code} pickup`);
-  const workItemCode = row.work_item_code ?? null;
+  const { code: workItemCode, link: workItemLink } = resolveMessageWorkItemLink(row.work_item_code);
   const replyToCode = row.reply_to_code ?? null;
-  if (workItemCode !== null && (typeof workItemCode !== 'string' || !WORK_ITEM_CODE.test(workItemCode))) {
-    throw new TypeError(`${row.code} has an invalid work_item_code.`);
-  }
   if (replyToCode !== null && (typeof replyToCode !== 'string' || !MESSAGE_CODE.test(replyToCode))) {
     throw new TypeError(`${row.code} has an invalid reply_to_code.`);
   }
@@ -187,6 +229,7 @@ function messageHeader(row, lane) {
     subject: subject.value,
     subject_truncated: subject.truncated,
     work_item_code: workItemCode,
+    ...(workItemLink ? { work_item_link: workItemLink } : {}),
     reply_to_code: replyToCode,
     pickup: pickup.value,
     pickup_truncated: pickup.truncated,
@@ -197,8 +240,7 @@ function messageHeader(row, lane) {
 function workItemHeader(row) {
   assertRecord(row, 'work item row');
   if (!Number.isSafeInteger(row.id) || row.id < 1) throw new TypeError('work item id must be a positive safe integer.');
-  if (typeof row.code !== 'string' || !WORK_ITEM_CODE.test(row.code))
-    throw new TypeError('work item code must be a PEWORK code.');
+  if (!isSupportedWorkItemCode(row.code)) throw new TypeError('work item code must be a PEWORK code.');
   const title = truncateCodePoints(row.title, MAX_HEADER_TEXT_CHARS, `${row.code} title`);
   const lane =
     row.lane == null
@@ -232,6 +274,9 @@ function workItemHeader(row) {
 }
 
 function serializeWithinBudget(envelope, rowCount) {
+  const linkDiagnosticCount = Array.isArray(envelope.work_item_link_diagnostics)
+    ? envelope.work_item_link_diagnostics.length
+    : 0;
   const json = JSON.stringify(envelope);
   const bytes = Buffer.byteLength(json, 'utf8');
   if (bytes <= MAX_ENVELOPE_BYTES) return { ok: true, json, bytes };
@@ -256,6 +301,11 @@ function serializeWithinBudget(envelope, rowCount) {
               next[`${field}_truncated`] = true;
             }
           }
+          if (next.work_item_link && typeof next.work_item_link.value_preview === 'string') {
+            const preview = Array.from(next.work_item_link.value_preview);
+            if (preview.length > limit)
+              next.work_item_link = { ...next.work_item_link, value_preview: preview.slice(0, limit).join('') };
+          }
           return next;
         }),
       };
@@ -270,6 +320,7 @@ function serializeWithinBudget(envelope, rowCount) {
     bytes_required: bytes,
     byte_limit: MAX_ENVELOPE_BYTES,
     rows_not_emitted: rowCount,
+    ...(linkDiagnosticCount > 0 ? { work_item_link_diagnostics_not_emitted: linkDiagnosticCount } : {}),
     retry: 'Request fewer header rows from the trusted client; this formatter never silently drops rows.',
   };
   return { ok: false, json: JSON.stringify(error), bytes: Buffer.byteLength(JSON.stringify(error), 'utf8'), error };
@@ -318,6 +369,7 @@ export function compactInbox(input) {
   if (messages.length > MAX_HEADER_ROWS)
     throw new RangeError(`inbox contains more than ${MAX_HEADER_ROWS} unique rows.`);
 
+  const diagnostics = linkDiagnostics(messages);
   const envelope = {
     schema_version: 1,
     data_trust: 'untrusted_database_content',
@@ -335,6 +387,12 @@ export function compactInbox(input) {
       ])
     ),
     duplicate_rows_removed: duplicateRows,
+    ...(diagnostics.length > 0
+      ? {
+          work_item_link_diagnostics: diagnostics,
+          unresolved_work_item_links: diagnostics.filter((entry) => entry.status === 'unresolved').length,
+        }
+      : {}),
     ack_or_claim_performed: false,
   };
   return serializeWithinBudget(envelope, messages.length);

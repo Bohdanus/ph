@@ -48,8 +48,8 @@ const REVIEWED = {
   },
   'review-dossier.test.mjs': {
     scope:
-      'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts that sleep, print, fail or are killed, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
-    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=20 filesystem-write:chmodSync=9 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=1`,
+      'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts and a node wrapper that sleep, print, fail, are killed or cut or garble diff-tree output, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
+    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=22 filesystem-write:chmodSync=10 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=1`,
   },
   'check-export-baseline-provenance.test.mjs': {
     scope:
@@ -74,6 +74,11 @@ const REVIEWED = {
   'dispatch-validator-input-integrity.test.mjs': {
     scope:
       'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'king-agent-client.test.mjs': {
+    scope:
+      'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
   'ci-local-composite-failure.test.mjs': {
@@ -122,6 +127,11 @@ const REVIEWED = {
       'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd and write nothing.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
   },
+  'chat-search-symbol-terms.test.mjs': {
+    scope:
+      'In-memory SQLite fixtures for the Kilo, Codex and Copilot searches, plus one per-run temporary directory under /tmp (the rollout reader only opens files under the working directory, HOME or /tmp) holding three small rollout files, removed after the run; no process is spawned and no network is reached.',
+    patterns: `database-open:DatabaseSync:write-capable=4 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+  },
   'chat-search.test.mjs': {
     scope:
       'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
@@ -147,8 +157,8 @@ const REVIEWED = {
   },
   'ci-bisect.test.mjs': {
     scope:
-      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git and an import-quietness check of the script.',
-    patterns: `filesystem-write:writeFileSync=3 filesystem-write:chmodSync=1 subprocess:spawnSync=3`,
+      'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git, a `git` shim in its own temporary directory that rewrites the wording of real bisect output, and an import-quietness check of the script.',
+    patterns: `filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 subprocess:spawnSync=4`,
   },
   'ci-pinned-citation-range.test.mjs': {
     scope:
@@ -222,6 +232,11 @@ const REVIEWED = {
     scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
   },
+  'e2e-report-outcome.test.mjs': {
+    scope:
+      'Pure outcome-consistency helper driven by in-memory reports; the only filesystem access is a read of the committed e2e-skip-baseline-ci-reports.json fixture. No writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
@@ -267,6 +282,11 @@ const REVIEWED = {
       'A short Vitest version subprocess runs through gated-command using the test runner PATH; it does not write shared state.',
     patterns: `subprocess:spawnSync=1`,
   },
+  'git-operation-marker-status.test.mjs': {
+    scope:
+      'Marker probe cases run against an injected fake filesystem, plus disposable git repositories created only under unique OS temporary directories and removed after each test; git runs there with global and system config disabled and inherited GIT_* variables dropped; the one unlinkSync deletes MERGE_HEAD inside a fixture repository git directory to leave a lone AUTO_MERGE; two permission controls chmod that fixture git directory (modes 0400 and 0100) and a finally block restores it to 0700 before cleanup, and they return early when running as root or on win32; the probe under test only reads.',
+    patterns: `filesystem-write:rmSync=1 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:unlinkSync=1 filesystem-write:chmodSync=2`,
+  },
   'handoff-import-wiring.test.mjs': {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=16 filesystem-write:mkdirSync=2`,
@@ -293,6 +313,21 @@ const REVIEWED = {
     scope:
       'Git/hook fixtures use temporary repositories; process environment changes are restored and PATH changes are explicit.',
     patterns: `filesystem-write:chmodSync=29 filesystem-write:copyFileSync=2 filesystem-write:mkdirSync=23 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=7 filesystem-write:writeFileSync=58 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:GIT_REFLOG_ACTION=1 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 subprocess:execFileSync=17 subprocess:spawnSync=5`,
+  },
+  'landing-attempt-fence.test.mjs': {
+    scope:
+      'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, and no real repository, remote or board is touched (skipped on Windows).',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+  },
+  'mutation-fixture.test.mjs': {
+    scope:
+      'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
+    patterns: `filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=10 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=4`,
+  },
+  'delivery-receipt.test.mjs': {
+    scope:
+      'Unit tests drive the receipt builder and CLI through injected spawn, git and gh fakes (vi.fn); no filesystem, subprocess, network or database access.',
+    patterns: '',
   },
   'mirror-e2e.test.mjs': {
     scope: 'Mirror and git fixtures use temporary repositories and directories.',
@@ -335,6 +370,11 @@ const REVIEWED = {
   'ci-brief.test.mjs': {
     scope:
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'e2e-spec-headless-policy.test.mjs': {
+    scope:
+      'Pure parsing of inline spec source strings; the corpus control only reads the repository e2e spec files and writes nothing, spawns nothing and touches no browser, network or environment.',
     patterns: '',
   },
   'evidence-redaction.test.mjs': {
@@ -401,7 +441,7 @@ const REVIEWED = {
   },
   'repo-state-gate.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
-    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=2 subprocess:spawnSync=13`,
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=3 subprocess:spawnSync=13`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
@@ -414,8 +454,8 @@ const REVIEWED = {
   },
   'stale-branch-files.test.mjs': {
     scope:
-      'Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it.',
-    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2 filesystem-write:mkdirSync=2`,
+      "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Tests damage or make unreadable that repository's own main ref file (the permission change is restored in a finally block), one removes its `.git` to re-initialise it with 64-character object ids, and two run the check from empty temporary directories that are removed in finally blocks.",
+    patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=2`,
   },
   'tsc-guard.test.mjs': {
     scope:
@@ -527,6 +567,11 @@ const REVIEWED = {
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',
     patterns: '',
   },
+  'king-context-legacy-links.test.mjs': {
+    scope:
+      'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox and work item rows (including deep-frozen inputs to prove nothing is mutated); no filesystem, subprocess, environment, network or database access, and no King call is made.',
+    patterns: '',
+  },
   'process-identity.test.mjs': {
     scope:
       'Unit tests with mocked procfs and injected runners; the one real-runtime smoke test runs the lookup (read-only procfs or one bounded ps/PowerShell query) through an observer that only records what the runner returned, and nothing is written.',
@@ -554,7 +599,7 @@ const REVIEWED = {
   'task-start.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=8 subprocess:execFileSync=14`,
   },
   'ph-lock.test.mjs': {
     scope:

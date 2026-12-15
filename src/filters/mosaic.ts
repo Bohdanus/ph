@@ -10,7 +10,10 @@
  * Colour is computed even when the output alpha rounds to 0.
  *
  * Optional coverage mask m (0..255 per pixel): out = floor((src * (255 - m) + filtered * m + 127)
- * / 255) on all four channels, so m = 0 is a bit-exact copy. The input is never mutated.
+ * / 255) on all four channels, so m = 0 is a bit-exact copy. The mask must be a real Uint8Array or
+ * Uint8ClampedArray of width * height entries (any realm); anything else is refused with a RangeError.
+ * A zero width or height returns a fresh zero-length buffer without walking the grid. The input is
+ * never mutated.
  */
 
 export interface MosaicImage {
@@ -22,6 +25,21 @@ export interface MosaicImage {
 export const MOSAIC_MIN_CELL = 2;
 export const MOSAIC_MAX_CELL = 200;
 
+/**
+ * Realm-independent brand of a typed array: the %TypedArray%.prototype @@toStringTag getter reads
+ * the internal slot, so it returns undefined for arrays, array-likes and spoofed tags, and the
+ * real element type for a byte array made in another realm (where `instanceof` is false).
+ */
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag
+)?.get as ((this: unknown) => string | undefined) | undefined;
+
+const isByteMask = (mask: unknown): mask is Uint8Array | Uint8ClampedArray => {
+  const tag = typedArrayTag?.call(mask);
+  return tag === 'Uint8Array' || tag === 'Uint8ClampedArray';
+};
+
 export function mosaic(image: MosaicImage, cellSize: number, mask?: Uint8Array | Uint8ClampedArray): MosaicImage {
   if (!Number.isInteger(cellSize) || cellSize < MOSAIC_MIN_CELL || cellSize > MOSAIC_MAX_CELL) {
     throw new RangeError(`cellSize must be an integer in ${MOSAIC_MIN_CELL}..${MOSAIC_MAX_CELL}`);
@@ -31,9 +49,12 @@ export function mosaic(image: MosaicImage, cellSize: number, mask?: Uint8Array |
     throw new RangeError('width and height must be non-negative integers');
   }
   if (data.length !== width * height * 4) throw new RangeError('data length must equal width * height * 4');
-  if (mask !== undefined && mask.length !== width * height) {
-    throw new RangeError('mask length must equal width * height');
+  if (mask !== undefined) {
+    if (!isByteMask(mask)) throw new RangeError('mask must be Uint8Array or Uint8ClampedArray');
+    if (mask.length !== width * height) throw new RangeError('mask length must equal width * height');
   }
+  // Nothing to average: skip the grid walk (a zero axis with a huge other axis would spin empty cells).
+  if (width === 0 || height === 0) return { width, height, data: new Uint8ClampedArray(0) };
 
   const out = new Uint8ClampedArray(data.length);
   for (let cy = 0; cy < height; cy += cellSize) {

@@ -50,6 +50,7 @@ const ruleValid = (r) =>
   isObj(r) &&
   typeof r.id === 'string' &&
   Array.isArray(r.match) &&
+  r.match.every((m) => typeof m === 'string' && m !== '') &&
   Array.isArray(r.requires) &&
   r.requires.length > 0 &&
   r.requires.every((q) => isObj(q) && typeof q.kind === 'string' && isCount(q.count));
@@ -61,7 +62,8 @@ export function pathMatches(pattern, path) {
   return pattern === path;
 }
 
-const ruleHits = (rule, path) => Array.isArray(rule.match) && rule.match.some((p) => pathMatches(p, path));
+const ruleHits = (rule, path) =>
+  Array.isArray(rule.match) && rule.match.some((p) => typeof p === 'string' && pathMatches(p, path));
 
 /**
  * Map the batch's changed paths to the invariants they require. Invalid rules never map.
@@ -90,9 +92,13 @@ function observationDigest(obs) {
   return sha256(
     JSON.stringify([
       run.id,
-      run.run_attempt ?? run.attempt ?? 1,
+      run.run_attempt ?? run.attempt ?? null,
       run.head_sha,
       run.head_branch ?? null,
+      run.event ?? null,
+      run.workflow_id ?? null,
+      run.repository_full_name ?? null,
+      run.head_repository_full_name ?? null,
       run.status ?? null,
       run.conclusion ?? null,
       obs.jobsComplete ?? null,
@@ -192,9 +198,16 @@ function evaluateAttempt(obs, ctx) {
 
   const missing = IDENTITY.filter((k) => run[k] === undefined || run[k] === null || run[k] === '');
   if (!Number.isFinite(base.runId)) missing.push('id');
-  if (!Number.isFinite(attempt)) missing.push('run_attempt');
+  if ((run.run_attempt ?? run.attempt) == null) missing.push('run_attempt');
   if (missing.length > 0) {
     reasons.push(`run-identity-missing:${[...new Set(missing)].sort(sortStr).join(',')}`);
+    return finish('incomplete');
+  }
+  const rawAttempt = run.run_attempt ?? run.attempt;
+  const attemptShapeOk =
+    typeof rawAttempt === 'number' || (typeof rawAttempt === 'string' && /^[1-9]\d*$/.test(rawAttempt));
+  if (!attemptShapeOk || !Number.isInteger(attempt) || attempt < 1) {
+    reasons.push('run-attempt-invalid');
     return finish('incomplete');
   }
   const q = quarantineReason(run, ctx);
@@ -312,7 +325,17 @@ export function planReceipt(input) {
     rules,
     mapped,
     branch: batch.branch ?? 'main',
-    isAncestor: input.isAncestor,
+    // An injected git helper that throws proves nothing: ancestry is then "no".
+    isAncestor:
+      typeof input.isAncestor === 'function'
+        ? (a, b) => {
+            try {
+              return Boolean(input.isAncestor(a, b));
+            } catch {
+              return false;
+            }
+          }
+        : undefined,
   };
 
   // Gates on the batch itself. Each blocks verification regardless of CI.
@@ -321,21 +344,34 @@ export function planReceipt(input) {
     blockers.push('changed-paths-invalid');
   else if (changedPaths.length === 0) blockers.push('no-changed-paths');
   for (const p of mapped.unmapped) blockers.push(`unknown-path:${p}`);
+  const seenIds = new Set();
+  for (const r of rules) {
+    if (isObj(r) && typeof r.id === 'string') {
+      if (seenIds.has(r.id)) blockers.push(`duplicate-rule-id:${r.id}`);
+      seenIds.add(r.id);
+    }
+  }
   for (const r of rules)
     if (!ruleValid(r)) blockers.push(`invalid-rule:${isObj(r) && typeof r.id === 'string' ? r.id : 'unnamed'}`);
   if (!batch.originMainSha || !batch.mirrorMainSha) blockers.push('publication-unknown');
   else if (batch.originMainSha !== batch.mirrorMainSha) blockers.push('origin-mirror-mismatch');
-  else if (typeof input.isAncestor === 'function') {
-    if (!input.isAncestor(batch.acceptedSha, batch.originMainSha)) blockers.push('batch-not-published');
+  else if (ctx.isAncestor) {
+    if (!ctx.isAncestor(batch.acceptedSha, batch.originMainSha)) blockers.push('batch-not-published');
   } else if (batch.originMainSha !== batch.acceptedSha) blockers.push('publication-unverifiable'); // no ancestry check: only exact equality proves it
   let reverted = false;
-  if (typeof input.isReverted === 'function') reverted = Boolean(input.isReverted(batch.acceptedSha));
-  else if (typeof batch.reverted === 'boolean') reverted = batch.reverted;
+  if (typeof input.isReverted === 'function') {
+    try {
+      reverted = Boolean(input.isReverted(batch.acceptedSha));
+    } catch {
+      blockers.push('revert-status-unknown');
+    }
+  } else if (typeof batch.reverted === 'boolean') reverted = batch.reverted;
   else blockers.push('revert-status-unknown');
 
   // One receipt per (run, attempt); identical re-deliveries collapse, conflicting ones do not pick a winner.
   const grouped = new Map();
-  for (const obs of input.observations ?? []) {
+  if (input.observations != null && !Array.isArray(input.observations)) blockers.push('observations-invalid');
+  for (const obs of Array.isArray(input.observations) ? input.observations : []) {
     if (!isObj(obs?.run)) {
       findings.push({ type: 'malformed-observation' });
       continue;

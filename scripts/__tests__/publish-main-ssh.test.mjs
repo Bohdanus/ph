@@ -227,134 +227,139 @@ describe.skipIf(process.platform === 'win32')('resolveKeepalive against a real r
   });
 });
 
-describe.skipIf(process.platform === 'win32' || !HAS_OPENSSH)(
+// Two skip conditions, declared one per describe so the Windows inventory in e2e-timeout-contract sees the platform one:
+// no POSIX ssh stub or real ssh runs on Windows, and a machine with no OpenSSH client has no oracle to ask.
+describe.skipIf(process.platform === 'win32')(
   'the reading of the command line, against real OpenSSH as the oracle',
   () => {
-    // The module judges from the command line alone and executes nothing. Here, and only here, the real ssh is run with
-    // `-G` against an ssh_config of the test's own (no Match exec) that contradicts the command on purpose, to see whether
-    // that reading is true: the first value on the command line is what ssh uses.
-    const HOSTILE =
-      'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\nHost example.invalid\n  ServerAliveInterval 7\n';
-    const config = () => {
-      const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
-      roots.push(root);
-      const dir = path.join(root, 'dir with space');
-      mkdirSync(dir);
-      const file = path.join(dir, 'config');
-      writeFileSync(file, HOSTILE);
-      return file;
-    };
-    /** What the real ssh reports for the command, or null when it refuses it. */
-    const asked = (command) => {
-      const result = spawnSync('sh', ['-c', `${command} -G "$@"`, 'sh', 'git@example.invalid'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      if (result.status !== 0) return null;
-      const read = (key) => Number(new RegExp(`^${key} (\\d+)$`, 'm').exec(result.stdout)?.[1]);
-      return { interval: read('serveraliveinterval'), countMax: read('serveralivecountmax') };
-    };
-    /** What the module says and what ssh says; the module must never say anything ssh does not bear out. */
-    const compare = (file, body) => {
-      const command = `ssh -F "${file}" ${body}`;
-      const verdict = commandLineKeepalive(command);
-      const truth = asked(command);
-      if (truth !== null) {
-        if (verdict.interval !== null) expect(truth.interval, command).toBe(verdict.interval);
-        if (verdict.countMax !== null) expect(truth.countMax, command).toBe(verdict.countMax);
-        if (verdict.status === 'effective') expect(truth.interval > 0 && truth.countMax > 0, command).toBe(true);
-        if (verdict.status === 'ineffective') expect(truth.interval === 0 || truth.countMax === 0, command).toBe(true);
-      }
-      return { verdict, truth };
-    };
-
-    it.each([
-      [
-        'both on the command line: no Host block of the configuration can override them',
-        '-o ServerAliveInterval=15 -o ServerAliveCountMax=6',
-        'effective',
-      ],
-      ['glued to -o', '-oServerAliveInterval=15 -oServerAliveCountMax=6', 'effective'],
-      ['in the space and spaced = forms', `-o "ServerAliveInterval 15" -o 'ServerAliveCountMax = 6'`, 'effective'],
-      ['in any case', '-o serveraliveinterval=9 -o SERVERALIVECOUNTMAX=2', 'effective'],
-      [
-        'behind other flags',
-        '-4 -vq -i /dev/null -p 22 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
-        'effective',
-      ],
-      [
-        'an earlier zero wins over what is appended',
-        '-o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
-        'ineffective',
-      ],
-      [
-        'the first value wins in the other order too',
-        '-o ServerAliveInterval=15 -o ServerAliveInterval=0 -o ServerAliveCountMax=6',
-        'effective',
-      ],
-      [
-        'an earlier zero miss count',
-        '-o ServerAliveCountMax=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
-        'ineffective',
-      ],
-      [
-        'an earlier zero inside a flag cluster',
-        '-4o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
-        'ineffective',
-      ],
-      ['a lone zero interval', '-o ServerAliveInterval=0', 'ineffective'],
-      [
-        'only the interval: the configuration still decides the miss count, so nothing is claimed',
-        '-o ServerAliveInterval=15',
-        'unknown',
-      ],
-      ['nothing: the configuration decides', '', 'unknown'],
-      [
-        'a time with a unit, which ssh accepts and the reader does not read',
-        '-o ServerAliveInterval=15s -o ServerAliveCountMax=6',
-        'unknown',
-      ],
-    ])('%s', (_name, body, status) => {
-      const { verdict, truth } = compare(config(), body);
-      expect(verdict.status).toBe(status);
-      expect(truth).not.toBeNull();
-    });
-
-    it('the configuration does decide what the command line leaves open (so unknown was the honest answer)', () => {
-      const { verdict, truth } = compare(config(), '-o ServerAliveInterval=15');
-      expect(verdict.status).toBe('unknown');
-      expect(truth).toEqual({ interval: 15, countMax: 1 });
-    });
-
-    it('is never contradicted by ssh over 150 generated command lines, and says something about most of them', () => {
-      const file = config();
-      let seed = 20261214;
-      const random = (n) => {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        return seed % n;
+    describe.skipIf(!HAS_OPENSSH)('with an OpenSSH client on PATH', () => {
+      // The module judges from the command line alone and executes nothing. Here, and only here, the real ssh is run with
+      // `-G` against an ssh_config of the test's own (no Match exec) that contradicts the command on purpose, to see whether
+      // that reading is true: the first value on the command line is what ssh uses.
+      const HOSTILE =
+        'Host *\n  ServerAliveInterval 0\n  ServerAliveCountMax 1\nHost example.invalid\n  ServerAliveInterval 7\n';
+      const config = () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'ph-ssh-g-'));
+        roots.push(root);
+        const dir = path.join(root, 'dir with space');
+        mkdirSync(dir);
+        const file = path.join(dir, 'config');
+        writeFileSync(file, HOSTILE);
+        return file;
       };
-      const number = () => ['0', '1', '5', '15', '30', '40'][random(6)];
-      const parts = [
-        () => `-o ServerAliveInterval=${number()}`,
-        () => `-oServerAliveCountMax=${number()}`,
-        () => `-o "ServerAliveInterval ${number()}"`,
-        () => `-o serveralivecountmax=${number()}`,
-        () => `-4o ServerAliveInterval=${number()}`,
-        () => `-o ServerAliveInterval=${number()}s`,
-        () => '-4',
-        () => '-vq',
-        () => '-i /dev/null',
-        () => '-p 22',
-        () => '-o StrictHostKeyChecking=no',
-        () => '-oBatchMode=yes',
-      ];
-      let said = 0;
-      for (let n = 0; n < 150; n += 1) {
-        const body = Array.from({ length: 1 + random(5) }, () => parts[random(parts.length)]()).join(' ');
-        const { verdict } = compare(file, body);
-        if (verdict.status !== 'unknown') said += 1;
-      }
-      expect(said).toBeGreaterThan(30);
+      /** What the real ssh reports for the command, or null when it refuses it. */
+      const asked = (command) => {
+        const result = spawnSync('sh', ['-c', `${command} -G "$@"`, 'sh', 'git@example.invalid'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        if (result.status !== 0) return null;
+        const read = (key) => Number(new RegExp(`^${key} (\\d+)$`, 'm').exec(result.stdout)?.[1]);
+        return { interval: read('serveraliveinterval'), countMax: read('serveralivecountmax') };
+      };
+      /** What the module says and what ssh says; the module must never say anything ssh does not bear out. */
+      const compare = (file, body) => {
+        const command = `ssh -F "${file}" ${body}`;
+        const verdict = commandLineKeepalive(command);
+        const truth = asked(command);
+        if (truth !== null) {
+          if (verdict.interval !== null) expect(truth.interval, command).toBe(verdict.interval);
+          if (verdict.countMax !== null) expect(truth.countMax, command).toBe(verdict.countMax);
+          if (verdict.status === 'effective') expect(truth.interval > 0 && truth.countMax > 0, command).toBe(true);
+          if (verdict.status === 'ineffective')
+            expect(truth.interval === 0 || truth.countMax === 0, command).toBe(true);
+        }
+        return { verdict, truth };
+      };
+
+      it.each([
+        [
+          'both on the command line: no Host block of the configuration can override them',
+          '-o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+          'effective',
+        ],
+        ['glued to -o', '-oServerAliveInterval=15 -oServerAliveCountMax=6', 'effective'],
+        ['in the space and spaced = forms', `-o "ServerAliveInterval 15" -o 'ServerAliveCountMax = 6'`, 'effective'],
+        ['in any case', '-o serveraliveinterval=9 -o SERVERALIVECOUNTMAX=2', 'effective'],
+        [
+          'behind other flags',
+          '-4 -vq -i /dev/null -p 22 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+          'effective',
+        ],
+        [
+          'an earlier zero wins over what is appended',
+          '-o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+          'ineffective',
+        ],
+        [
+          'the first value wins in the other order too',
+          '-o ServerAliveInterval=15 -o ServerAliveInterval=0 -o ServerAliveCountMax=6',
+          'effective',
+        ],
+        [
+          'an earlier zero miss count',
+          '-o ServerAliveCountMax=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+          'ineffective',
+        ],
+        [
+          'an earlier zero inside a flag cluster',
+          '-4o ServerAliveInterval=0 -o ServerAliveInterval=15 -o ServerAliveCountMax=6',
+          'ineffective',
+        ],
+        ['a lone zero interval', '-o ServerAliveInterval=0', 'ineffective'],
+        [
+          'only the interval: the configuration still decides the miss count, so nothing is claimed',
+          '-o ServerAliveInterval=15',
+          'unknown',
+        ],
+        ['nothing: the configuration decides', '', 'unknown'],
+        [
+          'a time with a unit, which ssh accepts and the reader does not read',
+          '-o ServerAliveInterval=15s -o ServerAliveCountMax=6',
+          'unknown',
+        ],
+      ])('%s', (_name, body, status) => {
+        const { verdict, truth } = compare(config(), body);
+        expect(verdict.status).toBe(status);
+        expect(truth).not.toBeNull();
+      });
+
+      it('the configuration does decide what the command line leaves open (so unknown was the honest answer)', () => {
+        const { verdict, truth } = compare(config(), '-o ServerAliveInterval=15');
+        expect(verdict.status).toBe('unknown');
+        expect(truth).toEqual({ interval: 15, countMax: 1 });
+      });
+
+      it('is never contradicted by ssh over 150 generated command lines, and says something about most of them', () => {
+        const file = config();
+        let seed = 20261214;
+        const random = (n) => {
+          seed = (seed * 1103515245 + 12345) % 2147483648;
+          return seed % n;
+        };
+        const number = () => ['0', '1', '5', '15', '30', '40'][random(6)];
+        const parts = [
+          () => `-o ServerAliveInterval=${number()}`,
+          () => `-oServerAliveCountMax=${number()}`,
+          () => `-o "ServerAliveInterval ${number()}"`,
+          () => `-o serveralivecountmax=${number()}`,
+          () => `-4o ServerAliveInterval=${number()}`,
+          () => `-o ServerAliveInterval=${number()}s`,
+          () => '-4',
+          () => '-vq',
+          () => '-i /dev/null',
+          () => '-p 22',
+          () => '-o StrictHostKeyChecking=no',
+          () => '-oBatchMode=yes',
+        ];
+        let said = 0;
+        for (let n = 0; n < 150; n += 1) {
+          const body = Array.from({ length: 1 + random(5) }, () => parts[random(parts.length)]()).join(' ');
+          const { verdict } = compare(file, body);
+          if (verdict.status !== 'unknown') said += 1;
+        }
+        expect(said).toBeGreaterThan(30);
+      });
     });
   }
 );

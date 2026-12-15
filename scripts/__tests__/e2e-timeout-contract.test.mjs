@@ -318,6 +318,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/agent-board.test.mjs': 2,
       'scripts/__tests__/chat-search-zstd-ranking.test.mjs': 3,
       'scripts/__tests__/check-ts-project-inventory.test.mjs': 1,
+      'scripts/__tests__/ci-bisect.test.mjs': 1,
       'scripts/__tests__/e2e-run-grace.test.mjs': 1,
       'scripts/__tests__/e2e-run.test.mjs': 1,
       'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
@@ -325,10 +326,13 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/free-model-pool.test.mjs': 3,
       'scripts/__tests__/hook-dispatcher.test.mjs': 1,
       'scripts/__tests__/install-hook.test.mjs': 1,
+      'scripts/__tests__/landing-attempt-fence.test.mjs': 1,
       'scripts/__tests__/main-landing-alert.test.mjs': 3,
       'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
+      'scripts/__tests__/mutation-fixture.test.mjs': 1,
       'scripts/__tests__/path-identity.test.mjs': 3,
       'scripts/__tests__/ph-lock.test.mjs': 11,
+      'scripts/__tests__/publish-main-ssh.test.mjs': 3,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 2,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
       'scripts/__tests__/suite-exclusion.test.mjs': 1,
@@ -354,6 +358,8 @@ describe('E2E timeout contract', () => {
       'e2e',
       'e2e-skip-baseline',
       'e2e-unit',
+      'unit-coverage',
+      'unit-tests',
       'validate-dispatch',
       'windows-platform-tests',
     ]);
@@ -361,14 +367,20 @@ describe('E2E timeout contract', () => {
     expect(hasNonFalseContinueOnError(gate)).toBe(false);
   });
 
-  it.each(['validate-dispatch', 'ci-checks', 'e2e-unit', 'windows-platform-tests', 'e2e', 'e2e-skip-baseline'])(
-    'keeps required dependency job %s failure-sensitive',
-    (jobName) => {
-      const job = readJobBlock(ciWorkflow, jobName);
+  it.each([
+    'validate-dispatch',
+    'ci-checks',
+    'unit-tests',
+    'unit-coverage',
+    'e2e-unit',
+    'windows-platform-tests',
+    'e2e',
+    'e2e-skip-baseline',
+  ])('keeps required dependency job %s failure-sensitive', (jobName) => {
+    const job = readJobBlock(ciWorkflow, jobName);
 
-      expect(hasNonFalseContinueOnError(job)).toBe(false);
-    }
-  );
+    expect(hasNonFalseContinueOnError(job)).toBe(false);
+  });
 
   it.each([
     ['  sample:\n    continue-on-error: false', false],
@@ -405,6 +417,8 @@ describe('E2E timeout contract', () => {
   it.each([
     ['validate-dispatch', 'VALIDATE_DISPATCH_RESULT'],
     ['ci-checks', 'CI_CHECKS_RESULT'],
+    ['unit-tests', 'UNIT_TESTS_RESULT'],
+    ['unit-coverage', 'UNIT_COVERAGE_RESULT'],
     ['e2e-unit', 'E2E_UNIT_RESULT'],
     ['windows-platform-tests', 'WINDOWS_PLATFORM_TESTS_RESULT'],
     ['e2e', 'E2E_RESULT'],

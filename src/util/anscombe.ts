@@ -32,8 +32,10 @@
  * as noise), patches binned by mean, a first robust pass (median per bin with a chi-square median
  * correction, tolerant of textured patches while they are under half of a bin), then 3 refinement
  * passes that drop patches whose variance exceeds the ~99th percentile of what the current fit predicts
- * and re-average the rest (the truncation biases the average low by well under 1%). A least-squares line
- * over the bin points gives alpha and sigma^2, constrained to alpha >= 0, sigma^2 >= 0. It assumes
+ * and re-average the rest. The truncation biases the variance low, and the smaller the patch the more: measured
+ * on pure Gaussian noise, about 0.5% at the default patchSize 8, 1.1% at 5, 1.5% at 4 and 2.6% at 3 (so "well under
+ * 1%" holds only for patches of about 8 and up). A least-squares line over the bin points gives alpha and sigma^2,
+ * constrained to alpha >= 0, sigma^2 >= 0. It assumes
  * locally Gaussian noise (fine at means of a few counts and above), spatially uncorrelated noise
  * (demosaiced or resampled data breaks this), and that mu is known (default 0). alpha can come back as
  * exactly 0 (data with no signal-dependent term, or a degenerate intensity range); that is not a valid
@@ -105,6 +107,23 @@ export const gatInverse = (d: number, p: GatParams = ANSCOMBE_PARAMS, kind: GatI
   return p.alpha * anscombeInverseClosedForm(d) + p.mu;
 };
 
+/**
+ * The entries to read while writing `out`. A typed-array view that shares bytes with `out` without being the very
+ * same view (same buffer, byte ranges that overlap, but not identical) would be overwritten while it is still being
+ * read, so it is copied first. The identical view is safe as it is (entry i is read before entry i is written), and
+ * every other source is returned untouched, so the ordinary path makes no copy. The byte ranges are compared, not
+ * the buffers alone: disjoint views of one buffer stay on the no-copy path, and views of different element widths
+ * are caught by the same test.
+ */
+const readableSource = (src: ArrayLike<number>, out: Float32Array): ArrayLike<number> => {
+  if (!ArrayBuffer.isView(src) || src.buffer !== out.buffer) return src;
+  const srcEnd = src.byteOffset + src.byteLength;
+  const outEnd = out.byteOffset + out.byteLength;
+  if (src.byteOffset >= outEnd || out.byteOffset >= srcEnd) return src;
+  if (src.byteOffset === out.byteOffset && src.byteLength === out.byteLength) return src;
+  return Float64Array.from(src as unknown as ArrayLike<number>);
+};
+
 /** Elementwise forward transform of any numeric array (Uint8 input is fine). */
 export const gatForwardArray = (
   src: ArrayLike<number>,
@@ -113,7 +132,8 @@ export const gatForwardArray = (
 ): Float32Array => {
   assertParams(p);
   if (out.length !== src.length) throw new RangeError('output length mismatch');
-  for (let i = 0; i < src.length; i++) out[i] = gatForwardUnchecked(src[i], p);
+  const read = readableSource(src, out);
+  for (let i = 0; i < read.length; i++) out[i] = gatForwardUnchecked(read[i], p);
   return out;
 };
 
@@ -125,7 +145,8 @@ export const gatInverseArray = (
 ): Float32Array => {
   assertParams(p);
   if (out.length !== src.length) throw new RangeError('output length mismatch');
-  for (let i = 0; i < src.length; i++) out[i] = gatInverse(src[i], p, kind);
+  const read = readableSource(src, out);
+  for (let i = 0; i < read.length; i++) out[i] = gatInverse(read[i], p, kind);
   return out;
 };
 

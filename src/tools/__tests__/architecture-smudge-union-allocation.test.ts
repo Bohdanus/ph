@@ -438,6 +438,95 @@ describe('the region boundary: half-open, touching is outside, one shared pixel 
   });
 });
 
+describe('non-square layers: width and height are not interchangeable in the predicate', () => {
+  // Every layer above is square, so a predicate that compared an x with the height or a y with the width could not be
+  // told from the right one. A wide layer (200 x 32) and a tall one (32 x 200) can: a stroke inside the long axis is
+  // past the SHORT side's size, and a stroke past the short side is inside the long side's size.
+  const documentBounds: Pos = { x: 0, y: 0, width: 6000, height: 4000 };
+  const shapes = [
+    { name: 'wide', width: 200, height: 32 },
+    { name: 'tall', width: 32, height: 200 },
+  ];
+
+  it('the predicate on literal rectangles, 200 x 32 and 32 x 200', () => {
+    const r = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+    // wide: x 100 is inside the width 200 (but past the height 32); y 100 is past the height (but inside the width)
+    expect(smudgeRegionOutsideLayer(r(100, 0, 5, 5), 200, 32)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(0, 100, 5, 5), 200, 32)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(200, 0, 5, 5), 200, 32)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(199, 0, 5, 5), 200, 32)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(0, 32, 5, 5), 200, 32)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(0, 31, 5, 5), 200, 32)).toBe(false);
+    // tall: the same with the roles swapped
+    expect(smudgeRegionOutsideLayer(r(100, 0, 5, 5), 32, 200)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(0, 100, 5, 5), 32, 200)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(32, 0, 5, 5), 32, 200)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(31, 0, 5, 5), 32, 200)).toBe(false);
+    expect(smudgeRegionOutsideLayer(r(0, 200, 5, 5), 32, 200)).toBe(true);
+    expect(smudgeRegionOutsideLayer(r(0, 199, 5, 5), 32, 200)).toBe(false);
+  });
+
+  /** Two colours across the layer's long axis, so a stroke along it has something to carry. */
+  const twoColourLayer = (width: number, height: number) => {
+    const layer = new SparseCanvas(width, height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const first = width >= height ? x < width / 2 : y < height / 2;
+        layer.set(x, y, first ? [220, 30, 30, 255] : [30, 30, 220, 255]);
+      }
+    return layer;
+  };
+
+  it.each(shapes)(
+    '$name layer: a stroke along the long axis, inside the layer, smudges it (it is not answered with the identity)',
+    ({ width, height }) => {
+      const along = width >= height;
+      const args = strokeArgs({
+        ...framed({ x: 0, y: 0, width, height }, documentBounds),
+        strength: 100,
+        points: along
+          ? [
+              { x: 80, y: 16 },
+              { x: 120, y: 16 },
+            ]
+          : [
+              { x: 16, y: 80 },
+              { x: 16, y: 120 },
+            ],
+      });
+      const layer = twoColourLayer(width, height);
+      const before = new Map(layer.cells);
+      const plan = planSmudgeV2(args, width, height)!;
+      expect(smudgeRegionOutsideLayer(plan.region, width, height)).toBe(false);
+      const { canvas } = runProcessor(layer, args);
+      // The full path ran (a work canvas covering the layer and the region), and it changed pixels.
+      expect(SparseCanvas.created[0]).toEqual(unionSize({ width, height }, plan.region));
+      const changed = [...canvas.cells].filter(([key, rgba]) => {
+        const old = before.get(key);
+        return !old || old.some((value, i) => value !== rgba[i]);
+      });
+      expect(changed.length).toBeGreaterThan(0);
+    }
+  );
+
+  it.each(shapes)(
+    '$name layer: a dab past the SHORT side but inside the long one is outside, and builds only the identity canvas',
+    ({ width, height }) => {
+      // wide: (100, 100) is 68 px below a 32-high layer, inside its 200 width. tall: the mirror image on the right.
+      const args = strokeArgs({
+        ...framed({ x: 0, y: 0, width, height }, documentBounds),
+        points: [{ x: 100, y: 100 }],
+      });
+      const plan = planSmudgeV2(args, width, height)!;
+      expect(smudgeRegionOutsideLayer(plan.region, width, height)).toBe(true);
+      const { canvas, patch } = runProcessor(twoColourLayer(width, height), args);
+      expect(SparseCanvas.created).toEqual([{ width, height }]);
+      expect(patch).toBeUndefined();
+      expect(canvas.cells.size).toBe(width * height);
+    }
+  );
+});
+
 describe('what must NOT be short-circuited', () => {
   const layerBounds: Pos = { x: 0, y: 0, width: 32, height: 32 };
   const documentBounds: Pos = { x: 0, y: 0, width: 6000, height: 4000 };
@@ -563,10 +652,12 @@ describe('the premise: over a transparent region nothing is written unless a col
     expect(changed).toBeGreaterThan(10);
   });
 
-  it('the identity answer is byte-identical to what the full path returns for the same far strokes (guard disabled by overlap-free replay)', () => {
-    // Run the far stroke on a sparse layer through the processor, then compare with the layer drawn straight:
-    // the result must equal the input layer cell for cell, whatever the stroke parameters.
+  it('the identity answer equals what the full path returns for the same far strokes, which Sample All Layers sends down the full path', () => {
+    // Guarded: the far stroke on a sparse layer is answered with the layer itself and no union canvas exists.
+    // Unguarded: the same stroke with Sample All Layers (never short-circuited) over a TRANSPARENT composite has
+    // nothing to pick up but runs the whole path, union canvas included. Both must return the layer cell for cell.
     const next = lcg(284);
+    let compared = 0;
     for (let i = 0; i < 60; i += 1) {
       const args = randomArgs(next);
       const plan = planSmudgeV2(args, 16, 16);
@@ -574,10 +665,26 @@ describe('the premise: over a transparent region nothing is written unless a col
       const layer = new SparseCanvas(16, 16);
       for (let k = 0; k < 40; k += 1) layer.set(next(16), next(16), [next(256), next(256), next(256), 1 + next(255)]);
       const before = new Map(layer.cells);
-      const { canvas, patch } = runProcessor(layer, args);
-      expect(patch).toBeUndefined();
-      expect(canvas.width).toBe(16);
-      expect(canvas.cells).toEqual(before);
+
+      const guarded = runProcessor(layer, args);
+      expect(SparseCanvas.created, `case ${i}: the guard builds no union canvas`).toEqual([{ width: 16, height: 16 }]);
+      expect(guarded.patch).toBeUndefined();
+      expect(guarded.canvas.width).toBe(16);
+      expect(guarded.canvas.cells).toEqual(before);
+
+      const composite = new SparseCanvas(6000, 4000);
+      const full = runProcessor(
+        layer,
+        { ...args, sampleAllLayers: true },
+        { bitmap: composite as unknown as ImageBitmap, x: 0, y: 0 }
+      );
+      expect(SparseCanvas.created[0], `case ${i}: the full path builds the union`).toEqual(
+        unionSize({ width: 16, height: 16 }, plan.region)
+      );
+      expect(full.patch).toBeUndefined();
+      expect(full.canvas.cells, `case ${i}: guarded and full path agree`).toEqual(guarded.canvas.cells);
+      compared += 1;
     }
+    expect(compared).toBeGreaterThan(20); // the loop must actually exercise the comparison
   });
 });

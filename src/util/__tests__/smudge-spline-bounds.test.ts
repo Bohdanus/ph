@@ -12,7 +12,8 @@ import {
 
 // PEWORK-328. `emitStrokeDabs` documents `maxDabs` as a HARD bound, but it only widens the step from the straight
 // control-polygon length. The real arc is longer on a curve and the final endpoint dab is appended after the walk, so
-// the list can exceed it; and a non-finite option or an overflowing coordinate can make the walk non-terminating.
+// the list can exceed it; and an overflowing coordinate can make the walk non-terminating (a non-finite option cannot:
+// the historical walk replaces it with a default, see 'a non-finite option never stalls the historical walk').
 // `emitStrokeDabsChecked` is the bounded entry point: it returns exactly what `emitStrokeDabs` returns whenever that
 // fits the cap, and a typed `unsupported` result (never a truncated stroke) otherwise. `emitStrokeDabs` is unchanged;
 // the golden hashes below were taken from the pre-change module and pin that.
@@ -79,6 +80,44 @@ describe('the historical walk is unchanged (golden hashes from the pre-change mo
   };
   it.each(Object.entries(corpus))('%s', (_name, c) => {
     expect(hash(emitStrokeDabs(c.pts, c.o))).toBe(c.hash);
+  });
+});
+
+describe('emitStrokeDabs stays the unchecked walk', () => {
+  it('geometry that overflows is not a refusal: the historical walk returns its one-dab list, never a failure name', () => {
+    // The checked walk answers 'nonfinite-geometry' for exactly this path (see 'the in-walk bounds'). Routing the
+    // historical function through the strict walk would hand that string to a caller typed to receive a Dab[].
+    const result = emitStrokeDabs(
+      [
+        { x: 1e308, y: 0 },
+        { x: -0.5e308, y: 0 },
+      ],
+      { diameter: 10, maxDabs: 100 }
+    );
+    expect(result).toEqual([{ x: 1e308, y: 0, step: 0 }]);
+  });
+
+  it('a non-finite option never stalls the historical walk: it is replaced by a default or only changes the widening', () => {
+    const line: StrokePoint[] = [
+      { x: 0, y: 0 },
+      { x: 600, y: 0 },
+    ];
+    const expectedLength = emitStrokeDabs(line, { diameter: 10 }).length; // 4% of 10 px = 0.5 px, the minimum step
+    expect(expectedLength).toBe(1201);
+    for (const options of [
+      { diameter: Number.NaN },
+      { diameter: Number.POSITIVE_INFINITY },
+      { diameter: 10, spacing: Number.NaN },
+      { diameter: 10, spacing: Number.POSITIVE_INFINITY },
+      { diameter: 10, minStep: Number.NaN },
+      { diameter: 10, minStep: Number.POSITIVE_INFINITY },
+      { diameter: 10, maxDabs: Number.POSITIVE_INFINITY }, // disables the widening only
+    ]) {
+      expect(emitStrokeDabs(line, options), JSON.stringify(options)).toHaveLength(expectedLength);
+    }
+    // A NaN maxDabs poisons the step, so no interior dab is placed: a two-dab stroke. The checked walk refuses it.
+    expect(emitStrokeDabs(line, { diameter: 10, maxDabs: Number.NaN })).toHaveLength(2);
+    expect(reasonOf(emitStrokeDabsChecked(line, { diameter: 10, maxDabs: Number.NaN }))).toBe('invalid-options');
   });
 });
 
@@ -157,6 +196,18 @@ describe('ordinary strokes: identical to the historical walk, endpoints and resi
     expect(checked[0]).toMatchObject({ x: pts[0]!.x, y: pts[0]!.y, step: 0 });
     expect(checked[checked.length - 1]).toMatchObject({ x: pts[pts.length - 1]!.x, y: pts[pts.length - 1]!.y });
     for (const d of checked.slice(1)) expect(d.step).toBeGreaterThan(0);
+  });
+
+  it.each([0, -5, 0.5, 1])('a diameter of %s is clamped to 1 exactly as the historical walk clamps it', (diameter) => {
+    // Spacing 2 makes the step diameter * 2: unclamped, a diameter under 1 would walk at 0.5 to 2 px instead of 2 px.
+    const line: StrokePoint[] = [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+    ];
+    const options = { diameter, spacing: 2 };
+    const historical = emitStrokeDabs(line, options);
+    expect(historical).toHaveLength(26);
+    expect(dabsOf(emitStrokeDabsChecked(line, options))).toEqual(historical);
   });
 
   it('empty and single-point paths are supported and match', () => {

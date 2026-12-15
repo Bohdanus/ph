@@ -36,7 +36,11 @@ function tokenize(source) {
   return tokens;
 }
 
-/** Evaluate an `if:` value. `state` = { failed, cancelled, steps: { id: { conclusion } } }. Unknown syntax throws. */
+/**
+ * Evaluate an `if:` value. `state` = { failed, cancelled, steps: { id: { conclusion, outcome } } }. Unknown syntax throws.
+ * As on GitHub, `outcome` is a step's result BEFORE `continue-on-error` is applied and `conclusion` is its result after:
+ * a failing step masked by `continue-on-error: true` has outcome `failure` and conclusion `success`.
+ */
 export function evaluateCondition(raw, state) {
   if (raw === undefined || raw === null) return !state.failed && !state.cancelled; // default: success()
   let source = String(raw).trim();
@@ -64,7 +68,7 @@ export function evaluateCondition(raw, state) {
     if (token === 'failure()') return state.failed;
     if (token === 'cancelled()') return state.cancelled;
     const reference = /^steps\.([A-Za-z0-9_-]+)\.(conclusion|outcome)$/.exec(token);
-    if (reference) return state.steps[reference[1]]?.conclusion ?? null;
+    if (reference) return state.steps[reference[1]]?.[reference[2]] ?? null;
     if (token === 'true') return true;
     if (token === 'false') return false;
     throw new Error(`unsupported expression token ${token}`);
@@ -123,7 +127,7 @@ export function simulate(job, scenario) {
     const key = stepKey(step, index);
     if (!evaluateCondition(step.if, state)) {
       conclusions.push([key, 'skipped']);
-      if (step.id) state.steps[step.id] = { conclusion: 'skipped' };
+      if (step.id) state.steps[step.id] = { conclusion: 'skipped', outcome: 'skipped' };
       return;
     }
     let conclusion = 'success';
@@ -134,12 +138,13 @@ export function simulate(job, scenario) {
       if (!scenario.coverageDir(state) && (policy === undefined || policy === 'warn')) conclusion = 'success';
       else if (!scenario.coverageDir(state) && policy === 'error') conclusion = 'failure';
     }
+    const outcome = conclusion; // what the step did, before continue-on-error is applied
     if (conclusion === 'failure' && step['continue-on-error'] !== undefined && step['continue-on-error'] !== false) {
       conclusion = 'success'; // masked: the job would not go red
     }
     if (conclusion === 'failure') state.failed = true;
     if (conclusion === 'cancelled') state.cancelled = true;
-    if (step.id) state.steps[step.id] = { conclusion };
+    if (step.id) state.steps[step.id] = { conclusion, outcome };
     conclusions.push([key, conclusion]);
   });
   const result = state.cancelled ? 'cancelled' : state.failed ? 'failure' : 'success';
@@ -159,8 +164,13 @@ const SCENARIOS = {
   cancelledDuringHelpers: { cancelAt: (s) => isRun(s, 'npm run test:e2e:unit'), coverageDir: () => false },
 };
 
-/** Judge a workflow's e2e-unit job against the contract. Returns finding codes, never throws on a bad shape. */
-export function judge(workflow) {
+/**
+ * Judge a workflow's e2e-unit job against the contract. Returns finding codes, never throws on a bad shape.
+ * `scenarios` is the set of situations simulated (the default is the contract's own); the checks that read a simulated
+ * result cannot be reached by editing a workflow alone for every case (nothing in a workflow makes the simulator report
+ * a green run as red), so a test may hand `judge` a scenario whose simulation is wrong and see its check fire.
+ */
+export function judge(workflow, scenarios = SCENARIOS) {
   const job = workflow?.jobs?.[JOB];
   if (!job || !Array.isArray(job.steps)) return ['job-missing'];
   const findings = [];
@@ -190,7 +200,7 @@ export function judge(workflow) {
   }
   let run;
   try {
-    run = Object.fromEntries(Object.entries(SCENARIOS).map(([name, scenario]) => [name, simulate(job, scenario)]));
+    run = Object.fromEntries(Object.entries(scenarios).map(([name, scenario]) => [name, simulate(job, scenario)]));
   } catch {
     return [...findings, 'unevaluable-condition'];
   }
@@ -242,8 +252,11 @@ const mutate = (workflow, change) => {
 
 describe('the condition evaluator follows GitHub status-function semantics', () => {
   const ok = { failed: false, cancelled: false, steps: {} };
-  const failed = { failed: true, cancelled: false, steps: { c: { conclusion: 'skipped' } } };
+  const failed = { failed: true, cancelled: false, steps: { c: { conclusion: 'skipped', outcome: 'skipped' } } };
   const cancelled = { failed: false, cancelled: true, steps: {} };
+  const step = (conclusion, outcome = conclusion) => ({ conclusion, outcome });
+  // A failing step masked by `continue-on-error: true`: outcome failure, conclusion success, and the job is not red.
+  const masked = { ...ok, steps: { c: step('success', 'failure') } };
   it.each([
     [undefined, ok, true],
     [undefined, failed, false],
@@ -268,6 +281,35 @@ describe('the condition evaluator follows GitHub status-function semantics', () 
     ["${{ always() && steps.c.conclusion != 'skipped' }}", { ...ok, steps: { c: { conclusion: 'success' } } }, true],
     ["${{ steps.c.outcome == 'skipped' || failure() }}", failed, true],
     ["${{ !(steps.c.conclusion == 'skipped') }}", failed, false],
+    // `||` takes either operand, not only both: (true, false), (false, true) and (false, false).
+    [
+      "${{ steps.c.conclusion == 'success' || steps.c.conclusion == 'skipped' }}",
+      { ...ok, steps: { c: step('success') } },
+      true,
+    ],
+    [
+      "${{ steps.c.conclusion == 'success' || steps.c.conclusion == 'skipped' }}",
+      { ...ok, steps: { c: step('skipped') } },
+      true,
+    ],
+    [
+      "${{ steps.c.conclusion == 'success' || steps.c.conclusion == 'skipped' }}",
+      { ...ok, steps: { c: step('failure') } },
+      false,
+    ],
+    // `outcome` and `conclusion` differ for a masked failure, and each reads its own value.
+    ["${{ always() && steps.c.outcome == 'failure' }}", masked, true],
+    ["${{ always() && steps.c.conclusion == 'failure' }}", masked, false],
+    ["${{ always() && steps.c.outcome == 'success' }}", masked, false],
+    ["${{ always() && steps.c.conclusion == 'success' }}", masked, true],
+    // `''` is an escaped quote inside a string literal.
+    ["${{ always() && steps.c.conclusion == 'it''s' }}", { ...ok, steps: { c: step("it's") } }, true],
+    ["${{ always() && steps.c.conclusion == 'it''s' }}", { ...ok, steps: { c: step("it''s") } }, false],
+    // `true` and `false` literals; with no status function they sit under the implicit success().
+    ['${{ always() && true }}', failed, true],
+    ['${{ always() && false }}', ok, false],
+    ['${{ true }}', ok, true],
+    ['${{ true }}', failed, false],
   ])('%s', (expression, state, expected) => {
     expect(evaluateCondition(expression, state)).toBe(expected);
   });
@@ -276,6 +318,67 @@ describe('the condition evaluator follows GitHub status-function semantics', () 
     expect(() => evaluateCondition("contains(github.ref, 'x')", ok)).toThrow();
     expect(() => evaluateCondition('github.event_name', ok)).toThrow();
     expect(() => evaluateCondition('always() &&', ok)).toThrow();
+  });
+
+  it('names what is wrong with an expression it cannot evaluate', () => {
+    expect(() => evaluateCondition('(always()', ok)).toThrow(/missing \)/);
+    expect(() => evaluateCondition('always() always()', ok)).toThrow(/unexpected token always\(\)/);
+    expect(() => evaluateCondition('always() )', ok)).toThrow(/unexpected token \)/);
+    expect(() => evaluateCondition('always() ? 1', ok)).toThrow(/unrecognised expression text/);
+    expect(() => evaluateCondition('github.event_name', ok)).toThrow(/unsupported expression token/);
+    expect(() => evaluateCondition('always() &&', ok)).toThrow(/unexpected end of expression/);
+  });
+});
+
+describe('the job simulator applies continue-on-error and status the way GitHub does', () => {
+  const failCoverage = { failAt: (s) => isRun(s, 'npm run test:e2e:unit:coverage'), coverageDir: () => true };
+  /** A failing coverage step, then one step that runs on its outcome and one on its conclusion. */
+  const jobWith = (coverageOptions) => ({
+    steps: [
+      { id: 'c', run: 'npm run test:e2e:unit:coverage', ...coverageOptions },
+      { id: 'on-outcome', if: "${{ always() && steps.c.outcome == 'failure' }}", run: 'echo outcome' },
+      { id: 'on-conclusion', if: "${{ always() && steps.c.conclusion == 'failure' }}", run: 'echo conclusion' },
+    ],
+  });
+
+  it('a failure masked by continue-on-error has outcome failure and conclusion success, and the job is green', () => {
+    const run = simulate(jobWith({ 'continue-on-error': true }), failCoverage);
+    expect(run.conclusions).toEqual({ c: 'success', 'on-outcome': 'success', 'on-conclusion': 'skipped' });
+    expect(run.result).toBe('success');
+  });
+
+  it('an expression value masks too, and a skipped step is skipped by both names', () => {
+    expect(simulate(jobWith({ 'continue-on-error': '${{ true }}' }), failCoverage).result).toBe('success');
+    const job = {
+      steps: [
+        { id: 'c', if: 'false', run: 'x' },
+        { id: 'd', if: "${{ steps.c.outcome == 'skipped' }}", run: 'y' },
+      ],
+    };
+    expect(simulate(job, { coverageDir: () => true }).conclusions).toEqual({ c: 'skipped', d: 'success' });
+  });
+
+  it('an explicit continue-on-error: false masks nothing', () => {
+    const run = simulate(jobWith({ 'continue-on-error': false }), failCoverage);
+    expect(run.conclusions).toEqual({ c: 'failure', 'on-outcome': 'success', 'on-conclusion': 'success' });
+    expect(run.result).toBe('failure');
+  });
+
+  it('a cancellation outranks a failure in the job result', () => {
+    const job = {
+      steps: [
+        { id: 'a', run: 'npm run test:e2e:unit' },
+        { id: 'b', if: '${{ always() }}', run: 'npm run test:e2e:unit:coverage' },
+      ],
+    };
+    const scenario = {
+      failAt: (s) => isRun(s, 'npm run test:e2e:unit'),
+      cancelAt: (s) => isRun(s, 'npm run test:e2e:unit:coverage'),
+      coverageDir: () => true,
+    };
+    const run = simulate(job, scenario);
+    expect(run.conclusions).toEqual({ a: 'failure', b: 'cancelled' });
+    expect(run.result).toBe('cancelled');
   });
 });
 
@@ -369,7 +472,7 @@ describe('mutations of the candidate are all caught', () => {
       (_job, s) => {
         s.upload.if = '${{ always() }}';
       },
-      'second-failure-after-helper-failure',
+      ['second-failure-after-helper-failure', 'upload-ran-without-coverage'],
     ],
     [
       'the upload condition is dropped (default success())',
@@ -446,14 +549,14 @@ describe('mutations of the candidate are all caught', () => {
       (_job, s) => {
         s.coverage.if = '${{ always() }}';
       },
-      'coverage-step-conditional',
+      ['coverage-step-conditional', 'coverage-ran-after-helper-failure'],
     ],
     [
       'the coverage step is masked with continue-on-error',
       (_job, s) => {
         s.coverage['continue-on-error'] = true;
       },
-      'continue-on-error',
+      ['continue-on-error', 'coverage-failure-not-red'],
     ],
     [
       'the helper step is masked with continue-on-error (an expression)',
@@ -461,6 +564,28 @@ describe('mutations of the candidate are all caught', () => {
         s.helpers['continue-on-error'] = '${{ true }}';
       },
       'continue-on-error',
+    ],
+    [
+      'the job itself is made to continue on error',
+      (job) => {
+        job['continue-on-error'] = true;
+      },
+      'continue-on-error',
+    ],
+    [
+      'the missing-file policy is removed (the action default is to warn)',
+      (_job, s) => {
+        delete s.upload.with['if-no-files-found'];
+      },
+      'missing-file-policy-weakened',
+    ],
+    [
+      'a failed helper assertion is masked and a missing report is tolerated: the job goes green over it',
+      (_job, s) => {
+        s.helpers['continue-on-error'] = true;
+        s.upload.with['if-no-files-found'] = 'warn';
+      },
+      ['helper-failure-not-red', 'coverage-ran-after-helper-failure', 'continue-on-error'],
     ],
     [
       'the condition names a step id that does not exist',
@@ -476,10 +601,44 @@ describe('mutations of the candidate are all caught', () => {
       },
       'unevaluable-condition',
     ],
-  ])('%s', (_name, change, finding) => {
+  ])('%s', (_name, change, expected) => {
     const findings = judge(mutate(real, change));
-    expect(findings).toContain(finding);
+    for (const finding of [expected].flat()) expect(findings).toContain(finding);
     expect(findings).not.toEqual([]);
+  });
+
+  it("the unconditional upload (today's gap) is exactly the two named findings, whatever state ci.yml is in", () => {
+    const findings = judge(
+      mutate(real, (_job, s) => {
+        s.upload.if = '${{ always() }}';
+      })
+    );
+    expect(findings).toEqual(['second-failure-after-helper-failure', 'upload-ran-without-coverage']);
+  });
+
+  it('an explicit continue-on-error: false, on the job or on a step, is not a finding', () => {
+    const findings = judge(
+      mutate(real, (job, s) => {
+        job['continue-on-error'] = false;
+        s.helpers['continue-on-error'] = false;
+        s.coverage['continue-on-error'] = false;
+      })
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it('a finding raised by several checks is reported once', () => {
+    const findings = judge(
+      mutate(real, (job, s) => {
+        s.upload.with.name = 'x';
+        s.upload.with.path = 'nothing/';
+        s.upload.uses = 'actions/upload-artifact@v3';
+        job['continue-on-error'] = true;
+        s.coverage['continue-on-error'] = true;
+      })
+    );
+    expect(findings.filter((f) => f === 'artifact-identity-changed')).toHaveLength(1);
+    expect(findings.filter((f) => f === 'continue-on-error')).toHaveLength(1);
   });
 
   it('a workflow without the job, or without a step, is a finding and not a pass', () => {
@@ -489,5 +648,70 @@ describe('mutations of the candidate are all caught', () => {
       'coverage-step-missing',
       'upload-step-missing',
     ]);
+  });
+});
+
+describe('the checks that read a simulated result fire when the simulation says so', () => {
+  // Editing a workflow cannot make the simulator report a green run as red, or a cancelled job as green, so these hand
+  // `judge` a scenario whose simulated result is wrong and look for the finding. Each case replaces ONE scenario and
+  // leaves the rest as the contract has them, so a finding that two checks can raise is pinned for each of them.
+  const candidate = withCandidate(real);
+  const isHelpers = (s) => isRun(s, 'npm run test:e2e:unit');
+  const isCoverage = (s) => isRun(s, 'npm run test:e2e:unit:coverage');
+
+  it("the control: the contract's own scenarios judge the candidate clean", () => {
+    expect(judge(candidate, SCENARIOS)).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a green run that simulates as red',
+      { allGreen: { failAt: isUpload, coverageDir: () => true } },
+      ['green-run-not-green'],
+    ],
+    [
+      'a helper failure that leaves the job green and the coverage step running',
+      { helpersFail: { coverageDir: () => true } },
+      ['helper-failure-not-red', 'coverage-ran-after-helper-failure'],
+    ],
+    [
+      'a coverage failure with a partial report that leaves the job green',
+      { coverageFailsWithPartialReport: { coverageDir: () => true } },
+      ['coverage-failure-not-red'],
+    ],
+    [
+      'a coverage failure with no report that leaves the job green',
+      { coverageFailsWithNoReport: { coverageDir: () => true } },
+      ['coverage-failure-not-red'],
+    ],
+    [
+      'a cancellation during coverage that goes green',
+      { cancelledDuringCoverage: { coverageDir: () => true } },
+      ['cancellation-went-green'],
+    ],
+    [
+      'a cancellation during the helpers that goes green',
+      { cancelledDuringHelpers: { coverageDir: () => true } },
+      ['cancellation-went-green'],
+    ],
+    [
+      'the upload is the only red step after the helpers passed',
+      { helpersFail: { failAt: isUpload, coverageDir: () => false } },
+      ['second-failure-after-helper-failure'],
+    ],
+  ])('%s', (_name, overrides, expected) => {
+    const findings = judge(candidate, { ...SCENARIOS, ...overrides });
+    for (const finding of expected) expect(findings).toContain(finding);
+  });
+
+  it('two red steps after a helper failure is a second failure even when the upload is not one of them', () => {
+    const unconditionalCoverage = mutate(real, (_job, s) => {
+      s.coverage.if = '${{ always() }}';
+    });
+    const findings = judge(unconditionalCoverage, {
+      ...SCENARIOS,
+      helpersFail: { failAt: (s) => isHelpers(s) || isCoverage(s), coverageDir: () => true },
+    });
+    expect(findings).toContain('second-failure-after-helper-failure');
   });
 });

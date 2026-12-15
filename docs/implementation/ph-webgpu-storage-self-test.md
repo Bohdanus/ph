@@ -33,7 +33,10 @@ Formats checked: rgba8unorm, rgba16float, rgba32float, r32float, r32uint, r16flo
   difference is reported as a `mismatch`:
   - floats are multiples of 1/8 in [-2, 2];
   - UNORM8 values are compared as integer codes;
-  - r32uint values include 16,777,216 and 16,777,217, which collapse in f32, plus the high bit.
+  - r32uint values are 16,777,216 + k for texel k, with the high bit set on odd texels. 16,777,217
+    itself is not a test value: the eight odd high-bit values (0x81000001, 0x81000003, up to
+    0x8100000f) need 32 significant bits, so they collapse in f32 and would expose a uint path
+    routed through float. The other eight are even and below 2^31, and f32 holds them.
 
 The self-test runs twice, because a format that works only with an optional feature must fail on
 the baseline run. That is how a caller knows to take the fallback:
@@ -59,8 +62,10 @@ A failure records the stage that refused:
 
 Run by `e2e/webgpu-storage-self-test.spec.ts`. Platform: Chrome for Testing 156 headless, macOS,
 Apple Silicon, adapter `apple` / `metal-3`. The user-agent string in the test log says Windows
-because the e2e fixture overrides it; trust the adapter info instead. Chrome offered no software
-fallback adapter here (`forceFallbackAdapter`), so that run was skipped.
+because the Playwright `Desktop Chrome` device preset, spread into the project in
+`playwright.config.ts`, carries a Windows user agent (no e2e fixture sets one); trust the adapter
+info instead. Chrome offered no software fallback adapter here (`forceFallbackAdapter`), so that
+run was skipped.
 
 | Format      | Baseline write-only | Baseline read-write | Tier1+2 write-only | Tier1+2 read-write |
 | ----------- | ------------------- | ------------------- | ------------------ | ------------------ |

@@ -145,6 +145,27 @@ describe('evaluateReport', () => {
     });
   });
 
+  it('reports a file that failed with no failing test (a load error) under its own reason, with the message', () => {
+    const loadError = goodReport(
+      { success: false },
+      {
+        assertionResults: [],
+        status: 'failed',
+        message: 'Error: Failed to resolve import "./gone" from "helpers.unit.test.ts"',
+      }
+    );
+    const verdict = reason(loadError);
+    expect(verdict).toMatchObject({ ok: false, reason: 'file-failed-to-load' });
+    expect(verdict.detail).toContain('Failed to resolve import "./gone"');
+    expect(verdict.detail).not.toMatch(/\b0 test\(s\) failed/);
+    // Without a message the detail still must not claim a count of failures it does not have.
+    const silent = reason(goodReport({ success: false }, { assertionResults: [], status: 'failed', message: '' }));
+    expect(silent).toMatchObject({ ok: false, reason: 'file-failed-to-load' });
+    expect(silent.detail).not.toMatch(/\b0 test\(s\) failed/);
+    // A file that failed beside a failing test keeps the tests-failed reason.
+    expect(reason(goodReport({}, { assertionResults: [test('failed')], message: 'x' })).reason).toBe('tests-failed');
+  });
+
   it('refuses a file entry whose status is not passed even if every test passed', () => {
     const odd = reason(goodReport({}, { status: 'skipped' }));
     expect(odd).toMatchObject({ ok: false, reason: 'tests-failed' });
@@ -549,6 +570,21 @@ describe.skipIf(IS_WINDOWS)('against a disposable fixture with real Vitest', () 
     const skipped = "import { it } from 'vitest';\nit.skip('later', () => {});\n";
     const outcome = runPreflight({ root: fixture(skipped) });
     expect(outcome).toMatchObject({ ok: false, reason: 'zero-tests', exitCode: EXIT.NOT_PROVED });
+  });
+
+  it('names the load error, under its own reason, when the helper file cannot be loaded at all', () => {
+    const broken = "import { it } from 'vitest';\nit('adds', () => {\n";
+    const missingImport = "import { it } from 'vitest';\nimport './no-such-module';\nit('adds', () => {});\n";
+    for (const [source, cause] of [
+      [broken, /\S/],
+      [missingImport, /no-such-module/],
+    ]) {
+      const outcome = runPreflight({ root: fixture(source) });
+      expect(outcome).toMatchObject({ ok: false, reason: 'file-failed-to-load', exitCode: EXIT.NOT_PROVED });
+      expect(outcome.detail).not.toMatch(/\b0 test\(s\) failed/);
+      expect(outcome.detail).toContain(EXPORT_HELPER_TEST);
+      expect(outcome.detail).toMatch(cause);
+    }
   });
 
   it('does not call a missing helper file green', () => {
