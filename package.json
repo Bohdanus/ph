@@ -83,6 +83,7 @@
     "pregate:commit": "node scripts/assert-worktree.mjs",
     "pregate:push": "node scripts/assert-worktree.mjs",
     "predist": "node scripts/assert-worktree.mjs",
+    "test:dispatch-db": "node scripts/integration/dispatch-admission.integration.mjs",
     "main:freeze": "node scripts/main-freeze.mjs freeze"
   },
   "engines": {
@@ -138,6 +139,7 @@
     "globals": "^17.7.0",
     "jsdom": "30.1.0",
     "lint-staged": "^17.5.1",
+    "pg": "8.16.3",
     "pixelmatch": "^7.2.0",
     "postcss": "^8.5.16",
     "prettier": "^3.9.7",

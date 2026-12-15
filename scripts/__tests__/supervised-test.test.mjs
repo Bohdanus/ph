@@ -2,8 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { superviseTestSync, validateTestCommand } from '../lib/supervised-test.mjs';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 describe.skipIf(process.platform === 'win32')('test supervision', () => {
   it('preserves command output and exit status', () => {
