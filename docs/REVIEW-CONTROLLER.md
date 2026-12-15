@@ -115,9 +115,9 @@ paid-verdict`, and the controller ingests it. The answer must echo the paid tag 
 # 1. add packets (spec: code, attempt, candidate sha, material or materialFile, authors[])
 node scripts/review-queue.mjs enqueue --dir ~/.ph-review-queue/ctl --spec packet.json --priority 1
 # 2. see the order without calling any model
-node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --dry-run
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:upstage/solar-mini-4-5-free --concurrency 4 --dry-run
 # 3. run live (one controller per directory; a second start is refused)
-node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --live
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:upstage/solar-mini-4-5-free --concurrency 4 --live
 # 3b. add --canary canary.json (a packet spec plus "token") to disable any route that cannot find the planted defect
 # 3c. one ticket review: five slots (F1-F4 free, P1 paid); spec adds acceptance and contributors[] (required)
 node scripts/review-queue.mjs collect --code PEWORK-274 --out ticket.json --acceptance-file acceptance.txt   # spec from git

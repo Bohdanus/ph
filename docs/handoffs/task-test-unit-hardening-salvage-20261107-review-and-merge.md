@@ -19,7 +19,7 @@ The candidate adds assertions across unit and E2E-helper tests and updates the r
 
 Current main deleted `docs/INCOMING_COMMITS.md` in `b657d3c7a` when it retired that ledger. The sync preserves the deletion and the current documentation index. The citations test retains an explicit `§148` assertion. The write-boundary manifest now records the 17 temporary-directory setups and cleanups present in the merged Kilo test file.
 
-Sixteen scoped review requests completed through the exact-zero OpenRouter Nemotron 3 Ultra route. The coordinator checked reported issues against the candidate source; false positives about mapping axes, disabled-history diagnostics, cleanup, section diagnostics, and test isolation were rejected. The TouchSlider event-value gap was reproduced and fixed, and its focused test passes.
+Sixteen scoped review requests completed through the exact-zero OpenRouter Upstage: Solar Mini 4.5 route. The coordinator checked reported issues against the candidate source; false positives about mapping axes, disabled-history diagnostics, cleanup, section diagnostics, and test isolation were rejected. The TouchSlider event-value gap was reproduced and fixed, and its focused test passes.
 
 On the synced candidate after that fix:
 

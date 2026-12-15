@@ -37,7 +37,7 @@ const MAX_CODEX_THREADS = 100;
 const MAX_CODEX_SCAN_MS = 180_000;
 const MAX_SWEEP_RUNTIME_MS = 240_000;
 const FREE_MODEL_ID_SOURCE =
-  '(?:[a-z0-9][a-z0-9._-]*\\/[a-z0-9][a-z0-9._-]*:(?:free|s-free|free-plan)|kilo-auto\\/free)';
+  '(?:[a-z0-9][a-z0-9._-]*\\/[a-z0-9][a-z0-9._-]*(?::(?:free|s-free|free-plan)|-free)|kilo-auto\\/free)';
 const FREE_MODEL_ID = new RegExp(`^${FREE_MODEL_ID_SOURCE}$`, 'i');
 const FREE_MODEL_ID_EXTRACTOR = new RegExp(FREE_MODEL_ID_SOURCE, 'gi');
 const SUPPORTED_SOURCES = new Set(['kilo', 'openrouter']);
