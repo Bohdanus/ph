@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeAvif, loadAvifFile } from '../avif-utils.ts';
 
-const { decode, encode } = vi.hoisted(() => ({ decode: vi.fn(), encode: vi.fn() }));
+const { decode, encode, init } = vi.hoisted(() => ({
+  decode: vi.fn(),
+  encode: vi.fn(),
+  init: vi.fn((_options: unknown) => Promise.resolve()),
+}));
 vi.mock('@jsquash/avif', () => ({ decode, encode }));
+vi.mock('@jsquash/avif/encode', () => ({ init }));
 
 type StubImage = HTMLImageElement;
 
@@ -42,6 +47,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
   decode.mockReset();
   encode.mockReset();
+  init.mockReset().mockResolvedValue(undefined);
+});
+
+describe('AVIF encoder initialization', () => {
+  it('uses the bundled WASM URLs, shares initialization, and retries after failure', async () => {
+    vi.resetModules();
+    const { ensureAvifEncoderReady } = await import('../avif-utils.ts');
+    init.mockRejectedValueOnce(new Error('codec unavailable'));
+    const first = ensureAvifEncoderReady();
+    expect(ensureAvifEncoderReady()).toBe(first);
+    await expect(first).rejects.toThrow('codec unavailable');
+    await expect(ensureAvifEncoderReady()).resolves.toBeUndefined();
+    expect(init).toHaveBeenCalledTimes(2);
+    const options = init.mock.calls[0]?.[0] as unknown as { locateFile: (file: string, prefix: string) => string };
+    expect(options.locateFile('avif_enc.wasm', '/wrong/')).toContain('avif_enc.wasm');
+    expect(options.locateFile('avif_enc_mt.wasm', '/wrong/')).toContain('avif_enc_mt.wasm');
+    expect(options.locateFile('other.data', '/prefix/')).toBe('/prefix/other.data');
+  });
 });
 
 function canvasOf(width: number, height: number, data: Uint8ClampedArray) {
