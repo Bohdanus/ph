@@ -603,8 +603,6 @@ export function resampleClone(
   options: CloneResampleOptions = {}
 ): Uint8ClampedArray {
   const output = new Uint8ClampedArray(checkedDestinationByteLength(width, height));
-  // A zero-width raster can have a very large height. Avoid walking its empty rows.
-  if (output.length === 0) return output;
   const rgba = new Float64Array(4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
