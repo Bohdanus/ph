@@ -6,6 +6,15 @@ const harness = vi.hoisted(() => ({
   commitDirtyTool: vi.fn(),
 }));
 
+vi.mock('../../tools/tool-visibility.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../tools/tool-visibility.ts')>();
+  return {
+    ...actual,
+    isToolVisible: (name: Parameters<typeof actual.isToolVisible>[0]) =>
+      actual.isToolVisible(name, { experimentalTools: false, toolsMenu: false }),
+  };
+});
+
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => [{}, harness.dispatch],
 }));

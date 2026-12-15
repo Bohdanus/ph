@@ -74,7 +74,11 @@ const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggl
 const visibilityFlags = vi.hoisted(() => ({ experimentalTools: false, toolsMenu: false }));
 vi.mock('../../../tools/tool-visibility.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../tools/tool-visibility.ts')>();
-  return { ...actual, toolVisibilityFlags: visibilityFlags };
+  return {
+    ...actual,
+    toolVisibilityFlags: visibilityFlags,
+    isToolVisible: (name: Parameters<typeof actual.isToolVisible>[0]) => actual.isToolVisible(name, visibilityFlags),
+  };
 });
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
