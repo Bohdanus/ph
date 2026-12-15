@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 /**
@@ -15,6 +16,7 @@ export function recordLandingBlocker({ commonDir, mainPath, state, owner = null,
     operations: (state.operations ?? []).map(({ marker, operation }) => ({ marker, operation })),
     dirty: Boolean(state.dirty),
     statusEntries: (state.statusEntries ?? []).slice(0, 100),
+    statusEntryCount: state.statusEntryCount ?? (state.statusEntries ?? []).length,
     unmerged: (state.unmerged ?? []).slice(0, 100),
     unmergedCount: (state.unmerged ?? []).length,
     owner: owner
@@ -35,13 +37,27 @@ export function recordLandingBlocker({ commonDir, mainPath, state, owner = null,
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = join(directory, fingerprint + '.json');
   const report = { ...snapshot, observedAt: now.toISOString(), fingerprint };
+  // Publish a complete file exclusively. A concurrent reader never sees a partial report.
+  const temporary = join(directory, '.' + randomUUID() + '.tmp');
   try {
-    writeFileSync(file, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    // Refuse to treat an unrelated or corrupt file as the escalation record.
-    const previous = JSON.parse(readFileSync(file, 'utf8'));
-    if (previous.fingerprint !== fingerprint) throw new Error('landing blocker report identity mismatch');
+    writeFileSync(temporary, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    try {
+      linkSync(temporary, file);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const previous = JSON.parse(readFileSync(file, 'utf8'));
+      const { observedAt, fingerprint: previousFingerprint, ...previousSnapshot } = previous;
+      const actual = createHash('sha256').update(JSON.stringify(previousSnapshot)).digest('hex');
+      if (!Number.isFinite(Date.parse(observedAt)) || previousFingerprint !== fingerprint || actual !== fingerprint) {
+        throw new Error('landing blocker report identity mismatch');
+      }
+    }
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   return { file, fingerprint, action: snapshot.action };
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordLandingBlocker } from '../lib/landing/blocker-report.mjs';
@@ -57,4 +57,25 @@ describe('landing blocker escalation', () => {
       pid: 123,
     });
   });
+});
+
+it('refuses a corrupted existing report and records truncated status counts', () => {
+  const commonDir = mkdtempSync(join(tmpdir(), 'ph-blocker-test-'));
+  roots.push(commonDir);
+  const input = {
+    commonDir,
+    mainPath: '/example/main',
+    state: {
+      branch: 'main',
+      dirty: true,
+      statusEntries: [' M a'],
+      statusEntryCount: 150,
+      unmerged: [],
+    },
+  };
+  const report = recordLandingBlocker(input);
+  const saved = JSON.parse(readFileSync(report.file, 'utf8'));
+  expect(saved.statusEntryCount).toBe(150);
+  writeFileSync(report.file, JSON.stringify({ ...saved, dirty: false }));
+  expect(() => recordLandingBlocker(input)).toThrow(/identity mismatch/);
 });

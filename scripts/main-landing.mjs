@@ -392,6 +392,7 @@ function mainGitState(paths) {
     operations: readOperations(paths.mainGitDir),
     dirty: status.stdout.trim().length > 0,
     statusEntries: status.stdout.split('\n').filter(Boolean).slice(0, 100),
+    statusEntryCount: status.stdout.split('\n').filter(Boolean).length,
     unmerged,
   };
 }
