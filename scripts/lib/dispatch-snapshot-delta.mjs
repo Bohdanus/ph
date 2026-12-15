@@ -152,7 +152,7 @@ const evidenceOf = (value) => {
 
 function normalizedRow(snapshot, row) {
   return {
-    id: row.id === undefined || row.id === null ? null : String(row.id),
+    id: row.id ?? null,
     state: row.state ?? null,
     owner: row.ownerAgentId ?? null,
     attempt: Number.isNaN(row.attempt) ? 'NaN' : (row.attempt ?? null),
@@ -262,7 +262,7 @@ function soundness(snapshot, index, closure, prefix = '') {
   for (const member of closure.members) {
     if (closure.duplicates.has(member)) continue;
     const row = index.get(member)[0];
-    if (!isString(row.state) || row.id === undefined || row.id === null || row.id === '') {
+    if (!isString(row.state) || !(isString(row.id) || Number.isSafeInteger(row.id))) {
       reasons.push(`${prefix}malformed-row:${member}`);
     }
     if (row.state === 'Done' || row.state === 'Review') continue;
