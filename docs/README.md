@@ -84,6 +84,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                     | Traps that cost sessions time, and the command that avoids each                                      |
 | [DISPATCH-ADMISSION-ROLLOUT.md](DISPATCH-ADMISSION-ROLLOUT.md)                                             | Database admission enforcement, rollout and legacy dispositions                                      |
 | [LANDING-BLOCKER-RECOVERY.md](LANDING-BLOCKER-RECOVERY.md)                                                 | Designated-main escalation, recovery and ticketed landing fence                                      |
+| [TOOL-VISIBILITY.md](TOOL-VISIBILITY.md)                                                                   | Temporary tool visibility controls and their scope                                                   |
 | [MACHINERY-RISKS.md](MACHINERY-RISKS.md)                                                                   | Prioritized machinery risks, evidence, and safe recovery steps                                       |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                           | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                             | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
