@@ -36,12 +36,15 @@ function fixture() {
   cpSync(join(source, 'scripts'), join(repo, 'scripts'), { recursive: true });
   cpSync(join(source, '.husky'), join(repo, '.husky'), { recursive: true });
   cpSync(join(source, '.gitattributes'), join(repo, '.gitattributes'));
+  const scripts = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).scripts;
   writeFileSync(
     join(repo, 'package.json'),
     JSON.stringify({
       type: 'module',
       scripts: {
         prepare: 'node scripts/install-git-hooks.js && node scripts/install-tsc-guard.mjs',
+        human: scripts.human,
+        nohuman: scripts.nohuman,
         pretest: 'node scripts/assert-worktree.mjs',
         prebuild: 'node scripts/assert-worktree.mjs --build',
         build: 'node -e "process.exit(0)"',
@@ -56,7 +59,7 @@ function fixture() {
   ok('git', ['commit', '-m', 'fixture']);
   // A real terminal is required for provisioning. The fixture supplies a PTY,
   // with no agent environment or connection to a real remote.
-  const provision = (args, cwd = repo, extraEnv = {}) =>
+  const provision = (args, cwd = repo, extraEnv = {}, npmScript = false) =>
     run(
       'python3',
       [
@@ -64,7 +67,9 @@ function fixture() {
         [
           'import os,pty,subprocess,sys',
           'master,slave=pty.openpty()',
-          'p=subprocess.Popen(["node","scripts/protection-profile.mjs",*sys.argv[1:]],stdin=slave,stdout=slave,stderr=slave)',
+          npmScript
+            ? 'p=subprocess.Popen(["npm","run",*sys.argv[1:]],stdin=slave,stdout=slave,stderr=slave)'
+            : 'p=subprocess.Popen(["node","scripts/protection-profile.mjs",*sys.argv[1:]],stdin=slave,stdout=slave,stderr=slave)',
           'os.close(slave)',
           'while True:',
           ' try:',
@@ -92,8 +97,9 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['init', '--bare', remote], f.root);
     f.ok('git', ['remote', 'add', 'origin', remote]);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'human']).status).not.toBe(0);
+    expect(f.run('npm', ['run', 'human']).status).not.toBe(0);
     expect(f.provision(['human'], f.repo, { CLAUDECODE: '1' }).status).not.toBe(0);
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['human'], f.repo, {}, true).status).toBe(0);
     const prepare = () => f.ok('npm', ['run', 'prepare']);
     expect(prepare()).toContain('human profile');
     expect(f.run('npm', ['install', '--offline', '--no-audit', '--no-fund']).status).toBe(0);
@@ -111,7 +117,8 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['merge', 'feature']);
     prepare();
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('human');
-    expect(f.provision(['strict']).status).toBe(0);
+    expect(f.provision(['nohuman'], f.repo, {}, true).status).toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('strict');
     expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat']).status).not.toBe(0);
     prepare();
     expect(existsSync(join(f.repo, '.git', 'hooks-gate', 'reference-transaction'))).toBe(true);
