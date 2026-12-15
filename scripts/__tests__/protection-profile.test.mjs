@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HOOK_NAMES } from '../lib/protection-profile.mjs';
 
 const source = join(import.meta.dirname, '..', '..');
 const roots = [];
@@ -216,10 +217,9 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
   it('checks out managed hooks as LF with Git autocrlf enabled', () => {
     const f = fixture();
     f.ok('git', ['config', 'core.autocrlf', 'true']);
-    rmSync(join(f.repo, '.husky', 'pre-commit'));
-    rmSync(join(f.repo, '.husky', 'pre-push'));
-    f.ok('git', ['checkout-index', '--force', '--', '.husky/pre-commit', '.husky/pre-push']);
-    for (const name of ['pre-commit', 'pre-push']) {
+    for (const name of HOOK_NAMES) rmSync(join(f.repo, '.husky', name));
+    f.ok('git', ['checkout-index', '--force', '--', ...HOOK_NAMES.map((name) => '.husky/' + name)]);
+    for (const name of HOOK_NAMES) {
       expect(readFileSync(join(f.repo, '.husky', name), 'utf8')).not.toContain('\r');
     }
     expect(f.run('node', ['scripts/protection-profile.mjs', 'check-hooks', 'pre-commit', 'pre-push']).status).toBe(0);
