@@ -110,8 +110,7 @@ function checkPrivateHooks(dir, mode, omitted) {
 function resetNoHooksDir(noHooksDir) {
   if (existsSync(noHooksDir)) {
     if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
-    if (readdirSync(noHooksDir).length !== 0) throw new Error('unowned ph-no-hooks directory requires review');
-    rmSync(noHooksDir, { recursive: true, force: true });
+    throw new Error('unowned ph-no-hooks directory requires review');
   }
   mkdirSync(noHooksDir, { mode: 0o700 });
 }
@@ -133,6 +132,7 @@ function installHumanProfile(
   resetNoHooksDir(noHooksDir);
   try {
     const manifest = {
+      configScope: 'worktree',
       mode: 'human',
       gitDir: loc.gitDir,
       commonDir: loc.commonDir,
@@ -158,31 +158,104 @@ function installHumanProfile(
     setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
     if (previousManifest === null) rmSync(manifestPath, { force: true });
     else writeAtomic(manifestPath, previousManifest, 0o600);
-    rmSync(noHooksDir, { recursive: true, force: true });
+    if (rollbackHooksPath !== noHooksDir) {
+      try {
+        rmdirSync(noHooksDir);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          'profile setup failed; hook directory cleanup also failed: ' + cleanupError.message,
+          { cause: error }
+        );
+      }
+    }
     throw error;
   }
 }
 
 function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope }) {
   const { previousHooksPath, previousProfile } = current.manifest;
-  setConfig(loc.root, scope, 'core.hooksPath', previousHooksPath);
+  const managed = join(loc.commonDir, 'hooks-gate');
+  if (
+    ![null, 'strict', 'agent'].includes(previousProfile) ||
+    (previousHooksPath !== null &&
+      (typeof previousHooksPath !== 'string' || !samePath(resolve(loc.root, previousHooksPath), managed)))
+  ) {
+    throw new Error('invalid previous protection settings; manual review required');
+  }
+  // The original standalone profile stored both keys in the common config and
+  // used ph-profile-hooks. New profiles save only worktree-scope values, so
+  // removing an override lets subsequent common-config changes propagate.
+  const legacy =
+    loc.primary &&
+    current.mode === 'human' &&
+    current.manifest.configScope === undefined &&
+    current.manifest.hooksDir === undefined;
+  const restoreScope = legacy ? '--local' : scope;
+  const worktreeConfig =
+    gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], { optional: true }) ===
+    'true';
+  if ((current.manifest.configScope === 'worktree' || !loc.primary) && !worktreeConfig) {
+    throw new Error('worktree config is disabled; manual review required');
+  }
+  if (current.hooksDir === noHooksDir && realDirectory(privateDir)) {
+    throw new Error('unexpected private hooks directory; manual review required');
+  }
+  if (
+    legacy &&
+    (!loc.primary ||
+      worktrees(loc.root).length !== 1 ||
+      current.hooksDir !== privateDir ||
+      gitAt(loc.root, ['config', '--local', '--get', 'core.hooksPath'], { optional: true }) !== privateDir ||
+      gitAt(loc.root, ['config', '--local', '--get', 'ph.protectionProfile'], { optional: true }) !== 'human' ||
+      (worktreeConfig &&
+        (gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true }) !== null ||
+          gitAt(loc.root, ['config', '--worktree', '--get', 'ph.protectionProfile'], { optional: true }) !== null)))
+  )
+    throw new Error('legacy profile configuration changed; manual review required');
+  if (!legacy && current.manifest.configScope !== undefined && current.manifest.configScope !== 'worktree') {
+    throw new Error('unknown profile configuration scope');
+  }
+  // The intermediate human format saved effective values without recording
+  // their scope. Preserve the active profile until an operator resolves any
+  // non-null values whose original scope cannot be established.
+  if (current.mode === 'human' && !legacy && current.manifest.configScope === undefined) {
+    if (previousHooksPath !== null || previousProfile !== null)
+      throw new Error('previous config scope is ambiguous; manual review required');
+  }
+  const priorHooks = gitAt(loc.root, ['config', restoreScope, '--get', 'core.hooksPath'], { optional: true });
+  const priorMode = gitAt(loc.root, ['config', restoreScope, '--get', 'ph.protectionProfile'], { optional: true });
+  setConfig(loc.root, restoreScope, 'core.hooksPath', previousHooksPath);
   // Keep an explicit strict mode during installation so the installer does
   // not interpret the still-present private files as an interrupted setup.
-  setConfig(loc.root, scope, 'ph.protectionProfile', 'strict');
+  setConfig(loc.root, restoreScope, 'ph.protectionProfile', 'strict');
   if (previousProfile === 'strict' || previousProfile === 'agent' || previousProfile === null) {
     const installer = fileURLToPath(new URL('./install-git-hooks.js', import.meta.url));
-    const result = spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' });
+    // The installer writes common config if no hooks path is effective. Set
+    // the managed path at the restoration scope first to keep siblings intact.
+    const restoredEffective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (restoredEffective === null) {
+      setConfig(loc.root, restoreScope, 'core.hooksPath', join(loc.commonDir, 'hooks-gate'));
+    }
+    const result =
+      restoredEffective === null || restoredEffective === managed
+        ? spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' })
+        : { status: 0 };
     if (result.status !== 0) {
-      setConfig(loc.root, scope, 'core.hooksPath', current.hooksDir);
-      setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
+      setConfig(loc.root, restoreScope, 'core.hooksPath', priorHooks);
+      setConfig(loc.root, restoreScope, 'ph.protectionProfile', priorMode);
       throw new Error(
         'could not restore agent hooks: ' + (result.stderr || result.error?.message || 'installer failed')
       );
     }
   }
-  setConfig(loc.root, scope, 'ph.protectionProfile', previousProfile ?? null);
-  rmSync(noHooksDir, { recursive: true, force: true });
-  rmSync(privateDir, { recursive: true, force: true });
+  setConfig(loc.root, restoreScope, 'ph.protectionProfile', previousProfile ?? null);
+  if (current.hooksDir === noHooksDir) rmdirSync(noHooksDir);
+  if (realDirectory(privateDir)) {
+    checkPrivateHooks(privateDir, current.mode, current.hooks);
+    for (const name of readdirSync(privateDir)) rmSync(join(privateDir, name));
+    rmdirSync(privateDir);
+  }
   rmSync(manifestPath, { force: true });
   return readProfile(loc.root);
 }
@@ -248,12 +321,7 @@ export function changeProfile(cwd, action, omitted = []) {
     return readProfile(loc.root);
   }
   const readPrevious = (key) => {
-    const value = gitAt(loc.root, ['config', scope, '--get', key], { optional: true });
-    if (value !== null) return value;
-    // The primary checkout inherits common config unless it has a worktree
-    // override; linked worktrees must keep their inherited gate out of the
-    // manifest so they can opt out without a review.
-    return loc.primary ? gitAt(loc.root, ['config', '--local', '--get', key], { optional: true }) : null;
+    return gitAt(loc.root, ['config', scope, '--get', key], { optional: true });
   };
   const previousHooksPath = readPrevious('core.hooksPath');
   const previousProfile = readPrevious('ph.protectionProfile');

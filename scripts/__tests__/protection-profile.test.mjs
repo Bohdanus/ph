@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -313,6 +314,102 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['config', '--local', 'ph.protectionProfile', 'agent'], f.repo);
     expect(f.provision(['linked', 'pre-commit'], f.repo).status).not.toBe(0);
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('agent');
+  });
+
+  it('restores a legacy standalone human profile at its original config scope', () => {
+    const f = fixture();
+    const gitDir = realpathSync(join(f.repo, '.git'));
+    const hooks = join(gitDir, 'ph-profile-hooks');
+    // Recreate the on-disk format written by the original standalone profile.
+    const hookSource = f.ok('node', [
+      '--input-type=module',
+      '-e',
+      "import {humanHook} from './scripts/lib/protection-profile.mjs'; console.log(JSON.stringify(['pre-commit','pre-push'].map(humanHook)))",
+    ]);
+    f.ok('mkdir', [hooks]);
+    JSON.parse(hookSource).forEach((body, i) =>
+      writeFileSync(join(hooks, ['pre-commit', 'pre-push'][i]), body, { mode: 0o755 })
+    );
+    writeFileSync(
+      join(gitDir, 'ph-protection-profile.json'),
+      JSON.stringify({
+        mode: 'human',
+        gitDir,
+        commonDir: gitDir,
+        hooks: [],
+        previousHooksPath: null,
+        previousProfile: null,
+      })
+    );
+    f.ok('git', ['config', '--local', 'core.hooksPath', hooks]);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'human']);
+    expect(f.provision(['nohuman']).status).toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('strict');
+    expect(f.ok('git', ['config', '--local', '--get', 'core.hooksPath'])).toBe(join(gitDir, 'hooks-gate'));
+    expect(f.run('git', ['config', '--worktree', '--get', 'core.hooksPath']).status).toBe(1);
+    expect(existsSync(hooks)).toBe(false);
+  });
+
+  it('restores inherited settings as inherited and explicit worktree settings as explicit', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    const gate = f.ok('git', ['config', '--local', '--get', 'core.hooksPath']);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'agent']);
+    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['nohuman']).status).toBe(0);
+    expect(f.run('git', ['config', '--worktree', '--get', 'core.hooksPath']).status).toBe(1);
+    expect(f.run('git', ['config', '--worktree', '--get', 'ph.protectionProfile']).status).toBe(1);
+    f.ok('git', ['config', '--local', 'ph.protectionProfile', 'strict']);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('strict');
+    f.ok('git', ['config', '--worktree', 'ph.protectionProfile', 'agent']);
+    f.ok('git', ['config', '--worktree', 'core.hooksPath', gate]);
+    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['nohuman']).status).toBe(0);
+    expect(f.ok('git', ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(gate);
+    expect(f.ok('git', ['config', '--worktree', '--get', 'ph.protectionProfile'])).toBe('agent');
+  });
+
+  it('preserves an intermediate primary profile when the old manifest lacks config scope', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    expect(f.provision(['human']).status).toBe(0);
+    const path = join(realpathSync(join(f.repo, '.git')), 'ph-protection-profile.json');
+    const manifest = JSON.parse(readFileSync(path, 'utf8'));
+    delete manifest.configScope;
+    manifest.previousHooksPath = f.ok('git', ['config', '--local', '--get', 'core.hooksPath']);
+    writeFileSync(path, JSON.stringify(manifest));
+    const restore = f.provision(['nohuman']);
+    expect(restore.status).not.toBe(0);
+    expect(restore.stdout).toContain('config scope is ambiguous');
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('human');
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('refuses restoration when worktree config has been disabled', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    expect(f.provision(['human']).status).toBe(0);
+    const gitDir = realpathSync(join(f.repo, '.git'));
+    const manifest = join(gitDir, 'ph-protection-profile.json');
+    f.ok('git', ['config', '--local', 'extensions.worktreeConfig', 'false']);
+    expect(f.provision(['nohuman']).status).not.toBe(0);
+    expect(existsSync(manifest)).toBe(true);
+    expect(f.ok('git', ['config', '--local', '--get', 'core.hooksPath'])).toBe(join(gitDir, 'hooks-gate'));
+    f.ok('git', ['config', '--local', 'extensions.worktreeConfig', 'true']);
+    expect(f.provision(['nohuman']).status).toBe(0);
+  });
+
+  it('refuses a modified manifest that would restore an unmanaged hooks path', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    expect(f.provision(['human']).status).toBe(0);
+    const path = join(realpathSync(join(f.repo, '.git')), 'ph-protection-profile.json');
+    const manifest = JSON.parse(readFileSync(path, 'utf8'));
+    manifest.previousHooksPath = join(f.root, 'unmanaged');
+    writeFileSync(path, JSON.stringify(manifest));
+    expect(f.provision(['nohuman']).status).not.toBe(0);
+    expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'])).mode).toBe('human');
+    expect(existsSync(path)).toBe(true);
   });
 
   it('refuses human when the effective hooks path is a custom shared path', () => {
