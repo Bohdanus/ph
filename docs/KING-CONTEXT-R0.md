@@ -30,6 +30,8 @@ Live inbox rows can carry a `work_item_code` that the strict `PEWORK-<positive i
 
 ## Integration boundary
 
-On 10 Dec 2026 the repository had no Supabase CLI, project config, or King query client. The connected `ph-coord-spike` SQL tool reported `current_user = postgres`; it is not an authenticated agent-scoped client and must not execute these templates. This candidate therefore does not attempt live queries or writes, and the actor-bound SQL templates are not an adoption receipt. Dot needs to identify or authorize the existing trusted client and its session-to-agent mapping before the templates can be wired into a runnable client. Do not add a service, RPC, database role, secret, or local actor-ID override to bypass that gap.
+The `ph-coord-spike` SQL connection reported `current_user = postgres`. It can write coordination rows and may bypass RLS. Follow [the workflow](SUPABASE-WORKFLOW.md) for authorized writes. SQL access does not provide the King adapter's authenticated runtime binding.
+
+R0 helpers remain read-only. Their templates and tests do not establish live enrollment.
 
 The exact `PEWORK-227` plan in King remains the coordination record for R0. It was still Proposed and unowned on the last read. This candidate does not change ticket state, owner, or attempt. The optional Nemotron work in the existing plan is not part of this runtime: free models may review this code, but they do not choose rows, call King, or influence ACK/claim behavior.
