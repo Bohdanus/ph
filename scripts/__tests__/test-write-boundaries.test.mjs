@@ -418,8 +418,8 @@ const REVIEWED = {
   },
   'suite-exclusion.test.mjs': {
     scope:
-      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; the repository is only read.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=2`,
+      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; parent lookups also invoke read-only ps or PowerShell queries through the helper, including in a native Windows child; the repository is only read.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=3`,
   },
   'ph-heavy-protection.test.mjs': {
     scope:
@@ -523,11 +523,6 @@ const REVIEWED = {
       'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
     patterns: '',
   },
-  'task-start.test.mjs': {
-    scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
-  },
   'tool-cache.test.mjs': {
     scope:
       'Throwaway checkout and toolchain directories (a private symlink farm of the real packages without the cache directories, one per case) are created only inside unique OS temporary directories and removed afterwards; the spawned children are two vitest runs rooted in those directories with --configLoader runner (so a cache write lands in the farm and never in the real node_modules) and read-only git queries (ls-files, check-ignore) against the repository.',
@@ -617,8 +612,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=8 subprocess:execFileSync=14`,
+      'Task provisioning fixtures use unique temporary Git repositories, including bare clones and registered main checkouts; worktree, hook, and install operations stay within each fixture. Temporary directories are cleaned up after each test.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=9 subprocess:execFileSync=17`,
   },
   'ph-lock.test.mjs': {
     scope:
