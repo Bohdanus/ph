@@ -1,5 +1,8 @@
 # Testing, gates, and CI
 
+Local protection profiles are documented in [Human workflow](HUMAN-WORKFLOW.md).
+CI and main publication gates remain unchanged.
+
 Everything about running this repository's checks: the commands, the local and CI
 gates, the traps, and the browser-window ban. `AGENTS.md` carries the rules that
 apply to every task and a one-line pointer here; read this file when you are

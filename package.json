@@ -57,6 +57,7 @@
     "ci:reconcile": "node scripts/ci-reconcile.mjs",
     "ci:prompts": "node scripts/ci-prompts.mjs",
     "prepare": "node scripts/install-git-hooks.js && node scripts/install-tsc-guard.mjs",
+    "mode": "node scripts/protection-profile.mjs",
     "install:no-hooks": "node scripts/install-no-hooks.mjs",
     "nohooks": "npm run install:no-hooks",
     "gate:verify": "node scripts/ph-heavy.mjs gate:verify -- npm run --silent gate:verify:inner",
@@ -82,7 +83,6 @@
     "pregate:verify": "node scripts/assert-worktree.mjs",
     "pregate:commit": "node scripts/assert-worktree.mjs",
     "pregate:push": "node scripts/assert-worktree.mjs",
-    "predist": "node scripts/assert-worktree.mjs",
     "test:dispatch-db": "node scripts/integration/dispatch-admission.integration.mjs",
     "main:freeze": "node scripts/main-freeze.mjs freeze"
   },
