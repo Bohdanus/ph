@@ -170,6 +170,11 @@ const REVIEWED = {
       'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git, a `git` shim in its own temporary directory that rewrites the wording of real bisect output, and an import-quietness check of the script.',
     patterns: `filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 subprocess:spawnSync=4`,
   },
+  'ci-evidence-h0.test.mjs': {
+    scope:
+      'Reads checked-in synthetic CI evidence fixtures and computes hashes in memory. No writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'ci-pinned-citation-range.test.mjs': {
     scope:
       'Throwaway git repositories are created and written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the citation checker under test.',
