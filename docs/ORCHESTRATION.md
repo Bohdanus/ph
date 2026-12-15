@@ -70,8 +70,11 @@ gates confirm activation.
 
 ## Find the trap you are in
 
-This file is long, so reading it front to back is not a strategy. Start from the
-symptom table: each row maps a known trap to the relevant procedure.
+This file is over a thousand lines and **97 of 3,244 sessions — 3.0% — have ever opened it
+with a real read**, so reading it front to back is not a strategy and arriving at the right
+section by scrolling is not either. Start from the symptom. Every row is a trap that has
+actually cost time in this repository, and the right-hand column is the paragraph that will
+save you the next one.
 
 | You are                                                             | Go to                                                                                                          |
 | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -184,9 +187,9 @@ hooks.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
 - During a mirror heal, ignored paths that may collide with the target tree are checked using case- and Unicode-normalized candidates, then verified against filesystem identity before archiving. Git may report an ignored directory instead of its contents, so descendant checks query only target-tracked paths; unrelated ignored siblings are not archived. Colliding data is archived and hash-checked before being moved aside; convergence then uses a non-forcing checkout that refuses to overwrite a newly created ignored path. A failed checkout leaves the recovery marker and archive for inspection, and retries refuse any newly appeared collision until it is manually preserved. If a target file would replace an ignored directory, convergence fails closed so local descendants remain in place. Distinct names on case-sensitive filesystems remain ignored; ambiguous symbolic-link aliases fail closed rather than entering the archive.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
-- Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
-- Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](CHAT-ID.md); never guess.
-- Use [docs/ORCHESTRATION-V2.md](ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
+- Do not hand-edit `.git`, `gitdir`, or `commondir`; damaged metadata uses [Recovering Git metadata](docs/ORCHESTRATION.md#recovering-git-metadata). Before every Git mutation, verify `pwd`, `--show-toplevel`, `--git-dir`, and `--git-common-dir`.
+- Commits require a `Chat: <native-session-id>` trailer and main landings require `Branch: <source-branch>`. Resolve the chat ID using [docs/CHAT-ID.md](docs/CHAT-ID.md); never guess.
+- Use [docs/ORCHESTRATION-V2.md](docs/ORCHESTRATION-V2.md) for the proposed orchestration design and its staged rollout. The legacy procedure in this document remains the operational contract while status reports `legacy`.
 
 **HARD RULE: 100% of work that changes a tracked file is done in its own
 worktree under `.kilo/worktrees/`, on its own branch. The main worktree is for

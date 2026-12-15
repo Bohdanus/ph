@@ -82,6 +82,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`KING-DISPATCH-VALIDATOR.md`](KING-DISPATCH-VALIDATOR.md)                                                 | Read-only dispatch-eligibility check for King work items: snapshot query, edge kinds, exit codes     |
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                             | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                     | Traps that cost sessions time, and the command that avoids each                                      |
+| [MACHINERY-RISKS.md](MACHINERY-RISKS.md)                                                                   | Prioritized machinery risks, evidence, and safe recovery steps                                       |
 | [`implementation/ph-baseline.md`](implementation/ph-baseline.md)                                           | Dated evidence ledger for the PH programme: refs, merged-but-unwired code, first-wave blockers       |
 | [`implementation/ph-defringe-filter.md`](implementation/ph-defringe-filter.md)                             | Plan for the colour fringe reduction filter (PEWORK-272): determinism, slices, tests, open decisions |
 | [`implementation/ph-matting-knn.md`](implementation/ph-matting-knn.md)                                     | Non-local KNN soft anchors for the matting solver (PEWORK-296): loop baseline, model, cost, audit    |
