@@ -51,7 +51,14 @@
  */
 import { createHash } from 'node:crypto';
 
-import { EDGE_KINDS, checkCode, compareCodes, snapshotDigest, validateDispatch } from './dispatch-validator.mjs';
+import {
+  EDGE_KINDS,
+  checkCode,
+  compareCodes,
+  dispositionFingerprint,
+  snapshotDigest,
+  validateDispatch,
+} from './dispatch-validator.mjs';
 
 const edgeKey = (from, to) => `${from}>${to}`;
 const isString = (v) => typeof v === 'string' && v.length > 0;
@@ -151,6 +158,7 @@ function normalizedRow(snapshot, row) {
     attempt: Number.isNaN(row.attempt) ? 'NaN' : (row.attempt ?? null),
     lease: instant(row.claimedUntil),
     evidence: evidenceOf(row.evidence),
+    priorAttemptDisposition: dispositionFingerprint(row.priorAttemptDisposition),
     dependencies: sorted(
       new Set(row.dependencies.map((t) => `${String(t)}(${kindOf(snapshot, row.code, String(t))})`))
     ),
@@ -168,7 +176,7 @@ function diffRow(before, after) {
     return [{ field: 'presence', before: before ? 'present' : 'absent', after: after ? 'present' : 'absent' }];
   }
   const changes = [];
-  for (const field of ['id', 'state', 'owner', 'attempt', 'lease', 'evidence']) {
+  for (const field of ['id', 'state', 'owner', 'attempt', 'lease', 'evidence', 'priorAttemptDisposition']) {
     if (!same(before[field], after[field])) changes.push({ field, before: before[field], after: after[field] });
   }
   const added = after.dependencies.filter((d) => !before.dependencies.includes(d));

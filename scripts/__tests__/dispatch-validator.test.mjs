@@ -560,7 +560,7 @@ describe('a source-only planning record in evidence is not a delivery receipt (P
         row(P(8), ['PEWORK-404'], 'Proposed', e),
         row(P(9), [P(10)], 'Proposed', e),
         row(P(10), [P(9)], 'Proposed', e),
-        row(P(11), [], 'Proposed', { ...e, attempt: 2 }),
+        row(P(11), [], 'Proposed', e),
         row(P(12), [], 'Proposed', e),
         { ...row(P(12), [], 'Proposed', e), id: 9012 },
         row(P(13), [], 'Proposed', { ...e, claimedUntil: '2026-12-12T06:00:00.000Z' }),
@@ -1309,5 +1309,72 @@ describe('read-only guarantee', () => {
         /supabase|node:http|node:https|node:net|fetch\(|child_process|writeFile|appendFile|unlink|rmSync|mkdirSync/
       );
     }
+  });
+});
+
+describe('recycled attempt disposition', () => {
+  const agent = '11111111-1111-4111-8111-111111111111';
+  const disposition = (overrides = {}) => ({
+    source: 'king-work-item-event',
+    code: 'PEWORK-1',
+    workItemId: 1,
+    attempt: 1,
+    kind: 'released',
+    eventId: 42,
+    event: 'state_change',
+    fromState: 'In progress',
+    toState: 'Proposed',
+    fromOwner: agent,
+    toOwner: null,
+    actorAgentId: agent,
+    dispositionRef: 'PEMSG-123',
+    ...overrides,
+  });
+  const result = (extra = {}) =>
+    validateDispatch({
+      now: NOW,
+      rows: [{ code: 'PEWORK-1', id: 1, state: 'Proposed', attempt: 1, dependencies: [], ...extra }],
+    }).rows[0];
+
+  it('holds a recycled card without attributable disposition even when evidence has no SHA', () => {
+    expect(result().lane).toBe('reconciliation');
+    expect(result({ attempt: 0 }).eligible).toBe(true);
+    expect(result({ priorAttemptDisposition: disposition() }).eligible).toBe(true);
+  });
+
+  it.each([
+    { kind: 'candidate-preserved' },
+    { kind: 'unknown' },
+    { source: 'unverified' },
+    { workItemId: 2 },
+    { code: 'PEWORK-2' },
+    { attempt: 2 },
+    { actorAgentId: '22222222-2222-4222-8222-222222222222' },
+    { eventId: 0 },
+    { event: 'created' },
+    { toOwner: agent },
+    { dispositionRef: '' },
+  ])('holds an untrusted, mismatched or preserved disposition %j', (override) => {
+    const row = result({ priorAttemptDisposition: disposition(override) });
+    expect(row.eligible).toBe(false);
+    expect(row.lane).toBe('reconciliation');
+  });
+
+  it('allows only an explicit continuation receipt and keeps existing evidence and lease guards', () => {
+    const receipt = disposition({ kind: 'continuation-authorized' });
+    expect(result({ priorAttemptDisposition: receipt }).eligible).toBe(true);
+    expect(result({ priorAttemptDisposition: receipt, evidence: 'candidate abcdef123' }).eligible).toBe(false);
+    expect(result({ priorAttemptDisposition: receipt, claimedUntil: '2027-01-01T00:00:00Z' }).lane).toBe('claimed');
+    expect(result({ attempt: -1 }).eligible).toBe(false);
+  });
+
+  it('binds the entire disposition to the snapshot digest', () => {
+    const snapshot = (receipt) => ({
+      now: NOW,
+      rows: [
+        { code: 'PEWORK-1', id: 1, state: 'Proposed', attempt: 1, dependencies: [], priorAttemptDisposition: receipt },
+      ],
+    });
+    expect(snapshotDigest(snapshot(disposition()))).not.toBe(snapshotDigest(snapshot(disposition({ eventId: 43 }))));
   });
 });

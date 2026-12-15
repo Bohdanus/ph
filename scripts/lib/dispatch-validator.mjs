@@ -216,6 +216,46 @@ function digestForm(token) {
   return { malformedDependency: malformedKind(token), json: canonicalText(token) };
 }
 
+// Include even malformed receipt values in the digest and preflight comparison.
+export function dispositionFingerprint(value) {
+  return value === undefined ? null : createHash('sha256').update(canonicalText(value)).digest('hex');
+}
+
+/**
+ * The snapshot producer must verify the event and the referenced disposition against King, including the
+ * event's attempt and the authority/content of the message. This pure validator cannot authenticate a
+ * snapshot. A release event by itself does not establish that a previous candidate was reconciled.
+ */
+function priorAttemptReason(row) {
+  if (!Number.isSafeInteger(row.attempt) || row.attempt < 0) return 'prior-attempt:invalid-attempt';
+  if (row.attempt === 0) return null;
+  const d = row.priorAttemptDisposition;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'prior-attempt:disposition-missing';
+  if (d.kind === 'candidate-preserved') return 'prior-attempt:candidate-preserved';
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const valid =
+    d.source === 'king-work-item-event' &&
+    d.code === row.code &&
+    (typeof d.workItemId === 'string' || Number.isSafeInteger(d.workItemId)) &&
+    String(d.workItemId) === String(row.id) &&
+    d.workItemId !== undefined &&
+    d.workItemId !== null &&
+    d.attempt === row.attempt &&
+    ['released', 'continuation-authorized'].includes(d.kind) &&
+    Number.isSafeInteger(d.eventId) &&
+    d.eventId > 0 &&
+    d.event === 'state_change' &&
+    ['Claimed', 'In progress'].includes(d.fromState) &&
+    d.toState === 'Proposed' &&
+    d.toOwner === null &&
+    typeof d.fromOwner === 'string' &&
+    uuid.test(d.fromOwner) &&
+    d.actorAgentId === d.fromOwner &&
+    typeof d.dispositionRef === 'string' &&
+    /^PEMSG-[1-9][0-9]*$/.test(d.dispositionRef);
+  return valid ? null : 'prior-attempt:disposition-unverified';
+}
+
 /**
  * The dependency list as it enters the digest. A list of only strings is exactly what it always was (the strings,
  * duplicates kept, sorted), so every digest already recorded for a well-formed snapshot is unchanged. Malformed
@@ -254,6 +294,9 @@ export function snapshotDigest(snapshot) {
         evidence: r.evidence ?? null,
         // Only when the snapshot says it: a snapshot without the field keeps the digest it always had.
         ...(r.evidenceComplete === undefined ? {} : { evidenceComplete: r.evidenceComplete }),
+        ...(r.priorAttemptDisposition === undefined
+          ? {}
+          : { priorAttemptDisposition: dispositionFingerprint(r.priorAttemptDisposition) }),
         dependencies: digestDependencies(r.dependencies),
       }))
       .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id))),
@@ -484,6 +527,11 @@ export function validateDispatch(snapshot) {
     }
 
     if (state === 'Proposed' && lane === 'dispatch') {
+      const priorReason = priorAttemptReason(row);
+      if (priorReason) {
+        lane = 'reconciliation';
+        reasons.push(priorReason);
+      }
       const evidence = String(row.evidence ?? '');
       // The source-only exception is granted only to evidence the snapshot says it carries WHOLE (PEWORK-405): a
       // window of a longer text, or a row that does not say, is never trusted to be a planning record.
