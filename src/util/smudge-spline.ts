@@ -28,7 +28,10 @@ export const SMUDGE_REFERENCE_TRAVEL = 0.05;
 /** Retention is capped here unless `infiniteCarry` is on, so a "100%" trail still fades eventually. */
 export const SMUDGE_MAX_RETENTION = 0.9995;
 
-/** Hard upper bound on emitted dabs. A pathological path widens the spacing instead of exhausting memory. */
+/**
+ * The default `maxDabs`, and the ceiling `emitStrokeDabsChecked` accepts for it. `emitStrokeDabs` treats it as a target,
+ * not a bound: a pathological path widens the spacing, but a curved path or the final endpoint dab can still exceed it.
+ */
 export const SMUDGE_MAX_DABS = 20000;
 
 export type DabWalkOptions = {
@@ -38,7 +41,10 @@ export type DabWalkOptions = {
   spacing?: number;
   /** Smallest allowed dab step in px. */
   minStep?: number;
-  /** Cap on the number of dabs. */
+  /**
+   * Target for the number of dabs. `emitStrokeDabs` only widens the step from the straight control-polygon length to
+   * approach it and can exceed it; `emitStrokeDabsChecked` enforces it.
+   */
   maxDabs?: number;
 };
 
@@ -123,7 +129,7 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
   const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (maxDabs - 1));
 
   // The historical walk: no cap on the emitted list beyond the spacing estimate above, no finiteness checks.
-  return walkDabs(control, dabStep, minStep, null) as Dab[];
+  return walkDabs(control, dabStep, minStep, null);
 };
 
 type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
@@ -133,12 +139,19 @@ type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
  * historical walk. With a strict cap it additionally refuses (returns a failure name, never a partial list) when the
  * next dab, or the final endpoint dab, would exceed `cap`, or when any geometry it computes is not finite.
  */
-const walkDabs = (
+function walkDabs(control: readonly StrokePoint[], dabStep: number, minStep: number, strict: null): Dab[];
+function walkDabs(
+  control: readonly StrokePoint[],
+  dabStep: number,
+  minStep: number,
+  strict: { cap: number }
+): Dab[] | WalkFailure;
+function walkDabs(
   control: readonly StrokePoint[],
   dabStep: number,
   minStep: number,
   strict: { cap: number } | null
-): Dab[] | WalkFailure => {
+): Dab[] | WalkFailure {
   const first = control[0];
   const second = control[1];
   const last = control[control.length - 1];
@@ -207,7 +220,7 @@ const walkDabs = (
   }
 
   return dabs;
-};
+}
 
 export type CheckedDabWalkOptions = DabWalkOptions;
 
@@ -231,8 +244,10 @@ const unsupported = (
 /**
  * `emitStrokeDabs` with the hard `maxDabs` cap actually enforced, for a caller that must not receive a stroke longer
  * than it budgeted. The historical function only WIDENS the step from the straight control-polygon length, so a curved
- * path (whose true arc is longer) or the final endpoint dab can still exceed `maxDabs`, and a non-finite option or a
- * coordinate whose lengths overflow can make the walk loop forever. This entry point instead:
+ * path (whose true arc is longer) or the final endpoint dab can still exceed `maxDabs`, and a coordinate whose lengths
+ * overflow makes the step infinite and the walk loop forever. A non-finite OPTION does not: the historical function
+ * replaces a non-finite diameter, spacing or minStep with a default, and a NaN or infinite `maxDabs` only changes or
+ * disables the widening. This entry point instead:
  * - validates every option it is given (a bad one is `invalid-options`, not silently replaced by a default);
  * - never returns more than `maxDabs` dabs, counting the final endpoint, and refuses a `maxDabs` above
  *   `SMUDGE_MAX_DABS` so the cap is also a bound on memory;

@@ -21,6 +21,11 @@
  *     (rollback to C for a refused and a thrown draw, and the next Undo going from C to B).
  *   - SCHEDULES: held publication (the navigation is parked at its publish step with an explicit gate, never a
  *     sleep), so a late completion of an older attempt arrives after a newer one has finished.
+ *   - GUARDS: the anchor is reused only while the attempt, cursor, branch and every history row still match, one
+ *     test per guard (each moves exactly the one thing that guard checks), and it is released on every way a
+ *     navigation can end (accepted, refused, cancelled, a throwing finalizer).
+ *   - CLEANUP: a failing cleanup step after an accepted paint is reported, never rolls the paint back, and does
+ *     not skip the steps after it.
  *
  * ORACLE KEPT. The pre-repair outcome (cursor 2, opacity 0.8, never painted) is the negative control: with the
  * anchor reuse removed (mutation in the card evidence) the CONTRACT cases fail with `[2, 2, 0.8]`.
@@ -40,6 +45,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as renderer from '../layer-renderer.ts';
 import * as storeModule from '../StoreContext.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { useHistory } from '../useHistory.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
@@ -286,6 +292,39 @@ function holdPublishes(count: number) {
   return held;
 }
 
+type Finalization = { token: { attemptId: number; historyIndex: number; branchRevision: number }; answer: boolean };
+
+/**
+ * Wraps the provider's finalizer so a test sees every call and its answer (the real finalizer still runs), and lets
+ * a test replace store members, e.g. a `clearPreviewLayers` that throws, or the finalizer itself.
+ */
+function observeFinalize(overrides: Record<string, unknown> = {}) {
+  const realUseStore = storeModule.useStore;
+  const finalizations: Finalization[] = [];
+  vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
+    const [state, dispatch] = realUseStore();
+    return [
+      {
+        ...state,
+        finalizeHistoryReplayPresentation: (token: Finalization['token']) => {
+          const answer = state.finalizeHistoryReplayPresentation(token as never);
+          finalizations.push({ token, answer });
+          return answer;
+        },
+        ...overrides,
+      },
+      dispatch,
+    ];
+  });
+  return finalizations;
+}
+
+const anchorOf = (p: Probe) => p().store.replayAnchor?.current ?? null;
+const pending = (p: Probe) => {
+  const s = p().store.getCurrentState();
+  return p().store.hasPendingHistoryReplayPresentation(s.documentId, s.documentRevision);
+};
+
 describe('held publication: an older attempt completes after a newer one', () => {
   it('B parked before paint, A refused, then B completes late: the store stays at C and B paints nothing', async () => {
     const held = holdPublishes(1);
@@ -377,6 +416,9 @@ describe('held publication: an older attempt completes after a newer one', () =>
       replaced.layers.L.opacity,
     ]);
     expect(spy).not.toHaveBeenCalled();
+    // The fenced attempt was cancelled, and cancelling releases the anchor (its rollback payload names the OLD document).
+    expect(anchorOf(p)).toBeNull();
+    expect(pending(p)).toBe(false);
     // The new document rolls back to ITS OWN state: the old document's anchor is not reused.
     draw('false');
     await act(async () => {
@@ -493,9 +535,218 @@ describe('the anchor is only reused while the world still matches the attempt it
   });
 });
 
+describe('the anchor is reused only while EACH guard holds (one test per guard)', () => {
+  /** Undo #1 (C to B) parked at its publish step: the store is at B and the anchor names the unpainted C rollback. */
+  async function parkedAtB() {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('false');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(anchorOf(p)).toMatchObject({ cursor: 2 });
+    return { p, held, spy, first };
+  }
+
+  /** A replay dispatched from outside the navigation: no attempt begins, so the parked attempt stays current. */
+  const externalReplay = (
+    p: Probe,
+    timeline: { entries: HistoryItem[]; cursor: number; branchRevision: number },
+    opacity: number
+  ) => {
+    const state = p().store.getCurrentState();
+    act(() =>
+      p().dispatch({
+        type: 'APPLY_HISTORY_REPLAY',
+        payload: {
+          updates: {
+            layers: { L: { ...state.layers.L, opacity } },
+            deletedLayers: state.deletedLayers,
+            activeLayerId: state.activeLayerId,
+            totalSize: state.totalSize,
+            documentFrame: state.documentFrame,
+            selections: state.selections,
+            activeSelectionId: state.activeSelectionId,
+          },
+          timeline,
+          preserveHasUnsavedChanges: true,
+        },
+      })
+    );
+  };
+
+  /** The refused Undo that follows: it must roll back to what the store held when IT started, not to the anchor's C. */
+  const refusedUndo = async (p: Probe) => {
+    await act(async () => {
+      await p().b.undo();
+    });
+  };
+
+  const releaseParked = async (parked: Awaited<ReturnType<typeof parkedAtB>>) => {
+    await act(async () => {
+      parked.held[0].release();
+      await parked.first;
+    });
+    expect(parked.spy).toHaveBeenCalledTimes(1); // only the second Undo ever reached the canvas
+  };
+
+  it('the attempt: when a newer attempt began without recording an anchor, the old anchor is not reused', async () => {
+    const parked = await parkedAtB();
+    const { p } = parked;
+    const before = p().store.getCurrentState();
+    act(() => void p().store.beginHistoryReplayPresentation(before.documentId, before.documentRevision));
+    expect(anchorOf(p)).toMatchObject({ attempt: expect.any(Number) });
+    await refusedUndo(p);
+    expect(view(p)).toEqual([2, 2, 0.8]); // B, where the second Undo started; not the anchor's C
+    await releaseParked(parked);
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+
+  it('the cursor: a replay that moved the cursor under the parked attempt is not rolled back to the anchor', async () => {
+    const parked = await parkedAtB();
+    const { p } = parked;
+    const state = p().store.getCurrentState();
+    externalReplay(p, { entries: state.history, cursor: 1, branchRevision: state.branchRevision }, 0.85);
+    expect(view(p)).toEqual([1, 1, 0.85]);
+    await refusedUndo(p);
+    expect(view(p)).toEqual([1, 1, 0.85]);
+    await releaseParked(parked);
+    expect(view(p)).toEqual([1, 1, 0.85]);
+  });
+
+  it('the branch: a replay that only moved the branch revision is not rolled back to the anchor', async () => {
+    const parked = await parkedAtB();
+    const { p } = parked;
+    const state = p().store.getCurrentState();
+    externalReplay(p, { entries: state.history, cursor: 2, branchRevision: state.branchRevision + 1 }, 0.85);
+    expect(p().store.getCurrentState().branchRevision).toBe(state.branchRevision + 1);
+    await refusedUndo(p);
+    const after = p().store.getCurrentState();
+    expect([after.historyIndex, after.branchRevision, after.layers.L.opacity]).toEqual([
+      2,
+      state.branchRevision + 1,
+      0.85,
+    ]);
+    await releaseParked(parked);
+  });
+
+  it('the length: a history truncated to a prefix of the anchor rows is not rolled back to the anchor', async () => {
+    const parked = await parkedAtB();
+    const { p } = parked;
+    const state = p().store.getCurrentState();
+    externalReplay(p, { entries: state.history.slice(0, 3), cursor: 2, branchRevision: state.branchRevision }, 0.85);
+    expect(p().store.getCurrentState().history).toHaveLength(3);
+    await refusedUndo(p);
+    const after = p().store.getCurrentState();
+    expect(after.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD']); // the anchor's C row did not come back
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([2, 0.85]);
+    await releaseParked(parked);
+  });
+
+  it('the rows: same length, cursor and branch but a different row object is not rolled back to the anchor', async () => {
+    const parked = await parkedAtB();
+    const { p } = parked;
+    const state = p().store.getCurrentState();
+    const rewritten = state.history.map((row) => (row.id === 'BD' ? { ...row, args: { opacity: 0.85 } } : row));
+    externalReplay(p, { entries: rewritten, cursor: 2, branchRevision: state.branchRevision }, 0.85);
+    await refusedUndo(p);
+    const after = p().store.getCurrentState();
+    expect(after.history.find((h) => h.id === 'BD')?.args).toEqual({ opacity: 0.85 }); // not the anchor's original row
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([2, 0.85]);
+    await releaseParked(parked);
+  });
+});
+
+describe('the anchor is released on every way a navigation ends', () => {
+  it('an accepted paint whose finalizer throws is cancelled, which releases the anchor', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    observeFinalize({
+      finalizeHistoryReplayPresentation: () => {
+        throw new Error('finalize failed');
+      },
+    });
+    const p = mount();
+    draw('ok');
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it('a navigation started from inside the post-paint cleanup rolls back to the accepted paint, not to the anchor it replaced', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let inner: Promise<void> | null = null;
+    const probe: { current?: Probe } = {};
+    observeFinalize({
+      clearPreviewLayers: () => {
+        inner ??= probe.current!().b.undo(); // starts while the first attempt is accepted but not yet finalized
+      },
+    });
+    const p = mount();
+    probe.current = p;
+    let draws = 0;
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation(() => (draws += 1) === 1); // the first is accepted
+    await act(async () => {
+      await p().a.undo(); // C to B, painted and accepted
+      await inner; // B to A, refused
+    });
+    expect(draws).toBe(2);
+    // The user saw B. A rollback to the anchor's C would restore a state the accepted paint had already replaced.
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+
+  it.each(['false', 'throw'] as const)(
+    'a refused draw (%s) is finalized once at the restored cursor, which releases the anchor and the attempt',
+    async (mode) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const finalizations = observeFinalize();
+      const p = mount();
+      draw(mode);
+      await act(async () => {
+        await p().a.undo();
+      });
+      expect(view(p)).toEqual([3, 3, 0.7]);
+      // Finalized at C (the restored cursor), not at B (the failed target): only then does the finalizer say yes.
+      expect(finalizations.map((f) => [f.token.historyIndex, f.answer])).toEqual([[3, true]]);
+      expect(anchorOf(p)).toBeNull();
+      expect(pending(p)).toBe(false);
+    }
+  );
+});
+
 describe('cleanup after an accepted paint cannot undo the accepted result', () => {
+  it('a throwing preview clear is reported, and the presentation is still finalized once and retired once', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const retire = vi.spyOn(DocumentPresentationScope.prototype, 'retireUnreferenced');
+    const finalizations = observeFinalize({
+      clearPreviewLayers: () => {
+        throw new Error('preview clear failed');
+      },
+    });
+    const p = mount();
+    draw('ok');
+    const retiredBefore = retire.mock.calls.length;
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(reported).toHaveBeenCalledWith(
+      expect.stringContaining('clearing the tool preview failed'),
+      expect.any(Error)
+    );
+    expect(finalizations).toHaveLength(1);
+    expect(finalizations[0]).toMatchObject({ token: { historyIndex: 2 }, answer: true });
+    expect(retire.mock.calls.length - retiredBefore).toBe(1);
+    expect(anchorOf(p)).toBeNull();
+    expect(pending(p)).toBe(false);
+  });
+
   it.each(['finalizeHistoryReplayPresentation', 'clearPreviewLayers'] as const)(
-    '%s throws after the draw was accepted: the navigation stays at A',
+    '%s throws after the draw was accepted: the Undo from C stays at B (cursor 2, opacity 0.8)',
     async (name) => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const realUseStore = storeModule.useStore;

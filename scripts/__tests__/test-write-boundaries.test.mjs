@@ -127,6 +127,11 @@ const REVIEWED = {
       'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd and write nothing.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
   },
+  'chat-search-symbol-terms.test.mjs': {
+    scope:
+      'In-memory SQLite fixtures for the Kilo, Codex and Copilot searches, plus one per-run temporary directory under /tmp (the rollout reader only opens files under the working directory, HOME or /tmp) holding three small rollout files, removed after the run; no process is spawned and no network is reached.',
+    patterns: `database-open:DatabaseSync:write-capable=4 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+  },
   'chat-search.test.mjs': {
     scope:
       'Search fixtures use per-test temporary directories and test-owned databases, including Codex rollout symlink guards.',
@@ -227,6 +232,11 @@ const REVIEWED = {
     scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
   },
+  'e2e-report-outcome.test.mjs': {
+    scope:
+      'Pure outcome-consistency helper driven by in-memory reports; the only filesystem access is a read of the committed e2e-skip-baseline-ci-reports.json fixture. No writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
@@ -271,6 +281,11 @@ const REVIEWED = {
     scope:
       'A short Vitest version subprocess runs through gated-command using the test runner PATH; it does not write shared state.',
     patterns: `subprocess:spawnSync=1`,
+  },
+  'git-operation-marker-status.test.mjs': {
+    scope:
+      'Marker probe cases run against an injected fake filesystem, plus disposable git repositories created only under unique OS temporary directories and removed after each test; git runs there with global and system config disabled and inherited GIT_* variables dropped; the one unlinkSync deletes MERGE_HEAD inside a fixture repository git directory to leave a lone AUTO_MERGE; two permission controls chmod that fixture git directory (modes 0400 and 0100) and a finally block restores it to 0700 before cleanup, and they return early when running as root or on win32; the probe under test only reads.',
+    patterns: `filesystem-write:rmSync=1 subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:unlinkSync=1 filesystem-write:chmodSync=2`,
   },
   'handoff-import-wiring.test.mjs': {
     scope: 'Import-wiring fixtures use unique OS temporary directories.',
@@ -357,6 +372,11 @@ const REVIEWED = {
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
     patterns: '',
   },
+  'e2e-spec-headless-policy.test.mjs': {
+    scope:
+      'Pure parsing of inline spec source strings; the corpus control only reads the repository e2e spec files and writes nothing, spawns nothing and touches no browser, network or environment.',
+    patterns: '',
+  },
   'evidence-redaction.test.mjs': {
     scope:
       'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
@@ -421,7 +441,7 @@ const REVIEWED = {
   },
   'repo-state-gate.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
-    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=2 subprocess:spawnSync=13`,
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=3 subprocess:spawnSync=13`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
@@ -547,6 +567,11 @@ const REVIEWED = {
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',
     patterns: '',
   },
+  'king-context-legacy-links.test.mjs': {
+    scope:
+      'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox and work item rows (including deep-frozen inputs to prove nothing is mutated); no filesystem, subprocess, environment, network or database access, and no King call is made.',
+    patterns: '',
+  },
   'process-identity.test.mjs': {
     scope:
       'Unit tests with mocked procfs and injected runners; the one real-runtime smoke test runs the lookup (read-only procfs or one bounded ps/PowerShell query) through an observer that only records what the runner returned, and nothing is written.',
@@ -574,7 +599,7 @@ const REVIEWED = {
   'task-start.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=8 subprocess:execFileSync=14`,
   },
   'ph-lock.test.mjs': {
     scope:

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -320,6 +321,71 @@ describe('task worktree provisioning', () => {
       expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('swapped');
       expect(repo.git('branch', '--list', 'task/swapped-*')).toBe('');
       expect(events).toEqual(['release']);
+    });
+
+    // The designation is the clone (commonDir), the checkout (mainGitDir, mainPath) and its identity marker; each
+    // part alone must make the second read stale, or "designation" quietly shrinks to whatever the other parts say.
+    it.each([
+      ['commonDir', (paths, elsewhere) => ({ ...paths, commonDir: elsewhere })],
+      ['mainGitDir', (paths, elsewhere) => ({ ...paths, mainGitDir: elsewhere })],
+      ['mainPath', (paths, elsewhere) => ({ ...paths, mainPath: elsewhere })],
+    ])('refuses when only the %s of the designation changes, and creates nothing', async (field, change) => {
+      const repo = createRepo();
+      // An existing, different directory, so a path comparison that resolves real paths still sees two places.
+      const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'ph-task-start-elsewhere-')));
+      roots.push(elsewhere);
+      const events = [];
+      let calls = 0;
+      await expect(
+        provisionTask({
+          cwd: repo.root,
+          slug: `swap-${field.toLowerCase()}`,
+          host: 'codex',
+          nativeChatId: null,
+          acquireLock: async () => lockOf(events),
+          resolveDesignation: (cwd) => {
+            calls += 1;
+            const paths = resolvePaths(cwd);
+            return calls === 1 ? paths : change(paths, elsewhere);
+          },
+          install: () => 'hooks installed',
+          installDeps: () => {},
+        })
+      ).rejects.toMatchObject({ code: 'ERR_STALE_DESIGNATION' });
+      expect(calls).toBe(2);
+      expect(repo.git('worktree', 'list', '--porcelain')).not.toContain('swap-');
+      expect(repo.git('branch', '--list', 'task/swap-*')).toBe('');
+      expect(events).toEqual(['release']);
+    });
+
+    it('re-reads the designation only after the main is made ready and the task container exists', async () => {
+      const repo = createRepo();
+      const containerRoot = join(repo.root, '.kilo');
+      const seenAtRead = [];
+      await expect(
+        provisionTask({
+          cwd: repo.root,
+          slug: 'late-recheck',
+          host: 'codex',
+          nativeChatId: null,
+          acquireLock: async () => lockOf([]),
+          resolveDesignation: (cwd) => {
+            // What ensureMainReady and its beforeFreeze container setup leave behind, as seen at each read.
+            seenAtRead.push({
+              container: existsSync(containerRoot),
+              frozen: freezeStatus({ cwd: repo.root, gitDir: repo.commonDir }),
+            });
+            const paths = resolvePaths(cwd);
+            return seenAtRead.length === 1 ? paths : { ...paths, mainIdentity: 'rotated-while-main-was-made-ready' };
+          },
+          install: () => 'hooks installed',
+          installDeps: () => {},
+        })
+      ).rejects.toMatchObject({ code: 'ERR_STALE_DESIGNATION' });
+      expect(seenAtRead).toHaveLength(2);
+      expect(seenAtRead[0].container).toBe(false); // the fixture starts without a task container
+      // The re-check is the second read, and it happens after the readiness work, not right after the first read.
+      expect(seenAtRead[1].container).toBe(true);
     });
 
     it('fails closed when the designation has no identity marker, before or after the lock', async () => {

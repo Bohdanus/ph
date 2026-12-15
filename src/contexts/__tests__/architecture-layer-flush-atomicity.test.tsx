@@ -28,6 +28,10 @@
  *     dispatch loop at the end of `commitDirtyTool` in `useLayer.ts`; plan and validate every edit before the first
  *     dispatch, or restore the previews and the pre-flush layer record when a later dispatch throws. The DESIRED case is
  *     an `it.fails`, so it turns red the day the loop is repaired and whoever repairs it removes the marker.
+ *   - PLANNING BASIS: each iteration plans against `getCurrentState()`, the store's synchronous live timeline, so the
+ *     second edit sees the row the first one just landed (entries, cursor, branch revision, a pruned redo suffix). The
+ *     BARRIER case reads the store at that moment but not what the planner is given; 'what each logical edit is planned
+ *     against' records the planner's own argument, so planning against the pre-flush state fails it.
  *   - Targets that went stale between staging and flush (layer removed, layer locked) are reachable and are refused one by
  *     one without disturbing the others.
  *   - A Filter Gallery draft is skipped by an unscoped flush (PEWORK-262) while a Brush edit staged beside it is committed.
@@ -47,7 +51,7 @@ import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
-import { TOOL_ACTION } from '../../util/constants.ts';
+import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 
 const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
 const planner = vi.hoisted(() => ({
@@ -223,6 +227,127 @@ describe('BARRIER between the two dispatches', () => {
     expect(mid.layers.a).not.toBe(before.layers.a);
     expect(mid.layers.b).not.toBe(before.layers.b);
     expect([mid.documentId, mid.documentRevision]).toEqual([before.documentId, before.documentRevision]);
+  });
+});
+
+describe('what each logical edit is planned against', () => {
+  /** The shape of the one argument `planHistoryAppend` takes, as far as these cases read it. */
+  type PlanInput = {
+    item: { layerId: string };
+    timeline: { entries: readonly { id: string; layerId: string }[]; cursor: number; branchRevision: number };
+    currentFrame: unknown;
+    currentLayer?: Layer;
+  };
+
+  it('plans the second edit against the live timeline the first row already extended, not the one the flush started from', async () => {
+    const { result } = setup({ a: makeLayer('a', 0), b: makeLayer('b', 1) }, 'a');
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+    });
+    const before = result.current.store.getCurrentState();
+    expect(before.history).toHaveLength(0);
+
+    const seen: { input: PlanInput; live: ReturnType<typeof result.current.store.getCurrentState> }[] = [];
+    planner.override = (real, ...args) => {
+      seen.push({ input: args[0] as PlanInput, live: result.current.store.getCurrentState() });
+      return real(...args);
+    };
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    await settle();
+
+    expect(seen.map(({ input }) => input.item.layerId)).toEqual(['a', 'b']);
+    const [first, second] = seen;
+    // The first edit is planned against the timeline the flush found.
+    expect(first!.input.timeline.entries).toHaveLength(0);
+    expect(first!.input.timeline.cursor).toBe(before.historyIndex);
+    expect(first!.input.timeline.branchRevision).toBe(before.branchRevision ?? 0);
+
+    // The second is planned when the first row has landed: the SAME entries, cursor and revision the store holds
+    // at that moment, which differ from the ones the flush started from. Planning it against the pre-flush
+    // timeline would hand the planner an empty timeline, and a stale cursor and revision for redo truncation.
+    const live = second!.live;
+    expect(live.history.map((entry) => entry.layerId)).toEqual(['a']);
+    expect(second!.input.timeline.entries).toBe(live.history);
+    expect(second!.input.timeline.entries.map((entry) => entry.layerId)).toEqual(['a']);
+    expect(second!.input.timeline.cursor).toBe(live.historyIndex);
+    expect(second!.input.timeline.cursor).toBe(0);
+    expect(second!.input.timeline.branchRevision).toBe(live.branchRevision ?? 0);
+    expect(second!.input.timeline.branchRevision).toBeGreaterThan(first!.input.timeline.branchRevision);
+    expect(second!.input.currentFrame).toEqual(live.documentFrame ?? frame);
+    expect(second!.input.currentLayer?.id).toBe('b');
+  });
+
+  it('with a redo row pending, the first row prunes it and the second edit is planned against the pruned timeline', async () => {
+    const layerA = makeLayer('a', 0);
+    const layerB = makeLayer('b', 1);
+    const { result } = setup({ a: layerA, b: layerB }, 'a');
+    // A legacy timeline [open, e1, e2] with the cursor on e1, so e2 is a redo row when the flush starts.
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'D',
+          history: [
+            {
+              id: 'open',
+              layerId: 'a',
+              actionName: OPEN_DOCUMENT_ACTION,
+              documentSource: { layers: { a: layerA, b: layerB }, size, frame },
+            },
+            { id: 'e1', layerId: 'a', actionName: RENAME_LAYER_ACTION, args: { name: 'one' } },
+            { id: 'e2', layerId: 'a', actionName: RENAME_LAYER_ACTION, args: { name: 'two' } },
+          ],
+          historyIndex: 1,
+          updates: {
+            layers: { a: layerA, b: layerB },
+            totalSize: { ...size },
+            documentFrame: frame,
+            activeLayerId: 'a',
+            hasImage: true,
+          },
+        },
+      });
+    });
+    act(() => {
+      result.current.layers.tempUpdateLayer({ id: 'a', toolArgs: brush(4) });
+      result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush(6) });
+    });
+    const before = result.current.store.getCurrentState();
+    expect(before.history.map((entry) => entry.id)).toEqual(['open', 'e1', 'e2']);
+    expect(before.historyIndex).toBe(1);
+
+    const seen: { input: PlanInput; live: ReturnType<typeof result.current.store.getCurrentState> }[] = [];
+    planner.override = (real, ...args) => {
+      seen.push({ input: args[0] as PlanInput, live: result.current.store.getCurrentState() });
+      return real(...args);
+    };
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    await settle();
+
+    expect(seen).toHaveLength(2);
+    // The first edit is planned against the timeline with the redo row still in it.
+    expect(seen[0]!.input.timeline.entries.map((entry) => entry.id)).toEqual(['open', 'e1', 'e2']);
+    expect(seen[0]!.input.timeline.cursor).toBe(1);
+    // By the second, the first row has replaced e2: the planner is told so, with the cursor on the new row.
+    const second = seen[1]!;
+    expect(second.input.timeline.entries).toBe(second.live.history);
+    expect(second.input.timeline.entries.map((entry) => entry.layerId)).toEqual(['a', 'a', 'a']);
+    expect(second.live.history.map((entry) => entry.id).slice(0, 2)).toEqual(['open', 'e1']);
+    expect(second.live.history.map((entry) => entry.id)).not.toContain('e2');
+    expect(second.input.timeline.cursor).toBe(2);
+    expect(second.input.timeline.branchRevision).toBe(second.live.branchRevision ?? 0);
+    expect(second.input.timeline.branchRevision).toBeGreaterThan(seen[0]!.input.timeline.branchRevision);
+    // The finished timeline is open, e1, then one row per logical edit.
+    expect(snapshot(result).rows.slice(2)).toEqual([
+      [TOOL_ACTION, 'a'],
+      [TOOL_ACTION, 'b'],
+    ]);
+    expect(snapshot(result).historyIndex).toBe(3);
   });
 });
 

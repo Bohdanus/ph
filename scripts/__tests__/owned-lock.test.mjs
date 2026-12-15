@@ -35,7 +35,10 @@ describe('acquireOwnedLock', () => {
     await acquireOwnedLock(file).then((l) => l.release());
     writeFileSync(file, '');
     expect(await acquireOwnedLock(file)).toMatchObject({ ok: false, holder: null });
-    expect((await acquireOwnedLock(file, { graceMs: -1 })).ok).toBe(true);
+    // "Old" by the clock the lock reads, not by a negative grace: on Windows a file's mtime can read a few ms AHEAD of
+    // Date.now(), so `graceMs: -1` left a just-written empty file held (CI run 49386006944, the empty-lock grace test).
+    const later = { graceMs: 10_000, now: () => Date.now() + 60_000 };
+    expect((await acquireOwnedLock(file, later)).ok).toBe(true);
   });
 
   it('an old lock held by a live process is never displaced; a dead one is', async () => {

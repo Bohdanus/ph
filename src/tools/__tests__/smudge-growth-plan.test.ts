@@ -161,6 +161,24 @@ describe('planSmudgeGrowth: literal geometry and bytes', () => {
     expect(at.kind).toBe('planned');
   });
 
+  it('an oversized region that is also wholly outside the layer is still the legacy renderer, not an identity (smudgeV2 checks the size first)', () => {
+    const far = { layer: { width: 10, height: 10 }, region: { x: 100, y: 100, width: 6000, height: 4001 } };
+    for (const flags of [
+      { sampleAllLayers: false, fingerPainting: false },
+      { sampleAllLayers: true, fingerPainting: false },
+      { sampleAllLayers: false, fingerPainting: true },
+    ]) {
+      expect(planSmudgeGrowth(base({ ...far, ...flags })), JSON.stringify(flags)).toMatchObject({
+        kind: 'unsupported',
+        code: 'legacy-fallback-oversized-region',
+        regionPixels: 24_006_000,
+      });
+    }
+    // The same far region exactly at the limit, with no flags, is the identity: the size check is what decided above.
+    const atLimit = planSmudgeGrowth(base({ ...far, region: { x: 100, y: 100, width: 6000, height: 4000 } }));
+    expect(atLimit).toMatchObject({ kind: 'identity', reason: 'region-outside-layer' });
+  });
+
   it('no region (the stroke is the identity) charges only a layer-size copy', () => {
     const result = planSmudgeGrowth(base({ region: null }));
     expect(result).toMatchObject({
@@ -246,8 +264,40 @@ describe('planSmudgeGrowth: proven final bounds (sameAsWork vs cropped output)',
       { left: -11, top: -10, right: 39, bottom: 39 }, // escapes the union on the left
       { left: -10, top: -10, right: 40, bottom: 39 }, // escapes on the right
       { left: -10.5, top: -10, right: 39, bottom: 39 },
+      // the same four on the vertical side, which the horizontal rows above do not exercise
+      { left: -10, top: 5, right: 39, bottom: 39 }, // does not contain row 0
+      { left: -10, top: -10, right: 39, bottom: 10 }, // does not reach the layer's bottom edge (31)
+      { left: -10, top: -11, right: 39, bottom: 39 }, // escapes the union at the top
+      { left: -10, top: -10, right: 39, bottom: 40 }, // escapes at the bottom
     ]) {
-      expect(planSmudgeGrowth(base({ finalBounds: fb }))).toMatchObject({
+      expect(planSmudgeGrowth(base({ finalBounds: fb })), JSON.stringify(fb)).toMatchObject({
+        kind: 'invalid',
+        code: 'invalid-final-bounds',
+      });
+    }
+  });
+
+  it('every side of finalBounds must be a safe integer even when the fraction would sit inside the allowed range', () => {
+    // Each value is inside the union and contains the layer once rounded, so only the integer check can refuse it.
+    for (const fb of [
+      { left: -9.5, top: -10, right: 39, bottom: 39 },
+      { left: -10, top: -9.5, right: 39, bottom: 39 },
+      { left: -10, top: -10, right: 38.5, bottom: 39 },
+      { left: -10, top: -10, right: 39, bottom: 38.5 },
+      { left: Number.NaN, top: -10, right: 39, bottom: 39 },
+      { left: -10, top: -10, right: Infinity, bottom: 39 },
+      { left: '-10', top: -10, right: 39, bottom: 39 },
+    ]) {
+      expect(planSmudgeGrowth(base({ finalBounds: fb as never })), JSON.stringify(fb)).toMatchObject({
+        kind: 'invalid',
+        code: 'invalid-final-bounds',
+      });
+    }
+  });
+
+  it('a finalBounds that is not an object is invalid-final-bounds, and a null one is not read as unreadable input', () => {
+    for (const fb of [null, 5, 'x', true]) {
+      expect(planSmudgeGrowth(base({ finalBounds: fb as never })), String(fb)).toMatchObject({
         kind: 'invalid',
         code: 'invalid-final-bounds',
       });
@@ -304,6 +354,11 @@ describe('planSmudgeGrowth: refusals and overflow', () => {
     ['layer fractional', base({ layer: { width: 5.5, height: 5 } }), 'invalid-layer'],
     ['layer NaN', base({ layer: { width: Number.NaN, height: 5 } }), 'invalid-layer'],
     ['region width 0', base({ region: { x: 0, y: 0, width: 0, height: 5 } }), 'invalid-region'],
+    ['region width negative', base({ region: { x: 0, y: 0, width: -5, height: 5 } }), 'invalid-region'],
+    ['region height 0', base({ region: { x: 0, y: 0, width: 5, height: 0 } }), 'invalid-region'],
+    ['region height negative', base({ region: { x: 0, y: 0, width: 5, height: -5 } }), 'invalid-region'],
+    ['region height fractional', base({ region: { x: 0, y: 0, width: 5, height: 2.5 } }), 'invalid-region'],
+    ['region not an object', base({ region: 5 as never }), 'invalid-region'],
     ['region fractional x', base({ region: { x: 0.5, y: 0, width: 5, height: 5 } }), 'invalid-region'],
     ['region Infinity y', base({ region: { x: 0, y: Infinity, width: 5, height: 5 } }), 'invalid-region'],
     ['flags not boolean', base({ sampleAllLayers: 1 as unknown as boolean }), 'invalid-flags'],

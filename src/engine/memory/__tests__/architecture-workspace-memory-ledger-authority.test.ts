@@ -71,6 +71,44 @@ describe('there is no direct settlement entry point', () => {
   });
 });
 
+describe('shadowing the reservation getters cannot desynchronise the counters', () => {
+  it('an own property on the instance, and a patched prototype getter, leave every settlement exact', () => {
+    // The ledger settles from the sizes it recorded when it granted the reservation, not from the public getters,
+    // which an instance can shadow and a prototype can patch (a settlement that read them subtracted 1 from 400).
+    const ledger = new WorkspaceMemoryLedger(10_000);
+    const r = ledger.reserve(400, 100);
+    Object.defineProperty(r, 'finalBytes', { value: 1 });
+    Object.defineProperty(r, 'peakExtraBytes', { value: 2 });
+    r.materialize('shadowed');
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 400, unmaterializedBytes: 0, headroomBytes: 0 });
+
+    const proto = Object.getOwnPropertyDescriptor(Reservation.prototype, 'finalBytes');
+    const protoPeak = Object.getOwnPropertyDescriptor(Reservation.prototype, 'peakExtraBytes');
+    try {
+      Object.defineProperty(Reservation.prototype, 'finalBytes', { get: () => 3, configurable: true });
+      Object.defineProperty(Reservation.prototype, 'peakExtraBytes', { get: () => 4, configurable: true });
+      const c = ledger.reserve(50, 20);
+      c.cancel();
+      expect(ledger.snapshot().cancelledBytes).toBe(70);
+      c.drain();
+      const f = ledger.reserve(60, 10);
+      f.fail();
+    } finally {
+      Object.defineProperty(Reservation.prototype, 'finalBytes', proto!);
+      Object.defineProperty(Reservation.prototype, 'peakExtraBytes', protoPeak!);
+    }
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: 400,
+      unmaterializedBytes: 0,
+      headroomBytes: 0,
+      cancelledBytes: 0,
+      openReservations: 0,
+    });
+  });
+});
+
 describe('patching the ledger cannot capture or replay a settlement', () => {
   /** Replace every method of the ledger and its prototype with a recorder, run `act`, then restore. */
   const spied = (ledger: WorkspaceMemoryLedger, act: () => void): unknown[][] => {
@@ -121,8 +159,13 @@ describe('patching the ledger cannot capture or replay a settlement', () => {
     const victim = ledger.reserve(400, 100);
     victim.cancel();
     const before = ledger.snapshot();
+    const foreign = new Reservation(ledger, 1, 0); // built over the real ledger, never granted by it
     const captured = spied(ledger, () => {
-      new Reservation(ledger, 1, 0).cancel.call(victim); // a foreign `this` cannot reach another reservation's state
+      // A `this` that is not the victim cannot reach the victim: a forged reservation is refused, and rebinding the
+      // prototype methods onto it changes nothing about the victim.
+      expect(codeOf(() => Reflect.apply(Reservation.prototype.cancel, foreign, []))).toBe('settled');
+      expect(codeOf(() => Reflect.apply(Reservation.prototype.fail, foreign, []))).toBe('settled');
+      expect(codeOf(() => Reflect.apply(Reservation.prototype.materialize, foreign, ['f']))).toBe('settled');
     }).flat();
     expect(captured).toEqual([]);
     expect(ledger.snapshot()).toEqual(before);
@@ -149,6 +192,27 @@ describe('forged and foreign reservations settle nothing', () => {
     expect(codeOf(() => orphan.cancel())).toBe('settled');
     expect(codeOf(() => orphan.materialize('x'))).toBe('settled');
     expect(codeOf(() => orphan.fail())).toBe('settled');
+  });
+
+  it('a reservation over a primitive, null or undefined is refused with a ledger error, not a TypeError', () => {
+    for (const notALedger of [undefined, null, 0, 'x', true, Symbol('s')]) {
+      const orphan = new Reservation(notALedger as unknown as WorkspaceMemoryLedger, 1, 0);
+      expect(
+        codeOf(() => orphan.cancel()),
+        String(notALedger)
+      ).toBe('settled');
+      expect(
+        codeOf(() => orphan.materialize('x')),
+        String(notALedger)
+      ).toBe('settled');
+      expect(
+        codeOf(() => orphan.fail()),
+        String(notALedger)
+      ).toBe('settled');
+    }
+    // A function is an object: `#open in` is simply false for it.
+    const fn = new Reservation((() => {}) as unknown as WorkspaceMemoryLedger, 1, 0);
+    expect(codeOf(() => fn.cancel())).toBe('settled');
   });
 
   it('a reservation settles only with the ledger that granted it', () => {

@@ -27,10 +27,13 @@
  * does import the ledger's checked arithmetic (PEWORK-274), a pure module, so every size product below is exact or refused.
  *
  * GEOMETRY BOUNDS (PEWORK-333). A spec is refused, before any buffer is allocated and before the caller's compressor is
- * called, when it cannot be a PNG at all (a side above 2^31 - 1, the format's limit) or when a size it implies is not a
- * safe integer or does not fit the byte envelope (`options.maxBytes`, by default the largest a spec within `maxPixels`
- * can need). A caller whose compressor returns more than the envelope is refused after the fact: the bytes it allocated
- * cannot be un-allocated, so the envelope bounds what THIS file builds, not what an external compressor does.
+ * called, when it cannot be a PNG at all (a side, or a `stored` stream, above 2^31 - 1, the format's limit) or when a
+ * size it implies is not a safe integer or does not fit the byte envelope (`options.maxBytes`, by default the largest
+ * a spec within `maxPixels` can need for its scanlines and its stored form). What a caller-supplied compressor returns
+ * is checked only after the fact, because the bytes it allocated cannot be un-allocated: against the envelope when the
+ * caller STATED `maxBytes`, and otherwise only against one PNG chunk (2^31 - 1), since a compressor may legitimately
+ * expand data past the stored size (level 0, Z_FIXED). So the envelope bounds what THIS file builds, and bounds an
+ * external compressor only when the caller asks it to.
  */
 import { LedgerError, checkedAdd, checkedMul } from './architecture-workspace-memory-ledger.ts';
 
@@ -54,8 +57,10 @@ export type FixtureOptions = Readonly<{
   /** Refuse a spec with more pixels than this. Default 1 048 576. */
   maxPixels?: number;
   /**
-   * The most bytes any one buffer this builds may have (the scanlines, a stored stream, the finished PNG; and what a
-   * `compress` callback may return). Default: the most a spec within `maxPixels` can need, so default behaviour is unchanged.
+   * The most bytes any one buffer this builds may have (the scanlines, a stored stream, the finished PNG). Default: the
+   * most a spec within `maxPixels` can need for those, so default behaviour is unchanged. What a `compress` callback
+   * returns is held to it only when it is stated here: by default a compressor may return more (it may expand past the
+   * stored size), up to one PNG chunk, 2^31 - 1 bytes.
    */
   maxBytes?: number;
 }>;

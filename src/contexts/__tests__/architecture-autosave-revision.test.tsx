@@ -36,10 +36,17 @@
  * GUARD COVERAGE (mutation run on `AutoSaveContext.tsx`, 12 Dec 2026). Each of these was removed in turn and a test
  * here (or in `AutoSaveContext.test.tsx`) failed: the key check in the queued write, the heal after a successful
  * write, the saveAgain flag, the generation guard on the stored-version mark, the acknowledgement guard, and the
- * generation and key terms of the write guards taken from both places they appear. Not killable, and why: the
- * post-encode copy of a guard alone (the queued copy repeats it), the `hasUnsavedWork` term (the dirty key already
- * encodes the unsaved flag and the text draft, so it adds nothing observable), and the hold check inside
- * `performAutosave` (the hold is only ever set at mount, and while it is set the effect schedules nothing).
+ * generation and key terms of the write guards taken from both places they appear. Each term of the QUEUED write
+ * guard (checkpoint 3) has its own killer, because the two terms are not interchangeable there: the key term is
+ * killed by the 'withdrawn to a still-dirty A' case (the generation is unchanged, only the key moved), the
+ * generation term by the 'second Save, even when its dirty key returns' case (B's dirty key is back, so only the
+ * bumped generation drops the write; without that term the writes are A, B, Bx). The 'replaced by a clean
+ * document' case pins none of the terms: the replacement bumps the generation, changes the key and is clean, so
+ * each of those drops the write by itself (it still passes with the generation and key terms both removed). Not
+ * killable, and why: the post-encode copy of a guard alone (the queued copy repeats it), the `hasUnsavedWork` term
+ * (the dirty key already encodes the unsaved flag and the text draft, so it adds nothing observable), and the hold
+ * check inside `performAutosave` (the hold is only ever set at mount, and while it is set the effect schedules
+ * nothing).
  *
  * NOT COVERED (each needs something this harness lacks): a real IndexedDB transaction and reload (browser test);
  * a real PSD encode (`psd-utils.test.ts`); the real store's provisional-state sequence (this file drives
@@ -369,7 +376,26 @@ describe('contract: a withdrawn state is not written before its transaction star
     expect(slotState()).toEqual(['Bx', 2]);
   });
 
-  it('checkpoint 3: B queued behind a clear is dropped when the document is replaced by a clean one (generation guard)', async () => {
+  it('checkpoint 3: a snapshot queued behind a clear is dropped after a second Save, even when its dirty key returns (generation guard)', async () => {
+    const p = await storedAThenB();
+    const clear = gate();
+    world.clearGates.push(clear);
+    await p.show('A', { hasUnsavedChanges: false }); // Save: the slot is being retired, the clear is held
+    await p.show('B', { hasUnsavedChanges: true });
+    await advance(11_000);
+    expect(savePsdMock).toHaveBeenCalledTimes(2); // B is encoded; its write is queued behind the held clear
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    await p.show('B', { hasUnsavedChanges: false }); // Save again: a new generation, a second clear queued behind B's write
+    await p.show('Bx', { hasUnsavedChanges: true }); // an edit that does not move the cursor: B's dirty key again
+    clear.release();
+    await flush();
+    await advance(30_000);
+    // The key term alone cannot tell the queued B snapshot from Bx; only the generation can.
+    expect(world.writes).toEqual(['A', 'Bx']);
+    expect(slotState()).toEqual(['Bx', 2]);
+  });
+
+  it('checkpoint 3: B queued behind a clear is dropped when the document is replaced by a clean one (generation and key guards both drop it)', async () => {
     const p = await storedAThenB();
     const clear = gate();
     world.clearGates.push(clear);

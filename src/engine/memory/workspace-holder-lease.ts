@@ -8,9 +8,11 @@
  * yet, so this is an API-level gap, not a demonstrated user-facing defect.
  *
  * WHAT THIS IS. A narrow adapter. Acquiring a holder takes exactly one reference through the ledger's own `adopt` or
- * `materialize` and returns an opaque `HolderLease`. `lease.release()` gives that one reference back exactly once; a
- * second, repeated or re-entrant call is a no-op. There is no second byte counter, no budget, no policy and no change to
- * the ledger: the ledger stays the only authority for bytes, sharing and cancellation.
+ * `materialize` and returns a small frozen `HolderLease` handle: its `bytes`, `released` and `state`, and `release()`. It
+ * neither keeps nor exposes the identity (which for the ledger is typically the decoded bitmap), so a lease that outlives
+ * its release cannot keep that object alive. `lease.release()` gives that one reference back exactly once; a second,
+ * repeated or re-entrant call is a no-op. There is no second byte counter, no budget, no policy and no change to the
+ * ledger: the ledger stays the only authority for bytes, sharing and cancellation.
  *
  * TWO WAYS IN.
  *  - `acquireHolder(ledger, identity, bytes)`: an allocation that already exists (the ledger's `adopt`).
@@ -35,8 +37,11 @@
  *    bypassed the leases (pinned by a test as a known limit; closing it needs a generation token in the ledger).
  *  - A lease cannot be transferred or split; ownership moves by acquiring a new lease and releasing the old one.
  *  - If the ledger no longer knows the identity, `release()` surfaces the ledger's `unknown-identity` error once and is a
- *    no-op afterwards. If the ledger's release throws a non-ledger defect the lease stays releasable (the reference may
- *    still be held), so a retry reaches the ledger again.
+ *    no-op afterwards. If the ledger's release throws anything else, WHAT IT DID IS UNKNOWN: the ledger may have given the
+ *    reference back before it threw. The lease then becomes `uncertain`: the first call rethrows that defect, every later
+ *    call throws `ReleaseUncertainError`, and the ledger is never asked again, because a second `release(identity)` after
+ *    an unknown effect could give back ANOTHER holder's reference. The hold is reported, not claimed freed; until the
+ *    caller reconciles it against the ledger's own snapshot it may be a leak, and a leak is the safer error.
  */
 import {
   LedgerError,
@@ -56,12 +61,36 @@ export type HolderLedger = Readonly<{
 export type ReservingLedger = HolderLedger &
   Readonly<{ tryReserve(finalBytes: number, peakExtraBytes?: number): TryReserveResult }>;
 
+/**
+ * `active` holds one reference; `releasing` is inside the ledger call; `released` gave it back (or the ledger said it no
+ * longer knew the identity); `uncertain` means the ledger call threw something that does not say whether it took effect.
+ */
+export type HolderState = 'active' | 'releasing' | 'released' | 'uncertain';
+
+/** A release whose effect on the ledger is unknown, and which will therefore never be retried. */
+export class ReleaseUncertainError extends Error {
+  /** The bytes this lease stood for: what may still be counted as held. */
+  readonly bytes: number;
+  constructor(bytes: number, options?: { cause?: unknown }) {
+    super(
+      `the ledger release of a ${bytes}-byte holder threw before it said whether it took effect; it was not retried, ` +
+        'and the hold is reported, not claimed freed',
+      options
+    );
+    this.name = 'ReleaseUncertainError';
+    this.bytes = bytes;
+  }
+}
+
 export type HolderLease = Readonly<{
-  identity: AllocationIdentity;
   bytes: number;
-  /** True once `release` has been called (or is in progress). */
+  /** True once `release` was called and the ledger did not leave the outcome unknown (also while the call is in progress). */
   readonly released: boolean;
-  /** Give back this lease's one reference. Idempotent and re-entrancy safe; throws only if the ledger no longer knows the identity or fails. */
+  readonly state: HolderState;
+  /**
+   * Give back this lease's one reference. Idempotent and re-entrancy safe. A ledger `unknown-identity` error surfaces once;
+   * any other throw from the ledger makes the lease `uncertain` (that throw once, then `ReleaseUncertainError`).
+   */
   release(): void;
 }>;
 
@@ -75,23 +104,37 @@ export type Refusal = Readonly<{
 export type AcquireResult = Readonly<{ ok: true; lease: HolderLease }> | Refusal;
 
 function makeLease(ledger: HolderLedger, identity: AllocationIdentity, bytes: number): HolderLease {
-  let state: 'idle' | 'releasing' | 'released' = 'idle';
+  let state: HolderState = 'active';
+  // Dropped as soon as the lease is spent, whatever the outcome: nothing may ask the ledger again, so nothing needs it.
+  let held: AllocationIdentity | undefined = identity;
+  let failure: unknown;
   return Object.freeze({
-    identity,
     bytes,
     get released() {
-      return state !== 'idle';
+      return state === 'releasing' || state === 'released';
+    },
+    get state() {
+      return state;
     },
     release() {
-      if (state !== 'idle') return;
+      if (state === 'uncertain') throw new ReleaseUncertainError(bytes, { cause: failure });
+      if (state !== 'active') return;
       // Marked BEFORE the call: a re-entrant release can never reach the ledger a second time.
       state = 'releasing';
+      const target = held as AllocationIdentity;
+      held = undefined;
       try {
-        ledger.release(identity);
+        ledger.release(target);
       } catch (error) {
-        // A LedgerError (unknown-identity) is raised before the ledger changes anything, so there is nothing to retry;
-        // anything else is a defect and the reference may still be held, so the lease stays releasable.
-        state = error instanceof LedgerError ? 'released' : 'idle';
+        if (error instanceof LedgerError) {
+          // Raised before the ledger changes anything (unknown identity): nothing was taken and nothing can be retried.
+          state = 'released';
+        } else {
+          // Anything else says nothing about whether the reference was given back. Never ask again: a second release of
+          // this identity could give back another holder's reference. Report the hold; do not guess a compensation.
+          state = 'uncertain';
+          failure = error;
+        }
         throw error;
       }
       state = 'released';

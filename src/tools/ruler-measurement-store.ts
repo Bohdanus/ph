@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import type { Size } from '../contexts/general-types.ts';
+import type { DocumentFrame } from '../contexts/document-frame.ts';
 import type { RulerMeasurement } from './ruler.ts';
 
 /**
@@ -22,14 +22,14 @@ import type { RulerMeasurement } from './ruler.ts';
  * **Scope of the value.** It outlives the tool area's mount, because Adobe's own sentence is
  * "If your document has an existing measuring line, selecting the Ruler tool causes it to be
  * displayed" — a line that vanished on every tool switch could never satisfy that. It is dropped
- * when the document's frame SIZE changes instead, which is the cheapest signal available for "this
- * is a different document" and also covers a crop, whose line would otherwise be measured against
- * an origin that has moved.
+ * when the DOCUMENT or its FRAME changes instead: another document id (File New and Open make a new
+ * one, so a same-size document is still a different document) or another frame x, y, width or
+ * height (a crop, a canvas resize, an origin that has moved). See `syncRulerFrame`.
  */
 const NO_MEASUREMENT: RulerMeasurement | null = null;
 
 let current: RulerMeasurement | null = NO_MEASUREMENT;
-let frameSize = '';
+let frameKey = '';
 let listeners: readonly (() => void)[] = [];
 
 const emit = () => {
@@ -50,17 +50,24 @@ export const setRulerMeasurement = (measurement: RulerMeasurement | null): void 
 /** Adobe's `Clear` in the tool options bar: "To remove the line", click Clear. */
 export const clearRulerMeasurement = (): void => setRulerMeasurement(null);
 
+/** Which document, and which frame of it, a measuring line was drawn on. */
+export type RulerFrameIdentity = Readonly<{ documentId: string }> & DocumentFrame;
+
 /**
- * Drops a line that belongs to a document this size cannot be showing.
+ * Drops a line that belongs to a document or a frame that is no longer the one on screen.
  *
- * Called from the tool area with the current frame size on every paint. A size that has not
- * changed is the overwhelmingly common case, so the comparison is a string compare and the
- * subscribers are not woken.
+ * Called from the tool area with the current identity whenever it changes. The line is kept only
+ * while the document id, the frame origin (x, y) and the frame size are all unchanged: a same-size
+ * File New or Open has another id, a crop or origin shift moves x or y, a resize changes the size.
+ * The sync runs only while the tool area is mounted, so the id is also what stops a line drawn on
+ * one document being shown on a different, same-sized one after the tool was hidden in between;
+ * the same document coming back keeps its own line. An unchanged identity is the overwhelmingly
+ * common case, so the comparison is a string compare and the subscribers are not woken.
  */
-export const syncRulerFrameSize = (size: Size): void => {
-  const key = `${size.width}x${size.height}`;
-  if (key === frameSize) return;
-  frameSize = key;
+export const syncRulerFrame = (frame: RulerFrameIdentity): void => {
+  const key = JSON.stringify([frame.documentId, frame.x, frame.y, frame.width, frame.height]);
+  if (key === frameKey) return;
+  frameKey = key;
   if (current === NO_MEASUREMENT) return;
   current = NO_MEASUREMENT;
   emit();
@@ -69,7 +76,7 @@ export const syncRulerFrameSize = (size: Size): void => {
 /** Test seam: the whole module state, so a test can start from a known line. */
 export const resetRulerMeasurementForTest = (): void => {
   current = NO_MEASUREMENT;
-  frameSize = '';
+  frameKey = '';
   listeners = [];
 };
 

@@ -142,6 +142,31 @@ export function readCubeFile(bytes: Uint8Array, limits: CubeFileLimits = {}): Cu
 
 const CHUNK_FLOATS = 16384;
 
+/**
+ * The domain is two tuples of exactly three finite numbers with max above min on every channel, the
+ * contract `parseCubeLut` enforces. It is checked tuple by tuple BEFORE the six numbers are laid out in
+ * the header: flattened, a min of two and a max of four numbers would hash as a legal domain.
+ */
+function assertDomainTuples(domainMin: unknown, domainMax: unknown): void {
+  const isTuple = (tuple: unknown): tuple is readonly number[] => {
+    if (tuple === null || typeof tuple !== 'object' || (tuple as { length?: unknown }).length !== 3) return false;
+    // Indexed, not iterated: a hole in a sparse array is a missing number, not an undefined one to skip.
+    for (let i = 0; i < 3; i++) {
+      // Number.isFinite does not coerce, so a string, null or hole is refused with NaN and Infinity.
+      if (!Number.isFinite((tuple as ArrayLike<unknown>)[i])) return false;
+    }
+    return true;
+  };
+  if (!isTuple(domainMin) || !isTuple(domainMax)) {
+    throw new RangeError('LUT domain must be two tuples of exactly three finite numbers');
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    if (!(domainMax[axis]! > domainMin[axis]!)) {
+      throw new RangeError('LUT domain max must be greater than min on every channel');
+    }
+  }
+}
+
 /** `sha256:` + SHA-256 of the canonical byte form described at the top of this file. */
 export function lutContentId(lut: Lut3D): string {
   const { size, domainMin, domainMax, data } = lut;
@@ -149,6 +174,7 @@ export function lutContentId(lut: Lut3D): string {
     throw new RangeError(`LUT size must be an integer from ${MIN_LUT3D_SIZE} to ${MAX_LUT3D_SIZE}`);
   }
   if (data.length !== size * size * size * 3) throw new RangeError('LUT data length does not match its size');
+  assertDomainTuples(domainMin, domainMax);
 
   const header = new Uint8Array(56);
   const view = new DataView(header.buffer);
@@ -156,7 +182,6 @@ export function lutContentId(lut: Lut3D): string {
   view.setUint16(4, 1, true);
   view.setUint16(6, size, true);
   [...domainMin, ...domainMax].forEach((value, i) => {
-    if (!Number.isFinite(value)) throw new RangeError('LUT domain must be finite');
     view.setFloat64(8 + i * 8, value === 0 ? 0 : value, true); // -0 is 0
   });
 

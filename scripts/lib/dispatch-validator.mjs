@@ -13,7 +13,7 @@
  *     version?: string,                 // free label for the snapshot
  *     now: string,                      // ISO time: the only clock; the module reads none
  *     phase?: 'dispatch' | 'closure',   // dispatch (default): hard + decision edges gate; closure adds verification
- *     rows: [{ code, id, state, ownerAgentId?, attempt?, claimedUntil?, evidence?, dependencies: string[] }],
+ *     rows: [{ code, id, state, ownerAgentId?, attempt?, claimedUntil?, evidence?, evidenceComplete?, dependencies: string[] }],
  *     classification?: { 'FROM>TO': 'hard' | 'related' | 'decision' | 'verification' },   // default hard
  *     partialReceipts?: [{ code, slice, acceptedBy: string[] }],   // an explicit, slice-matched partial completion
  *     knownShas?: string[]              // commits known to be on the canonical branch, to spot stale receipts
@@ -25,7 +25,19 @@
  *  - A `Proposed` row that already carries landed-looking evidence (a commit id) is the RECONCILIATION lane: it
  *    is reported, not dispatched. With `knownShas`, a receipt that is not on the canonical branch is also flagged.
  *    Any 9-40 character hex word counts, an all-digit CI run id included: a false positive only keeps a row out of
- *    dispatch (fails closed), which is the safe direction.
+ *    dispatch (fails closed), which is the safe direction. Hex words are matched in either case and compared in lower
+ *    case. One closed exception (PEWORK-405): evidence that is, as a whole, a known source-only planning record
+ *    (links to the known repositories' `blob/<40 hex>/<path>` plus the fixed planning phrases, see
+ *    `isSourceOnlyRecord`) names the source a card was planned against, not a delivery, so its commit does not count.
+ *    The exception needs the row's `evidenceComplete: true`, which the snapshot query sets only for evidence it sent
+ *    whole; a row that says `false` (a window of a longer text) or says nothing is held exactly as before and gets the
+ *    reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`. Mixed, extended or unrecognized
+ *    evidence is held exactly as before.
+ *    Fail-closed holds only for that false-positive direction. A miss is NOT closed: a commit named by an abbreviation
+ *    shorter than 9 characters (git's default is 7) or as a 41+ character hex run is not seen, and such a row stays in
+ *    the dispatch lane. The evidence test is a guard against offering landed work again, not proof that a Proposed row
+ *    is undelivered; widening it changes which cards are parked (the test "the evidence test sees hex words of 9 to 40
+ *    characters in either case" pins today's range).
  *  - Only `hard` edges order and gate. A `decision` edge must be Done before dispatch; a `verification` edge only
  *    gates the closure phase; `related` never gates. Unclassified edges are `hard`: unknown stays strict.
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
@@ -34,6 +46,10 @@
  *  - A hard dependency that is not Done blocks, unless an explicit partial receipt names that dependency, a
  *    non-empty slice, and this very row in `acceptedBy`.
  *  - A row in a hard cycle (a strongly connected component of more than one row, or a self-loop) is blocked.
+ *  - Identity defects are reported on the row that has them. A duplicated CODE removes the row from the graph (it is
+ *    not a dependency target at all, so the token is unknown). A duplicated or missing row ID keeps the row in the
+ *    graph, but its `Done` is never trusted: a dependent that would be satisfied only by such a row is blocked with
+ *    `unusable-dependency:<code>:<defects>`, never silently released.
  *
  * OUTPUT is fully deterministic: rows sorted by code (prefix, then number), every list sorted, no timestamps of
  * its own, and a sha256 digest of the canonical input so a result can be tied to the snapshot it came from.
@@ -45,7 +61,41 @@ import { createHash } from 'node:crypto';
 export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verification']);
 export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
 
-const SHA = /\b[0-9a-f]{9,40}\b/g;
+const SHA = /\b[0-9a-f]{9,40}\b/gi;
+
+/**
+ * PEWORK-405: the evidence of a card that was only PLANNED against a source file names that file by an immutable link,
+ * `https://github.com/<repo>/blob/<40 hex>/<path>[#Lnn[-Lnn]]`, and says nothing was implemented or run. The commit in
+ * such a link is the version of the file that was read, not a delivery, so it must not hold a clean card back.
+ *
+ * Recognition is WHOLE-RECORD and closed, never a per-URL exemption: the entire evidence text (whitespace collapsed)
+ * has to be one of the known shapes below, built from nothing but links to the two known repositories and the fixed
+ * planning phrases. Anything else, however small (another sentence, a second commit, a numeric run id, a link to
+ * another repository, a query string, a `..` segment, a claim that something was implemented or tested), is not
+ * recognized and every 9-40 character hex word in it counts as before, so it is held in the reconciliation lane.
+ *
+ *   Exact source <link>[ ; <link>]... ; static source reasoning[ and executed arithmetic counterexample]; <tail>[.]
+ *     <tail> = "no test execution in this planning pass" | "actual focused source tests required"
+ *   <link>[ ; <link>]...                                  (a bare source pin that says nothing else)
+ */
+const SOURCE_LINK =
+  String.raw`https://github\.com/(?:Bohdanus/ph|drguz69/lightshopy\.com)/blob/[0-9a-f]{40}/` +
+  String.raw`(?:(?!\.{1,2}(?![A-Za-z0-9_.@+-]))[A-Za-z0-9_.@+-]+/)*` +
+  String.raw`(?!\.{1,2}(?![A-Za-z0-9_.@+-]))[A-Za-z0-9_.@+-]+` +
+  String.raw`(?:#L[1-9][0-9]{0,6}(?:-L[1-9][0-9]{0,6})?)?`;
+const SOURCE_LINKS = `${SOURCE_LINK}(?: ; ${SOURCE_LINK})*`;
+const SOURCE_ONLY_RECORD = new RegExp(
+  `^(?:Exact source ${SOURCE_LINKS} ; static source reasoning(?: and executed arithmetic counterexample)?; ` +
+    `(?:no test execution in this planning pass|actual focused source tests required)\\.?|${SOURCE_LINKS})$`
+);
+/** A record this long is never a planning pin; refusing it early also bounds the work of the pattern. */
+const MAX_SOURCE_RECORD_CHARS = 2000;
+
+/** Whether the whole of `text` is a recognized source-only planning record (see above). Non-strings are not. */
+export function isSourceOnlyRecord(text) {
+  if (typeof text !== 'string' || text.length > MAX_SOURCE_RECORD_CHARS) return false;
+  return SOURCE_ONLY_RECORD.test(text.replace(/\s+/g, ' ').trim());
+}
 
 /** Order codes by prefix text, then by the number after the last '-' (PEWORK-9 before PEWORK-10). */
 export function compareCodes(a, b) {
@@ -61,6 +111,9 @@ export function compareCodes(a, b) {
 }
 
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+
+/** Code-unit order, the same on every host. `localeCompare` follows the process locale, so it must not decide an order. */
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function fail(message) {
   throw new TypeError(`dispatch-validator: ${message}`);
@@ -199,15 +252,17 @@ export function snapshotDigest(snapshot) {
         attempt: r.attempt ?? null,
         claimedUntil: r.claimedUntil ?? null,
         evidence: r.evidence ?? null,
+        // Only when the snapshot says it: a snapshot without the field keeps the digest it always had.
+        ...(r.evidenceComplete === undefined ? {} : { evidenceComplete: r.evidenceComplete }),
         dependencies: digestDependencies(r.dependencies),
       }))
-      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id))),
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id))),
     classification: Object.fromEntries(
       Object.entries(snapshot.classification ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
     ),
     partialReceipts: [...(snapshot.partialReceipts ?? [])]
       .map((p) => ({ code: p.code, slice: p.slice, acceptedBy: [...(p.acceptedBy ?? [])].sort() }))
-      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.slice).localeCompare(String(b.slice))),
+      .sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.slice), String(b.slice))),
     knownShas: [...(snapshot.knownShas ?? [])].sort(),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -294,6 +349,16 @@ function graphOf(codes, edgeList, keep) {
   return edges;
 }
 
+/**
+ * Whether the hard graph has no cycle once the edges whose `from>to` key is in `demoted` stop being hard. Exported so the
+ * check itself can be tested: with deltas chosen by code order it is true by construction, and a check that is true
+ * for every input would go unnoticed.
+ */
+export function hardGraphAcyclicWithout(codes, edgeList, demoted) {
+  const after = graphOf(codes, edgeList, (e) => e.kind === 'hard' && !demoted.has(edgeKey(e.from, e.to)));
+  return cyclicComponents(stronglyConnectedComponents(codes, after), after).length === 0;
+}
+
 /** The typed edge deltas that would make the hard graph acyclic: hard edges that point to a later code, inside a cycle. */
 function proposeDeltas(codes, edgeList, hardCycles) {
   const inCycle = new Map();
@@ -314,9 +379,7 @@ function proposeDeltas(codes, edgeList, hardCycles) {
   }
   deltas.sort((a, b) => compareCodes(a.from, b.from) || compareCodes(a.to, b.to));
   const demoted = new Set(deltas.map((d) => edgeKey(d.from, d.to)));
-  const after = graphOf(codes, edgeList, (e) => e.kind === 'hard' && !demoted.has(edgeKey(e.from, e.to)));
-  const stillCyclic = cyclicComponents(stronglyConnectedComponents(codes, after), after);
-  return { deltas, hardAcyclicAfterDeltas: stillCyclic.length === 0 };
+  return { deltas, hardAcyclicAfterDeltas: hardGraphAcyclicWithout(codes, edgeList, demoted) };
 }
 
 /** Validate a snapshot; see the file header. Pure: the same input always gives the same output. */
@@ -328,7 +391,8 @@ export function validateDispatch(snapshot) {
   const receipts = snapshot.partialReceipts ?? [];
   const knownShas = snapshot.knownShas ? new Set(snapshot.knownShas) : null;
 
-  // Identity: duplicate codes and row ids are reported on every row that shares them; such a row is never usable.
+  // Identity: duplicate codes and row ids are reported on every row that shares them. A duplicate code makes the row
+  // unusable (it leaves the graph); a duplicate or missing id keeps it, but its Done never satisfies a dependent.
   const byCode = new Map();
   const byId = new Map();
   const rowDefects = new Map();
@@ -420,10 +484,19 @@ export function validateDispatch(snapshot) {
     }
 
     if (state === 'Proposed' && lane === 'dispatch') {
-      const receiptsFound = [...String(row.evidence ?? '').matchAll(SHA)].map((m) => m[0]);
+      const evidence = String(row.evidence ?? '');
+      // The source-only exception is granted only to evidence the snapshot says it carries WHOLE (PEWORK-405): a
+      // window of a longer text, or a row that does not say, is never trusted to be a planning record.
+      const completeness =
+        row.evidenceComplete === true ? 'complete' : row.evidenceComplete === false ? 'truncated' : 'unknown';
+      const sourceOnly = isSourceOnlyRecord(evidence);
+      const trusted = sourceOnly && completeness === 'complete';
+      // Hex words are compared in lower case: git prints them so, and a receipt typed in capitals is still a receipt.
+      const receiptsFound = trusted ? [] : [...evidence.matchAll(SHA)].map((m) => m[0].toLowerCase());
       if (receiptsFound.length > 0) {
         lane = 'reconciliation';
         reasons.push('proposed-with-landed-evidence');
+        if (sourceOnly && !trusted) reasons.push(`source-only-record-not-trusted:evidence-${completeness}`);
         if (knownShas) {
           const unknown = [...new Set(receiptsFound)].filter(
             (s) => ![...knownShas].some((k) => k.startsWith(s) || s.startsWith(k))
@@ -448,7 +521,12 @@ export function validateDispatch(snapshot) {
         const done = dep.state === 'Done';
         if (e.kind === 'related') continue;
         if (e.kind === 'verification' && phase === 'dispatch') continue;
-        if (done) continue;
+        if (done) {
+          // A Done row whose own identity is defective (a shared or missing row id) is not trusted as satisfied.
+          const identity = [...(rowDefects.get(dep) ?? [])].sort();
+          if (identity.length > 0) reasons.push(`unusable-dependency:${e.to}:${identity.join('+')}`);
+          continue;
+        }
         if (e.kind === 'decision') {
           reasons.push(`unresolved-decision:${e.to}(${dep.state})`);
           continue;
@@ -493,7 +571,7 @@ export function validateDispatch(snapshot) {
       });
     }
   }
-  unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || String(a.id).localeCompare(String(b.id)));
+  unplaced.sort((a, b) => compareCodes(String(a.code), String(b.code)) || compareText(String(a.id), String(b.id)));
 
   const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hardCycles);
   const manifest = order.filter((c) => rows.find((r) => r.code === c)?.eligible);

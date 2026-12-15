@@ -202,14 +202,105 @@ jobs:
           fi
           echo "All $(git ls-files '*.ts' '*.tsx' | wc -l | tr -d ' ') tracked TypeScript files are type-checked by some project."
 
-      - name: Test
-        run: npm run test -- --coverage
-
       - name: Flood-fill scaling guard
         run: npm run test:performance
 
+      - name: Build
+        run: npm run build
+
+  # The app unit tests, split across four runners so the job stays far inside its time limit as the suite grows
+  # (one runner needed about 26 of its 30 minutes and timed out in pinned run 49413371145). Each shard runs its
+  # slice with v8 coverage and writes a blob report; the coverage floors cannot be judged on a slice, so they are
+  # zeroed here on the command line and enforced once, on the merged result, by `unit-coverage` below.
+  unit-tests:
+    name: Unit tests (shard ${{ matrix.shard }}/4)
+    needs: validate-dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test shard
+        run: >-
+          npm run test --
+          --coverage
+          --coverage.thresholds.lines=0
+          --coverage.thresholds.functions=0
+          --coverage.thresholds.branches=0
+          --coverage.thresholds.statements=0
+          --shard=${{ matrix.shard }}/4
+          --reporter=blob
+          --outputFile=vitest-reports/blob-${{ matrix.shard }}.json
+
+      - name: Upload shard report
+        # `always()` for the reason the `e2e` job's report upload states in full: a supersession is a cancellation,
+        # so `!cancelled()` would throw the evidence away in exactly that case.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-blob-${{ github.run_id }}-attempt-${{ github.run_attempt }}-shard-${{ matrix.shard }}
+          path: vitest-reports/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Merges the four shard reports and enforces the app coverage floors in vitest.config.ts on the whole suite. It
+  # runs no test itself: a missing or short shard fails here, because the merged total then falls under the floors
+  # (and `unit-tests` has already failed).
+  unit-coverage:
+    name: Unit coverage floors
+    needs: [validate-dispatch, unit-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: unit-blob-${{ github.run_id }}-attempt-${{ github.run_attempt }}-shard-*
+          path: vitest-reports
+          merge-multiple: true
+
+      - name: Merge reports and enforce the coverage floors
+        shell: bash
+        run: |
+          set -euo pipefail
+          shards="$(find vitest-reports -name 'blob-*.json' | wc -l | tr -d ' ')"
+          [[ "$shards" == "4" ]] || { echo "::error::expected 4 shard reports, found $shards"; exit 1; }
+          npm run test -- --merge-reports=vitest-reports --coverage
+
       - name: Upload app coverage
-        # The `Test` step above enforces the app coverage floors in vitest.config.ts.
+        # The merge step above enforces the app coverage floors in vitest.config.ts.
         # This artifact preserves the report so coverage changes that remain above
         # those floors are reviewable after
         # the run. `reportOnFailure` keeps partial results available for failures.
@@ -229,9 +320,6 @@ jobs:
             coverage/
           retention-days: 7
           if-no-files-found: error
-
-      - name: Build
-        run: npm run build
 
   # The blocking gate for everything under e2e/.
   #
@@ -758,7 +846,8 @@ jobs:
   # in parallel; this small job propagates any failure into the same check that
   # branch protection already uses, including Windows unit tests and the cross-shard skip baseline.
   ci:
-    needs: [validate-dispatch, ci-checks, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
+    # prettier-ignore
+    needs: [validate-dispatch, ci-checks, unit-tests, unit-coverage, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -767,6 +856,8 @@ jobs:
         env:
           VALIDATE_DISPATCH_RESULT: ${{ needs.validate-dispatch.result }}
           CI_CHECKS_RESULT: ${{ needs.ci-checks.result }}
+          UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
+          UNIT_COVERAGE_RESULT: ${{ needs.unit-coverage.result }}
           E2E_UNIT_RESULT: ${{ needs.e2e-unit.result }}
           WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
@@ -776,6 +867,8 @@ jobs:
           set -euo pipefail
           [[ "$VALIDATE_DISPATCH_RESULT" == "success" ]] || { echo "::error::Source validation ended with $VALIDATE_DISPATCH_RESULT"; exit 1; }
           [[ "$CI_CHECKS_RESULT" == "success" ]] || { echo "::error::CI checks ended with $CI_CHECKS_RESULT"; exit 1; }
+          [[ "$UNIT_TESTS_RESULT" == "success" ]] || { echo "::error::Unit tests ended with $UNIT_TESTS_RESULT"; exit 1; }
+          [[ "$UNIT_COVERAGE_RESULT" == "success" ]] || { echo "::error::Unit coverage floors ended with $UNIT_COVERAGE_RESULT"; exit 1; }
           [[ "$E2E_UNIT_RESULT" == "success" ]] || { echo "::error::E2E unit checks ended with $E2E_UNIT_RESULT"; exit 1; }
           [[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]] || { echo "::error::Windows platform tests ended with $WINDOWS_PLATFORM_TESTS_RESULT"; exit 1; }
           [[ "$E2E_RESULT" == "success" ]] || { echo "::error::Cross-platform E2E ended with $E2E_RESULT"; exit 1; }

@@ -14,9 +14,10 @@ not run the full unit suite, full Playwright suite, or push gate on this machine
 The full required pipeline runs on the public `Bohdanus/ph` mirror with standard
 GitHub-hosted runners. Standard runner minutes are free for public repositories;
 artifact storage has a separate account allowance and may incur charges above it.
-Open or update a PR targeting mirror `main`, then inspect its GitHub Actions checks. The command
-`npm run test:e2e:mirror -- --full` dispatches the full Playwright suite only; it
-does not run every CI job. See [E2E-MIRROR.md](E2E-MIRROR.md).
+Open or update a PR targeting mirror `main`, then inspect its GitHub Actions checks. The
+`npm run test:e2e:mirror -- --full` command dispatches the full `ci.yml` workflow
+for the source SHA.
+Use `--spec <file>` for one focused E2E run. See [E2E-MIRROR.md](E2E-MIRROR.md).
 
 The existing `e2e` EC2 host can run `npm run test:ec2:unit` or
 `npm run test:ec2:unit:commit -- <full-sha-or-local-branch>` for the unit and
@@ -141,17 +142,21 @@ drop.
 ### Windows / WSL test execution
 
 **Do not run `npm run test` (full unit suite) on Windows or WSL.** The suite
-contains ~13,600 tests and takes 2+ hours due to process spawn overhead,
-file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+is unsupported there: past runs encountered process-spawn overhead, file-locking
+(`EPERM`), missing POSIX utilities, and CRLF-sensitive fixtures. This guidance
+does not assert a current test count or runtime estimate.
 
 **Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
 
-- Push to a branch and let GitHub Actions run the full `ci` workflow
-- Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
-- For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
+- Open or update a PR targeting mirror `main`, or use
+  `npm run test:e2e:mirror -- --full` for the full `ci.yml` workflow
+- Use `npm run test:e2e:mirror -- --spec <file>` for one focused Playwright spec
+- For local iteration, run one focused test file through the shared queue:
+  `npm run test -- src/path/to/specific.test.ts`
 
-The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook; it still runs the full suite on push.
+The pre-push hook runs the full suite by default; do not trigger it on Windows
+or WSL. For focused local validation, use the queued command above. It does not
+replace full CI.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
@@ -386,7 +391,12 @@ contributors with repository write access as trusted workflow authors.
 - `validate-dispatch`: verifies manual mirror dispatches use `Bohdanus/ph` and a
   full commit SHA, then passes that exact SHA to every checkout. Automatic runs
   use the event SHA.
-- `ci-checks`: lint, typecheck, TS-project coverage assertion, unit tests, build.
+- `ci-checks`: lint, typecheck, TS-project coverage assertion, flood-fill scaling guard, build.
+- `unit-tests`: the app unit tests in four shards (`vitest --shard=N/4`), each with v8 coverage written as a blob
+  report. The coverage floors are zeroed on the command line here because a slice cannot meet them.
+- `unit-coverage`: downloads the four blob reports, merges them (`vitest --merge-reports --coverage`) and enforces
+  the coverage floors in `vitest.config.ts` on the whole suite; fails unless exactly four reports arrived. It runs
+  no test. Why shards and not a longer budget: one runner took about 26 of its 30 minutes and timed out.
 - `e2e-unit`: e2e helper tests and coverage.
 - `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
   Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
@@ -416,7 +426,7 @@ contributors with repository write access as trusted workflow authors.
   use `LOCALAPPDATA`.
 - `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
   their per-platform skipped-test identities with `e2e/skip-baseline.json`.
-- `ci`: lightweight summary check that fails unless `ci-checks`, `e2e-unit`,
+- `ci`: lightweight summary check that fails unless `ci-checks`, `unit-tests`, `unit-coverage`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
   existing `ci` status context.
@@ -505,13 +515,14 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
   so a run's machine-readable result survives it. A run through the wrapper writes
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
-- **The latest recorded full headless run passed; its machine-specific result is
-  in `e2e/OPEN_PROBLEMS.md`.** The Photopea round-trip is the only unconditional `test.skip` because
-  it needs an external service. The other `test.skip(...)` calls are conditional on a
-  runtime capability (for example WebGPU), platform or device pixel ratio, and one that
-  skips on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. The three-viewport viewport-drawing pixel assertion is active
-  again with its exact derived bound and no retries; its historical failure and verification
-  status are in `TEST-FLAKES.md` §12.
+- Full headless-run reports in `e2e/OPEN_PROBLEMS.md` are dated observations,
+  not a current pass claim. Consult CI for the commit being evaluated. The
+  Photopea round-trip is the only unconditional external-service skip. Other
+  `test.skip()` calls are conditional on runtime capability (for example
+  WebGPU), platform or device pixel ratio. CI skips are tracked in the reviewed
+  skip baseline. The three-viewport viewport-drawing pixel assertion is active
+  again with its exact derived bound and no retries; its historical failure and
+  verification status are in `TEST-FLAKES.md` §12.
 - The CI skip baseline check recombines the JSON reports from all three platforms
   and both shards before comparing them with `e2e/skip-baseline.json`. Each reviewed
   skip must appear exactly once per platform; adding or removing one requires a

@@ -160,6 +160,34 @@ describe('the importer decision is unchanged', () => {
     expect(checkPngHeader(view)).toEqual({ kind: 'ok', width: 640, height: 480 });
   });
 
+  it("reads the declared size of an oversized header from the view's own bytes, not from the bytes before it", () => {
+    // Only the `invalid` outcomes that mean "too large" read the declared size back through a DataView of
+    // their own (the `png` outcome carries its size). They are a width or height past the specification's
+    // 2^31 - 1 and a legal header whose raster is not a safe integer; the first shape is the `png` control.
+    // A DIFFERENT valid header sits before the view in the same buffer, so a DataView that ignores the
+    // view's offset reports that header's size.
+    const shapes = [
+      ['over the pixel budget', 100_000_001, 1],
+      ['a width past 2^31 - 1', 2 ** 31, 7],
+      ['a height past 2^31 - 1', 7, 2 ** 32 - 1],
+      ['a raster that is not a safe integer', 2 ** 31 - 1, 2 ** 31 - 1],
+    ] as const;
+    const before = makeHeader(1111, 2222);
+    for (const [label, width, height] of shapes) {
+      const header = makeHeader(width, height);
+      const expected = { kind: 'too-large', width, height };
+      const padded = Uint8Array.from([...before, 9, 9, 9, ...header, 5, 5]);
+      const offset = before.length + 3;
+      const view = padded.subarray(offset, offset + header.length);
+      expect(view.byteOffset, label).toBe(offset);
+      expect(view.buffer.byteLength, label).toBeGreaterThan(view.byteLength);
+
+      expect(checkPngHeader(header), label).toEqual(expected);
+      expect(checkPngHeader(view), `${label} through an offset view`).toEqual(expected);
+      expect(checkPngHeader(view), label).toEqual(oldDecision(view));
+    }
+  });
+
   it('the pixel limit is inclusive: exactly 100,000,000 pixels opens, one more does not, in every aspect ratio', () => {
     expect(MAX_CREATABLE_DOCUMENT_PIXELS).toBe(100_000_000);
     for (const [w, h] of [

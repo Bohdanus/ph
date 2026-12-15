@@ -15,6 +15,7 @@ import {
   buildDeliveryReceipt,
   DELIVERY_RECEIPT_SCHEMA,
   isFullSha,
+  oneLineReason,
   renderDeliveryReceipt,
 } from '../lib/delivery-receipt.mjs';
 
@@ -206,6 +207,33 @@ describe('endpoints: what cannot be established is unverified, never a pass and 
       isAncestor: () => null,
     });
     expect(r.delivery.status).toBe('delivered');
+  });
+
+  describe('a tip whose ancestry is only half answered is unverified, never guessed as diverged', () => {
+    const origin = (oracle) =>
+      receipt({ observed: { local: seen(C), origin: seen(E), mirror: seen(C) }, isAncestor: oracle });
+
+    it('the candidate is known NOT to be in the tip, but whether the tip precedes it cannot be told', () => {
+      const r = origin((ancestor, descendant) => (ancestor === C && descendant === E ? false : null));
+      expect(r.endpoints.origin.state).toBe('unverified');
+      expect(r.endpoints.origin.reason).toMatch(/could not be determined/);
+    });
+
+    it('the tip is known NOT to precede the candidate, but whether it contains it cannot be told', () => {
+      const r = origin((ancestor, descendant) => (ancestor === E && descendant === C ? false : null));
+      expect(r.endpoints.origin.state).toBe('unverified');
+    });
+
+    it('an oracle that throws is the same: unverified', () => {
+      const r = origin(() => {
+        throw new Error('bad object');
+      });
+      expect(r.endpoints.origin.state).toBe('unverified');
+    });
+
+    it('when BOTH directions are answered false the tips really are diverged', () => {
+      expect(origin(() => false).endpoints.origin.state).toBe('diverged');
+    });
   });
 });
 
@@ -475,6 +503,122 @@ describe('CI: a named result is proven only on a revision that is or contains th
     expect(r.ci.results[0].status).toBe('passed');
     expect(r.proof).toBe('incomplete');
     expect(r.missing.map((m) => m.obligation)).toEqual(['origin', 'mirror']);
+  });
+});
+
+describe('CI: a newer red run of the same revision is shown next to the pass', () => {
+  const pass = (id, revision = C) => run(id, revision, [['CI checks']]);
+  const fail = (id, revision = C) => run(id, revision, [['CI checks', 'failure']], { conclusion: 'failure' });
+  const result = (runs) => receipt({ ci: ci(runs) });
+
+  it('keeps the pass as the best evidence, and names the newer failed run on the same revision', () => {
+    const r = result([pass('100'), fail('101')]);
+    expect(r.ci.results[0]).toMatchObject({
+      status: 'passed',
+      runId: '100',
+      newerFailedRun: { runId: '101', conclusion: 'failure', testedSha: C },
+    });
+    expect(r.warnings).toEqual([
+      expect.objectContaining({
+        obligation: 'CI checks',
+        warning: 'newer-failed-run',
+        passedRunId: '100',
+        failedRunId: '101',
+      }),
+    ]);
+    expect(r.proof).toBe('delivered-and-proven'); // the pass is still real; the warning is what the reader must not miss
+    expect(renderDeliveryReceipt(r)).toMatch(/WARNING: a newer run 101 of the same revision failed/);
+  });
+
+  it('is order-independent: the run list may arrive newest first', () => {
+    expect(result([fail('101'), pass('100')]).warnings).toHaveLength(1);
+  });
+
+  it('an OLDER red run, followed by a green one, is not a warning', () => {
+    const r = result([fail('99'), pass('100')]);
+    expect(r.warnings).toEqual([]);
+    expect(r.ci.results[0].newerFailedRun).toBeUndefined();
+  });
+
+  it('reports the newest of several newer failures', () => {
+    expect(result([pass('100'), fail('101'), fail('105'), fail('103')]).ci.results[0].newerFailedRun.runId).toBe('105');
+  });
+
+  it('compares run ids as numbers, not as text (9 is older than 10), and tolerates leading zeros', () => {
+    expect(result([pass('9'), fail('10')]).warnings).toHaveLength(1);
+    expect(result([pass('10'), fail('9')]).warnings).toEqual([]);
+    expect(result([pass('100'), fail('0101')]).warnings).toHaveLength(1);
+    expect(result([pass('0101'), fail('100')]).warnings).toEqual([]);
+    expect(result([pass('100'), fail('0099')]).warnings).toEqual([]); // 99 is older than 100 although '0099' is longer
+    expect(result([pass('0099'), fail('100')]).warnings).toHaveLength(1);
+  });
+
+  it('ids that cannot be ordered never produce a warning', () => {
+    expect(result([pass('abc'), fail('abd')]).warnings).toEqual([]);
+    expect(result([pass('100'), { ...fail('101'), id: null }]).warnings).toEqual([]);
+  });
+
+  it('a red run of ANOTHER revision does not contradict the pass: not a descendant, and not a different descendant either', () => {
+    expect(result([pass('100'), fail('101', E)]).warnings).toEqual([]); // unrelated: not even qualifying evidence
+    expect(result([pass('100'), fail('101', D)]).warnings).toEqual([]); // a later tip that contains C failed, C itself passed
+  });
+
+  it('only a pass is annotated: when the best evidence is itself a failure there is nothing to contrast', () => {
+    const r = result([fail('100'), fail('101')]);
+    expect(r.ci.results[0].status).toBe('failed');
+    expect(r.ci.results[0].newerFailedRun).toBeUndefined();
+    expect(r.warnings).toEqual([]);
+  });
+
+  it('a newer run that is cancelled or pending is not a failure', () => {
+    const cancelled = run('101', C, [['CI checks', 'cancelled']], { conclusion: 'cancelled' });
+    const pending = run('102', C, [['CI checks', null, 'in_progress']], { status: 'in_progress', conclusion: null });
+    expect(result([pass('100'), cancelled, pending]).warnings).toEqual([]);
+  });
+
+  it('is reported per required name', () => {
+    const second = run('201', C, [['audit']]);
+    const secondRed = run('202', C, [['audit', 'failure']], { conclusion: 'failure' });
+    const r = receipt({ ci: ci([pass('100'), fail('101'), second, secondRed], ['CI checks', 'audit']) });
+    expect(r.warnings.map((w) => w.obligation).sort()).toEqual(['CI checks', 'audit']);
+  });
+});
+
+describe('CI: why CI could not be read is a single safe line', () => {
+  const unavailable = (reason) =>
+    receipt({ ci: ci([], ['CI checks'], { access: 'unavailable', unavailableReason: reason }) });
+
+  it('is carried into the receipt and rendered, and every required name stays unavailable', () => {
+    const r = unavailable('gh api repos/a/b/actions/runs failed (exit 1): gh: Not Found (HTTP 404)');
+    expect(r.ci.access).toBe('unavailable');
+    expect(r.ci.unavailableReason).toMatch(/Not Found \(HTTP 404\)/);
+    expect(r.ci.results[0]).toMatchObject({ name: 'CI checks', status: 'unavailable' });
+    expect(r.proof).toBe('incomplete');
+    expect(renderDeliveryReceipt(r)).toMatch(/ci: unavailable - gh api repos\/a\/b\/actions\/runs failed/);
+  });
+
+  it('strips control characters and line breaks, redacts token-shaped text and is bounded', () => {
+    const hostile = `line one\nline two\u001b[31m\u0007 ghp_${'a'.repeat(30)} github_pat_${'B'.repeat(30)} ${'x'.repeat(400)}`;
+    const reason = unavailable(hostile).ci.unavailableReason;
+    expect(reason).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(reason).not.toMatch(/ghp_a|github_pat_B/);
+    expect(reason).toContain('[redacted-token]');
+    expect(reason.length).toBeLessThanOrEqual(200);
+  });
+
+  it('is omitted when there is no usable text, and ignored when CI was readable', () => {
+    for (const nothing of [undefined, null, '', '   \n\t ', 42, {}]) {
+      expect(unavailable(nothing).ci).not.toHaveProperty('unavailableReason');
+    }
+    const direct = receipt({ ci: ci([run('1', C, [['CI checks']])], ['CI checks'], { unavailableReason: 'stale' }) });
+    expect(direct.ci).not.toHaveProperty('unavailableReason');
+  });
+
+  it('oneLineReason: collapses whitespace, keeps ordinary text, honours the limit', () => {
+    expect(oneLineReason('  a \n b\t\tc  ')).toBe('a b c');
+    expect(oneLineReason('abcdef', 3)).toBe('abc');
+    expect(oneLineReason('')).toBeNull();
+    expect(oneLineReason(undefined)).toBeNull();
   });
 });
 
@@ -798,6 +942,84 @@ describe('scripts/delivery-receipt.mjs', () => {
       }
       expect(endpoints.length).toBeGreaterThan(0);
       expect(endpoints.every((endpoint) => /^repos\/a\/b\/actions\/runs/.test(endpoint))).toBe(true);
+    });
+
+    describe('a repository the observer cannot read still gets a receipt', () => {
+      const git = (args) =>
+        args[0] === 'ls-remote'
+          ? { status: 0, stdout: `${C}\trefs/heads/main`, stderr: '' }
+          : args[0] === 'rev-parse'
+            ? { status: 0, stdout: C, stderr: '' }
+            : { status: 0, stdout: '', stderr: '' };
+      const notFound = new Error(
+        'gh api repos/a/b/actions/runs?head_sha=x&per_page=100 failed (exit 1): gh: Not Found (HTTP 404)'
+      );
+      const go = (getJson, extra = ['--json']) => {
+        const sink = lines();
+        const code = main([...base, '--github', 'a/b', '--require', 'CI checks', ...extra], {
+          git,
+          getJson,
+          now: at,
+          out: sink.write,
+        });
+        return { code, out: sink.out };
+      };
+
+      it('a 404 on the first request: exit 0, git half intact, CI unavailable with the reason, nothing thrown', () => {
+        const { code, out } = go(() => {
+          throw notFound;
+        });
+        expect(code).toBe(0);
+        const parsed = JSON.parse(out[0]);
+        expect(parsed.delivery.status).toBe('delivered');
+        expect(parsed.ci.access).toBe('unavailable');
+        expect(parsed.ci.unavailableReason).toMatch(/Not Found \(HTTP 404\)/);
+        expect(parsed.ci.results).toEqual([expect.objectContaining({ name: 'CI checks', status: 'unavailable' })]);
+        expect(parsed.proof).toBe('incomplete');
+      });
+
+      it('a failure part way (the list answered, one run did not) drops the partial runs: unavailable, never "missing"', () => {
+        const { out } = go((endpoint) => {
+          if (endpoint.includes('?head_sha=')) return { total_count: 1, workflow_runs: [{ id: 7 }] };
+          throw notFound;
+        });
+        const parsed = JSON.parse(out[0]);
+        expect(parsed.ci.access).toBe('unavailable');
+        expect(parsed.ci.results[0].status).toBe('unavailable');
+        expect(parsed.ci.results[0].status).not.toBe('missing');
+      });
+
+      it('a missing gh, an unauthenticated gh and a thrown non-Error all end the same way', () => {
+        for (const failure of [
+          new Error('gh CLI not found on PATH; install it from https://cli.github.com and authenticate it'),
+          new Error('gh is not authenticated. Run gh auth login'),
+          'a plain string',
+        ]) {
+          const { code, out } = go(() => {
+            throw failure;
+          });
+          expect(code).toBe(0);
+          expect(JSON.parse(out[0]).ci.access).toBe('unavailable');
+        }
+      });
+
+      it('the text rendering prints the reason on its own line', () => {
+        const { out } = go(() => {
+          throw notFound;
+        }, []);
+        expect(out[0]).toMatch(/ci CI checks: unavailable/);
+        expect(out[0]).toMatch(/ci: unavailable - gh api repos\/a\/b\/actions\/runs/);
+      });
+
+      it('a readable repository is untouched by the guard: access stays direct and there is no reason', () => {
+        const { out } = go((endpoint) => {
+          if (endpoint.includes('?head_sha=')) return { total_count: 0, workflow_runs: [] };
+          throw new Error('not reached');
+        });
+        const parsed = JSON.parse(out[0]);
+        expect(parsed.ci.access).toBe('direct');
+        expect(parsed.ci).not.toHaveProperty('unavailableReason');
+      });
     });
 
     it('works fully offline from an observations file, with an ancestry table, and starts no git and no gh', () => {

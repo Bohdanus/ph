@@ -126,7 +126,7 @@ export type GrowthPlan =
         union: UnionRect;
         regionBytes: number;
         workBytes: number;
-        /** `proven`: the output is the work canvas. `not-reused`: a second canvas. `possible`: a bound was charged. */
+        /** `proven-reused`: the output is the work canvas. `proven-separate`: a second canvas of the final size. `bounded`: an upper bound was charged. */
         outputCanvas: 'proven-reused' | 'proven-separate' | 'bounded';
       }>);
 

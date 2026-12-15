@@ -164,7 +164,14 @@ function assertPolicy(policy: ExportMemoryPolicy): void {
   }
 }
 
-const mib = (bytes: number): string => `${Math.ceil(bytes / (1024 * 1024)).toLocaleString('en-US')} MiB`;
+const MIB = 1024 * 1024;
+/**
+ * The two figures of a refusal are rounded in opposite directions on purpose: what is needed up, what is available down.
+ * Rounding both up let `needed > available` print as "needs an estimated 2 MiB and 2 MiB is available". With this
+ * pair a refusal always shows a larger need than availability, because ceil(n) > floor(a) whenever n > a.
+ */
+const mibUp = (bytes: number): string => `${Math.ceil(bytes / MIB).toLocaleString('en-US')} MiB`;
+const mibDown = (bytes: number): string => `${Math.floor(bytes / MIB).toLocaleString('en-US')} MiB`;
 
 function refuseSize(width: number, height: number): never {
   throw new ExportMemoryRefusal(
@@ -244,23 +251,28 @@ export type ExportMemoryLease = Readonly<{
   release(): void;
 }>;
 
+/**
+ * `bytes` is what the ledger was just asked for and `held` what this export already holds (0 for its first
+ * reservation). `needed` and `available` are always about the WHOLE export: the full peak, and what it could hold in all
+ * (its own bytes plus what is free), so a refused growth and a refused first reservation report the same thing.
+ */
 function refusalFor(
   result: Extract<TryReserveResult, { ok: false }>,
   width: number,
   height: number,
-  bytes: number
+  bytes: number,
+  held: number
 ): ExportMemoryRefusal {
-  const needed = result.needed ?? bytes;
+  const needed = held + (result.needed ?? bytes);
+  const available = held + (result.available ?? 0);
   const text =
     result.code === 'over-budget'
-      ? `This image (${width} x ${height}) is too large to export on this device: saving needs an estimated ${mib(needed)} of memory and ${mib(result.available ?? 0)} is available. This is an estimate and the real need can be higher. Close other photos or reduce the export size, then try again. Your image, history and export settings are unchanged.`
+      ? `This image (${width} x ${height}) is too large to export on this device: saving needs an estimated ${mibUp(needed)} of memory and ${mibDown(available)} is available. This is an estimate and the real need can be higher. Close other photos or reduce the export size, then try again. Your image, history and export settings are unchanged.`
       : `This image (${width} x ${height}) cannot be exported: its memory need cannot be computed.`;
   return new ExportMemoryRefusal(
     result.code === 'over-budget' ? 'over-budget' : result.code === 'invalid-size' ? 'invalid-size' : 'overflow',
     text,
-    result.code === 'over-budget'
-      ? { needed, ...(result.available !== undefined ? { available: result.available } : {}) }
-      : {}
+    result.code === 'over-budget' ? { needed, ...(result.available !== undefined ? { available } : {}) } : {}
   );
 }
 
@@ -304,7 +316,7 @@ export function reserveExportMemory(
   let released = false;
   const take = (bytes: number, w: number, h: number) => {
     const result = policy.ledger.tryReserve(0, bytes);
-    if (!result.ok) throw refusalFor(result, w, h, bytes);
+    if (!result.ok) throw refusalFor(result, w, h, bytes, held);
     reservations.push(result.reservation);
     held += bytes;
   };
