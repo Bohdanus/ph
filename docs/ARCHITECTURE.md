@@ -84,53 +84,39 @@ implementation boundary and does not duplicate the migration contract.
 commit, so count it with `wc -l src/contexts/StoreContext.tsx` rather than
 trusting a figure stored here.
 
-- `reducer(state: StoreData, action: Action)`, wired by
+- `reducer(state: StoreData, action: StoreAction)`, wired by
   `useReducer(reducer, initialState)`.
-- `Action` is a local union of **29** types, with `StoreDispatch` exported beside
-  it. Count them with `sed -n '/^export type Action =$/,/CLEAR_SELECTIONS/p' src/contexts/StoreContext.tsx | grep -cE "^  \| (\{|ReorderLayersAction)"`.
-- **`StoreAction`, not `Action`, is 31.** The union split into `Action` (public),
-  `InternalAction` (`PUBLISH_RUNTIME_PRESENTATION`, `ADOPT_LAYER_BITMAPS`) and
-  `StoreAction = Action | InternalAction`, with `PublicAction` an alias of
-  `Action`; `StoreDispatch` dispatches `PublicAction`, so neither internal type is
-  consumer-dispatchable.
-- **The reducer has 31 arms, and every one of the `StoreAction` 31 is named.** The
-  census is exhaustive over the union rather than over `Action`, so two arms exist
-  only to be written down: `ADOPT_LAYER_BITMAPS`, which the dispatcher registers
-  and returns without forwarding in its own `dispatchAction()` branch and which the
-  reducer therefore never receives, and `SET_ORIGINAL_IMAGE`, a public action with
-  no production writer and no `StoreData` field to write. Both return the state
-  unchanged, which is what the reducer's `default: return state` gave them. The
-  `default` is now a `never` guard, so an action type added without an arm is a
-  typecheck error instead of a dispatch that quietly does nothing. So the 31 arms
-  cover `StoreAction`'s 31 kinds and the `Action` **29** is the public subset.
-  `sed -n '/^function reducer(/,/^}/p' src/contexts/StoreContext.tsx | grep -cE "^    case '"` is
-  the arm count, and `StoreContext.boundary-gates.test.ts` pins the set against the
-  union.
-- **The dispatcher is not the reducer.** `dispatchAction()` intercepts seven
-  types, named in `INTERCEPTED_STORE_ACTION_TYPES`, and the rest take an explicit
-  default at the top of the chain: one `reducer()` call outside React, so a
-  second dispatch in the same batch is decided against the state the first one
-  produced, then one `rawDispatch`. The seven are `PROMOTE_LAYER_PRESENTATIONS`,
-  `ADOPT_LAYER_BITMAPS`, `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`,
-  `COMMIT_DOCUMENT_EDIT`, `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`. An assertion
-  at the end of the chain types the narrowed `action.type` as the complement of
-  that list, so a branch and its name cannot drift apart.
+- `Action` is the public union of **34** kinds, with `StoreDispatch` exported beside
+  it. `InternalAction` has **3** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
+  `ADOPT_LAYER_BITMAPS` and `SET_DURABLE_PRESENTATION`. The reducer accepts
+  `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
+  `StoreDispatch` dispatches `PublicAction`.
+- **The reducer has 37 case arms**, covering the public and internal kinds. The
+  dispatcher registers `ADOPT_LAYER_BITMAPS` and returns without forwarding it.
+  `SET_ORIGINAL_IMAGE` is a public typed no-op with no production writer or
+  corresponding store field. The reducer's `never` guard makes missing arms a
+  typecheck error.
+- **The dispatcher intercepts ten kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
+  `PROMOTE_LAYER_PRESENTATIONS`, `ADOPT_LAYER_BITMAPS`,
+  `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`, `COMMIT_DOCUMENT_EDIT`,
+  `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
+  `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`. Its default calls `reducer()`
+  outside React against the current state before `rawDispatch`, so a second
+  dispatch in the same batch sees the first transition.
 
-`StoreData` has 35 top-level fields: seven refs, four imperative
-handles, five file/image fields, one tool field, three layer fields, five selection
-fields, eight history fields and two colours. The seven refs are the five
-`RefObject`s the type's `// refs` block opens with plus `currentArgs` and
-`previewLayers`, which are ref objects too — the two a five-ref count drops. Re-derive with
-`sed -n '/^export type StoreData = {/,/^};/p' src/contexts/StoreContext.tsx | grep -cE '^  [a-zA-Z]+[?]?:'`.
-Tool _args_ are deliberately not in
-it — only `toolName`.
+`StoreData` has **48** top-level fields. These comprise nine refs, eleven
+function-valued handles, five file/image fields, one tool field, three layer fields,
+five selection fields, ten history and durable fields, two render/view state
+values and two colours. The refs include `currentArgs`, `currentArgsForCommit`,
+`transientToolPreview`, `previewLayers` and `viewStateRef` alongside the four
+DOM refs. Tool args remain outside the reducer's changing state.
 
-Surrounding it, `src/App.tsx`'s provider tree nests seven providers: `File`,
-`Theme`, `Store`, `KeyboardEvents`, `CurrentTool`, `PanelLayout`,
-`RightPanelVisibility`. `CurrentTool` holds live tool args outside the reducer,
-because options bars change at pointer rate and re-rendering the whole tree on
-every slider tick is not acceptable. `src/contexts/ImageContext.tsx` is 18 lines,
-entirely commented out.
+`EditorApp` in `src/App.tsx` nests **ten** providers: `File`, `Theme`, `Store`,
+`UnsavedChanges`, `KeyboardEvents`, `CurrentTool`, `AutoSave`, `PanelLayout`,
+`ScreenMode` and `RightPanelVisibility`. `CurrentTool` holds live tool args
+outside the reducer because options bars change at pointer rate. The
+`StoreContext.boundary-gates.test.ts` test pins the public and internal action
+sets.
 
 ## The pipeline, one gesture
 
