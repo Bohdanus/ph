@@ -153,16 +153,10 @@ export function realDirectory(path) {
 
 export function readProfile(cwd) {
   const location = profileLocation(cwd);
-  const commonProfile = gitAt(location.root, ['config', '--local', '--get', 'ph.protectionProfile'], {
-    optional: true,
-  });
-  if (!location.primary && commonProfile === 'human') {
-    throw new Error('linked worktrees cannot share a standalone human clone');
-  }
   const enabled = gitAt(location.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
     optional: true,
   });
-  const scope = location.primary ? '--local' : '--worktree';
+  const scope = enabled === 'true' ? '--worktree' : location.primary ? '--local' : '--worktree';
   const read = (key) => gitAt(location.root, ['config', scope, '--get', key], { optional: true });
   const mode = enabled !== 'true' && !location.primary ? null : read('ph.protectionProfile');
   if (mode === null) {
@@ -184,7 +178,7 @@ export function readProfile(cwd) {
   const manifestPath = join(location.gitDir, 'ph-protection-profile.json');
   if (!regularFile(manifestPath)) throw new Error('protection profile manifest missing');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  const hooksDir = join(location.gitDir, 'ph-profile-hooks');
+  const hooksDir = manifest.hooksDir ?? join(location.gitDir, 'ph-profile-hooks');
   const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });
   if (
     manifest.mode !== mode ||
@@ -195,19 +189,32 @@ export function readProfile(cwd) {
   ) {
     throw new Error('protection profile identity or hooks path mismatch');
   }
-  if ((mode === 'human' && !location.primary) || (mode === 'linked' && location.primary)) {
-    throw new Error('protection profile checkout type mismatch');
-  }
-  if (
-    mode === 'human' &&
-    gitAt(location.root, ['worktree', 'list', '--porcelain']).split(/\n\n/).filter(Boolean).length !== 1
-  ) {
-    throw new Error('human profile requires a standalone clone');
-  }
   if (!Array.isArray(manifest.hooks) || manifest.hooks.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('invalid protection profile hooks');
   }
-  const expected = mode === 'human' ? VALIDATION_HOOKS : HOOK_NAMES;
+  if (mode === 'linked') {
+    const expected = HOOK_NAMES;
+    const actual = readdirSync(hooksDir);
+    if (
+      actual.length !== expected.length ||
+      actual.some(
+        (name) =>
+          !expected.includes(name) ||
+          !regularFile(join(hooksDir, name)) ||
+          readFileSync(join(hooksDir, name), 'utf8') !== profileHook(name, manifest.hooks)
+      )
+    ) {
+      throw new Error('protection profile hooks missing or changed; manual review required');
+    }
+    return { ...location, mode, hooks: manifest.hooks, hooksDir, manifest };
+  }
+  if (manifest.hooksDir === join(location.gitDir, 'ph-no-hooks')) {
+    if (readdirSync(hooksDir).length !== 0) {
+      throw new Error('human hook directory is not empty; manual review required');
+    }
+    return { ...location, mode, hooks: [], hooksDir, manifest };
+  }
+  const expected = VALIDATION_HOOKS;
   const actual = readdirSync(hooksDir);
   if (
     actual.length !== expected.length ||
@@ -215,8 +222,7 @@ export function readProfile(cwd) {
       (name) =>
         !expected.includes(name) ||
         !regularFile(join(hooksDir, name)) ||
-        readFileSync(join(hooksDir, name), 'utf8') !==
-          (mode === 'human' ? humanHook(name) : profileHook(name, manifest.hooks))
+        readFileSync(join(hooksDir, name), 'utf8') !== humanHook(name)
     )
   ) {
     throw new Error('protection profile hooks missing or changed; manual review required');

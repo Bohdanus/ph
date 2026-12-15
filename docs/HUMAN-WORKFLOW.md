@@ -5,10 +5,10 @@ lightweight agent changes are developed. CI and remote branch protections are
 unchanged. Profile settings live in Git metadata and survive installs, branch
 switches and restarts.
 
-## Standalone human clone
+## Human mode (any checkout)
 
-Create a separate clone outside the agent repository and its worktrees. Before
-the first install, from an ordinary operator terminal, run:
+From an ordinary operator terminal in any checkout, including the primary
+repository and any linked worktree, run:
 
 ```sh
 npm run human
@@ -17,16 +17,26 @@ npm ci
 npm run build
 ```
 
-The human profile skips agent hooks and main registration during
-prepare. Normal npm lifecycle scripts and TypeScript compilation still run.
-Use ordinary Git commits and feature-branch pushes without a Chat trailer.
-A human-specific pre-push hook refuses direct pushes to main. Hand the exact
-candidate to the designated publisher in the agent clone for paired publication.
-Run `npm run nohuman` from `main` to restore agent protections.
+Human mode disables every Git hook for that checkout only. It points the
+worktree-scoped `core.hooksPath` at an empty directory (`<git-dir>/ph-no-hooks`)
+and records the previous profile and hooks path in
+`<git-dir>/ph-protection-profile.json`. On the primary checkout with linked
+worktrees, only the primary checkout is affected; siblings keep their strict
+profiles. Ordinary commits and feature-branch pushes work without a Chat
+trailer, and direct pushes to main are allowed in human mode; reviewed
+publication still goes through the designated paired publisher. Normal npm
+lifecycle scripts and TypeScript compilation still run.
 
-Human mode requires a standalone clone with no existing custom hooks or agent
-main registration. Do not add linked worktrees to that clone. Agent task
-provisioning refuses it. Local hooks and environment checks are workflow
+`npm run nohuman` restores protections: the recorded previous profile and hooks
+path, or the shared gate in strict mode when the checkout had no explicit
+profile. On a linked worktree converted from linked to human, `nohuman` restores
+the profile that existed before the opt-out (normally strict). Select a strict
+profile explicitly with `npm run mode -- strict` or `agent`.
+
+Human mode does not require a standalone clone, a custom-hook-free checkout, or
+the absence of agent main registration. Agent task provisioning still refuses
+human on the designated main worktree, but linked task worktrees can opt into
+human individually. Local hooks and environment checks are workflow
 safeguards, not a security boundary against a process with the same OS identity.
 
 ## Linked agent worktree
@@ -44,7 +54,7 @@ worktree's Git directory, and Git selects it through worktree-scoped config.
 Commit-message attribution, merge checks, post-merge bookkeeping and the shared
 main-ref guard remain active. A merge still runs the original pre-commit guard,
 and a push containing a main ref still runs the original pre-push gate. The
-designated main and primary shared checkout cannot opt out. Existing custom
+designated main and the primary shared checkout cannot opt out. Existing custom
 hooks and nonstandard Git layouts require manual review.
 Tracked Husky validation scripts are checked at provisioning and on each
 opted-out hook invocation. Changes to those scripts require reviewing and
@@ -53,5 +63,5 @@ updating the managed hashes before an opt-out can be used.
 Restoring strict reinstates the previous hooks path and profile. The Git
 `extensions.worktreeConfig` setting can remain enabled after linked provisioning
 so sibling worktree configuration is preserved. The legacy `nohooks` command
-is a separate per-install opt-out for standalone clones and is superseded by
-the persistent human profile for this workflow.
+remains a separate per-install opt-out, superseded by the persistent human
+profile for this workflow.
