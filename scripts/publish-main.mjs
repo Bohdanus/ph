@@ -64,27 +64,62 @@ function transportReport(dependencies) {
   return Object.keys(origin).length === 0 ? {} : { origin };
 }
 
-function readRemoteMain(remote, cwd, dependencies) {
-  const output = dependencies.git(
-    ['ls-remote', '--exit-code', remote, MAIN_REF],
-    gitOptionsFor(remote, 'fetch', cwd, dependencies)
-  );
-  const rows = output.split('\n').filter(Boolean);
-  if (rows.length !== 1) throw new Error(`${remote} did not return exactly one ${MAIN_REF} ref`);
-  const [sha, ref] = rows[0].trim().split(/\s+/);
-  if (ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
-    throw new Error(`${remote} returned an invalid ${MAIN_REF} response`);
+/** Pin Git's expanded push URLs for the entire attempt. Fetch URLs may differ. */
+function assertPublicationEndpoint(remote, cwd, dependencies) {
+  const result = dependencies.gitResult(['remote', 'get-url', '--push', '--all', remote], { cwd });
+  if (result.status !== 0 || typeof result.stdout !== 'string') {
+    throw new Error(`could not verify the ${remote} push endpoint`);
   }
-  return sha.toLowerCase();
+  const urls = [
+    ...new Set(
+      result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (urls.length === 0) throw new Error(`${remote} has no push endpoint`);
+  // Reading an expanded push URL as a standalone URL must not trigger another insteadOf rewrite.
+  for (const url of urls) {
+    // A bare relative target such as "foo" can be interpreted as a configured remote
+    // named foo by git push/fetch, including that remote's separate pushurl.
+    const unambiguous =
+      path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url);
+    if (url.startsWith('-') || !unambiguous || /^[a-z]:[^/\\]/i.test(url) || /^[a-z0-9][a-z0-9+.-]*::/i.test(url)) {
+      throw new Error(`refusing publication: ambiguous ${remote} push endpoint`);
+    }
+    const resolved = dependencies.gitResult(['ls-remote', '--get-url', url], { cwd });
+    if (resolved.status !== 0 || resolved.stdout?.trim() !== url) {
+      throw new Error(`refusing publication: ${remote} push endpoint cannot be read without URL rewriting`);
+    }
+    // An explicit URL passed to push can itself be rewritten by pushInsteadOf. Ask Git how
+    // it resolves a fresh remote with this URL before using it as a pinned push target.
+    const checkName = `ph-publish-check-${randomUUID()}`;
+    const pushResolved = dependencies.gitResult(['-c', `remote.${checkName}.url=${url}`, 'remote', '-v'], { cwd });
+    if (pushResolved.status !== 0 || !pushResolved.stdout?.split(/\r?\n/).includes(`${checkName}\t${url} (push)`)) {
+      throw new Error(`refusing publication: ${remote} push endpoint cannot be pushed without URL rewriting`);
+    }
+  }
+  const previous = dependencies.endpoints.get(remote);
+  if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(urls)) {
+    throw new Error(`refusing publication: ${remote} push endpoints changed during preflight`);
+  }
+  dependencies.endpoints.set(remote, urls);
+  return urls;
+}
+
+function readRemoteMain(remote, cwd, dependencies) {
+  return readPushEndpointsMain(remote, cwd, dependencies);
 }
 
 function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
+  const [url] = assertPublicationEndpoint(remote, cwd, dependencies);
   const fetchRef = `refs/codex/publish-main/${process.pid}-${randomUUID()}/${remote}`;
   let fetched = false;
   try {
     dependencies.git(
-      ['fetch', '--no-tags', '--no-write-fetch-head', remote, `${MAIN_REF}:${fetchRef}`],
-      gitOptionsFor(remote, 'fetch', cwd, dependencies)
+      ['fetch', '--no-tags', '--no-write-fetch-head', url, `${MAIN_REF}:${fetchRef}`],
+      gitOptionsFor(remote, 'push', cwd, dependencies)
     );
     fetched = true;
     const fetchedSha = dependencies.git(['rev-parse', '--verify', `${fetchRef}^{commit}`], { cwd });
@@ -103,8 +138,13 @@ function assertAncestor(older, newer, message, cwd, dependencies) {
   if (result.status !== 0) throw new Error(result.stderr?.trim() || `could not verify ancestry: ${message}`);
 }
 
-function pushPinnedSha(remote, sha, cwd, dependencies) {
-  dependencies.git(['push', remote, `${sha}:${MAIN_REF}`], gitOptionsFor(remote, 'push', cwd, dependencies));
+function pushPinnedSha(remote, sha, cwd, dependencies, onAttempt) {
+  const urls = assertPublicationEndpoint(remote, cwd, dependencies);
+  // Push the pinned URLs themselves. A remote name would resolve its configuration again here.
+  for (const url of urls) {
+    onAttempt();
+    dependencies.git(['push', url, `${sha}:${MAIN_REF}`], gitOptionsFor(remote, 'push', cwd, dependencies));
+  }
 }
 
 /** A read that reports its failure instead of throwing: "could not read it back" is a fact the caller must act on. */
@@ -121,36 +161,22 @@ function tryReadRemoteMain(remote, cwd, dependencies) {
  * origin` (so pushurl and pushInsteadOf count), not the fetch URL, which can be another endpoint. They must all agree;
  * a URL list that cannot be read, a read that fails, or endpoints that disagree is an error, never a guess.
  */
-function readPushEndpointsMain(cwd, dependencies) {
-  const listed = dependencies.gitResult(['remote', 'get-url', '--push', '--all', KEEPALIVE_REMOTE], { cwd });
-  if (listed.status !== 0) {
-    throw new Error(`could not list the push URLs of ${KEEPALIVE_REMOTE}: ${sanitizeFailure(listed.stderr)}`);
-  }
-  const urls = [
-    ...new Set(
-      listed.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-    ),
-  ];
-  if (urls.length === 0) throw new Error(`${KEEPALIVE_REMOTE} has no push URL to read back`);
+function readPushEndpointsMain(remote, cwd, dependencies) {
+  const urls = assertPublicationEndpoint(remote, cwd, dependencies);
   const tips = urls.map((url) => {
     const output = dependencies.git(
       ['ls-remote', '--exit-code', url, MAIN_REF],
-      gitOptionsFor(KEEPALIVE_REMOTE, 'push', cwd, dependencies)
+      gitOptionsFor(remote, 'push', cwd, dependencies)
     );
     const rows = output.split('\n').filter(Boolean);
     const [sha, ref] = (rows[0] ?? '').trim().split(/\s+/);
     if (rows.length !== 1 || ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
-      throw new Error(`a push endpoint of ${KEEPALIVE_REMOTE} did not return exactly one valid ${MAIN_REF} ref`);
+      throw new Error(`a push endpoint of ${remote} did not return exactly one valid ${MAIN_REF} ref`);
     }
     return sha.toLowerCase();
   });
   if (new Set(tips).size !== 1) {
-    throw new Error(
-      `the ${urls.length} push endpoints of ${KEEPALIVE_REMOTE} disagree about ${MAIN_REF}: ${urls.map((url, i) => `${url} at ${tips[i]}`).join(', ')}`
-    );
+    throw new Error(`the ${urls.length} push endpoints of ${remote} disagree about ${MAIN_REF}`);
   }
   return tips[0];
 }
@@ -158,7 +184,7 @@ function readPushEndpointsMain(cwd, dependencies) {
 /** The push-endpoint read that reports its failure instead of throwing (see readPushEndpointsMain). */
 function tryReadPushEndpointsMain(cwd, dependencies) {
   try {
-    return { sha: readPushEndpointsMain(cwd, dependencies) };
+    return { sha: readPushEndpointsMain('origin', cwd, dependencies) };
   } catch (error) {
     return { error };
   }
@@ -214,6 +240,7 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
     env,
     // What was decided for each origin operation, filled in on first use.
     transport: new Map(),
+    endpoints: new Map(),
     keepalive:
       dependencies.keepalive ??
       ((remote, operation) =>
@@ -322,9 +349,8 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
       throw new Error('origin/main moved during preflight; no refs were published');
     }
     let pushError = null;
-    pushes.origin += 1;
     try {
-      pushPinnedSha('origin', normalizedSha, cwd, deps);
+      pushPinnedSha('origin', normalizedSha, cwd, deps, () => pushes.origin++);
     } catch (error) {
       pushError = error;
     }
@@ -375,8 +401,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
   }
   if (currentMirrorSha !== normalizedSha) {
     try {
-      pushes.mirror += 1;
-      pushPinnedSha('mirror', normalizedSha, cwd, deps);
+      pushPinnedSha('mirror', normalizedSha, cwd, deps, () => pushes.mirror++);
     } catch (error) {
       const currentMirrorTip = readRemoteMain('mirror', cwd, deps);
       if (currentMirrorTip === normalizedSha) {
