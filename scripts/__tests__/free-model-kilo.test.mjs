@@ -6,7 +6,7 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path, { basename, delimiter, dirname, join } from 'node:path';
 import { MAX_KILO_OUTPUT_BYTES, resolveKiloCli, runKiloCompletion } from '../lib/free-model-kilo.mjs';
-import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
+import { SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 import { samePath } from '../lib/path-identity.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -2308,7 +2308,7 @@ setInterval(() => {}, 1000);`
   );
 
   it('rejects invalid token and timeout values before starting the Kilo CLI', async () => {
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+    const model = 'upstage/solar-mini-4-5-free';
     for (const maxTokens of [null, '4096', 1.5, 65_537]) {
       const spawnImpl = vi.fn();
       await expect(
@@ -2317,7 +2317,7 @@ setInterval(() => {}, 1000);`
       expect(spawnImpl).not.toHaveBeenCalled();
     }
 
-    for (const timeoutMs of [null, '1000', 0, NEMOTRON_COMPLETION_TIMEOUT_MS + 1]) {
+    for (const timeoutMs of [null, '1000', 0, SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS + 1]) {
       const spawnImpl = vi.fn();
       await expect(
         runKiloCompletion({ command: '/fake-kilo', model, prompt: 'prompt', timeoutMs, spawnImpl })
@@ -2326,22 +2326,22 @@ setInterval(() => {}, 1000);`
     }
   });
 
-  it('blocks noncanonical Nemotron variants before starting the Kilo CLI', async () => {
+  it('blocks noncanonical Solar variants before starting the Kilo CLI', async () => {
     const spawnImpl = vi.fn();
     await expect(
       runKiloCompletion({
         command: '/fake-kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b-v2:free',
+        model: 'upstage/solar-mini-4-5-free-v2:free',
         prompt: 'private prompt',
         spawnImpl,
       })
-    ).resolves.toEqual({ error: 'Nemotron model ID is not approved by free-model policy' });
+    ).resolves.toEqual({ error: 'Model ID is not approved by free-model policy' });
     expect(spawnImpl).not.toHaveBeenCalled();
   });
 
-  it('uses the Nemotron reasoning variant and enforces its minimum output-token instruction', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-nemotron-'));
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+  it('uses the Solar reasoning variant and enforces its minimum output-token instruction', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'kilo-cli-solar-'));
+    const model = 'upstage/solar-mini-4-5-free';
     const command = await writeExecutable(
       join(directory, 'fake-kilo'),
       `const fs = require('node:fs');

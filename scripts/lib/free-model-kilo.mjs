@@ -1497,7 +1497,7 @@ export async function runKiloCompletion({
     return { error: 'Invalid model ID' };
   }
   if (isDisabledFreeModel(model)) {
-    return { error: 'Nemotron model ID is not approved by free-model policy' };
+    return { error: 'Model ID is not approved by free-model policy' };
   }
   if (typeof prompt !== 'string' || !prompt) return { error: 'Prompt is empty' };
   if (

@@ -72,7 +72,7 @@ host's permission boundary.
   substitute `schedule_wakeup`: it fires once and will not re-arm itself if the chat dies. If
   cron creation returns an actual error, report it and use the normal operator recovery path
   rather than silently switching to a one-shot wake.
-- Model routing (read MODELS.md first): prefer the exact Nemotron 3 Ultra OpenRouter route when its
+- Model routing (read MODELS.md first): prefer the exact Upstage: Solar Mini 4.5 OpenRouter route when its
   live catalog price is zero and quota is positive; request up to 4,000 output tokens for review or
   research, following the provider-specific token-limit behavior in MODELS.md. Only that exact model
   on OpenRouter or through an explicitly selected Kilo route is approved. Refresh the live catalog
@@ -199,7 +199,7 @@ initial template to the actual request, preserving its scope and constraints.
 > codebase. Fan out bounded **free read-only** subagents (`explore` role, writes/shell/git
 > denied) to do deep research: scan CI logs, read specs/helpers, audit coordinate handling,
 > survey chat transcripts. Keep the coordinator's own context lean by persisting wave results
-> to `.kilo/plans/` before each dispatch. Prefer the exact Nemotron 3 Ultra OpenRouter route after
+> to `.kilo/plans/` before each dispatch. Prefer the exact Upstage: Solar Mini 4.5 OpenRouter route after
 > checking live exact-zero pricing and quota; request up to 4,000 output tokens according to the
 > provider-specific token-limit behavior in MODELS.md.
 > Use another verified free route from MODELS.md if unavailable; never use paid fallback.

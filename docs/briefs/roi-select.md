@@ -35,7 +35,7 @@ Step A of the ticket (the ROI rule and its transforms, with unit tests for origi
 
 ## Review
 
-Free read-only review (Nemotron, three slices: plan, warp and seam, cache; one control with a planted inverted margin comparison, which it found). It gave 7 findings on the real code and all 7 were true, from 6 causes, each now fixed with a test and a mutant: `isSmallObject` measured the unclipped box where `planRoi` measures the clipped one, and said `true` for an object wholly off the document (two findings); the exact-crop match ignored the height; the loose size bound ignored the height; a refused oversized replacement dropped the entry it would have replaced; the seam weight was `NaN` for a band of 0 on a pixel centre exactly on a crop side (reachable when the crop corner is a half pixel); `findReusable` asserted that the clip was not null.
+Free read-only review (Solar Mini 4.5, three slices: plan, warp and seam, cache; one control with a planted inverted margin comparison, which it found). It gave 7 findings on the real code and all 7 were true, from 6 causes, each now fixed with a test and a mutant: `isSmallObject` measured the unclipped box where `planRoi` measures the clipped one, and said `true` for an object wholly off the document (two findings); the exact-crop match ignored the height; the loose size bound ignored the height; a refused oversized replacement dropped the entry it would have replaced; the seam weight was `NaN` for a band of 0 on a pixel centre exactly on a crop side (reachable when the crop corner is a half pixel); `findReusable` asserted that the clip was not null.
 
 ## What is not known
 
