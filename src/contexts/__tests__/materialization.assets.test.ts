@@ -572,6 +572,41 @@ describe('materialization source kinds', () => {
     registry.shutdown();
   });
 
+  it('retains a text-source materialization until its last lease releases after document disposal', async () => {
+    const registry = new AssetRegistry();
+    const layer = makeLayer(
+      'layer-1',
+      Object.freeze({
+        kind: 'text' as const,
+        toolName: 'text',
+        args: Object.freeze({ toolName: 'text', text: 'hi' }),
+        size: { width: 32, height: 16 },
+        sourcePos: Object.freeze({ x: 0, y: 0, width: 32, height: 16 }),
+      }),
+      { x: 0, y: 0, width: 32, height: 16 }
+    );
+    const request = makeRequest(registry, { frame: { x: 0, y: 0, width: 32, height: 16 } });
+    const renderText = vi.spyOn(toolProcessors.text, 'imageProcessor');
+    const first = await materializeLayer(layer, request);
+    const second = await materializeLayer(layer, request);
+    const close = closeSpy(first.bitmap);
+
+    expect(renderText).toHaveBeenCalledOnce();
+    expect(second.bitmap).toBe(first.bitmap);
+    registry.disposeDocument('test-doc');
+    expect(close).not.toHaveBeenCalled();
+
+    first.lease.release();
+    first.lease.release();
+    expect(close).not.toHaveBeenCalled();
+
+    second.lease.release();
+    expect(close).toHaveBeenCalledOnce();
+    second.lease.release();
+    expect(close).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
   it('rejects a vector source whose tool is not a deterministic creator', async () => {
     const registry = new AssetRegistry();
     const layer = makeLayer(

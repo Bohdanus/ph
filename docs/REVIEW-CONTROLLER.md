@@ -145,6 +145,13 @@ commits, too many files, too many bytes) the spec says `bounded` and every slot 
 
 ## Mutation isolation (incident 1538)
 
+Run focused mutation commands through `runInFixture`, which uses the process supervisor on POSIX.
+For other focused commands, use `node scripts/supervise-test.mjs 120000 -- npm exec vitest run <test>`.
+The deadline is in milliseconds. The supervisor starts a process group, sends TERM and then KILL
+when necessary, and checks for remaining live members. A timeout exits with 124. Commands that
+leave their process group deliberately cannot be contained by this mechanism. On Windows run
+through WSL. The supervisor bounds captured output and does not limit memory allocation.
+
 A reviewer once applied a mutant after its scratch setup had failed, and the command ran in the real repository (three
 designation keys and a marker changed). A temp-directory prefix does not prevent that. `scripts/lib/mutation-fixture.mjs`
 does: any step that must write (a mutant, a build, a test that leaves files) runs through `runInFixture`, which re-verifies

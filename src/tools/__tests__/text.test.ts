@@ -2284,11 +2284,12 @@ describe('textRasterCache LRU eviction', () => {
   });
 
   it('clears cache on clearTextRasterCache', () => {
-    text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
-    // Cache is internal, verify clearTextRasterCache doesn't throw
+    const render = text({ size: baseSize, backingScale: 1 });
+    const [before] = render(lruBaseArgs);
+    expect(render(lruBaseArgs)[0]).toBe(before);
     clearTextRasterCache();
-    // Subsequent call should work (new cache entry)
-    const result = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
-    expect(result[0]).toBeDefined();
+    const [after] = render(lruBaseArgs);
+    expect(after).not.toBe(before);
+    expect(render(lruBaseArgs)[0]).toBe(after);
   });
 });
