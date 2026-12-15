@@ -19,7 +19,7 @@ export const VALIDATION_HOOKS = ['pre-commit', 'pre-push'];
 // when changing the tracked Husky scripts so custom checks cannot be skipped.
 const VALIDATION_HOOK_HASHES = {
   'pre-commit': '5bcfc1c8a39dcaa7adb8c8fc2dddf4027adc86100b533a83a6b3a65c4ee7216c',
-  'pre-push': 'ef7ba65e3013be073f4892da7bc0bc3dcba27bee5c70403978d7ad1733b70738',
+  'pre-push': '6c9f7c05985ce2808c2ae576756148e702538e72411102facbc7c05609bf4a99',
 };
 
 export function verifyValidationHooks(root, names) {
