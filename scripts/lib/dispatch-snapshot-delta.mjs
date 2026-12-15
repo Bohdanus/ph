@@ -51,7 +51,14 @@
  */
 import { createHash } from 'node:crypto';
 
-import { EDGE_KINDS, checkCode, compareCodes, snapshotDigest, validateDispatch } from './dispatch-validator.mjs';
+import {
+  EDGE_KINDS,
+  checkCode,
+  compareCodes,
+  dispositionFingerprint,
+  snapshotDigest,
+  validateDispatch,
+} from './dispatch-validator.mjs';
 
 const edgeKey = (from, to) => `${from}>${to}`;
 const isString = (v) => typeof v === 'string' && v.length > 0;
@@ -151,6 +158,7 @@ function normalizedRow(snapshot, row) {
     attempt: Number.isNaN(row.attempt) ? 'NaN' : (row.attempt ?? null),
     lease: instant(row.claimedUntil),
     evidence: evidenceOf(row.evidence),
+    priorAttemptDisposition: dispositionFingerprint(row.priorAttemptDisposition),
     dependencies: sorted(
       new Set(row.dependencies.map((t) => `${String(t)}(${kindOf(snapshot, row.code, String(t))})`))
     ),
@@ -168,7 +176,7 @@ function diffRow(before, after) {
     return [{ field: 'presence', before: before ? 'present' : 'absent', after: after ? 'present' : 'absent' }];
   }
   const changes = [];
-  for (const field of ['id', 'state', 'owner', 'attempt', 'lease', 'evidence']) {
+  for (const field of ['id', 'state', 'owner', 'attempt', 'lease', 'evidence', 'priorAttemptDisposition']) {
     if (!same(before[field], after[field])) changes.push({ field, before: before[field], after: after[field] });
   }
   const added = after.dependencies.filter((d) => !before.dependencies.includes(d));
@@ -214,9 +222,9 @@ function safeDigest(snapshot) {
   }
 }
 
-function safeValidate(snapshot) {
+function safeValidate(snapshot, options) {
   try {
-    return validateDispatch(snapshot);
+    return validateDispatch(snapshot, options);
   } catch {
     return null;
   }
@@ -320,9 +328,13 @@ function checkedCopies(sources) {
  * See the file header. Never throws for a bad input; a bad input is `unknown`. A failure inside the comparison itself
  * (for example a call stack exhausted by an absurdly large dependency list) is also `unknown`, never an exception.
  */
-export function compareDispatchSnapshots(input) {
+export function compareDispatchSnapshots(input, options) {
   try {
-    return compareChecked(input);
+    const verifiedDispositionFingerprints =
+      options?.verifiedDispositionFingerprints instanceof Set
+        ? new Set(options.verifiedDispositionFingerprints)
+        : undefined;
+    return compareChecked(input, { verifiedDispositionFingerprints });
   } catch (error) {
     let code = 'undefined';
     try {
@@ -334,7 +346,7 @@ export function compareDispatchSnapshots(input) {
   }
 }
 
-function compareChecked(input) {
+function compareChecked(input, options) {
   const code = input?.code;
   if (!isString(code)) return unknown(String(code), ['invalid-arguments:code']);
   const { expectedPriorDigest } = input;
@@ -347,11 +359,11 @@ function compareChecked(input) {
   const { prior, fresh, recheck } = checked.copies;
 
   const reasons = [];
-  const priorReport = safeValidate(prior);
-  const freshReport = safeValidate(fresh);
+  const priorReport = safeValidate(prior, options);
+  const freshReport = safeValidate(fresh, options);
   if (!priorReport) reasons.push('malformed-snapshot:prior');
   if (!freshReport) reasons.push('malformed-snapshot:fresh');
-  if (recheck !== undefined && !safeValidate(recheck)) reasons.push('malformed-snapshot:recheck');
+  if (recheck !== undefined && !safeValidate(recheck, options)) reasons.push('malformed-snapshot:recheck');
   if (reasons.length > 0) return unknown(code, reasons);
 
   const priorDigest = safeDigest(prior);
@@ -395,7 +407,7 @@ function compareChecked(input) {
     for (const m of rowsDelta(fresh, freshIdx, recheck, recheckIdx, scope, code)) {
       reasons.push(`changed-during-preflight:${m.code}`);
     }
-    const recheckCheck = checkCode(safeValidate(recheck), code);
+    const recheckCheck = checkCode(safeValidate(recheck, options), code);
     const freshCheck0 = checkCode(freshReport, code);
     if (!same(freshCheck0, recheckCheck)) reasons.push('changed-during-preflight:eligibility');
   }
