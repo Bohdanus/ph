@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 import { getWorkspaceCanvas, type ImageDataResult, loadImageData } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import {
@@ -495,6 +496,10 @@ async function longPressGroupTile(page: Page, group: readonly string[]): Promise
 
 /** Selects a grouped tool the way a mouse does: sustained press on the tile, then the flyout item. */
 async function selectGroupedTool(page: Page, group: readonly string[], item: FlyoutItem): Promise<void> {
+  if (process.env.VITE_EXPERIMENTAL_TOOLS !== 'true' && group === FOCUS_GROUP && item.toolName === 'smudge') {
+    await clickToolButton(page, 'smudge');
+    return;
+  }
   await longPressGroupTile(page, group);
   await selectFromFlyout(page, item);
 }
@@ -741,39 +746,52 @@ test.describe('Paint tools', () => {
 
   test.describe('Toolbar reachability', () => {
     for (const tool of PAINT_TOOLS) {
-      test(`the ${tool.key} tool is selectable from the sidebar`, async ({ page }) => {
-        if (tool.ownTile) {
-          await clickToolButton(page, tool.key);
-        } else {
-          await selectGroupedTool(page, tool.group, FLYOUT_ITEM(tool.key, tool.label));
+      (['blur', 'sharpen'].includes(tool.key) ? experimentalToolTest : test)(
+        `the ${tool.key} tool is selectable from the sidebar`,
+        async ({ page }) => {
+          if (tool.ownTile) {
+            await clickToolButton(page, tool.key);
+          } else {
+            await selectGroupedTool(page, tool.group, FLYOUT_ITEM(tool.key, tool.label));
+          }
+          await expectOptionsBar(page, tool.controls);
         }
-        await expectOptionsBar(page, tool.controls);
-      });
+      );
 
-      test(`the ${tool.key} tool is reachable by keyboard alone`, async ({ page }) => {
-        // `ownTile` is a property of the MAP — the group holds one tool, so it has no flyout of
-        // its own — and it is NOT a statement that the rail is currently showing a tile for it.
-        // One column fits seven tiles at 1280x720, which reaches the Brush group and stops
-        // there, and the Clone Stamp is the EIGHTH of the fifteen groups: its tile is folded
-        // into the three-dots tile along with the seven groups below it, so the old
-        // `tool-button-${key}` locator reported zero elements there. That locator is the failure
-        // this branch guards — a single-tool group has no flyout to open, so "reachable by
-        // keyboard alone" is only "does Enter reach it", and Enter has to be pressed on
-        // whichever tile stands for the tool at this window. Nothing here encodes that ordinal:
-        // `ownTile` says the GROUP has no flyout, and `hasOwnToolTile` asks the rail, so the
-        // `else` below is simply the path `clone-stamp` takes at this viewport, folded all the
-        // same as it was when the column reached one group further.
-        if (tool.ownTile && (await hasOwnToolTile(page, tool.key))) {
-          const tile = await resolveToolTile(page, tool.key);
-          await tile.focus();
-          await tile.press('Enter');
-        } else {
-          await openGroupFlyoutViaKeyboard(page, tool.group);
-          await navigateAndSelectInFlyout(page, tool.key, tool.label);
-          await expect(page.getByRole('menu')).toBeHidden();
+      (['blur', 'sharpen'].includes(tool.key) ? experimentalToolTest : test)(
+        `the ${tool.key} tool is reachable by keyboard alone`,
+        async ({ page }) => {
+          // `ownTile` is a property of the MAP — the group holds one tool, so it has no flyout of
+          // its own — and it is NOT a statement that the rail is currently showing a tile for it.
+          // One column fits seven tiles at 1280x720, which reaches the Brush group and stops
+          // there, and the Clone Stamp is the EIGHTH of the fifteen groups: its tile is folded
+          // into the three-dots tile along with the seven groups below it, so the old
+          // `tool-button-${key}` locator reported zero elements there. That locator is the failure
+          // this branch guards — a single-tool group has no flyout to open, so "reachable by
+          // keyboard alone" is only "does Enter reach it", and Enter has to be pressed on
+          // whichever tile stands for the tool at this window. Nothing here encodes that ordinal:
+          // `ownTile` says the GROUP has no flyout, and `hasOwnToolTile` asks the rail, so the
+          // `else` below is simply the path `clone-stamp` takes at this viewport, folded all the
+          // same as it was when the column reached one group further.
+          const isOwnTile = tool.ownTile || (tool.key === 'smudge' && process.env.VITE_EXPERIMENTAL_TOOLS !== 'true');
+          if (isOwnTile && (await hasOwnToolTile(page, tool.key))) {
+            const tile = await resolveToolTile(page, tool.key);
+            await tile.focus();
+            await tile.press('Enter');
+          } else if (isOwnTile) {
+            const tile = page.getByTestId('tool-overflow-tile');
+            await tile.focus();
+            await tile.press('Enter');
+            await navigateAndSelectInFlyout(page, tool.key, tool.label);
+            await expect(page.getByRole('menu')).toBeHidden();
+          } else {
+            await openGroupFlyoutViaKeyboard(page, tool.group);
+            await navigateAndSelectInFlyout(page, tool.key, tool.label);
+            await expect(page.getByRole('menu')).toBeHidden();
+          }
+          await expectOptionsBar(page, tool.controls);
         }
-        await expectOptionsBar(page, tool.controls);
-      });
+      );
     }
   });
 
@@ -792,7 +810,7 @@ test.describe('Paint tools', () => {
       return readColumnProfile(page, await workspaceGeometry(page), COLUMN_X, COLUMN_FROM_Y, COLUMN_TO_Y);
     }
 
-    test('a non-zero Amount moves the pixels along the band edge', async ({ page }) => {
+    experimentalToolTest('a non-zero Amount moves the pixels along the band edge', async ({ page }) => {
       await paintBand(page);
       const before = await bandEdgeProfile(page);
 
@@ -809,7 +827,7 @@ test.describe('Paint tools', () => {
         .toBeGreaterThan(0);
     });
 
-    test('Amount back at zero is an exact no-op', async ({ page }) => {
+    experimentalToolTest('Amount back at zero is an exact no-op', async ({ page }) => {
       await paintBand(page);
       await selectGroupedTool(page, FOCUS_GROUP, SHARPEN_ITEM);
       await setSlider(page, 'Amount', '0');
@@ -833,7 +851,7 @@ test.describe('Paint tools', () => {
       expect.soft(backAtZero, 'Amount 0 must restore the raster exactly').toEqual(atZero);
     });
 
-    test('undo restores the pixels that sharpening changed', async ({ page }) => {
+    experimentalToolTest('undo restores the pixels that sharpening changed', async ({ page }) => {
       await paintBand(page);
       const pristine = await bandEdgeProfile(page);
 
@@ -1392,7 +1410,7 @@ test.describe('Paint tools', () => {
 
     const BLUR_MOVE_THRESHOLD = 4;
 
-    test('a non-zero Radius moves the pixels along the band edge', async ({ page }) => {
+    experimentalToolTest('a non-zero Radius moves the pixels along the band edge', async ({ page }) => {
       await paintBand(page);
       const before = await bandEdgeProfile(page);
 
@@ -1411,7 +1429,7 @@ test.describe('Paint tools', () => {
         .toBeGreaterThan(0);
     });
 
-    test('Radius back at zero is an exact no-op', async ({ page }) => {
+    experimentalToolTest('Radius back at zero is an exact no-op', async ({ page }) => {
       await paintBand(page);
       await selectBlur(page);
       await setSlider(page, /^Blur Radius/, '0');
@@ -1436,7 +1454,7 @@ test.describe('Paint tools', () => {
       expect.soft(backAtZero, 'Radius 0 must restore the raster exactly').toEqual(atZero);
     });
 
-    test('undo restores the pixels that blurring changed', async ({ page }) => {
+    experimentalToolTest('undo restores the pixels that blurring changed', async ({ page }) => {
       await paintBand(page);
       const pristine = await bandEdgeProfile(page);
 
@@ -1535,7 +1553,7 @@ test.describe('Paint tools', () => {
       );
     });
 
-    test('a sharpen stroke at 2x device scale factor produces correct halo', async ({ page }) => {
+    experimentalToolTest('a sharpen stroke at 2x device scale factor produces correct halo', async ({ page }) => {
       await page.goto('/');
       await expect(getWorkspaceCanvas(page)).toBeVisible();
 

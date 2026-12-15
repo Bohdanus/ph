@@ -19,6 +19,11 @@ import { act, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, vi, type Mock } from 'vitest';
 import { FLYOUT_LONG_PRESS_MS } from '../SidebarLeft.tsx';
 
+// These suites exercise the retained experimental rail, including its placeholder tools.
+vi.hoisted(() => {
+  vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
+});
+
 type StoreStateFixture = {
   toolName: string;
   color: string;

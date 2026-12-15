@@ -34,6 +34,7 @@ import { acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
 import { PAINT_TOOLS_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
   FLYOUT_VISIBLE_TIMEOUT_MS,
+  clickToolButton,
   type FlyoutItem,
   hasOwnToolTile,
   selectFromFlyout,
@@ -386,22 +387,26 @@ async function openBlankDocument(page: Page): Promise<void> {
 
 /** Selects Smudge the way a mouse does, then sets its options bar. */
 async function selectSmudge(page: Page, options: { size: number; hardness: number; strength: number }): Promise<void> {
-  let opened = false;
-  for (const name of FOCUS_GROUP) {
-    if (!(await hasOwnToolTile(page, name))) continue;
-    const tile = page.getByTestId(`tool-button-${name}`);
-    await tile.dispatchEvent('pointerdown', { button: 0 });
-    await expect(tile).toHaveAttribute('aria-expanded', 'true', { timeout: FLYOUT_VISIBLE_TIMEOUT_MS });
-    await tile.dispatchEvent('pointerup', { button: 0 });
-    await expect(page.getByRole('menu')).toBeVisible();
-    opened = true;
-    break;
+  if (process.env.VITE_EXPERIMENTAL_TOOLS !== 'true') {
+    await clickToolButton(page, 'smudge');
+  } else {
+    let opened = false;
+    for (const name of FOCUS_GROUP) {
+      if (!(await hasOwnToolTile(page, name))) continue;
+      const tile = page.getByTestId(`tool-button-${name}`);
+      await tile.dispatchEvent('pointerdown', { button: 0 });
+      await expect(tile).toHaveAttribute('aria-expanded', 'true', { timeout: FLYOUT_VISIBLE_TIMEOUT_MS });
+      await tile.dispatchEvent('pointerup', { button: 0 });
+      await expect(page.getByRole('menu')).toBeVisible();
+      opened = true;
+      break;
+    }
+    if (!opened) {
+      await page.getByTestId('tool-overflow-tile').click({ button: 'right' });
+      await waitForFlyout(page);
+    }
+    await selectFromFlyout(page, SMUDGE_ITEM);
   }
-  if (!opened) {
-    await page.getByTestId('tool-overflow-tile').click({ button: 'right' });
-    await waitForFlyout(page);
-  }
-  await selectFromFlyout(page, SMUDGE_ITEM);
   await setStrength(page, options.strength);
   for (const [name, value] of [
     ['Size', options.size],

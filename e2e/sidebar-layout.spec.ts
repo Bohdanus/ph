@@ -1,6 +1,8 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { toolbarMap } from '../toolbar-mapping.ts';
+import type { ToolbarTool } from '../toolbar-mapping.ts';
+import { isVisibleTool } from './helpers/experimental-tools';
 
 /**
  * What this file pins, and what it deliberately does not.
@@ -75,7 +77,12 @@ const sectionListCount = async (page: Page) =>
  * (`AGENTS.md`, "What this costs"): it goes stale silently, and a stale one makes an order
  * assertion pass without checking anything.
  */
-const CANONICAL_TILE_ORDER: readonly string[] = toolbarMap.flatMap((section) => section.map((group) => group[0].name));
+const CANONICAL_TILE_ORDER: readonly string[] = toolbarMap.flatMap((section) =>
+  section
+    .map((group) => (group as readonly ToolbarTool[]).find(isVisibleTool))
+    .filter((tool): tool is ToolbarTool => !!tool)
+    .map((tool) => tool.name)
+);
 
 /**
  * Drive the rail into the two-column desktop preference, whichever way the default points.

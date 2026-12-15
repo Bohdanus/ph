@@ -231,6 +231,132 @@
       ],
       "projectName": "Google Chrome",
       "platforms": ["linux", "windows"]
+    },
+    {
+      "specId": "66438e02e2879d1beb61-f1a0989cfda03a75a8d6",
+      "projectId": "Google Chrome",
+      "file": "adjustments.spec.ts",
+      "titlePath": ["a non-zero radius disperses the stroke off its hard edge"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "4af9fd78412ad6b76806-bc79a4c9041a9019755a",
+      "projectId": "Google Chrome",
+      "file": "filter-tools.spec.ts",
+      "titlePath": ["a radius of zero is an exact no-op, and a radius carries colour off the stroke"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "4af9fd78412ad6b76806-717a6ede6bcfd9640587",
+      "projectId": "Google Chrome",
+      "file": "filter-tools.spec.ts",
+      "titlePath": ["the reset control discards the preview and only the preview"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "8c21c95acf6b49c9b424-384c53b72a92ec076cff",
+      "projectId": "Google Chrome",
+      "file": "keyboard-shortcuts.spec.ts",
+      "titlePath": ["P selects the pen family and Shift+P walks it, one placeholder title per tool"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "8c21c95acf6b49c9b424-2cdcb158ce39be0a7667",
+      "projectId": "Google Chrome",
+      "file": "keyboard-shortcuts.spec.ts",
+      "titlePath": ["U selects the shape tool and Shift+U walks the whole shapes flyout and closes it"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-de7fb231d5c3c0d9faec",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["the sharpen tool is selectable from the sidebar"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-9469cf3fd88b370dcd37",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["the sharpen tool is reachable by keyboard alone"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-490519fd512d6301947f",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["a non-zero Amount moves the pixels along the band edge"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-3ca5a0f43026360a47ef",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["Amount back at zero is an exact no-op"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-333e99cff0a6fc90351c",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["undo restores the pixels that sharpening changed"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-91af4e511e75bf2c16ae",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["a non-zero Radius moves the pixels along the band edge"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-79570878f56d43569bab",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["Radius back at zero is an exact no-op"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-05052a59d872e1431996",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["undo restores the pixels that blurring changed"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "d8b6a4f2e9429a6d2425-a73dd40930c43c0c3200",
+      "projectId": "Google Chrome",
+      "file": "paint-tools.spec.ts",
+      "titlePath": ["a sharpen stroke at 2x device scale factor produces correct halo"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "1d775a9295bbba44b818-5cd84dd49cb78c4dcecd",
+      "projectId": "Google Chrome",
+      "file": "ruler.spec.ts",
+      "titlePath": ["dims every unimplemented tool in the rail flyouts, and no working one"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "1d775a9295bbba44b818-ded2efd8d11ef3f1af8d",
+      "projectId": "Google Chrome",
+      "file": "ruler.spec.ts",
+      "titlePath": ["dims the Custom Shape row while leaving the working rows of its flyout alone"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "22418709938f51e1a7ce-3f7353167cc1aa7f62fc",
+      "projectId": "Google Chrome",
+      "file": "sidebar-flyout.spec.ts",
+      "titlePath": ["all pen tools present in flyout"],
+      "projectName": "Google Chrome"
+    },
+    {
+      "specId": "0877e980747b473da329-0ea2dab9b843d9361bfb",
+      "projectId": "Google Chrome",
+      "file": "tool-new-badges.spec.ts",
+      "titlePath": ["new tool badges sync across tabs and stay anchored to flyout rows"],
+      "projectName": "Google Chrome"
     }
   ]
 }
