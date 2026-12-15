@@ -11,18 +11,18 @@ Create a separate clone outside the agent repository and its worktrees. Before
 the first install, from an ordinary operator terminal, run:
 
 ```sh
-node scripts/protection-profile.mjs human
-node scripts/protection-profile.mjs status
+npm run human
+npm run mode -- status
 npm ci
 npm run build
 ```
 
-Once dependencies are installed, `npm run mode -- status` also reports the
-profile. The human profile skips agent hooks and main registration during
+The human profile skips agent hooks and main registration during
 prepare. Normal npm lifecycle scripts and TypeScript compilation still run.
 Use ordinary Git commits and feature-branch pushes without a Chat trailer.
 A human-specific pre-push hook refuses direct pushes to main. Hand the exact
 candidate to the designated publisher in the agent clone for paired publication.
+Run `npm run nohuman` from `main` to restore agent protections.
 
 Human mode requires a standalone clone with no existing custom hooks or agent
 main registration. Do not add linked worktrees to that clone. Agent task

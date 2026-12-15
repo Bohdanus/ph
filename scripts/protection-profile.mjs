@@ -121,6 +121,12 @@ export function changeProfile(cwd, action, omitted = []) {
   const loc = profileLocation(cwd);
   const current = readProfile(loc.root);
   if (action === 'status') return current;
+  if (action === 'nohuman') {
+    if (omitted.length) throw new Error('hook selection is only valid for linked');
+    if (current.mode === 'linked') throw new Error('use strict to restore a linked-worktree profile');
+    if (current.mode !== 'human') return current;
+    action = 'strict';
+  }
   if (!['human', 'linked', 'strict', 'agent'].includes(action)) throw new Error('unknown profile action');
   if (new Set(omitted).size !== omitted.length || omitted.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('only pre-commit and pre-push may be selected');
