@@ -104,6 +104,28 @@ describe('resampleClone empty extents (documented policy: a zero-area destinatio
   it('treats negative zero as zero', () => {
     expect(resampleClone(SOURCE, IDENTITY, -0, 3).length).toBe(0);
   });
+
+  it.each([
+    [0, Number.MAX_SAFE_INTEGER],
+    [Number.MAX_SAFE_INTEGER, 0],
+  ])('returns before allocating sampling scratch for %sx%s', (width, height) => {
+    // Refuse scratch allocation so a regression fails immediately, before any huge row loop.
+    vi.stubGlobal(
+      'Float64Array',
+      class {
+        constructor() {
+          throw new Error('unexpected sampling scratch allocation');
+        }
+      }
+    );
+    let output: Uint8ClampedArray;
+    try {
+      output = resampleClone(SOURCE, IDENTITY, width, height);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(output.length).toBe(0);
+  });
 });
 
 describe('resampleClone malformed extents', () => {
