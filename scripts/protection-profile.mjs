@@ -463,7 +463,6 @@ export function runHumanHook(name, args = [], cwd = process.cwd()) {
     if (!input.trim() || lines.some((line) => !/^\S+ [0-9a-f]{40} \S+ [0-9a-f]{40}$/i.test(line)))
       throw new Error('invalid push input');
     if (lines.some((line) => line.split(' ')[2] === 'refs/heads/main')) {
-      if (shared) return runShared(input);
       throw new Error('human main publication requires the approved paired publisher in the agent checkout');
     }
     return shared ? runShared(input) : 0;

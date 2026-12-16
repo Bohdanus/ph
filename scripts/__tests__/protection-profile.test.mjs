@@ -442,6 +442,11 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['worktree', 'add', '-b', 'task', task]);
     expect(f.run('git', ['update-ref', 'refs/heads/main', next, old]).status).not.toBe(0);
     expect(f.run('git', ['update-ref', 'refs/heads/main', next, old], task).status).not.toBe(0);
+    const remote = join(f.root, 'remote.git');
+    f.ok('git', ['init', '--bare', remote], f.root);
+    f.ok('git', ['remote', 'add', 'origin', remote]);
+    expect(f.run('git', ['push', 'origin', 'main']).status).not.toBe(0);
+    expect(f.run('git', ['push', 'origin', 'main'], task).status).not.toBe(0);
     expect(f.ok('git', ['rev-parse', 'main'])).toBe(old);
     expect(f.run('node', ['scripts/assert-worktree.mjs']).status).not.toBe(0);
     expect(f.provision(['nohuman']).status).not.toBe(0);

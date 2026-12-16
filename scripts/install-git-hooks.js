@@ -177,6 +177,9 @@ function main() {
   }
 
   const profile = readProfile(process.cwd());
+  if (profile.inheritedHuman) {
+    throw new Error('restore the inherited human profile to strict in this worktree before installing hooks');
+  }
   if (profile.mode === 'human') {
     console.log('gate: human profile; private boundary hooks retained');
     return;
