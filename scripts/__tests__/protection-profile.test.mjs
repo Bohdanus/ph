@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdtempSync,
@@ -108,6 +109,11 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.run('npm', ['run', 'human']).status).not.toBe(0);
     expect(f.provision(['human'], f.repo, { CLAUDECODE: '1' }).status).not.toBe(0);
     f.independent();
+    const trackedCommit = join(f.repo, '.husky', 'pre-commit');
+    const originalCommit = readFileSync(trackedCommit, 'utf8');
+    writeFileSync(trackedCommit, '#!/bin/sh\nexit 42\n');
+    expect(f.provision(['human'], f.repo, {}, true).status).not.toBe(0);
+    writeFileSync(trackedCommit, originalCommit);
     expect(f.provision(['human'], f.repo, {}, true).status).toBe(0);
     const prepare = () => f.ok('npm', ['run', 'prepare']);
     expect(prepare()).toContain('human profile');
@@ -121,6 +127,18 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['add', 'change']);
     f.ok('git', ['commit', '-m', 'human change']);
     f.ok('git', ['push', 'origin', 'feature']);
+    for (const [hook, args] of [
+      ['pre-commit', ['commit', '--allow-empty', '-m', 'changed hook']],
+      ['pre-push', ['push', 'origin', 'HEAD:refs/heads/changed-hook']],
+    ]) {
+      const tracked = join(f.repo, '.husky', hook);
+      const original = readFileSync(tracked, 'utf8');
+      writeFileSync(tracked, '#!/bin/sh\nexit 42\n');
+      const blocked = f.run('git', args);
+      expect(blocked.status).not.toBe(0);
+      expect(blocked.stderr).toContain('custom or changed tracked hook');
+      writeFileSync(tracked, original);
+    }
     expect(f.run('git', ['push', 'origin', 'main']).status).not.toBe(0);
     f.ok('git', ['switch', 'main']);
     f.ok('git', ['merge', 'feature']);
@@ -285,6 +303,12 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
     expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
     expect(status(task).mode).toBe('linked');
+    if (process.platform !== 'win32') {
+      const hook = join(status(task).hooksDir, 'pre-commit');
+      chmodSync(hook, 0o644);
+      expect(f.run('node', ['scripts/protection-profile.mjs', 'status'], task).status).not.toBe(0);
+      chmodSync(hook, 0o755);
+    }
     expect(f.provision(['human'], task).status).not.toBe(0);
     expect(status(task).mode).toBe('linked');
     writeFileSync(join(task, 'task'), 'human');

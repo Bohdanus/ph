@@ -31,6 +31,13 @@ const COPIED = [
   'lib/entrypoint.mjs',
   'main-worktree-guard.mjs',
   'install-no-hooks.mjs',
+  'protection-profile.mjs',
+  'lib/protection-profile.mjs',
+  'assert-worktree.mjs',
+  'lib/ci-flag.mjs',
+  'lib/entrypoint.mjs',
+  'lib/native-chat-id.mjs',
+  'lib/ownership/index.mjs',
   'lib/path-identity.mjs',
   'lib/install-hook.mjs',
   'lib/hook-dispatcher.mjs',
@@ -74,7 +81,11 @@ function makeFixture({ prepare = 'node scripts/install-git-hooks.js', files = {}
 
   mkdirSync(path.join(repo, 'scripts', 'lib'), { recursive: true });
   mkdirSync(path.join(repo, '.husky'));
-  for (const file of COPIED) copyFileSync(path.join(SCRIPTS, file), path.join(repo, 'scripts', file));
+  for (const file of COPIED) {
+    const target = path.join(repo, 'scripts', file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(path.join(SCRIPTS, file), target);
+  }
   const exitCodes = { 'pre-commit': 1, 'pre-push': 1 };
   for (const name of ALL_HOOKS) {
     const code = exitCodes[name] ?? 0;
@@ -95,6 +106,12 @@ function makeFixture({ prepare = 'node scripts/install-git-hooks.js', files = {}
         postinstall: "node -e \"require('node:fs').writeFileSync('install-ran','')\"",
         'install:no-hooks': 'node scripts/install-no-hooks.mjs',
         nohooks: 'npm run install:no-hooks',
+        prebuild: 'node scripts/assert-worktree.mjs --build',
+        build: 'node -e "console.log(123)"',
+        predist: 'node scripts/assert-worktree.mjs --dist',
+        dist: 'node -e "console.log(789)"',
+        pretest: 'node scripts/assert-worktree.mjs',
+        test: 'node -e "console.log(456)"',
       },
     })
   );
@@ -144,6 +161,78 @@ function makeFixture({ prepare = 'node scripts/install-git-hooks.js', files = {}
 }
 
 describe('install:no-hooks', () => {
+  it('builds a fresh single checkout after nohooks and restores the guard on prepare', () => {
+    const fx = makeFixture();
+    const before = fx.npm('run', 'build');
+    expect(before.status, before.stderr).toBe(0);
+
+    const optOut = fx.npm('run', 'nohooks');
+    expect(optOut.status, optOut.stderr).toBe(0);
+    const build = fx.npm('run', 'build');
+    expect(build.status, build.stderr).toBe(0);
+    expect(build.stdout).toContain('build allowed in this single-worktree nohooks clone');
+    expect(build.stdout).toContain('123');
+    expect(fx.npm('run', 'dist').status).toBe(0);
+
+    const otherCommand = fx.npm('test');
+    expect(otherCommand.status).not.toBe(0);
+    expect(otherCommand.stderr).toContain('must run in a task worktree');
+
+    const again = fx.npm('run', 'nohooks');
+    expect(again.status, again.stderr).toBe(0);
+    expect(fx.npm('run', 'build').status).toBe(0);
+    const prepare = fx.npm('run', 'prepare');
+    expect(prepare.status, prepare.stderr).toBe(0);
+    const restored = fx.npm('run', 'build');
+    expect(restored.status).not.toBe(0);
+    expect(restored.stderr).toContain('must run in a task worktree');
+  }, 180_000);
+
+  it('does not allow a build when only the launchers or only the marker are absent', () => {
+    const fx = makeFixture();
+    expect(fx.npm('run', 'prepare').status).toBe(0);
+    expect(removeLaunchers(fx.gate).failed).toEqual([]);
+    expect(fx.npm('run', 'build').status).not.toBe(0);
+    expect(fx.npm('run', 'nohooks').status).toBe(0);
+    const marker = path.join(fx.repo, '.git', '.ph-nohooks-opt-out');
+    expect(existsSync(marker)).toBe(true);
+    writeFileSync(path.join(fx.gate, 'pre-push'), '#!/bin/sh\nexit 0\n');
+    expect(fx.npm('run', 'build').status).not.toBe(0);
+  });
+
+  it.skipIf(WINDOWS)('rejects a remaining hook that Git cannot execute', () => {
+    const fx = makeFixture();
+    expect(fx.npm('run', 'nohooks').status).toBe(0);
+    chmodSync(path.join(fx.gate, 'reference-transaction'), 0o644);
+    const build = fx.npm('run', 'build');
+    expect(build.status).not.toBe(0);
+    expect(build.stderr).toContain('must run in a task worktree');
+  });
+
+  it('leaves the hooks installed if the opt-out marker cannot be created', () => {
+    const fx = makeFixture({
+      prepare: 'node scripts/install-git-hooks.js && node create-conflicting-marker.cjs',
+      files: {
+        'create-conflicting-marker.cjs': "require('node:fs').writeFileSync('.git/.ph-nohooks-opt-out', 'unexpected')",
+      },
+    });
+    const result = fx.npm('run', 'nohooks');
+    expect(result.status).not.toBe(0);
+    expect(fx.launchers()).toEqual(ALL_HOOKS);
+  });
+
+  it('keeps the primary checkout guarded when a linked worktree exists', () => {
+    const fx = makeFixture();
+    expect(fx.npm('run', 'nohooks').status).toBe(0);
+    const linked = path.join(fx.root, 'linked worktree');
+    fx.git('worktree', 'add', '-q', '--detach', linked, 'HEAD');
+    const primaryBuild = fx.npm('run', 'build');
+    expect(primaryBuild.status).not.toBe(0);
+    expect(primaryBuild.stderr).toContain('must run in a task worktree');
+    const linkedBuild = fx.run('npm', ['run', 'build'], linked);
+    expect(linkedBuild.status, linkedBuild.stderr).toBe(0);
+  });
+
   it('removes only the pre-commit and pre-push launchers, is repeatable, and leaves a new clone with every hook', () => {
     const fx = makeFixture();
     expect(fx.npm('run', 'prepare').status).toBe(0);

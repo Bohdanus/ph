@@ -144,8 +144,9 @@ drop.
 ### Windows / WSL test execution
 
 **Do not run `npm run test` (full unit suite) on Windows or WSL.** The suite
-contains ~13,600 tests and takes 2+ hours due to process spawn overhead,
-file locking contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+contains ~13,600 tests and can take 2+ hours there because of process-spawn
+overhead, file-locking contention (`EPERM`), missing POSIX utilities, and
+CRLF-sensitive fixtures. Full runs consume shared resources.
 
 **Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
 
@@ -273,9 +274,12 @@ generate. The opt-out lasts for one install: a later plain `npm install` or `npm
 restores both entry points, so use `npm run nohooks` for every install that should stay opted
 out. To restore the gates now, run `npm run prepare`.
 
-`npm run build` and `npm run dist` may run in the primary checkout even when it shares
-Git metadata with task worktrees. The designated main checkout remains protected. Hook
-opt-out is independent of the build guard and still refuses shared worktrees.
+Builds and distributions may write ignored output in the primary checkout,
+including when it shares Git metadata with task worktrees. The designated main
+checkout remains protected. A standalone clone can also build after a successful
+`npm run nohooks`, including when the hook installer designated its primary
+checkout as main. The build exception verifies the opt-out state and the absence
+of linked worktrees. Hook opt-out remains restricted to standalone clones.
 
 - `.husky/pre-commit` runs `npm run gate:commit`; `.husky/pre-push` runs
   `node scripts/stale-branch-files.mjs`, then the pass-stamp check below, then `npm run gate:push`.

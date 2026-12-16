@@ -4,12 +4,18 @@ import { join } from 'node:path';
 import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.mjs';
 
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
+let cachedScriptTests;
+
+function scriptTests() {
+  cachedScriptTests ??= deriveScriptTests(TEST_DIRECTORY);
+  return cachedScriptTests;
+}
 
 const REVIEWED = {
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=33 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=37 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:
@@ -318,7 +324,7 @@ const REVIEWED = {
   'install-no-hooks.test.mjs': {
     scope:
       'Fixture repositories, bare remotes and an empty global Git config live under unique OS temporary directories and are removed afterwards; child npm and Git run only inside them and no real remote is configured.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=3 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=3 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=12 subprocess:spawnSync=1`,
   },
   'merge-takeover-guard-install.test.mjs': {
     scope: 'Subprocess invocation is part of the installer contract; review its command and cwd.',
@@ -352,7 +358,7 @@ const REVIEWED = {
   'mutation-fixture.test.mjs': {
     scope:
       'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
-    patterns: `filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=10 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=4`,
+    patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=7`,
   },
   'delivery-receipt.test.mjs': {
     scope:
@@ -429,8 +435,8 @@ const REVIEWED = {
   },
   'suite-exclusion.test.mjs': {
     scope:
-      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; the repository is only read.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=2`,
+      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; parent lookups also invoke read-only ps or PowerShell queries through the helper, including in a native Windows child; the repository is only read.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=3`,
   },
   'ph-heavy-protection.test.mjs': {
     scope:
@@ -467,7 +473,7 @@ const REVIEWED = {
   },
   'recover-stale-auto-merge.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=4 filesystem-write:rmSync=6 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=42 subprocess:execFileSync=2 subprocess:spawnSync=4`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
   'repo-state-gate.test.mjs': {
     scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
@@ -534,11 +540,6 @@ const REVIEWED = {
       'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
     patterns: '',
   },
-  'task-start.test.mjs': {
-    scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
-  },
   'tool-cache.test.mjs': {
     scope:
       'Throwaway checkout and toolchain directories (a private symlink farm of the real packages without the cache directories, one per case) are created only inside unique OS temporary directories and removed afterwards; the spawned children are two vitest runs rooted in those directories with --configLoader runner (so a cache write lands in the farm and never in the real node_modules) and read-only git queries (ls-files, check-ignore) against the repository.',
@@ -577,10 +578,15 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'publication-batch.test.mjs': {
+    scope:
+      'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=14 subprocess:execFileSync=1 subprocess:spawnSync=6`,
+  },
   'pinned-git-transport.test.mjs': {
     scope:
       'Disposable local Git repositories, rewrite configuration and gate receipts live only in unique OS temporary directories removed after each test; subprocesses run Git and a test-owned hook without network access.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=6 subprocess:spawnSync=1`,
   },
   'publish-main.test.mjs': {
     scope:
@@ -633,8 +639,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=8 subprocess:execFileSync=14`,
+      'Task provisioning fixtures use unique temporary Git repositories, including bare clones and registered main checkouts; worktree, hook, and install operations stay within each fixture. Temporary directories are cleaned up after each test.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=9 subprocess:execFileSync=17`,
   },
   'ph-lock.test.mjs': {
     scope:
@@ -865,7 +871,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('derives every script test and requires exact reviewed pattern classifications', { timeout: 30_000 }, () => {
-    const tests = deriveScriptTests(TEST_DIRECTORY);
+    const tests = scriptTests();
     const names = new Set(tests.map(({ name }) => name));
     const unclassified = [];
     const stale = [];
@@ -893,7 +899,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('requires explicit classification for tests with zero detected side effects', { timeout: 30_000 }, () => {
-    const tests = deriveScriptTests(TEST_DIRECTORY);
+    const tests = scriptTests();
     const unclassifiedZeroFindings = [];
     for (const { name, findings } of tests) {
       if (findings.length === 0 && !REVIEWED[name]) {
@@ -904,7 +910,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('keeps intentional shared reads and their boundaries explicit', { timeout: 30_000 }, () => {
-    const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name }) => [name, true]));
+    const tests = new Map(scriptTests().map(({ name }) => [name, true]));
     for (const { file, resource, evidence, rule } of SHARED_READS) {
       expect(tests.has(file), `${file} must remain in the derived scan`).toBe(true);
       expect(resource, `${file} needs a named shared resource`).toBeTruthy();
@@ -916,7 +922,7 @@ describe('script-test resource boundary audit', () => {
 
   // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
   it('keeps process-wide environment mutation separate from filesystem writes', { timeout: 30_000 }, () => {
-    const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name, findings }) => [name, findings]));
+    const tests = new Map(scriptTests().map(({ name, findings }) => [name, findings]));
     for (const { file, keys, evidence, rule } of PROCESS_ENV_WRITES) {
       const findings = tests.get(file);
       expect(findings, `${file} must remain in the derived scan`).toBeDefined();

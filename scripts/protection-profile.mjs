@@ -21,6 +21,7 @@ import {
   readProfile,
   realDirectory,
   regularFile,
+  executableHook,
   HOOK_NAMES,
   VALIDATION_HOOKS,
   profileHook,
@@ -88,7 +89,7 @@ function checkManagedGate(location) {
   }
   for (const name of HOOK_NAMES) {
     const file = join(gate, name);
-    if (!regularFile(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
+    if (!regularFile(file) || !executableHook(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
       throw new Error(`custom or outdated shared hook requires review: ${name}`);
     }
   }
@@ -103,6 +104,7 @@ function checkPrivateHooks(dir, mode, omitted) {
     if (
       !expected.includes(name) ||
       !regularFile(file) ||
+      !executableHook(file) ||
       readFileSync(file, 'utf8') !== (mode === 'human' ? humanHook(name) : profileHook(name, omitted))
     ) {
       throw new Error(`custom or changed private hook requires review: ${file}`);
@@ -318,6 +320,7 @@ export function changeProfile(cwd, action, omitted = []) {
   if (action === 'human' && !isIndependentHumanProfile({ ...loc, mode: 'human' })) {
     throw new Error('human mode requires an independent unregistered clone; use linked for scoped hook selection');
   }
+  if (action === 'human') verifyValidationHooks(loc.root, VALIDATION_HOOKS);
   if (new Set(omitted).size !== omitted.length || omitted.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('only pre-commit and pre-push may be selected');
   }
@@ -474,9 +477,10 @@ export function runHumanHook(name, args = [], cwd = process.cwd()) {
   if (!profile.inheritedHuman && (profile.mode !== 'human' || profile.manifest.humanGuard !== 1))
     throw new Error('invalid human hook profile');
   const shared = profile.inheritedHuman || !isIndependentHumanProfile(profile);
+  if (!shared && (name === 'pre-commit' || name === 'pre-push')) verifyValidationHooks(profile.root, [name]);
   const runShared = (input) => {
     const gate = join(profile.commonDir, 'hooks-gate', name);
-    if (!regularFile(gate) || readFileSync(gate, 'utf8') !== dispatcher(name))
+    if (!regularFile(gate) || !executableHook(gate) || readFileSync(gate, 'utf8') !== dispatcher(name))
       throw new Error('shared hook missing or changed; restore the managed gate');
     const result = spawnSync('sh', [gate, ...args], {
       cwd: profile.root,

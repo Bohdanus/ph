@@ -1084,6 +1084,24 @@ use either preserve mode for a live or unresolved merge. Board file claims are
 separate: wait for their leases to expire or release them as their owner; Git recovery
 never overrides or clears board locks.
 
+For a clean worktree whose orphan marker names a different tree, use
+`--preserve-clean-worktree` for the read-only preflight. For staged work with no
+unstaged tracked changes, use `--preserve-staged-worktree`. Both modes require the
+additional `--expected-index-entries-sha256` pin on apply, alongside the HEAD and
+three worktree pins described above. Clean mode requires a marker tree different
+from `HEAD^{tree}`. Staged mode requires at least one staged path and anchors the
+staged index tree under `refs/recovery/auto-merge-index/<HEAD>/<TREE>` before removing
+the marker. Both modes reject hidden index flags and preserve the working files.
+Their content pin includes the raw bytes of every tracked file and each
+non-ignored untracked file, including files Git considers unchanged after
+normalization. This can take longer on large worktrees. Staged recovery derives
+the tree from a verified temporary index copy so the original index stays
+untouched. Split indexes are refused, and the resulting tree must represent every
+pinned index entry. Recovery refs must be direct refs, and inherited Git repository or
+index overrides are rejected.
+Keep both recovery refs when reviewing staged work. Confirm the owner and its
+processes have stopped and check board ownership before applying either mode.
+
 ## The list of worktrees: `WORKTREES.json`
 
 `WORKTREES.json` at the canonical checkout root is a generated inventory of every
