@@ -17,6 +17,13 @@ The second Luna review also found truncated unnamed evidence and nonactionable
 jobs in proposed failure records. Both now remain visible as coverage gaps or
 findings without producing misleading failure records.
 
+Later free reviews identified paths with spaces, missing source-run binding,
+and shadow failures affecting the observer result. The workflow now binds the
+plan to the exact run, attempt and SHA and keeps shadow failures nonblocking.
+Malformed persisted names remain diagnostic only and cannot open episodes.
+Strict API callers also require a complete, explicit run identity. Log headings
+are labeled unverified and need independent corroboration before live use.
+
 The live ledger requires versioned fingerprints and enumerated values for
 classification, evidence and baseline. The planner now emits values within those
 constraints and keeps diagnostic details separately. Named test titles retain
@@ -27,12 +34,18 @@ PEWORK-268 overlap. No changes were made to that ticket or its owner’s work.
 
 ## Validation
 
-The focused ledger, observer and inventory tests passed with 238 tests after the
-review fixes. Earlier full unit, E2E helper coverage, typecheck, lint and build
-gates passed before these final fixes. Rerun the applicable gates on the final
-candidate before landing. Free ledger and lock reviews completed on the earlier
-candidate. Some extraction, workflow and drift reviews encountered provider
-failures. The final candidate requires review of the changed behavior.
+The focused ledger, observer and inventory tests passed with 244 tests after the
+review fixes. Free ledger, workflow and parser reviews and the paid Luna review
+were assessed against the source. The workflow execution test covers successful,
+refused and malformed plans. Some other free routes returned provider errors.
+Typecheck, E2E helper coverage and build passed before the final review edits.
+The full unit run on an earlier revision also exposed an intermittent failure in
+the unchanged `main-landing-alert.test.mjs` concurrent log-lock test. Twelve
+isolated reruns passed. The failure was at `readFailureLogLock` while inspecting
+the path. A zero-link path snapshot is rejected there, although an unlinked
+descriptor is treated as changing. This is a plausible race to investigate, and
+the exact cause of the observed failure remains unconfirmed. The landing code is
+outside this change and remains with its existing owner for disposition.
 
 ## Limits
 

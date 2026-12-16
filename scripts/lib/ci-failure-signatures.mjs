@@ -32,7 +32,7 @@ export function namedFailures(log) {
       .replace(/^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '')
       .replace(/^\s*##\[error\]\s*/, '')
       .trim();
-    const vitest = /^FAIL\s+(\S+\.[cm]?[jt]sx?)\s+>\s+(.+)$/.exec(line);
+    const vitest = /^FAIL\s+(.+?\.[cm]?[jt]sx?)\s+>\s+(.+)$/.exec(line);
     const playwright = /^\d+\)\s+\[[^\]]+\]\s+›\s+(.+?\.[cm]?[jt]sx?):\d+:\d+\s+›\s+(.+)$/.exec(line);
     const match = vitest ?? playwright;
     if (!match) continue;
@@ -46,7 +46,10 @@ export function namedFailures(log) {
 // Artifacts may predate named failures or contain malformed entries. Validate
 // and redact persisted data before using it as a fingerprint or evidence.
 export function readNamedFailures(evidence, fallbackLog = '') {
-  if (!Array.isArray(evidence?.failures)) return namedFailures(fallbackLog);
+  if (!Array.isArray(evidence?.failures)) {
+    const fallback = namedFailures(fallbackLog);
+    return Object.hasOwn(evidence ?? {}, 'failures') ? { ...fallback, invalidEntries: 1 } : fallback;
+  }
   const found = new Map();
   let invalidEntries = 0;
   for (const entry of evidence.failures) {
@@ -58,9 +61,15 @@ export function readNamedFailures(evidence, fallbackLog = '') {
     if (!identity) invalidEntries++;
     if (identity && !found.has(identity)) found.set(identity, { identity, source: entry.source });
   }
+  let fallbackTruncated = false;
+  if (invalidEntries) {
+    const fallback = namedFailures(fallbackLog);
+    fallbackTruncated = fallback.failuresTruncated;
+    for (const entry of fallback.failures) if (!found.has(entry.identity)) found.set(entry.identity, entry);
+  }
   return {
     failures: [...found.values()].slice(0, MAX_FAILURES),
-    failuresTruncated: evidence.failuresTruncated === true || found.size > MAX_FAILURES,
+    failuresTruncated: evidence.failuresTruncated === true || fallbackTruncated || found.size > MAX_FAILURES,
     invalidEntries,
   };
 }

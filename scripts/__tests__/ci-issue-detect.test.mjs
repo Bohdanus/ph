@@ -12,6 +12,7 @@ import {
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 
 import { runCommand } from '../ci-bisect.mjs';
 import {
@@ -141,6 +142,11 @@ describe('runGhApi', () => {
 });
 
 describe('extractFailureEvidence', () => {
+  it('preserves spaces and normalizes separators in Vitest paths', () => {
+    expect(extractFailureEvidence('FAIL tests\\my suite.test.ts > group > case').failures).toEqual([
+      { identity: 'tests/my suite.test.ts > group > case', source: 'vitest-heading' },
+    ]);
+  });
   it('deduplicates Playwright headings across retries and platforms without line numbers', () => {
     const raw = [
       '2026-12-15T12:29:16.123Z ##[error]  1) [chromium] › e2e\\canvas.spec.ts:12:3 › canvas › paints',
@@ -917,17 +923,72 @@ describe('ensureReportReceipt', () => {
 });
 
 describe('CI Failure Analysis workflow artifact contract', () => {
+  it('keeps refused shadow plans for diagnosis and rejects malformed output', () => {
+    const workflow = parseYaml(
+      readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'), 'utf8')
+    );
+    const steps = workflow.jobs['analyze-failure'].steps;
+    const script = steps.find((step) => step.id === 'shadow').run;
+    const dir = makeTempDir('ph-shadow-step-');
+    try {
+      mkdirSync(join(dir, 'scripts'));
+      mkdirSync(join(dir, '.ci-reports'));
+      writeFileSync(
+        join(dir, 'scripts', 'ci-ledger-shadow.mjs'),
+        `console.log(process.env.PLAN_OUTPUT); process.exitCode = Number(process.env.PLAN_STATUS);`
+      );
+      const plan = join(dir, '.ci-reports', 'ci-shadow-46.json');
+      const run = (output, status) =>
+        spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            RUN_ID: '46',
+            RUN_ATTEMPT: '1',
+            HEAD_SHA: 'e'.repeat(40),
+            REPO: 'owner/repo',
+            WORKFLOW_ID: '1',
+            GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+            PLAN_OUTPUT: output,
+            PLAN_STATUS: String(status),
+          },
+        });
+      const refused = JSON.stringify({
+        refusedArtifacts: [{ reason: 'mismatch' }],
+        ops: [],
+        findings: [],
+        coverage: {},
+      });
+      expect(run(refused, 1).status).toBe(1);
+      expect(JSON.parse(readFileSync(plan, 'utf8')).refusedArtifacts).toHaveLength(1);
+      removeDir(plan);
+      expect(run('not json', 0).status).not.toBe(0);
+      expect(existsSync(plan)).toBe(false);
+      expect(run(JSON.stringify({ refusedArtifacts: [], ops: [], findings: [], coverage: {} }), 0).status).toBe(0);
+      expect(readFileSync(join(dir, 'summary'), 'utf8')).toContain('Read-only plan');
+    } finally {
+      removeDir(dir);
+    }
+  });
   it('uploads a read-only shadow plan for the exact analyzed source run', () => {
     const workflow = readFileSync(
       join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'),
       'utf8'
     );
-    expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' }}");
+    expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' && steps.receipt.outcome == 'success' }}");
+    expect(workflow).toContain('--run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --head-sha "$HEAD_SHA"');
+    expect(workflow).toMatch(/id: shadow\n[^\n]*\n\s*continue-on-error: true/);
+    expect(workflow).toMatch(/id: shadow-upload\n[^\n]*\n\s*continue-on-error: true/);
     expect(workflow).toContain('WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}');
     expect(workflow).toContain('--require-workflow-identity');
     expect(workflow).toContain('node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID"');
-    expect(workflow).toContain('".ci-reports/ci-analysis-${RUN_ID}.json" > ".ci-reports/ci-shadow-${RUN_ID}.json"');
-    expect(workflow).toContain("if: ${{ steps.shadow.outcome == 'success' }}");
+    expect(workflow).toContain('".ci-reports/ci-analysis-${RUN_ID}.json" > "${plan}.tmp"');
+    expect(workflow).toContain('id: receipt');
+    expect(workflow).toContain('RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}');
+    expect(workflow).toContain('HEAD_SHA: ${{ github.event.workflow_run.head_sha }}');
+    expect(workflow).toContain("steps.shadow.outcome == 'success' || steps.shadow.outcome == 'failure'");
+    expect(workflow).toContain('if (( plan_status != 0 )); then exit "$plan_status"; fi');
     expect(workflow).toContain('path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json');
     expect(workflow).toContain('Coverage gaps: ');
     expect(workflow).toContain('No ledger writes or ticket assignments were made.');

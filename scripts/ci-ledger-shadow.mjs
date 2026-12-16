@@ -403,6 +403,8 @@ export function planLedger(input) {
       const named = readNamedFailures(job.failureEvidence, evidenceText(job));
       const evidenceDetail = {
         jobId: job.id,
+        jobName: job.name,
+        stepName: (job.steps ?? [])[0]?.name ?? '',
         runUrl: run.html_url ?? null,
         classBasis: basis,
         classification: cls,
@@ -414,6 +416,7 @@ export function planLedger(input) {
         namedFailures: named.failures.map((failure) => ({
           ...failure,
           fingerprint: testFingerprint(failure.identity),
+          verification: 'unverified-log-heading',
         })),
         namedFailuresTruncated: named.failuresTruncated,
         namedFailuresInvalid: named.invalidEntries ?? 0,
@@ -428,12 +431,19 @@ export function planLedger(input) {
           : job.failureEvidence?.status === 'captured' && !named.invalidEntries
             ? 'scoped-complete'
             : 'partial';
-      if (!EPISODE_CLASSES.has(cls)) {
+      const truncatedWithoutFullNames =
+        job.failureEvidence?.truncated && (!Array.isArray(job.failureEvidence?.failures) || !named.failures.length);
+      if (!EPISODE_CLASSES.has(cls) || named.invalidEntries || truncatedWithoutFullNames) {
         findings.push({
           kind: 'job-without-actionable-failure',
           run: run.id,
           scope,
           classification: cls,
+          reason: named.invalidEntries
+            ? 'invalid-named-failure-evidence'
+            : truncatedWithoutFullNames
+              ? 'truncated-evidence-without-full-names'
+              : basis,
           details: evidenceDetail,
         });
         continue;
@@ -651,6 +661,24 @@ function advanceWatermark({ from, expected, latestObs, coverageByRun, knownRuns,
 // ---------------------------------------------------------------------------
 // CLI: plan only. `node scripts/ci-ledger-shadow.mjs plan --repo R --workflow-id N a.json [b.json...]`
 // ---------------------------------------------------------------------------
+function positiveIdentity(value) {
+  return (
+    (typeof value === 'string' || typeof value === 'number') &&
+    /^[1-9]\d*$/.test(String(value)) &&
+    Number.isSafeInteger(Number(value))
+  );
+}
+
+function validExpectedRun(value) {
+  return (
+    value != null &&
+    positiveIdentity(value.id) &&
+    positiveIdentity(value.attempt) &&
+    typeof value.head_sha === 'string' &&
+    /^[a-f0-9]{40}$/i.test(value.head_sha)
+  );
+}
+
 export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   const [cmd, ...rest] = argv;
   if (cmd !== 'plan') {
@@ -662,15 +690,23 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   let repo;
   let workflowId;
   let requireWorkflowIdentity = false;
+  const expectedRun = {};
   const files = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--repo') repo = rest[++i];
     else if (rest[i] === '--workflow-id') workflowId = Number(rest[++i]);
     else if (rest[i] === '--require-workflow-identity') requireWorkflowIdentity = true;
+    else if (rest[i] === '--run-id') expectedRun.id = rest[++i];
+    else if (rest[i] === '--run-attempt') expectedRun.attempt = rest[++i];
+    else if (rest[i] === '--head-sha') expectedRun.head_sha = rest[++i];
     else files.push(rest[i]);
   }
   if (!repo || !Number.isSafeInteger(workflowId) || workflowId < 1 || files.length === 0) {
     io.stderr.write('plan needs --repo, --workflow-id and at least one artifact file\n');
+    return 2;
+  }
+  if (Object.keys(expectedRun).length > 0 && (!validExpectedRun(expectedRun) || !requireWorkflowIdentity)) {
+    io.stderr.write('run binding requires --require-workflow-identity, --run-id, --run-attempt and --head-sha\n');
     return 2;
   }
   const artifacts = files.map((f) => {
@@ -680,7 +716,13 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
       return { name: f, text: null, error: `unreadable: ${e.code ?? e.message}` };
     }
   });
-  const result = planFromArtifacts({ repo, workflowId, artifacts, requireWorkflowIdentity });
+  const result = planFromArtifacts({
+    repo,
+    workflowId,
+    artifacts,
+    requireWorkflowIdentity,
+    expectedRun: Object.keys(expectedRun).length ? expectedRun : undefined,
+  });
   io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.refusedArtifacts.length > 0) {
     for (const r of result.refusedArtifacts) io.stderr.write(`refused artifact ${r.artifact}: ${r.reason}\n`);
@@ -695,29 +737,53 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
  * reason, the valid ones are still planned, and the plan is marked `complete: false`.
  * @param {{repo:string, workflowId:number, requireWorkflowIdentity?:boolean, artifacts:Array<{name:string, text:string|null, error?:string}>}} input
  */
-export function planFromArtifacts({ repo, workflowId, artifacts, requireWorkflowIdentity = false }) {
+export function planFromArtifacts({ repo, workflowId, artifacts, requireWorkflowIdentity = false, expectedRun }) {
   const observations = [];
   const refusedArtifacts = [];
   for (const a of artifacts) {
     try {
       if (a.text == null) throw new Error(a.error ?? 'unreadable');
-      const observation = observationFromArtifact(JSON.parse(a.text));
+      if (expectedRun !== undefined && !validExpectedRun(expectedRun)) throw new Error('invalid expected run identity');
+      const artifact = JSON.parse(a.text);
+      const strictIdentity = requireWorkflowIdentity || expectedRun !== undefined;
+      const sourceRun = (artifact?.analysis ?? artifact)?.run;
       if (
-        requireWorkflowIdentity &&
+        strictIdentity &&
+        (!positiveIdentity(sourceRun?.id) ||
+          !positiveIdentity(sourceRun?.run_attempt) ||
+          !positiveIdentity(sourceRun?.workflow_id) ||
+          typeof sourceRun?.head_sha !== 'string' ||
+          !['head_branch', 'conclusion', 'event', 'repository_full_name', 'head_repository_full_name'].every(
+            (key) => typeof sourceRun?.[key] === 'string' && sourceRun[key].trim().length > 0
+          ))
+      ) {
+        throw new Error('observer artifact run identity or attempt is missing or invalid');
+      }
+      const observation = observationFromArtifact(artifact);
+      if (
+        expectedRun &&
+        (String(observation.run.id) !== String(expectedRun.id) ||
+          observation.run.attempt !== Number(expectedRun.attempt) ||
+          String(observation.run.head_sha).toLowerCase() !== String(expectedRun.head_sha).toLowerCase())
+      ) {
+        throw new Error('observer artifact does not match the expected run, attempt and head SHA');
+      }
+      if (
+        strictIdentity &&
         (!Number.isSafeInteger(Number(observation.run.workflow_id)) ||
           Number(observation.run.workflow_id) < 1 ||
           Number(observation.run.workflow_id) !== Number(workflowId))
       ) {
         throw new Error('observer artifact workflow identity missing or mismatched');
       }
-      if (requireWorkflowIdentity) {
+      if (strictIdentity) {
         const run = observation.run;
         if (
           !Number.isSafeInteger(run.id) ||
           run.id < 1 ||
           !Number.isSafeInteger(run.attempt) ||
           run.attempt < 1 ||
-          !/^[a-f0-9]{40}$/.test(run.head_sha) ||
+          !/^[a-f0-9]{40}$/i.test(run.head_sha) ||
           !['failure', 'timed_out', 'success', 'cancelled', 'skipped'].includes(run.conclusion) ||
           !run.head_branch ||
           !run.repository_full_name ||

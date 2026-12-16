@@ -173,6 +173,7 @@ jobs:
             --repo "$REPO"
 
       - name: Ensure exact report or fallback receipt
+        id: receipt
         if: ${{ always() && steps.checkout.outcome == 'success' }}
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -196,15 +197,26 @@ jobs:
       # authority are deliberately separate from this read-only observer.
       - name: Plan ledger preprocessing in shadow mode
         id: shadow
-        if: ${{ steps.analyze.outcome == 'success' }}
+        if: ${{ steps.analyze.outcome == 'success' && steps.receipt.outcome == 'success' }}
+        continue-on-error: true
         env:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
         run: |
+          plan=".ci-reports/ci-shadow-${RUN_ID}.json"
+          set +e
           node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID" --require-workflow-identity \
-            ".ci-reports/ci-analysis-${RUN_ID}.json" > ".ci-reports/ci-shadow-${RUN_ID}.json"
-          node --input-type=module - ".ci-reports/ci-shadow-${RUN_ID}.json" >> "$GITHUB_STEP_SUMMARY" <<'NODE'
+            --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --head-sha "$HEAD_SHA" \
+            ".ci-reports/ci-analysis-${RUN_ID}.json" > "${plan}.tmp"
+          plan_status=$?
+          set -e
+          node -e 'const p = JSON.parse(require("node:fs").readFileSync(process.argv[1])); if (!Array.isArray(p.refusedArtifacts) || !Array.isArray(p.ops)) process.exit(1)' "${plan}.tmp"
+          mv "${plan}.tmp" "$plan"
+          if (( plan_status != 0 )); then exit "$plan_status"; fi
+          node --input-type=module - "$plan" >> "$GITHUB_STEP_SUMMARY" <<'NODE'
           import { readFileSync } from 'node:fs';
           const plan = JSON.parse(readFileSync(process.argv[2], 'utf8'));
           const count = (kind) => plan.findings.filter((finding) => finding.kind === kind).length;
@@ -217,13 +229,15 @@ jobs:
           NODE
 
       - name: Upload shadow preprocessing plan
-        if: ${{ steps.shadow.outcome == 'success' }}
+        id: shadow-upload
+        if: ${{ always() && (steps.shadow.outcome == 'success' || steps.shadow.outcome == 'failure') }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ci-ledger-shadow-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json
           include-hidden-files: true
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Upload Analysis Report
@@ -240,7 +254,11 @@ jobs:
 
       - name: Post Analysis Summary
         if: always()
+        env:
+          SHADOW_OUTCOME: ${{ steps.shadow.outcome }}
+          SHADOW_UPLOAD_OUTCOME: ${{ steps.shadow-upload.outcome }}
         run: |
+          echo "Shadow plan: $SHADOW_OUTCOME; upload: $SHADOW_UPLOAD_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
           REPORT_FILE=".ci-reports/ci-analysis-${{ github.event.workflow_run.id }}.md"
           if [ -f "$REPORT_FILE" ]; then
             echo "## CI Failure Analysis Report" >> $GITHUB_STEP_SUMMARY
