@@ -31,6 +31,8 @@ const COPIED = [
   'lib/entrypoint.mjs',
   'main-worktree-guard.mjs',
   'install-no-hooks.mjs',
+  'protection-profile.mjs',
+  'lib/protection-profile.mjs',
   'assert-worktree.mjs',
   'lib/ci-flag.mjs',
   'lib/entrypoint.mjs',
@@ -106,6 +108,8 @@ function makeFixture({ prepare = 'node scripts/install-git-hooks.js', files = {}
         nohooks: 'npm run install:no-hooks',
         prebuild: 'node scripts/assert-worktree.mjs --build',
         build: 'node -e "console.log(123)"',
+        predist: 'node scripts/assert-worktree.mjs --dist',
+        dist: 'node -e "console.log(789)"',
         pretest: 'node scripts/assert-worktree.mjs',
         test: 'node -e "console.log(456)"',
       },
@@ -168,6 +172,7 @@ describe('install:no-hooks', () => {
     expect(build.status, build.stderr).toBe(0);
     expect(build.stdout).toContain('build allowed in this single-worktree nohooks clone');
     expect(build.stdout).toContain('123');
+    expect(fx.npm('run', 'dist').status).toBe(0);
 
     const otherCommand = fx.npm('test');
     expect(otherCommand.status).not.toBe(0);

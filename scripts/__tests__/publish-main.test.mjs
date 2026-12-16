@@ -87,7 +87,7 @@ function createHarness({
       };
     }
     if (args[0] === 'ls-remote' && args[1] === '--get-url') {
-      return { status: 0, stdout: args[3] + '\n', stderr: '' };
+      return { status: 0, stdout: args.at(-1) + '\n', stderr: '' };
     }
     if (args.join(' ') === 'remote get-url --push --all origin') {
       return pushUrlListing ?? { status: 0, stdout: `${PUSH_URL}\n`, stderr: '' };

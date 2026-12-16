@@ -123,7 +123,7 @@ function createFixture() {
     `[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\thooksPath = ${hooks}\n`
   );
   const env = {
-    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
     HOME: home,
     GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',

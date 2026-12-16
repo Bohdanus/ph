@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pinnedGit } from '../lib/pinned-git-transport.mjs';
+import { runCli } from '../publication-push-check.mjs';
 
 // Each case provisions disposable repositories and runs several real Git commands.
 vi.setConfig({ testTimeout: 30_000 });
@@ -52,15 +53,36 @@ describe('pinned Git transport', () => {
   it('ignores a rewrite added to the source after the endpoint was pinned and still runs its gate', () => {
     const { cwd, target, other, hooks, root, env, git, sha } = fixture();
     const receipt = path.join(root, 'hook-receipt');
-    writeFileSync(path.join(hooks, 'pre-push'), `#!/bin/sh\ncat > "${receipt}"\n`, { mode: 0o755 });
+    writeFileSync(
+      path.join(hooks, 'pre-push'),
+      `#!/bin/sh\nprintf '%s\\n' "$1" "$2" > "${receipt}.args"\ncat > "${receipt}"\n`,
+      { mode: 0o755 }
+    );
     git(['config', `url.${other}.insteadOf`, target]);
     git(['config', `url.${other}.pushInsteadOf`, target]);
     expect(git(['ls-remote', '--get-url', target])).toBe(other);
-    pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env });
+    pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env, hookRemote: 'origin' });
+    expect(
+      readFileSync(receipt + '.args', 'utf8')
+        .trim()
+        .split('\n')
+    ).toEqual(['origin', target]);
     expect(git(['--git-dir', target, 'rev-parse', 'main'])).toBe(sha);
     expect(() => git(['--git-dir', other, 'rev-parse', '--verify', 'main'])).toThrow();
     expect(readFileSync(receipt, 'utf8')).toContain(sha);
     expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
+    const verdict = runCli(['mirror', target], {
+      cwd,
+      input: '',
+      write: () => {},
+      check: ({ gitResult }) => {
+        const read = gitResult(['ls-remote', '--exit-code', '--', target, 'refs/heads/main']);
+        return read.status === 0 && read.stdout.includes(sha)
+          ? { kind: 'verified', sha }
+          : { kind: 'refuse', reason: 'wrong endpoint' };
+      },
+    });
+    expect(verdict).toBe(0);
   });
 
   it.skipIf(process.platform === 'win32')('resolves a relative SSH command from the source checkout', () => {

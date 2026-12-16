@@ -39,7 +39,8 @@ function run(command, args, { cwd, env = process.env } = {}) {
     throw Object.assign(
       new Error(sanitizeFailure(detail || `${command} ${args.join(' ')} failed (${result.status})`)),
       {
-        gitStdout: result.stdout,
+        gitStdout: result.stdout ?? '',
+        gitStderr: result.stderr ?? '',
         gitStatus: result.status,
       }
     );
@@ -95,8 +96,10 @@ function publicationUrls(dependencies) {
     // An expanded push URL can itself match an insteadOf rule or a remote name. Reading it
     // directly must reach the same destination that git push <remote> will use.
     const unambiguous =
-      path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url);
+      typeof url === 'string' &&
+      (path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url));
     if (
+      typeof url !== 'string' ||
       !url ||
       url.startsWith('-') ||
       !unambiguous ||
@@ -105,7 +108,7 @@ function publicationUrls(dependencies) {
     ) {
       throw new Error(`refusing publication: ambiguous ${remote} push endpoint`);
     }
-    const resolved = dependencies.gitResult(['ls-remote', '--get-url', '--', url], { cwd: dependencies.cwd });
+    const resolved = dependencies.gitResult(['ls-remote', '--get-url', url], { cwd: dependencies.cwd });
     if (resolved.status !== 0 || resolved.stdout?.trim() !== url) {
       throw new Error(`${remote} push URL cannot be read without further URL rewriting`);
     }
